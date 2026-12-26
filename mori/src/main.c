@@ -31,7 +31,6 @@
 #include "daemon/host.h"
 #include "daemon/ipc.h"
 #include "daemon/project_lock.h"
-#include "mcp/mcp.h"
 #include "foundation/constants.h"
 
 enum {

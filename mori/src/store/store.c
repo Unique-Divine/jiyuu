@@ -88,6 +88,54 @@ enum {
 
 #define SLEN(s) (sizeof(s) - 1)
 #include "store/store.h"
+
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_node_t) == 64 && _Alignof(cbm_node_t) == 8 &&
+                   offsetof(cbm_node_t, id) == 0 && offsetof(cbm_node_t, project) == 8 &&
+                   offsetof(cbm_node_t, label) == 16 && offsetof(cbm_node_t, name) == 24 &&
+                   offsetof(cbm_node_t, qualified_name) == 32 &&
+                   offsetof(cbm_node_t, file_path) == 40 &&
+                   offsetof(cbm_node_t, start_line) == 48 && offsetof(cbm_node_t, end_line) == 52 &&
+                   offsetof(cbm_node_t, properties_json) == 56,
+               "Rust file-outline node layout");
+/* Keep in sync with compare_graphs.rs and architecture/native.rs. */
+_Static_assert(sizeof(cbm_graph_node_identity_t) == 24 &&
+                   sizeof(cbm_graph_edge_identity_t) == 64 &&
+                   offsetof(cbm_graph_edge_identity_t, type) == 48 &&
+                   sizeof(cbm_graph_compare_project_t) == 176 &&
+                   offsetof(cbm_graph_compare_project_t, node_count) == 160 &&
+                   sizeof(cbm_graph_compare_result_t) == 384 &&
+                   offsetof(cbm_graph_compare_result_t, nodes_added_total) == 352,
+               "Rust compare_graphs layout");
+_Static_assert(sizeof(cbm_label_count_t) == 32 && sizeof(cbm_type_count_t) == 32 &&
+                   sizeof(cbm_schema_info_t) == 96 &&
+                   offsetof(cbm_schema_info_t, rel_patterns) == 32,
+               "Rust get_architecture schema layout");
+_Static_assert(sizeof(cbm_language_count_t) == 16 && sizeof(cbm_package_summary_t) == 24 &&
+                   sizeof(cbm_entry_point_t) == 24 && sizeof(cbm_route_info_t) == 24 &&
+                   sizeof(cbm_hotspot_t) == 24 && sizeof(cbm_cross_pkg_boundary_t) == 24 &&
+                   sizeof(cbm_package_layer_t) == 24 && sizeof(cbm_cluster_info_t) == 80 &&
+                   offsetof(cbm_cluster_info_t, cohesion) == 24 &&
+                   sizeof(cbm_file_tree_entry_t) == 24 &&
+                   sizeof(cbm_architecture_info_t) == 120 &&
+                   offsetof(cbm_architecture_info_t, language_count) == 80 &&
+                   offsetof(cbm_architecture_info_t, file_tree_count) == 116,
+               "Rust get_architecture layout");
+/* Keep in sync with graph_queries/{native,query,schema}.rs. */
+_Static_assert(sizeof(cbm_search_params_t) == 120 &&
+                   offsetof(cbm_search_params_t, min_degree) == 56 &&
+                   offsetof(cbm_search_params_t, exclude_entry_points) == 72 &&
+                   offsetof(cbm_search_params_t, kind) == 104 &&
+                   sizeof(cbm_search_result_t) == 88 &&
+                   offsetof(cbm_search_result_t, in_degree) == 64 &&
+                   sizeof(cbm_search_output_t) == 16 &&
+                   offsetof(cbm_search_output_t, total) == 12 && sizeof(cbm_node_hop_t) == 72 &&
+                   sizeof(cbm_traverse_result_t) == 96 &&
+                   offsetof(cbm_traverse_result_t, visited) == 64 &&
+                   sizeof(cbm_vector_result_t) == 48 && offsetof(cbm_vector_result_t, score) == 40,
+               "Rust search_graph layout");
+#endif
+
 #include "store/fts_writer_internal.h"
 #include "store/graph_mem.h"
 

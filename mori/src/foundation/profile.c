@@ -32,6 +32,10 @@ void cbm_profile_enable(void) {
     cbm_profile_active = true;
 }
 
+bool cbm_profile_is_active(void) {
+    return cbm_profile_active;
+}
+
 void cbm_profile_now(struct timespec *ts) {
     cbm_clock_gettime(CLOCK_MONOTONIC, ts);
 }

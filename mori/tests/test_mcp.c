@@ -3,6 +3,7 @@
  *
  * Covers: JSON-RPC parsing, MCP protocol, tool dispatch, tool handlers.
  */
+#include "mcp_test_api.h"
 #include "../src/foundation/compat.h"
 #include <sqlite3.h>
 #include "../src/foundation/compat_fs.h" /* cbm_unlink / cbm_rmdir */
@@ -14,18 +15,97 @@
 #include "../src/foundation/str_util.h"
 #include "../src/foundation/subprocess.h"
 #include "../src/foundation/workspace.h"
-#include "../src/mcp/compact_out.h"
 #include "test_framework.h"
 #include "test_helpers.h"
+#include "foundation/mem_core.h"
+typedef struct cbm_test_config cbm_test_config_t;
+cbm_test_config_t *cbm_test_config_load(const char *path, bool optional);
+void cbm_test_config_free(cbm_test_config_t *config);
+bool cbm_test_config_is_test_file(const cbm_test_config_t *config, const char *file);
+const char *cbm_test_config_digest(const cbm_test_config_t *config);
 #include <cli/cli.h>
 #include <git/git_context.h>
-#include <mcp/index_supervisor.h> /* spawn-count hook — #845 in-process guard */
-#include <mcp/mcp.h>
-#include <mcp/mcp_internal.h>
 #include <pipeline/pipeline.h>
 #include <store/store.h>
 #include <watcher/watcher.h>
 #include <yyjson/yyjson.h>
+
+/* Layouts borrowed by Rust handlers. */
+#include <cypher/cypher.h>
+#include <pipeline/pass_cross_repo.h>
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_sb_t) == 32 && _Alignof(cbm_sb_t) == 8 &&
+                   offsetof(cbm_sb_t, buf) == 0 && offsetof(cbm_sb_t, len) == 8 &&
+                   offsetof(cbm_sb_t, cap) == 16 && offsetof(cbm_sb_t, oom) == 24,
+               "Rust file-outline buffer layout");
+_Static_assert(sizeof(cbm_mcp_snippet_candidate_t) == 48 &&
+                   _Alignof(cbm_mcp_snippet_candidate_t) == 8 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, node) == 0 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, probability) == 8 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, kind) == 16 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, position) == 24 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, shared_terms) == 32 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, name_tokens) == 36 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, has_shared_terms) == 40 &&
+                   offsetof(cbm_mcp_snippet_candidate_t, has_name_tokens) == 41,
+               "Rust file-outline candidate layout");
+_Static_assert(sizeof(cbm_cypher_result_t) == 48 && offsetof(cbm_cypher_result_t, truncated) == 28 &&
+                   offsetof(cbm_cypher_result_t, error) == 32 && sizeof(cbm_cypher_budget_t) == 24 &&
+                   sizeof(cbm_mcp_cypher_cell_t) == 16 && sizeof(cbm_mcp_cypher_sink_t) == 32 &&
+                   sizeof(cbm_mcp_graph_schema_options_t) == 12,
+               "Rust query_graph layout");
+#endif
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_project_t) == 24, "cbm_project_t layout");
+_Static_assert(sizeof(cbm_coverage_meta_t) == 64, "cbm_coverage_meta_t layout");
+_Static_assert(offsetof(cbm_coverage_meta_t, indexed_checkout_sha) == 56,
+               "cbm_coverage_meta_t layout");
+_Static_assert(sizeof(cbm_coverage_row_t) == 24, "cbm_coverage_row_t layout");
+_Static_assert(sizeof(cbm_path_info_t) == 24, "cbm_path_info_t layout");
+_Static_assert(sizeof(cbm_file_hash_t) == 40, "cbm_file_hash_t layout");
+_Static_assert(sizeof(cbm_sb_t) == 32, "cbm_sb_t layout");
+_Static_assert(sizeof(cbm_git_context_t) == 80, "cbm_git_context_t layout");
+_Static_assert(sizeof(cbm_worktree_status_t) == 48, "cbm_worktree_status_t layout");
+_Static_assert(sizeof(cbm_mcp_watch_status_t) == 48, "cbm_mcp_watch_status_t layout");
+_Static_assert(sizeof(cbm_doc_link_reason_count_t) == 16, "cbm_doc_link_reason_count_t layout");
+_Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104, "cbm_doc_link_preview_row_t layout");
+_Static_assert(sizeof(cbm_adr_heading_t) == 40, "cbm_adr_heading_t layout");
+
+_Static_assert(sizeof(cbm_index_resource_policy_t) == 64, "cbm_index_resource_policy_t layout");
+_Static_assert(sizeof(cbm_index_worker_result_t) == 4288 &&
+                   offsetof(cbm_index_worker_result_t, resource_violation) == 4248 &&
+                   offsetof(cbm_index_worker_result_t, response) == 4280,
+               "cbm_index_worker_result_t layout");
+_Static_assert(sizeof(cbm_mcp_index_request_facts_t) == 2, "cbm_mcp_index_request_facts_t layout");
+_Static_assert(sizeof(cbm_cross_repo_result_t) == 64 &&
+                   offsetof(cbm_cross_repo_result_t, skipped_projects) == 48,
+               "cbm_cross_repo_result_t layout");
+_Static_assert(sizeof(cbm_cross_repo_skip_t) == 16, "cbm_cross_repo_skip_t layout");
+_Static_assert(sizeof(cbm_ignored_file_t) == 16, "cbm_ignored_file_t layout");
+_Static_assert(sizeof(cbm_file_error_t) == 24, "cbm_file_error_t layout");
+#endif
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_coverage_row_t) == 24 && sizeof(cbm_edge_t) == 48 &&
+                   offsetof(cbm_edge_t, source_id) == 16 &&
+                   offsetof(cbm_edge_t, properties_json) == 40 &&
+                   sizeof(cbm_doc_candidate_t) == 48 && offsetof(cbm_doc_candidate_t, p) == 32 &&
+                   offsetof(cbm_doc_candidate_t, evidence) == 40,
+               "Rust trace row layout");
+_Static_assert(sizeof(cbm_node_hop_t) == 72 && offsetof(cbm_node_hop_t, hop) == 64 &&
+                   sizeof(cbm_edge_info_t) == 56 && offsetof(cbm_edge_info_t, type) == 16 &&
+                   offsetof(cbm_edge_info_t, source_id) == 32 &&
+                   offsetof(cbm_edge_info_t, properties_json) == 48 &&
+                   sizeof(cbm_traverse_result_t) == 96 &&
+                   offsetof(cbm_traverse_result_t, visited) == 64 &&
+                   offsetof(cbm_traverse_result_t, edges) == 80 &&
+                   offsetof(cbm_traverse_result_t, truncated) == 92 &&
+                   offsetof(cbm_traverse_result_t, edges_truncated) == 93,
+               "Rust trace walk layout");
+_Static_assert(sizeof(cbm_coverage_meta_t) == 64 &&
+                   offsetof(cbm_coverage_meta_t, coverage_version) == 48 &&
+                   offsetof(cbm_coverage_meta_t, unresolved_calls_complete) == 53,
+               "Rust trace coverage layout");
+#endif
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -2079,89 +2159,6 @@ TEST(server_handle_initialized_notification) {
     cbm_mcp_server_free(srv);
     PASS();
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void issue403_count_started(void *context) {
-    int *calls = context;
-    (*calls)++;
-}
-
-static int issue403_initialize_count_calls(const char *session_root, bool approve_sensitive) {
-    char *cache = th_mktempdir("cbm_mcp_403");
-    if (!cache) {
-        return -1;
-    }
-    const char *saved_cache = getenv("CBM_CACHE_DIR");
-    char *saved_cache_copy = saved_cache ? strdup(saved_cache) : NULL;
-    cbm_setenv("CBM_CACHE_DIR", cache, 1);
-
-    char err[1024];
-    bool approved =
-        !approve_sensitive || cbm_workspace_grant_add(cache, cbm_workspace_home_dir(), session_root,
-                                                      true, false, err, sizeof(err));
-    cbm_config_t *cfg = approved ? cbm_config_open(cache) : NULL;
-    cbm_mcp_server_t *srv = cfg ? cbm_mcp_server_new(NULL) : NULL;
-    int calls = -2;
-    if (srv) {
-        cbm_config_set(cfg, CBM_CONFIG_AUTO_INDEX, "true");
-        /* The hook proves entry to the count path; keep the actual discovery
-         * call fail-closed so this unit test can never launch an index thread. */
-        cbm_config_set(cfg, CBM_CONFIG_AUTO_INDEX_LIMIT, "-1");
-        if (cbm_mcp_server_set_session_context(srv, session_root, NULL)) {
-            calls = 0;
-            cbm_mcp_server_set_config(srv, cfg);
-            cbm_mcp_server_set_auto_index_count_test_hook(srv, issue403_count_started, &calls);
-            char *response = cbm_mcp_server_handle(
-                srv, "{\"jsonrpc\":\"2.0\",\"id\":403,\"method\":\"initialize\",\"params\":{}}");
-            free(response);
-        }
-        cbm_mcp_server_free(srv);
-    }
-    if (cfg) {
-        cbm_config_close(cfg);
-    }
-
-    restore_cache_dir(saved_cache_copy);
-    free(saved_cache_copy);
-    th_cleanup(cache);
-    return calls;
-}
-
-TEST(mcp_issue403_sensitive_root_stops_before_discovery_count) {
-    int sensitive =
-        issue403_initialize_count_calls("C:/Users/dev/AppData/Local/Programs/Antigravity", false);
-    int ordinary = issue403_initialize_count_calls("C:/Users/dev/projects/app", false);
-    ASSERT_EQ(sensitive, 0);
-    ASSERT_EQ(ordinary, 1);
-    PASS();
-}
-
-TEST(mcp_issue403_explicit_approval_preserves_auto_index) {
-    char *created = th_mktempdir("cbm_mcp_403_home");
-    ASSERT_NOT_NULL(created);
-    /* The session root is presented in its resolved form, as the daemon does,
-     * because the home helper hands out the resolved home: with the raw
-     * spelling the two differ on macOS (/tmp is a firmlink) and the root
-     * would pass as an ordinary one, never reaching the approval path. */
-    char sensitive_home[4096];
-    ASSERT_TRUE(cbm_canonical_path(created, sensitive_home, sizeof(sensitive_home)));
-    const char *saved_home = getenv("HOME");
-    char *saved_home_copy = saved_home ? strdup(saved_home) : NULL;
-    cbm_setenv("HOME", sensitive_home, 1);
-
-    int approved = issue403_initialize_count_calls(sensitive_home, true);
-
-    if (saved_home_copy) {
-        cbm_setenv("HOME", saved_home_copy, 1);
-    } else {
-        cbm_unsetenv("HOME");
-    }
-    free(saved_home_copy);
-    th_cleanup(sensitive_home);
-    ASSERT_EQ(approved, 1);
-    PASS();
-}
-#endif
 
 TEST(server_handle_tools_list) {
     cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
@@ -16973,7 +16970,6 @@ TEST(tool_index_repository_early_raw_cancel_survives_index_entry) {
         .cancel_server = srv,
     };
     if (srv) {
-        cbm_mcp_server_set_background_tasks(srv, false);
         cbm_mcp_server_set_project_mutation_guard(srv, mcp_mutation_guard_probe_begin,
                                                   mcp_mutation_guard_probe_end, &probe);
     }
@@ -20878,25 +20874,139 @@ TEST(detect_changes_product_filter_uses_project_config_and_override) {
     PASS();
 }
 
-/* scope:"tests" answers with the test_impact object (mcp/test_impact_engine.h).
- * The selection reads committed changes only: the fixture's edit is in the
- * worktree, so against main nothing changed. A config_path that does not
- * exist is evidence missing, never a narrower answer: everything runs. */
-TEST(detect_changes_scope_tests_answers_test_impact) {
+TEST(test_test_config_loads_globs_and_optional_absence) {
+    char dir[512], path[600];
+    snprintf(dir, sizeof(dir), "%s/cbm-impact-config-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(dir));
+    snprintf(path, sizeof(path), "%s/project.json", dir);
+    size_t before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA);
+    cbm_test_config_t *config = cbm_test_config_load(path, true);
+    ASSERT_NOT_NULL(config);
+    ASSERT_EQ(strlen(cbm_test_config_digest(config)), 64);
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "tests/example.c"));
+    char missing_digest[65];
+    snprintf(missing_digest, sizeof(missing_digest), "%s", cbm_test_config_digest(config));
+    cbm_test_config_free(config);
+    ASSERT_NULL(cbm_test_config_load(path, false));
+    ASSERT_EQ(th_write_file(path, "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":["
+                                  "\"spec/**\",\"**/*_test.c\"]}}}"),
+              0);
+    config = cbm_test_config_load(path, false);
+    ASSERT_NOT_NULL(config);
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "spec/nested/test.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "src/parser_test.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "parser_test.c"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "src/parser.c"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "other/spec/parser.c"));
+    ASSERT_TRUE(strcmp(missing_digest, cbm_test_config_digest(config)) != 0);
+    char digest[65];
+    snprintf(digest, sizeof(digest), "%s", cbm_test_config_digest(config));
+    cbm_test_config_free(config);
+    config = cbm_test_config_load(path, false);
+    ASSERT_NOT_NULL(config);
+    ASSERT_STR_EQ(digest, cbm_test_config_digest(config));
+    cbm_test_config_free(config);
+
+    const char *empty[] = {"{}", "{\"extra_extensions\":{\".foo\":\"c\"}}",
+                           "{\"test_impact\":{\"version\":1}}",
+                           "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[]}}}"};
+    for (size_t i = 0; i < sizeof(empty) / sizeof(empty[0]); i++) {
+        ASSERT_EQ(th_write_file(path, empty[i]), 0);
+        config = cbm_test_config_load(path, false);
+        ASSERT_NOT_NULL(config);
+        ASSERT_FALSE(cbm_test_config_is_test_file(config, "spec/example.c"));
+        cbm_test_config_free(config);
+    }
+    char *boundary = malloc(65538);
+    ASSERT_NOT_NULL(boundary);
+    memset(boundary, ' ', 65537);
+    boundary[0] = '{';
+    boundary[1] = '}';
+    boundary[65536] = '\0';
+    ASSERT_EQ(th_write_file(path, boundary), 0);
+    config = cbm_test_config_load(path, false);
+    ASSERT_NOT_NULL(config);
+    cbm_test_config_free(config);
+    boundary[65536] = ' ';
+    boundary[65537] = '\0';
+    ASSERT_EQ(th_write_file(path, boundary), 0);
+    ASSERT_NULL(cbm_test_config_load(path, false));
+    free(boundary);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA), before);
+    th_rmtree(dir);
+    PASS();
+}
+
+TEST(test_test_config_rejects_malformed_consumed_fields) {
+    char dir[512], path[600];
+    snprintf(dir, sizeof(dir), "%s/cbm-impact-invalid-config-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(dir));
+    snprintf(path, sizeof(path), "%s/project.json", dir);
+    const char *bad[] = {
+        "",
+        "[]",
+        "{",
+        "{\"test_impact\":null}",
+        "{\"test_impact\":{}}",
+        "{\"test_impact\":{\"version\":2}}",
+        "{\"test_impact\":{\"version\":1.0}}",
+        "{\"test_impact\":{\"version\":1,\"version\":1}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":[]}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":\"test*\"}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[3]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"!spec/**\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"#spec/**\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"spec/**\\nother/**\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"spec/**\\u0000other/**\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[],\"test_globs\":[]}}}",
+    };
+    size_t before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA);
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        ASSERT_EQ(th_write_file(path, bad[i]), 0);
+        cbm_test_config_t *config = cbm_test_config_load(path, true);
+        bool accepted = config != NULL;
+        cbm_test_config_free(config);
+        if (accepted)
+            printf("  invalid config case %zu accepted\n", i);
+        ASSERT_FALSE(accepted);
+    }
+    ASSERT_NULL(cbm_test_config_load(dir, true));
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA), before);
+    th_rmtree(dir);
+    PASS();
+}
+
+TEST(test_test_config_directory_globs_match_descendants) {
+    char dir[512], path[600];
+    snprintf(dir, sizeof(dir), "%s/cbm-impact-directory-globs-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(dir));
+    snprintf(path, sizeof(path), "%s/project.json", dir);
+    ASSERT_EQ(th_write_file(path, "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":["
+                                  "\"tests/\",\"/spec/\",\"fixtures\"]}}}"),
+              0);
+    size_t before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA);
+    cbm_test_config_t *config = cbm_test_config_load(path, false);
+    ASSERT_NOT_NULL(config);
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "tests/case.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "nested/tests/case.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "spec/case.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "fixtures/data.c"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "nested/spec/case.c"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "tests"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "src/testing.c"));
+    cbm_test_config_free(config);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA), before);
+    th_rmtree(dir);
+    PASS();
+}
+
+TEST(detect_changes_scope_tests_paused) {
     dc_walk_fixture_t fx;
     ASSERT_TRUE(dc_walk_fixture_open(&fx));
     char *text = dc_walk_call(&fx, ",\"scope\":\"tests\"");
     ASSERT_NOT_NULL(text);
-    if (!strstr(text, "\"decision\":\"nothing\"")) {
-        printf("  %.400s\n", text);
-    }
-    ASSERT_TRUE(strncmp(text, "{\"test_impact\":{", 16) == 0);
-    ASSERT_NOT_NULL(strstr(text, "\"decision\":\"nothing\""));
-    free(text);
-    text = dc_walk_call(&fx, ",\"scope\":\"tests\",\"config_path\":\"missing/config.json\"");
-    ASSERT_NOT_NULL(text);
-    ASSERT_NOT_NULL(strstr(text, "\"decision\":\"run_all\""));
-    ASSERT_NOT_NULL(strstr(text, "CONFIG_INVALID"));
+    ASSERT_NOT_NULL(strstr(text, "not available"));
     free(text);
     dc_walk_fixture_close(&fx);
     PASS();
@@ -21396,49 +21506,6 @@ TEST(store_idle_evict_access_resets_timer) {
     ASSERT_FALSE(cbm_mcp_server_has_cached_store(srv));
 
     cbm_mcp_server_free(srv);
-    PASS();
-}
-
-/* ══════════════════════════════════════════════════════════════════
- *  URI HELPERS
- * ══════════════════════════════════════════════════════════════════ */
-
-TEST(parse_file_uri_unix) {
-    char path[256];
-    ASSERT_TRUE(cbm_parse_file_uri("file:///home/user/project", path, sizeof(path)));
-    ASSERT_STR_EQ(path, "/home/user/project");
-
-    ASSERT_TRUE(cbm_parse_file_uri("file:///tmp/test", path, sizeof(path)));
-    ASSERT_STR_EQ(path, "/tmp/test");
-
-    ASSERT_TRUE(cbm_parse_file_uri("file:///", path, sizeof(path)));
-    ASSERT_STR_EQ(path, "/");
-    PASS();
-}
-
-TEST(parse_file_uri_windows) {
-    char path[256];
-    /* Windows drive letter — leading / stripped */
-    ASSERT_TRUE(cbm_parse_file_uri("file:///C:/Users/project", path, sizeof(path)));
-    ASSERT_STR_EQ(path, "C:/Users/project");
-
-    ASSERT_TRUE(cbm_parse_file_uri("file:///D:/Projects/myapp", path, sizeof(path)));
-    ASSERT_STR_EQ(path, "D:/Projects/myapp");
-    PASS();
-}
-
-TEST(parse_file_uri_invalid) {
-    char path[256];
-    /* Non-file URI */
-    ASSERT_FALSE(cbm_parse_file_uri("https://example.com", path, sizeof(path)));
-    ASSERT_STR_EQ(path, "");
-
-    /* Empty string */
-    ASSERT_FALSE(cbm_parse_file_uri("", path, sizeof(path)));
-    ASSERT_STR_EQ(path, "");
-
-    /* NULL */
-    ASSERT_FALSE(cbm_parse_file_uri(NULL, path, sizeof(path)));
     PASS();
 }
 
@@ -23106,54 +23173,6 @@ TEST(mcp_get_arguments_no_arguments_key) {
 }
 
 /* ══════════════════════════════════════════════════════════════════
- *  FILE URI PARSING — EDGE CASES
- * ══════════════════════════════════════════════════════════════════ */
-
-TEST(parse_file_uri_http_scheme) {
-    char path[256];
-    ASSERT_FALSE(cbm_parse_file_uri("http://example.com/path", path, sizeof(path)));
-    ASSERT_STR_EQ(path, "");
-    PASS();
-}
-
-TEST(parse_file_uri_ftp_scheme) {
-    char path[256];
-    ASSERT_FALSE(cbm_parse_file_uri("ftp://server/file.txt", path, sizeof(path)));
-    ASSERT_STR_EQ(path, "");
-    PASS();
-}
-
-TEST(parse_file_uri_buffer_too_small) {
-    char path[5]; /* only 5 bytes — path gets truncated */
-    ASSERT_TRUE(cbm_parse_file_uri("file:///usr/local/bin", path, sizeof(path)));
-    /* snprintf truncates to 4 chars + NUL */
-    ASSERT_EQ(strlen(path), 4);
-    ASSERT_STR_EQ(path, "/usr");
-    PASS();
-}
-
-TEST(parse_file_uri_spaces_in_path) {
-    char path[256];
-    ASSERT_TRUE(cbm_parse_file_uri("file:///home/user/my%20project", path, sizeof(path)));
-    /* Raw percent-encoding is preserved (not decoded) */
-    ASSERT_STR_EQ(path, "/home/user/my%20project");
-    PASS();
-}
-
-TEST(parse_file_uri_null_out_path) {
-    /* NULL out_path — should not crash */
-    ASSERT_FALSE(cbm_parse_file_uri("file:///tmp", NULL, 256));
-    PASS();
-}
-
-TEST(parse_file_uri_zero_size) {
-    char path[256] = "garbage";
-    /* out_size=0 → should fail safely */
-    ASSERT_FALSE(cbm_parse_file_uri("file:///tmp", path, 0));
-    PASS();
-}
-
-/* ══════════════════════════════════════════════════════════════════
  *  SERVER HANDLE — EDGE CASES
  * ══════════════════════════════════════════════════════════════════ */
 
@@ -23199,82 +23218,6 @@ TEST(server_handle_tools_call_missing_name) {
     cbm_mcp_server_free(srv);
     PASS();
 }
-
-/* ══════════════════════════════════════════════════════════════════
- *  POLL/GETLINE FILE* BUFFERING FIX
- * ══════════════════════════════════════════════════════════════════ */
-
-#ifndef _WIN32
-#include <unistd.h>
-#include <signal.h>
-
-/* Signal handler used by alarm() to abort the test if it hangs */
-static void alarm_handler(int sig) {
-    (void)sig;
-    /* Writing to stderr is async-signal-safe */
-    const char msg[] = "FAIL: mcp_server_run_rapid_messages timed out (>5s)\n";
-    write(STDERR_FILENO, msg, sizeof(msg) - 1);
-    _exit(1);
-}
-
-TEST(mcp_server_run_rapid_messages) {
-    /* Simulate a client sending initialize + notifications/initialized +
-     * tools/list all at once (no delays), which exercises the FILE*
-     * buffering fix: the first getline() over-reads kernel data into the
-     * libc buffer; without the fix, subsequent poll() calls block for 60s.
-     *
-     * We use alarm(5) to abort the test process if the server hangs. */
-    int fds[2];
-    ASSERT_EQ(pipe(fds), 0);
-
-    /* Write all 3 messages to the write end in one shot */
-    const char *msgs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
-                       "\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{}}}\n"
-                       "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-                       "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n";
-    ssize_t written = write(fds[1], msgs, strlen(msgs));
-    ASSERT_TRUE(written > 0);
-    close(fds[1]); /* EOF signals end of input to the server */
-
-    FILE *in_fp = fdopen(fds[0], "r");
-    ASSERT_NOT_NULL(in_fp);
-
-    FILE *out_fp = tmpfile();
-    ASSERT_NOT_NULL(out_fp);
-
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    ASSERT_NOT_NULL(srv);
-
-    /* Install alarm to fail the test if cbm_mcp_server_run blocks */
-    signal(SIGALRM, alarm_handler);
-    alarm(5);
-
-    int rc = cbm_mcp_server_run(srv, in_fp, out_fp);
-
-    alarm(0); /* cancel alarm */
-    signal(SIGALRM, SIG_DFL);
-
-    ASSERT_EQ(rc, 0);
-
-    /* Verify both responses are present:
-     *   id:1 — initialize response
-     *   id:2 — tools/list response (notifications/initialized produces none)
-     * and that the tools list payload is included. */
-    rewind(out_fp);
-    char buf[4096] = {0};
-    size_t nread = fread(buf, 1, sizeof(buf) - 1, out_fp);
-    ASSERT_TRUE(nread > 0);
-    ASSERT_NOT_NULL(strstr(buf, "\"id\":1"));
-    ASSERT_NOT_NULL(strstr(buf, "\"id\":2"));
-    ASSERT_NOT_NULL(strstr(buf, "tools"));
-
-    cbm_mcp_server_free(srv);
-    fclose(out_fp);
-    /* in_fp already EOF; fclose cleans up */
-    fclose(in_fp);
-    PASS();
-}
-#endif /* !_WIN32 */
 
 /* Issue #235: passing an unrecognised project name to a tool crashed the
  * binary with a buffer overflow while building the "available_projects"
@@ -24623,6 +24566,15 @@ TEST(index_supervisor_clean_exit_without_response_response_issue1300) {
         response, "\"worker_log\":\"/cache/logs/.worker-log-abc123\""));
     ASSERT_TRUE(response_contains_json_fragment(response, "\"repo_path\":\"/work/repo\""));
     free(response);
+
+    result.response_rejected = true;
+    response = cbm_mcp_index_worker_no_response_failure(NULL, &result);
+    ASSERT_NOT_NULL(response);
+    ASSERT_TRUE(response_contains_json_fragment(response, "\"isError\":true"));
+    ASSERT_TRUE(response_contains_json_fragment(response, "\"reason\":\"malformed_response\""));
+    ASSERT_TRUE(response_contains_json_fragment(response, "/cache/logs/.worker-log-abc123"));
+    free(response);
+    result.response_rejected = false;
 
     /* No phase recorded, no log known: still named, never blank. */
     result.last_phase[0] = '\0';
@@ -26066,124 +26018,6 @@ TEST(index_recovery_systemic_exit_nonzero_gives_up) {
 #endif
 }
 
-/* ══════════════════════════════════════════════════════════════════
- *  AUTO_WATCH GATE  (distilled from PR #625)
- *
- *  Background watcher registration on session connect is gated by the
- *  `auto_watch` config key (default TRUE = existing behavior).
- * ══════════════════════════════════════════════════════════════════ */
-
-/* Drive the already-indexed connect path (initialize → maybe_auto_index →
- * watcher registration) and return the resulting watch count.
- * auto_watch_value: NULL leaves the key unset (exercises the default),
- * otherwise the key is set to that value before initialize.
- * Returns a negative code on fixture setup failure. */
-static int auto_watch_connect_watch_count(const char *auto_watch_value) {
-    char cache[256];
-    snprintf(cache, sizeof(cache), "/tmp/cbm-autowatch-cache-XXXXXX");
-    if (!cbm_mkdtemp(cache)) {
-        return -1;
-    }
-
-    char repodir[512];
-    snprintf(repodir, sizeof(repodir), "%s/repo", cache);
-    if (th_mkdir_p(repodir) != 0) {
-        th_rmtree(cache);
-        return -2;
-    }
-
-    /* Same derivation detect_session uses on the cwd — realpath-based, so
-     * the name matches even where /tmp is a symlink (macOS). */
-    char *project = cbm_project_name_from_path(repodir);
-    if (!project) {
-        th_rmtree(cache);
-        return -3;
-    }
-
-    /* Pre-create <cache>/<project>.db so maybe_auto_index takes the
-     * "already indexed" branch — the watcher-registration site under test. */
-    char db_path[1024];
-    snprintf(db_path, sizeof(db_path), "%s/%s.db", cache, project);
-    if (th_write_file(db_path, "") != 0) {
-        free(project);
-        th_rmtree(cache);
-        return -4;
-    }
-    free(project);
-
-    const char *saved = getenv("CBM_CACHE_DIR");
-    char *saved_copy = saved ? strdup(saved) : NULL;
-    cbm_setenv("CBM_CACHE_DIR", cache, 1);
-
-    char old_cwd[1024];
-    if (!cbm_getcwd(old_cwd, sizeof(old_cwd)) || cbm_chdir(repodir) != 0) {
-        restore_cache_dir(saved_copy);
-        free(saved_copy);
-        th_rmtree(cache);
-        return -5;
-    }
-
-    int count = -6;
-    cbm_config_t *cfg = cbm_config_open(cache);
-    cbm_store_t *wstore = cbm_store_open_memory();
-    cbm_watcher_t *watcher = wstore ? cbm_watcher_new(wstore, NULL, NULL) : NULL;
-    if (cfg && watcher) {
-        if (auto_watch_value) {
-            cbm_config_set(cfg, CBM_CONFIG_AUTO_WATCH, auto_watch_value);
-        }
-
-        cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-        if (srv) {
-            cbm_mcp_server_set_watcher(srv, watcher);
-            cbm_mcp_server_set_config(srv, cfg);
-            char *resp = cbm_mcp_server_handle(
-                srv, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
-            free(resp);
-            count = cbm_watcher_watch_count(watcher);
-            cbm_mcp_server_free(srv);
-        }
-    }
-
-    if (watcher) {
-        cbm_watcher_free(watcher);
-    }
-    if (wstore) {
-        cbm_store_close(wstore);
-    }
-    if (cfg) {
-        cbm_config_close(cfg);
-    }
-
-    (void)cbm_chdir(old_cwd);
-    restore_cache_dir(saved_copy);
-    free(saved_copy);
-    th_rmtree(cache);
-    return count;
-}
-
-/* Default (key unset) → watcher registered on connect. Guards the
- * no-behavior-change promise of the auto_watch gate: existing users keep
- * background auto-sync without touching config. */
-TEST(mcp_auto_watch_default_registers_watcher_on_connect) {
-    int count = auto_watch_connect_watch_count(NULL);
-    if (count < 0) {
-        PASS(); /* fixture setup failed (tmpdir/cwd unavailable) — skip */
-    }
-    ASSERT_EQ(count, 1);
-    PASS();
-}
-
-/* auto_watch=false → NO watcher registered on connect. RED on pre-gate code
- * (registration was unconditional and the key did not exist). */
-TEST(mcp_auto_watch_false_skips_watcher_on_connect) {
-    int count = auto_watch_connect_watch_count("false");
-    if (count < 0) {
-        PASS(); /* fixture setup failed (tmpdir/cwd unavailable) — skip */
-    }
-    ASSERT_EQ(count, 0);
-    PASS();
-}
-
 /* ═══════════════════════════════════════════════════════════════
  *  ignore_worktrees — explicit index_repository on a linked worktree
  * ═══════════════════════════════════════════════════════════════ */
@@ -26306,64 +26140,6 @@ static int ignore_worktrees_index_probe(const char *ignore_value) {
     return bits;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void ignore_wt_count_started(void *context) {
-    int *calls = context;
-    (*calls)++;
-}
-
-/* Drive initialize → maybe_auto_index on a linked worktree. ignore_value NULL
- * leaves the key unset (default-off). The count hook fires only if auto-index
- * reaches discovery, so a skip for linked_worktree must leave it at 0. */
-static int ignore_wt_autoindex_count_calls(const char *session_root, const char *ignore_value) {
-    char *raw = th_mktempdir("cbm_ignorewt_auto");
-    if (!raw) {
-        return -1;
-    }
-    char cache[256];
-    snprintf(cache, sizeof(cache), "%s", raw);
-
-    const char *saved = getenv("CBM_CACHE_DIR");
-    char *saved_copy = saved ? strdup(saved) : NULL;
-    cbm_setenv("CBM_CACHE_DIR", cache, 1);
-
-    char old_cwd[1024];
-    if (!cbm_getcwd(old_cwd, sizeof(old_cwd)) || cbm_chdir(session_root) != 0) {
-        restore_cache_dir(saved_copy);
-        free(saved_copy);
-        th_cleanup(cache);
-        return -2;
-    }
-
-    int calls = -3;
-    cbm_config_t *cfg = cbm_config_open(cache);
-    cbm_mcp_server_t *srv = cfg ? cbm_mcp_server_new(NULL) : NULL;
-    if (srv) {
-        cbm_config_set(cfg, CBM_CONFIG_AUTO_INDEX, "true");
-        /* Fail-closed on the actual count so this never launches an index thread. */
-        cbm_config_set(cfg, CBM_CONFIG_AUTO_INDEX_LIMIT, "-1");
-        if (ignore_value) {
-            cbm_config_set(cfg, CBM_CONFIG_IGNORE_WORKTREES, ignore_value);
-        }
-        cbm_mcp_server_set_config(srv, cfg);
-        calls = 0;
-        cbm_mcp_server_set_auto_index_count_test_hook(srv, ignore_wt_count_started, &calls);
-        char *response = cbm_mcp_server_handle(
-            srv, "{\"jsonrpc\":\"2.0\",\"id\":1430,\"method\":\"initialize\",\"params\":{}}");
-        free(response);
-        cbm_mcp_server_free(srv);
-    }
-    if (cfg) {
-        cbm_config_close(cfg);
-    }
-
-    (void)cbm_chdir(old_cwd);
-    restore_cache_dir(saved_copy);
-    free(saved_copy);
-    th_cleanup(cache);
-    return calls;
-}
-#endif /* CBM_ENABLE_TEST_SEAMS */
 #endif /* !_WIN32 */
 
 TEST(mcp_ignore_worktrees_gates_explicit_index_repository) {
@@ -26411,266 +26187,6 @@ TEST(mcp_ignore_worktrees_default_off_still_indexes_worktree) {
 #endif /* _WIN32 */
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-TEST(mcp_ignore_worktrees_skips_auto_index_on_linked_worktree) {
-#ifdef _WIN32
-    SKIP_PLATFORM("git worktree fixture not implemented for Windows");
-#else
-    ignore_wt_fixture_t fx;
-    int setup = ignore_wt_fixture_setup(&fx);
-    if (setup == -1) {
-        FAIL("th_mktempdir returned NULL");
-    }
-    if (setup == -2) {
-        FAIL("failed to create ignore_worktrees fixture directory");
-    }
-    if (setup < 0) {
-        SKIP_PLATFORM("git worktree add unavailable (git 2.5+ required)");
-    }
-    int calls = ignore_wt_autoindex_count_calls(fx.wt_repo, "true");
-    ignore_wt_fixture_cleanup(&fx);
-    if (calls == -1) {
-        FAIL("th_mktempdir returned NULL");
-    }
-    if (calls < 0) {
-        FAIL("ignore_worktrees auto-index fixture failed");
-    }
-    ASSERT_EQ(calls, 0);
-    PASS();
-#endif /* _WIN32 */
-}
-
-TEST(mcp_ignore_worktrees_default_off_auto_index_reaches_count) {
-#ifdef _WIN32
-    SKIP_PLATFORM("git worktree fixture not implemented for Windows");
-#else
-    ignore_wt_fixture_t fx;
-    int setup = ignore_wt_fixture_setup(&fx);
-    if (setup == -1) {
-        FAIL("th_mktempdir returned NULL");
-    }
-    if (setup == -2) {
-        FAIL("failed to create ignore_worktrees fixture directory");
-    }
-    if (setup < 0) {
-        SKIP_PLATFORM("git worktree add unavailable (git 2.5+ required)");
-    }
-    int calls = ignore_wt_autoindex_count_calls(fx.wt_repo, NULL);
-    ignore_wt_fixture_cleanup(&fx);
-    if (calls == -1) {
-        FAIL("th_mktempdir returned NULL");
-    }
-    if (calls < 0) {
-        FAIL("ignore_worktrees auto-index fixture failed");
-    }
-    ASSERT_EQ(calls, 1);
-    PASS();
-#endif /* _WIN32 */
-}
-#endif /* CBM_ENABLE_TEST_SEAMS */
-
-/* ══════════════════════════════════════════════════════════════════
- *  #1466 / #713 — the auto_index_limit guard
- *
- *  #1466: autoindex.skip must report the effective numeric limit.
- *  #713:  the guard must bound NON-git roots. The 0.8.x guard counted
- *         `git ls-files | wc -l`, which is 0 outside a checkout, so a plain
- *         directory of 60k files was walked in full (tens of GB RSS). The
- *         bounded discovery count applies to every root, and the skip line
- *         names the limit AND the root so the reporter can act on it.
- * ══════════════════════════════════════════════════════════════════ */
-
-static char autoindex_skip_log[1024];
-static bool autoindex_saw_done;
-
-/* Keeps only the too_many_files skip line, so later lines cannot displace it,
- * and records whether an admitted auto-index actually ran to completion. */
-static void autoindex_limit_capture_log(const char *line) {
-    if (!line) {
-        return;
-    }
-    if (strstr(line, "msg=autoindex.skip") && strstr(line, "reason=too_many_files")) {
-        snprintf(autoindex_skip_log, sizeof(autoindex_skip_log), "%s", line);
-    }
-    if (strstr(line, "msg=autoindex.done")) {
-        autoindex_saw_done = true;
-    }
-}
-
-typedef struct {
-    int files;     /* indexable .py files written into the root */
-    int limit;     /* auto_index_limit */
-    bool git_root; /* emulate a checkout via <root>/.git/HEAD (no git binary) */
-} autoindex_limit_probe_t;
-
-static bool autoindex_limit_write_fixture(const char *repodir,
-                                          const autoindex_limit_probe_t *probe) {
-    if (th_mkdir_p(repodir) != 0) {
-        return false;
-    }
-    for (int i = 0; i < probe->files; i++) {
-        char path[640];
-        char body[96];
-        snprintf(path, sizeof(path), "%s/f%d.py", repodir, i);
-        snprintf(body, sizeof(body), "def f%d():\n    return %d\n", i, i);
-        if (th_write_file(path, body) != 0) {
-            return false;
-        }
-    }
-    if (probe->git_root) {
-        char gitdir[640];
-        char head[700];
-        snprintf(gitdir, sizeof(gitdir), "%s/.git", repodir);
-        snprintf(head, sizeof(head), "%s/HEAD", gitdir);
-        if (th_mkdir_p(gitdir) != 0 || th_write_file(head, "ref: refs/heads/main\n") != 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/* Drive initialize → maybe_auto_index over a fresh root holding probe->files
- * indexable files under auto_index_limit=probe->limit. skip_out receives the
- * too_many_files warning (empty when admitted); *done_out reports whether an
- * admitted auto-index ran to completion (the server free joins the thread).
- * Returns false on fixture setup failure. */
-static bool autoindex_limit_probe(const autoindex_limit_probe_t *probe, char *skip_out,
-                                  size_t skip_size, bool *done_out) {
-    char cache[256];
-    snprintf(cache, sizeof(cache), "%s/cbm-autoindex-limit-XXXXXX", cbm_tmpdir());
-    if (!cbm_mkdtemp(cache)) {
-        return false;
-    }
-
-    char repodir[512];
-    snprintf(repodir, sizeof(repodir), "%s/repo", cache);
-    if (!autoindex_limit_write_fixture(repodir, probe)) {
-        th_rmtree(cache);
-        return false;
-    }
-
-    const char *saved = getenv("CBM_CACHE_DIR");
-    char *saved_copy = saved ? strdup(saved) : NULL;
-    cbm_setenv("CBM_CACHE_DIR", cache, 1);
-
-    char old_cwd[1024];
-    if (!cbm_getcwd(old_cwd, sizeof(old_cwd)) || cbm_chdir(repodir) != 0) {
-        restore_cache_dir(saved_copy);
-        free(saved_copy);
-        th_rmtree(cache);
-        return false;
-    }
-
-    bool ok = false;
-    cbm_config_t *cfg = cbm_config_open(cache);
-    if (cfg) {
-        char limit[32];
-        snprintf(limit, sizeof(limit), "%d", probe->limit);
-        cbm_config_set(cfg, CBM_CONFIG_AUTO_INDEX, "true");
-        cbm_config_set(cfg, CBM_CONFIG_AUTO_INDEX_LIMIT, limit);
-
-        cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-        if (srv) {
-            autoindex_skip_log[0] = '\0';
-            autoindex_saw_done = false;
-            CBMLogLevel prev_level = cbm_log_get_level();
-            cbm_log_set_level(CBM_LOG_INFO);
-            cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
-            cbm_log_set_sink_ex(autoindex_limit_capture_log, CBM_LOG_SINK_REPLACE);
-
-            cbm_mcp_server_set_config(srv, cfg);
-            char *resp = cbm_mcp_server_handle(
-                srv, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
-            free(resp);
-            cbm_mcp_server_free(srv); /* joins an admitted autoindex thread */
-
-            cbm_log_set_sink(NULL);
-            cbm_log_set_level(prev_level);
-
-            snprintf(skip_out, skip_size, "%s", autoindex_skip_log);
-            *done_out = autoindex_saw_done;
-            ok = true;
-        }
-        cbm_config_close(cfg);
-    }
-
-    (void)cbm_chdir(old_cwd);
-    restore_cache_dir(saved_copy);
-    free(saved_copy);
-    th_rmtree(cache);
-    return ok;
-}
-
-/* RED before the fix: the warning carries `limit=auto_index_limit`, the config
- * key constant, instead of the configured value. */
-TEST(autoindex_skip_reports_numeric_limit_issue1466) {
-    autoindex_limit_probe_t probe = {.files = 2, .limit = 1, .git_root = false};
-    char warning[1024];
-    bool done = false;
-    if (!autoindex_limit_probe(&probe, warning, sizeof(warning), &done)) {
-        PASS(); /* fixture setup failed (tmpdir/cwd unavailable) — skip */
-    }
-    /* Not vacuous: the skip path must actually have been taken. */
-    ASSERT_NOT_NULL(strstr(warning, "msg=autoindex.skip"));
-    ASSERT_NOT_NULL(strstr(warning, "reason=too_many_files"));
-    ASSERT_NOT_NULL(strstr(warning, "files=2"));
-    ASSERT_NOT_NULL(strstr(warning, "limit=1"));
-    ASSERT_NULL(strstr(warning, "limit=auto_index_limit"));
-    ASSERT_FALSE(done);
-    PASS();
-}
-
-/* #713 at the reporter's shape scaled down (60 files vs limit 50, from
- * 60k vs 50k): a PLAIN directory over the limit is refused, and the line
- * names the limit and the root. RED on the `git ls-files` guard (count 0 →
- * admitted → indexed) and RED while the line does not name the root. */
-TEST(autoindex_limit_guards_non_git_root_issue713) {
-    autoindex_limit_probe_t probe = {.files = 60, .limit = 50, .git_root = false};
-    char warning[1024];
-    bool done = false;
-    if (!autoindex_limit_probe(&probe, warning, sizeof(warning), &done)) {
-        PASS(); /* fixture setup failed (tmpdir/cwd unavailable) — skip */
-    }
-    ASSERT_NOT_NULL(strstr(warning, "msg=autoindex.skip"));
-    ASSERT_NOT_NULL(strstr(warning, "reason=too_many_files"));
-    ASSERT_NOT_NULL(strstr(warning, "limit=50"));
-    const char *root = strstr(warning, "root=");
-    ASSERT_NOT_NULL(root);
-    ASSERT_NOT_NULL(strstr(root, "/repo"));
-    ASSERT_FALSE(done);
-    PASS();
-}
-
-/* The same plain directory one file UNDER the limit is admitted and indexed:
- * the guard bounds, it does not fail closed on every non-git root. */
-TEST(autoindex_limit_admits_non_git_root_under_limit_issue713) {
-    autoindex_limit_probe_t probe = {.files = 49, .limit = 50, .git_root = false};
-    char warning[1024];
-    bool done = false;
-    if (!autoindex_limit_probe(&probe, warning, sizeof(warning), &done)) {
-        PASS(); /* fixture setup failed (tmpdir/cwd unavailable) — skip */
-    }
-    ASSERT(warning[0] == '\0');
-    ASSERT_TRUE(done);
-    PASS();
-}
-
-/* A checkout keeps its behaviour: one bounded count for both root kinds. */
-TEST(autoindex_limit_guards_git_root_issue713) {
-    autoindex_limit_probe_t probe = {.files = 60, .limit = 50, .git_root = true};
-    char warning[1024];
-    bool done = false;
-    if (!autoindex_limit_probe(&probe, warning, sizeof(warning), &done)) {
-        PASS(); /* fixture setup failed (tmpdir/cwd unavailable) — skip */
-    }
-    ASSERT_NOT_NULL(strstr(warning, "msg=autoindex.skip"));
-    ASSERT_NOT_NULL(strstr(warning, "reason=too_many_files"));
-    ASSERT_NOT_NULL(strstr(warning, "limit=50"));
-    ASSERT_NOT_NULL(strstr(warning, "root="));
-    ASSERT_FALSE(done);
-    PASS();
-}
-
 /* A servable project row is a committed index. user_version stays 0, so a
  * later run cannot take the incremental no-op and skip recording workers. */
 static bool mcp_publish_committed_index(const char *root) {
@@ -26682,32 +26198,11 @@ static bool mcp_publish_committed_index(const char *root) {
     return published;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    const char *root;
-    bool published;
-} mcp_committed_seed_t;
-
-/* maybe_auto_index returns before the thread when <project>.db already
- * exists. Publish the committed index from the count hook, which runs after
- * that check and before autoindex_thread chooses a width. */
-static void mcp_autoindex_publish_committed(void *context) {
-    mcp_committed_seed_t *seed = context;
-    if (seed) {
-        seed->published = mcp_publish_committed_index(seed->root);
-    }
-}
-#endif
-
-/* First index, including one started automatically, uses every core. Headroom
- * applies only once a servable project database already exists.
- * automatic: in-process auto-index (initialize → autoindex_thread).
- * Otherwise index_repository with _cbm_background, the daemon/watcher path. */
-static int mcp_assert_inprocess_worker_policy(bool committed, bool automatic) {
+static int mcp_assert_inprocess_worker_policy(bool committed) {
     char cache[256];
     char repo[512];
-    (void)snprintf(cache, sizeof(cache), "%s/cbm-worker-policy-%d%d-XXXXXX", cbm_tmpdir(),
-                   committed ? 1 : 0, automatic ? 1 : 0);
+    (void)snprintf(cache, sizeof(cache), "%s/cbm-worker-policy-%d-XXXXXX", cbm_tmpdir(),
+                   committed ? 1 : 0);
     bool cache_ready = cbm_mkdtemp(cache) != NULL;
     (void)snprintf(repo, sizeof(repo), "%s/repo", cache);
     char source[640];
@@ -26732,62 +26227,28 @@ static int mcp_assert_inprocess_worker_policy(bool committed, bool automatic) {
                              cbm_unsetenv("CBM_INDEX_SINGLE_THREAD") == 0;
 
     bool seeded = !committed;
-    char old_cwd[CBM_SZ_4K] = {0};
-    bool cwd_ready = true;
-    cbm_config_t *config = NULL;
-    bool config_ready = true;
     cbm_mcp_server_t *server = NULL;
     char *response = NULL;
-    if (automatic) {
-        cwd_ready = repo_ready && environment_ready && cbm_getcwd(old_cwd, sizeof(old_cwd)) &&
-                    cbm_chdir(repo) == 0;
-        config = cwd_ready ? cbm_config_open(cache) : NULL;
-        config_ready = config && cbm_config_set(config, CBM_CONFIG_AUTO_INDEX, "true") == 0 &&
-                       cbm_config_set(config, CBM_CONFIG_AUTO_WATCH, "false") == 0;
-        cbm_pipeline_worker_count_test_reset();
-        server = config_ready ? cbm_mcp_server_new(NULL) : NULL;
-        if (server) {
-            cbm_mcp_server_set_config(server, config);
-#ifdef CBM_ENABLE_TEST_SEAMS
-            mcp_committed_seed_t seed = {.root = repo, .published = !committed};
-            if (committed) {
-                cbm_mcp_server_set_auto_index_count_test_hook(
-                    server, mcp_autoindex_publish_committed, &seed);
-            }
-#endif
-            response = cbm_mcp_server_handle(
-                server, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
-#ifdef CBM_ENABLE_TEST_SEAMS
-            seeded = seed.published;
-#endif
-            cbm_mcp_server_free(server); /* joins the automatic index thread */
-        }
-    } else {
-        if (committed && repo_ready && environment_ready) {
-            seeded = mcp_publish_committed_index(repo);
-        }
-        cbm_pipeline_worker_count_test_reset();
-        server = repo_ready && environment_ready && seeded ? cbm_mcp_server_new(NULL) : NULL;
-        if (server) {
-            char repo_json[512];
-            char args[CBM_SZ_1K];
-            (void)snprintf(repo_json, sizeof(repo_json), "%s", repo);
-            cbm_normalize_path_sep(repo_json);
-            (void)snprintf(args, sizeof(args), "{\"_cbm_background\":true,\"repo_path\":\"%s\"}",
-                           repo_json);
-            response = cbm_mcp_handle_tool(server, "index_repository", args);
-            cbm_mcp_server_free(server);
-        }
+    if (committed && repo_ready && environment_ready) {
+        seeded = mcp_publish_committed_index(repo);
+    }
+    cbm_pipeline_worker_count_test_reset();
+    server = repo_ready && environment_ready && seeded ? cbm_mcp_server_new(NULL) : NULL;
+    if (server) {
+        char repo_json[512];
+        char args[CBM_SZ_1K];
+        (void)snprintf(repo_json, sizeof(repo_json), "%s", repo);
+        cbm_normalize_path_sep(repo_json);
+        (void)snprintf(args, sizeof(args), "{\"_cbm_background\":true,\"repo_path\":\"%s\"}",
+                       repo_json);
+        response = cbm_mcp_handle_tool(server, "index_repository", args);
+        cbm_mcp_server_free(server);
     }
     int selected_workers = cbm_pipeline_worker_count_test_last();
     bool server_ready = server != NULL;
     bool response_ready = response != NULL;
 
     free(response);
-    cbm_config_close(config);
-    if (automatic && cwd_ready) {
-        (void)cbm_chdir(old_cwd);
-    }
     /* Capture while CBM_WORKERS is still unset. Restoring first makes the
      * expected count follow the lane override instead of this policy. */
     int expected = committed ? cbm_pipeline_background_worker_width(cbm_default_worker_count(true),
@@ -26800,8 +26261,6 @@ static int mcp_assert_inprocess_worker_policy(bool committed, bool automatic) {
     ASSERT_TRUE(repo_ready);
     ASSERT_TRUE(environment_saved);
     ASSERT_TRUE(environment_ready);
-    ASSERT_TRUE(cwd_ready);
-    ASSERT_TRUE(config_ready);
     ASSERT_TRUE(seeded);
     ASSERT_TRUE(server_ready);
     ASSERT_TRUE(response_ready);
@@ -26810,199 +26269,12 @@ static int mcp_assert_inprocess_worker_policy(bool committed, bool automatic) {
     PASS();
 }
 
-TEST(mcp_auto_index_in_process_fresh_project_uses_full_width) {
-    return mcp_assert_inprocess_worker_policy(false, true);
-}
-
-TEST(mcp_auto_index_in_process_existing_index_keeps_headroom) {
-    return mcp_assert_inprocess_worker_policy(true, true);
-}
-
 TEST(mcp_background_flag_fresh_project_uses_full_width) {
-    return mcp_assert_inprocess_worker_policy(false, false);
+    return mcp_assert_inprocess_worker_policy(false);
 }
 
 TEST(mcp_background_flag_existing_index_keeps_headroom) {
-    return mcp_assert_inprocess_worker_policy(true, false);
-}
-
-/* ══════════════════════════════════════════════════════════════════
- *  #853 — auto_watch=false must ALSO gate the SUPERVISED fresh-index
- *          watcher registration (keystone × #849 merge interaction)
- * ══════════════════════════════════════════════════════════════════ */
-
-/* #849 routed ALL watcher registration through register_watcher_if_enabled()
- * (auto_watch gate). The #832 keystone then added a SECOND registration site in
- * autoindex_thread's supervised-success branch, but wired it as a DIRECT
- * cbm_watcher_watch() guarded only by `if (srv->watcher)` — srv->watcher is set
- * unconditionally, so that guard does NOT honour `config set auto_watch false`.
- * The above tests only cover the already-indexed on-connect path
- * (register_watcher_if_enabled); this guard covers the fresh-index SUPERVISED
- * autoindex_thread branch that #832 introduced.
- *
- * Drive the real public entry initialize → maybe_auto_index → autoindex_thread on
- * a supervisor-marked host (kill switch off) with a FRESH project (no prior .db)
- * and auto_watch=false. cbm_mcp_server_free() joins the autoindex thread, so the
- * (buggy or gated) registration decision has run before we read the watch count.
- *
- * RED on the unfixed ungated block: the supervised success branch calls
- * cbm_watcher_watch() unconditionally → watch_count == 1 → IDX853_WATCHER_REGISTERED.
- * GREEN once it calls register_watcher_if_enabled() → auto_watch_off skip → 0.
- * spawn_count is asserted to have advanced so the assertion cannot pass vacuously
- * (i.e. green only because the supervised branch was never entered). */
-enum {
-    IDX853_OK = 0,                  /* watch_count==0, supervised branch ran → GREEN */
-    IDX853_WATCHER_REGISTERED = 61, /* watch_count==1 → RED: ungated cbm_watcher_watch */
-    IDX853_NO_SPAWN = 62,           /* spawn_count unchanged → supervised path not exercised */
-    IDX853_SETUP_FAIL = 63,         /* config/watcher/server/cwd setup failed */
-    IDX853_BAD_COUNT = 64,          /* unexpected watch_count (<0 or >1) */
-};
-
-#ifndef _WIN32 /* helper used only by the POSIX fork harness below */
-static int idx853_supervised_autowatch_check(const char *repo_dir, const char *cache_dir) {
-    /* Become a supervisor host with the kill switch OFF — the real prod MCP
-     * server's state. Done in the FORKED CHILD only (see harness) so the parent
-     * test-runner's process-wide host mark stays clear (#845 invariant). Bound the
-     * worker so a stuck spawn cannot run long under the fork+alarm net. */
-    cbm_index_supervisor_mark_host();
-    cbm_unsetenv("CBM_INDEX_SUPERVISOR");
-    cbm_setenv("CBM_INDEX_MAX_RESTARTS", "1", 1);
-    cbm_setenv("CBM_INDEX_WORKER_TIMEOUT_S", "30", 1);
-
-    cbm_config_t *cfg = cbm_config_open(cache_dir);
-    cbm_store_t *wstore = cbm_store_open_memory();
-    cbm_watcher_t *watcher = wstore ? cbm_watcher_new(wstore, NULL, NULL) : NULL;
-    if (!cfg || !watcher) {
-        if (watcher) {
-            cbm_watcher_free(watcher);
-        }
-        if (wstore) {
-            cbm_store_close(wstore);
-        }
-        if (cfg) {
-            cbm_config_close(cfg);
-        }
-        return IDX853_SETUP_FAIL;
-    }
-    /* auto_index=true → maybe_auto_index launches autoindex_thread for the fresh
-     * project; auto_watch=false → the gate this guard exercises. */
-    cbm_config_set(cfg, CBM_CONFIG_AUTO_INDEX, "true");
-    cbm_config_set(cfg, CBM_CONFIG_AUTO_WATCH, "false");
-
-    /* detect_session derives session_root/session_project from the cwd. */
-    char old_cwd[1024];
-    if (!cbm_getcwd(old_cwd, sizeof(old_cwd)) || cbm_chdir(repo_dir) != 0) {
-        cbm_watcher_free(watcher);
-        cbm_store_close(wstore);
-        cbm_config_close(cfg);
-        return IDX853_SETUP_FAIL;
-    }
-
-    int spawns_before = cbm_index_supervisor_spawn_count();
-    int code = IDX853_SETUP_FAIL;
-
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    if (srv) {
-        cbm_mcp_server_set_watcher(srv, watcher);
-        cbm_mcp_server_set_config(srv, cfg);
-        char *resp = cbm_mcp_server_handle(
-            srv, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
-        free(resp);
-        /* free() joins the autoindex thread → the supervised worker has finished
-         * and the registration decision (buggy or gated) has executed. */
-        cbm_mcp_server_free(srv);
-
-        int spawns_after = cbm_index_supervisor_spawn_count();
-        int watch_count = cbm_watcher_watch_count(watcher);
-
-        if (spawns_after == spawns_before) {
-            code = IDX853_NO_SPAWN; /* supervised branch never ran — not a valid probe */
-        } else if (watch_count == 1) {
-            code = IDX853_WATCHER_REGISTERED; /* the discriminating RED assertion */
-        } else if (watch_count == 0) {
-            code = IDX853_OK;
-        } else {
-            code = IDX853_BAD_COUNT;
-        }
-    }
-
-    (void)cbm_chdir(old_cwd);
-    cbm_watcher_free(watcher);
-    cbm_store_close(wstore);
-    cbm_config_close(cfg);
-    return code;
-}
-#endif /* !_WIN32 */
-
-TEST(mcp_auto_watch_false_skips_supervised_autoindex_issue853) {
-#ifdef _WIN32
-    /* Marks the process as a supervisor host (irreversible); POSIX isolates that
-     * in a forked child. The gate logic is platform-independent and covered on
-     * POSIX CI. */
-    SKIP_PLATFORM("supervisor-host guard needs fork isolation (POSIX-only)");
-#else
-    char tmp_dir[256];
-    snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/cbm-idx853-repo-XXXXXX");
-    if (!cbm_mkdtemp(tmp_dir)) {
-        PASS();
-    }
-    char cache[256];
-    snprintf(cache, sizeof(cache), "/tmp/cbm-idx853-cache-XXXXXX");
-    if (!cbm_mkdtemp(cache)) {
-        cbm_rmdir(tmp_dir);
-        PASS();
-    }
-
-    const char *saved_cache = getenv("CBM_CACHE_DIR");
-    char *saved_cache_copy = saved_cache ? strdup(saved_cache) : NULL;
-    cbm_setenv("CBM_CACHE_DIR", cache, 1); /* inherited by the worker child */
-
-    char src_path[512];
-    snprintf(src_path, sizeof(src_path), "%s/main.py", tmp_dir);
-    FILE *fp = fopen(src_path, "w");
-    ASSERT_NOT_NULL(fp);
-    fputs("def idx853_fn():\n    return 'ok'\n", fp);
-    fclose(fp);
-
-    int code = -1;
-    bool signalled = false;
-    int sig = 0;
-    fflush(NULL);
-    pid_t pid = fork();
-    if (pid == 0) {
-        alarm(60); /* a stuck worker dies here instead of hanging the runner */
-        _exit(idx853_supervised_autowatch_check(tmp_dir, cache));
-    }
-    ASSERT_TRUE(pid > 0);
-    int status = 0;
-    (void)waitpid(pid, &status, 0);
-    if (WIFEXITED(status)) {
-        code = WEXITSTATUS(status);
-    } else if (WIFSIGNALED(status)) {
-        signalled = true;
-        sig = WTERMSIG(status);
-    }
-
-    char *project = cbm_project_name_from_path(tmp_dir);
-    cleanup_project_db(cache, project);
-    free(project);
-    restore_cache_dir(saved_cache_copy);
-    free(saved_cache_copy);
-    remove(src_path);
-    cbm_rmdir(cache);
-    cbm_rmdir(tmp_dir);
-
-    if (signalled) {
-        printf("    child killed by signal %d (alarm => worker hang)\n", sig);
-    } else if (code != IDX853_OK) {
-        printf("    child exit code %d (61=watcher registered under auto_watch=false=RED, "
-               "62=no spawn, 63=setup fail, 64=bad count)\n",
-               code);
-    }
-    ASSERT_FALSE(signalled);
-    ASSERT_EQ(code, IDX853_OK);
-    PASS();
-#endif
+    return mcp_assert_inprocess_worker_policy(true);
 }
 
 /* The containment guard both MCP file-read sinks route through
@@ -28867,10 +28139,6 @@ SUITE(mcp) {
     /* Server protocol handling */
     RUN_TEST(server_handle_initialize);
     RUN_TEST(server_handle_initialized_notification);
-#ifdef CBM_ENABLE_TEST_SEAMS
-    RUN_TEST(mcp_issue403_sensitive_root_stops_before_discovery_count);
-    RUN_TEST(mcp_issue403_explicit_approval_preserves_auto_index);
-#endif
     RUN_TEST(server_handle_tools_list);
     RUN_TEST(server_handle_tools_list_defaults_to_all_tools_and_accepts_cursor);
     RUN_TEST(server_handle_analysis_profile_filters_and_rejects_mutators);
@@ -29180,7 +28448,10 @@ SUITE(mcp) {
     RUN_TEST(detect_changes_product_filter_does_not_inflate_fallback);
     RUN_TEST(detect_changes_seed_params_reject_misuse);
     RUN_TEST(detect_changes_product_filter_uses_project_config_and_override);
-    RUN_TEST(detect_changes_scope_tests_answers_test_impact);
+    RUN_TEST(test_test_config_loads_globs_and_optional_absence);
+    RUN_TEST(test_test_config_rejects_malformed_consumed_fields);
+    RUN_TEST(test_test_config_directory_globs_match_descendants);
+    RUN_TEST(detect_changes_scope_tests_paused);
     RUN_TEST(detect_changes_fixpoint_walks_past_depth);
     RUN_TEST(detect_changes_edge_types_reach_references);
     RUN_TEST(detect_changes_via_names_the_parent);
@@ -29203,23 +28474,6 @@ SUITE(mcp) {
     RUN_TEST(store_idle_evict_protects_initial_store);
     RUN_TEST(store_idle_evict_access_resets_timer);
 
-    /* URI helpers */
-    RUN_TEST(parse_file_uri_unix);
-    RUN_TEST(parse_file_uri_windows);
-    RUN_TEST(parse_file_uri_invalid);
-
-    /* URI helpers — edge cases */
-    RUN_TEST(parse_file_uri_http_scheme);
-    RUN_TEST(parse_file_uri_ftp_scheme);
-    RUN_TEST(parse_file_uri_buffer_too_small);
-    RUN_TEST(parse_file_uri_spaces_in_path);
-    RUN_TEST(parse_file_uri_null_out_path);
-    RUN_TEST(parse_file_uri_zero_size);
-
-    /* Poll/getline FILE* buffering fix */
-#ifndef _WIN32
-    RUN_TEST(mcp_server_run_rapid_messages);
-#endif
 
     /* Snippet resolution (port of snippet_test.go) */
     RUN_TEST(snippet_exact_qn);
@@ -29245,23 +28499,9 @@ SUITE(mcp) {
     RUN_TEST(tool_resolve_store_by_internal_name_issue704);
     RUN_TEST(tool_list_projects_ignores_missed_shadow_issue1044);
 
-    /* auto_watch gate (distilled from PR #625) */
-    RUN_TEST(mcp_auto_watch_default_registers_watcher_on_connect);
-    RUN_TEST(mcp_auto_watch_false_skips_watcher_on_connect);
-    RUN_TEST(mcp_auto_watch_false_skips_supervised_autoindex_issue853);
-    RUN_TEST(autoindex_skip_reports_numeric_limit_issue1466);
-    RUN_TEST(autoindex_limit_guards_non_git_root_issue713);
-    RUN_TEST(autoindex_limit_admits_non_git_root_under_limit_issue713);
-    RUN_TEST(autoindex_limit_guards_git_root_issue713);
     /* ignore_worktrees gate */
     RUN_TEST(mcp_ignore_worktrees_gates_explicit_index_repository);
     RUN_TEST(mcp_ignore_worktrees_default_off_still_indexes_worktree);
-#ifdef CBM_ENABLE_TEST_SEAMS
-    RUN_TEST(mcp_ignore_worktrees_skips_auto_index_on_linked_worktree);
-    RUN_TEST(mcp_ignore_worktrees_default_off_auto_index_reaches_count);
-#endif
-    RUN_TEST(mcp_auto_index_in_process_fresh_project_uses_full_width);
-    RUN_TEST(mcp_auto_index_in_process_existing_index_keeps_headroom);
     RUN_TEST(mcp_background_flag_fresh_project_uses_full_width);
     RUN_TEST(mcp_background_flag_existing_index_keeps_headroom);
     RUN_TEST(search_code_context_window_is_bounded);

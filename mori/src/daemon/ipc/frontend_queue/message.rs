@@ -1,6 +1,10 @@
-//! What the stdio session reads from JSON-RPC messages. The C parser stays the
-//! only parser, so the client and the daemon agree on every message.
-
+//! The stdio frontend and daemon share the protocol codec.
+pub(super) use crate::protocol::native::cbm_mcp_cancel_request_matches;
+use crate::protocol::native::{
+    Request as NativeRequest, Response as NativeResponse,
+    cbm_jsonrpc_format_response, cbm_jsonrpc_parse, cbm_jsonrpc_request_free,
+    cbm_mcp_get_string_arg,
+};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::mem::zeroed;
 use std::ptr::null;
@@ -9,46 +13,8 @@ use crate::ffi_output;
 
 const CANCELLED_CODE: c_int = -32800;
 const CANCELLED: &CStr = c"Request cancelled";
-/// The second sentence is CBM_MCP_INDEX_ASYNC_HINT in mcp/mcp.h (#2144).
+/// Include the async retry hint for long-running indexes.
 const INDEX_CANCELLED: &CStr = c"Request cancelled. Long indexes can exceed an MCP client's per-call deadline: retry with index_repository(repo_path=..., async: true), then poll index_repository(repo_path=..., status: true) until state is succeeded, failed or cancelled.";
-
-/// cbm_jsonrpc_request_t
-#[repr(C)]
-struct NativeRequest {
-    jsonrpc: *const c_char,
-    method: *const c_char,
-    id: i64,
-    id_str: *const c_char,
-    has_id: bool,
-    params_raw: *const c_char,
-}
-
-/// cbm_jsonrpc_response_t
-#[repr(C)]
-struct NativeResponse {
-    id: i64,
-    id_str: *const c_char,
-    result_json: *const c_char,
-    error_json: *const c_char,
-    error_code: c_int,
-}
-
-unsafe extern "C" {
-    fn cbm_jsonrpc_parse(line: *const c_char, out: *mut NativeRequest) -> c_int;
-    fn cbm_jsonrpc_request_free(request: *mut NativeRequest);
-    fn cbm_jsonrpc_format_response(
-        response: *const NativeResponse,
-    ) -> *mut c_char;
-    fn cbm_mcp_get_string_arg(
-        args: *const c_char,
-        key: *const c_char,
-    ) -> *mut c_char;
-    pub(super) fn cbm_mcp_cancel_request_matches(
-        params: *const c_char,
-        id: i64,
-        id_str: *const c_char,
-    ) -> bool;
-}
 
 /// A parsed message. It owns the strings of the native request.
 pub(super) struct Request(NativeRequest);
@@ -97,22 +63,21 @@ impl Request {
     }
 
     pub(super) fn id_str(&self) -> *const c_char {
-        self.0.id_str
+        self.0.string
     }
 
     pub(super) fn params(&self) -> *const c_char {
-        self.0.params_raw
+        self.0.params
     }
 
     fn indexes_repository(&self) -> bool {
         // SAFETY: The parser's strings live as long as the request, and the
         // argument lookup returns an allocation that the caller frees.
         unsafe {
-            if self.0.params_raw.is_null() || !is(self.0.method, c"tools/call") {
+            if self.0.params.is_null() || !is(self.0.method, c"tools/call") {
                 return false;
             }
-            let tool =
-                cbm_mcp_get_string_arg(self.0.params_raw, c"name".as_ptr());
+            let tool = cbm_mcp_get_string_arg(self.0.params, c"name".as_ptr());
             let found = is(tool, c"index_repository");
             libc::free(tool.cast());
             found
@@ -147,10 +112,10 @@ pub(super) unsafe fn cancelled_response(
     let error = CString::new(error).expect("the reason is a C string");
     let response = NativeResponse {
         id,
-        id_str,
-        result_json: null(),
-        error_json: ffi_output::c_str(&error),
-        error_code: CANCELLED_CODE,
+        string: id_str,
+        result: null(),
+        error: ffi_output::c_str(&error),
+        code: CANCELLED_CODE,
     };
     // SAFETY: Every string outlives the call.
     unsafe {

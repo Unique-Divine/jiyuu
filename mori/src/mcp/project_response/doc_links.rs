@@ -379,7 +379,7 @@ mod seam {
     }
 }
 
-// Keep in sync with the assertions in mcp_project_tools.c.
+// Keep in sync with the assertions in tests/test_mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<ReasonCount>() == 16);

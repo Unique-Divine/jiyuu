@@ -9,6 +9,11 @@ use crate::entry::daemon_ctl::local_cli_daemon_execute;
 use crate::entry::mutation::{self, Mutation};
 use crate::ffi_output;
 use crate::install::exit_status;
+use crate::mcp_server::{
+    Server, cbm_mcp_server_free, cbm_mcp_server_new,
+    dispatch::cbm_mcp_handle_tool, session::cbm_mcp_server_set_session_context,
+};
+use crate::protocol::native::cbm_mcp_get_string_arg;
 use libc::FILE;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::Write;
@@ -32,28 +37,11 @@ unsafe extern "C" {
     fn cbm_index_worker_memory_budget_bytes() -> usize;
     fn cbm_index_set_worker_publish_fence(fence: *const c_char);
     fn cbm_now_ms() -> u64;
-    fn cbm_mcp_server_new(path: *const c_char) -> *mut c_void;
-    fn cbm_mcp_server_free(server: *mut c_void);
-    fn cbm_mcp_get_string_arg(
-        args: *const c_char,
-        key: *const c_char,
-    ) -> *mut c_char;
     fn cbm_canonical_path(
         path: *const c_char,
         out: *mut c_char,
         size: usize,
     ) -> c_int;
-    fn cbm_mcp_server_set_session_context(
-        server: *mut c_void,
-        session: *const c_char,
-        allowed: *const c_char,
-    ) -> bool;
-    fn cbm_mcp_server_set_background_tasks(server: *mut c_void, enabled: bool);
-    fn cbm_mcp_handle_tool(
-        server: *mut c_void,
-        tool: *const c_char,
-        args: *const c_char,
-    ) -> *mut c_char;
     fn cbm_index_worker_response_out() -> *const c_char;
     fn cbm_index_worker_active() -> bool;
     fn cbm_memev_process_exit();
@@ -177,7 +165,7 @@ fn resolve_args<'a>(
 }
 
 unsafe fn scope_worker(
-    server: *mut c_void,
+    server: *mut Server,
     args: *const c_char,
 ) -> Option<&'static [u8]> {
     // SAFETY: server and args are live, and the string argument is owned by C.
@@ -200,7 +188,7 @@ unsafe fn scope_worker(
     // SAFETY: both paths and server remain valid throughout session setup.
     let scoped = unsafe {
         cbm_mcp_server_set_session_context(
-            server,
+            server.as_ref(),
             scope,
             if exists { scope } else { ptr::null() },
         )
@@ -386,12 +374,11 @@ pub(crate) unsafe fn run_cli(
                 scope_refused = scope_worker(server, args_ptr);
             }
             if !server.is_null() && scope_refused.is_none() {
-                cbm_mcp_server_set_background_tasks(server, false);
                 if !project_locks.is_null() {
                     ffi_output::written(&mutation, 1);
-                    mutation::guard(server, &mut mutation);
+                    mutation::guard(server.cast(), &mut mutation);
                 }
-                cbm_mcp_handle_tool(server, tool.as_ptr(), args_ptr)
+                cbm_mcp_handle_tool(server.as_ref(), tool.as_ptr(), args_ptr)
             } else {
                 ptr::null_mut()
             }
