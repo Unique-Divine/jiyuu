@@ -82,7 +82,7 @@ struct PreviewText {
 
 #[repr(C)]
 #[derive(Default)]
-struct PreviewRow {
+pub(super) struct PreviewRow {
     rel_path: PreviewText,
     line: c_int,
     syntax: PreviewText,
@@ -253,7 +253,7 @@ fn read_preview(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_doc_links_table_state(
+pub(super) unsafe extern "C" fn mori_doc_links_table_state(
     db: *mut sqlite3,
     context: *mut c_void,
     report: Report,
@@ -271,7 +271,7 @@ unsafe extern "C" fn mori_doc_links_table_state(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_doc_links_preview(
+pub(super) unsafe extern "C" fn mori_doc_links_preview(
     db: *mut sqlite3,
     project: *const c_char,
     out: *mut *mut PreviewRow,
