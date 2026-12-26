@@ -92,6 +92,9 @@ mod git_diff;
 #[path = "pipeline/git_history.rs"]
 mod git_history;
 #[cfg(feature = "native-engine-abi")]
+#[path = "graph_buffer/mod.rs"]
+mod graph_buffer;
+#[cfg(feature = "native-engine-abi")]
 #[path = "graph_buffer/graph_buffer_merge.rs"]
 mod graph_buffer_merge;
 #[cfg(any(feature = "native-engine-abi", test))]
