@@ -1493,6 +1493,12 @@ mod index_repository;
 #[path = "store/rows_recorded_test.rs"]
 mod rows_recorded_test;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/compare.rs"]
+mod store_compare;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/compare_ffi.rs"]
+mod store_compare_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
 #[cfg(feature = "native-engine-abi")]
@@ -1502,8 +1508,38 @@ mod store_impact;
 #[path = "store/impact_ffi.rs"]
 mod store_impact_ffi;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/node_reads.rs"]
+mod store_node_reads;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/node_reads_ffi.rs"]
+mod store_node_reads_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/observed.rs"]
+mod store_observed;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/observed_ffi.rs"]
+mod store_observed_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/outline_ffi.rs"]
+mod store_outline_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/param.rs"]
+mod store_param;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/rows.rs"]
 mod store_rows;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/schema.rs"]
+mod store_schema;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/schema_ffi.rs"]
+mod store_schema_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/vector.rs"]
+mod store_vector;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/vector_ffi.rs"]
+mod store_vector_ffi;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_coverage.rs"]
