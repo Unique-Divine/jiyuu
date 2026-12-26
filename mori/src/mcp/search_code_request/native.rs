@@ -1,5 +1,6 @@
 //! The C functions that search_code calls, with owners for what they return.
 
+use crate::store_api;
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{self, Read, Write};
@@ -7,7 +8,6 @@ use std::mem::ManuallyDrop;
 use std::ptr;
 
 use rusqlite::Connection;
-use rusqlite::ffi::sqlite3;
 
 use crate::ffi_output::{self, c_str, written};
 use crate::file_outline::request::TreeBuffer;
@@ -83,7 +83,7 @@ pub(super) fn graph(store: *mut c_void) -> Option<Connection> {
     // SAFETY: The server keeps the store and its connection for the request.
     // The result does not close the connection.
     unsafe {
-        let connection = cbm_store_get_db(store);
+        let connection = store_api::get_db(store);
         (!connection.is_null())
             .then(|| Connection::from_handle(connection).ok())
             .flatten()
@@ -500,7 +500,7 @@ pub(super) fn indexed_files(
     // strings, also when the array is empty.
     let files: Vec<CString> = unsafe {
         let status =
-            cbm_store_list_files(store, c_str(project), &mut rows, &mut count);
+            store_api::list_files(store, c_str(project), &mut rows, &mut count);
         let files = (0..count as usize)
             .filter_map(|index| Owned::new(*rows.add(index)))
             .map(|file| CStr::to_owned(&file))
@@ -745,13 +745,6 @@ unsafe extern "C" {
         deadline_ms: u64,
         deadline_latched: bool,
         result: *mut ProcessResult,
-    ) -> c_int;
-    fn cbm_store_get_db(store: *mut c_void) -> *mut sqlite3;
-    fn cbm_store_list_files(
-        store: *mut c_void,
-        project: *const c_char,
-        files: *mut *mut *mut c_char,
-        count: *mut c_int,
     ) -> c_int;
     fn cbm_json_to_tree(json: *const c_char) -> *mut c_char;
     fn cbm_tree_table_header(

@@ -86,7 +86,7 @@ unsafe extern "C" fn cbm_store_insert_edge(s: Store, e: *const Edge) -> i64 {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_edges(p: *mut Edge, n: i32) {
+pub(crate) unsafe extern "C" fn cbm_store_free_edges(p: *mut Edge, n: i32) {
     if p.is_null() {
         return;
     }
@@ -202,7 +202,7 @@ unsafe extern "C" fn cbm_store_find_edges_by_source_type(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_find_edges_by_target_type(
+pub(crate) unsafe extern "C" fn cbm_store_find_edges_by_target_type(
     s: Store,
     id: i64,
     kind: Text,
@@ -252,7 +252,10 @@ unsafe extern "C" fn cbm_store_find_edges_by_url_path(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_count_edges(s: Store, project: Text) -> i32 {
+pub(crate) unsafe extern "C" fn cbm_store_count_edges(
+    s: Store,
+    project: Text,
+) -> i32 {
     // SAFETY: All borrows end before the caller may release the store.
     unsafe {
         let Some(db) = cached(s) else { return 0 };
@@ -265,7 +268,7 @@ unsafe extern "C" fn cbm_store_count_edges(s: Store, project: Text) -> i32 {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_count_edges_by_type(
+pub(crate) unsafe extern "C" fn cbm_store_count_edges_by_type(
     s: Store,
     project: Text,
     kind: Text,
@@ -318,7 +321,7 @@ unsafe extern "C" fn cbm_store_delete_edges_by_type(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_node_degree(
+pub(crate) unsafe extern "C" fn cbm_store_node_degree(
     s: Store,
     id: i64,
     incoming: *mut i32,
@@ -338,7 +341,10 @@ unsafe extern "C" fn cbm_store_node_degree(
 }
 const STORE: i32 = 10;
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_call_edges(src: *mut i64, tgt: *mut i64) {
+pub(crate) unsafe extern "C" fn cbm_store_free_call_edges(
+    src: *mut i64,
+    tgt: *mut i64,
+) {
     // SAFETY: The two arrays were allocated independently in the STORE class.
     unsafe {
         cbm_free(STORE, src.cast());
@@ -346,7 +352,7 @@ unsafe extern "C" fn cbm_store_free_call_edges(src: *mut i64, tgt: *mut i64) {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_fetch_call_edges(
+pub(crate) unsafe extern "C" fn cbm_store_fetch_call_edges(
     s: Store,
     project: Text,
     limit: i32,

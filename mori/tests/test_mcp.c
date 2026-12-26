@@ -56,19 +56,11 @@ _Static_assert(sizeof(cbm_cypher_result_t) == 48 && offsetof(cbm_cypher_result_t
                "Rust query_graph layout");
 #endif
 #if UINTPTR_MAX == UINT64_MAX
-_Static_assert(sizeof(cbm_project_t) == 24, "cbm_project_t layout");
-_Static_assert(sizeof(cbm_coverage_meta_t) == 64, "cbm_coverage_meta_t layout");
-_Static_assert(offsetof(cbm_coverage_meta_t, indexed_checkout_sha) == 56,
-               "cbm_coverage_meta_t layout");
-_Static_assert(sizeof(cbm_coverage_row_t) == 24, "cbm_coverage_row_t layout");
 _Static_assert(sizeof(cbm_path_info_t) == 24, "cbm_path_info_t layout");
-_Static_assert(sizeof(cbm_file_hash_t) == 40, "cbm_file_hash_t layout");
 _Static_assert(sizeof(cbm_sb_t) == 32, "cbm_sb_t layout");
 _Static_assert(sizeof(cbm_git_context_t) == 80, "cbm_git_context_t layout");
 _Static_assert(sizeof(cbm_worktree_status_t) == 48, "cbm_worktree_status_t layout");
 _Static_assert(sizeof(cbm_mcp_watch_status_t) == 48, "cbm_mcp_watch_status_t layout");
-_Static_assert(sizeof(cbm_doc_link_reason_count_t) == 16, "cbm_doc_link_reason_count_t layout");
-_Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104, "cbm_doc_link_preview_row_t layout");
 _Static_assert(sizeof(cbm_adr_heading_t) == 40, "cbm_adr_heading_t layout");
 
 _Static_assert(sizeof(cbm_index_resource_policy_t) == 64, "cbm_index_resource_policy_t layout");
@@ -83,28 +75,6 @@ _Static_assert(sizeof(cbm_cross_repo_result_t) == 64 &&
 _Static_assert(sizeof(cbm_cross_repo_skip_t) == 16, "cbm_cross_repo_skip_t layout");
 _Static_assert(sizeof(cbm_ignored_file_t) == 16, "cbm_ignored_file_t layout");
 _Static_assert(sizeof(cbm_file_error_t) == 24, "cbm_file_error_t layout");
-#endif
-#if UINTPTR_MAX == UINT64_MAX
-_Static_assert(sizeof(cbm_coverage_row_t) == 24 && sizeof(cbm_edge_t) == 48 &&
-                   offsetof(cbm_edge_t, source_id) == 16 &&
-                   offsetof(cbm_edge_t, properties_json) == 40 &&
-                   sizeof(cbm_doc_candidate_t) == 48 && offsetof(cbm_doc_candidate_t, p) == 32 &&
-                   offsetof(cbm_doc_candidate_t, evidence) == 40,
-               "Rust trace row layout");
-_Static_assert(sizeof(cbm_node_hop_t) == 72 && offsetof(cbm_node_hop_t, hop) == 64 &&
-                   sizeof(cbm_edge_info_t) == 56 && offsetof(cbm_edge_info_t, type) == 16 &&
-                   offsetof(cbm_edge_info_t, source_id) == 32 &&
-                   offsetof(cbm_edge_info_t, properties_json) == 48 &&
-                   sizeof(cbm_traverse_result_t) == 96 &&
-                   offsetof(cbm_traverse_result_t, visited) == 64 &&
-                   offsetof(cbm_traverse_result_t, edges) == 80 &&
-                   offsetof(cbm_traverse_result_t, truncated) == 92 &&
-                   offsetof(cbm_traverse_result_t, edges_truncated) == 93,
-               "Rust trace walk layout");
-_Static_assert(sizeof(cbm_coverage_meta_t) == 64 &&
-                   offsetof(cbm_coverage_meta_t, coverage_version) == 48 &&
-                   offsetof(cbm_coverage_meta_t, unresolved_calls_complete) == 53,
-               "Rust trace coverage layout");
 #endif
 #include <ctype.h>
 #include <stdbool.h>

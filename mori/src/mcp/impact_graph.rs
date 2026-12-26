@@ -19,19 +19,7 @@ pub struct ImpactWalk {
     _private: [u8; 0],
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub struct Node {
-    pub id: Id,
-    _project: Text,
-    pub label: Text,
-    pub name: Text,
-    pub qualified_name: Text,
-    pub file_path: Text,
-    pub start_line: Index,
-    pub end_line: Index,
-    pub properties_json: Text,
-}
+pub(crate) use crate::store_rows::Node;
 
 // The store row owns its strings. An absent one reads as empty.
 impl Node {
@@ -74,7 +62,6 @@ pub struct Hit {
 }
 
 unsafe extern "C" {
-    pub fn cbm_store_free_nodes(rows: *mut Node, count: Index);
     pub fn cbm_impact_walk_run(
         walk: *mut ImpactWalk,
         ids: *const Id,

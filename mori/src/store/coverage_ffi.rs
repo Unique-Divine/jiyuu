@@ -12,19 +12,19 @@ use std::{
 type Store = *mut c_void;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Row {
-    fields: [Text; 3],
+pub(crate) struct Row {
+    pub(crate) fields: [Text; 3],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Meta {
-    fields: [Text; 5],
-    stored: i32,
-    total: i32,
-    version: i32,
-    hashes: bool,
-    unresolved: bool,
-    checkout: Text,
+pub(crate) struct Meta {
+    pub(crate) fields: [Text; 5],
+    pub(crate) stored: i32,
+    pub(crate) total: i32,
+    pub(crate) version: i32,
+    pub(crate) hashes: bool,
+    pub(crate) unresolved: bool,
+    pub(crate) checkout: Text,
 }
 use crate::store_rows::Edge;
 #[allow(clashing_extern_declarations)]
@@ -173,7 +173,7 @@ impl Writer for Shadow {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_coverage_shadow_project(
+pub(crate) unsafe extern "C" fn cbm_store_coverage_shadow_project(
     out: *mut c_char,
     size: usize,
     project: Text,
@@ -251,7 +251,10 @@ unsafe extern "C" fn cbm_store_coverage_replace(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_coverage(rows: *mut Row, count: i32) {
+pub(crate) unsafe extern "C" fn cbm_store_free_coverage(
+    rows: *mut Row,
+    count: i32,
+) {
     if rows.is_null() {
         return;
     }
@@ -319,7 +322,7 @@ unsafe fn query(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_coverage_get(
+pub(crate) unsafe extern "C" fn cbm_store_coverage_get(
     s: Store,
     p: Text,
     out: *mut *mut Row,
@@ -331,7 +334,7 @@ unsafe extern "C" fn cbm_store_coverage_get(
 macro_rules! targeted {
     ($name:ident,$sql:ident) => {
         #[unsafe(no_mangle)]
-        unsafe extern "C" fn $name(
+        pub(crate) unsafe extern "C" fn $name(
             s: Store,
             p: Text,
             key: Text,
@@ -348,7 +351,7 @@ targeted!(cbm_store_coverage_get_scope, SCOPE);
 targeted!(cbm_store_coverage_get_unresolved_path, UNRESOLVED);
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_coverage_has_unresolved_candidate(
+pub(crate) unsafe extern "C" fn cbm_store_coverage_has_unresolved_candidate(
     s: Store,
     p: Text,
     key: Text,
@@ -374,7 +377,7 @@ unsafe extern "C" fn cbm_store_coverage_has_unresolved_candidate(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_coverage_meta_clear(out: *mut Meta) {
+pub(crate) unsafe extern "C" fn cbm_store_coverage_meta_clear(out: *mut Meta) {
     // SAFETY: Checkout uses STORE. All other owned fields use libc.
     unsafe {
         if let Some(m) = out.as_mut() {
@@ -387,7 +390,7 @@ unsafe extern "C" fn cbm_store_coverage_meta_clear(out: *mut Meta) {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_coverage_meta_get(
+pub(crate) unsafe extern "C" fn cbm_store_coverage_meta_get(
     s: Store,
     p: Text,
     out: *mut Meta,

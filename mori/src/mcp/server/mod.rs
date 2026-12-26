@@ -3,6 +3,7 @@
 //! Cancellation touches only the synchronized request scope.
 use crate::ffi_output::{c_str, written};
 use crate::request::{Owned, optional};
+use crate::store_api;
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
@@ -79,10 +80,6 @@ pub(crate) struct Server {
 
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
-    fn cbm_store_open(path: Text) -> Handle;
-    fn cbm_store_open_memory() -> Handle;
-    fn cbm_store_close(store: Handle);
-    fn cbm_store_db_path(store: Handle) -> Text;
     fn cbm_architecture_jobs_new() -> Handle;
     fn cbm_architecture_jobs_free(jobs: Handle);
     fn cbm_project_name_from_path(path: Text) -> Output;
@@ -104,7 +101,7 @@ impl Server {
         if !store.is_null() {
             // SAFETY: Each cached handle belongs to this server and closes once.
             unsafe {
-                cbm_store_close(store);
+                store_api::close(store);
             }
         }
         self.project.replace(None);
@@ -129,9 +126,9 @@ pub(crate) unsafe extern "C" fn cbm_mcp_server_new(path: Text) -> *mut Server {
     unsafe {
         let project = optional(path).map(CStr::to_owned);
         let store = if path.is_null() {
-            cbm_store_open_memory()
+            store_api::open_memory()
         } else {
-            cbm_store_open(path)
+            store_api::open(path)
         };
         let mut server = Box::<Server>::default();
         server.store.set(store);
@@ -205,7 +202,7 @@ pub(crate) extern "C" fn cbm_mcp_server_release_pristine_memory_store(
     if s.store.get().is_null()
         || s.project.borrow().is_some()
         || s.last.get() != 0
-        || !unsafe { cbm_store_db_path(s.store.get()) }.is_null()
+        || !unsafe { store_api::db_path(s.store.get()) }.is_null()
     {
         return false;
     }

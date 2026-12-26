@@ -11,6 +11,7 @@ use std::ffi::{CStr, CString};
 mod behavior;
 mod evidence;
 mod native;
+pub(crate) use native::{Options, cbm_store_architecture_projection};
 mod paths;
 mod render;
 mod wire;

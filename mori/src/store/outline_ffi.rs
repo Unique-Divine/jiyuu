@@ -8,16 +8,6 @@ type Handle = *mut c_void;
 type Text = *const c_char;
 type Cancel = Option<unsafe extern "C" fn(Handle) -> bool>;
 
-#[repr(C)]
-struct Row {
-    name: Text,
-    label: Text,
-    qualified_name: Text,
-    start_line: i32,
-    end_line: i32,
-}
-const _: () = assert!(size_of::<Row>() == size_of::<OutlineRow>());
-
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_store_get_db(store: Handle) -> *mut sqlite3;
@@ -48,7 +38,7 @@ unsafe extern "C" fn progress(p: Handle) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_file_outline(
+pub(crate) unsafe extern "C" fn cbm_store_free_file_outline(
     rows: *mut OutlineRow,
     count: i32,
 ) {
@@ -57,9 +47,7 @@ unsafe extern "C" fn cbm_store_free_file_outline(
     }
     // SAFETY: The reader returns count initialized rows in SQLite storage.
     unsafe {
-        for row in
-            slice::from_raw_parts(rows.cast::<Row>(), count.max(0) as usize)
-        {
+        for row in slice::from_raw_parts(rows, count.max(0) as usize) {
             for p in [row.name, row.label, row.qualified_name] {
                 sqlite3_free(p.cast_mut().cast());
             }
@@ -69,7 +57,7 @@ unsafe extern "C" fn cbm_store_free_file_outline(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_get_file_outline(
+pub(crate) unsafe extern "C" fn cbm_store_get_file_outline(
     store: Handle,
     project: Text,
     file: Text,

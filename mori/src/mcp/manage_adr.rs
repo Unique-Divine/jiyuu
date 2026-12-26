@@ -4,8 +4,8 @@
 //! too, so a reindex does not disturb it. Older versions kept it in the file
 //! `.codebase-memory/adr.md` of the checkout.
 
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::ptr;
 
 use serde::Serialize;
 
@@ -160,32 +160,20 @@ fn section_updates(
     }
 }
 
-/// `cbm_adr_t`.
-#[repr(C)]
-struct NativeAdr {
-    project: *const c_char,
-    content: *const c_char,
-    created_at: *const c_char,
-    updated_at: *const c_char,
-}
+use crate::store_adr_ffi::Adr as NativeAdr;
 
 impl NativeAdr {
     /// Take the content of a record that `read` fills.
     fn take(read: impl FnOnce(*mut Self) -> c_int) -> Result<CString, c_int> {
-        let mut adr = Self {
-            project: ptr::null(),
-            content: ptr::null(),
-            created_at: ptr::null(),
-            updated_at: ptr::null(),
-        };
+        let mut adr = Self::default();
         let status = read(crate::ffi_output::lend_mut(&mut adr));
         if status != OK {
             return Err(status);
         }
         // SAFETY: A successful read fills the record, released here.
         unsafe {
-            let content = optional(adr.content).unwrap_or(c"").to_owned();
-            cbm_store_adr_free(&mut adr);
+            let content = optional(adr.fields[1]).unwrap_or(c"").to_owned();
+            store_api::adr_free(&mut adr);
             Ok(content)
         }
     }
@@ -194,7 +182,7 @@ impl NativeAdr {
 fn stored(store: &Store<'_>, project: &CStr) -> Option<CString> {
     // SAFETY: The store is live, and C fills the record it is lent.
     NativeAdr::take(|adr| unsafe {
-        cbm_store_adr_get(store.as_ptr(), c_str(project), adr)
+        store_api::adr_get(store.as_ptr(), c_str(project), adr)
     })
     .ok()
 }
@@ -202,7 +190,8 @@ fn stored(store: &Store<'_>, project: &CStr) -> Option<CString> {
 fn replace(store: &Store<'_>, project: &CStr, content: &CStr) -> bool {
     // SAFETY: The store is live, and C copies the terminated content.
     unsafe {
-        cbm_store_adr_store(store.as_ptr(), c_str(project), c_str(content)) == OK
+        store_api::adr_store(store.as_ptr(), c_str(project), c_str(content))
+            == OK
     }
 }
 
@@ -306,7 +295,7 @@ fn set_sections(
     let updated = if present {
         // SAFETY: The store is live, C reads both arrays and fills the record.
         NativeAdr::take(|adr| unsafe {
-            cbm_store_adr_update_sections(
+            store_api::adr_update_sections(
                 store.as_ptr(),
                 c_str(project),
                 names.as_ptr(),
@@ -329,10 +318,10 @@ fn set_sections(
     // A refused write must not leave a blank record behind.
     if present && seeded {
         // SAFETY: The store is live.
-        unsafe { cbm_store_adr_delete(store.as_ptr(), c_str(project)) };
+        unsafe { store_api::adr_delete(store.as_ptr(), c_str(project)) };
     }
     // SAFETY: The store owns the message, which is copied here.
-    let error = unsafe { optional(cbm_store_error(store.as_ptr())) };
+    let error = unsafe { optional(store_api::error(store.as_ptr())) };
     write_error(error.filter(|error| !error.is_empty()).map(text))
 }
 
@@ -566,26 +555,4 @@ unsafe extern "C" {
         error: *mut c_char,
         capacity: c_int,
     ) -> c_int;
-    fn cbm_store_adr_get(
-        store: *mut c_void,
-        project: *const c_char,
-        out: *mut NativeAdr,
-    ) -> c_int;
-    fn cbm_store_adr_store(
-        store: *mut c_void,
-        project: *const c_char,
-        content: *const c_char,
-    ) -> c_int;
-    fn cbm_store_adr_delete(store: *mut c_void, project: *const c_char)
-    -> c_int;
-    fn cbm_store_adr_update_sections(
-        store: *mut c_void,
-        project: *const c_char,
-        names: *const *const c_char,
-        bodies: *const *const c_char,
-        count: c_int,
-        out: *mut NativeAdr,
-    ) -> c_int;
-    fn cbm_store_adr_free(adr: *mut NativeAdr);
-    fn cbm_store_error(store: *mut c_void) -> *const c_char;
 }

@@ -47,7 +47,7 @@ unsafe fn output(rows: Vec<CString>, out: *mut Strings, count: *mut i32) -> i32 
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_list_files(
+pub(crate) unsafe extern "C" fn cbm_store_list_files(
     s: Store,
     project: Text,
     out: *mut Strings,
@@ -69,7 +69,7 @@ unsafe extern "C" fn cbm_store_list_files(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_node_neighbor_names(
+pub(crate) unsafe extern "C" fn cbm_store_node_neighbor_names(
     s: Store,
     id: i64,
     limit: i32,

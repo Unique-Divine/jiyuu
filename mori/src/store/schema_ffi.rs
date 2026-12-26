@@ -10,26 +10,26 @@ type Store = *mut c_void;
 type Text = *const c_char;
 #[repr(C)]
 #[derive(Default)]
-struct List<T> {
-    items: *mut T,
-    len: i32,
+pub(crate) struct List<T> {
+    pub(crate) items: *mut T,
+    pub(crate) len: i32,
 }
 #[repr(C)]
 #[derive(Default)]
-struct Entry {
-    name: Text,
-    count: i32,
-    props: List<Text>,
+pub(crate) struct Entry {
+    pub(crate) name: Text,
+    pub(crate) count: i32,
+    pub(crate) props: List<Text>,
 }
 #[repr(C)]
 #[derive(Default)]
-struct Schema {
-    labels: List<Entry>,
-    types: List<Entry>,
-    patterns: List<Text>,
-    functions: List<Text>,
-    classes: List<Text>,
-    names: List<Text>,
+pub(crate) struct Schema {
+    pub(crate) labels: List<Entry>,
+    pub(crate) types: List<Entry>,
+    pub(crate) patterns: List<Text>,
+    pub(crate) functions: List<Text>,
+    pub(crate) classes: List<Text>,
+    pub(crate) names: List<Text>,
 }
 
 #[allow(clashing_extern_declarations)]
@@ -49,7 +49,7 @@ unsafe fn bytes<'a>(s: Text) -> &'a [u8] {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_normalize_arch_path(
+pub(crate) unsafe extern "C" fn cbm_store_normalize_arch_path(
     path: Text,
     out: *mut c_char,
     size: usize,
@@ -90,7 +90,7 @@ unsafe fn count(store: Store, project: Text, path: Text, edges: bool) -> i32 {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_count_nodes_scoped(
+pub(crate) unsafe extern "C" fn cbm_store_count_nodes_scoped(
     store: Store,
     project: Text,
     path: Text,
@@ -99,7 +99,7 @@ unsafe extern "C" fn cbm_store_count_nodes_scoped(
     unsafe { count(store, project, path, false) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_count_edges_scoped(
+pub(crate) unsafe extern "C" fn cbm_store_count_edges_scoped(
     store: Store,
     project: Text,
     path: Text,
@@ -161,7 +161,7 @@ fn export(rows: Vec<Counts>, out: &mut List<Entry>) -> Result<(), ()> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_schema_free(out: *mut Schema) {
+pub(crate) unsafe extern "C" fn cbm_store_schema_free(out: *mut Schema) {
     // SAFETY: The caller returns one initialized schema including its C allocations.
     unsafe {
         let Some(s) = out.as_mut() else {
@@ -242,7 +242,7 @@ unsafe fn read(
     0
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_get_schema(
+pub(crate) unsafe extern "C" fn cbm_store_get_schema(
     store: Store,
     project: Text,
     out: *mut Schema,
@@ -251,7 +251,7 @@ unsafe extern "C" fn cbm_store_get_schema(
     unsafe { read(store, project, ptr::null(), true, out) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_get_schema_counts_scoped(
+pub(crate) unsafe extern "C" fn cbm_store_get_schema_counts_scoped(
     store: Store,
     project: Text,
     path: Text,

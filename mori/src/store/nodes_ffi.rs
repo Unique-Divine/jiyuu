@@ -84,7 +84,7 @@ unsafe fn one(s: Store, sql: &str, args: &[Param], out: *mut Node) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_find_node_by_id(
+pub(crate) unsafe extern "C" fn cbm_store_find_node_by_id(
     s: Store,
     id: i64,
     out: *mut Node,
@@ -93,7 +93,7 @@ unsafe extern "C" fn cbm_store_find_node_by_id(
     unsafe { one(s, nodes::BY_ID, &[Param::Integer(id)], out) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_find_node_by_qn(
+pub(crate) unsafe extern "C" fn cbm_store_find_node_by_qn(
     s: Store,
     p: Text,
     qn: Text,
@@ -179,7 +179,7 @@ unsafe extern "C" fn cbm_store_find_nodes(
 macro_rules! filtered {
     ($name:ident,$sql:ident) => {
         #[unsafe(no_mangle)]
-        unsafe extern "C" fn $name(
+        pub(crate) unsafe extern "C" fn $name(
             s: Store,
             p: Text,
             key: Text,
@@ -195,7 +195,7 @@ filtered!(cbm_store_find_nodes_by_name, NAME);
 filtered!(cbm_store_find_nodes_by_label, LABEL);
 filtered!(cbm_store_find_nodes_by_file, FILE);
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_count_nodes(s: Store, p: Text) -> i32 {
+pub(crate) unsafe extern "C" fn cbm_store_count_nodes(s: Store, p: Text) -> i32 {
     // SAFETY: The project and store are live for the count.
     unsafe {
         let Some(db) = cached(s) else { return 0 };

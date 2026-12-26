@@ -13,20 +13,20 @@ type Cancel = Option<unsafe extern "C" fn(Handle) -> bool>;
 type Emit = Option<unsafe extern "C" fn(Handle, bool, *const Text) -> bool>;
 
 #[repr(C)]
-struct Project {
-    generation: [u8; 128],
-    mode: [u8; 32],
-    nodes: i64,
-    edges: i64,
+pub(crate) struct Project {
+    pub(crate) generation: [u8; 128],
+    pub(crate) mode: [u8; 32],
+    pub(crate) nodes: i64,
+    pub(crate) edges: i64,
 }
 #[repr(C)]
-struct Output {
-    base: Project,
-    target: Project,
-    nodes_added: u64,
-    nodes_removed: u64,
-    edges_added: u64,
-    edges_removed: u64,
+pub(crate) struct Output {
+    pub(crate) base: Project,
+    pub(crate) target: Project,
+    pub(crate) nodes_added: u64,
+    pub(crate) nodes_removed: u64,
+    pub(crate) edges_added: u64,
+    pub(crate) edges_removed: u64,
 }
 #[repr(C)]
 struct Metadata {
@@ -184,7 +184,7 @@ unsafe fn capture(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_compare_graphs(
+pub(crate) unsafe extern "C" fn cbm_store_compare_graphs(
     base: Handle,
     bp: Text,
     target: Handle,

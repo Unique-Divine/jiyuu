@@ -6,13 +6,13 @@ use std::{ptr, slice};
 type Text = *const c_char;
 
 #[repr(C)]
-struct Row {
-    node_id: i64,
-    name: Text,
-    qualified_name: Text,
-    file_path: Text,
-    label: Text,
-    score: f64,
+pub(crate) struct Row {
+    pub(crate) node_id: i64,
+    pub(crate) name: Text,
+    pub(crate) qualified_name: Text,
+    pub(crate) file_path: Text,
+    pub(crate) label: Text,
+    pub(crate) score: f64,
 }
 
 #[allow(clashing_extern_declarations)]
@@ -49,7 +49,7 @@ fn done(words: usize, fetch: i32, count: usize) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_vector_search(
+pub(crate) unsafe extern "C" fn cbm_store_vector_search(
     s: *mut c_void,
     project: Text,
     words: *const Text,
@@ -134,7 +134,10 @@ unsafe extern "C" fn cbm_store_vector_search(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_vector_results(rows: *mut Row, count: i32) {
+pub(crate) unsafe extern "C" fn cbm_store_free_vector_results(
+    rows: *mut Row,
+    count: i32,
+) {
     if rows.is_null() {
         return;
     }

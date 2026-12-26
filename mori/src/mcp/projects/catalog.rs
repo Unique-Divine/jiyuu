@@ -4,6 +4,7 @@ use super::paths::{Directory, bounded, cache};
 use crate::compact::owned;
 use crate::ffi_output::{c_str, written};
 use crate::request::optional;
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{self, null_mut};
 use std::sync::OnceLock;
@@ -58,32 +59,10 @@ extern "C" fn cbm_mcp_set_project_readers(
     });
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct Project {
-    name: Text,
-    indexed_at: Text,
-    pub(crate) root_path: Text,
-}
+pub(crate) use crate::store_projects_ffi::Project;
 
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
-    fn cbm_store_open_path_query(path: Text) -> Handle;
-    fn cbm_store_close(store: Handle);
-    fn cbm_store_get_project(
-        store: Handle,
-        name: Text,
-        out: *mut Project,
-    ) -> i32;
-    fn cbm_project_free_fields(project: *mut Project);
-    fn cbm_store_count_nodes(store: Handle, name: Text) -> i32;
-    fn cbm_store_count_edges(store: Handle, name: Text) -> i32;
-    fn cbm_store_list_projects(
-        store: Handle,
-        out: *mut *mut Project,
-        count: *mut i32,
-    ) -> i32;
-    fn cbm_store_free_projects(out: *mut Project, count: i32);
     fn cbm_git_branch_resolve(
         path: Text,
         is_git: *mut bool,
@@ -107,8 +86,8 @@ unsafe extern "C" fn cbm_mcp_read_project_stats(
         if let Some(readers) = READERS.get() {
             (readers.stats)(store, name, nodes, edges);
         } else {
-            *nodes = cbm_store_count_nodes(store, name);
-            *edges = cbm_store_count_edges(store, name);
+            *nodes = store_api::count_nodes(store, name);
+            *edges = store_api::count_edges(store, name);
         }
         written(nodes, 1);
         written(edges, 1);
@@ -141,7 +120,7 @@ unsafe extern "C" fn cbm_mcp_read_project_metadata(
             }
             ok
         } else {
-            cbm_store_get_project(store, name, out) == 0
+            store_api::get_project(store, name, out) == 0
         }
     }
 }
@@ -151,14 +130,14 @@ impl Drop for Store {
     fn drop(&mut self) {
         // SAFETY: This handle owns one query connection.
         unsafe {
-            cbm_store_close(self.0);
+            store_api::close(self.0);
         }
     }
 }
 impl Store {
     pub(crate) fn open(path: &CStr) -> Option<Self> {
         // SAFETY: The store copies the terminated path.
-        let raw = unsafe { cbm_store_open_path_query(c_str(path)) };
+        let raw = unsafe { store_api::open_path_query(c_str(path)) };
         if raw.is_null() { None } else { Some(Self(raw)) }
     }
 
@@ -167,7 +146,8 @@ impl Store {
         let mut count = 0;
         // SAFETY: List and strings are borrowed only until the paired release.
         unsafe {
-            let ok = cbm_store_list_projects(self.0, &mut rows, &mut count) == 0;
+            let ok =
+                store_api::list_projects(self.0, &mut rows, &mut count) == 0;
             let mut primary = None;
             if ok && !rows.is_null() {
                 for row in
@@ -188,7 +168,7 @@ impl Store {
                     primary = Some(bounded(&[name.to_bytes()], cap));
                 }
             }
-            cbm_store_free_projects(rows, count);
+            store_api::free_projects(rows, count);
             primary
         }
     }
@@ -263,9 +243,9 @@ pub(crate) fn identity(
                 return Ok(None);
             };
             let mut row = Project::default();
-            if cbm_store_get_project(store.0, c_str(&name), &mut row) == 0 {
+            if store_api::get_project(store.0, c_str(&name), &mut row) == 0 {
                 let root = optional(row.root_path).map(CStr::to_owned);
-                cbm_project_free_fields(&mut row);
+                store_api::project_free_fields(&mut row);
                 record.root = root.ok_or(())?;
             }
             record.name = name;
@@ -376,12 +356,12 @@ unsafe extern "C" fn cbm_mcp_project_root_from_store(
     let mut row = Project::default();
     // SAFETY: The caller lends the open store and name. Copy before releasing the row.
     unsafe {
-        if cbm_store_get_project(store, name, &mut row) != 0 {
+        if store_api::get_project(store, name, &mut row) != 0 {
             return null_mut();
         }
         let root =
             optional(row.root_path).map_or(null_mut(), |s| owned(s.to_bytes()));
-        cbm_project_free_fields(&mut row);
+        store_api::project_free_fields(&mut row);
         root
     }
 }

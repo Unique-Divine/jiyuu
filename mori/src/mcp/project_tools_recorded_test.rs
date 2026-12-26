@@ -8,6 +8,7 @@
 //! watcher. To add a scenario, append a line without results and run this test
 //! with `MORI_RECORD_RESPONSES=1`, which rewrites every result in the file.
 
+use crate::store_api;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt::Write as _;
@@ -76,10 +77,6 @@ unsafe extern "C" {
     ) -> *mut c_char;
     fn cbm_pipeline_lock();
     fn cbm_pipeline_unlock();
-    fn cbm_store_open_path(path: *const c_char) -> *mut c_void;
-    fn cbm_store_open_memory() -> *mut c_void;
-    fn cbm_store_get_db(store: *mut c_void) -> *mut rusqlite::ffi::sqlite3;
-    fn cbm_store_close(store: *mut c_void);
     fn cbm_watcher_new(
         store: *mut c_void,
         index: unsafe extern "C" fn(
@@ -345,7 +342,7 @@ fn state(cache: &Path) -> Vec<String> {
 unsafe fn fill(store: *mut c_void, sql: &str) {
     // SAFETY: The connection stays open while the store lives, and rusqlite
     // does not close a borrowed handle.
-    let db = unsafe { Connection::from_handle(cbm_store_get_db(store)) }
+    let db = unsafe { Connection::from_handle(store_api::get_db(store)) }
         .expect("borrow the store's connection");
     db.execute_batch(sql).expect("fill the graph");
 }
@@ -354,10 +351,10 @@ fn create(path: &Path, sql: &str) {
     let path = CString::new(path.to_str().expect("UTF-8 path")).unwrap();
     // SAFETY: The path is terminated, and the store is closed once.
     unsafe {
-        let store = cbm_store_open_path(path.as_ptr());
+        let store = store_api::open_path(path.as_ptr());
         assert!(!store.is_null(), "open {path:?}");
         fill(store, sql);
-        cbm_store_close(store);
+        store_api::close(store);
     }
 }
 
@@ -595,7 +592,7 @@ fn run(dir: &Path, index: usize, app: &str, mut next: Scenario) -> Scenario {
     // both callbacks, and frees the server first.
     unsafe {
         let server = cbm_mcp_server_new(ptr::null());
-        let watched = cbm_store_open_memory();
+        let watched = store_api::open_memory();
         let watcher = cbm_watcher_new(watched, index_nothing, ptr::null_mut());
         assert!(!server.is_null() && !watcher.is_null());
         let root = CString::new(dir.join("clean").to_str().unwrap()).unwrap();
@@ -646,7 +643,7 @@ fn run(dir: &Path, index: usize, app: &str, mut next: Scenario) -> Scenario {
         next.state =
             vec![format!("watched={}", cbm_watcher_watch_count(watcher))];
         cbm_watcher_free(watcher);
-        cbm_store_close(watched);
+        store_api::close(watched);
     }
     set_readonly(&cache, false);
     if next.adr_link.is_some() {

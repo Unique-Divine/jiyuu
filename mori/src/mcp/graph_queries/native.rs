@@ -1,13 +1,13 @@
-//! The C store reads behind the graph tools, and the rows they return.
+//! The store reads behind the graph tools, and the rows they return.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use crate::store_api;
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::{ptr, slice};
 
 use rusqlite::ffi::sqlite3;
 
 use crate::detect_changes::native::Traversal;
 use crate::ffi_output::{self, c_str};
-use crate::mcp_impact_graph::Node;
 use crate::request::{Store, lend, optional, take};
 
 const OK: c_int = 0;
@@ -29,7 +29,7 @@ unsafe fn view<'a, T>(data: *const T, count: c_int) -> &'a [T] {
 
 pub(super) fn database(store: &Store<'_>) -> *mut sqlite3 {
     // SAFETY: The guard keeps the store open.
-    unsafe { cbm_store_get_db(store.as_ptr()) }
+    unsafe { store_api::get_db(store.as_ptr()) }
 }
 
 /// The SQL LIKE pattern for a glob.
@@ -58,55 +58,27 @@ pub(super) struct Filters {
     pub(super) max_degree: c_int,
 }
 
-/// Mirrors cbm_search_params_t.
-#[repr(C)]
-struct SearchParams {
-    project: *const c_char,
-    label: *const c_char,
-    name_pattern: *const c_char,
-    qn_pattern: *const c_char,
-    file_pattern: *const c_char,
-    relationship: *const c_char,
-    direction: *const c_char,
-    min_degree: c_int,
-    max_degree: c_int,
-    limit: c_int,
-    offset: c_int,
-    exclude_entry_points: bool,
-    include_connected: bool,
-    sort_by: *const c_char,
-    case_sensitive: bool,
-    exclude_labels: *const c_void,
-    kind: *const c_char,
-    namespace: *const c_char,
-}
+pub(super) use crate::store_pattern_ffi::Params as SearchParams;
 
-/// Mirrors cbm_search_result_t.
-#[repr(C)]
-pub(super) struct Match {
-    pub(super) node: Node,
-    pub(super) in_degree: c_int,
-    pub(super) out_degree: c_int,
-    connected_names: *const c_void,
-    connected_count: c_int,
-}
+pub(super) use crate::store_pattern_ffi::Row as Match;
 
-/// Mirrors cbm_search_output_t.
-#[repr(C)]
-pub(super) struct Matches {
-    rows: *const Match,
-    count: c_int,
-    pub(super) total: c_int,
-}
+pub(super) use crate::store_pattern_ffi::Output;
+pub(super) struct Matches(Output);
 
+impl std::ops::Deref for Matches {
+    type Target = Output;
+    fn deref(&self) -> &Output {
+        &self.0
+    }
+}
 impl Matches {
     /// What a search for vectors alone reports.
     pub(super) fn none() -> Self {
-        Self {
-            rows: ptr::null(),
+        Self(Output {
+            rows: ptr::null_mut(),
             count: 0,
             total: 0,
-        }
+        })
     }
 
     /// Search the graph. A basic search has no degree, edge or resource
@@ -125,22 +97,22 @@ impl Matches {
         let mut params: SearchParams = unsafe { std::mem::zeroed() };
         params.project = c_str(project);
         params.label = pointer(filters.label.as_deref());
-        params.name_pattern = pointer(filters.name_pattern.as_deref());
-        params.qn_pattern = pointer(filters.qn_pattern.as_deref());
-        params.file_pattern = pointer(filters.file_pattern.as_deref());
-        params.relationship = pointer(filters.relationship.as_deref());
+        params.name = pointer(filters.name_pattern.as_deref());
+        params.qn = pointer(filters.qn_pattern.as_deref());
+        params.file = pointer(filters.file_pattern.as_deref());
+        params.rel = pointer(filters.relationship.as_deref());
         params.kind = pointer(filters.kind.as_deref());
         params.namespace = pointer(filters.namespace.as_deref());
-        params.exclude_entry_points = filters.exclude_entry_points;
-        params.include_connected = include_connected;
-        params.min_degree = filters.min_degree;
-        params.max_degree = filters.max_degree;
+        params.exclude_entry = filters.exclude_entry_points;
+        params.connected = include_connected;
+        params.min = filters.min_degree;
+        params.max = filters.max_degree;
         params.limit = limit;
         params.offset = offset;
         let search = if basic {
-            cbm_store_search_pattern
+            store_api::search_pattern
         } else {
-            cbm_store_search
+            store_api::search
         };
         let mut matches = Self::none();
         // SAFETY: The filters outlive the call, and C fills the output, which
@@ -149,14 +121,14 @@ impl Matches {
             search(
                 store.as_ptr(),
                 ffi_output::lend(&params),
-                ffi_output::lend_mut(&mut matches),
+                ffi_output::lend_mut(&mut matches.0),
             )
         };
         if status == OK {
             return Ok(matches);
         }
         // SAFETY: The store keeps its error text until the next read.
-        let detail = unsafe { optional(cbm_store_error(store.as_ptr())) };
+        let detail = unsafe { optional(store_api::error(store.as_ptr())) };
         let mut text = b"search_graph: ".to_vec();
         text.extend(detail.unwrap_or(c"(null)").to_bytes());
         text.truncate(MAX_ERROR);
@@ -172,7 +144,7 @@ impl Matches {
 impl Drop for Matches {
     fn drop(&mut self) {
         // SAFETY: C filled the output, or it is empty.
-        unsafe { cbm_store_search_free(ffi_output::lend_mut(self)) };
+        unsafe { store_api::search_free(&mut self.0) };
     }
 }
 
@@ -189,7 +161,7 @@ pub(super) fn connected(
         let mut found = Traversal::default();
         // SAFETY: C reads live strings and fills the empty result.
         unsafe {
-            cbm_store_bfs(
+            store_api::bfs(
                 store.as_ptr(),
                 node,
                 c_str(direction),
@@ -197,7 +169,7 @@ pub(super) fn connected(
                 count,
                 1,
                 MAX_CONNECTED,
-                ffi_output::lend_mut(&mut found),
+                ffi_output::lend_mut(&mut found.0),
             );
         }
         let rows = found.rows().iter();
@@ -208,16 +180,7 @@ pub(super) fn connected(
     names
 }
 
-/// Mirrors cbm_vector_result_t.
-#[repr(C)]
-pub(super) struct VectorMatch {
-    node: i64,
-    name: *const c_char,
-    qualified_name: *const c_char,
-    file_path: *const c_char,
-    label: *const c_char,
-    pub(super) score: f64,
-}
+pub(super) use crate::store_vector_ffi::Row as VectorMatch;
 
 impl VectorMatch {
     /// Qualified name, label and file.
@@ -229,14 +192,14 @@ impl VectorMatch {
 }
 
 pub(super) struct VectorMatches {
-    rows: *const VectorMatch,
+    rows: *mut VectorMatch,
     count: c_int,
 }
 
 impl VectorMatches {
     pub(super) fn none() -> Self {
         Self {
-            rows: ptr::null(),
+            rows: ptr::null_mut(),
             count: 0,
         }
     }
@@ -253,7 +216,7 @@ impl VectorMatches {
         let mut found = Self::none();
         // SAFETY: The strings outlive the call, and Drop frees the rows.
         let status = unsafe {
-            cbm_store_vector_search(
+            store_api::vector_search(
                 store.as_ptr(),
                 c_str(project),
                 keywords,
@@ -276,7 +239,7 @@ impl Drop for VectorMatches {
     fn drop(&mut self) {
         if self.count > 0 {
             // SAFETY: This guard owns the rows.
-            unsafe { cbm_store_free_vector_results(self.rows, self.count) };
+            unsafe { store_api::free_vector_results(self.rows, self.count) };
         }
     }
 }
@@ -327,59 +290,8 @@ pub(super) fn mark_phase(name: &CStr) {
     unsafe { cbm_mem_phase_mark(c_str(name)) };
 }
 
-// Keep in sync with the graph query ABI assertions in tests/test_mcp.c.
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    use std::mem::{offset_of, size_of};
-
-    assert!(size_of::<SearchParams>() == 120);
-    assert!(offset_of!(SearchParams, min_degree) == 56);
-    assert!(offset_of!(SearchParams, exclude_entry_points) == 72);
-    assert!(offset_of!(SearchParams, kind) == 104);
-    assert!(size_of::<Match>() == 88);
-    assert!(offset_of!(Match, in_degree) == 64);
-    assert!(size_of::<Matches>() == 16);
-    assert!(offset_of!(Matches, total) == 12);
-    assert!(size_of::<Traversal>() == 96);
-    assert!(size_of::<VectorMatch>() == 48);
-    assert!(offset_of!(VectorMatch, score) == 40);
-};
-
 unsafe extern "C" {
-    fn cbm_store_get_db(store: *mut c_void) -> *mut sqlite3;
     fn cbm_glob_to_like(glob: *const c_char) -> *mut c_char;
-    fn cbm_store_search(
-        store: *mut c_void,
-        params: *const SearchParams,
-        out: *mut Matches,
-    ) -> c_int;
-    fn cbm_store_search_pattern(
-        store: *mut c_void,
-        params: *const SearchParams,
-        out: *mut Matches,
-    ) -> c_int;
-    fn cbm_store_search_free(out: *mut Matches);
-    fn cbm_store_error(store: *mut c_void) -> *const c_char;
-    fn cbm_store_bfs(
-        store: *mut c_void,
-        start: i64,
-        direction: *const c_char,
-        types: *const *const c_char,
-        type_count: c_int,
-        max_depth: c_int,
-        max_results: c_int,
-        out: *mut Traversal,
-    ) -> c_int;
-    fn cbm_store_vector_search(
-        store: *mut c_void,
-        project: *const c_char,
-        keywords: *const *const c_char,
-        keyword_count: c_int,
-        limit: c_int,
-        out: *mut *const VectorMatch,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_free_vector_results(rows: *const VectorMatch, count: c_int);
     fn cbm_qn_callable_base_len_named(
         qn: *const c_char,
         name: *const c_char,

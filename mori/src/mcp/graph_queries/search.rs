@@ -327,10 +327,10 @@ impl<'a> Row<'a> {
             label: text(node.label),
             file: text(node.file_path),
             lines: lines(node.start_line, node.end_line),
-            in_degree: row.in_degree,
-            out_degree: row.out_degree,
+            in_degree: row.inbound,
+            out_degree: row.outbound,
             properties: read_properties
-                .then(|| Arguments::parse(text(node.properties_json)).ok())
+                .then(|| Arguments::parse(text(node.properties)).ok())
                 .flatten()
                 .unwrap_or_default(),
             connected,

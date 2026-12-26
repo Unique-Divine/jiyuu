@@ -13,13 +13,13 @@ type Text = *const c_char;
 const STORE: i32 = 10;
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Row {
-    section: Text,
-    target: Text,
-    rank: i32,
-    score: f64,
-    p: f64,
-    evidence: Text,
+pub(crate) struct Row {
+    pub(crate) section: Text,
+    pub(crate) target: Text,
+    pub(crate) rank: i32,
+    pub(crate) score: f64,
+    pub(crate) p: f64,
+    pub(crate) evidence: Text,
 }
 unsafe extern "C" {
     fn cbm_store_get_db(s: Store) -> *mut sqlite3;
@@ -145,7 +145,7 @@ unsafe fn query(
     0
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_doc_candidates_get(
+pub(crate) unsafe extern "C" fn cbm_store_doc_candidates_get(
     s: Store,
     project: Text,
     section: Text,
@@ -163,7 +163,7 @@ unsafe extern "C" fn cbm_store_doc_candidates_get(
     unsafe { query(s, project, kind, key, limit, out, count) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_doc_candidates_for_path(
+pub(crate) unsafe extern "C" fn cbm_store_doc_candidates_for_path(
     s: Store,
     project: Text,
     path: Text,
@@ -180,7 +180,10 @@ unsafe extern "C" fn cbm_store_doc_candidates_for_path(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_doc_candidates_free(rows: *mut Row, count: i32) {
+pub(crate) unsafe extern "C" fn cbm_store_doc_candidates_free(
+    rows: *mut Row,
+    count: i32,
+) {
     if rows.is_null() {
         return;
     }
