@@ -98,6 +98,10 @@ its parts need separate review or can be understood more easily as separate PRs.
    replay job must verify the pinned C reference harness, build the
    candidate, check home migration and pass public graph and tool replay.
    A skipped job or an unaffected-project result provides no test evidence.
+   A green run on another commit counts when that commit has the same tree
+   as the tip, which `git rev-parse "$sha^{tree}"` shows for each. This is
+   the case when the tip differs only by merge commits that changed no
+   file. Record both SHAs and set `tip_sha` to the commit the run tested.
    Check the base and the member heads again at landing. If they moved,
    update the candidate and its validation. Follow the usual review and
    branch protection rules for the merge.
