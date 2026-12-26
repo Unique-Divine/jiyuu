@@ -60,8 +60,8 @@ gh attestation verify "$archive" --repo Unique-Divine/jiyuu \
   --signer-workflow Unique-Divine/jiyuu/.github/workflows/herdr-jiyuu-release.yml
 ```
 
-Versions before 0.4.2 were released from `Unique-Divine/dotfiles`. Use that
-repository in both commands for them.
+Versions 0.4.0 and 0.4.1 were released from `Unique-Divine/dotfiles`. Use that
+repository in the download and verification commands for them.
 
 Extract and install the executable after verification succeeds.
 

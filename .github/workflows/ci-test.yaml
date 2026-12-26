@@ -159,6 +159,7 @@ jobs:
             - .github/workflows/ci-test.yaml
             herdr_jiyuu:
             - herdr-jiyuu/**
+            - rustfmt.toml
             - scripts/herdr-jiyuu-release.test.ts
             - .github/workflows/herdr-jiyuu-{package,release}.yml
             - .github/workflows/ci-test.yaml
