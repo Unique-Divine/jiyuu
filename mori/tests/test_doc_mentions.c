@@ -7,6 +7,7 @@
  * Every pipeline test indexes a real fixture through cbm_pipeline_run and
  * reads the published database (helpers: test_doc_mentions_helpers.h).
  */
+#include "mcp_test_api.h"
 #include "../src/foundation/compat.h"
 #include "test_framework.h"
 #include "test_helpers.h"
@@ -18,8 +19,6 @@
 #include "lang_specs.h"
 #include "foundation/compat_thread.h"
 #include "foundation/mem_core.h"
-#include "mcp/mcp.h"
-#include "mcp/mcp_internal.h"
 #include "pipeline/doc_links.h"
 #include "pipeline/doc_links_msbuild.h"
 #include "pipeline/lsp_surface.h"

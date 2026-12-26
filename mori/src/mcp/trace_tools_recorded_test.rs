@@ -221,6 +221,9 @@ fn next_cursor(reply: &str) -> Option<String> {
         .map(|cursor| cursor.trim_matches('"').to_owned())
 }
 
+#[path = "server_recorded_test.rs"]
+mod server_recorded_test;
+
 fn replay(dir: &Path) -> Vec<Call> {
     let mut graphs = graphs();
     let snips =
@@ -292,6 +295,7 @@ fn replay(dir: &Path) -> Vec<Call> {
 #[test]
 fn responses_match_the_recorded_c_responses() {
     if let Some(dir) = env::var_os(CHILD) {
+        server_recorded_test::replay(Path::new(&dir));
         let calls = replay(Path::new(&dir));
         assert!(!calls.is_empty());
         if env::var_os(RECORD).is_some() {

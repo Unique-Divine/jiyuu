@@ -36,7 +36,7 @@ struct WatchConfig {
 #[derive(Debug, Parser)]
 #[command(
     name = "tmux-agent-watch",
-    about = "Observe visible activity in Cursor and Codex tmux panes"
+    about = "Observe visible activity in Cursor, Codex, Claude, and Grok tmux panes"
 )]
 struct Cli {
     /// Target a named tmux socket (`tmux -L <name>`).

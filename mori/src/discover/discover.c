@@ -24,7 +24,7 @@
 #include "foundation/subprocess.h"
 #include "foundation/workspace.h"
 #include "foundation/platform.h"
-#include "mcp/test_impact_engine.h" // cbm_test_impact_find_git
+extern bool cbm_test_impact_find_git(char *out, size_t out_len);
 #ifdef _WIN32
 #include "foundation/win_utf8.h"
 #include <io.h> // _close
