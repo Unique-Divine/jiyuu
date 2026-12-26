@@ -57,7 +57,7 @@ pub(super) fn replace(old: Option<&CStr>, new: Option<&CStr>) -> bool {
 }
 
 // Preserve field order and raw numeric spelling (e.g. importance 0.000000).
-struct Object<'a>(Vec<(String, &'a RawValue)>);
+pub(super) struct Object<'a>(pub(super) Vec<(String, &'a RawValue)>);
 impl<'de> Deserialize<'de> for Object<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Fields;
@@ -85,7 +85,7 @@ impl<'de> Deserialize<'de> for Object<'de> {
 }
 
 impl Object<'_> {
-    fn string(&self, key: &str) -> Option<String> {
+    pub(super) fn string(&self, key: &str) -> Option<String> {
         let (_, raw) = self.0.iter().find(|(name, _)| name == key)?;
         serde_json::from_str(raw.get()).ok()
     }

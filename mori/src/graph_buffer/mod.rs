@@ -1,8 +1,22 @@
+mod abi;
+mod edges;
+mod graph_buffer_merge;
 mod keys;
+mod nodes;
 mod props;
-use crate::native_graph_buffer::Node;
+mod storage;
+
+use crate::native_graph_buffer::{Edge, Node};
+use edges::{Operations, endpoint};
+use graph_buffer_merge::{IdRemap, mori_gbuf_source_wins};
+use nodes::parsed_spans;
+use storage::*;
+
 use props::Span;
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
+use std::sync::atomic::{AtomicI64, Ordering};
+
 use std::ptr;
 const STRING: i32 = 3;
 unsafe extern "C" {
@@ -38,88 +52,7 @@ fn owned(value: Option<String>) -> *mut c_char {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_edge_key(
-    out: *mut u8,
-    size: usize,
-    src: i64,
-    tgt: i64,
-    kind: *const c_char,
-    props: *const c_char,
-) {
-    // SAFETY: C provides a writable key buffer and borrowed strings.
-    unsafe {
-        keys::key(
-            std::slice::from_raw_parts_mut(out, size),
-            src,
-            Some(tgt),
-            bytes(kind),
-            bytes(props),
-        )
-    }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_index_key(
-    out: *mut u8,
-    size: usize,
-    src: i64,
-    kind: *const c_char,
-) {
-    // SAFETY: C provides a writable key buffer and borrowed kind.
-    unsafe {
-        keys::key(
-            std::slice::from_raw_parts_mut(out, size),
-            src,
-            None,
-            bytes(kind),
-            &[],
-        )
-    }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_hash(
-    key: *const c_char,
-    a: *mut u64,
-    b: *mut u64,
-) {
-    // SAFETY: C passes the terminated key and two writable words.
-    unsafe { (*a, *b) = keys::hash(bytes(key)) }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_definition(label: *const c_char) -> bool {
-    // SAFETY: the definition owns its label for this call.
-    props::definition(unsafe { bytes(label) })
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_rank(
-    label: *const c_char,
-    p: *const c_char,
-) -> i32 {
-    // SAFETY: both fields belong to the compared definition.
-    unsafe { props::rank(bytes(label), bytes(p)) }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_confidence(p: *const c_char) -> f64 {
-    // SAFETY: the caller holds the property string.
-    unsafe { text(p) }.map_or(-1.0, props::confidence)
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_replace(
-    old: *const c_char,
-    new: *const c_char,
-) -> bool {
-    // SAFETY: neither property string changes until the comparison returns.
-    unsafe { props::replace(text(old), text(new)) }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_swift(
-    a: *const c_char,
-    b: *const c_char,
-) -> *mut c_char {
-    // SAFETY: the node and arrival retain their properties until return.
-    owned(unsafe { props::swift(bytes(a), bytes(b)) })
-}
-
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct RawSpan {
     file: *const c_char,
@@ -127,8 +60,7 @@ struct RawSpan {
     end: i32,
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_variants(
+unsafe fn mori_gbuf_variants(
     node: *mut Node,
     items: *const RawSpan,
     count: usize,
@@ -166,5 +98,195 @@ unsafe extern "C" fn mori_gbuf_variants(
             cbm_free(STRING, n.properties_json.cast_mut().cast());
             n.properties_json = out;
         }
+    }
+}
+#[repr(C)]
+struct DumpVector {
+    node_id: i64,
+    project: *const c_char,
+    vector: *const u8,
+    vector_len: i32,
+}
+
+#[repr(C)]
+struct DumpTokenVector {
+    id: i64,
+    project: *const c_char,
+    token: *const c_char,
+    vector: *const u8,
+    vector_len: i32,
+    idf: f32,
+}
+
+// The C dump borrows only this view of the buffer.
+#[repr(C)]
+struct DumpRows {
+    project: *const c_char,
+    root: *const c_char,
+    next: i64,
+    nodes: Array<*mut Node>,
+    edges: Array<*mut Edge>,
+    vectors: Array<DumpVector, SEMANTIC>,
+    tokens: Array<DumpTokenVector, SEMANTIC>,
+}
+struct Secondary {
+    labels: Index<Node>,
+    names: Index<Node>,
+    by_id: Array<*mut Node, INDEX>,
+    sources: Index<Edge>,
+    targets: Index<Edge>,
+    kinds: Index<Edge>,
+}
+impl Default for Secondary {
+    fn default() -> Self {
+        Self {
+            labels: Index::new(32),
+            names: Index::new(256),
+            by_id: Array::default(),
+            sources: Index::new(256),
+            targets: Index::new(256),
+            kinds: Index::new(32),
+        }
+    }
+}
+struct Buffer {
+    rows: DumpRows,
+    shared: *mut AtomicI64,
+    pool: Pool,
+    primary: Table<Node>,
+    secondary: Option<Secondary>,
+    dedup: HashMap<(u64, u64), *mut Edge>,
+    variants: HashMap<*const c_char, Array<RawSpan, INDEX>>,
+    operations: HashMap<i64, Operations>,
+}
+impl Buffer {
+    fn id(&mut self) -> i64 {
+        // SAFETY: shared counters outlive all workers passed to the pipeline.
+        if let Some(shared) = unsafe { self.shared.as_ref() } {
+            return shared.fetch_add(1, Ordering::Relaxed);
+        }
+        let id = self.rows.next;
+        self.rows.next = id.wrapping_add(1);
+        id
+    }
+    fn release(&mut self) {
+        self.secondary = None;
+        self.primary = Table::empty();
+        account(
+            self.dedup.capacity() * size_of::<((u64, u64), *mut Edge)>(),
+            false,
+        );
+        self.dedup = HashMap::new();
+    }
+    unsafe fn register(&mut self, node: *mut Node) -> bool {
+        // SAFETY: the primary array owns node, including its immutable qualified name.
+        unsafe {
+            let n = &*node;
+            self.primary.set(n.qualified_name, node);
+            if let Some(s) = &mut self.secondary {
+                let a = &mut s.by_id;
+                if let Ok(id) = i32::try_from(n.id)
+                    && (0..i32::MAX).contains(&id)
+                {
+                    if id >= a.count {
+                        if !a.reserve(id + 1, 1024) {
+                            return false;
+                        }
+                        ptr::write_bytes(
+                            a.items.add(a.count as usize),
+                            0,
+                            (id + 1 - a.count) as usize,
+                        );
+                        a.count = id + 1;
+                    }
+                    *a.items.add(id as usize) = node;
+                }
+                s.labels.add(n.label, node);
+                s.names.add(n.name, node);
+            }
+            self.primary.get(n.qualified_name) == node
+        }
+    }
+}
+unsafe fn free_node(n: *mut Node) {
+    // SAFETY: only the node owns these three strings. Its label and path are pooled.
+    unsafe {
+        for p in [(*n).name, (*n).qualified_name, (*n).properties_json] {
+            cbm_free(STRING, p.cast_mut().cast());
+        }
+        cbm_free(NODE, n.cast());
+    }
+}
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        self.release();
+        // SAFETY: no visitors remain. Every row and vector payload has a single owner.
+        unsafe {
+            for &n in self.rows.nodes.slice() {
+                free_node(n);
+            }
+            for &e in self.rows.edges.slice() {
+                cbm_free(EDGE, e.cast());
+            }
+            for v in self.rows.vectors.slice() {
+                cbm_free(SEMANTIC, v.vector.cast_mut().cast());
+            }
+            for v in self.rows.tokens.slice() {
+                cbm_free(SEMANTIC, v.vector.cast_mut().cast());
+                cbm_free(SEMANTIC, v.token.cast_mut().cast());
+            }
+            cbm_free(STRING, self.rows.project.cast_mut().cast());
+            cbm_free(STRING, self.rows.root.cast_mut().cast());
+        }
+    }
+}
+extern "C" fn account(n: usize, add: bool) {
+    if n == 0 {
+        return;
+    }
+    // SAFETY: the matching release uses the same tracked capacity.
+    unsafe {
+        if add {
+            cbm_mem_class_add_external(INDEX, n)
+        } else {
+            cbm_mem_class_remove_external(INDEX, n)
+        }
+    }
+}
+
+unsafe fn new(
+    project: *const c_char,
+    root: *const c_char,
+    shared: *mut AtomicI64,
+    worker: bool,
+) -> *mut Buffer {
+    // SAFETY: copy both caller strings before returning a uniquely owned buffer.
+    unsafe {
+        let p = cbm_alloc(0, size_of::<Buffer>()).cast::<Buffer>();
+        if p.is_null() {
+            return p;
+        }
+        p.write(Buffer {
+            rows: DumpRows {
+                project: cbm_mem_strdup(
+                    STRING,
+                    text(project).unwrap_or(c"").as_ptr(),
+                ),
+                root: cbm_mem_strdup(STRING, text(root).unwrap_or(c"").as_ptr()),
+                next: 1,
+                nodes: Array::default(),
+                edges: Array::default(),
+                vectors: Array::default(),
+                tokens: Array::default(),
+            },
+            shared,
+            pool: Pool(Table::new(STRING, 1024)),
+            primary: Table::new(INDEX, 256),
+            secondary: (!worker).then(Secondary::default),
+            dedup: HashMap::new(),
+            variants: HashMap::new(),
+            operations: HashMap::new(),
+        });
+        p
     }
 }
