@@ -1,0 +1,25 @@
+test:
+    cargo test --locked
+
+# Check the tab editor's keys and saves in headless Neovim.
+test-editor:
+    nvim --headless -u NONE -i NONE -n -c 'luafile tests/tab_editor_test.lua'
+
+lint:
+    cargo fmt --check
+    cargo clippy --all-targets --locked -- -D warnings
+
+build:
+    cargo build --release --locked --target-dir target
+
+install:
+    cargo install --path . --locked --root "$HOME/.local" --force
+
+# Build and register the source checkout with Herdr.
+plugin-link: build
+    herdr plugin link "{{justfile_directory()}}"
+
+# Check the crate and verify the publishable package without publishing.
+release-check: test test-editor lint
+    cargo package --locked
+    cargo publish --dry-run --locked

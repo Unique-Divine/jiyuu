@@ -1,0 +1,63 @@
+id = "unique-divine.herdr-jiyuu"
+name = "Herdr Jiyuu"
+version = "0.4.1"
+min_herdr_version = "0.9.5"
+description = "Vim-style tab and pane editing, quick pickers, and layouts for Herdr, by Unique Divine"
+platforms = ["linux", "macos"]
+
+[[build]]
+command = ["cargo", "build", "--release", "--locked", "--target-dir", "target"]
+
+[[actions]]
+id = "even-vertical"
+title = "Stack panes evenly"
+contexts = ["pane"]
+command = ["./target/release/herdr-jiyuu", "layout", "even-vertical"]
+
+[[actions]]
+id = "even-horizontal"
+title = "Spread panes evenly"
+contexts = ["pane"]
+command = ["./target/release/herdr-jiyuu", "layout", "even-horizontal"]
+
+[[actions]]
+id = "focus-pane"
+title = "Select pane by number"
+contexts = ["pane"]
+command = ["./target/release/herdr-jiyuu", "plugin", "open", "pane"]
+
+[[actions]]
+id = "focus-agent"
+title = "Select agent by number"
+contexts = ["pane"]
+command = ["./target/release/herdr-jiyuu", "plugin", "open", "agent"]
+
+[[actions]]
+id = "reorder-tabs"
+title = "Edit tabs and panes"
+contexts = ["pane"]
+command = ["./target/release/herdr-jiyuu", "plugin", "open", "tabs"]
+
+[[panes]]
+id = "pane-picker"
+title = "Panes"
+placement = "popup"
+width = 116
+height = 42
+command = ["./target/release/herdr-jiyuu", "focus-pane"]
+
+[[panes]]
+id = "agent-picker"
+title = "Agents"
+placement = "popup"
+width = 116
+height = 42
+command = ["./target/release/herdr-jiyuu", "focus-agent"]
+
+[[panes]]
+id = "tab-editor"
+title = "Tabs · Neovim"
+placement = "popup"
+width = 116
+height = 42
+command = ["./target/release/herdr-jiyuu", "edit-tabs"]
