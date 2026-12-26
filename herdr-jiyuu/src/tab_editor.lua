@@ -350,6 +350,19 @@ local function confirm_close(ids)
     return vim.fn.confirm(table.concat(lines, "\n"), "&Yes\n&No", 2, "Question") == 1
 end
 
+local function announce(message, highlight)
+    vim.cmd("redraw") -- Clear the closing prompt first.
+    vim.api.nvim_echo({ { message, highlight } }, highlight == "ErrorMsg", {})
+    -- Closing a tab can make Herdr resize this pane, which wipes the message.
+    vim.api.nvim_create_autocmd("VimResized", {
+        group = vim.api.nvim_create_augroup("result", {}),
+        once = true,
+        callback = vim.schedule_wrap(function()
+            vim.api.nvim_echo({ { message, highlight } }, false, {})
+        end),
+    })
+end
+
 local function save()
     local desired, seen = {}, {}
     local group, tab
@@ -428,8 +441,7 @@ local function save()
     local message = #done > 0 and table.concat(done, ". ")
         or report.reordered and "Tab order applied"
         or "Nothing to change. Pane order within a tab is not saved."
-    vim.cmd("redraw") -- Clear the closing prompt first.
-    vim.api.nvim_echo({ { message, "MoreMsg" } }, false, {})
+    announce(message, "MoreMsg")
 end
 
 vim.api.nvim_create_autocmd("BufWriteCmd", {
@@ -440,8 +452,7 @@ vim.api.nvim_create_autocmd("BufWriteCmd", {
             -- A raised error would print a stack trace. Staying modified is what
             -- keeps :wq from closing the editor over the message.
             vim.bo[buffer].modified = true
-            vim.cmd("redraw")
-            vim.api.nvim_echo({ { message, "ErrorMsg" } }, true, {})
+            announce(message, "ErrorMsg")
         end
     end,
 })

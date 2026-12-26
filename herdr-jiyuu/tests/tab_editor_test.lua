@@ -271,8 +271,10 @@ test("Yes sends the save without the closed panes", function()
         return echo(chunks, ...)
     end
     vim.cmd("write")
+    vim.api.nvim_exec_autocmds("VimResized", {})
+    vim.wait(100, function() return #echoed == 3 end)
     vim.api.nvim_echo = echo
-    same(table.concat(echoed, "|"), "Closing 2 panes…|Closed 2 panes. 1 chat did not exit by itself")
+    same(table.concat(echoed, "|"), "Closing 2 panes…" .. ("|Closed 2 panes. 1 chat did not exit by itself"):rep(2))
     local save = vim.json.decode(table.concat(vim.fn.readfile(dir .. "/save.json")))
     same(#save.desired[1].tabs, 2)
     same(#save.original[1].tabs, 3)
