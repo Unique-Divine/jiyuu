@@ -32,8 +32,8 @@ end
 write("list.json", vim.json.encode(list))
 write("report.json", '{"moved":1,"closed":0,"forced":0,"error":null}')
 write("status.json", vim.json.encode({
-    { pane_id = "p2", kind = "claude", title = "a chat", status = "working", status_icon = "↻" },
-    { pane_id = "p3", kind = "shell", title = "~/boku", status = "", status_icon = "", running = "npm" },
+    { pane_id = "p2", chat = { terminal_id = "term1" }, kind = "claude", title = "a chat", status = "working", status_icon = "↻" },
+    { pane_id = "p3", chat = { terminal_id = "term2" }, kind = "shell", title = "~/boku", status = "", status_icon = "", running = "npm" },
 }))
 -- Answer the closing prompt, and keep what it said.
 local asked, answer
@@ -273,11 +273,16 @@ test("Yes sends the save without the closed panes", function()
     vim.cmd("write")
     vim.api.nvim_exec_autocmds("VimResized", {})
     vim.wait(100, function() return #echoed == 3 end)
-    vim.api.nvim_echo = echo
-    same(table.concat(echoed, "|"), "Closing 2 panes…" .. ("|Closed 2 panes. 1 chat did not exit by itself"):rep(2))
     local save = vim.json.decode(table.concat(vim.fn.readfile(dir .. "/save.json")))
+    vim.cmd("write")
+    keys("dd") -- A later resize must not bring back an old message.
+    vim.api.nvim_exec_autocmds("VimResized", {})
+    vim.wait(50)
+    vim.api.nvim_echo = echo
+    same(table.concat(echoed, "|"), "Closing 2 panes…" .. ("|Closed 2 panes. 1 chat did not exit by itself"):rep(3))
     same(#save.desired[1].tabs, 2)
     same(#save.original[1].tabs, 3)
+    same(save.closing.p2.terminal_id, "term1")
 end)
 test("moving by cut and paste never asks", function()
     write("report.json", '{"moved":1,"closed":0,"forced":0,"error":null}')

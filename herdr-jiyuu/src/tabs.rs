@@ -130,6 +130,9 @@ struct EditedTab {
 struct EditorSave {
     original: Vec<EditedWorkspace>,
     desired: Vec<EditedWorkspace>,
+    /// What each pane held when the user confirmed closing it.
+    #[serde(default)]
+    closing: HashMap<String, Chat>,
 }
 
 /// Printed once a save has changed anything, even when a later step failed.
@@ -321,6 +324,15 @@ fn save(
         })
         .map(|pane| (pane.pane_id.clone(), pane.chat.clone()))
         .collect();
+    if snapshot.panes.iter().any(|pane| {
+        edit.closing
+            .get(&pane.pane_id)
+            .is_some_and(|confirmed| *confirmed != pane.chat)
+    }) {
+        return Err(HerdrError::SnapshotChanged(
+            "A pane changed while you were asked about closing it. Nothing was moved. Save again to check it.".into(),
+        ));
+    }
     let current: Vec<_> = editor_workspaces(snapshot)
         .into_iter()
         .map(|workspace| EditedWorkspace {
@@ -424,6 +436,7 @@ pub(crate) fn pane_status(
         #[serde(flatten)]
         pane: EditorPane,
         running: Option<String>,
+        chat: Chat,
     }
     let client = Client::new(target.socket_path.clone());
     let mut panes: HashMap<_, _> = read_snapshot(&client)?
@@ -439,6 +452,7 @@ pub(crate) fn pane_status(
                     "Pane {id} is already gone. Reopen the editor. Nothing was moved."
                 ))
             })?;
+            let chat = pane.chat.clone();
             let pane = editor_pane(pane);
             let running = pane.status.is_empty().then(|| {
                 let response: ProcessResponse = client
@@ -453,6 +467,7 @@ pub(crate) fn pane_status(
             Ok(Closing {
                 pane,
                 running: running.flatten(),
+                chat,
             })
         })
         .collect::<Result<Vec<_>, HerdrError>>()?;
@@ -824,8 +839,8 @@ fn close_pane(
     match client
         .request::<serde_json::Value>("pane.close", json!({ "pane_id": pane }))
     {
-        Err(error) if !is_gone(&error) => Err(error),
-        _ => Ok(forced),
+        Err(error) if is_gone(&error) => Ok(false),
+        result => result.map(|_| forced),
     }
 }
 
@@ -844,7 +859,8 @@ fn exit_chat(client: &Client, pane: &str, chat: &Chat) -> bool {
     };
     let running = match foreground() {
         Ok(Some(group)) => move || match foreground() {
-            Ok(now) => now == Some(group),
+            // Herdr omits the group when it cannot read it.
+            Ok(now) => now.is_none_or(|now| now == group),
             Err(error) => !is_gone(&error),
         },
         Ok(None) => return false,
@@ -869,7 +885,7 @@ fn ask_to_exit(
     let status = || {
         let AgentResponse { agent } =
             client.request("agent.get", json!({ "target": pane }))?;
-        if agent.chat.replaces(chat) {
+        if agent.chat != *chat {
             return Err(HerdrError::SnapshotChanged(format!(
                 "Pane {pane} holds another chat"
             )));
@@ -893,9 +909,7 @@ fn ask_to_exit(
         )?;
         thread::sleep(POLL);
         ready = wait_until(INTERRUPT_WAIT, || {
-            !running()
-                || status()
-                    .is_ok_and(|now| matches!(now.as_str(), "idle" | "done"))
+            !running() || status().is_ok_and(|now| is_ready(&now))
         });
         if ready {
             break;
@@ -905,12 +919,18 @@ fn ask_to_exit(
     if !ready || wait_until(QUIT_WAIT, || !running()) {
         return Ok(ready);
     }
-    status()?;
+    if !is_ready(&status()?) {
+        return Ok(false);
+    }
     client.request::<serde_json::Value>(
         "agent.prompt",
         json!({ "target": pane, "text": "/exit" }),
     )?;
     Ok(true)
+}
+
+fn is_ready(status: &str) -> bool {
+    matches!(status, "idle" | "done")
 }
 
 const POLL: Duration = Duration::from_millis(200);
@@ -944,7 +964,7 @@ struct AgentState {
 }
 
 /// What identifies a chat within its pane.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Chat {
     #[serde(default)]
     terminal_id: Option<String>,
@@ -953,15 +973,6 @@ struct Chat {
     /// Codex has none until its first message.
     #[serde(default)]
     agent_session: Option<serde_json::Value>,
-}
-
-impl Chat {
-    fn replaces(&self, old: &Self) -> bool {
-        self.terminal_id != old.terminal_id
-            || self.agent != old.agent
-            || old.agent_session.is_some()
-                && self.agent_session != old.agent_session
-    }
 }
 
 #[derive(Deserialize)]
@@ -1530,6 +1541,7 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let sent = log.clone();
         thread::spawn(move || {
+            let mut polls = 0;
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut line = String::new();
@@ -1571,11 +1583,13 @@ mod tests {
                     }
                     "agent.get" if pane == "unreadable" => error("broken"),
                     "agent.get" => {
+                        polls += 1;
                         let presses =
                             sent.iter().filter(|(id, _)| id == pane).count();
                         let status = match (pane, presses) {
                             ("blocked", _) | ("question", 0) => "blocked",
                             ("working", 0 | 1) => "working",
+                            ("resumed", 1..) if polls > 2 => "working",
                             _ => "idle",
                         };
                         let session = match (pane, presses) {
@@ -1636,6 +1650,7 @@ mod tests {
                     "ctrl+c ctrl+c ctrl+c ctrl+c ctrl+c ctrl+c close",
                 ),
                 ("refused", true, "ctrl+c /exit close"),
+                ("resumed", true, "ctrl+c close"),
                 ("stuck", true, "ctrl+c /exit close"),
                 ("unreadable", true, "close"),
             ] {
@@ -1644,7 +1659,7 @@ mod tests {
                     let chat = Chat {
                         terminal_id: Some(pane.into()),
                         agent: Some("codex".into()),
-                        agent_session: None,
+                        agent_session: Some(json!("original")),
                     };
                     let was_forced =
                         close_pane(&client, pane, Some(&chat)).unwrap();
@@ -1697,6 +1712,18 @@ mod tests {
             ]}],
         }))
         .unwrap();
+        let mut edit: EditorSave = edit;
+        let mut confirmed = Chat {
+            terminal_id: Some("replaced".into()),
+            agent: Some("codex".into()),
+            agent_session: Some(json!("before the question")),
+        };
+        edit.closing.insert("replaced".into(), confirmed.clone());
+        assert!(save(&client, &edit, "opener").is_err());
+        assert!(log.lock().unwrap().is_empty());
+
+        confirmed.agent_session = Some(json!("original"));
+        edit.closing.insert("replaced".into(), confirmed);
         let report = save(&client, &edit, "opener").unwrap();
         let log = log.lock().unwrap();
         let sent = |pane: &str| -> Vec<&str> {
