@@ -470,7 +470,7 @@ CYPHER_SRCS = src/cypher/cypher.c
 # MCP server module (new)
 MCP_SRCS = src/mcp/mcp.c src/mcp/mcp_project_tools.c \
 	src/mcp/mcp_child_process.c \
-	src/mcp/index_supervisor.c src/mcp/compact_out.c src/mcp/architecture_jobs.c
+	src/mcp/index_supervisor.c src/mcp/architecture_jobs.c
 
 # Shared MCP daemon coordination and local transport. Unix only: on Windows
 # daemon/ipc.h stops every target that needs the daemon with an #error.
