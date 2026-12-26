@@ -28,6 +28,7 @@ pub fn replace<'a>(
     db: &Connection,
     project: Param,
     rows: impl Iterator<Item = Link<Param<'a>>>,
+    report: impl FnOnce(&CStr),
 ) -> Result<()> {
     db.execute_batch(DDL)
         .and_then(|_| db.execute_batch("BEGIN;"))
@@ -48,8 +49,9 @@ pub fn replace<'a>(
         Ok(())
     };
     if let Err(err) = write() {
+        report(err);
         let _ = db.execute_batch("ROLLBACK;");
-        return Err(err);
+        return Err(c"");
     }
     db.execute_batch("COMMIT;").map_err(|_| c"exec")
 }

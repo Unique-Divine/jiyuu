@@ -1,5 +1,6 @@
 //! Compressed adjacency in both directions for one published generation.
 //! A failed build leaves the caller on the SQL path.
+use crate::store_graph_mem_ffi::Charge;
 use rusqlite::Connection;
 use std::collections::HashSet;
 
@@ -170,49 +171,65 @@ impl Graph {
         self.adjacency(id, inbound)
             .map_or(0, |a| a.matching(id as u32, mask).count() as i32)
     }
-    pub fn bfs(
+    pub fn bfs<T>(
         &self,
         start: i64,
         inbound: bool,
         mask: u64,
         depth: i32,
-    ) -> Option<Vec<Distance>> {
-        let mut result = Vec::new();
+        finish: impl FnOnce(&[Distance]) -> Option<T>,
+    ) -> Option<T> {
+        let mut rows_charge = Charge::default();
+        let mut result = Vec::<Distance>::new();
         let Some(adj) = self
             .adjacency(start, inbound)
             .filter(|_| mask != 0 && depth > 0)
         else {
-            return Some(result);
+            return finish(&result);
         };
         // A cycle may return to the start. Only mark it seen on that return.
-        let mut seen = HashSet::new();
-        let mut frontier = vec![start as u32];
-        let mut next = Vec::new();
-        for hop in 1..=depth {
-            let first = result.len();
-            for id in frontier.drain(..) {
-                for target in adj.matching(id, mask) {
-                    seen.try_reserve(1).ok()?;
-                    if seen.insert(target) {
-                        result.try_reserve(1).ok()?;
-                        result.push(Distance {
-                            id: i64::from(target),
-                            hop,
-                        });
-                        if i64::from(target) != start {
-                            next.try_reserve(1).ok()?;
-                            next.push(target)
+        {
+            let mut seen_charge = Charge::default();
+            let mut seen = HashSet::new();
+            // Each sorted hop is the next frontier. Never expand the start
+            // again when an edge returns to it.
+            let mut frontier = 0..1;
+            for hop in 1..=depth {
+                let first = result.len();
+                for i in frontier {
+                    let id = if hop == 1 { start } else { result[i].id };
+                    if hop > 1 && id == start {
+                        continue;
+                    }
+                    for target in adj.matching(id as u32, mask) {
+                        if seen.len() == seen.capacity() {
+                            seen.try_reserve(1).ok()?;
+                            // HashSet exposes usable entries, not its control bytes.
+                            seen_charge.set(seen.capacity() * size_of::<u32>());
+                        }
+                        if seen.insert(target) {
+                            if result.len() == result.capacity() {
+                                result.try_reserve(1).ok()?;
+                                rows_charge.set(
+                                    result.capacity() * size_of::<Distance>(),
+                                );
+                            }
+                            result.push(Distance {
+                                id: i64::from(target),
+                                hop,
+                            });
                         }
                     }
                 }
+                if first == result.len() {
+                    break;
+                }
+                result[first..].sort_unstable_by_key(|d| d.id);
+                frontier = first..result.len();
             }
-            result[first..].sort_unstable_by_key(|d| d.id);
-            if next.is_empty() {
-                break;
-            }
-            std::mem::swap(&mut frontier, &mut next);
         }
-        Some(result)
+        // Keep the Rust allocation charged until the caller has copied it.
+        finish(&result)
     }
 }
 
@@ -227,16 +244,70 @@ mod tests {
         let mask = graph.bit(b"X");
         assert_eq!(graph.degree(7, true, mask), 1);
         assert_eq!(
-            graph.bfs(7, true, mask, 4).unwrap(),
+            graph
+                .bfs(7, true, mask, 4, |rows| Some(rows.to_vec()))
+                .unwrap(),
             [Distance { id: 2, hop: 1 }, Distance { id: 3, hop: 2 }]
         );
         assert_eq!(
-            graph.bfs(2, false, mask, 4).unwrap(),
+            graph
+                .bfs(2, false, mask, 4, |rows| Some(rows.to_vec()))
+                .unwrap(),
             [
                 Distance { id: 3, hop: 1 },
                 Distance { id: 7, hop: 1 },
                 Distance { id: 2, hop: 2 }
             ]
         );
+    }
+
+    #[test]
+    fn wide_walk_charges_scratch_until_copy_failure() {
+        const CHILD: &str = "MORI_WIDE_WALK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let name = concat!(
+                module_path!(),
+                "::wide_walk_charges_scratch_until_copy_failure"
+            );
+            let status =
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", name.split_once("::").unwrap().1])
+                    .env(CHILD, "1")
+                    .status()
+                    .unwrap();
+            assert!(status.success());
+            return;
+        }
+        unsafe extern "C" {
+            fn cbm_mem_class_live_bytes(class: i32) -> usize;
+            fn cbm_mem_class_peak_bytes(class: i32) -> usize;
+            fn cbm_mem_class_reset_peaks();
+        }
+        const CACHE: i32 = 14;
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE nodes(id INTEGER);
+            CREATE TABLE edges(id INTEGER PRIMARY KEY,source_id,target_id,type);
+            WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<8192)
+            INSERT INTO edges SELECT i,1,i+1,'X' FROM seq;").unwrap();
+        let graph = Graph::build(&db, bounds(&db).unwrap(), 1).unwrap();
+        // SAFETY: Only this child resets the process-wide peak counters.
+        unsafe {
+            let base = cbm_mem_class_live_bytes(CACHE);
+            cbm_mem_class_reset_peaks();
+            for fail in [true, false] {
+                let result = graph.bfs(1, false, graph.bit(b"X"), 1, |rows| {
+                    assert_eq!(rows.len(), 8192);
+                    let live = cbm_mem_class_live_bytes(CACHE);
+                    assert!(live >= base + std::mem::size_of_val(rows));
+                    assert!(
+                        cbm_mem_class_peak_bytes(CACHE)
+                            >= live + rows.len() * size_of::<u32>()
+                    );
+                    (!fail).then_some(())
+                });
+                assert_eq!(result.is_none(), fail);
+                assert_eq!(cbm_mem_class_live_bytes(CACHE), base);
+            }
+        }
     }
 }

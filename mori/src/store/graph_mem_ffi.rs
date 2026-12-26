@@ -55,9 +55,10 @@ fn now() -> u64 {
     unsafe { cbm_now_ms() }
 }
 
+#[derive(Default)]
 pub(super) struct Charge(usize);
 impl Charge {
-    fn set(&mut self, n: usize) {
+    pub(super) fn set(&mut self, n: usize) {
         // SAFETY: Report the delta for Rust storage and publish before another
         // thread can drop the graph.
         unsafe {
@@ -267,23 +268,24 @@ unsafe extern "C" fn cbm_graph_mem_bfs(
         let Some(graph) = graph.as_ref() else {
             return true;
         };
-        let Some(rows) = graph.bfs(start, inbound, mask, depth) else {
-            return false;
-        };
-        if rows.is_empty() {
-            return true;
-        }
-        let p = cbm_alloc(GRAPH_CACHE, std::mem::size_of_val(rows.as_slice()))
-            .cast::<Distance>();
-        if p.is_null() {
-            return false;
-        }
-        ptr::copy_nonoverlapping(rows.as_ptr(), p, rows.len());
-        written(p, rows.len());
-        write(out, p);
-        write(count, rows.len() as i32)
+        graph
+            .bfs(start, inbound, mask, depth, |rows| {
+                if rows.is_empty() {
+                    return Some(());
+                }
+                let p = cbm_alloc(GRAPH_CACHE, std::mem::size_of_val(rows))
+                    .cast::<Distance>();
+                if p.is_null() {
+                    return None;
+                }
+                ptr::copy_nonoverlapping(rows.as_ptr(), p, rows.len());
+                written(p, rows.len());
+                write(out, p);
+                write(count, rows.len() as i32);
+                Some(())
+            })
+            .is_some()
     }
-    true
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_graph_mem_hops_free(p: *mut Distance) {

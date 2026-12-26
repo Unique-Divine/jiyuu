@@ -229,8 +229,12 @@ unsafe extern "C" fn cbm_store_doc_links_replace(
                 reason: text(row.reason),
             })
         });
-        if let Err(op) = links::replace(&db, text(project), input) {
-            store_set_error_sqlite(s, c_str(op));
+        if let Err(op) = links::replace(&db, text(project), input, |op| {
+            store_set_error_sqlite(s, c_str(op))
+        }) {
+            if !op.is_empty() {
+                store_set_error_sqlite(s, c_str(op));
+            }
             return -1;
         }
     }

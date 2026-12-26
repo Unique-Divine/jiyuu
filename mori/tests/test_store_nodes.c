@@ -95,6 +95,31 @@ TEST(sql_relation_labels_match_cbm_label_is_relation) {
 
 /* ── Schema / Open / Close ──────────────────────────────────────── */
 
+TEST(store_doc_links_rejected_insert_preserves_rows_and_error) {
+    cbm_store_t *s = cbm_store_open_memory();
+    ASSERT_NOT_NULL(s);
+    cbm_doc_link_row_t link = {.rel_path = "old.md", .reason = "missing"};
+    ASSERT_EQ(cbm_store_doc_links_replace(s, "p", &link, 1), CBM_STORE_OK);
+    sqlite3 *db = cbm_store_get_db(s);
+    ASSERT_EQ(sqlite3_exec(db, "CREATE TRIGGER reject_link BEFORE INSERT ON doc_link_unresolved "
+                              "BEGIN SELECT RAISE(ABORT, 'rejected link'); END;",
+                           NULL, NULL, NULL), SQLITE_OK);
+    link.rel_path = "new.md";
+    ASSERT_EQ(cbm_store_doc_links_replace(s, "p", &link, 1), CBM_STORE_ERR);
+    bool retained = strstr(cbm_store_error(s), "rejected link") != NULL;
+    ASSERT_TRUE(sqlite3_get_autocommit(db));
+    sqlite3_stmt *stmt = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT rel_path FROM doc_link_unresolved", -1, &stmt, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_step(stmt), SQLITE_ROW);
+    ASSERT_STR_EQ((const char *)sqlite3_column_text(stmt, 0), "old.md");
+    ASSERT_EQ(sqlite3_step(stmt), SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    cbm_store_close(s);
+    ASSERT_TRUE(retained);
+    PASS();
+}
+
 TEST(store_open_memory) {
     cbm_store_t *s = cbm_store_open_memory();
     ASSERT_NOT_NULL(s);
@@ -2543,6 +2568,7 @@ SUITE(store_nodes) {
     RUN_TEST(store_coverage_meta_indexed_checkout_sha_roundtrip_and_rollback);
     RUN_TEST(sql_label_allowlists_match_cbm_label_is_type_like);
     RUN_TEST(sql_relation_labels_match_cbm_label_is_relation);
+    RUN_TEST(store_doc_links_rejected_insert_preserves_rows_and_error);
     RUN_TEST(store_open_memory);
     RUN_TEST(store_close_null);
     RUN_TEST(store_open_memory_twice);
