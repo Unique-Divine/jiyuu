@@ -41,7 +41,6 @@ pub enum Parsed {
         port: Option<u16>,
     },
     AllowRoot(AllowRoot),
-    TestImpact(Vec<OsString>),
     Dev(Vec<OsString>),
     Ui(Vec<OsString>),
 }
@@ -320,10 +319,6 @@ pub fn command(
                     flag("list", "List the recorded roots"),
                 ]),
         )
-        .subcommand(
-            raw("test-impact", "Publish or select test impact artifacts")
-                .override_usage("mori test-impact <publish|select> [OPTIONS]"),
-        )
         .subcommand(raw("dev", "Developer exports").hide(true))
         .subcommand(raw("ui", "Serve the graph UI without the daemon"))
 }
@@ -447,7 +442,7 @@ pub fn parse(
     // Clap replaces repeated global values, including across subcommands.
     // Leave opaque tool arguments out of the duplicate check.
     let tail = match matches.subcommand() {
-        Some(("cli" | "test-impact" | "dev" | "ui", sub)) => sub
+        Some(("cli" | "dev" | "ui", sub)) => sub
             .get_many::<OsString>("args")
             .map_or(0, |args| args.len()),
         _ => 0,
@@ -549,7 +544,6 @@ pub fn parse(
             list: on(sub, "list"),
             approve_manifest: on(sub, "approve-manifest"),
         }),
-        Some(("test-impact", sub)) => Parsed::TestImpact(strings(sub, "args")),
         Some(("dev", sub)) => Parsed::Dev(strings(sub, "args")),
         Some(("ui", sub)) => Parsed::Ui(strings(sub, "args")),
         Some((name, _)) => unreachable!("clap accepted command {name}"),

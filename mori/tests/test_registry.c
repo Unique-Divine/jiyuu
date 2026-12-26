@@ -3021,7 +3021,13 @@ TEST(swift_owner_rebuild_keeps_order_and_drops_removed_extensions) {
     ASSERT_TRUE(out[0] == canonical[1]);
     ASSERT_TRUE(out[1] == canonical[0]);
 
-    ASSERT_GT(cbm_gbuf_delete_by_file(graph, "Sources/App/First.swift"), 0);
+    cbm_gbuf_free(graph);
+    graph = cbm_gbuf_new("proj", root);
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Service", owner, "Sources/App/Feature.swift", 1,
+                                   2, "{\"swift_type_path\":\"Service\"}"), 0);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Service", second, "Sources/App/Second.swift", 1,
+                                   2, "{\"swift_extension\":\"Service\"}"), 0);
     cbm_registry_build_swift_owners(r, graph, root, NULL, 0);
     ASSERT_EQ(cbm_registry_swift_candidates_in_file(r, &call, NULL, graph, "proj.Feature", NULL,
                                                     0, out, 2), 1);

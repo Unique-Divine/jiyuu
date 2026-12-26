@@ -144,7 +144,7 @@ struct CoverageMeta {
     indexed_checkout_sha: *const c_char,
 }
 
-// Keep in sync with the assertions in trace_abi.h.
+// Keep in sync with the assertions in tests/test_mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{offset_of, size_of};

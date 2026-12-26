@@ -6,7 +6,7 @@
 
 #include "daemon/bootstrap.h"
 #include "daemon/runtime.h"
-#include "mcp/mcp.h"
+#include "daemon/mcp_types.h"
 
 #include <stdbool.h>
 #include <stdio.h>
