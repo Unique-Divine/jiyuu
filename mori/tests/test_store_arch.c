@@ -22,6 +22,7 @@
  */
 #include "test_framework.h"
 #include <store/store.h>
+#include <sqlite3.h>
 #include "foundation/mem_core.h"
 #include <string.h>
 #include <stdlib.h>
@@ -1778,6 +1779,42 @@ TEST(leiden_store_sized_partition) {
     return check_leiden_generated_partition(nodes, NODE_COUNT, edges, edge_count, expected);
 }
 
+static int interrupt_cluster_scan(void *context) {
+    (void)context;
+    return 1;
+}
+
+TEST(arch_cluster_interrupted_edges_keep_partial_result) {
+    cbm_store_t *s = cbm_store_open_memory();
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(cbm_store_upsert_project(s, "test", "."), CBM_STORE_OK);
+    /* Keep the primary scan tiny. Only the repeated edges reach the
+     * progress callback, after enough rows to form a community. */
+    ASSERT_EQ(cbm_store_exec(s,
+        "CREATE TEMP TABLE nodes(id, name, qualified_name, file_path, project, label);"
+        "INSERT INTO nodes VALUES(1,'a','test.pkg.a','f.go','test','Function'),"
+        "(2,'b','test.pkg.b','f.go','test','Function');"
+        "CREATE TEMP TABLE edges(source_id, target_id, project, type);"
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000)"
+        " INSERT INTO edges SELECT 1,2,'test','CALLS' FROM n;"), CBM_STORE_OK);
+    sqlite3 *db = cbm_store_get_db(s);
+    sqlite3_progress_handler(db, 1000, interrupt_cluster_scan, NULL);
+    cbm_architecture_info_t info = {0};
+    const char *aspects[] = {"clusters"};
+    int rc = cbm_store_get_architecture(s, "test", NULL, aspects, 1, &info);
+    sqlite3_progress_handler(db, 0, NULL, NULL);
+    bool diagnosed = strstr(cbm_store_error(s), "cluster edge scan aborted") != NULL;
+    int count = info.cluster_count;
+    int members = count > 0 ? info.clusters[0].members : 0;
+    cbm_store_architecture_free(&info);
+    cbm_store_close(s);
+    ASSERT_EQ(rc, CBM_STORE_OK);
+    ASSERT_TRUE(diagnosed);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(members, 2);
+    PASS();
+}
+
 /* get_architecture "clusters" aspect: Leiden communities surfaced compactly. */
 TEST(arch_clusters_basic) {
     cbm_store_t *s = cbm_store_open_memory();
@@ -2004,6 +2041,7 @@ SUITE(store_arch) {
     RUN_TEST(leiden_singleton_partition);
     RUN_TEST(leiden_tied_partition);
     RUN_TEST(leiden_store_sized_partition);
+    RUN_TEST(arch_cluster_interrupted_edges_keep_partial_result);
     RUN_TEST(arch_clusters_basic);
 
     /* Helpers */

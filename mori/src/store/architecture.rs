@@ -115,6 +115,18 @@ impl Source<'_> {
         condition: &str,
         tail: &str,
         op: &'static CStr,
+        read: impl FnMut(&Row<'_>),
+    ) -> Result<()> {
+        self.scan_first(base, condition, tail, op, usize::MAX, read)
+    }
+
+    fn scan_first(
+        &self,
+        base: &str,
+        condition: &str,
+        tail: &str,
+        op: &'static CStr,
+        mut limit: usize,
         mut read: impl FnMut(&Row<'_>),
     ) -> Result<()> {
         let mut sql = base.to_owned();
@@ -127,7 +139,12 @@ impl Source<'_> {
         let mut stmt = self.db.prepare(&sql).map_err(|_| op)?;
         let mut rows = stmt.query(params_from_iter(params)).map_err(|_| op)?;
         while let Some(row) = rows.next().map_err(|_| c"row scan aborted")? {
+            // The native loop steps before checking its remaining budget.
+            if limit == 0 {
+                break;
+            }
             read(row);
+            limit -= 1;
         }
         Ok(())
     }
@@ -269,12 +286,8 @@ impl Source<'_> {
     fn package_names(&self, sql: &str) -> Vec<Text> {
         let mut names = Vec::new();
         // The legacy layer hints use the first 32 rows, including duplicates.
-        let _ = self.scan(sql, SCOPE, "", c"arch_layers", |r| {
-            if names.len() < 32 {
-                names.push(
-                    package(bytes(r, 0).unwrap_or_default(), false).to_vec(),
-                );
-            }
+        let _ = self.scan_first(sql, SCOPE, "", c"arch_layers", 32, |r| {
+            names.push(package(bytes(r, 0).unwrap_or_default(), false).to_vec());
         });
         names
     }
@@ -375,7 +388,11 @@ pub(super) struct Cluster {
 }
 
 impl Source<'_> {
-    fn clusters(&self, out: &mut Info) -> Result<()> {
+    fn clusters(
+        &self,
+        out: &mut Info,
+        report: impl FnOnce(&'static CStr),
+    ) -> Result<()> {
         let mut sql = format!(
             "SELECT id, name, qualified_name, file_path FROM nodes WHERE project=?1 AND label IN {LABELS}"
         );
@@ -417,7 +434,17 @@ impl Source<'_> {
         let mut edges = Vec::new();
         let mut endpoints = Vec::new();
         let mut degree = vec![0usize; ids.len()];
-        while let Ok(Some(r)) = rows.next() {
+        loop {
+            let r = match rows.next() {
+                Ok(Some(r)) => r,
+                Ok(None) => break,
+                Err(_) => {
+                    // Clusters are enrichment. Keep the partial adjacency
+                    // and report the failed step before dropping the cursor.
+                    report(c"cluster edge scan aborted");
+                    break;
+                }
+            };
             let source = r.get(0).unwrap_or_default();
             let target = r.get(1).unwrap_or_default();
             let (Ok(i), Ok(j)) =
@@ -497,7 +524,12 @@ impl Source<'_> {
         Ok(())
     }
 
-    pub fn read(&self, aspects: &[&[u8]], out: &mut Info) -> Result<()> {
+    pub fn read(
+        &self,
+        aspects: &[&[u8]],
+        out: &mut Info,
+        report: impl FnOnce(&'static CStr),
+    ) -> Result<()> {
         let wants = |name: &[u8]| {
             aspects.is_empty()
                 || aspects.contains(&b"all".as_slice())
@@ -530,7 +562,7 @@ impl Source<'_> {
             self.file_tree(out)?;
         }
         if wants(b"clusters") {
-            self.clusters(out)?;
+            self.clusters(out, report)?;
         }
         Ok(())
     }
@@ -547,5 +579,50 @@ mod tests {
         assert_eq!(language(b"pkg/Worker.TSX"), Some(b"TypeScript".as_slice()));
         assert!(test_file(b"contest.go"));
         assert!(!test_file(b"Test.go"));
+    }
+
+    #[test]
+    fn layer_hints_bound_the_scan_even_when_packages_repeat() {
+        use rusqlite::ffi::sqlite3_progress_handler;
+        use std::{
+            ffi::c_void,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        unsafe extern "C" fn tick(ctx: *mut c_void) -> i32 {
+            // SAFETY: The counter lives until the handler is cleared below.
+            unsafe { &*ctx.cast::<AtomicUsize>() }
+                .fetch_add(1, Ordering::Relaxed);
+            0
+        }
+
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE nodes(project, qualified_name, properties);
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+             INSERT INTO nodes SELECT 'p','p.service.fn',
+                 json_object('is_entry_point',i<=40) FROM n;"
+        ).unwrap();
+        let source = Source {
+            db: &db,
+            project: Param::Text(b"p"),
+            scope: None,
+        };
+        let ticks = AtomicUsize::new(0);
+        // SAFETY: The connection and counter are local to this test and
+        // no statement can invoke the handler after it is cleared.
+        let names = unsafe {
+            sqlite3_progress_handler(
+                db.handle(),
+                1000,
+                Some(tick),
+                std::ptr::from_ref(&ticks).cast_mut().cast(),
+            );
+            let names = source.package_names("SELECT qualified_name FROM nodes WHERE project=?1 AND json_extract(properties, '$.is_entry_point') = 1");
+            sqlite3_progress_handler(db.handle(), 0, None, std::ptr::null_mut());
+            names
+        };
+        assert_eq!(names, vec![b"service".to_vec(); 32]);
+        assert_eq!(ticks.load(Ordering::Relaxed), 0);
     }
 }
