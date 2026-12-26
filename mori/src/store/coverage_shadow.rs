@@ -26,6 +26,12 @@ pub trait Writer {
 fn included(kind: &[u8]) -> bool {
     !kind.starts_with(b"not_indexed") && kind != b"unresolved_calls"
 }
+fn shadow_rows(db: &Connection, project: &[u8]) -> Result<Vec<Row<CString>>> {
+    Ok(read(db, project, None)?
+        .into_iter()
+        .map(|row| row.map(Option::unwrap_or_default))
+        .collect())
+}
 fn fingerprint(rows: &[Row<CString>]) -> String {
     let mut hash = Sha256::new();
     for row in rows.iter().filter(|row| included(row[1].as_bytes())) {
@@ -72,7 +78,7 @@ pub fn rebuild(
     let mut key = [b"coverage_shadow_fp:".as_slice(), project].concat();
     key.truncate(511);
     let key = Param::Text(&key);
-    let fp = fingerprint(&read(db, project, None)?);
+    let fp = fingerprint(&shadow_rows(db, project)?);
     let previous = db
         .query_row(sql::PREVIOUS, [key], |r| string(r, 0))
         .ok()
@@ -89,7 +95,7 @@ pub fn rebuild(
             c"coverage shadow wipe",
         )?;
     }
-    let rows = read(db, project, None)?;
+    let rows = shadow_rows(db, project)?;
     if !rows.iter().any(|row| included(row[1].as_bytes())) {
         return Ok(());
     }

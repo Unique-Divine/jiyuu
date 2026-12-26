@@ -307,9 +307,15 @@ unsafe fn query(
             return -1;
         }
         for (i, row) in rows.into_iter().enumerate() {
-            let fields = row.map(|v| libc::strdup(c_str(&v)).cast_const());
+            let mut failed = false;
+            let fields = row.map(|v| {
+                let Some(v) = v else { return ptr::null() };
+                let p = libc::strdup(c_str(&v));
+                failed |= p.is_null();
+                p.cast_const()
+            });
             write(data.add(i), Row { fields });
-            if fields.contains(&ptr::null()) {
+            if failed {
                 cbm_store_free_coverage(data, i as i32 + 1);
                 return -1;
             }

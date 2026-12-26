@@ -26,7 +26,7 @@ pub fn read(
     db: &Connection,
     project: &[u8],
     target: Option<(&str, &[u8])>,
-) -> Result<Vec<Row<CString>>> {
+) -> Result<Vec<Row<Option<CString>>>> {
     let (sql, prepare, scan) = match target {
         Some((sql, _)) => {
             (sql, c"coverage targeted prepare", c"coverage targeted scan")
@@ -37,8 +37,13 @@ pub fn read(
     let args = std::iter::once(Param::Text(project))
         .chain(target.map(|(_, key)| Param::Text(key)));
     stmt.query_map(params_from_iter(args), |r| {
-        let field = |i| string(r, i)?.ok_or(rusqlite::Error::InvalidQuery);
-        Ok([field(0)?, field(1)?, field(2)?])
+        // Full scans preserve nullable detail. Targeted queries require
+        // all three fields, even on legacy stores.
+        let row = [string(r, 0)?, string(r, 1)?, string(r, 2)?];
+        if target.is_some() && row.iter().any(Option::is_none) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(row)
     })
     .and_then(|rows| rows.collect())
     .map_err(|_| scan)
@@ -78,9 +83,18 @@ pub fn metadata(
         .optional()
         .map_err(|_| c"coverage meta get")?;
     drop(stmt);
-    if let Some(meta)=&mut value&&db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_checkout';").and_then(|mut s|s.exists([])).unwrap_or(false){
- meta.checkout=db.prepare(sql::CHECKOUT).map_err(|_|c"index checkout read prepare")?.query_row([project],|r|string(r,0)).optional().map_err(|_|c"index checkout read")?.flatten().filter(|s|!s.is_empty());
- }
+    if let Some(meta) = &mut value
+        && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_checkout';").and_then(|mut s| s.exists([])).unwrap_or(false)
+    {
+        meta.checkout = db
+            .prepare(sql::CHECKOUT)
+            .map_err(|_| c"index checkout read prepare")?
+            .query_row([project], |r| string(r, 0))
+            .optional()
+            .map_err(|_| c"index checkout read")?
+            .flatten()
+            .filter(|s| !s.is_empty());
+    }
     Ok(value)
 }
 
