@@ -193,7 +193,7 @@ const SETTINGS: [Setting; 49] = [
         Some("false"),
         0.0,
         0.0,
-        "src/mcp/mcp.c",
+        "src/daemon/application/jobs.rs",
         "next-session",
     ),
     config(
@@ -204,7 +204,7 @@ const SETTINGS: [Setting; 49] = [
         Some("50000"),
         1.0,
         INT_MAX,
-        "src/mcp/mcp.c",
+        "src/mcp/server/session.rs",
         "next-session",
     ),
     config(
@@ -215,7 +215,7 @@ const SETTINGS: [Setting; 49] = [
         Some("true"),
         0.0,
         0.0,
-        "src/mcp/mcp.c",
+        "src/daemon/application/jobs.rs",
         "next-session",
     ),
     // No fixed default: unset, the index mode decides (shown as automatic).
@@ -227,7 +227,7 @@ const SETTINGS: [Setting; 49] = [
         None,
         0.0,
         0.0,
-        "src/mcp/mcp.c",
+        "src/mcp/index_repository/native.rs",
         "next-session",
     ),
     config(
@@ -470,7 +470,7 @@ const SETTINGS: [Setting; 49] = [
         1.0,
         INT_MAX,
         None,
-        "src/mcp/mcp.c; src/daemon/application/jobs.rs",
+        "src/mcp/index_repository/supervise.rs; src/daemon/application/jobs.rs",
     ),
     env(
         "CBM_INDEX_WORKER_TIMEOUT_S",
@@ -482,7 +482,7 @@ const SETTINGS: [Setting; 49] = [
         1.0,
         (i32::MAX / 1000) as f64,
         None,
-        "src/mcp/index_supervisor.c",
+        "src/mcp/index_supervisor/mod.rs",
     ),
     env(
         "CBM_STARTUP_TIMEOUT_MS",
@@ -662,7 +662,7 @@ const SETTINGS: [Setting; 49] = [
         "CBM_INDEX_SUPERVISOR",
         "Index supervisor",
         "Process isolation is a safety boundary; disabling it is refused on physical hosts.",
-        "src/mcp/index_supervisor.c",
+        "src/mcp/index_supervisor/mod.rs",
     ),
     reference(
         "CBM_HOOK_TIMEOUT_LOG",
@@ -674,7 +674,7 @@ const SETTINGS: [Setting; 49] = [
         "CBM_INDEX_LOG",
         "Index worker log path",
         "Launch-time diagnostic output path; automatic uses the project and current time.",
-        "src/mcp/mcp.c",
+        "src/mcp/index_repository/report.rs",
     ),
     reference(
         "CBM_MEM_STATS_OUT",

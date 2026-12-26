@@ -398,7 +398,11 @@ pub(crate) fn write_real(out: &mut Vec<u8>, x: f64) {
         return;
     }
     // `{:e}` gives the shortest round-trip digits as d.ddd and an exponent.
-    let sci = format!("{x:e}");
+    let shortest = format!("{x:e}");
+    // Explicit precision rounds halfway cases to even, like yyjson.
+    // Shortest formatting alone rounds them up.
+    let precision = shortest.find('e').expect("finite real").saturating_sub(2);
+    let sci = format!("{x:.precision$e}");
     let (mantissa, exponent) = sci.split_once('e').expect("{:e} has an e");
     let digits: Vec<u8> = mantissa.bytes().filter(|&b| b != b'.').collect();
     let exponent: i32 = exponent.parse().expect("{:e} exponent is an integer");
