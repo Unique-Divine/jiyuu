@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::{env, ptr};
 
 use crate::ffi_output::{c_str, lend, lend_mut};
-use crate::project_listing::native::NativeRecord;
 use crate::request::{Owned, Reply, optional};
 
 pub(super) const PATH_CAPACITY: usize = 1024;
@@ -15,8 +14,6 @@ pub(super) const ERROR_CAPACITY: usize = 1024;
 const STORE_OK: c_int = 0;
 const PATH_INFO_OK: c_int = 0;
 const MKDIR_FOLLOW_OWNED: c_uint = 1;
-const RECORD_OK: c_int = 1;
-const RECORD_OUT_OF_MEMORY: c_int = -1;
 
 type Text = *const c_char;
 type Executor =
@@ -834,25 +831,8 @@ pub(super) fn project_record(
     directory: &CStr,
     file: &CStr,
 ) -> Result<Option<(CString, CString)>, ()> {
-    let mut record = NativeRecord::default();
-    // SAFETY: C reads the strings and fills an empty record, whose drop
-    // releases it.
-    let status = unsafe {
-        cbm_mcp_read_project_record_identity(
-            c_str(directory),
-            c_str(file),
-            0,
-            lend_mut(&mut record),
-        )
-    };
-    match status {
-        RECORD_OK => {
-            let (name, root, _) = record.identity();
-            Ok(Some((name.to_owned(), root.to_owned())))
-        }
-        RECORD_OUT_OF_MEMORY => Err(()),
-        _ => Ok(None),
-    }
+    Ok(crate::projects::catalog::identity(directory, file, 0)?
+        .map(|record| (record.name, record.root)))
 }
 
 pub(super) fn is_project_database(file: &CStr) -> bool {
@@ -1144,12 +1124,6 @@ unsafe extern "C" {
         project: Text,
         root: Text,
     ) -> bool;
-    fn cbm_mcp_read_project_record_identity(
-        directory: Text,
-        file: Text,
-        size_bytes: i64,
-        record: *mut NativeRecord,
-    ) -> c_int;
     fn cbm_workspace_root_allowed(
         path: Text,
         home: Text,

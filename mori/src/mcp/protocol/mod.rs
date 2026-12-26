@@ -115,3 +115,8 @@ fn all_schemas_can_be_listed() {
     }
     assert!(page(0, None).is_some());
 }
+
+pub(crate) fn error_text(msg: &CStr) -> *mut std::ffi::c_char {
+    codec::result(msg.to_bytes(), true)
+        .map_or(std::ptr::null_mut(), |data| crate::compact::owned(&data))
+}

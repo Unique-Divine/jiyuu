@@ -3,7 +3,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-pub(super) struct Table<'a> {
+pub(crate) struct Table<'a> {
     pub key: &'a [u8],
     pub rows: i32,
     pub cols: &'a [&'a [u8]],
@@ -203,7 +203,7 @@ impl Table<'_> {
         out
     }
 
-    pub(super) fn output(&self) -> String {
+    pub(crate) fn output(&self) -> String {
         let plain = self.render(&[]);
         let refs = self.directory();
         if refs.is_empty() {
