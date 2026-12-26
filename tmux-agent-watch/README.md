@@ -1,7 +1,7 @@
 # tmux-agent-watch
 
-`tmux-agent-watch` observes visible terminal activity in Cursor CLI and Codex
-CLI panes. It retains screen-change history in a small process and can append
+`tmux-agent-watch` observes visible terminal activity in Cursor CLI, Codex
+CLI, Claude Code, and Grok panes. It retains screen-change history in a small process and can append
 compact summaries to tmux window names.
 
 The prototype answers:
@@ -71,7 +71,7 @@ The watcher exits normally when its original tmux server disappears.
 ## State and display
 
 The watcher discovers panes through command `tmux list-panes`, recognizes
-foreground commands `agent` and `codex`, and samples command
+foreground commands `agent`, `codex`, `claude`, and `grok`, and samples command
 `tmux capture-pane`. Captured bytes remain in process memory only.
 
 User-controlled session names, window names, and pane titles use tmux-quoted

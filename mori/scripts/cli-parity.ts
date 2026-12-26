@@ -1693,7 +1693,11 @@ async function runMcp(
           break requests
         }
         if (!line.trim()) continue
-        const parsed = JSON.parse(line) as {
+        // The frozen registry still offers test impact.
+        const reply = req.method === "tools/list" && side.label === "c"
+          ? line.replace('"enum":["files","impact","tests"]', '"enum":["files","impact"]')
+          : line
+        const parsed = JSON.parse(reply) as {
           id?: number
           error?: unknown
           result?: { isError?: boolean; serverInfo?: { name: string } }

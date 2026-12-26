@@ -19,7 +19,7 @@
 #include <stdbool.h>
 #include <time.h>
 
-/* Runtime-active flag. Set once by cbm_profile_init() from CBM_PROFILE env. */
+/* Startup sets the flag from CBM_PROFILE or --profile before workers start. */
 extern bool cbm_profile_active;
 
 /* ── Scaling probe — single-run superlinearity detector ──────────────
@@ -102,6 +102,9 @@ void cbm_profile_init(void);
 
 /* Force-enable profiling at runtime (used by CLI --profile flag). */
 void cbm_profile_enable(void);
+
+/* Rust callers read the flag through this function so C owns its mutation. */
+bool cbm_profile_is_active(void);
 
 /* Get a high-resolution timestamp. */
 void cbm_profile_now(struct timespec *ts);

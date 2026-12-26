@@ -64,7 +64,7 @@ void cbm_pipeline_set_resource_policy(cbm_pipeline_t *p, const cbm_index_resourc
  * aborts the run with CBM_PIPELINE_ABORT_PRESERVE_DB and the previous
  * generation stays exactly as it was. A supervised index worker uses it to
  * claim publication from its supervisor (see the publication fence in
- * mcp/index_supervisor.h). NULL removes the gate. */
+ * mcp/index_supervisor/role.rs). NULL removes the gate. */
 typedef bool (*cbm_pipeline_publish_gate_fn)(void *context);
 void cbm_pipeline_set_publish_gate(cbm_pipeline_t *p, cbm_pipeline_publish_gate_fn gate,
                                    void *context);

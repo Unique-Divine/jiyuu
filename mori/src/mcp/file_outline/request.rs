@@ -320,7 +320,7 @@ pub(crate) struct TreeBuffer {
     pub(crate) oom: bool,
 }
 
-// Keep in sync with the file-outline ABI assertions in mcp.c.
+// Keep in sync with the file-outline ABI assertions in tests/test_mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
@@ -598,7 +598,7 @@ fn run(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_get_file_outline(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_get_file_outline(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
