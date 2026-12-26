@@ -156,20 +156,20 @@ impl Buffer {
         self.primary = Table::empty();
         self.dedup = BufferMap::default();
     }
-    unsafe fn register(&mut self, node: *mut Node) -> bool {
+    unsafe fn register(&mut self, node: *mut Node, require_id: bool) -> bool {
         // SAFETY: the primary array owns node, including its immutable qualified name.
         unsafe {
             let n = &*node;
             self.primary.set(n.qualified_name, node);
             if let Some(s) = &mut self.secondary {
                 let a = &mut s.by_id;
-                if let Ok(id) = i32::try_from(n.id)
+                // Direct upserts can use the other indexes if dense growth fails.
+                // A merge requires the ID slot, but still finishes registration.
+                let indexed = if let Ok(id) = i32::try_from(n.id)
                     && (0..i32::MAX).contains(&id)
+                    && a.reserve(id + 1, 1024)
                 {
                     if id >= a.count {
-                        if !a.reserve(id + 1, 1024) {
-                            return false;
-                        }
                         ptr::write_bytes(
                             a.items.add(a.count as usize),
                             0,
@@ -178,9 +178,15 @@ impl Buffer {
                         a.count = id + 1;
                     }
                     *a.items.add(id as usize) = node;
-                }
+                    true
+                } else {
+                    false
+                };
                 s.labels.add(n.label, node);
                 s.names.add(n.name, node);
+                if require_id && !indexed {
+                    return false;
+                }
             }
             self.primary.get(n.qualified_name) == node
         }
