@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+# isort: split
 import close_chat as close
 
 if TYPE_CHECKING:
