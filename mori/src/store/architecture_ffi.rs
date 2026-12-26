@@ -233,7 +233,9 @@ unsafe extern "C" fn cbm_store_get_architecture(
                 .collect()
         };
         let mut info = Info::default();
-        let status = source.read(&names, &mut info);
+        let status = source.read(&names, &mut info, |msg| {
+            store_set_error_sqlite(s, c_str(msg))
+        });
         if let Err(msg) = status {
             store_set_error_sqlite(s, c_str(msg));
         }
