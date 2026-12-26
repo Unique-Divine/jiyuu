@@ -75,7 +75,10 @@ fn unique(kind: &CStr) -> Option<CString> {
         return None;
     }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // SAFETY: The mutable template has six trailing Xs followed by NUL.
+    // Windows can replace /tmp/ with a longer directory and writes back
+    // into a 4096-byte caller buffer. Use the returned length on both hosts.
+    path.resize(4096, 0);
+    // SAFETY: The writable template ends in six Xs followed by NUL.
     let fd = unsafe { cbm_mkstemp(path.as_mut_ptr().cast()) };
     if fd < 0 {
         return None;
@@ -84,7 +87,43 @@ fn unique(kind: &CStr) -> Option<CString> {
     unsafe {
         libc::close(fd);
     }
-    CString::from_vec_with_nul(path).ok()
+    CStr::from_bytes_until_nul(&path).ok().map(CStr::to_owned)
+}
+
+/// The index worker writes one text item. Borrow its JSON and skip the
+/// structured payload so a large index report needs no second object tree.
+fn valid_reply(bytes: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Reply<'a> {
+        #[serde(borrow)]
+        content: [&'a serde_json::value::RawValue; 1],
+        #[serde(rename = "isError", default)]
+        _failed: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Item<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        text: &'a serde_json::value::RawValue,
+    }
+    let Ok(json) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    if !json.trim_start().starts_with('{') {
+        return false;
+    }
+    let Ok(reply) = serde_json::from_str::<Reply>(json) else {
+        return false;
+    };
+    let [raw] = reply.content;
+    // Serde also accepts structs encoded as positional arrays.
+    if !raw.get().starts_with('{') {
+        return false;
+    }
+    let Ok(item) = serde_json::from_str::<Item>(raw.get()) else {
+        return false;
+    };
+    item.kind == "text" && item.text.get().starts_with('"')
 }
 
 #[derive(Default)]
@@ -244,6 +283,12 @@ impl Artifacts {
         if input.read_exact(&mut bytes).is_err() {
             return 1;
         }
+        if !valid_reply(&bytes) {
+            // No usable reply. Preserve the missing-response diagnostics and
+            // distinguish rejected bytes from an empty file.
+            result.response_rejected = true;
+            return 1;
+        }
         result.response = crate::compact::owned(&bytes);
         i32::from(result.response.is_null())
     }
@@ -360,7 +405,11 @@ impl Artifacts {
                 let phase = unsafe { CStr::from_ptr(r.last_phase.as_ptr()) };
                 log!(
                     3,
-                    c"index.supervisor.no_response",
+                    if r.response_rejected {
+                        c"index.supervisor.malformed_response"
+                    } else {
+                        c"index.supervisor.no_response"
+                    },
                     c"exit_code",
                     &exit,
                     c"last_phase",
@@ -388,5 +437,32 @@ impl Artifacts {
                 &self.log
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_reply;
+
+    #[test]
+    fn worker_reply_requires_complete_text_envelope() {
+        for bytes in [
+            br#"{"content":["#.as_slice(),
+            br#"{"content":[]}"#,
+            br#"{"content":[["text","ok"]]}"#,
+            br#"{"content":[{"type":"text","text":2}]}"#,
+            br#"{"content":[{"type":"text","text":"ok"}]}{}"#,
+            br#"{"content":[{"type":"text","text":"ok"}],"isError":"false"}"#,
+            br#"{"content":[{"type":"text","text":"ok"}],"structuredContent":{"x":}"#,
+            br#"{"probe":"clean"}"#,
+        ] {
+            assert!(!valid_reply(bytes));
+        }
+        assert!(valid_reply(br#"{"content":[{"type":"text","text":"bad\ninput"}],"isError":true}"#));
+        let large = format!(
+            r#"{{"content":[{{"type":"text","text":"{}"}}],"structuredContent":{{}}}}"#,
+            "x".repeat(8 * 1024 * 1024)
+        );
+        assert!(valid_reply(large.as_bytes()));
     }
 }

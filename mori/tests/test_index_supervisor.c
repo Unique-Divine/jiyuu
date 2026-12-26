@@ -680,6 +680,13 @@ TEST(index_supervisor_terminal_log_lifecycle_matches_outcome_and_profiling) {
         "clean", false, &clean_outcome, &clean_response, &clean_log, &clean_response_file);
     bool profile_terminal = index_supervisor_test_run_probe(
         "clean", true, &profile_outcome, &profile_response, &profile_log, &profile_response_file);
+    cbm_proc_outcome_t truncated_outcome = CBM_PROC_SPAWN_FAILED;
+    bool truncated_response = true;
+    bool truncated_log = false;
+    bool truncated_file = true;
+    bool truncated_terminal =
+        index_supervisor_test_run_probe("truncated", false, &truncated_outcome, &truncated_response,
+                                        &truncated_log, &truncated_file);
     bool crash_terminal = index_supervisor_test_run_probe(
         "crash", false, &crash_outcome, &crash_response, &crash_log, &crash_response_file);
 #ifdef _WIN32
@@ -695,6 +702,11 @@ TEST(index_supervisor_terminal_log_lifecycle_matches_outcome_and_profiling) {
     index_supervisor_test_restore_env("CBM_CACHE_DIR", saved_cache);
     (void)th_rmtree(cache);
 
+    ASSERT_TRUE(truncated_terminal);
+    ASSERT_EQ(truncated_outcome, CBM_PROC_CLEAN);
+    ASSERT_FALSE(truncated_response);
+    ASSERT_TRUE(truncated_log);
+    ASSERT_FALSE(truncated_file);
     ASSERT_TRUE(clean_terminal);
     ASSERT_EQ(clean_outcome, CBM_PROC_CLEAN);
     ASSERT_TRUE(clean_response);
