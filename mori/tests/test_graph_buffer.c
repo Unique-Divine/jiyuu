@@ -1566,6 +1566,31 @@ TEST(gbuf_worker_buffer_keeps_no_by_id_array) {
     PASS();
 }
 
+/* loadBoth.ts emits 0.80. Only a merged base goes through JSON serialization. */
+TEST(gbuf_graphql_operations_union_exact_properties) {
+    cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
+    const char *first = "{\"callee\":\"JSON.stringify\",\"operation\":\"First\",\"operation_type\":"
+                        "\"query\",\"field_path\":\"perp.trades\",\"confidence\":0.80,"
+                        "\"operations\":[\"First\"]}";
+    cbm_gbuf_insert_edge(gb, 1, 2, "GRAPHQL_CALLS", first);
+    const cbm_gbuf_edge_t **edges = NULL;
+    int count = 0;
+    cbm_gbuf_find_edges_by_type(gb, "GRAPHQL_CALLS", &edges, &count);
+    ASSERT_EQ(count, 1);
+    ASSERT_STR_EQ(edges[0]->properties_json, first);
+    cbm_gbuf_insert_edge(gb, 1, 2, "GRAPHQL_CALLS",
+                         "{\"callee\":\"JSON.stringify\",\"operation\":\"Second\",\"operation_type\":"
+                         "\"query\",\"field_path\":\"perp.trades\",\"confidence\":0.80,"
+                         "\"operations\":[\"Second\"]}");
+    ASSERT_EQ(cbm_gbuf_edge_count(gb), 1);
+    ASSERT_STR_EQ(edges[0]->properties_json,
+                  "{\"callee\":\"JSON.stringify\",\"operation_type\":\"query\","
+                  "\"field_path\":\"perp.trades\",\"confidence\":0.8,\"operation\":\"First\","
+                  "\"operations\":[\"First\",\"Second\"]}");
+    cbm_gbuf_free(gb);
+    PASS();
+}
+
 /* More than 64 operations selecting one field from one source: the merged
  * GRAPHQL_CALLS edge lists every one, identically whatever the insert order. */
 TEST(gbuf_graphql_operations_union_unbounded_and_order_free) {
@@ -1650,6 +1675,7 @@ SUITE(graph_buffer) {
     RUN_TEST(gbuf_free_null);
     RUN_TEST(gbuf_upsert_node);
     RUN_TEST(gbuf_upsert_updates);
+    RUN_TEST(gbuf_graphql_operations_union_exact_properties);
     RUN_TEST(gbuf_graphql_operations_union_unbounded_and_order_free);
     RUN_TEST(gbuf_graphql_operations_union_keeps_every_name);
     RUN_TEST(gbuf_swift_declaration_and_extension_keep_both_markers);
