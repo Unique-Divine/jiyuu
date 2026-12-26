@@ -1,12 +1,13 @@
-//! A session has one dispatch thread. Cancellation may run on another
-//! thread and touches only the synchronized request scope.
+//! The dispatch thread owns the store, profile and request-local cells.
+//! Automatic index retries read the published context and immutable hooks.
+//! Cancellation touches only the synchronized request scope.
 use crate::ffi_output::{c_str, written};
 use crate::request::{Owned, optional};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::{
-    Mutex,
+    Mutex, OnceLock,
     atomic::{
         AtomicI32,
         Ordering::{Acquire, Release},
@@ -68,7 +69,7 @@ pub(crate) struct Server {
     project: RefCell<Option<CString>>,
     last: Cell<i64>,
     corrupt: RefCell<Option<CString>>,
-    context: RefCell<session::Context>,
+    context: OnceLock<session::Context>,
     hooks: hooks::Hooks,
     batch: Cell<bool>,
     profile: Cell<c_int>,

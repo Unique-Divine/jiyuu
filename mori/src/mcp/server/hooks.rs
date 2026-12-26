@@ -298,7 +298,7 @@ unsafe extern "C" fn cbm_mcp_read_search_overrides(
 use crate::index_repository::native::NativeHost;
 impl Server {
     pub(crate) fn host(&self) -> NativeHost {
-        let context = self.context.borrow();
+        let context = self.context();
         NativeHost {
             session_root: c_str(&context.root),
             allowed_root: ptr(context.allowed.as_deref()),
