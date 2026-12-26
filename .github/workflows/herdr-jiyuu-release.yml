@@ -1,0 +1,142 @@
+name: Herdr Jiyuu release
+on:
+  push:
+    tags: ["herdr-jiyuu/v*"]
+  # Job tag-herdr-jiyuu in ci-test.yaml starts this on the tag that it creates.
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: herdr-jiyuu-release-${{ github.ref }}
+jobs:
+  package:
+    uses: ./.github/workflows/herdr-jiyuu-package.yml
+  publish:
+    name: Publish verified GitHub release
+    if: github.repository == 'Unique-Divine/jiyuu' && startsWith(github.ref, 'refs/tags/herdr-jiyuu/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ github.ref_name }}
+      SOURCE_SHA: ${{ needs.package.outputs.source_sha }}
+      LC_ALL: C
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: jiyuu-plugin-release-bundle
+          path: release-assets
+      - name: Attest release archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: release-assets/*.tar.gz
+      - name: Upload, verify, and publish draft
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          verify_live_tag() {
+            local ref="refs/tags/$RELEASE_TAG" refs sha
+            refs="$(git ls-remote --exit-code "https://github.com/$GH_REPO.git" "$ref" "$ref^{}")"
+            sha="$(awk -v ref="$ref" '
+              $2 == ref { direct = $1 }
+              $2 == (ref "^{}") { peeled = $1 }
+              END { print (peeled ? peeled : direct) }
+            ' <<< "$refs")"
+            if [[ "$sha" != "$SOURCE_SHA" ]]; then
+              echo "::error::Tag $RELEASE_TAG now points to $sha. The bundle was built from $SOURCE_SHA."
+              return 1
+            fi
+          }
+          find_release() {
+            gh api "repos/$GH_REPO/releases" --paginate --slurp |
+              jq -ec --arg tag "$RELEASE_TAG" '
+                [.[][] | select(.tag_name == $tag)] |
+                if length > 1 then error("Multiple releases for this tag")
+                else .[0] // {}
+                end
+              '
+          }
+
+          sha256sum --check SHA256SUMS
+          release="$(find_release)"
+          notes="$(printf 'Built from [jiyuu commit %s](https://github.com/%s/commit/%s).' \
+            "$SOURCE_SHA" "$GH_REPO" "$SOURCE_SHA")"
+          if [[ "$release" == "{}" ]]; then
+            printf '%s\n' "$notes" > "$RUNNER_TEMP/release-notes.md"
+            verify_live_tag
+            gh release create "$RELEASE_TAG" --verify-tag --draft --latest=false \
+              --title "herdr-jiyuu ${RELEASE_TAG#herdr-jiyuu/v}" --notes-file "$RUNNER_TEMP/release-notes.md" \
+              ./*.tar.gz SHA256SUMS
+            release="$(find_release)"
+          fi
+          release_id="$(jq -er '.id | numbers' <<< "$release")"
+          release="$(gh api "repos/$GH_REPO/releases/$release_id")"
+          jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag' <<< "$release" >/dev/null
+          if [[ "$(jq -er '.body' <<< "$release")" != "$notes" ]]; then
+            echo "::error::Release $release_id does not record source commit $SOURCE_SHA."
+            exit 1
+          fi
+          jq -er '.assets[] | "\(.name) \(.digest)"' <<< "$release" | sort > uploaded-digests
+          sha256sum -- *.tar.gz SHA256SUMS | awk '{print $2, "sha256:" $1}' | sort > expected-digests
+          diff -u expected-digests uploaded-digests
+          verify_live_tag
+          # A retry can find its own release already public. It matches, so go on.
+          if [[ "$(jq -r '.draft' <<< "$release")" == "false" ]]; then
+            echo "$RELEASE_TAG is already published from this bundle."
+            exit 0
+          fi
+          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" \
+            -F draft=false -f make_latest=false --jq .html_url
+  crate:
+    name: Publish crate to crates.io
+    needs: [package, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.package.outputs.source_sha }}
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.96.1
+      - name: Check whether crates.io has this version
+        id: registry
+        env:
+          SOURCE_SHA: ${{ needs.package.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          name="herdr-jiyuu-${GITHUB_REF_NAME#herdr-jiyuu/v}"
+          file="$(mktemp)"
+          status="$(curl -sS --retry 3 -o "$file" -w '%{http_code}' \
+            "https://static.crates.io/crates/herdr-jiyuu/$name.crate")"
+          if [[ "$status" == 404 ]]; then
+            exit 0
+          elif [[ "$status" != 200 ]]; then
+            echo "::error::crates.io returned HTTP $status for $name."
+            exit 1
+          fi
+          sha="$(tar -xzOf "$file" "$name/.cargo_vcs_info.json" | jq -r '.git | .sha1 + (if .dirty then "-dirty" else "" end)')"
+          if [[ "$sha" != "$SOURCE_SHA" ]]; then
+            echo "::error::$name on crates.io was built from $sha, not $SOURCE_SHA. Release a new version."
+            exit 1
+          fi
+          echo "$name is already on crates.io."
+          echo "published=true" >> "$GITHUB_OUTPUT"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.registry.outputs.published != 'true'
+        id: auth
+      - name: Publish
+        if: steps.registry.outputs.published != 'true'
+        working-directory: herdr-jiyuu
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
