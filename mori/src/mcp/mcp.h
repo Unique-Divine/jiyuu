@@ -318,17 +318,6 @@ void cbm_mcp_set_project_readers(cbm_mcp_project_identity_reader_fn identity,
                                  cbm_mcp_project_stats_reader_fn stats,
                                  cbm_mcp_project_metadata_reader_fn metadata);
 
-typedef struct {
-    char *name;
-    char *root_path;
-    char *db_file;
-    char *branch;
-    int nodes;
-    int edges;
-    int64_t size_bytes;
-    bool populated;
-} cbm_mcp_project_record_t;
-
 /* ── Supervised background index (RSS isolation, #832) ────────── */
 
 /* #1300: the explicit error response for a worker that exited cleanly without

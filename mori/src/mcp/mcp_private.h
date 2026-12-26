@@ -207,14 +207,6 @@ typedef enum {
         }                                                                    \
     } while (0)
 
-typedef cbm_mcp_project_record_t mcp_project_record_t;
-
-typedef enum {
-    PROJECT_RECORD_SKIP = 0,
-    PROJECT_RECORD_OK = 1,
-    PROJECT_RECORD_OOM = -1,
-} project_record_status_t;
-
 enum { QUERY_GRAPH_GENERATION_CAP = 96 };
 
 /* doc_candidates for one index, explicit or unset: an explicit boolean
@@ -228,19 +220,6 @@ typedef enum {
     INDEX_DOC_CANDIDATES_ON,
     INDEX_DOC_CANDIDATES_OFF,
 } index_doc_candidates_t;
-
-/* cbm_path_within_root with the root resolved once per request: search_code
- * checks every hit file and every rendered result against the same root, and
- * resolving the root again for each check was a third of a 500-result page.
- * An unresolvable root fails every check, exactly as cbm_path_within_root. */
-typedef struct {
-    char canonical[CBM_SZ_4K];
-    bool resolved;
-    /* Verdict per absolute path, for the life of one request: the reply is
-     * rendered up to dozens of times while it is fitted to its byte budget,
-     * and each render checks every result's file again. Keys are owned. */
-    CBMHashTable *verdicts;
-} root_containment_t;
 
 /* ── mcp.c ── */
 
@@ -279,20 +258,10 @@ cbm_store_t *cbm_mcp_resolve_store(cbm_mcp_server_t *srv, const char *project);
 char *cbm_mcp_build_project_list_error(cbm_mcp_server_t *srv, const char *reason);
 char *cbm_mcp_build_no_store_error_checked(cbm_mcp_server_t *srv, const char *project);
 bool cbm_mcp_project_has_adr(cbm_store_t *store, const char *project, const char *root_path);
-void cbm_mcp_project_record_clear(mcp_project_record_t *record);
-void cbm_mcp_read_project_stats(cbm_store_t *store, const char *project, int *nodes, int *edges);
-bool cbm_mcp_read_project_metadata(cbm_store_t *store, const char *project, cbm_project_t *out);
-project_record_status_t cbm_mcp_read_project_record_identity(const char *dir_path, const char *name,
-                                                             int64_t size_bytes,
-                                                             mcp_project_record_t *record);
 char *cbm_mcp_verify_project_indexed(cbm_store_t *store, const char *project);
-char *cbm_mcp_read_file_lines(const char *path, int start, int end);
 char *cbm_mcp_project_root_from_store(cbm_store_t *store, const char *project);
 char *cbm_mcp_get_project_root(cbm_mcp_server_t *srv, const char *project);
 void cbm_mcp_invalidate_cached_store(cbm_mcp_server_t *srv);
-void cbm_mcp_root_containment_init(root_containment_t *containment, const char *root_path);
-void cbm_mcp_root_containment_free(root_containment_t *containment);
-bool cbm_mcp_root_containment_check(root_containment_t *containment, const char *abs_path);
 
 /* ── graph_queries/native.rs ── */
 

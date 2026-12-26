@@ -1,6 +1,6 @@
 use std::borrow::Cow;
-use std::ffi::{CStr, CString, c_char, c_int, c_longlong, c_void};
-use std::{panic, ptr};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::panic;
 
 use serde::Serialize;
 
@@ -12,42 +12,7 @@ use crate::{ffi_output, project_response::encode_text};
 const EMPTY_HINT: &CStr =
     c"No projects indexed. Call index_repository(repo_path=...) first.";
 
-const END: c_int = 0;
-const RECORD: c_int = 1;
-const CANCELLED: c_int = 3;
-
-// Mirrors cbm_mcp_project_record_t. Moving the record does not move its
-// C-owned strings. The C destructor frees them using their original allocator.
-#[derive(Default)]
-#[repr(C)]
-pub(crate) struct NativeRecord {
-    name: *const c_char,
-    root_path: *const c_char,
-    db_file: *const c_char,
-    branch: *const c_char,
-    nodes: c_int,
-    edges: c_int,
-    size_bytes: i64,
-    populated: bool,
-}
-
-impl NativeRecord {
-    pub(crate) fn identity(&self) -> (&CStr, &CStr, &CStr) {
-        // SAFETY: successful native reads populate all three identity strings.
-        unsafe {
-            (
-                CStr::from_ptr(self.name),
-                CStr::from_ptr(self.root_path),
-                CStr::from_ptr(self.db_file),
-            )
-        }
-    }
-
-    fn branch(&self) -> Option<&CStr> {
-        // SAFETY: hydration supplies an owned C string or leaves a null pointer.
-        (!self.branch.is_null()).then(|| unsafe { CStr::from_ptr(self.branch) })
-    }
-}
+use crate::projects::catalog::{Catalog as NativeCatalog, NativeRecord};
 
 impl ProjectRecord for NativeRecord {
     fn sort_key(&self) -> (&[u8], &[u8], &[u8]) {
@@ -56,133 +21,21 @@ impl ProjectRecord for NativeRecord {
     }
 }
 
-impl Drop for NativeRecord {
-    fn drop(&mut self) {
-        // SAFETY: this record owns the pointers populated by C. Fields left
-        // unfilled have null pointers and C accepts them.
-        unsafe {
-            ffi_output::written(self, 1);
-            cbm_mcp_project_catalog_release_record(self);
-        }
-    }
-}
-
-struct NativeCatalog(ptr::NonNull<c_void>);
-
-impl NativeCatalog {
-    fn open(server: *mut c_void) -> Result<Self, *mut c_char> {
-        let mut error = ptr::null_mut();
-        // SAFETY: the entry point borrows the native server for this request.
-        // The error out parameter is writable Rust stack storage.
-        let catalog =
-            unsafe { cbm_mcp_project_catalog_open(server, &mut error) };
-        ptr::NonNull::new(catalog).map(Self).ok_or(error)
-    }
-}
-
 impl ProjectCatalog for NativeCatalog {
     type Record = NativeRecord;
-
     fn next_record(&mut self) -> Result<Option<NativeRecord>, ListError> {
-        let mut record = NativeRecord::default();
-        // SAFETY: C borrows the live catalog and fills a previously empty row.
-        let result = unsafe {
-            cbm_mcp_project_catalog_next(self.0.as_ptr(), &mut record)
-        };
-        match result {
-            END => Ok(None),
-            RECORD => Ok(Some(record)),
-            CANCELLED => Err(ListError::Cancelled),
-            _ => Err(ListError::Collect),
-        }
+        self.next()
     }
-
     fn hydrate(
         &mut self,
-        record: &mut NativeRecord,
-        include_stats: bool,
+        row: &mut NativeRecord,
+        stats: bool,
     ) -> Result<(), ListError> {
-        // SAFETY: both handles are live and C borrows a unique row to hydrate it.
-        let status = unsafe {
-            ffi_output::written(record, 1);
-            cbm_mcp_project_catalog_hydrate(
-                self.0.as_ptr(),
-                record,
-                include_stats,
-            )
-        };
-        match status {
-            RECORD => Ok(()),
-            CANCELLED => Err(ListError::Cancelled),
-            _ => Err(ListError::Populate),
-        }
+        self.hydrate_row(row, stats)
     }
 }
-
-impl Drop for NativeCatalog {
-    fn drop(&mut self) {
-        // SAFETY: the live native catalog is uniquely owned by this guard.
-        unsafe { cbm_mcp_project_catalog_close(self.0.as_ptr()) };
-    }
-}
-
-// Mirrors cbm_sb_t. C owns the buffer and manages its capacity.
-#[repr(C)]
-#[derive(Default)]
-struct TreeBuffer {
-    buf: *mut c_char,
-    len: usize,
-    cap: usize,
-    oom: bool,
-}
-
-impl Drop for TreeBuffer {
-    fn drop(&mut self) {
-        // SAFETY: C allocated this buffer through the compact tree API.
-        unsafe { cbm_sb_free(self) }
-    }
-}
-
 unsafe extern "C" {
-    fn cbm_mcp_project_catalog_open(
-        server: *mut c_void,
-        error: *mut *mut c_char,
-    ) -> *mut c_void;
-    fn cbm_mcp_project_catalog_next(
-        catalog: *mut c_void,
-        record: *mut NativeRecord,
-    ) -> c_int;
-    fn cbm_mcp_project_catalog_hydrate(
-        catalog: *mut c_void,
-        record: *mut NativeRecord,
-        include_stats: bool,
-    ) -> c_int;
-    fn cbm_mcp_project_catalog_release_record(record: *mut NativeRecord);
-    fn cbm_mcp_project_catalog_close(catalog: *mut c_void);
     fn cbm_mcp_text_result(text: *const c_char, error: bool) -> *mut c_char;
-    fn cbm_mcp_render_project_table(
-        sb: *mut TreeBuffer,
-        records: *const NativeRecord,
-        count: c_int,
-        metadata_only: bool,
-        include_stats: bool,
-    );
-    fn cbm_sb_free(sb: *mut TreeBuffer);
-    fn cbm_tree_scalar_int(
-        sb: *mut TreeBuffer,
-        key: *const c_char,
-        value: c_longlong,
-    );
-    fn cbm_tree_scalar_bool(
-        sb: *mut TreeBuffer,
-        key: *const c_char,
-        value: bool,
-    );
-    fn cbm_tree_scalar_str(
-        sb: *mut TreeBuffer,
-        key: *const c_char,
-        value: *const c_char,
-    );
 }
 
 #[derive(Serialize)]
@@ -262,48 +115,70 @@ fn project_list_tree(
     end: usize,
     options: &ListOptions,
 ) -> Option<CString> {
-    let mut sb = TreeBuffer::default();
-    let returned = records.len();
-    let has_more = end < total;
-    // SAFETY: C borrows the selected records and an initialized compact buffer.
-    // The page has at most 500 rows and total fits in c_int.
-    unsafe {
-        ffi_output::written(&sb, 1);
-        let row_ptr = if records.is_empty() {
-            ptr::null()
-        } else {
-            ffi_output::written(records.as_ptr(), returned);
-            records.as_ptr()
-        };
-        cbm_mcp_render_project_table(
-            &mut sb,
-            row_ptr,
-            returned as c_int,
-            options.metadata_only,
-            options.include_stats,
-        );
-        cbm_tree_scalar_int(&mut sb, c"total".as_ptr(), total as c_longlong);
-        cbm_tree_scalar_int(
-            &mut sb,
-            c"returned".as_ptr(),
-            returned as c_longlong,
-        );
-        cbm_tree_scalar_bool(&mut sb, c"has_more".as_ptr(), has_more);
-        if has_more {
-            cbm_tree_scalar_int(
-                &mut sb,
-                c"next_offset".as_ptr(),
-                end as c_longlong,
-            );
+    use std::fmt::Write;
+    let columns: &[&[u8]] = &[
+        b"name",
+        b"root_path",
+        b"branch",
+        b"nodes",
+        b"edges",
+        b"size_bytes",
+    ];
+    let count = if options.metadata_only {
+        2
+    } else if options.include_stats {
+        6
+    } else {
+        3
+    };
+    let numbers: Vec<_> = records
+        .iter()
+        .map(|r| {
+            (count == 6).then(|| {
+                [
+                    r.nodes.to_string(),
+                    r.edges.to_string(),
+                    r.size_bytes.to_string(),
+                ]
+            })
+        })
+        .collect();
+    let mut cells = Vec::with_capacity(count * records.len());
+    for (record, stats) in records.iter().zip(&numbers) {
+        let (name, root, _) = record.identity();
+        cells.extend([Some(name.to_bytes()), Some(root.to_bytes())]);
+        if count >= 3 {
+            cells.push(Some(record.branch().unwrap_or(c"").to_bytes()));
         }
-        if total == 0 {
-            cbm_tree_scalar_str(&mut sb, c"hint".as_ptr(), EMPTY_HINT.as_ptr());
+        if let Some(numbers) = stats {
+            cells.extend(numbers.iter().map(|n| Some(n.as_bytes())));
         }
-        if sb.oom || sb.buf.is_null() {
-            return None;
-        }
-        Some(CStr::from_ptr(sb.buf).to_owned())
     }
+    let mut out = crate::compact::Table {
+        key: b"projects",
+        rows: records.len() as i32,
+        cols: &columns[..count],
+        cells: &cells,
+        strings: &[true, true, true, false, false, false],
+        prefixes: &[false, true, false, false, false, false],
+    }
+    .output();
+    writeln!(
+        out,
+        "total: {total}\nreturned: {}\nhas_more: {}",
+        records.len(),
+        end < total
+    )
+    .ok()?;
+    if end < total {
+        writeln!(out, "next_offset: {end}").ok()?;
+    }
+    if total == 0 {
+        out.push_str("hint: ");
+        crate::compact::text(&mut out, EMPTY_HINT.to_bytes(), false);
+        out.push('\n');
+    }
+    CString::new(out).ok()
 }
 
 fn result(payload: &CStr, error: bool) -> *mut c_char {
@@ -313,7 +188,8 @@ fn result(payload: &CStr, error: bool) -> *mut c_char {
 
 fn list_projects(server: *mut c_void, arguments: &[u8]) -> *mut c_char {
     let options = ListOptions::decode(arguments);
-    let mut catalog = match NativeCatalog::open(server) {
+    // SAFETY: The entry point lends its live session through this request.
+    let mut catalog = match unsafe { NativeCatalog::open(server) } {
         Ok(catalog) => catalog,
         Err(native_error) => return native_error,
     };

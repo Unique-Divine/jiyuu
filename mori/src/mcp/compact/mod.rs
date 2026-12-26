@@ -54,7 +54,7 @@ fn quoted(out: &mut String, s: &str) {
     out.push('"');
 }
 
-fn text(out: &mut String, raw: &[u8], key: bool) {
+pub(crate) fn text(out: &mut String, raw: &[u8], key: bool) {
     if raw.is_empty() && !key {
         out.push('-');
         return;
@@ -100,3 +100,5 @@ fn cells_preserve_type_and_byte_identity() {
 
 pub(crate) use ffi::owned;
 pub(crate) use json::tree;
+
+pub(crate) use table::Table;
