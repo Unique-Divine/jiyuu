@@ -189,10 +189,7 @@ mod tests {
             graph: *mut c_void,
             path: *const c_char,
         ) -> c_int;
-        fn cbm_gbuf_delete_by_file(
-            graph: *mut c_void,
-            file: *const c_char,
-        ) -> c_int;
+        fn cbm_gbuf_set_next_id(graph: *mut c_void, next_id: i64);
         fn cbm_gbuf_store_vector(
             graph: *mut c_void,
             node_id: i64,
@@ -338,26 +335,8 @@ mod tests {
             cbm_gbuf_new(project.as_ptr(), root_path.as_ptr())
         });
         assert!(!graph.0.is_null());
-        // SAFETY: the graph is live and C copies all input strings. Deleting
-        // this temporary node leaves a gap between final IDs and buffer IDs.
-        unsafe {
-            assert!(
-                cbm_gbuf_upsert_node(
-                    graph.0,
-                    c"Function".as_ptr(),
-                    c"deleted".as_ptr(),
-                    c"comparison.deleted".as_ptr(),
-                    c"deleted.rs".as_ptr(),
-                    1,
-                    1,
-                    c"{}".as_ptr(),
-                ) > 0
-            );
-            assert_eq!(
-                cbm_gbuf_delete_by_file(graph.0, c"deleted.rs".as_ptr()),
-                1
-            );
-        }
+        // SAFETY: the fresh graph has no IDs yet. Leave a gap for remapping.
+        unsafe { cbm_gbuf_set_next_id(graph.0, 2) };
         let node_ids: Vec<_> = input
             .nodes
             .iter()

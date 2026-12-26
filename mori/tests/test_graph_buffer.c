@@ -161,29 +161,6 @@ TEST(gbuf_find_by_name) {
     PASS();
 }
 
-TEST(gbuf_delete_by_label) {
-    cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
-    int64_t f1 = cbm_gbuf_upsert_node(gb, "Function", "foo", "pkg.foo", "f.go", 1, 5, "{}");
-    int64_t f2 = cbm_gbuf_upsert_node(gb, "Function", "bar", "pkg.bar", "f.go", 6, 10, "{}");
-    cbm_gbuf_upsert_node(gb, "Class", "Baz", "pkg.Baz", "f.go", 11, 20, "{}");
-
-    /* Add edge between functions */
-    cbm_gbuf_insert_edge(gb, f1, f2, "CALLS", "{}");
-    ASSERT_EQ(cbm_gbuf_edge_count(gb), 1);
-
-    /* Delete all functions — should cascade-delete the CALLS edge */
-    cbm_gbuf_delete_by_label(gb, "Function");
-    ASSERT_EQ(cbm_gbuf_node_count(gb), 1); /* only Class remains */
-    ASSERT_EQ(cbm_gbuf_edge_count(gb), 0); /* edge cascade-deleted */
-
-    ASSERT_NULL(cbm_gbuf_find_by_qn(gb, "pkg.foo"));
-    ASSERT_NULL(cbm_gbuf_find_by_qn(gb, "pkg.bar"));
-    ASSERT_NOT_NULL(cbm_gbuf_find_by_qn(gb, "pkg.Baz"));
-
-    cbm_gbuf_free(gb);
-    PASS();
-}
-
 /* ── Edge operations ───────────────────────────────────────────── */
 
 TEST(gbuf_insert_edge) {
@@ -503,24 +480,6 @@ TEST(gbuf_find_edges_by_type) {
     PASS();
 }
 
-TEST(gbuf_delete_edges_by_type) {
-    cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
-    int64_t a = cbm_gbuf_upsert_node(gb, "Function", "a", "pkg.a", "f.go", 1, 5, "{}");
-    int64_t b = cbm_gbuf_upsert_node(gb, "Function", "b", "pkg.b", "f.go", 6, 10, "{}");
-
-    cbm_gbuf_insert_edge(gb, a, b, "CALLS", "{}");
-    cbm_gbuf_insert_edge(gb, a, b, "IMPORTS", "{}");
-    ASSERT_EQ(cbm_gbuf_edge_count(gb), 2);
-
-    cbm_gbuf_delete_edges_by_type(gb, "CALLS");
-    ASSERT_EQ(cbm_gbuf_edge_count(gb), 1);
-    ASSERT_EQ(cbm_gbuf_edge_count_by_type(gb, "CALLS"), 0);
-    ASSERT_EQ(cbm_gbuf_edge_count_by_type(gb, "IMPORTS"), 1);
-
-    cbm_gbuf_free(gb);
-    PASS();
-}
-
 TEST(gbuf_edge_count_by_type) {
     cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
     int64_t a = cbm_gbuf_upsert_node(gb, "Function", "a", "pkg.a", "f.go", 1, 5, "{}");
@@ -535,48 +494,6 @@ TEST(gbuf_edge_count_by_type) {
     ASSERT_EQ(cbm_gbuf_edge_count_by_type(gb, "IMPORTS"), 1);
     ASSERT_EQ(cbm_gbuf_edge_count_by_type(gb, "HTTP_CALLS"), 0);
 
-    cbm_gbuf_free(gb);
-    PASS();
-}
-
-/* ── Dump to SQLite ────────────────────────────────────────────── */
-
-TEST(gbuf_dump_empty) {
-    cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
-
-    /* Dump empty buffer should succeed */
-    int rc = cbm_gbuf_flush_to_store(gb, NULL);
-    /* NULL store should be handled gracefully — we just skip */
-    (void)rc;
-
-    cbm_gbuf_free(gb);
-    PASS();
-}
-
-TEST(gbuf_flush_to_store) {
-    /* Create a buffer with some data */
-    cbm_gbuf_t *gb = cbm_gbuf_new("test-proj", "/tmp/repo");
-    int64_t n1 = cbm_gbuf_upsert_node(gb, "Function", "main", "test-proj::main.go::main", "main.go",
-                                      1, 10, "{}");
-    int64_t n2 = cbm_gbuf_upsert_node(gb, "Function", "helper", "test-proj::helper.go::helper",
-                                      "helper.go", 1, 5, "{}");
-    cbm_gbuf_insert_edge(gb, n1, n2, "CALLS", "{}");
-
-    /* Open an in-memory store and flush */
-    cbm_store_t *store = cbm_store_open_memory();
-    ASSERT_NOT_NULL(store);
-
-    int rc = cbm_gbuf_flush_to_store(gb, store);
-    ASSERT_EQ(rc, 0);
-
-    /* Verify data landed in store */
-    int node_count = cbm_store_count_nodes(store, "test-proj");
-    ASSERT_EQ(node_count, 2);
-
-    int edge_count = cbm_store_count_edges(store, "test-proj");
-    ASSERT_EQ(edge_count, 1);
-
-    cbm_store_close(store);
     cbm_gbuf_free(gb);
     PASS();
 }
@@ -996,7 +913,7 @@ TEST(gbuf_find_by_name_multiple) {
     PASS();
 }
 
-TEST(gbuf_delete_by_label_cascades_edges) {
+TEST(gbuf_delete_unreferenced_cascades_edges) {
     cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
     int64_t f = cbm_gbuf_upsert_node(gb, "Function", "fn", "pkg.fn", "f.go", 1, 5, "{}");
     int64_t c = cbm_gbuf_upsert_node(gb, "Class", "Cls", "pkg.Cls", "f.go", 10, 20, "{}");
@@ -1009,7 +926,8 @@ TEST(gbuf_delete_by_label_cascades_edges) {
     ASSERT_EQ(cbm_gbuf_edge_count(gb), 3);
 
     /* Delete all Class nodes — should remove fn→Cls edge only */
-    cbm_gbuf_delete_by_label(gb, "Class");
+    const char *types[] = {"IMPORTS", NULL};
+    ASSERT_EQ(cbm_gbuf_delete_unreferenced(gb, "Class", types), 1);
     ASSERT_EQ(cbm_gbuf_node_count(gb), 2);
     ASSERT_EQ(cbm_gbuf_edge_count(gb), 2); /* fn→meth and meth→fn survive */
 
@@ -1058,7 +976,7 @@ TEST(gbuf_upsert_100_nodes_stress) {
 TEST(gbuf_edge_nonexistent_endpoints) {
     cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
     /* Edges with non-existent source/target IDs are accepted (no FK validation
-     * in the buffer — validation happens at flush time when remapping IDs) */
+     * in the buffer — validation happens at dump time when remapping IDs) */
     int64_t eid = cbm_gbuf_insert_edge(gb, 9999, 8888, "CALLS", "{}");
     ASSERT_GT(eid, 0);
     ASSERT_EQ(cbm_gbuf_edge_count(gb), 1);
@@ -1116,7 +1034,12 @@ TEST(gbuf_delete_edges_preserves_other_types) {
     cbm_gbuf_insert_edge(gb, a, c, "HTTP_CALLS", "{}");
     ASSERT_EQ(cbm_gbuf_edge_count(gb), 4);
 
-    cbm_gbuf_delete_edges_by_type(gb, "CALLS");
+    const cbm_gbuf_edge_t **calls = NULL;
+    int n = 0;
+    ASSERT_EQ(cbm_gbuf_find_edges_by_type(gb, "CALLS", &calls, &n), 0);
+    ASSERT_EQ(n, 2);
+    const cbm_gbuf_edge_t *remove[] = {calls[0], calls[1]};
+    ASSERT_EQ(cbm_gbuf_delete_edges(gb, remove, n), 0);
     ASSERT_EQ(cbm_gbuf_edge_count(gb), 2);
     ASSERT_EQ(cbm_gbuf_edge_count_by_type(gb, "CALLS"), 0);
     ASSERT_EQ(cbm_gbuf_edge_count_by_type(gb, "IMPORTS"), 1);
@@ -1473,92 +1396,6 @@ TEST(gbuf_merge_null_args) {
     PASS();
 }
 
-/* ── Flush / merge-into-store tests ───────────────────────────── */
-
-TEST(gbuf_flush_to_store_null) {
-    cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
-    /* NULL store returns -1 */
-    ASSERT_EQ(cbm_gbuf_flush_to_store(gb, NULL), -1);
-    /* NULL gbuf returns -1 */
-    cbm_store_t *store = cbm_store_open_memory();
-    ASSERT_EQ(cbm_gbuf_flush_to_store(NULL, store), -1);
-    cbm_store_close(store);
-    cbm_gbuf_free(gb);
-    PASS();
-}
-
-TEST(gbuf_flush_verify_store_data) {
-    cbm_gbuf_t *gb = cbm_gbuf_new("proj", "/tmp/repo");
-    int64_t n1 = cbm_gbuf_upsert_node(gb, "Function", "alpha", "proj::alpha", "a.go", 1, 10, "{}");
-    int64_t n2 = cbm_gbuf_upsert_node(gb, "Class", "Beta", "proj::Beta", "b.go", 1, 20, "{}");
-    int64_t n3 = cbm_gbuf_upsert_node(gb, "Function", "gamma", "proj::gamma", "c.go", 1, 5, "{}");
-    cbm_gbuf_insert_edge(gb, n1, n2, "CALLS", "{}");
-    cbm_gbuf_insert_edge(gb, n1, n3, "IMPORTS", "{}");
-
-    cbm_store_t *store = cbm_store_open_memory();
-    ASSERT_NOT_NULL(store);
-    int rc = cbm_gbuf_flush_to_store(gb, store);
-    ASSERT_EQ(rc, 0);
-
-    /* Verify counts */
-    ASSERT_EQ(cbm_store_count_nodes(store, "proj"), 3);
-    ASSERT_EQ(cbm_store_count_edges(store, "proj"), 2);
-
-    /* Verify node lookup by QN */
-    cbm_node_t out;
-    rc = cbm_store_find_node_by_qn(store, "proj", "proj::alpha", &out);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    ASSERT_STR_EQ(out.name, "alpha");
-    ASSERT_STR_EQ(out.label, "Function");
-    cbm_node_free_fields(&out);
-
-    rc = cbm_store_find_node_by_qn(store, "proj", "proj::Beta", &out);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    ASSERT_STR_EQ(out.label, "Class");
-    cbm_node_free_fields(&out);
-
-    cbm_store_close(store);
-    cbm_gbuf_free(gb);
-    PASS();
-}
-
-TEST(gbuf_merge_into_store_preserves) {
-    /* First, flush initial data via flush_to_store */
-    cbm_gbuf_t *gb1 = cbm_gbuf_new("proj", "/tmp/repo");
-    cbm_gbuf_upsert_node(gb1, "Function", "existing", "proj::existing", "e.go", 1, 10, "{}");
-
-    cbm_store_t *store = cbm_store_open_memory();
-    ASSERT_NOT_NULL(store);
-    cbm_store_upsert_project(store, "proj", "/tmp/repo");
-    int rc = cbm_gbuf_flush_to_store(gb1, store);
-    ASSERT_EQ(rc, 0);
-    ASSERT_EQ(cbm_store_count_nodes(store, "proj"), 1);
-
-    /* Now merge_into_store with new data — should NOT delete existing */
-    cbm_gbuf_t *gb2 = cbm_gbuf_new("proj", "/tmp/repo");
-    cbm_gbuf_upsert_node(gb2, "Function", "newone", "proj::newone", "n.go", 1, 5, "{}");
-
-    rc = cbm_gbuf_merge_into_store(gb2, store);
-    ASSERT_EQ(rc, 0);
-
-    /* Both nodes should exist */
-    ASSERT_EQ(cbm_store_count_nodes(store, "proj"), 2);
-
-    cbm_node_t out;
-    rc = cbm_store_find_node_by_qn(store, "proj", "proj::existing", &out);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    cbm_node_free_fields(&out);
-
-    rc = cbm_store_find_node_by_qn(store, "proj", "proj::newone", &out);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    cbm_node_free_fields(&out);
-
-    cbm_store_close(store);
-    cbm_gbuf_free(gb1);
-    cbm_gbuf_free(gb2);
-    PASS();
-}
-
 /* ── Shared ID tests ──────────────────────────────────────────── */
 
 TEST(gbuf_shared_ids_unique) {
@@ -1631,31 +1468,6 @@ TEST(gbuf_next_id_null_safe) {
     PASS();
 }
 
-/* ── Flush edge case: orphan edges skipped ────────────────────── */
-
-TEST(gbuf_flush_skips_orphan_edges) {
-    cbm_gbuf_t *gb = cbm_gbuf_new("proj", "/tmp/repo");
-    int64_t n1 = cbm_gbuf_upsert_node(gb, "Function", "real", "proj::real", "f.go", 1, 5, "{}");
-
-    /* Valid edge */
-    cbm_gbuf_insert_edge(gb, n1, n1, "CALLS", "{}");
-    /* Orphan edge — target ID 9999 does not map to any node */
-    cbm_gbuf_insert_edge(gb, n1, 9999, "CALLS", "{}");
-
-    cbm_store_t *store = cbm_store_open_memory();
-    ASSERT_NOT_NULL(store);
-    int rc = cbm_gbuf_flush_to_store(gb, store);
-    ASSERT_EQ(rc, 0);
-
-    /* Only the valid edge should land in the store */
-    ASSERT_EQ(cbm_store_count_nodes(store, "proj"), 1);
-    ASSERT_EQ(cbm_store_count_edges(store, "proj"), 1);
-
-    cbm_store_close(store);
-    cbm_gbuf_free(gb);
-    PASS();
-}
-
 /* ── Publish failure reporting ───────────────────────────────── */
 
 static char g_log_capture[4096];
@@ -1706,7 +1518,7 @@ TEST(gbuf_dump_failure_logs_reason) {
     ASSERT_GT(id, 0);
 
     capture_logs_start();
-    int rc = cbm_gbuf_dump_to_sqlite(gb, dir);
+    int rc = cbm_gbuf_dump_to_sqlite_staged(gb, dir);
     const char *logs = capture_logs_end();
 
     ASSERT(rc != 0);
@@ -1844,7 +1656,6 @@ SUITE(graph_buffer) {
     RUN_TEST(gbuf_find_by_id);
     RUN_TEST(gbuf_find_by_label);
     RUN_TEST(gbuf_find_by_name);
-    RUN_TEST(gbuf_delete_by_label);
     RUN_TEST(gbuf_insert_edge);
 #if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
     RUN_TEST(gbuf_edge_append_oom_is_not_success);
@@ -1855,10 +1666,7 @@ SUITE(graph_buffer) {
     RUN_TEST(gbuf_find_edges_by_source_type);
     RUN_TEST(gbuf_find_edges_by_target_type);
     RUN_TEST(gbuf_find_edges_by_type);
-    RUN_TEST(gbuf_delete_edges_by_type);
     RUN_TEST(gbuf_edge_count_by_type);
-    RUN_TEST(gbuf_dump_empty);
-    RUN_TEST(gbuf_flush_to_store);
     RUN_TEST(gbuf_many_nodes);
 
     /* Node edge cases */
@@ -1877,7 +1685,7 @@ SUITE(graph_buffer) {
     RUN_TEST(gbuf_find_by_id_missing);
     RUN_TEST(gbuf_find_by_label_no_matches);
     RUN_TEST(gbuf_find_by_name_multiple);
-    RUN_TEST(gbuf_delete_by_label_cascades_edges);
+    RUN_TEST(gbuf_delete_unreferenced_cascades_edges);
     RUN_TEST(gbuf_node_count_empty);
     RUN_TEST(gbuf_upsert_100_nodes_stress);
 
@@ -1903,12 +1711,6 @@ SUITE(graph_buffer) {
     RUN_TEST(gbuf_merge_empty_src_into_populated_dst);
     RUN_TEST(gbuf_merge_populated_src_into_empty_dst);
     RUN_TEST(gbuf_merge_null_args);
-
-    /* Flush/merge-into-store tests */
-    RUN_TEST(gbuf_flush_to_store_null);
-    RUN_TEST(gbuf_flush_verify_store_data);
-    RUN_TEST(gbuf_merge_into_store_preserves);
-    RUN_TEST(gbuf_flush_skips_orphan_edges);
 
     /* Edge property merge determinism */
     RUN_TEST(gbuf_edge_props_merge_is_order_independent);
