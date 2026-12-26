@@ -10,11 +10,10 @@ use crate::mcp_impact_graph::{
 use crate::request::{
     Arguments, Request, Store, boolean, integer, lend, optional, string,
 };
-use crate::test_impact_cli::{NativeResult, SelectRequest, select_tests};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{NonNull, null, null_mut};
 
-use super::arguments::{Walk as WalkArguments, bounded};
+use super::arguments::Walk as WalkArguments;
 
 /// Rows that the depth-bounded traversal returns at most.
 const MAX_VISITED: c_int = 5000;
@@ -283,9 +282,6 @@ unsafe extern "C" {
     fn cbm_path_info_utf8(path: Text, info: *mut PathInfo) -> c_int;
     fn cbm_fopen(path: Text, mode: Text) -> *mut libc::FILE;
     fn cbm_unlink(path: Text) -> c_int;
-    fn cbm_resolve_cache_dir() -> Text;
-    fn cbm_mkdir_p(path: Text, mode: c_int) -> bool;
-    fn cbm_now_ms() -> u64;
     fn cbm_log(level: c_int, message: Text, ...);
 }
 
@@ -332,8 +328,7 @@ pub(super) fn is_test(node: &Node) -> bool {
     }) || matches!(role.as_deref(), Some("case" | "suite" | "helper"))
 }
 
-/// The same rule for C callers. The test selection of `test_impact.c` may use
-/// it, but nothing in C calls it now.
+/// The same rule for C callers.
 ///
 /// # Safety
 /// `node` is a live store row.
@@ -504,6 +499,12 @@ pub(super) fn run(
 pub(super) struct File(NonNull<libc::FILE>);
 
 impl File {
+    pub(super) fn close(self) -> bool {
+        let file = std::mem::ManuallyDrop::new(self);
+        // SAFETY: The guard transfers ownership of this stream to fclose.
+        unsafe { libc::fclose(file.0.as_ptr()) == 0 }
+    }
+
     pub(super) fn open(path: &CStr) -> Option<Self> {
         // SAFETY: C reads both strings and returns a stream this guard owns.
         NonNull::new(unsafe { cbm_fopen(c_str(path), c_str(c"rb")) }).map(Self)
@@ -573,44 +574,4 @@ pub(super) fn may_read(request: &Request<'_>, path: &CStr) -> bool {
 #[cfg(not(feature = "native-engine-test-seams"))]
 pub(super) fn may_read(_: &Request<'_>, _: &CStr) -> bool {
     true
-}
-
-/// Select the tests for the change since `base`, as the JSON of the reply.
-pub(super) fn test_impact(
-    root: &CStr,
-    base: &CStr,
-    config: Option<&CStr>,
-) -> Result<CString, CString> {
-    const LIMIT_MS: u64 = 30 * 60 * 1000;
-    // SAFETY: C returns a terminated path that lives until the next call on
-    // this thread.
-    let cache = unsafe { optional(cbm_resolve_cache_dir()) }.unwrap_or(c"");
-    let work = bounded([cache.to_bytes(), b"/test-impact"].concat(), 4096);
-    // SAFETY: C reads the terminated path.
-    if !unsafe { cbm_mkdir_p(c_str(&work), 0o700) } {
-        return Err(c"test_impact_failed: no private work directory".into());
-    }
-    let mut request = SelectRequest::default();
-    request.repo_root = c_str(root);
-    request.base_ref = c_str(base);
-    request.work_parent = c_str(&work);
-    request.config_path = config.map_or(null(), c_str);
-    // SAFETY: C reads the clock.
-    request.deadline_ms = unsafe { cbm_now_ms() } + LIMIT_MS;
-    // SAFETY: The strings of the request live until the call returns.
-    let (status, result, note) = unsafe { select_tests(&request) };
-    if status != 0 {
-        let colon = if note.is_empty() { "" } else { ": " };
-        let mut text =
-            format!("test_impact_failed: status {status}{colon}").into_bytes();
-        text.extend(note.to_bytes());
-        return Err(bounded(text, 1024));
-    }
-    result
-        .as_ref()
-        .and_then(NativeResult::json)
-        .and_then(|json| {
-            CString::new([b"{\"test_impact\":", json, b"}"].concat()).ok()
-        })
-        .ok_or_else(|| c"test_impact_failed: out of memory".into())
 }

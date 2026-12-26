@@ -137,7 +137,7 @@ if [ "$NSUITES" -lt 1 ] || grep -qvE '^[a-z0-9_]+$' "$SUITES_FILE"; then
     exit 1
 fi
 
-# Test selection (smart CI; PR CI only, scripts/test-impact/selection.py).
+# Test selection.
 # CBM_TEST_SELECTION_FILE lists `suite` / `suite:test` tokens. Only the suites
 # it names are launched, and every launched runner judges its own tokens
 # through CBM_TEST_ONLY_FILE, so a selected test the runner cannot find fails

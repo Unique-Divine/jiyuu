@@ -38,6 +38,7 @@ pub(crate) fn rows<T>(rows: &[T]) {
 ///
 /// # Safety
 /// `output` must be valid and properly aligned for a write of `T`.
+#[cfg(any(feature = "native-engine-abi", not(test)))]
 pub(crate) unsafe fn write<T: Copy>(output: *mut T, value: T) {
     // SAFETY: the caller supplies the writable out parameter.
     unsafe {

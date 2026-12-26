@@ -1,8 +1,8 @@
+#include "mcp_test_api.h"
 #include "test_framework.h"
 #include "test_helpers.h"
 #include "foundation/compat.h"
 #include "foundation/mem_core.h"
-#include "mcp/architecture_jobs.h"
 #include <store/architecture_projection.h>
 #include <store/architecture_projection_ffi.h>
 #include <foundation/platform.h>

@@ -236,48 +236,7 @@ impl Drop for Regex {
     }
 }
 
-/// `root_containment_t`: the canonical root, and a verdict for each path. Keep
-/// in sync with mcp_private.h.
-#[repr(C)]
-struct ContainmentState {
-    canonical: [c_char; 4096],
-    resolved: bool,
-    verdicts: *mut c_void,
-}
-
-/// Decides whether a path stays inside the project root after its links are
-/// resolved.
-pub(super) struct Containment(Box<ContainmentState>);
-
-impl Containment {
-    pub(super) fn new(root: &CStr) -> Self {
-        let mut state = Box::new(ContainmentState {
-            canonical: [0; 4096],
-            resolved: false,
-            verdicts: ptr::null_mut(),
-        });
-        // SAFETY: C initializes the state, whose address the box keeps.
-        unsafe {
-            cbm_mcp_root_containment_init(
-                ffi_output::lend_mut(&mut *state),
-                c_str(root),
-            );
-        }
-        Self(state)
-    }
-
-    pub(super) fn contains(&mut self, path: &CStr) -> bool {
-        // SAFETY: C copies the path into the live state.
-        unsafe { cbm_mcp_root_containment_check(&mut *self.0, c_str(path)) }
-    }
-}
-
-impl Drop for Containment {
-    fn drop(&mut self) {
-        // SAFETY: C initialized this state in `new`.
-        unsafe { cbm_mcp_root_containment_free(&mut *self.0) };
-    }
-}
+pub(super) use crate::projects::Containment;
 
 /// `<root>/<file>`
 pub(super) fn join(root: &CStr, file: &CStr) -> CString {
@@ -755,15 +714,6 @@ unsafe extern "C" {
         server: *mut c_void,
         overrides: *mut Overrides,
     );
-    fn cbm_mcp_root_containment_init(
-        state: *mut ContainmentState,
-        root: *const c_char,
-    );
-    fn cbm_mcp_root_containment_check(
-        state: *mut ContainmentState,
-        path: *const c_char,
-    ) -> bool;
-    fn cbm_mcp_root_containment_free(state: *mut ContainmentState);
     fn cbm_mcp_read_file_lines(
         path: *const c_char,
         start: c_int,
