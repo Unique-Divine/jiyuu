@@ -145,6 +145,25 @@ gh pr edit 123 --body-file gh-pr.md \
   branch to get a URL. Run `gh pr edit --help` if flag `--attach` is missing;
   the installed `gh` may predate it.
 
+## Link a newly created PR to its author
+
+After each successful creation in a Herdr agent pane, register the URL
+returned by GitHub when the local helper is installed. Run this for each
+owned layer of a stack, including drafts. Preserve the URL for the user.
+
+```sh
+if [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ] &&
+   command -v herdr-pr-link >/dev/null 2>&1; then
+  herdr-pr-link "$pr_url" ||
+    printf 'PR created at %s. Registration failed. Retry only the link.\n' "$pr_url" >&2
+fi
+```
+
+Set `pr_url` from the successful creation result. If registration fails,
+report the existing PR URL and retry only the link. Never repeat creation
+to repair tracking. Editing, mentioning or reviewing someone else's PR
+does not establish ownership. Linking does not subscribe the chat to CI.
+
 ## Stark Jobs
 
 When a PR implements a Stark job, end its body with exactly one line, `Stark job: j-example`, naming that job. Stark uses this line to find open and merged PRs for the job.
