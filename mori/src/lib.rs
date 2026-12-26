@@ -1504,6 +1504,15 @@ mod rows_recorded_test;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/impact.rs"]
+mod store_impact;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/impact_ffi.rs"]
+mod store_impact_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/rows.rs"]
+mod store_rows;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_coverage.rs"]

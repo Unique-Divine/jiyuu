@@ -1,5 +1,5 @@
 /*
- * test_store_impact.c — the fixpoint impact walk (src/store/store_impact.c).
+ * test_store_impact.c — the fixpoint impact walk (src/store/impact.rs).
  *
  * The walk answers "what depends on these nodes" for test selection, so its
  * result must be a pure function of the graph and the request: complete (no
