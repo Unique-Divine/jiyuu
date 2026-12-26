@@ -11,6 +11,7 @@ type Text = *const c_char;
 type Output = *mut c_char;
 
 unsafe extern "C" {
+    fn cbm_log(level: i32, event: Text, ...);
     fn cbm_cli_get_version() -> Text;
 }
 
@@ -355,6 +356,13 @@ unsafe extern "C" fn mcp_decode_tool_call(
     // SAFETY: The server supplies two disjoint output pointers and validated parameters.
     unsafe {
         let raw = optional(params).unwrap_or(c"");
+        cbm_log(
+            0,
+            c_str(c"mcp.tools_call.decode"),
+            c_str(c"backend"),
+            c_str(c"rust"),
+            null::<c_char>(),
+        );
         if let Some(call) = raw
             .to_str()
             .ok()

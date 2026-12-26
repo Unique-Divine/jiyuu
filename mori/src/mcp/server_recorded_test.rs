@@ -12,6 +12,7 @@ unsafe extern "C" {
 }
 
 pub(super) fn replay(dir: &Path) {
+    depth_on_daemon_stack();
     let mut lines = String::new();
     // SAFETY: The child owns the environment, server and each malloc'd response.
     unsafe {
@@ -84,4 +85,36 @@ pub(super) fn replay(dir: &Path) {
     } else {
         assert_eq!(lines, include_str!("testdata/server.jsonl"));
     }
+}
+
+// Use the daemon's stack budget and exercise the complete request path,
+// including disposal after a parse error and reuse of the same server.
+fn depth_on_daemon_stack() {
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(|| {
+        // SAFETY: This thread owns its server, input lines and malloc responses.
+        unsafe {
+            let server=cbm_mcp_server_new(ptr::null());
+            assert!(!server.is_null());
+            for depth in [4094,4095,5000,100000,0] {
+                let mut line=String::from(r#"{"jsonrpc":"2.0","id":99,"method":"ping","params":{"x":"#);
+                line.push_str(&"[".repeat(depth));
+                line.push('0');
+                line.push_str(&"]".repeat(depth));
+                line.push_str("}}");
+                let line=CString::new(line).unwrap();
+                let reply=cbm_mcp_server_handle(server,line.as_ptr());
+                assert!(!reply.is_null());
+                let value:serde_json::Value=serde_json::from_slice(CStr::from_ptr(reply).to_bytes()).unwrap();
+                libc::free(reply.cast());
+                if depth>4094 {
+                    assert_eq!(value["id"],0);
+                    assert_eq!(value["error"]["code"],-32700);
+                } else {
+                    assert_eq!(value["id"],99);
+                    assert_eq!(value["result"],serde_json::json!({}));
+                }
+            }
+            cbm_mcp_server_free(server);
+        }
+    }).unwrap().join().unwrap();
 }
