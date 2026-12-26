@@ -15,9 +15,16 @@ impl Graph<'_> {
         } else {
             "unassigned"
         };
+        self.response.singles(2); // part and representatives
+        self.response.fields(if overview { 7 } else { 8 });
+        let id = self.component_id(i as i32);
         self.response.copy(&self.names[rep][0].to_string_lossy());
+        if overview {
+            self.response
+                .copy(&self.groups[c.overview_group as usize].id);
+        }
         let mut v = json!({
-            "id": self.component_id(i as i32),
+            "id": id,
             "label": self.names[rep][0].to_string_lossy(),
             "basis": basis,
             "role": role(root.test),
@@ -26,9 +33,8 @@ impl Graph<'_> {
             "representatives": [self.symbol(rep)],
             "omitted_members": c.members - 1
         });
+        self.response.fields(2); // representatives and omitted_members
         if overview {
-            self.response
-                .copy(&self.groups[c.overview_group as usize].id);
             v["group_id"] = json!(self.groups[c.overview_group as usize].id);
         } else {
             v["atom_count"] = json!(c.atoms);
@@ -72,6 +78,8 @@ impl Graph<'_> {
                     || self.components[d.source as usize].displayed >= 0
                         && self.components[d.target as usize].displayed >= 0)
             {
+                self.response.singles(2); // dependency and witnesses
+                self.response.fields(4); // endpoints, type, count
                 rows.push(json!({
                     "source": id(d.source),
                     "target": id(d.target),
@@ -80,12 +88,15 @@ impl Graph<'_> {
                     "witnesses": [self.edge(d.edge as usize,true)],
                     "omitted_witnesses": group.len() - 1
                 }));
+                self.response.fields(2); // witnesses and omitted_witnesses
             }
             self.check()?;
         }
         Ok((rows, total))
     }
     fn overview(&self) -> Result<Value> {
+        self.response.singles(6); // overview and its five child containers
+        self.response.fields(8); // root attachment and seven overview fields
         let mut groups = Vec::new();
         let mut parts = Vec::new();
         let mut omitted = 0;
@@ -94,6 +105,8 @@ impl Graph<'_> {
         let ready = self.limited.is_none();
         if ready {
             for (g, group) in self.groups.iter().enumerate() {
+                self.response.singles(3); // group, component IDs and representatives
+                self.response.fields(7);
                 self.response.copy(&group.id);
                 self.response.copy(&group.label);
                 let mut ids = Vec::new();
@@ -104,11 +117,13 @@ impl Graph<'_> {
                     .enumerate()
                     .filter(|(_, c)| c.overview_group as usize == g)
                 {
+                    self.response.singles(1);
                     ids.push(self.component_id(i as i32));
                     if reps.is_empty() {
                         reps.push(self.symbol(c.representative as usize));
                     }
                 }
+                self.response.fields(3); // component IDs, representatives and omitted count
                 groups.push(json!({
                     "id": group.id,
                     "label": group.label,
@@ -135,6 +150,7 @@ impl Graph<'_> {
             }
             (links, count) = self.links(&self.dependencies(true)?, true)?;
         }
+        self.response.fields(7); // complete, four totals and two limits
         Ok(json!({
             "grouping_basis": BASIS,
             "grouping_depth": self.grouping_depth,
@@ -190,6 +206,8 @@ impl Graph<'_> {
     }
     fn render(&mut self) -> Result<Vec<u8>> {
         self.response = Budget::default();
+        self.response.singles(9); // root and eight containers
+        self.response.fields(11); // schema version, kind, project and container attachments
         self.response.copy(&self.project.to_string_lossy());
         self.evidence.reset();
         let ready = self.limited.is_none();
@@ -258,6 +276,8 @@ impl Graph<'_> {
             }
             self.evidence.scope.set(0);
         }
+        let early_warnings = warnings.len();
+        self.response.singles(early_warnings);
         let behavior = self.behavior(&mut paths)?;
         let count = if ready { self.components.len() } else { 0 };
         let complete =
@@ -272,6 +292,8 @@ impl Graph<'_> {
             "paths_truncated": truncated,
             "path_depth": o.depth
         });
+        // status, complete, eleven totals, eight limits and elapsed time
+        self.response.fields(22);
         warnings.push("Component candidates are inferred from indexed declarations and interactions; they do not establish intended responsibilities or deployment boundaries.");
         warnings.push("Paths are bounded static witnesses, not observed executions. Callback references are not invocation evidence. Index coverage gaps remain possible.");
         if self.unmodeled != 0 && ready {
@@ -286,10 +308,13 @@ impl Graph<'_> {
         if omitted != 0 && ready {
             warnings.push("Dependency cycles involving omitted components are not drawn; see omitted_cycles.");
         }
+        self.response.singles(warnings.len() - early_warnings);
         if o.evidence {
+            self.response.fields(1);
             let suppressed = self.evidence.suppressed.get();
             let limited = suppressed || self.evidence.omitted.get();
             limits["behavior_evidence_budget_hit"] = json!(limited);
+            self.response.singles(usize::from(limited));
             if suppressed {
                 warnings.push("Optional behavior evidence was omitted entirely to keep the base graph within the response memory budget.");
             } else if limited {
@@ -332,7 +357,7 @@ impl Graph<'_> {
         ] {
             root[key] = value;
         }
-        let mut buffer = Bounded::new(&root, &self.response)?;
+        let mut buffer = Bounded::new(&self.response)?;
         serde_json::to_writer(&mut buffer, &wire::Wire(&root))
             .map_err(|_| TEXT_LIMIT)?;
         Ok(buffer.data)
@@ -347,7 +372,7 @@ pub(super) struct Budget {
     allocated: Cell<usize>,
     free: Cell<usize>,
     next: Cell<usize>,
-    discarded: Cell<usize>,
+    values: Cell<ValuePool>,
 }
 impl Budget {
     pub(super) fn copy(&self, text: &str) {
@@ -361,58 +386,78 @@ impl Budget {
         }
         self.free.set(self.free.get() - need);
     }
-    pub(super) fn discard(&self, count: usize) {
-        self.discarded.set(self.discarded.get() + count);
+    // A stand-alone object, array or array member takes one slot.
+    pub(super) fn singles(&self, count: usize) {
+        self.allocate(1, count);
+    }
+    // yyjson_mut_obj_add_func reserves two consecutive slots even when
+    // add_val then points the key at a separately constructed child.
+    pub(super) fn fields(&self, count: usize) {
+        self.allocate(2, count);
+    }
+    pub(super) fn allocate(&self, width: usize, count: usize) {
+        let mut pool = self.values.get();
+        pool.reserve(width, count);
+        self.values.set(pool);
     }
 }
-// Retain the native response budget in units of mutable JSON values.
-// Object keys also occupy slots. The pool doubles from 16 slots and
-// reserves one slot per chunk for its header. The compact writer starts
-// with 18 bytes per value and grows by at least half its previous size.
+
+// Replay the native document's allocation order. The writer estimates
+// usage as every old chunk plus the occupied part of the newest chunk.
+// A key/value pair cannot straddle two chunks, so a lost tail counts too.
+#[derive(Clone, Copy, Default)]
+struct ValuePool {
+    next: usize,
+    bytes: usize,
+    used: usize,
+    free: usize,
+}
+impl ValuePool {
+    fn reserve(&mut self, width: usize, mut count: usize) {
+        while count > 0 && self.bytes <= JSON {
+            if self.free < width {
+                self.used += self.free;
+                let next = self.next.max(16);
+                let slots = next.max(width + 1);
+                self.bytes += slots * 24;
+                self.free = slots - 1;
+                self.next = next * 2;
+            }
+            let take = count.min(self.free / width);
+            self.free -= take * width;
+            self.used += take * width;
+            count -= take;
+        }
+    }
+}
+
+#[test]
+fn a_field_cannot_span_chunks() {
+    let mut pool = ValuePool::default();
+    pool.reserve(1, 14);
+    pool.reserve(2, 1);
+    assert_eq!(pool.bytes, (16 + 32) * 24);
+    assert_eq!(pool.used, 17);
+    assert_eq!(pool.free, 29);
+    pool.reserve(1, 29);
+    assert_eq!(pool.free, 0);
+    pool.reserve(1, 1);
+    assert_eq!(pool.used, 47);
+    assert_eq!(pool.free, 62);
+}
+
 struct Bounded {
     data: Vec<u8>,
     remaining: usize,
     capacity: usize,
 }
-
-fn slots(value: &Value) -> usize {
-    1 + match value {
-        Value::Array(a) => a.iter().map(slots).sum(),
-        // yyjson_mut_obj_add_val reserves a key/value pair, then replaces
-        // the second pointer with the already allocated child. That unused
-        // slot still counts for containers and copied evidence scalars.
-        Value::Object(o) => o
-            .iter()
-            .map(|(key, child)| {
-                let attached = child.is_array()
-                    || child.is_object()
-                    || matches!(
-                        key.as_str(),
-                        "signature" | "return_type" | "i" | "e" | "v"
-                    )
-                    || key == "count" && o.contains_key("names");
-                1 + usize::from(attached) + slots(child)
-            })
-            .sum::<usize>(),
-        _ => 0,
-    }
-}
-
 impl Bounded {
-    fn new(root: &Value, budget: &Budget) -> Result<Self> {
-        let values = slots(root) + budget.discarded.get();
-        // Mutable document, including allocator and both pools.
-        let mut remaining = JSON
-            .checked_sub(120 + budget.allocated.get())
+    fn new(budget: &Budget) -> Result<Self> {
+        let pool = budget.values.get();
+        let remaining = JSON
+            .checked_sub(120 + budget.allocated.get() + pool.bytes)
             .ok_or(TEXT_LIMIT)?;
-        let mut chunk = 16;
-        let mut available = 0;
-        while available < values {
-            remaining = remaining.checked_sub(chunk * 24).ok_or(TEXT_LIMIT)?;
-            available += chunk - 1;
-            chunk *= 2;
-        }
-        let capacity = values * 18 + 64;
+        let capacity = pool.used * 18 + 64;
         if capacity > remaining {
             return Err(TEXT_LIMIT);
         }

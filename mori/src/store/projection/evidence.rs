@@ -138,17 +138,24 @@ fn properties(
 }
 
 impl render::Budget {
-    fn copy_evidence(&self, value: &Value) {
+    // yyjson_val_mut_copy allocates a scalar or a flat parameter array
+    // in one contiguous block before attaching it to the parent.
+    fn evidence_field(&self, value: &Value) {
         match value {
-            Value::String(s) => self.copy(s),
             Value::Array(items) => {
-                items.iter().for_each(|v| self.copy_evidence(v))
+                self.allocate(1 + items.len(), 1);
+                for s in items.iter().filter_map(Value::as_str) {
+                    self.copy(s);
+                }
             }
-            Value::Object(obj) => {
-                obj.values().for_each(|v| self.copy_evidence(v))
+            Value::String(s) => {
+                self.singles(1);
+                self.copy(s);
             }
-            _ => {}
+            Value::Number(_) => self.singles(1),
+            _ => return,
         }
+        self.fields(1);
     }
 }
 
@@ -178,10 +185,19 @@ impl Graph<'_> {
                     .id
             );
         }
+        self.response.singles(1);
+        self.response
+            .fields(8 + usize::from(value.get("group_id").is_some()));
         if self.control.options.evidence {
             self.evidence.declaration(self.db, n.id, &mut value);
-            for key in ["signature", "return_type", "parameters"] {
-                self.response.copy_evidence(&value[key]);
+            self.response.evidence_field(&value["signature"]);
+            self.response.evidence_field(&value["return_type"]);
+            if let Some(params) = value.get("parameters") {
+                self.response.singles(1);
+                for key in ["names", "types", "count"] {
+                    self.response.evidence_field(&params[key]);
+                }
+                self.response.fields(1);
             }
         }
         value
@@ -189,9 +205,16 @@ impl Graph<'_> {
     pub(super) fn edge(&self, i: usize, witness: bool) -> Value {
         let e = &self.edges[i];
         let (a, b) = e.endpoints();
+        self.response.singles(1);
         let mut value = if witness {
-            json!({"edge_id": e.id,"source": self.symbol(a),"target": self.symbol(b)})
+            self.response.fields(1);
+            let source = self.symbol(a);
+            self.response.fields(1);
+            let target = self.symbol(b);
+            self.response.fields(2);
+            json!({"edge_id": e.id,"source": source,"target": target})
         } else {
+            self.response.fields(4);
             json!({"id": e.id,"source_id": self.nodes[a].id,"target_id": self.nodes[b].id})
         };
         value["type"] = json!(TYPES[e.kind as usize]);
@@ -202,6 +225,8 @@ impl Graph<'_> {
         if let Some(line) = props["line"].as_i64().filter(|&v| v > 0)
             && !file.is_empty()
         {
+            self.response.singles(1);
+            self.response.fields(3);
             self.response.copy(&file.to_string_lossy());
             value["callsite"] =
                 json!({"file_path": file.to_string_lossy(),"line": line});
@@ -217,15 +242,23 @@ impl Graph<'_> {
         if let Some(c) = props["candidates"].as_i64().filter(|&v| v >= 0) {
             resolution["candidates"] = json!(c);
         }
-        if resolution.as_object().is_some_and(|o| !o.is_empty()) {
+        self.response.singles(1); // even when the empty resolution is discarded
+        if let Some(fields) = resolution.as_object().filter(|o| !o.is_empty()) {
+            self.response.fields(fields.len() + 1);
             value["resolution"] = resolution;
-        } else {
-            // The native renderer created the resolution object before checking its fields.
-            self.response.discard(1);
         }
         if e.kind == 1 && self.control.options.evidence {
             self.evidence.arguments(&props, &mut value);
-            self.response.copy_evidence(&value["arguments"]);
+            if let Some(args) = value["arguments"].as_array() {
+                self.response.singles(1);
+                for arg in args {
+                    self.response.singles(1);
+                    for key in ["i", "e", "v"] {
+                        self.response.evidence_field(&arg[key]);
+                    }
+                }
+                self.response.fields(3); // arguments and two limits
+            }
         }
         value
     }
