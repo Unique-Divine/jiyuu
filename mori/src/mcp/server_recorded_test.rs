@@ -7,10 +7,6 @@ unsafe extern "C" {
         server: *mut HookServer,
         line: *const c_char,
     ) -> *mut c_char;
-    fn cbm_mcp_server_set_background_tasks(
-        server: *mut HookServer,
-        enabled: bool,
-    );
     fn cbm_mcp_server_request_scope_end(server: *mut HookServer);
     fn cbm_mcp_request_cancelled(server: *const HookServer) -> bool;
 }
@@ -22,7 +18,6 @@ pub(super) fn replay(dir: &Path) {
         env::set_var("CBM_CACHE_DIR", dir.join("empty"));
         let server = cbm_mcp_server_new(ptr::null());
         assert!(!server.is_null());
-        cbm_mcp_server_set_background_tasks(server, false);
         assert!(!cbm_mcp_server_cancel_active(server.cast()));
         assert!(cbm_mcp_server_request_scope_begin(server));
         assert!(cbm_mcp_server_cancel_active(server.cast()));

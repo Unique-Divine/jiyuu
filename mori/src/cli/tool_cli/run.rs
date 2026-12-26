@@ -48,7 +48,6 @@ unsafe extern "C" {
         session: *const c_char,
         allowed: *const c_char,
     ) -> bool;
-    fn cbm_mcp_server_set_background_tasks(server: *mut c_void, enabled: bool);
     fn cbm_mcp_handle_tool(
         server: *mut c_void,
         tool: *const c_char,
@@ -386,7 +385,6 @@ pub(crate) unsafe fn run_cli(
                 scope_refused = scope_worker(server, args_ptr);
             }
             if !server.is_null() && scope_refused.is_none() {
-                cbm_mcp_server_set_background_tasks(server, false);
                 if !project_locks.is_null() {
                     ffi_output::written(&mutation, 1);
                     mutation::guard(server, &mut mutation);

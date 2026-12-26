@@ -40,7 +40,6 @@ src/git/git_context.c:popen:via cbm_popen wrapper call
 # ── MCP server: search and change detection ────────────────────────────────
 src/mcp/mcp.c:cbm_popen:search_code via grep (pattern in temp file, path validated)
 src/mcp/mcp.c:cbm_popen:detect_changes via git diff (args validated)
-src/mcp/mcp.c:cbm_popen:git ls-files count for auto-index (session_root validated)
 src/mcp/mcp.c:cbm_popen:update check to api.github.com (hardcoded URL)
 src/mcp/mcp.c:popen:via cbm_popen wrapper calls
 

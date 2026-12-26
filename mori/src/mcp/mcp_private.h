@@ -11,7 +11,6 @@
 
 enum {
     MCP_FIELD_SIZE = 1040,
-    MCP_TIMEOUT_MS = 1000,
     MCP_HALF_SEC_US = 500000,
     MCP_COL_2 = 2,
     MCP_COL_3 = 3,
@@ -28,8 +27,6 @@ enum {
     MCP_BFS_LIMIT_MAX = 5000,       /* hard ceiling for the limit param (context-bomb guard) */
     MCP_DEFAULT_IMPACT_LIMIT = 200, /* detect_changes per-symbol rows; rollup stays complete */
     MCP_N_DEFAULTS_2 = 2,
-    MCP_URI_PREFIX = 7,      /* strlen("file://") */
-    MCP_CONTENT_PREFIX = 15, /* strlen("Content-Length:") */
     MCP_RETURN_2 = 2,
     MCP_TOOLS_PAGE_SIZE = 8,
     MCP_HELP_TOOLS_WRAP_COL = 74, /* --help tool list stays readable on 80-col terminals */
@@ -142,7 +139,6 @@ struct cbm_mcp_server {
     bool session_detected;            /* true after first detection attempt */
     char *allowed_root;               /* explicit per-session boundary (heap, nullable) */
     bool allowed_root_policy_set;     /* true even when explicit policy is unrestricted */
-    bool background_tasks;            /* per-server update/auto-index work enabled */
     struct cbm_watcher *watcher;      /* external watcher ref (not owned) */
     struct cbm_config *config;        /* external config ref (not owned) */
     /* index_status watch visibility (#2167) */
@@ -154,8 +150,6 @@ struct cbm_mcp_server {
     void *index_status_context;
     cbm_mcp_index_named_owner_fn index_named_owner;
     void *index_named_owner_context;
-    cbm_proc_log_cb index_log_callback;
-    void *index_log_context;
     cbm_mcp_project_mutation_begin_fn mutation_begin;
     cbm_mcp_project_mutation_try_begin_fn mutation_try_begin;
     cbm_mcp_project_mutation_end_fn mutation_end;
@@ -165,8 +159,6 @@ struct cbm_mcp_server {
     cbm_mcp_command_test_hook_fn command_test_hook;
     void *command_test_context;
 #ifdef CBM_ENABLE_TEST_SEAMS
-    cbm_mcp_auto_index_count_test_hook_fn auto_index_count_test_hook;
-    void *auto_index_count_test_context;
     cbm_mcp_snapshot_read_test_hook_fn snapshot_read_test_hook;
     void *snapshot_read_test_context;
     cbm_mcp_snippet_capture_test_hook_fn snippet_capture_test_hook;
@@ -180,16 +172,12 @@ struct cbm_mcp_server {
     const char *search_scratch_dir_override; /* NULL = cbm_tmpdir() */
     uint64_t search_scan_timeout_override_ms;
     bool search_scan_timeout_override_set;
-    cbm_thread_t autoindex_tid;
-    bool autoindex_active; /* true if auto-index thread was started */
 
     /* Request-scoped cancellation. The flag is shared by every cancellable
-     * operation reached during one tool dispatch; active_pipeline remains a
-     * diagnostic pointer for index_repository only. */
+     * operation reached during one tool dispatch. */
     cbm_mutex_t request_scope_mutex;
     unsigned int request_scope_depth;
     atomic_int pipeline_cancel_requested;
-    cbm_pipeline_t *active_pipeline; /* non-NULL while index_repository runs */
     int64_t active_request_id;       /* JSON-RPC id of the in-progress tool call */
     char *active_request_id_str;     /* string JSON-RPC id of the in-progress tool call */
     cbm_mcp_tool_profile_t tool_profile;
@@ -274,8 +262,6 @@ char *cbm_mcp_heap_strdup(const char *s);
 bool cbm_mcp_yy_mut_normalize_output_text(yyjson_mut_doc *doc, yyjson_mut_val *value,
                                           bool escape_reserved);
 char *cbm_mcp_yy_doc_to_str(yyjson_mut_doc *doc);
-const char *cbm_mcp_string_arg_buf(const char *args_json, const char *key, char *buf,
-                                   size_t buf_sz);
 char *cbm_mcp_canonicalize_repo_path_if_exists(char *repo_path);
 bool cbm_mcp_repo_path_is_absolute(const char *path);
 char *cbm_mcp_normalize_project_arg(char *project);
@@ -394,6 +380,5 @@ typedef struct {
 } cbm_mcp_index_host_t;
 /* A NULL server gives an empty record. */
 void cbm_mcp_read_index_host(cbm_mcp_server_t *srv, cbm_mcp_index_host_t *out);
-void cbm_mcp_set_active_pipeline(cbm_mcp_server_t *srv, cbm_pipeline_t *pipeline);
 
 #endif /* CBM_MCP_PRIVATE_H */

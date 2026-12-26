@@ -95,7 +95,6 @@ typedef bool (*cbm_mcp_command_test_hook_fn)(void *context, const char *command)
 void cbm_mcp_doc_links_test_fail_sample_alloc_after(int successful_copies);
 bool cbm_mcp_doc_links_test_sample_alloc_failed(void);
 
-typedef void (*cbm_mcp_auto_index_count_test_hook_fn)(void *context);
 #endif
 
 void cbm_mcp_server_set_quarantine_test_hook(cbm_mcp_server_t *srv,
@@ -103,11 +102,7 @@ void cbm_mcp_server_set_quarantine_test_hook(cbm_mcp_server_t *srv,
 void cbm_mcp_server_set_command_test_hook(cbm_mcp_server_t *srv, cbm_mcp_command_test_hook_fn hook,
                                           void *context);
 void cbm_mcp_server_set_search_output_limit_for_test(cbm_mcp_server_t *srv, size_t limit);
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_mcp_server_set_auto_index_count_test_hook(cbm_mcp_server_t *srv,
-                                                   cbm_mcp_auto_index_count_test_hook_fn hook,
-                                                   void *context);
-#endif
+
 void cbm_mcp_server_set_search_scan_command_for_test(cbm_mcp_server_t *srv, const char *command);
 void cbm_mcp_server_set_search_scan_timeout_for_test(cbm_mcp_server_t *srv, uint64_t timeout_ms,
                                                      bool override_set);
@@ -138,10 +133,6 @@ int cbm_mcp_search_scan_for_test(cbm_mcp_server_t *srv, const char *filelist_pat
  * cbm_mcp_server_new(NULL) semantics remain unchanged; daemon sessions use
  * this immediately before publication so idle sessions retain no SQLite DB. */
 bool cbm_mcp_server_release_pristine_memory_store(cbm_mcp_server_t *srv);
-
-/* Prepend one daemon-owned notice to a successful JSON-RPC tool response.
- * On success replaces and frees *response_io; on failure it is unchanged. */
-bool cbm_mcp_jsonrpc_response_prepend_notice(char **response_io, const char *notice);
 
 /* Read the complete trusted policy of an internal worker request. */
 bool cbm_mcp_index_policy_from_internal_args(const char *args, cbm_index_resource_policy_t *policy,

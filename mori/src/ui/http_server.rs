@@ -128,7 +128,6 @@ unsafe extern "C" {
 
     fn cbm_mcp_server_new(store: *const c_char) -> *mut c_void;
     fn cbm_mcp_server_free(server: *mut c_void);
-    fn cbm_mcp_server_set_background_tasks(server: *mut c_void, enabled: bool);
     fn cbm_mcp_server_set_index_executor(
         server: *mut c_void,
         executor: McpIndexExecutor,
@@ -705,7 +704,6 @@ fn new_server(port: c_int, read_only: bool) -> Option<Server> {
     }
     // SAFETY: the MCP server is live, and the callback needs no context.
     unsafe {
-        cbm_mcp_server_set_background_tasks(mcp, false);
         cbm_mcp_server_set_index_executor(mcp, refuse_index, ptr::null_mut());
     }
     let decimal =

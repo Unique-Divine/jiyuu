@@ -247,9 +247,7 @@ impl Host {
         unsafe {
             cbm_pipeline_lock();
             cbm_pipeline_bind_cancel_flag(pipeline.0, self.native.cancelled);
-            cbm_mcp_set_active_pipeline(self.server, pipeline.0);
             let status = cbm_pipeline_run(pipeline.0);
-            cbm_mcp_set_active_pipeline(self.server, ptr::null_mut());
             cbm_pipeline_unlock();
             status
         }
@@ -1128,7 +1126,6 @@ impl Drop for CrossRepo {
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_mcp_read_index_host(server: *mut c_void, host: *mut NativeHost);
-    fn cbm_mcp_set_active_pipeline(server: *mut c_void, pipeline: *mut c_void);
     fn cbm_mcp_invalidate_cached_store(server: *mut c_void);
     fn cbm_mcp_ignore_worktrees_enabled(server: *const c_void) -> bool;
     fn cbm_mcp_heap_strdup(text: Text) -> *mut c_char;

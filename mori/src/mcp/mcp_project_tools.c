@@ -50,16 +50,11 @@ void cbm_mcp_read_index_host(cbm_mcp_server_t *srv, cbm_mcp_index_host_t *out) {
         .status_context = srv->index_status_context,
         .named_owner = srv->index_named_owner,
         .named_owner_context = srv->index_named_owner_context,
-        .log = srv->index_log_callback,
-        .log_context = srv->index_log_context,
         .cancelled = &srv->pipeline_cancel_requested,
         .has_policy = srv->allowed_root_policy_set,
     };
 }
 
-void cbm_mcp_set_active_pipeline(cbm_mcp_server_t *srv, cbm_pipeline_t *pipeline) {
-    srv->active_pipeline = pipeline;
-}
 
 /* Rust reads these structs. Keep the sizes in sync with
  * mcp/index_coverage.rs, mcp/index_repository/native.rs and
