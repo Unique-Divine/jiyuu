@@ -2,6 +2,7 @@
 //! project lease, a writable store and replies in either output format.
 
 use super::*;
+use crate::store_api;
 
 /// Recovery statuses from server/store.rs.
 const RECOVERY_BUSY: c_int = 1;
@@ -153,7 +154,7 @@ impl<'a> Request<'a> {
     /// An in-memory store is its own writer.
     pub(crate) fn writer(&self, reader: Store<'a>) -> Option<Store<'a>> {
         // SAFETY: The reader is live, and the path dies with it, so copy it.
-        let path = unsafe { optional(cbm_store_db_path(reader.as_ptr())) }
+        let path = unsafe { optional(store_api::db_path(reader.as_ptr())) }
             .map(CStr::to_owned);
         let Some(path) = path else {
             return Some(reader);
@@ -161,7 +162,7 @@ impl<'a> Request<'a> {
         drop(reader);
         self.forget_cached_store();
         // SAFETY: C reads the path and returns a handle this guard owns.
-        let handle = unsafe { cbm_store_open_path(c_str(&path)) };
+        let handle = unsafe { store_api::open_path(c_str(&path)) };
         ptr::NonNull::new(handle).map(|handle| Store {
             handle,
             owned: true,
@@ -190,7 +191,7 @@ impl<'a> Request<'a> {
 impl Store<'_> {
     pub(crate) fn has_file(&self) -> bool {
         // SAFETY: The store is live.
-        !unsafe { cbm_store_db_path(self.as_ptr()) }.is_null()
+        !unsafe { store_api::db_path(self.as_ptr()) }.is_null()
     }
 }
 
@@ -316,6 +317,4 @@ unsafe extern "C" {
         arguments: *const c_char,
         json: *const c_char,
     ) -> *mut c_char;
-    fn cbm_store_db_path(store: *mut c_void) -> *const c_char;
-    fn cbm_store_open_path(path: *const c_char) -> *mut c_void;
 }

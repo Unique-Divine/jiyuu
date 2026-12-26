@@ -17,18 +17,23 @@ unsafe extern "C" {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Project {
-    fields: [*mut c_char; 3],
+pub(crate) struct Project {
+    pub(crate) name: Text,
+    pub(crate) indexed_at: Text,
+    pub(crate) root_path: Text,
 }
 
 fn native(row: projects::Project) -> Project {
+    let [name, indexed_at, root_path] = row.map(|v| {
+        v.map_or(null_mut(), |s| {
+            // SAFETY: The source is terminated and each copy is returned to libc.
+            unsafe { libc::strdup(c_str(&s)) }
+        })
+    });
     Project {
-        fields: row.map(|v| {
-            v.map_or(null_mut(), |s| {
-                // SAFETY: The source is terminated and each copy is returned to libc.
-                unsafe { libc::strdup(c_str(&s)) }
-            })
-        }),
+        name,
+        indexed_at,
+        root_path,
     }
 }
 unsafe fn param<'a>(p: Text) -> Param<'a> {
@@ -75,7 +80,7 @@ unsafe extern "C" fn cbm_store_upsert_project(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_get_project(
+pub(crate) unsafe extern "C" fn cbm_store_get_project(
     s: Store,
     name: Text,
     out: *mut Project,
@@ -97,7 +102,7 @@ unsafe extern "C" fn cbm_store_get_project(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_list_projects(
+pub(crate) unsafe extern "C" fn cbm_store_list_projects(
     s: Store,
     out: *mut *mut Project,
     count: *mut i32,
@@ -149,19 +154,22 @@ unsafe extern "C" fn cbm_store_delete_project(s: Store, name: Text) -> i32 {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_project_free_fields(p: *mut Project) {
+pub(crate) unsafe extern "C" fn cbm_project_free_fields(p: *mut Project) {
     // SAFETY: The caller returns a live row containing three libc copies.
     unsafe {
         if let Some(row) = p.as_mut() {
-            for v in row.fields {
-                libc::free(v.cast())
+            for v in [row.name, row.indexed_at, row.root_path] {
+                libc::free(v.cast_mut().cast())
             }
             write(row, Project::default())
         }
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_projects(p: *mut Project, count: i32) {
+pub(crate) unsafe extern "C" fn cbm_store_free_projects(
+    p: *mut Project,
+    count: i32,
+) {
     if p.is_null() {
         return;
     }

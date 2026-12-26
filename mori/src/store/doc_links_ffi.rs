@@ -18,18 +18,18 @@ type Text = *const c_char;
 const STORE: i32 = 10;
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Row {
-    path: Text,
-    line: i32,
-    syntax: Text,
-    raw: Text,
-    reason: Text,
+pub(crate) struct Row {
+    pub(crate) path: Text,
+    pub(crate) line: i32,
+    pub(crate) syntax: Text,
+    pub(crate) raw: Text,
+    pub(crate) reason: Text,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Reason {
-    reason: Text,
-    count: i32,
+pub(crate) struct Reason {
+    pub(crate) reason: Text,
+    pub(crate) count: i32,
 }
 unsafe extern "C" {
     fn cbm_store_get_db(s: Store) -> *mut sqlite3;
@@ -156,7 +156,7 @@ pub(super) unsafe fn doc_links_table_state(s: Store) -> i32 {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_doc_links_preview(
+pub(crate) unsafe extern "C" fn cbm_store_doc_links_preview(
     s: Store,
     project: Text,
     out: *mut *mut PreviewRow,
@@ -338,7 +338,7 @@ unsafe extern "C" fn cbm_store_doc_links_get(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_doc_links_summary(
+pub(crate) unsafe extern "C" fn cbm_store_doc_links_summary(
     s: Store,
     project: Text,
     reasons: *mut *mut Reason,
@@ -393,7 +393,10 @@ unsafe extern "C" fn cbm_store_doc_links_summary(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_doc_links(rows: *mut Row, n: i32) {
+pub(crate) unsafe extern "C" fn cbm_store_free_doc_links(
+    rows: *mut Row,
+    n: i32,
+) {
     if rows.is_null() {
         return;
     }
@@ -409,7 +412,10 @@ unsafe extern "C" fn cbm_store_free_doc_links(rows: *mut Row, n: i32) {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_doc_link_reasons(rows: *mut Reason, n: i32) {
+pub(crate) unsafe extern "C" fn cbm_store_free_doc_link_reasons(
+    rows: *mut Reason,
+    n: i32,
+) {
     if rows.is_null() {
         return;
     }

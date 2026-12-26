@@ -69,44 +69,44 @@ unsafe extern "C" {
 
 #[repr(C)]
 #[derive(Copy, Clone)]
-struct Counted<const N: usize, const M: usize> {
-    names: [Text; N],
-    counts: [i32; M],
+pub(crate) struct Counted<const N: usize, const M: usize> {
+    pub(crate) names: [Text; N],
+    pub(crate) counts: [i32; M],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Strings {
-    items: *mut Text,
-    n: i32,
+pub(crate) struct Strings {
+    pub(crate) items: *mut Text,
+    pub(crate) n: i32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Cluster {
-    id: i32,
-    label: Text,
-    members: i32,
-    cohesion: f64,
-    top: Strings,
-    packages: Strings,
-    kinds: Strings,
+pub(crate) struct Cluster {
+    pub(crate) id: i32,
+    pub(crate) label: Text,
+    pub(crate) members: i32,
+    pub(crate) cohesion: f64,
+    pub(crate) top: Strings,
+    pub(crate) packages: Strings,
+    pub(crate) kinds: Strings,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Output {
-    languages: *mut Counted<1, 1>,
-    packages: *mut Counted<1, 3>,
-    entries: *mut Counted<3, 0>,
-    routes: *mut Counted<3, 0>,
-    hotspots: *mut Counted<2, 1>,
-    boundaries: *mut Counted<2, 1>,
-    services: *mut Counted<3, 1>,
-    layers: *mut Counted<3, 0>,
-    clusters: *mut Cluster,
-    tree: *mut Counted<2, 1>,
-    counts: [i32; 10],
+pub(crate) struct Output {
+    pub(crate) languages: *mut Counted<1, 1>,
+    pub(crate) packages: *mut Counted<1, 3>,
+    pub(crate) entries: *mut Counted<3, 0>,
+    pub(crate) routes: *mut Counted<3, 0>,
+    pub(crate) hotspots: *mut Counted<2, 1>,
+    pub(crate) boundaries: *mut Counted<2, 1>,
+    pub(crate) services: *mut Counted<3, 1>,
+    pub(crate) layers: *mut Counted<3, 0>,
+    pub(crate) clusters: *mut Cluster,
+    pub(crate) tree: *mut Counted<2, 1>,
+    pub(crate) counts: [i32; 10],
 }
 
 fn string(v: Vec<u8>) -> Text {
@@ -186,7 +186,7 @@ fn export(info: Info) -> Output {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_get_architecture(
+pub(crate) unsafe extern "C" fn cbm_store_get_architecture(
     s: Store,
     project: Text,
     path: Text,
@@ -259,7 +259,7 @@ unsafe fn clear<const N: usize, const M: usize>(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_architecture_free(p: *mut Output) {
+pub(crate) unsafe extern "C" fn cbm_store_architecture_free(p: *mut Output) {
     // SAFETY: The caller returns all fields together. The final reset permits
     // cleanup after a partial result and leaves an empty output.
     unsafe {

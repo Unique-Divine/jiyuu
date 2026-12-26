@@ -48,7 +48,10 @@ pub(super) unsafe extern "C" fn cbm_node_free_fields(row: *mut Node) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_nodes(rows: *mut Node, count: i32) {
+pub(crate) unsafe extern "C" fn cbm_store_free_nodes(
+    rows: *mut Node,
+    count: i32,
+) {
     if rows.is_null() {
         return;
     }
@@ -194,7 +197,7 @@ unsafe extern "C" fn cbm_store_find_variant_spans_by_file(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_find_nodes_by_qn_suffix(
+pub(crate) unsafe extern "C" fn cbm_store_find_nodes_by_qn_suffix(
     store: Store,
     project: Text,
     suffix: Text,
@@ -205,7 +208,7 @@ unsafe extern "C" fn cbm_store_find_nodes_by_qn_suffix(
     unsafe { read(store, project, bytes(suffix).map(Query::Suffix), out, count) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_find_nodes_by_qn_base(
+pub(crate) unsafe extern "C" fn cbm_store_find_nodes_by_qn_base(
     store: Store,
     project: Text,
     base: Text,

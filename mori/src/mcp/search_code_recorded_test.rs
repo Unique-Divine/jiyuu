@@ -7,6 +7,7 @@
 //!
 //! The calls run on a thread with the 256 KiB stack of a daemon request.
 
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
 use std::os::unix::fs::symlink;
@@ -59,9 +60,6 @@ unsafe extern "C" {
         tool: *const c_char,
         arguments: *const c_char,
     ) -> *mut c_char;
-    fn cbm_store_open_path(path: *const c_char) -> *mut c_void;
-    fn cbm_store_get_db(store: *mut c_void) -> *mut rusqlite::ffi::sqlite3;
-    fn cbm_store_close(store: *mut c_void);
 }
 
 #[derive(Deserialize, Serialize)]
@@ -100,13 +98,13 @@ fn create_graph(path: &Path, sql: &str) {
     // SAFETY: The path is terminated, the borrowed connection stays open while
     // the store lives, and the store is closed once.
     unsafe {
-        let store = cbm_store_open_path(path.as_ptr());
+        let store = store_api::open_path(path.as_ptr());
         assert!(!store.is_null(), "open {path:?}");
-        Connection::from_handle(cbm_store_get_db(store))
+        Connection::from_handle(store_api::get_db(store))
             .expect("borrow the store's connection")
             .execute_batch(sql)
             .expect("fill the graph");
-        cbm_store_close(store);
+        store_api::close(store);
     }
 }
 

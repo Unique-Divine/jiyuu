@@ -1,5 +1,6 @@
 //! The MCP tool get_code_snippet: find the symbol, then read its source.
 
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::{ptr, slice};
 
@@ -211,7 +212,7 @@ fn snippet(
     let (mut caller_names, mut callee_names) = (Names::NONE, Names::NONE);
     // SAFETY: C writes the live outputs, and the guards own what it allocates.
     unsafe {
-        cbm_store_node_degree(
+        store_api::node_degree(
             graph.as_ptr(),
             node.id,
             &mut callers,
@@ -220,7 +221,7 @@ fn snippet(
         ffi_output::written(&callers, 1);
         ffi_output::written(&callees, 1);
         if flag(arguments, "include_neighbors") {
-            cbm_store_node_neighbor_names(
+            store_api::node_neighbor_names(
                 graph.as_ptr(),
                 node.id,
                 MAX_NEIGHBORS,
@@ -345,19 +346,4 @@ unsafe extern "C" {
         start: c_int,
         end: c_int,
     ) -> *mut c_char;
-    fn cbm_store_node_degree(
-        store: *mut c_void,
-        id: i64,
-        callers: *mut c_int,
-        callees: *mut c_int,
-    );
-    fn cbm_store_node_neighbor_names(
-        store: *mut c_void,
-        id: i64,
-        limit: c_int,
-        callers: *mut *mut *mut c_char,
-        caller_count: *mut c_int,
-        callees: *mut *mut *mut c_char,
-        callee_count: *mut c_int,
-    ) -> c_int;
 }

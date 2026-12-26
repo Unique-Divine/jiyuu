@@ -65,7 +65,7 @@ fn handle(s: Store) -> *mut Handle {
     s.cast()
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_get_db(s: Store) -> *mut sqlite3 {
+pub(crate) unsafe extern "C" fn cbm_store_get_db(s: Store) -> *mut sqlite3 {
     // SAFETY: The caller retains the opaque store through this borrow.
     if s.is_null() {
         null_mut()
@@ -74,7 +74,7 @@ unsafe extern "C" fn cbm_store_get_db(s: Store) -> *mut sqlite3 {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_db_path(s: Store) -> Text {
+pub(crate) unsafe extern "C" fn cbm_store_db_path(s: Store) -> Text {
     // SAFETY: The path belongs to the store until close.
     if s.is_null() {
         return null();
@@ -82,7 +82,7 @@ unsafe extern "C" fn cbm_store_db_path(s: Store) -> Text {
     unsafe { (*handle(s)).path.as_deref().map_or(null(), c_str) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_error(s: Store) -> Text {
+pub(crate) unsafe extern "C" fn cbm_store_error(s: Store) -> Text {
     // SAFETY: The buffer is initialized with zeroes and always terminated.
     if s.is_null() {
         return c_str(c"null store");
@@ -201,7 +201,7 @@ unsafe extern "C" fn store_progress_release(s: Store, p: Store) -> bool {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_read_batch_begin(s: Store) -> bool {
+pub(crate) unsafe extern "C" fn cbm_store_read_batch_begin(s: Store) -> bool {
     // SAFETY: The store owns this connection and its transaction state.
     unsafe {
         let db = cbm_store_get_db(s);
@@ -226,7 +226,7 @@ unsafe extern "C" fn cbm_store_read_batch_begin(s: Store) -> bool {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_read_batch_end(s: Store) {
+pub(crate) unsafe extern "C" fn cbm_store_read_batch_end(s: Store) {
     // SAFETY: Only close the batch begun by this handle.
     unsafe {
         if s.is_null() || (*handle(s)).batch.take().is_none() {
@@ -261,7 +261,7 @@ unsafe extern "C" fn read_batch_renew(s: Store) {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_close(s: Store) {
+pub(crate) unsafe extern "C" fn cbm_store_close(s: Store) {
     if s.is_null() {
         return;
     }
@@ -498,12 +498,12 @@ unsafe fn open(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_open_memory() -> Store {
+pub(crate) unsafe extern "C" fn cbm_store_open_memory() -> Store {
     // SAFETY: The in-memory filename has static lifetime.
     unsafe { open(c_str(c":memory:"), true, true, false, true) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_open(project: Text) -> Store {
+pub(crate) unsafe extern "C" fn cbm_store_open(project: Text) -> Store {
     // SAFETY: The project and native directory strings remain live through
     // concatenation. The handle retains its own copy of the resulting path.
     unsafe {
@@ -537,7 +537,7 @@ unsafe extern "C" fn cbm_store_open(project: Text) -> Store {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_open_path(path: Text) -> Store {
+pub(crate) unsafe extern "C" fn cbm_store_open_path(path: Text) -> Store {
     // SAFETY: The caller lends the path through open.
     unsafe { open(path, false, true, false, true) }
 }
@@ -552,7 +552,7 @@ unsafe extern "C" fn cbm_store_open_path_existing_nowait(path: Text) -> Store {
     unsafe { open(path, false, false, false, false) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_open_path_query(path: Text) -> Store {
+pub(crate) unsafe extern "C" fn cbm_store_open_path_query(path: Text) -> Store {
     // SAFETY: The caller lends the path through open.
     unsafe { open(path, false, false, true, true) }
 }

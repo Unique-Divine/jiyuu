@@ -27,18 +27,6 @@ const STORE_ERR: c_int = -1;
 type EmitRow = unsafe extern "C" fn(*mut c_void, *mut sqlite3_stmt);
 #[cfg(any(feature = "c-backend", test))]
 type ReportError = unsafe extern "C" fn(*mut c_void, *const c_char);
-#[cfg(all(feature = "c-backend", not(test)))]
-type PatternReader = unsafe extern "C" fn(
-    *mut sqlite3,
-    *const c_char,
-    *const c_char,
-    *const *const c_char,
-    c_int,
-    *mut c_int,
-    *mut c_void,
-    EmitRow,
-    ReportError,
-) -> c_int;
 
 pub(crate) struct RankFilters<'a> {
     pub(crate) fts_query: &'a CStr,
@@ -393,20 +381,12 @@ pub(crate) unsafe fn rank(
 }
 
 #[cfg(all(feature = "c-backend", not(test)))]
-unsafe extern "C" {
-    fn cbm_store_set_pattern_search_reader(reader: PatternReader);
-}
-
-#[cfg(all(feature = "c-backend", not(test)))]
 /// Register the search readers used by the linked binary.
 ///
 /// # Safety
 /// Must be called before native worker threads start.
 pub unsafe fn register_search_readers() {
-    // SAFETY: The registered function lives for the process lifetime.
-    unsafe {
-        cbm_store_set_pattern_search_reader(read_pattern);
-    }
+    crate::store_api::set_pattern_search_reader(Some(read_pattern));
 }
 
 #[cfg(test)]

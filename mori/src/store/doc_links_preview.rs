@@ -74,20 +74,20 @@ impl ReadError {
 
 #[repr(C)]
 #[derive(Default)]
-struct PreviewText {
-    text: *const c_char,
-    length: usize,
-    original_bytes: u64,
+pub(crate) struct PreviewText {
+    pub(crate) text: *const c_char,
+    pub(crate) length: usize,
+    pub(crate) original_bytes: u64,
 }
 
 #[repr(C)]
 #[derive(Default)]
-pub(super) struct PreviewRow {
-    rel_path: PreviewText,
-    line: c_int,
-    syntax: PreviewText,
-    raw: PreviewText,
-    reason: PreviewText,
+pub(crate) struct PreviewRow {
+    pub(crate) rel_path: PreviewText,
+    pub(crate) line: c_int,
+    pub(crate) syntax: PreviewText,
+    pub(crate) raw: PreviewText,
+    pub(crate) reason: PreviewText,
 }
 
 // Keep these in sync with the preview ABI assertions in store.c.
@@ -172,7 +172,7 @@ impl Drop for Page {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_doc_link_previews(
+pub(crate) unsafe extern "C" fn cbm_store_free_doc_link_previews(
     rows: *mut PreviewRow,
     count: c_int,
 ) {

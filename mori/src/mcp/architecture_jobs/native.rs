@@ -1,6 +1,7 @@
 //! Store access and the C ownership boundary for asynchronous projections.
 use super::{Analysis, Jobs, Key, Snapshot, envelope};
 use crate::ffi_output::{c_str, lend, written};
+use crate::store_api;
 use rusqlite::ffi;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{self, null_mut};
@@ -10,13 +11,7 @@ type Text = *const c_char;
 type Store = *mut c_void;
 const OTHER: c_int = 0;
 
-#[derive(Default)]
-#[repr(C)]
-struct Project {
-    name: Text,
-    indexed_at: Text,
-    root_path: Text,
-}
+pub(crate) use crate::store_projects_ffi::Project;
 
 #[derive(Default)]
 #[repr(C)]
@@ -28,16 +23,7 @@ struct Info {
     mtime: i64,
 }
 
-#[repr(C)]
-struct Options {
-    limits: [c_int; 9],
-    entry: i64,
-    target: i64,
-    evidence: bool,
-    deadline: u64,
-    cancel: unsafe extern "C" fn(*mut c_void) -> bool,
-    context: *mut c_void,
-}
+use crate::architecture_projection::ProjectionOptions as Options;
 
 pub(super) fn stack_size() -> usize {
     // SAFETY: The native policy takes no arguments and returns a byte count.
@@ -47,23 +33,6 @@ pub(super) fn stack_size() -> usize {
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_thread_default_stack_size() -> usize;
-    fn cbm_store_db_path(store: Store) -> Text;
-    fn cbm_store_get_db(store: Store) -> *mut ffi::sqlite3;
-    fn cbm_store_get_project(
-        store: Store,
-        project: Text,
-        out: *mut Project,
-    ) -> c_int;
-    fn cbm_project_free_fields(project: *mut Project);
-    fn cbm_store_generation(store: Store, out: *mut c_char, n: usize) -> c_int;
-    fn cbm_store_open_path_query(path: Text) -> Store;
-    fn cbm_store_close(store: Store);
-    fn cbm_store_architecture_projection(
-        store: Store,
-        project: Text,
-        options: *const Options,
-        out: *mut *mut c_char,
-    ) -> c_int;
     fn cbm_now_ms() -> u64;
     fn cbm_mem_class_flush_thread();
     fn cbm_alloc(class: c_int, size: usize) -> *mut c_void;
@@ -107,13 +76,13 @@ unsafe fn indexed(store: Store, project: Text) -> Option<CString> {
     let mut row = Project::default();
     // SAFETY: The store lends an owned metadata row. Copy the timestamp before releasing it.
     unsafe {
-        let ok = cbm_store_get_project(store, project, &mut row) == 0;
+        let ok = store_api::get_project(store, project, &mut row) == 0;
         let value = ok.then(|| {
             crate::request::optional(row.indexed_at)
                 .unwrap_or(c"")
                 .to_owned()
         });
-        cbm_project_free_fields(&mut row);
+        store_api::project_free_fields(&mut row);
         value
     }
 }
@@ -122,7 +91,7 @@ unsafe fn generation(store: Store) -> Option<CString> {
     let mut buf = [0; 64];
     // SAFETY: Store is open and writes at most the supplied buffer size.
     unsafe {
-        if cbm_store_generation(store, buf.as_mut_ptr(), buf.len()) != 0 {
+        if store_api::generation(store, buf.as_mut_ptr(), buf.len()) != 0 {
             return None;
         }
         Some(CStr::from_ptr(buf.as_ptr()).to_owned())
@@ -144,11 +113,11 @@ pub(super) fn project(s: &Snapshot, stop: &AtomicBool) -> Analysis {
     }
     // SAFETY: This worker exclusively owns the connection and releases its projection before closing it.
     let result = unsafe {
-        let store = cbm_store_open_path_query(c_str(&k.path));
+        let store = store_api::open_path_query(c_str(&k.path));
         if store.is_null() {
             return Err("Could not open a read-only index snapshot.");
         }
-        let db = cbm_store_get_db(store);
+        let db = store_api::get_db(store);
         ffi::sqlite3_busy_timeout(db, 100);
         let project = c_str(&k.project);
         let result = if ffi::sqlite3_exec(
@@ -164,16 +133,16 @@ pub(super) fn project(s: &Snapshot, stop: &AtomicBool) -> Analysis {
             Err("The project generation is no longer available.")
         } else {
             let options = Options {
-                limits: [0; 9],
                 entry: k.entry,
                 target: k.target,
                 evidence: k.evidence,
                 deadline,
-                cancel: cancelled,
+                cancel: Some(cancelled),
                 context: ptr::from_ref(stop).cast_mut().cast(),
+                ..Options::default()
             };
             let mut out = null_mut();
-            let rc = cbm_store_architecture_projection(
+            let rc = store_api::architecture_projection(
                 store,
                 project,
                 lend(&options),
@@ -201,7 +170,7 @@ pub(super) fn project(s: &Snapshot, stop: &AtomicBool) -> Analysis {
             null_mut(),
             null_mut(),
         );
-        cbm_store_close(store);
+        store_api::close(store);
         result
     };
     if stamp(&k.path).as_ref() != Some(&s.stamp) {
@@ -281,7 +250,7 @@ unsafe extern "C" fn cbm_architecture_jobs_request_query(
     }
     // SAFETY: Callers lend live handles and terminated strings. Only owned data crosses threads.
     unsafe {
-        let Some(path) = crate::request::optional(cbm_store_db_path(store))
+        let Some(path) = crate::request::optional(store_api::db_path(store))
         else {
             return failed("Architecture analysis needs a persisted index.");
         };
@@ -291,7 +260,7 @@ unsafe extern "C" fn cbm_architecture_jobs_request_query(
         let Some(indexed_at) = indexed(store, project) else {
             return failed("Project not found in this index.");
         };
-        let db = cbm_store_get_db(store);
+        let db = store_api::get_db(store);
         let version = rusqlite::Connection::from_handle(db)
             .and_then(|conn| {
                 conn.query_row("PRAGMA data_version", [], |row| {

@@ -2,6 +2,9 @@
 
 #[path = "projection/mod.rs"]
 mod projection;
+pub(crate) use projection::{
+    Options as ProjectionOptions, cbm_store_architecture_projection,
+};
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};

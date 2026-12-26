@@ -224,7 +224,7 @@ fn architecture(request: &Request<'_>) -> Reply {
     let empty = report.is_json();
     let counted = |row| -> [Cell<'_>; 2] {
         let row: &native::CountRow = row;
-        [row.name.cell(), Cell::Int(row.count)]
+        [Cell::Text(row.name()), Cell::Int(row.count)]
     };
     let labels = schema.node_labels();
     if aspects.wanted(c"structure") && (empty || !labels.is_empty()) {
@@ -235,7 +235,7 @@ fn architecture(request: &Request<'_>) -> Reply {
         report.table(c"edge_types", [c"type", c"count"], types, counted);
     }
     if aspects.wanted(c"routes") {
-        report.patterns(schema.patterns());
+        report.patterns(&schema.patterns());
     }
     found.report(&mut report);
 
@@ -244,7 +244,7 @@ fn architecture(request: &Request<'_>) -> Reply {
         .filter_map(|name| {
             types
                 .iter()
-                .find(|row| row.name.get() == *name)
+                .find(|row| row.name() == *name)
                 .map(|row| (*name, row.count))
         })
         .collect();

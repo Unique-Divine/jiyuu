@@ -2,6 +2,7 @@ use super::*;
 use crate::compact::owned;
 use crate::mcp_methods::{Dispatch, handle_request};
 use crate::protocol::{codec, native::*};
+use crate::store_api;
 use std::time::Instant;
 
 #[allow(clashing_extern_declarations)]
@@ -9,7 +10,6 @@ unsafe extern "C" {
     fn cbm_mem_phase_mark(phase: Text);
     fn cbm_mem_collect();
     fn cbm_graph_mem_evict_expired();
-    fn cbm_store_read_batch_end(store: Handle);
     fn cbm_mem_census_log(tag: Text);
     fn cbm_diag_record_query(elapsed: i64, failed: bool);
     fn cbm_log_mcp_request(
@@ -154,7 +154,7 @@ fn release(server: Option<&Server>) {
     {
         // SAFETY: Only file-backed handles owned by this session are released.
         unsafe {
-            if !cbm_store_db_path(s.store.get()).is_null() {
+            if !store_api::db_path(s.store.get()).is_null() {
                 s.close();
                 cbm_mem_collect();
             }
@@ -187,7 +187,7 @@ pub(crate) unsafe extern "C" fn cbm_mcp_handle_tool(
         let reply = dispatch(server, tool, args);
         if let Some(s) = server {
             s.batch.set(false);
-            cbm_store_read_batch_end(s.store.get());
+            store_api::read_batch_end(s.store.get());
         }
         cbm_mem_phase_mark(c_str(c"request.scope_end"));
         if let Some(s) = server {

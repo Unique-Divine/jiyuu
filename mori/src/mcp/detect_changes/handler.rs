@@ -233,7 +233,7 @@ impl Base {
 fn edge_types(store: &Store<'_>, project: &CStr) -> Option<Vec<CString>> {
     let schema = Schema::try_read(store, project)?;
     let types = schema.edge_types().iter();
-    Some(types.map(|row| row.name.get().to_owned()).collect())
+    Some(types.map(|row| row.name().to_owned()).collect())
 }
 
 /// `path` below `root`, unless it is absolute.

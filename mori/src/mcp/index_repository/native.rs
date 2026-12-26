@@ -4,6 +4,7 @@ use crate::index_supervision::worker::native::{
     cbm_index_spawn_worker_with_policy_log_cancel, cbm_index_worker_now_ms,
     cbm_index_worker_result_free,
 };
+use crate::store_api;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_uint, c_void};
 use std::path::PathBuf;
 use std::{env, ptr};
@@ -621,21 +622,21 @@ pub(super) fn counts(store: *mut c_void, project: &CStr) -> (c_int, c_int) {
     // SAFETY: The caller holds the live store.
     unsafe {
         (
-            cbm_store_count_nodes(store, c_str(project)),
-            cbm_store_count_edges(store, c_str(project)),
+            store_api::count_nodes(store, c_str(project)),
+            store_api::count_edges(store, c_str(project)),
         )
     }
 }
 
 pub(super) fn checkpoint(store: *mut c_void) {
     // SAFETY: The caller holds the live store.
-    unsafe { cbm_store_checkpoint(store) };
+    unsafe { store_api::checkpoint(store) };
 }
 
 /// Whether files changed while the run that made this index read them.
 pub(super) fn inputs_moved(store: *mut c_void, project: &CStr) -> bool {
     // SAFETY: The caller holds the live store.
-    unsafe { cbm_store_inputs_moved(store, c_str(project)) }
+    unsafe { store_api::inputs_moved(store, c_str(project)) }
 }
 
 /// How many files the index of `project` has.
@@ -648,14 +649,14 @@ pub(super) fn indexed_files(
     // SAFETY: The caller holds the live store. C returns rows that it also
     // releases.
     unsafe {
-        let status = cbm_store_get_file_hashes(
+        let status = store_api::get_file_hashes(
             store,
             c_str(project),
             &mut hashes,
             &mut count,
         );
         (status == STORE_OK).then(|| {
-            cbm_store_free_file_hashes(hashes, count);
+            store_api::free_file_hashes(hashes, count);
             count
         })
     }
@@ -726,13 +727,7 @@ pub(super) fn database_path(project: &CStr) -> CString {
     path.text()
 }
 
-/// `cbm_project_t`.
-#[repr(C)]
-struct StoredProject {
-    name: Text,
-    indexed_at: Text,
-    root_path: Text,
-}
+pub(crate) use crate::store_projects_ffi::Project as StoredProject;
 
 /// The directory that the index of `project` describes. This opens the
 /// database only to read, and never touches the store that the server keeps.
@@ -744,7 +739,7 @@ pub(super) fn stored_root(project: &CStr) -> Option<CString> {
     // SAFETY: C returns a store that is closed here, and fills a record whose
     // strings are copied before C releases them.
     unsafe {
-        let store = cbm_store_open_path_query(c_str(&path));
+        let store = store_api::open_path_query(c_str(&path));
         if store.is_null() {
             return None;
         }
@@ -754,13 +749,13 @@ pub(super) fn stored_root(project: &CStr) -> Option<CString> {
             root_path: ptr::null(),
         };
         let found =
-            cbm_store_get_project(store, c_str(project), lend_mut(&mut row))
+            store_api::get_project(store, c_str(project), lend_mut(&mut row))
                 == STORE_OK;
         let root = optional(row.root_path)
             .filter(|_| found)
             .map(CStr::to_owned);
-        cbm_project_free_fields(&mut row);
-        cbm_store_close(store);
+        store_api::project_free_fields(&mut row);
+        store_api::close(store);
         root
     }
 }
@@ -1232,25 +1227,6 @@ unsafe extern "C" {
         database: Text,
         project: Text,
     ) -> c_int;
-    fn cbm_store_open_path_query(path: Text) -> *mut c_void;
-    fn cbm_store_close(store: *mut c_void);
-    fn cbm_store_get_project(
-        store: *mut c_void,
-        project: Text,
-        out: *mut StoredProject,
-    ) -> c_int;
-    fn cbm_project_free_fields(project: *mut StoredProject);
-    fn cbm_store_count_nodes(store: *mut c_void, project: Text) -> c_int;
-    fn cbm_store_count_edges(store: *mut c_void, project: Text) -> c_int;
-    fn cbm_store_inputs_moved(store: *mut c_void, project: Text) -> bool;
-    fn cbm_store_checkpoint(store: *mut c_void) -> c_int;
-    fn cbm_store_get_file_hashes(
-        store: *mut c_void,
-        project: Text,
-        hashes: *mut *mut c_void,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_free_file_hashes(hashes: *mut c_void, count: c_int);
 
     fn cbm_cross_repo_match_cancellable(
         project: Text,

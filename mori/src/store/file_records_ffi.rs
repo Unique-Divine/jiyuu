@@ -14,10 +14,10 @@ type Text = *const c_char;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-struct HashRow {
-    text: [Text; 3],
-    mtime_ns: i64,
-    size: i64,
+pub(crate) struct HashRow {
+    pub(crate) text: [Text; 3],
+    pub(crate) mtime_ns: i64,
+    pub(crate) size: i64,
 }
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -130,7 +130,10 @@ unsafe extern "C" fn cbm_store_upsert_file_hash_batch(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_inputs_moved(s: Store, project: Text) -> bool {
+pub(crate) unsafe extern "C" fn cbm_store_inputs_moved(
+    s: Store,
+    project: Text,
+) -> bool {
     // SAFETY: The store and project outlive the probe.
     unsafe {
         !project.is_null()
@@ -139,7 +142,7 @@ unsafe extern "C" fn cbm_store_inputs_moved(s: Store, project: Text) -> bool {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_get_file_hash(
+pub(crate) unsafe extern "C" fn cbm_store_get_file_hash(
     s: Store,
     project: Text,
     path: Text,
@@ -171,7 +174,7 @@ unsafe extern "C" fn cbm_store_get_file_hash(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_get_file_hashes(
+pub(crate) unsafe extern "C" fn cbm_store_get_file_hashes(
     s: Store,
     project: Text,
     out: *mut *mut HashRow,
@@ -204,7 +207,7 @@ unsafe extern "C" fn cbm_store_get_file_hashes(
     0
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_clear_file_hash(row: *mut HashRow) {
+pub(crate) unsafe extern "C" fn cbm_store_clear_file_hash(row: *mut HashRow) {
     // SAFETY: The caller returns one live record with libc-owned fields.
     unsafe {
         if let Some(row) = row.as_mut() {
@@ -216,7 +219,10 @@ unsafe extern "C" fn cbm_store_clear_file_hash(row: *mut HashRow) {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_free_file_hashes(rows: *mut HashRow, count: i32) {
+pub(crate) unsafe extern "C" fn cbm_store_free_file_hashes(
+    rows: *mut HashRow,
+    count: i32,
+) {
     if rows.is_null() {
         return;
     }

@@ -1502,6 +1502,9 @@ mod store_adr_ffi;
 #[path = "store/adr_store.rs"]
 mod store_adr_store;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/api.rs"]
+mod store_api;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/architecture.rs"]
 mod store_architecture;
 #[cfg(feature = "native-engine-abi")]

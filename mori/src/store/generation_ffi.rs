@@ -33,7 +33,7 @@ unsafe fn status(s: Store, result: Result<(), String>) -> i32 {
     -1
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_generation(
+pub(crate) unsafe extern "C" fn cbm_store_generation(
     s: Store,
     out: *mut c_char,
     n: usize,

@@ -6,26 +6,12 @@ use crate::projects::{
     paths::{Directory, bounded, cache, database},
 };
 use crate::protocol::native::cbm_mcp_text_result;
+use crate::store_api;
 
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
-    fn cbm_store_get_project(
-        store: Handle,
-        name: Text,
-        row: *mut Project,
-    ) -> i32;
-    fn cbm_project_free_fields(row: *mut Project);
-    fn cbm_store_check_integrity(store: Handle) -> bool;
-    fn cbm_store_check_integrity_verdict(store: Handle) -> i32;
-    fn cbm_store_read_batch_begin(store: Handle) -> bool;
     fn cbm_mcp_project_root_from_store(store: Handle, project: Text) -> Output;
     fn cbm_mcp_get_project_arg(args: Text) -> Output;
-    fn cbm_store_adr_get(
-        store: Handle,
-        project: Text,
-        adr: *mut [Text; 4],
-    ) -> i32;
-    fn cbm_store_adr_free(adr: *mut [Text; 4]);
 }
 
 fn take(store: Store) -> Handle {
@@ -73,10 +59,10 @@ fn has_project(store: Handle, name: &CStr) -> bool {
     let mut row = Project::default();
     // SAFETY: The caller holds the store. The returned fields are released on success.
     unsafe {
-        if cbm_store_get_project(store, c_str(name), &mut row) != 0 {
+        if store_api::get_project(store, c_str(name), &mut row) != 0 {
             return false;
         }
-        cbm_project_free_fields(&mut row);
+        store_api::project_free_fields(&mut row);
         true
     }
 }
@@ -110,7 +96,7 @@ impl Server {
             let store = Store::open(path);
             let verdict = store
                 .as_ref()
-                .map_or(2, |s| cbm_store_check_integrity_verdict(s.0));
+                .map_or(2, |s| store_api::check_integrity_verdict(s.0));
             let result = if verdict == 0 {
                 store
             } else {
@@ -152,11 +138,11 @@ impl Server {
         if let Some(current) = store.as_ref() {
             // SAFETY: Integrity checks borrow live handles. The second check reopens a fresh connection on failure.
             unsafe {
-                if !recover && !cbm_store_check_integrity(current.0) {
+                if !recover && !store_api::check_integrity(current.0) {
                     drop(store);
                     let fresh = Store::open(&path);
                     if fresh.is_some_and(|s| {
-                        cbm_store_check_integrity_verdict(s.0) == 1
+                        store_api::check_integrity_verdict(s.0) == 1
                     }) {
                         self.corrupt
                             .replace(Some(bounded(&[project.to_bytes()], 1024)));
@@ -177,7 +163,7 @@ impl Server {
                     }
                     return None;
                 }
-                if !cbm_store_check_integrity(current.0) {
+                if !store_api::check_integrity(current.0) {
                     drop(store);
                     store = Some(self.recover(
                         &path,
@@ -206,7 +192,7 @@ unsafe extern "C" fn cbm_mcp_resolve_store(s: &Server, project: Text) -> Handle 
             .resolve(optional(project), false, false, &mut 0, false)
             .unwrap_or(null_mut());
         if !store.is_null() && s.batch.get() {
-            cbm_store_read_batch_begin(store);
+            store_api::read_batch_begin(store);
         }
         store
     }
@@ -377,12 +363,12 @@ unsafe extern "C" fn cbm_mcp_project_has_adr(
 ) -> bool {
     // SAFETY: The borrowed store initializes four string fields on success.
     unsafe {
-        let mut adr = [null(); 4];
+        let mut adr = crate::store_adr_ffi::Adr::default();
         if !store.is_null()
             && !project.is_null()
-            && cbm_store_adr_get(store, project, &mut adr) == 0
+            && store_api::adr_get(store, project, &mut adr) == 0
         {
-            cbm_store_adr_free(&mut adr);
+            store_api::adr_free(&mut adr);
             return true;
         }
         let Some(root) = optional(root) else {
@@ -402,7 +388,7 @@ unsafe extern "C" fn cbm_mcp_project_adr_presence(
     let mut row = Project::default();
     // SAFETY: The returned root lives until the paired release below.
     unsafe {
-        if cbm_store_get_project(store, project, &mut row) != 0 {
+        if store_api::get_project(store, project, &mut row) != 0 {
             return -1;
         }
         let value = if row.root_path.is_null() {
@@ -410,7 +396,7 @@ unsafe extern "C" fn cbm_mcp_project_adr_presence(
         } else {
             i32::from(cbm_mcp_project_has_adr(store, project, row.root_path))
         };
-        cbm_project_free_fields(&mut row);
+        store_api::project_free_fields(&mut row);
         value
     }
 }

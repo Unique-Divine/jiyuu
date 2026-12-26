@@ -15,7 +15,7 @@ type Handle = *mut c_void;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-pub(super) struct Options {
+pub(crate) struct Options {
     pub nodes: i32,
     pub edges: i32,
     pub components: i32,
@@ -29,8 +29,8 @@ pub(super) struct Options {
     pub target: i64,
     pub evidence: bool,
     pub deadline: u64,
-    pub(super) cancel: Option<unsafe extern "C" fn(Handle) -> bool>,
-    pub(super) context: Handle,
+    pub(crate) cancel: Option<unsafe extern "C" fn(Handle) -> bool>,
+    pub(crate) context: Handle,
 }
 impl Options {
     fn bound(&mut self) {
@@ -252,7 +252,7 @@ impl Graph<'_> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_architecture_projection(
+pub(crate) unsafe extern "C" fn cbm_store_architecture_projection(
     store: Handle,
     project: *const c_char,
     options: *const Options,

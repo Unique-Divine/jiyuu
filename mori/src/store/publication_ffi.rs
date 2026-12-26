@@ -30,7 +30,7 @@ unsafe fn borrowed(s: Store) -> Option<Connection> {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_check_integrity(s: Store) -> bool {
+pub(crate) unsafe extern "C" fn cbm_store_check_integrity(s: Store) -> bool {
     // SAFETY: The borrowed store remains live through the probes.
     unsafe { borrowed(s) }
         .is_some_and(|db| publication::integrity(&db, false, false).is_ok())
@@ -42,7 +42,9 @@ unsafe extern "C" fn cbm_store_check_integrity_deep(s: Store) -> bool {
         .is_some_and(|db| publication::integrity(&db, false, true).is_ok())
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_check_integrity_verdict(s: Store) -> i32 {
+pub(crate) unsafe extern "C" fn cbm_store_check_integrity_verdict(
+    s: Store,
+) -> i32 {
     // SAFETY: The borrowed store remains live through both checks.
     let Some(db) = (unsafe { borrowed(s) }) else {
         return publication::TRANSIENT;
@@ -70,7 +72,7 @@ fn checkpoint(db: &Connection, mode: i32) -> (i32, i32, i32) {
     (rc, log, done)
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_checkpoint(s: Store) -> i32 {
+pub(crate) unsafe extern "C" fn cbm_store_checkpoint(s: Store) -> i32 {
     // SAFETY: The caller retains the store. Log fields stay live for the call.
     unsafe {
         let Some(db) = borrowed(s) else { return -1 };
@@ -137,7 +139,9 @@ fn open(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_prepare_path_for_replace(path: Text) -> i32 {
+pub(crate) unsafe extern "C" fn cbm_store_prepare_path_for_replace(
+    path: Text,
+) -> i32 {
     // SAFETY: The path is borrowed until normalization completes.
     let Some(api) = (unsafe { normalize(path) }) else {
         return -1;
@@ -170,7 +174,10 @@ fn backup(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_backup_path(source: Text, staging: Text) -> i32 {
+pub(crate) unsafe extern "C" fn cbm_store_backup_path(
+    source: Text,
+    staging: Text,
+) -> i32 {
     // SAFETY: The caller supplies two live path strings, with staging reserved
     // for this operation. Remove stale destination sidecars before opening.
     let (a, b) = unsafe {

@@ -194,11 +194,11 @@ unsafe extern "C" fn cbm_adr_validate_section_keys(
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-struct Adr {
-    fields: [Buffer; 4],
+pub(crate) struct Adr {
+    pub(crate) fields: [Buffer; 4],
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_adr_free(out: *mut Adr) {
+pub(crate) unsafe extern "C" fn cbm_store_adr_free(out: *mut Adr) {
     // SAFETY: The caller transfers ownership of all four allocations back.
     unsafe {
         if let Some(row) = out.as_mut() {
@@ -371,7 +371,7 @@ unsafe fn param<'a>(s: Text) -> Param<'a> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_adr_store(
+pub(crate) unsafe extern "C" fn cbm_store_adr_store(
     s: Store,
     project: Text,
     content: Text,
@@ -385,7 +385,10 @@ unsafe extern "C" fn cbm_store_adr_store(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_adr_delete(s: Store, project: Text) -> i32 {
+pub(crate) unsafe extern "C" fn cbm_store_adr_delete(
+    s: Store,
+    project: Text,
+) -> i32 {
     // SAFETY: The project string and store outlive the statement.
     unsafe {
         access(s, Mode::Write, |_, db| sidecar::delete(db, param(project)))
@@ -417,7 +420,7 @@ unsafe fn output(out: *mut Adr, mut row: OwnedAdr) -> Result<(), Error> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_adr_get(
+pub(crate) unsafe extern "C" fn cbm_store_adr_get(
     s: Store,
     project: Text,
     out: *mut Adr,
@@ -435,7 +438,7 @@ unsafe extern "C" fn cbm_store_adr_get(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_adr_update_sections(
+pub(crate) unsafe extern "C" fn cbm_store_adr_update_sections(
     s: Store,
     project: Text,
     keys: *const Text,

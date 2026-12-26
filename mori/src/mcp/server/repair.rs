@@ -1,6 +1,7 @@
 //! Publish a verified snapshot before removing a corrupt live generation.
 //! The caller holds the project mutation guard throughout this operation.
 use super::*;
+use crate::store_api;
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -8,8 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_now_ns() -> u64;
-    fn cbm_store_backup_path(source: Text, target: Text) -> i32;
-    fn cbm_store_prepare_path_for_replace(path: Text) -> i32;
     fn cbm_remove_db_sidecars(path: Text) -> i32;
     fn cbm_unlink(path: Text) -> i32;
 }
@@ -113,8 +112,8 @@ fn snapshot(server: &Server, path: &CStr) -> Result<CString, &'static CStr> {
         reserve(path).ok_or(c"cannot reserve unique backup")?;
     // SAFETY: The store borrows terminated paths and writes only our pending file.
     if unsafe {
-        cbm_store_backup_path(c_str(path), c_str(&pending.0)) != 0
-            || cbm_store_prepare_path_for_replace(c_str(&pending.0)) != 0
+        store_api::backup_path(c_str(path), c_str(&pending.0)) != 0
+            || store_api::prepare_path_for_replace(c_str(&pending.0)) != 0
     } {
         return Err(c"cannot create self-contained recovery snapshot");
     }

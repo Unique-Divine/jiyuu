@@ -8,25 +8,9 @@ use std::ptr;
 pub(crate) const CANDIDATES_NOTE: &[u8] =
     b"doc<->code candidates by shared terms or the doc's folder, not links: p is the judged probability the section is about the target; verify";
 
-#[repr(C)]
-pub(crate) struct Node {
-    pub(crate) id: i64,
-    pub(crate) project: *const c_char,
-    pub(crate) label: *const c_char,
-    pub(crate) name: *const c_char,
-    pub(crate) qualified_name: *const c_char,
-    pub(crate) file_path: *const c_char,
-    pub(crate) start_line: c_int,
-    pub(crate) end_line: c_int,
-    pub(crate) properties_json: *const c_char,
-}
+pub(crate) use crate::store_rows::Node;
 
-#[repr(C)]
-pub(crate) struct CoverageRow {
-    pub(crate) path: *const c_char,
-    kind: *const c_char,
-    pub(crate) detail: *const c_char,
-}
+pub(crate) use crate::store_coverage_ffi::Row as CoverageRow;
 
 /// What the response shows. The handler reads all of it first.
 pub(in crate::snippet_window) struct Input<'a> {
@@ -67,18 +51,6 @@ pub(crate) struct Candidate {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
-
-    assert!(size_of::<Node>() == 64);
-    assert!(align_of::<Node>() == 8);
-    assert!(offset_of!(Node, id) == 0);
-    assert!(offset_of!(Node, project) == 8);
-    assert!(offset_of!(Node, label) == 16);
-    assert!(offset_of!(Node, name) == 24);
-    assert!(offset_of!(Node, qualified_name) == 32);
-    assert!(offset_of!(Node, file_path) == 40);
-    assert!(offset_of!(Node, start_line) == 48);
-    assert!(offset_of!(Node, end_line) == 52);
-    assert!(offset_of!(Node, properties_json) == 56);
 
     assert!(size_of::<Candidate>() == 48);
     assert!(align_of::<Candidate>() == 8);
@@ -130,13 +102,13 @@ fn coverage_note(path: &[u8], rows: &[CoverageRow]) -> Option<Vec<u8>> {
     for row in rows {
         // SAFETY: The coverage query owns these strings during the call.
         let note = unsafe {
-            if optional_bytes(row.path) != Some(path) {
+            if optional_bytes(row.fields[0]) != Some(path) {
                 continue;
             }
-            match bytes(row.kind) {
+            match row.kind().to_bytes() {
                 b"parse_unusable" => "The parse of this file failed across nearly the whole of it, so most constructs are missing from the graph and naming line ranges would not help. Read the source directly — the source above is ground truth. (best-effort signal)".as_bytes().to_vec(),
                 b"parse_partial" => {
-                    let detail = optional_bytes(row.detail).filter(|text| !text.is_empty()).unwrap_or(b"?");
+                    let detail = optional_bytes(row.fields[2]).filter(|text| !text.is_empty()).unwrap_or(b"?");
                     [
                         "This file was only PARTIALLY indexed — line range(s) ".as_bytes(),
                         detail,

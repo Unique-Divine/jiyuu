@@ -12,14 +12,14 @@ use std::{
 type Handle = *mut c_void;
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-struct Traversal {
-    root: Node,
-    visited: *mut Hop,
-    n: i32,
-    edges: *mut EdgeInfo,
-    m: i32,
-    truncated: bool,
-    edges_truncated: bool,
+pub(crate) struct Traversal {
+    pub(crate) root: Node,
+    pub(crate) visited: *mut Hop,
+    pub(crate) n: i32,
+    pub(crate) edges: *mut EdgeInfo,
+    pub(crate) m: i32,
+    pub(crate) truncated: bool,
+    pub(crate) edges_truncated: bool,
 }
 #[repr(C)]
 struct Distance {
@@ -53,7 +53,7 @@ unsafe extern "C" {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_traverse_free(result: *mut Traversal) {
+pub(crate) unsafe extern "C" fn cbm_store_traverse_free(result: *mut Traversal) {
     // SAFETY: The caller returns a traversal once. Each count covers only
     // initialized entries, including partial output on a failed scan.
     unsafe {
@@ -284,7 +284,7 @@ impl Request {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_bfs(
+pub(crate) unsafe extern "C" fn cbm_store_bfs(
     store: Handle,
     root: i64,
     direction: Text,
@@ -340,7 +340,7 @@ unsafe extern "C" fn cbm_store_bfs_trail(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_bfs_with_edge_limit(
+pub(crate) unsafe extern "C" fn cbm_store_bfs_with_edge_limit(
     store: Handle,
     root: i64,
     direction: Text,
@@ -369,7 +369,7 @@ unsafe extern "C" fn cbm_store_bfs_with_edge_limit(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_bfs_multi(
+pub(crate) unsafe extern "C" fn cbm_store_bfs_multi(
     store: Handle,
     ids: *const i64,
     n: i32,

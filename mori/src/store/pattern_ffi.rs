@@ -24,41 +24,41 @@ type Reader = unsafe extern "C" fn(
 static READER: Mutex<Option<Reader>> = Mutex::new(None);
 
 #[repr(C)]
-struct Params {
-    project: Text,
-    label: Text,
-    name: Text,
-    qn: Text,
-    file: Text,
-    rel: Text,
-    direction: Text,
-    min: i32,
-    max: i32,
-    limit: i32,
-    offset: i32,
-    exclude_entry: bool,
-    connected: bool,
-    sort: Text,
-    sensitive: bool,
-    excluded: *const Text,
-    kind: Text,
-    namespace: Text,
+pub(crate) struct Params {
+    pub(crate) project: Text,
+    pub(crate) label: Text,
+    pub(crate) name: Text,
+    pub(crate) qn: Text,
+    pub(crate) file: Text,
+    pub(crate) rel: Text,
+    pub(crate) direction: Text,
+    pub(crate) min: i32,
+    pub(crate) max: i32,
+    pub(crate) limit: i32,
+    pub(crate) offset: i32,
+    pub(crate) exclude_entry: bool,
+    pub(crate) connected: bool,
+    pub(crate) sort: Text,
+    pub(crate) sensitive: bool,
+    pub(crate) excluded: *const Text,
+    pub(crate) kind: Text,
+    pub(crate) namespace: Text,
 }
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
-struct Row {
-    node: Node,
-    inbound: i32,
-    outbound: i32,
-    names: *mut Text,
-    n: i32,
+pub(crate) struct Row {
+    pub(crate) node: Node,
+    pub(crate) inbound: i32,
+    pub(crate) outbound: i32,
+    pub(crate) names: *mut Text,
+    pub(crate) n: i32,
 }
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
-struct Output {
-    rows: *mut Row,
-    count: i32,
-    total: i32,
+pub(crate) struct Output {
+    pub(crate) rows: *mut Row,
+    pub(crate) count: i32,
+    pub(crate) total: i32,
 }
 struct Scan {
     store: Handle,
@@ -178,12 +178,14 @@ unsafe extern "C" fn cbm_regex_anchored_prefix(
     }
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_store_set_pattern_search_reader(reader: Option<Reader>) {
+pub(crate) extern "C" fn cbm_store_set_pattern_search_reader(
+    reader: Option<Reader>,
+) {
     *READER.lock().unwrap_or_else(|e| e.into_inner()) = reader;
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_search_free(out: *mut Output) {
+pub(crate) unsafe extern "C" fn cbm_store_search_free(out: *mut Output) {
     // SAFETY: Results and optional connected names are native allocations.
     unsafe {
         let Some(out) = out.as_mut() else { return };
@@ -383,7 +385,7 @@ unsafe fn search(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_search(
+pub(crate) unsafe extern "C" fn cbm_store_search(
     store: Handle,
     p: *const Params,
     out: *mut Output,
@@ -392,7 +394,7 @@ unsafe extern "C" fn cbm_store_search(
     unsafe { search(store, p, out, None) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_search_pattern(
+pub(crate) unsafe extern "C" fn cbm_store_search_pattern(
     store: Handle,
     p: *const Params,
     out: *mut Output,
