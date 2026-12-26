@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rusqlite::{Connection, OpenFlags};
 
 mod support;
-#[path = "support/test_impact.rs"]
-mod test_impact;
 
 const MORI: &str = env!("CARGO_BIN_EXE_mori");
 
@@ -1014,6 +1012,14 @@ fn session_whose_binary_is_gone_fails_at_once() {
     assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
 }
 
+// The frozen registry predates the test impact pause.
+fn current_scopes(reference: &str) -> String {
+    reference.replace(
+        r#""enum":["files","impact","tests"]"#,
+        r#""enum":["files","impact"]"#,
+    )
+}
+
 #[test]
 fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     // Keep the duplicate keys in the wire input so a JSON map cannot
@@ -1105,6 +1111,8 @@ fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     };
 
     let reference = forwarded(&c_binary(), "c", false);
+    let reference =
+        current_scopes(std::str::from_utf8(&reference).unwrap()).into_bytes();
     let linked = forwarded(Path::new(MORI), "rs", true);
     assert_eq!(linked, reference);
     let replies: Vec<serde_json::Value> = std::str::from_utf8(&linked)
@@ -1429,7 +1437,7 @@ fn tools_list_profiles_and_cursor_pages_match_c() {
     ] {
         let reference = run_stdio(&c_binary(), "c", args, input);
         let linked = run_stdio(Path::new(MORI), "rs", args, input);
-        assert_eq!(linked, reference);
+        assert_eq!(linked, current_scopes(&reference));
         let replies: Vec<serde_json::Value> = linked
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
