@@ -5,6 +5,7 @@ use crate::projects::{
     catalog::{Project, Store, full_path},
     paths::{Directory, bounded, cache, database},
 };
+use crate::protocol::native::cbm_mcp_text_result;
 
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
@@ -127,7 +128,7 @@ impl Server {
             result
         }
     }
-    fn resolve(
+    pub(crate) fn resolve(
         &self,
         project: Option<&CStr>,
         held: bool,
@@ -198,37 +199,12 @@ impl Server {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_resolve_store_internal(
-    s: &Server,
-    project: Text,
-    held: bool,
-    nonblocking: bool,
-    status: *mut i32,
-    recover: bool,
-) -> Handle {
-    let mut code = 0;
-    // SAFETY: The optional name lives through resolution and the optional status has one slot.
-    unsafe {
-        let result =
-            s.resolve(optional(project), held, nonblocking, &mut code, recover);
-        if !status.is_null() {
-            crate::ffi_output::write(status, code);
-        }
-        result.unwrap_or(null_mut())
-    }
-}
-#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_mcp_resolve_store(s: &Server, project: Text) -> Handle {
     // SAFETY: The session owns the returned store and ends the batch after dispatch.
     unsafe {
-        let store = cbm_mcp_resolve_store_internal(
-            s,
-            project,
-            false,
-            false,
-            null_mut(),
-            false,
-        );
+        let store = s
+            .resolve(optional(project), false, false, &mut 0, false)
+            .unwrap_or(null_mut());
         if !store.is_null() && s.batch.get() {
             cbm_store_read_batch_begin(store);
         }

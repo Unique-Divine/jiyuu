@@ -1,8 +1,9 @@
 //! Hook policy for both the native client and the daemon.
 //!
-//! C owns the MCP server. Returned C strings use the C allocator, since the
+//! Returned C strings use the C allocator, since the
 //! native callers free them.
 
+pub(crate) use crate::mcp_server::Server as HookServer;
 mod context;
 mod engine;
 mod json;
@@ -17,11 +18,6 @@ use json::Doc;
 use matching::{Dialect, ToolCall, tool_event};
 
 const STDIN_CAP: usize = 256 * 1024;
-
-#[repr(C)]
-pub(crate) struct HookServer {
-    _opaque: [u8; 0],
-}
 
 struct CBytes(NonNull<c_char>);
 

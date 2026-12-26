@@ -138,17 +138,13 @@ impl<'a> Request<'a> {
         leased: bool,
     ) -> Result<Store<'a>, c_int> {
         let mut status = 0;
-        // SAFETY: C reads the name and writes the status.
-        let handle = unsafe {
-            cbm_mcp_resolve_store_internal(
-                self.server,
-                c_str(project),
-                leased,
-                !leased,
-                &mut status,
-                true,
-            )
-        };
+        // SAFETY: The request borrows this server until its dispatch completes.
+        let server =
+            unsafe { self.server.cast::<crate::mcp_server::Server>().as_ref() }
+                .ok_or(status)?;
+        let handle = server
+            .resolve(Some(project), leased, !leased, &mut status, true)
+            .ok_or(status)?;
         self.cached(handle).ok_or(status)
     }
 
@@ -310,14 +306,6 @@ unsafe extern "C" {
     fn cbm_mcp_resolve_store(
         server: *mut c_void,
         project: *const c_char,
-    ) -> *mut c_void;
-    fn cbm_mcp_resolve_store_internal(
-        server: *mut c_void,
-        project: *const c_char,
-        leased: bool,
-        nonblocking: bool,
-        status: *mut c_int,
-        recover: bool,
     ) -> *mut c_void;
     fn cbm_mcp_build_no_store_error_checked(
         server: *mut c_void,

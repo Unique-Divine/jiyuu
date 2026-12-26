@@ -30,7 +30,7 @@ pub(super) struct Hooks {
 macro_rules! provider {
     ($name:ident,$field:ident,$ty:ty) => {
         #[unsafe(no_mangle)]
-        extern "C" fn $name(
+        pub(crate) extern "C" fn $name(
             server: Option<&mut Server>,
             callback: Option<$ty>,
             context: Handle,
@@ -59,7 +59,7 @@ provider!(
 provider!(cbm_mcp_server_set_project_scan_test_hook, scan, Notify);
 
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_set_project_mutation_guard(
+pub(crate) extern "C" fn cbm_mcp_server_set_project_mutation_guard(
     server: Option<&mut Server>,
     begin: Option<Check>,
     end: Option<Notify>,
@@ -75,7 +75,7 @@ extern "C" fn cbm_mcp_server_set_project_mutation_guard(
     }
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_set_project_mutation_try_guard(
+pub(crate) extern "C" fn cbm_mcp_server_set_project_mutation_try_guard(
     server: Option<&mut Server>,
     try_begin: Option<Check>,
 ) {
@@ -172,13 +172,13 @@ struct Overrides {
 }
 #[repr(C)]
 #[derive(Default)]
-struct WatchStatus {
-    watched: bool,
-    reason: Text,
-    strategy: Text,
-    interval: i32,
-    last: i64,
-    failures: i32,
+pub(crate) struct WatchStatus {
+    pub(crate) watched: bool,
+    pub(crate) reason: Text,
+    pub(crate) strategy: Text,
+    pub(crate) poll_interval_ms: i32,
+    pub(crate) last_scan_unix_s: i64,
+    pub(crate) index_failures: i32,
 }
 
 #[allow(clashing_extern_declarations)]
@@ -188,7 +188,7 @@ unsafe extern "C" {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_set_config(
+pub(crate) extern "C" fn cbm_mcp_server_set_config(
     server: Option<&mut Server>,
     config: Handle,
 ) {

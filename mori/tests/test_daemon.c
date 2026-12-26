@@ -1,10 +1,10 @@
 /*
  * test_daemon.c — Guards for shared MCP-daemon coordination and framing.
  */
+#include "mcp_test_api.h"
 #include "test_framework.h"
 
 #include "daemon/daemon.h"
-#include "mcp/mcp.h"
 
 #include <stdint.h>
 #include <stdio.h>

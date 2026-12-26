@@ -8,6 +8,13 @@ use super::matching::{
 };
 use super::platform;
 use super::{CBytes, HookServer, c_bytes};
+use crate::mcp_server::{
+    cbm_mcp_server_free, cbm_mcp_server_new,
+    dispatch::cbm_mcp_handle_tool,
+    session::{
+        cbm_mcp_ignore_worktrees_runtime_enabled, cbm_mcp_server_session_root,
+    },
+};
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
@@ -18,17 +25,6 @@ const MAX_WALKUP: usize = 8;
 
 unsafe extern "C" {
     fn cbm_project_name_from_path(path: *const c_char) -> *mut c_char;
-    fn cbm_mcp_server_new(store: *const c_char) -> *mut HookServer;
-    fn cbm_mcp_server_free(server: *mut HookServer);
-    fn cbm_mcp_server_session_root(server: *const HookServer) -> *const c_char;
-    fn cbm_mcp_handle_tool(
-        server: *mut HookServer,
-        tool: *const c_char,
-        args: *const c_char,
-    ) -> *mut c_char;
-    fn cbm_mcp_ignore_worktrees_runtime_enabled(
-        server: *const HookServer,
-    ) -> bool;
     fn cbm_git_is_linked_worktree(path: *const c_char) -> bool;
     fn cbm_git_same_linked_worktree(
         left: *const c_char,
@@ -141,7 +137,8 @@ fn cwd(root: Value<'_>, server: *mut HookServer) -> Option<Vec<u8>> {
         }
     }
     if !server.is_null() {
-        let session = unsafe { c_bytes(cbm_mcp_server_session_root(server)) };
+        let session =
+            unsafe { c_bytes(cbm_mcp_server_session_root(server.as_ref())) };
         if let Some(path) = session.filter(|path| path.len() < PATH_CAP) {
             let path = slash_normalized(path);
             if absolute(&path) {
@@ -183,8 +180,9 @@ pub(super) fn tool_path(
 
 fn query(server: *mut HookServer, tool: &CStr, args: String) -> Option<CBytes> {
     let args = CString::new(args).ok()?;
-    let reply =
-        unsafe { cbm_mcp_handle_tool(server, tool.as_ptr(), args.as_ptr()) };
+    let reply = unsafe {
+        cbm_mcp_handle_tool(server.as_ref(), tool.as_ptr(), args.as_ptr())
+    };
     unsafe { CBytes::new(reply) }
 }
 
@@ -326,7 +324,7 @@ fn lifecycle_project(
     server: *mut HookServer,
     cwd: &[u8],
 ) -> (Option<Project>, bool) {
-    if !unsafe { cbm_mcp_ignore_worktrees_runtime_enabled(server) } {
+    if !unsafe { cbm_mcp_ignore_worktrees_runtime_enabled(server.as_ref()) } {
         return (resolve_project(server, cwd, false), false);
     }
     WORKTREE_COUNTER.with(|counter| {

@@ -3,6 +3,7 @@
  *
  * Covers: JSON-RPC parsing, MCP protocol, tool dispatch, tool handlers.
  */
+#include "mcp_test_api.h"
 #include "../src/foundation/compat.h"
 #include <sqlite3.h>
 #include "../src/foundation/compat_fs.h" /* cbm_unlink / cbm_rmdir */
@@ -14,7 +15,6 @@
 #include "../src/foundation/str_util.h"
 #include "../src/foundation/subprocess.h"
 #include "../src/foundation/workspace.h"
-#include "../src/mcp/compact_out.h"
 #include "test_framework.h"
 #include "test_helpers.h"
 #include "foundation/mem_core.h"
@@ -25,9 +25,6 @@ bool cbm_test_config_is_test_file(const cbm_test_config_t *config, const char *f
 const char *cbm_test_config_digest(const cbm_test_config_t *config);
 #include <cli/cli.h>
 #include <git/git_context.h>
-#include <mcp/index_supervisor.h> /* spawn-count hook — #845 in-process guard */
-#include <mcp/mcp.h>
-#include <mcp/mcp_internal.h>
 #include <pipeline/pipeline.h>
 #include <store/store.h>
 #include <watcher/watcher.h>

@@ -6,6 +6,18 @@
 //! on the one thread inside `cbm_http_server_run`. Each server has its own MCP
 //! server for `/rpc`.
 
+use crate::mcp_server::{
+    Server as McpServer, cbm_mcp_server_cancel_active, cbm_mcp_server_free,
+    cbm_mcp_server_new, cbm_mcp_server_request_scope_begin,
+    cbm_mcp_server_request_scope_end,
+    dispatch::cbm_mcp_server_handle,
+    hooks::{
+        cbm_mcp_server_set_index_executor,
+        cbm_mcp_server_set_project_mutation_guard,
+        cbm_mcp_server_set_project_mutation_try_guard,
+    },
+};
+use crate::protocol::native::cbm_mcp_text_result;
 #[path = "executable_path.rs"]
 mod executable_path;
 #[path = "server_handlers.rs"]
@@ -65,13 +77,6 @@ const CSP: &str = "Content-Security-Policy: default-src 'self'; \
 
 type MutationBegin = unsafe extern "C" fn(*mut c_void, *const c_char) -> bool;
 type MutationEnd = unsafe extern "C" fn(*mut c_void, *const c_char);
-type McpIndexExecutor = unsafe extern "C" fn(
-    *mut c_void,
-    *const c_char,
-    *const c_char,
-    bool,
-) -> *mut c_char;
-
 /// `cbm_embedded_file_t`
 #[repr(C)]
 struct EmbeddedFile {
@@ -126,31 +131,6 @@ unsafe extern "C" {
         context: *mut c_void,
     );
 
-    fn cbm_mcp_server_new(store: *const c_char) -> *mut c_void;
-    fn cbm_mcp_server_free(server: *mut c_void);
-    fn cbm_mcp_server_set_index_executor(
-        server: *mut c_void,
-        executor: McpIndexExecutor,
-        context: *mut c_void,
-    );
-    fn cbm_mcp_server_set_project_mutation_guard(
-        server: *mut c_void,
-        begin: Option<MutationBegin>,
-        end: Option<MutationEnd>,
-        context: *mut c_void,
-    );
-    fn cbm_mcp_server_set_project_mutation_try_guard(
-        server: *mut c_void,
-        try_begin: Option<MutationBegin>,
-    );
-    fn cbm_mcp_server_request_scope_begin(server: *mut c_void) -> bool;
-    fn cbm_mcp_server_request_scope_end(server: *mut c_void);
-    fn cbm_mcp_server_cancel_active(server: *mut c_void) -> bool;
-    fn cbm_mcp_server_handle(
-        server: *mut c_void,
-        request: *const c_char,
-    ) -> *mut c_char;
-    fn cbm_mcp_text_result(text: *const c_char, is_error: bool) -> *mut c_char;
 }
 
 /// The daemon's per-project gate for changes.
@@ -204,7 +184,7 @@ const COMPLETED: u8 = 3;
 
 pub(crate) struct Server {
     transport: Transport,
-    mcp: *mut c_void,
+    mcp: *mut McpServer,
     hooks: Mutex<Hooks>,
     jobs: Mutex<Jobs>,
     stopped: AtomicBool,
@@ -512,21 +492,22 @@ impl Server {
         // either finds the scope to cancel, or was seen by the check.
         // SAFETY: the MCP server is live, and only this thread sends to it.
         if self.read_only {
-            if !unsafe { cbm_mcp_server_request_scope_begin(self.mcp) } {
+            if !unsafe { cbm_mcp_server_request_scope_begin(self.mcp.as_ref()) }
+            {
                 return out.json(error_answer(503, "RPC scope unavailable"));
             }
             if self.stopped.load(Ordering::SeqCst) {
                 // SAFETY: ends the scope opened above.
-                unsafe { cbm_mcp_server_request_scope_end(self.mcp) };
+                unsafe { cbm_mcp_server_request_scope_end(self.mcp.as_ref()) };
                 return;
             }
         }
         // SAFETY: the transport puts a NUL after the body. The reply is NULL
         // or a malloc string, copied before it is freed.
         let reply = unsafe {
-            let reply = cbm_mcp_server_handle(self.mcp, body.as_ptr().cast());
+            let reply = cbm_mcp_server_handle(&*self.mcp, body.as_ptr().cast());
             if self.read_only {
-                cbm_mcp_server_request_scope_end(self.mcp);
+                cbm_mcp_server_request_scope_end(self.mcp.as_ref());
             }
             let copy = (!reply.is_null())
                 .then(|| CStr::from_ptr(reply).to_bytes().to_vec());
@@ -704,7 +685,11 @@ fn new_server(port: c_int, read_only: bool) -> Option<Server> {
     }
     // SAFETY: the MCP server is live, and the callback needs no context.
     unsafe {
-        cbm_mcp_server_set_index_executor(mcp, refuse_index, ptr::null_mut());
+        cbm_mcp_server_set_index_executor(
+            mcp.as_mut(),
+            Some(refuse_index),
+            ptr::null_mut(),
+        );
     }
     let decimal =
         |port: c_int| CString::new(port.to_string()).unwrap_or_default();
@@ -825,7 +810,7 @@ unsafe extern "C" fn cbm_http_server_stop(server: *const Server) {
     server.stopped.store(true, Ordering::SeqCst);
     if server.read_only {
         // SAFETY: cancelling is allowed from any thread.
-        unsafe { cbm_mcp_server_cancel_active(server.mcp) };
+        unsafe { cbm_mcp_server_cancel_active(server.mcp.as_ref()) };
         cbm_atlas_impact_analysis_cancel();
     }
     server.transport.stop();
@@ -1007,9 +992,15 @@ unsafe extern "C" fn cbm_http_server_set_project_mutation_guard(
     // SAFETY: the MCP server is live, and the callbacks outlive it.
     unsafe {
         cbm_mcp_server_set_project_mutation_guard(
-            server.mcp, begin, end, context,
+            server.mcp.as_mut(),
+            begin,
+            end,
+            context,
         );
-        cbm_mcp_server_set_project_mutation_try_guard(server.mcp, begin);
+        cbm_mcp_server_set_project_mutation_try_guard(
+            server.mcp.as_mut(),
+            begin,
+        );
     }
 }
 

@@ -1,6 +1,8 @@
 /*
  * test_daemon_application.c — RED contract for daemon-owned frontend state.
  */
+#include "mcp_test_api.h"
+#include <yyjson/yyjson.h>
 #include "test_framework.h"
 #include "test_helpers.h"
 
@@ -17,8 +19,6 @@
 #include "foundation/sha256.h"
 #include "foundation/subprocess.h"
 #include "foundation/workspace.h"
-#include "mcp/mcp.h"
-#include "mcp/mcp_internal.h"
 #include "pipeline/pass_cross_repo.h"
 #include "pipeline/pipeline.h"
 #include "store/graph_mem.h"

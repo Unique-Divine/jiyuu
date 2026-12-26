@@ -1,4 +1,5 @@
 /* RED contract for daemon-owned asynchronous index workers. */
+#include "mcp_test_api.h"
 #include "test_framework.h"
 #include "test_helpers.h"
 
@@ -10,8 +11,6 @@
 #include "foundation/platform.h"
 #include "foundation/profile.h"
 #include "foundation/constants.h"
-#include "mcp/index_supervisor.h"
-#include "mcp/mcp.h"
 
 #include <stdbool.h>
 #include <stdint.h>

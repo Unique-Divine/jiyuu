@@ -11,8 +11,7 @@
 
 #include "daemon/runtime.h"
 #include "daemon/project_lock.h"
-#include "mcp/index_supervisor.h"
-#include "mcp/mcp.h"
+#include "daemon/mcp_types.h"
 
 #include <stdbool.h>
 #include <stddef.h>

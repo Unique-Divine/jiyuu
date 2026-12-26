@@ -13,10 +13,10 @@ use std::sync::{
     },
 };
 
-mod dispatch;
-mod hooks;
+pub(crate) mod dispatch;
+pub(crate) mod hooks;
 mod repair;
-mod session;
+pub(crate) mod session;
 mod store;
 type Text = *const c_char;
 type Output = *mut c_char;
@@ -85,7 +85,6 @@ unsafe extern "C" {
     fn cbm_architecture_jobs_new() -> Handle;
     fn cbm_architecture_jobs_free(jobs: Handle);
     fn cbm_project_name_from_path(path: Text) -> Output;
-    fn cbm_mcp_text_result(message: Text, error: bool) -> Output;
     fn cbm_resolve_cache_dir() -> Text;
     fn cbm_log(level: i32, msg: Text, ...);
 }
@@ -124,7 +123,7 @@ impl Drop for Server {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_server_new(path: Text) -> *mut Server {
+pub(crate) unsafe extern "C" fn cbm_mcp_server_new(path: Text) -> *mut Server {
     // SAFETY: A non-null path is terminated. Each constructor returns an owned handle.
     unsafe {
         let project = optional(path).map(CStr::to_owned);
@@ -141,7 +140,7 @@ unsafe extern "C" fn cbm_mcp_server_new(path: Text) -> *mut Server {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_server_free(server: *mut Server) {
+pub(crate) unsafe extern "C" fn cbm_mcp_server_free(server: *mut Server) {
     if !server.is_null() {
         // SAFETY: The owner relinquishes the box after all calls have finished.
         unsafe {
@@ -154,7 +153,9 @@ extern "C" fn cbm_mcp_architecture_jobs(server: Option<&Server>) -> Handle {
     server.map_or(null_mut(), |s| s.jobs)
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_store(server: Option<&Server>) -> Handle {
+pub(crate) extern "C" fn cbm_mcp_server_store(
+    server: Option<&Server>,
+) -> Handle {
     server.map_or(null_mut(), |s| s.store.get())
 }
 #[unsafe(no_mangle)]
@@ -162,7 +163,7 @@ extern "C" fn cbm_mcp_server_has_cached_store(server: Option<&Server>) -> bool {
     !cbm_mcp_server_store(server).is_null()
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_set_tool_profile(
+pub(crate) extern "C" fn cbm_mcp_server_set_tool_profile(
     server: Option<&Server>,
     profile: i32,
 ) {
@@ -193,7 +194,7 @@ extern "C" fn cbm_mcp_server_evict_idle(server: Option<&Server>, timeout: i32) {
     }
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_release_pristine_memory_store(
+pub(crate) extern "C" fn cbm_mcp_server_release_pristine_memory_store(
     server: Option<&Server>,
 ) -> bool {
     let Some(s) = server else {
@@ -219,17 +220,21 @@ unsafe extern "C" fn cbm_mcp_release_project_store(s: &Server, project: Text) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_cancel_active(server: Option<&Server>) -> bool {
+pub(crate) extern "C" fn cbm_mcp_server_cancel_active(
+    server: Option<&Server>,
+) -> bool {
     server.is_some_and(|s| s.scope.cancel())
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_request_scope_begin(
+pub(crate) extern "C" fn cbm_mcp_server_request_scope_begin(
     server: Option<&Server>,
 ) -> bool {
     server.is_some_and(|s| s.scope.begin())
 }
 #[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_server_request_scope_end(server: Option<&Server>) {
+pub(crate) extern "C" fn cbm_mcp_server_request_scope_end(
+    server: Option<&Server>,
+) {
     if let Some(s) = server {
         s.scope.end();
     }
