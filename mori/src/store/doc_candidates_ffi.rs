@@ -1,15 +1,16 @@
 use crate::{
+    abi_rows::cbm_mem_strdup,
     ffi_output::{c_str, write},
     store_doc_candidates::{Candidate, Query, replace},
     store_param::Param,
+    store_rows::Text,
 };
 use rusqlite::{Connection, ffi::sqlite3};
 use std::{
-    ffi::{CStr, c_char, c_void},
+    ffi::{CStr, c_void},
     ptr::null_mut,
 };
 type Store = *mut c_void;
-type Text = *const c_char;
 const STORE: i32 = 10;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -25,7 +26,6 @@ unsafe extern "C" {
     fn cbm_store_get_db(s: Store) -> *mut sqlite3;
     fn store_set_error_sqlite(s: Store, op: Text);
     fn cbm_calloc(class: i32, n: usize) -> *mut c_void;
-    fn cbm_mem_strdup(class: i32, p: Text) -> Text;
     fn cbm_free(class: i32, p: *mut c_void);
 }
 unsafe fn connection(s: Store) -> Option<Connection> {

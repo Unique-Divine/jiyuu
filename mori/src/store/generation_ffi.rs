@@ -1,4 +1,5 @@
 use crate::{
+    abi_rows::cbm_mem_strdup,
     ffi_output::{c_str, write},
     store_generation as generation,
     store_param::Param,
@@ -12,7 +13,6 @@ use std::{
 };
 unsafe extern "C" {
     fn cbm_store_get_db(s: Store) -> *mut sqlite3;
-    fn cbm_mem_strdup(class: i32, s: Text) -> Text;
     fn store_set_error(s: Store, msg: Text);
 }
 unsafe fn borrow(s: Store) -> Option<Connection> {

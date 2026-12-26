@@ -1,12 +1,14 @@
 //! Unresolved document links use the same STORE allocation class as the
 //! bounded preview. Only sample and preview copies use the fault seam.
 use crate::{
+    abi_rows::cbm_mem_strdup,
     doc_links_preview::{
         PreviewRow, mori_doc_links_preview, mori_doc_links_table_state,
     },
     ffi_output::{c_str, write, written},
     store_doc_links as links,
     store_param::Param,
+    store_rows::Text,
 };
 use rusqlite::{Connection, ffi::sqlite3};
 use std::{
@@ -14,7 +16,6 @@ use std::{
     ptr::{self, null_mut},
 };
 type Store = *mut c_void;
-type Text = *const c_char;
 const STORE: i32 = 10;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -35,7 +36,6 @@ unsafe extern "C" {
     fn cbm_store_get_db(s: Store) -> *mut sqlite3;
     fn store_set_error(s: Store, msg: Text);
     fn store_set_error_sqlite(s: Store, msg: Text);
-    fn cbm_mem_strdup(class: i32, p: Text) -> Text;
     fn cbm_alloc(class: i32, n: usize) -> *mut c_void;
     fn cbm_free(class: i32, p: *mut c_void);
 }

@@ -1,5 +1,6 @@
 //! Native ownership for coverage rows, checkout metadata and graph writes.
 use crate::{
+    abi_rows::cbm_mem_strdup,
     ffi_output::{c_str, lend, write, written},
     store_coverage::{self as coverage, Writer},
     store_rows::{Node, Text},
@@ -35,7 +36,6 @@ unsafe extern "C" {
     fn cbm_store_insert_edge(s: Store, row: *const Edge) -> i64;
     fn store_set_error_sqlite(s: Store, op: Text);
     fn iso_now(buf: *mut c_char, len: usize);
-    fn cbm_mem_strdup(class: i32, s: Text) -> Text;
     fn cbm_free(class: i32, p: *mut c_void);
     fn cbm_log(level: i32, msg: Text, ...);
 }
