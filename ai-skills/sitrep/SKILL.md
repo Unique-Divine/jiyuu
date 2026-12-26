@@ -18,17 +18,19 @@ Never merge a PR, close a teammate's PR or publish private context.
 “Sitrep, report only”, “where were we?” and ordinary status questions
 request a read-only assessment. Discussing the skill doesn't invoke it.
 
-## Choose the workflow
+## Choose the Workflow
 
 1. Always [verify the outcome](workflows/verify.md). Show the state of each
    relevant PR and give one verdict for the requested goal.
 2. For **CONTINUE**, [refresh the work](workflows/refresh.md) automatically.
    Keep the thread open.
 3. For **DONE** or **DROP**, [retire the work](workflows/retire.md)
-   automatically. That workflow ends with [chat closure](workflows/close-chat.md).
+   automatically. Finish with [chat closure](workflows/close-chat.md). In
+   Herdr, use the bundled helper to exit Codex or Claude, wait for the
+   original shell, then exit the shell and verify pane removal.
 4. In report-only mode skip all changes, including chat closure.
 
-## Give a short report
+## Give a Short Report
 
 Lead with the verdict and the reason in one sentence. Link the evidence.
 Show each PR's role, state, current CI and review status when relevant.
