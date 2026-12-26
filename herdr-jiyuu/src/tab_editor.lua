@@ -343,7 +343,7 @@ show({})
 
 -- Ask with each pane's state as it is now, not as it was when the list loaded.
 local function confirm_close(ids)
-    local lines = { "Close " .. quantity(#ids, "pane") .. "? This ends what is running there." }
+    local lines = { "Close " .. quantity(#ids, "pane") .. "? This interrupts chats and ends what is running there." }
     for _, pane in ipairs(herdr(vim.list_extend({ "pane-status" }, ids))) do
         lines[#lines + 1] = "  " .. describe(pane) .. (pane.running and "  (running: " .. clean(pane.running) .. ")" or "")
     end
@@ -403,6 +403,11 @@ local function save()
     if #gone > 0 and not confirm_close(gone) then
         error("Nothing was saved. Undo with u to bring the rows back.", 0)
     end
+    if #gone > 0 then
+        vim.cmd("redraw")
+        vim.api.nvim_echo({ { "Closing " .. quantity(#gone, "pane") .. "…" } }, false, {})
+        vim.cmd("redraw")
+    end
     local report = herdr({ "tab-order", "--apply" }, { original = original, desired = desired })
     local row = row_at(vim.api.nvim_win_get_cursor(0)[1])
     show(open_tabs(), row and row.id)
@@ -415,6 +420,9 @@ local function save()
     end
     if report.closed > 0 then
         done[#done + 1] = "Closed " .. quantity(report.closed, "pane")
+    end
+    if report.forced > 0 then
+        done[#done + 1] = quantity(report.forced, "chat") .. " did not exit by " .. (report.forced == 1 and "itself" or "themselves")
     end
     local message = #done > 0 and table.concat(done, ". ")
         or report.reordered and "Tab order applied"

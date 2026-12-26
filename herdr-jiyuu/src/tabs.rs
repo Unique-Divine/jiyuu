@@ -6,6 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -136,6 +138,8 @@ struct SaveReport {
     reordered: bool,
     moved: usize,
     closed: usize,
+    /// Closed chats that did not exit by themselves first.
+    forced: usize,
     error: Option<String>,
 }
 
@@ -309,6 +313,12 @@ fn save(
         .filter(|layout| layout.zoomed)
         .map(|layout| (layout.tab_id.clone(), layout.focused_pane_id.clone()))
         .collect();
+    let chats: HashSet<_> = snapshot
+        .panes
+        .iter()
+        .filter(|pane| matches!(pane.agent.as_deref(), Some("codex" | "claude")))
+        .map(|pane| pane.pane_id.clone())
+        .collect();
     let current: Vec<_> = editor_workspaces(snapshot)
         .into_iter()
         .map(|workspace| EditedWorkspace {
@@ -354,6 +364,7 @@ fn save(
         holders: BTreeMap::new(),
         moved: 0,
         closed: 0,
+        forced: 0,
     };
     let reordered = saved.is_some();
     if let Some(saved) = saved {
@@ -362,7 +373,8 @@ fn save(
     }
     let result = queue
         .unzoom(&before, &steps, &zoomed)
-        .and_then(|()| steps.iter().try_for_each(|step| queue.run(step)));
+        .and_then(|()| steps.iter().try_for_each(|step| queue.run(step)))
+        .and_then(|()| queue.close(&steps, &chats, opened_from));
     let error = result.err().map(|error| {
         let count = |wanted: fn(&Step) -> bool| {
             steps.iter().filter(|step| wanted(step)).count()
@@ -394,6 +406,7 @@ fn save(
         reordered,
         moved: queue.moved,
         closed: queue.closed,
+        forced: queue.forced,
         error,
     })
 }
@@ -660,6 +673,7 @@ struct Queue<'a> {
     holders: BTreeMap<String, String>,
     moved: usize,
     closed: usize,
+    forced: usize,
 }
 
 impl Queue<'_> {
@@ -750,16 +764,205 @@ impl Queue<'_> {
                 )?;
                 self.holders.remove(tab);
             }
-            Step::Close { pane } => {
-                self.client.request::<serde_json::Value>(
-                    "pane.close",
-                    json!({ "pane_id": self.pane(pane) }),
-                )?;
-                self.closed += 1;
+            // Method `close` runs these together, after every other step.
+            Step::Close { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// Close the deleted panes at the same time. The pane the editor was
+    /// opened from goes last, because the editor can end with it.
+    fn close(
+        &mut self,
+        steps: &[Step],
+        chats: &HashSet<String>,
+        opened_from: &str,
+    ) -> Result<(), HerdrError> {
+        let (last, first): (Vec<_>, Vec<_>) = steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Close { pane } => Some(pane),
+                _ => None,
+            })
+            .partition(|pane| pane.as_str() == opened_from);
+        for group in [first, last] {
+            let client = self.client;
+            let results: Vec<_> = thread::scope(|scope| {
+                let closing: Vec<_> = group
+                    .into_iter()
+                    .map(|pane| {
+                        let id = self.pane(pane);
+                        let chat = chats.contains(pane);
+                        scope.spawn(move || close_pane(client, &id, chat))
+                    })
+                    .collect();
+                closing
+                    .into_iter()
+                    .map(|thread| {
+                        thread.join().expect("closing a pane panicked")
+                    })
+                    .collect()
+            });
+            let mut failure = None;
+            for result in results {
+                match result {
+                    Ok(forced) => {
+                        self.closed += 1;
+                        self.forced += usize::from(forced);
+                    }
+                    Err(error) => failure = failure.or(Some(error)),
+                }
+            }
+            if let Some(error) = failure {
+                return Err(error);
             }
         }
         Ok(())
     }
+}
+
+/// Close one pane. Returns whether it held a chat that did not exit by itself.
+fn close_pane(
+    client: &Client,
+    pane: &str,
+    chat: bool,
+) -> Result<bool, HerdrError> {
+    if chat {
+        match exit_chat(client, pane) {
+            Ok(true) => return Ok(false),
+            Err(error) if is_gone(&error) => return Ok(false),
+            // Any other outcome ends in a plain close.
+            Ok(false) | Err(_) => {}
+        }
+    }
+    match client
+        .request::<serde_json::Value>("pane.close", json!({ "pane_id": pane }))
+    {
+        Err(error) if !is_gone(&error) => Err(error),
+        _ => Ok(chat),
+    }
+}
+
+fn is_gone(error: &HerdrError) -> bool {
+    matches!(error, HerdrError::Api { code, .. } if code == "pane_not_found")
+}
+
+/// Exit a Codex or Claude chat, then its shell. Returns false when a step does
+/// not take effect in time, and a `pane_not_found` error once the pane is gone.
+fn exit_chat(client: &Client, pane: &str) -> Result<bool, HerdrError> {
+    let processes = || -> Result<ProcessInfo, HerdrError> {
+        let response: ProcessResponse =
+            client.request("pane.process_info", json!({ "pane_id": pane }))?;
+        Ok(response.process_info)
+    };
+    let shell_in_front = || -> Result<bool, HerdrError> {
+        let info = processes()?;
+        Ok(!info.foreground_processes.is_empty()
+            && info
+                .foreground_processes
+                .iter()
+                .all(|process| Some(process.pid) == info.shell_pid))
+    };
+    // Without a shell behind the chat, typing `exit` could reach the chat.
+    let info = processes()?;
+    if info.shell_pid.is_none()
+        || info
+            .foreground_processes
+            .iter()
+            .any(|process| Some(process.pid) == info.shell_pid)
+    {
+        return Ok(false);
+    }
+
+    // An idle chat gets Ctrl+C too. It clears a draft that `/exit` would
+    // otherwise be added to and sent with.
+    let status = || {
+        client
+            .request::<AgentResponse>("agent.get", json!({ "target": pane }))
+            .map_or_else(|_| String::new(), |r| r.agent.agent_status)
+    };
+    let busy = || matches!(status().as_str(), "working" | "blocked");
+    let mut ready = false;
+    for _ in 0..3 {
+        // A Claude question closes only on a second press. After one, Herdr
+        // reports the chat as done while Enter would still answer the question.
+        let keys: &[&str] = if status() == "blocked" {
+            &["ctrl+c", "ctrl+c"]
+        } else {
+            &["ctrl+c"]
+        };
+        client.request::<serde_json::Value>(
+            "agent.send_keys",
+            json!({ "target": pane, "keys": keys }),
+        )?;
+        thread::sleep(POLL);
+        if wait_until(INTERRUPT_WAIT, || Ok(!busy()))? {
+            ready = true;
+            break;
+        }
+    }
+    if !ready {
+        return Ok(false);
+    }
+
+    // Ctrl+C alone quits an idle Codex, a moment later.
+    if !wait_until(QUIT_WAIT, shell_in_front)? {
+        client.request::<serde_json::Value>(
+            "agent.prompt",
+            json!({ "target": pane, "text": "/exit" }),
+        )?;
+        // The first Enter can leave `/exit` in the message box.
+        if !wait_until(EXIT_WAIT, shell_in_front)? {
+            if busy() {
+                return Ok(false);
+            }
+            client.request::<serde_json::Value>(
+                "agent.send_keys",
+                json!({ "target": pane, "keys": ["enter"] }),
+            )?;
+            if !wait_until(EXIT_WAIT, shell_in_front)? {
+                return Ok(false);
+            }
+        }
+    }
+    client.request::<serde_json::Value>(
+        "pane.send_input",
+        json!({ "pane_id": pane, "text": "exit", "keys": ["enter"] }),
+    )?;
+    // The shell refuses to exit while it has background jobs.
+    wait_until(SHELL_WAIT, || processes().map(|_| false))
+}
+
+const POLL: Duration = Duration::from_millis(200);
+const INTERRUPT_WAIT: Duration = Duration::from_secs(1);
+const QUIT_WAIT: Duration = Duration::from_millis(600);
+const EXIT_WAIT: Duration = Duration::from_millis(2500);
+const SHELL_WAIT: Duration = Duration::from_secs(2);
+
+fn wait_until(
+    limit: Duration,
+    mut done: impl FnMut() -> Result<bool, HerdrError>,
+) -> Result<bool, HerdrError> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if done()? {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        thread::sleep(POLL);
+    }
+}
+
+#[derive(Deserialize)]
+struct AgentResponse {
+    agent: AgentState,
+}
+
+#[derive(Deserialize)]
+struct AgentState {
+    agent_status: String,
 }
 
 #[derive(Deserialize)]
@@ -986,8 +1189,10 @@ mod tests {
     use super::*;
     use crate::app::tests::scripted_server;
     use std::fs;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::symlink;
-    use std::time::Duration;
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|id| (*id).to_owned()).collect()
@@ -1316,6 +1521,120 @@ mod tests {
         .map(|request| request["params"]["pane_id"].as_str().unwrap().into())
         .collect();
         (report, closed)
+    }
+
+    /// A pane in a fake Herdr that answers by method, since panes close in
+    /// parallel. Returns whether the chat was forced and what it was sent.
+    fn close_chat(chat: bool, behavior: &'static str) -> (bool, Vec<String>) {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sent = log.clone();
+        thread::spawn(move || {
+            let (mut interrupts, mut shell, mut gone) = (0, false, false);
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: serde_json::Value =
+                    serde_json::from_str(&line).unwrap();
+                let params = &request["params"];
+                let mut error = gone.then_some("pane_not_found");
+                let mut result = json!({});
+                match request["method"].as_str().unwrap() {
+                    "agent.send_keys" => {
+                        let keys = params["keys"].as_array().unwrap();
+                        let key = keys[0].as_str().unwrap();
+                        sent.lock().unwrap().extend(
+                            keys.iter().map(|k| k.as_str().unwrap().into()),
+                        );
+                        if key == "enter" {
+                            shell = behavior == "needs enter";
+                        } else {
+                            interrupts += 1;
+                            shell = behavior == "quits on ctrl+c";
+                        }
+                    }
+                    "agent.get" => {
+                        let status = match behavior {
+                            "blocked" => "blocked",
+                            "question" if interrupts < 1 => "blocked",
+                            "working" if interrupts < 2 => "working",
+                            _ => "idle",
+                        };
+                        result = json!({"agent": {"agent_status": status}});
+                    }
+                    "agent.prompt" => {
+                        let text = params["text"].as_str().unwrap();
+                        sent.lock().unwrap().push(text.into());
+                        shell = !matches!(behavior, "stuck" | "needs enter");
+                        if behavior == "refused" {
+                            error = Some("agent_blocked");
+                        }
+                    }
+                    "pane.process_info" => {
+                        let pid = if shell || behavior == "no shell" {
+                            1
+                        } else {
+                            2
+                        };
+                        result = json!({"process_info": {
+                            "shell_pid": 1,
+                            "foreground_processes": [{"pid": pid, "name": ""}],
+                        }});
+                    }
+                    "pane.send_input" => {
+                        assert!(shell && params["keys"] == json!(["enter"]));
+                        let text = params["text"].as_str().unwrap();
+                        sent.lock().unwrap().push(text.into());
+                        gone = behavior != "background job";
+                    }
+                    "pane.close" => {
+                        sent.lock().unwrap().push("close".into());
+                    }
+                    method => panic!("unexpected {method}"),
+                }
+                let response = match error {
+                    Some(code) => json!({"error": {"code": code}}),
+                    None => json!({"result": result}),
+                };
+                writeln!(stream, "{response}").unwrap();
+            }
+        });
+        let forced = close_pane(&Client::new(socket), "p", chat).unwrap();
+        let sent = log.lock().unwrap().clone();
+        (forced, sent)
+    }
+
+    #[test]
+    fn chats_exit_first_and_every_failure_ends_in_a_plain_close() {
+        thread::scope(|scope| {
+            for (chat, behavior, forced, sent) in [
+                (true, "idle", false, "ctrl+c /exit exit"),
+                (true, "working", false, "ctrl+c ctrl+c /exit exit"),
+                (true, "quits on ctrl+c", false, "ctrl+c exit"),
+                (true, "question", false, "ctrl+c ctrl+c /exit exit"),
+                (
+                    true,
+                    "blocked",
+                    true,
+                    "ctrl+c ctrl+c ctrl+c ctrl+c ctrl+c ctrl+c close",
+                ),
+                (true, "refused", true, "ctrl+c /exit close"),
+                (true, "needs enter", false, "ctrl+c /exit enter exit"),
+                (true, "stuck", true, "ctrl+c /exit enter close"),
+                (true, "background job", true, "ctrl+c /exit exit close"),
+                (true, "no shell", true, "close"),
+                (false, "idle", false, "close"),
+            ] {
+                scope.spawn(move || {
+                    let (was_forced, was_sent) = close_chat(chat, behavior);
+                    assert_eq!(was_sent.join(" "), sent, "{behavior}");
+                    assert_eq!(was_forced, forced, "{behavior}");
+                });
+            }
+        });
     }
 
     #[test]

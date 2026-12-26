@@ -30,7 +30,7 @@ local function write(name, text)
     file:close()
 end
 write("list.json", vim.json.encode(list))
-write("report.json", '{"moved":1,"closed":0,"error":null}')
+write("report.json", '{"moved":1,"closed":0,"forced":0,"error":null}')
 write("status.json", vim.json.encode({
     { pane_id = "p2", kind = "claude", title = "a chat", status = "working", status_icon = "↻" },
     { pane_id = "p3", kind = "shell", title = "~/boku", status = "", status_icon = "", running = "npm" },
@@ -262,16 +262,23 @@ test("asks before closing, and No keeps everything", function()
     same(ids(), start)
 end)
 test("Yes sends the save without the closed panes", function()
-    write("report.json", '{"moved":0,"closed":2,"error":null}')
+    write("report.json", '{"moved":0,"closed":2,"forced":1,"error":null}')
     answer = 1
     go("t2") keys("dd")
+    local echoed, echo = {}, vim.api.nvim_echo
+    vim.api.nvim_echo = function(chunks, ...)
+        echoed[#echoed + 1] = chunks[1][1]
+        return echo(chunks, ...)
+    end
     vim.cmd("write")
+    vim.api.nvim_echo = echo
+    same(table.concat(echoed, "|"), "Closing 2 panes…|Closed 2 panes. 1 chat did not exit by itself")
     local save = vim.json.decode(table.concat(vim.fn.readfile(dir .. "/save.json")))
     same(#save.desired[1].tabs, 2)
     same(#save.original[1].tabs, 3)
 end)
 test("moving by cut and paste never asks", function()
-    write("report.json", '{"moved":1,"closed":0,"error":null}')
+    write("report.json", '{"moved":1,"closed":0,"forced":0,"error":null}')
     go("t2") keys("<CR>") go("p3") keys("dd") go("t1") keys("p")
     vim.cmd("write")
     same(asked, nil)
@@ -288,7 +295,7 @@ test("refuses bad saves and keeps the edit", function()
     same(asked, nil)
 end)
 test("reports a save that stopped partway", function()
-    write("report.json", '{"moved":1,"closed":0,"error":"Moved 1 of 2 panes, then stopped: gone"}')
+    write("report.json", '{"moved":1,"closed":0,"forced":0,"error":"Moved 1 of 2 panes, then stopped: gone"}')
     vim.cmd("messages clear")
     pcall(vim.cmd, "wq")
     assert(vim.fn.execute("messages"):find("Moved 1 of 2"))
