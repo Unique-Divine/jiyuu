@@ -177,7 +177,7 @@ void cbm_mcp_server_set_tool_profile(cbm_mcp_server_t *srv, cbm_mcp_tool_profile
 /* Free an MCP server. */
 void cbm_mcp_server_free(cbm_mcp_server_t *srv);
 
-/* Set external watcher reference (for auto-index registration). Not owned. */
+/* Set external watcher reference. Not owned. */
 void cbm_mcp_server_set_watcher(cbm_mcp_server_t *srv, struct cbm_watcher *w);
 
 /* Watch visibility for index_status (#2167). The daemon, which owns the one
@@ -197,7 +197,7 @@ typedef void (*cbm_mcp_watch_status_fn)(void *context, const char *project,
 void cbm_mcp_server_set_watch_status_provider(cbm_mcp_server_t *srv, cbm_mcp_watch_status_fn fn,
                                               void *context);
 
-/* Set external config store reference (for auto_index setting). Not owned. */
+/* Set external config store reference. Not owned. */
 void cbm_mcp_server_set_config(cbm_mcp_server_t *srv, struct cbm_config *cfg);
 
 /* Set an explicit session context for an embedded/daemon-backed server.
@@ -214,11 +214,6 @@ const char *cbm_mcp_server_session_root(const cbm_mcp_server_t *srv);
 const char *cbm_mcp_server_session_project(const cbm_mcp_server_t *srv);
 const char *cbm_mcp_server_allowed_root(const cbm_mcp_server_t *srv);
 
-/* Enable/disable per-server update checks and automatic indexing. Enabled by
- * default for standalone servers; daemon sessions disable these so the shared
- * coordinator owns background work. */
-void cbm_mcp_server_set_background_tasks(cbm_mcp_server_t *srv, bool enabled);
-
 void cbm_mcp_server_set_index_executor(cbm_mcp_server_t *srv, cbm_mcp_index_executor_fn executor,
                                        void *context);
 
@@ -231,11 +226,6 @@ typedef bool (*cbm_mcp_index_named_owner_fn)(void *context, const char *root, ch
 void cbm_mcp_server_set_index_named_owner(cbm_mcp_server_t *srv,
                                           cbm_mcp_index_named_owner_fn resolve, void *context);
 
-/* Relay supervised worker logs to one local request (for CLI progress). The
- * callback/context are borrowed until the synchronous tool call returns. */
-void cbm_mcp_server_set_index_log_callback(cbm_mcp_server_t *srv, cbm_proc_log_cb callback,
-                                           void *context);
-
 void cbm_mcp_server_set_project_mutation_guard(cbm_mcp_server_t *srv,
                                                cbm_mcp_project_mutation_begin_fn begin,
                                                cbm_mcp_project_mutation_end_fn end, void *context);
@@ -245,17 +235,6 @@ void cbm_mcp_server_set_project_mutation_guard(cbm_mcp_server_t *srv,
  * configuration error rather than invoking the blocking begin callback. */
 void cbm_mcp_server_set_project_mutation_try_guard(cbm_mcp_server_t *srv,
                                                    cbm_mcp_project_mutation_try_begin_fn try_begin);
-
-/* Read one complete MCP message from in. Supports newline-delimited JSON and
- * Content-Length framing, including additional headers. Returns 1 on success,
- * 0 on clean EOF, and -1 on invalid input or an I/O/allocation error. On
- * success, *message is heap-allocated and *content_length_framed identifies the
- * transport framing used by the request. */
-int cbm_mcp_read_message(FILE *in, char **message, bool *content_length_framed);
-
-/* Run the MCP server event loop on the given streams (typically stdin/stdout).
- * Blocks until EOF on input. Returns 0 on success, -1 on error. */
-int cbm_mcp_server_run(cbm_mcp_server_t *srv, FILE *in, FILE *out);
 
 /* Process a single JSON-RPC request line and return the response.
  * Returns heap-allocated JSON response string, or NULL for notifications. */
@@ -387,15 +366,13 @@ cbm_mcp_supervised_result_disposition_t cbm_mcp_supervised_result_disposition(
  * parent. Builds {"repo_path": root_path} internally. Returns the worker's
  * response or an explicit contained-error response (caller frees). NULL is
  * reserved for invalid input/request construction failure; a marked host must
- * stop rather than use it as permission to index in-process. This is the shared
- * entry the session auto-index routes through. */
+ * stop rather than use it as permission to index in-process. */
 char *cbm_mcp_index_run_supervised_path(const char *root_path);
 
 /* ── Idle store eviction ──────────────────────────────────────── */
 
 /* Evict the cached project store if idle for more than timeout_s seconds.
- * Protects initial in-memory stores (those never accessed via a named project).
- * Called automatically by the event loop on poll() timeout. */
+ * Protects initial in-memory stores (those never accessed via a named project). */
 void cbm_mcp_server_evict_idle(cbm_mcp_server_t *srv, int timeout_s);
 
 /* Check if the server currently has a cached store open. */
@@ -412,11 +389,6 @@ void cbm_mcp_server_set_project(cbm_mcp_server_t *srv, const char *project);
 
 /* ── Cancellation support ─────────────────────────────────────── */
 
-struct cbm_pipeline; /* forward decl */
-
-/* Get the currently active pipeline (for signal handler cancellation).
- * Returns NULL if no pipeline is running. */
-struct cbm_pipeline *cbm_mcp_server_active_pipeline(cbm_mcp_server_t *srv);
 
 /* Thread-safe cancellation for daemon connection teardown. Returns false when
  * no request scope is active. Long-running request operations share the atomic
@@ -430,12 +402,6 @@ bool cbm_mcp_server_cancel_active(cbm_mcp_server_t *srv);
 bool cbm_mcp_server_request_scope_begin(cbm_mcp_server_t *srv);
 void cbm_mcp_server_request_scope_end(cbm_mcp_server_t *srv);
 
-/* ── URI helpers ───────────────────────────────────────────────── */
-
-/* Parse a file:// URI and extract the filesystem path.
- * Writes to out_path (up to out_size bytes). Returns true on success.
- * On Windows, strips leading / from /C:/path. */
-bool cbm_parse_file_uri(const char *uri, char *out_path, int out_size);
 
 /* How many restarts a failed index worker gets, as CBM_INDEX_MAX_RESTARTS sets
  * it. Exposed so a test can check what the setting resolves to. */

@@ -2,7 +2,6 @@
  * mcp.c — MCP server: JSON-RPC 2.0 over stdio with graph tools.
  *
  * Uses yyjson for fast JSON parsing/building.
- * Single-threaded event loop: read line → parse → dispatch → respond.
  */
 
 // operations
@@ -12,22 +11,12 @@
 
 /* ── Constants ────────────────────────────────────────────────── */
 
-/* Idle store eviction: close cached project store after this many seconds
- * of inactivity to free SQLite memory during idle periods. */
-#define STORE_IDLE_TIMEOUT_S 60
-
 /* Directory permissions: rwxr-xr-x */
 #define ADR_DIR_PERMS 0755
 
 /* JSON-RPC 2.0 standard error codes */
 #define JSONRPC_INVALID_PARAMS (-32602)
 #define JSONRPC_INTERNAL_ERROR (-32603)
-
-/* MCP stdio framing limits. The body limit is also the upper bound used by the
- * daemon IPC transport; headers stay deliberately small to prevent a peer from
- * growing getline buffers without bound through ignored extension headers. */
-#define MCP_MAX_MESSAGE_SIZE ((size_t)10U * 1024U * 1024U)
-#define MCP_MAX_HEADER_SIZE ((size_t)8U * 1024U)
 
 /* ── Helpers ────────────────────────────────────────────────────── */
 
@@ -1563,23 +1552,6 @@ char *cbm_mcp_get_string_arg(const char *args_json, const char *key) {
     return result;
 }
 
-/* String argument `key` copied into `buf` (truncated to fit): buf, or NULL
- * when absent or empty. Nothing to free. */
-const char *cbm_mcp_string_arg_buf(const char *args_json, const char *key, char *buf,
-                                   size_t buf_sz) {
-    buf[0] = '\0';
-    yyjson_doc *doc = yyjson_read(args_json, strlen(args_json), 0);
-    if (!doc) {
-        return NULL;
-    }
-    yyjson_val *val = yyjson_obj_get(yyjson_doc_get_root(doc), key);
-    if (val && yyjson_is_str(val)) {
-        snprintf(buf, buf_sz, "%s", yyjson_get_str(val));
-    }
-    yyjson_doc_free(doc);
-    return buf[0] ? buf : NULL;
-}
-
 char *cbm_mcp_canonicalize_repo_path_if_exists(char *repo_path) {
     if (!repo_path) {
         return NULL;
@@ -1854,7 +1826,6 @@ cbm_mcp_server_t *cbm_mcp_server_new(const char *store_path) {
     }
     srv->owns_store = true;
     srv->tool_profile = CBM_MCP_TOOL_PROFILE_ALL;
-    srv->background_tasks = true;
     srv->architecture_jobs = cbm_architecture_jobs_new();
 
     return srv;
@@ -1898,17 +1869,6 @@ void cbm_mcp_server_set_config(cbm_mcp_server_t *srv, struct cbm_config *cfg) {
     }
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_mcp_server_set_auto_index_count_test_hook(cbm_mcp_server_t *srv,
-                                                   cbm_mcp_auto_index_count_test_hook_fn hook,
-                                                   void *context) {
-    if (srv) {
-        srv->auto_index_count_test_hook = hook;
-        srv->auto_index_count_test_context = context;
-    }
-}
-#endif
-
 bool cbm_mcp_server_set_session_context(cbm_mcp_server_t *srv, const char *session_root,
                                         const char *allowed_root) {
     if (!srv || !session_root || session_root[0] == '\0' ||
@@ -1951,12 +1911,6 @@ const char *cbm_mcp_server_allowed_root(const cbm_mcp_server_t *srv) {
     return srv ? srv->allowed_root : NULL;
 }
 
-void cbm_mcp_server_set_background_tasks(cbm_mcp_server_t *srv, bool enabled) {
-    if (srv) {
-        srv->background_tasks = enabled;
-    }
-}
-
 void cbm_mcp_server_set_index_executor(cbm_mcp_server_t *srv, cbm_mcp_index_executor_fn executor,
                                        void *context) {
     if (srv) {
@@ -1978,14 +1932,6 @@ void cbm_mcp_server_set_index_named_owner(cbm_mcp_server_t *srv,
     if (srv) {
         srv->index_named_owner = resolve;
         srv->index_named_owner_context = context;
-    }
-}
-
-void cbm_mcp_server_set_index_log_callback(cbm_mcp_server_t *srv, cbm_proc_log_cb callback,
-                                           void *context) {
-    if (srv) {
-        srv->index_log_callback = callback;
-        srv->index_log_context = callback ? context : NULL;
     }
 }
 
@@ -2033,9 +1979,6 @@ void cbm_mcp_server_free(cbm_mcp_server_t *srv) {
         return;
     }
     cbm_architecture_jobs_free(srv->architecture_jobs);
-    if (srv->autoindex_active) {
-        cbm_thread_join(&srv->autoindex_tid);
-    }
     if (srv->owns_store && srv->store) {
         cbm_store_close(srv->store);
     }
@@ -2085,10 +2028,6 @@ bool cbm_mcp_server_release_pristine_memory_store(cbm_mcp_server_t *srv) {
     cbm_store_close(srv->store);
     srv->store = NULL;
     return true;
-}
-
-cbm_pipeline_t *cbm_mcp_server_active_pipeline(cbm_mcp_server_t *srv) {
-    return srv ? srv->active_pipeline : NULL;
 }
 
 bool cbm_mcp_server_cancel_active(cbm_mcp_server_t *srv) {
@@ -3745,16 +3684,6 @@ static void detect_session(cbm_mcp_server_t *srv) {
     }
 }
 
-/* auto_watch config: gates background watcher registration (default on).
- * Multi-project users can contain a session to its own project with
- * `config set auto_watch false`. */
-static bool auto_watch_enabled(cbm_mcp_server_t *srv) {
-    if (!srv->config) {
-        return true; /* default on */
-    }
-    return cbm_config_get_bool(srv->config, CBM_CONFIG_AUTO_WATCH, true);
-}
-
 /* ignore_worktrees config: gates automatic indexing of LINKED git worktrees
  * (default off, so existing setups keep indexing them). Users who create many
  * short-lived worktrees can stop each throwaway checkout from registering a
@@ -3793,85 +3722,6 @@ bool cbm_mcp_ignore_worktrees_runtime_enabled(const cbm_mcp_server_t *srv) {
     return enabled;
 }
 
-/* Register the session project with the background watcher for ongoing
- * change detection — unless auto_watch is disabled. */
-static void register_watcher_if_enabled(cbm_mcp_server_t *srv) {
-    if (!srv->watcher || srv->session_project[0] == '\0' || srv->session_root[0] == '\0') {
-        return;
-    }
-    if (!auto_watch_enabled(srv)) {
-        cbm_log_info("watcher.register.skipped", "reason", "auto_watch_off", "project",
-                     srv->session_project);
-        return;
-    }
-    cbm_watcher_watch(srv->watcher, srv->session_project, srv->session_root);
-}
-
-/* Background auto-index thread function */
-/* Extraction builds a THREAD-LOCAL node-type bitset cache (cbm_kind_in_set).
- * Every worker thread that runs extraction must free that cache before it exits,
- * or the calloc'd bitsets are orphaned when the thread's TLS is torn down and
- * LeakSanitizer reports them at process exit. Parallel workers do this in
- * pass_parallel.c; the in-process (sequential) auto-index runs extraction on
- * THIS short-lived thread, so it must free its own cache too. Declared extern
- * (not via internal/cbm/helpers.h) to avoid pulling the extraction layer's
- * header into the MCP TU — the same pattern test_main.c uses for teardown. */
-extern void cbm_kind_in_set_free_cache(void);
-
-static void *autoindex_thread(void *arg) {
-    cbm_mcp_server_t *srv = (cbm_mcp_server_t *)arg;
-
-    cbm_log_info("autoindex.start", "project", srv->session_project, "path", srv->session_root);
-
-    /* #832: use the supervised worker subprocess. Indexing the whole session in
-     * this long-lived server thread ratchets RSS (mimalloc v3 does not reclaim the
-     * pages worker threads abandon at exit); running it in a child that exits hands
-     * 100% of that memory back to the OS every cycle. In a marked host this is a
-     * safety boundary: preparation/start failure stops the operation. */
-    if (cbm_index_supervisor_should_wrap()) {
-        char *resp = cbm_mcp_index_run_supervised_path_for_server(srv, srv->session_root);
-        if (resp) {
-            free(resp);
-            cbm_log_info("autoindex.done", "project", srv->session_project, "mode", "supervised");
-            /* Register with watcher for ongoing change detection — gated on
-             * auto_watch (#849), same as the in-process branch below. A bare
-             * `if (srv->watcher)` would register even when the user set
-             * `config set auto_watch false`, since srv->watcher is always set. */
-            register_watcher_if_enabled(srv);
-            return NULL;
-        }
-        cbm_log_error("autoindex.supervision_failed", "project", srv->session_project, "action",
-                      "fail_closed");
-        return NULL;
-    }
-
-    cbm_pipeline_t *p = cbm_pipeline_new(srv->session_root, NULL, CBM_MODE_FULL);
-    if (!p) {
-        cbm_log_warn("autoindex.err", "msg", "pipeline_create_failed");
-        return NULL;
-    }
-    cbm_mcp_index_doc_candidates_apply(p, cbm_mcp_index_doc_candidates_choice(srv, NULL));
-    cbm_pipeline_set_background(p,
-                                cbm_mcp_project_has_committed_index(cbm_pipeline_project_name(p)));
-
-    /* Block until any concurrent pipeline finishes */
-    cbm_pipeline_lock();
-    int rc = cbm_pipeline_run(p);
-    cbm_pipeline_unlock();
-
-    cbm_pipeline_free(p);
-    cbm_kind_in_set_free_cache(); /* free THIS thread's extraction bitset cache (see above) */
-    cbm_mem_collect();            /* return mimalloc pages to OS after indexing (in-process only) */
-
-    if (rc == 0) {
-        cbm_log_info("autoindex.done", "project", srv->session_project);
-        register_watcher_if_enabled(srv);
-    } else {
-        cbm_log_warn("autoindex.err", "msg", "pipeline_run_failed");
-    }
-    return NULL;
-}
-
 bool cbm_mcp_auto_index_within_file_limit(const char *root_path, int file_limit,
                                           int *file_count_out) {
     if (file_count_out) {
@@ -3897,134 +3747,7 @@ bool cbm_mcp_auto_index_within_file_limit(const char *root_path, int file_limit,
     return status == CBM_DISCOVER_OK;
 }
 
-/* Start auto-indexing if configured and project not yet indexed. */
-static void maybe_auto_index(cbm_mcp_server_t *srv) {
-    if (srv->session_root[0] == '\0') {
-        return; /* no session root detected */
-    }
-
-    /* Automatic work must honor the same shared workspace boundary as the
-     * explicit index_repository worker. Do this before the existing-DB watcher
-     * branch and before bounded discovery, so a refused session root begins no
-     * automatic observation or indexing. An exact sensitive-root grant remains
-     * the shared policy's authenticated override. */
-    const char *allowed_root =
-        srv->allowed_root_policy_set ? srv->allowed_root : getenv("CBM_ALLOWED_ROOT");
-    char boundary_err[CBM_SZ_1K];
-    if (!cbm_workspace_root_allowed(srv->session_root, cbm_workspace_home_dir(),
-                                    cbm_workspace_cache_dir(), allowed_root, boundary_err,
-                                    sizeof(boundary_err))) {
-        cbm_log_warn("autoindex.skip", "reason", "workspace_boundary", "detail", boundary_err);
-        return;
-    }
-
-    /* Check if project already has a DB */
-    const char *home = cbm_get_home_dir();
-    if (home) {
-        char db_check[CBM_SZ_1K];
-        snprintf(db_check, sizeof(db_check), "%s/%s.db", cbm_resolve_cache_dir(),
-                 srv->session_project);
-        if (cbm_file_size(db_check) >= 0) {
-            /* Already indexed → register watcher for change detection */
-            cbm_log_info("autoindex.skip", "reason", "already_indexed", "project",
-                         srv->session_project);
-            register_watcher_if_enabled(srv);
-            return;
-        }
-    }
-
-    /* Check auto_index config */
-    bool auto_index = false;
-    int file_limit = CBM_MCP_DEFAULT_AUTO_INDEX_LIMIT;
-    if (srv->config) {
-        auto_index = cbm_config_get_bool(srv->config, CBM_CONFIG_AUTO_INDEX, false);
-        file_limit = cbm_config_get_int(srv->config, CBM_CONFIG_AUTO_INDEX_LIMIT,
-                                        CBM_MCP_DEFAULT_AUTO_INDEX_LIMIT);
-    }
-
-    if (!auto_index) {
-        cbm_log_info("autoindex.skip", "reason", "disabled", "hint",
-                     "run: mori config set auto_index true");
-        return;
-    }
-
-    if (cbm_mcp_ignore_worktrees_enabled(srv) && cbm_git_is_linked_worktree(srv->session_root)) {
-        cbm_log_info("autoindex.skip", "reason", "linked_worktree", "project",
-                     srv->session_project);
-        return;
-    }
-
-    /* Quick tracked-file count check to avoid OOM on massive repos. */
-    int file_count = -1;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (srv->auto_index_count_test_hook) {
-        srv->auto_index_count_test_hook(srv->auto_index_count_test_context);
-    }
-#endif
-    if (!cbm_mcp_auto_index_within_file_limit(srv->session_root, file_limit, &file_count)) {
-        char files[32];
-        char limit[32];
-        (void)snprintf(files, sizeof(files), "%d", file_count);
-        (void)snprintf(limit, sizeof(limit), "%d", file_limit);
-        char root_disp[CBM_SZ_1K];
-        (void)snprintf(root_disp, sizeof(root_disp), "%s", srv->session_root);
-        cbm_normalize_path_sep(
-            root_disp); /* forward-slash paths in diagnostics (Windows \\ -> /) */
-        cbm_log_warn("autoindex.skip", "reason",
-                     file_count >= 0 ? "too_many_files" : "unsafe_or_unavailable_path", "files",
-                     files, "limit", limit, "root", root_disp);
-        return;
-    }
-
-    /* Launch auto-index in background */
-    if (cbm_thread_create(&srv->autoindex_tid, 0, autoindex_thread, srv) == 0) {
-        srv->autoindex_active = true;
-    }
-}
-
 /* ── Server request handler ───────────────────────────────────── */
-
-bool cbm_mcp_jsonrpc_response_prepend_notice(char **response_io, const char *notice) {
-    if (!response_io || !*response_io || !notice || !notice[0]) {
-        return false;
-    }
-    yyjson_doc *document = yyjson_read(*response_io, strlen(*response_io), 0);
-    if (!document) {
-        return false;
-    }
-    yyjson_mut_doc *mutable_document = yyjson_mut_doc_new(NULL);
-    yyjson_mut_val *root =
-        mutable_document ? yyjson_val_mut_copy(mutable_document, yyjson_doc_get_root(document))
-                         : NULL;
-    yyjson_doc_free(document);
-    if (!mutable_document || !root) {
-        yyjson_mut_doc_free(mutable_document);
-        return false;
-    }
-    yyjson_mut_doc_set_root(mutable_document, root);
-    yyjson_mut_val *result = yyjson_mut_is_obj(root) ? yyjson_mut_obj_get(root, "result") : NULL;
-    yyjson_mut_val *content =
-        result && yyjson_mut_is_obj(result) ? yyjson_mut_obj_get(result, "content") : NULL;
-    yyjson_mut_val *item =
-        content && yyjson_mut_is_arr(content) ? yyjson_mut_obj(mutable_document) : NULL;
-    bool added = item && yyjson_mut_obj_add_str(mutable_document, item, "type", "text") &&
-                 yyjson_mut_obj_add_str(mutable_document, item, "text", notice) &&
-                 yyjson_mut_arr_prepend(content, item);
-    if (!added) {
-        yyjson_mut_doc_free(mutable_document);
-        return false;
-    }
-    /* The response was already normalized at its JSON-RPC boundary; preserve
-     * those strings while adding the valid UTF-8 notice. */
-    char *replacement = yyjson_mut_write(mutable_document, 0, NULL);
-    yyjson_mut_doc_free(mutable_document);
-    if (!replacement) {
-        return false;
-    }
-    free(*response_io);
-    *response_io = replacement;
-    return true;
-}
 
 static long long mcp_elapsed_us(struct timespec start, struct timespec end) {
     return ((long long)(end.tv_sec - start.tv_sec) * MCP_S_TO_US) +
@@ -4048,9 +3771,6 @@ static void mcp_request_initialize(mcp_request_context_t *ctx) {
     cbm_mcp_server_t *srv = ctx->srv;
     ctx->result_json = cbm_mcp_initialize_response_for_profile(ctx->req.params_raw, srv->tool_profile);
     detect_session(srv);
-    if (srv->background_tasks && srv->tool_profile == CBM_MCP_TOOL_PROFILE_ALL) {
-        maybe_auto_index(srv);
-    }
 }
 
 static void mcp_request_ping(mcp_request_context_t *ctx) {
@@ -4200,359 +3920,4 @@ char *cbm_mcp_server_handle(cbm_mcp_server_t *srv, const char *line) {
     char *out = NULL;
     cbm_rust_mcp_handle_request(line, srv, &ctx.req, &ctx, &ops, &out);
     return out;
-}
-
-/* Read through one newline without ever growing the buffer beyond max_bytes.
- * Returns 1 for a line (including a final unterminated line), 0 for clean EOF,
- * and -1 for I/O, allocation, or size failure. */
-static int read_bounded_line(FILE *in, char **line, size_t *cap, size_t max_bytes,
-                             size_t *out_len) {
-    if (!in || !line || !cap || !out_len || max_bytes == 0) {
-        return CBM_NOT_FOUND;
-    }
-
-    size_t len = 0;
-    for (;;) {
-        int ch = fgetc(in);
-        if (ch == EOF) {
-            if (ferror(in)) {
-                return CBM_NOT_FOUND;
-            }
-            if (len == 0) {
-                return 0;
-            }
-            break;
-        }
-        if (len >= max_bytes) {
-            return CBM_NOT_FOUND;
-        }
-
-        size_t needed = len + 2; /* byte plus trailing NUL */
-        if (*cap < needed) {
-            size_t limit_cap = max_bytes + 1;
-            size_t new_cap = *cap ? *cap : (limit_cap < 256 ? limit_cap : 256);
-            while (new_cap < needed && new_cap < max_bytes + 1) {
-                size_t doubled = new_cap * 2;
-                new_cap = doubled > limit_cap ? limit_cap : doubled;
-            }
-            if (new_cap < needed) {
-                return CBM_NOT_FOUND;
-            }
-            char *grown = realloc(*line, new_cap);
-            if (!grown) {
-                return CBM_NOT_FOUND;
-            }
-            /* Zero the tail: every byte of the buffer is then defined in any
-             * caller's model (parse_content_length reads up to one byte past
-             * the matched prefix), and a future over-read degrades to reading
-             * NULs instead of undefined memory. One memset per growth step. */
-            memset(grown + len, 0, new_cap - len);
-            *line = grown;
-            *cap = new_cap;
-        }
-
-        (*line)[len++] = (char)ch;
-        if (ch == '\n') {
-            break;
-        }
-    }
-
-    (*line)[len] = '\0';
-    *out_len = len;
-    return SKIP_ONE;
-}
-
-static bool parse_content_length(const char *line, size_t *out) {
-    if (!line || !out || strncmp(line, "Content-Length:", SLEN("Content-Length:")) != 0) {
-        return false;
-    }
-
-    const char *cursor = line + MCP_CONTENT_PREFIX;
-    while (*cursor == ' ' || *cursor == '\t') {
-        cursor++;
-    }
-    if (!isdigit((unsigned char)*cursor)) {
-        return false;
-    }
-
-    errno = 0;
-    char *end = NULL;
-    unsigned long long parsed = strtoull(cursor, &end, CBM_DECIMAL_BASE);
-    if (errno == ERANGE || end == cursor) {
-        return false;
-    }
-    while (*end == ' ' || *end == '\t') {
-        end++;
-    }
-    if (*end != '\0' || parsed == 0 || parsed > MCP_MAX_MESSAGE_SIZE) {
-        return false;
-    }
-    *out = (size_t)parsed;
-    return true;
-}
-
-int cbm_mcp_read_message(FILE *in, char **message, bool *content_length_framed) {
-    if (!in || !message || !content_length_framed) {
-        return CBM_NOT_FOUND;
-    }
-    *message = NULL;
-    *content_length_framed = false;
-
-    char *line = NULL;
-    size_t cap = 0;
-    for (;;) {
-        size_t line_read = 0;
-        int line_status = read_bounded_line(in, &line, &cap, MCP_MAX_MESSAGE_SIZE, &line_read);
-        if (line_status <= 0) {
-            free(line);
-            return line_status;
-        }
-        if (memchr(line, '\0', line_read) != NULL) {
-            free(line);
-            return CBM_NOT_FOUND;
-        }
-
-        size_t len = line_read;
-        while (len > 0 && (line[len - SKIP_ONE] == '\n' || line[len - SKIP_ONE] == '\r')) {
-            line[--len] = '\0';
-        }
-        if (len == 0) {
-            continue;
-        }
-
-        if (strncmp(line, "Content-Length:", SLEN("Content-Length:")) != 0) {
-            *message = line;
-            return SKIP_ONE;
-        }
-
-        size_t content_len = 0;
-        if (line_read > MCP_MAX_HEADER_SIZE || !parse_content_length(line, &content_len)) {
-            free(line);
-            return CBM_NOT_FOUND;
-        }
-
-        bool found_separator = false;
-        size_t header_bytes = line_read;
-        for (;;) {
-            if (header_bytes >= MCP_MAX_HEADER_SIZE) {
-                free(line);
-                return CBM_NOT_FOUND;
-            }
-            size_t header_read = 0;
-            int header_status = read_bounded_line(in, &line, &cap,
-                                                  MCP_MAX_HEADER_SIZE - header_bytes, &header_read);
-            if (header_status <= 0) {
-                break;
-            }
-            if (memchr(line, '\0', header_read) != NULL) {
-                free(line);
-                return CBM_NOT_FOUND;
-            }
-            header_bytes += header_read;
-            size_t header_len = header_read;
-            while (header_len > 0 &&
-                   (line[header_len - SKIP_ONE] == '\n' || line[header_len - SKIP_ONE] == '\r')) {
-                line[--header_len] = '\0';
-            }
-            if (header_len == 0) {
-                found_separator = true;
-                break;
-            }
-        }
-        if (!found_separator) {
-            free(line);
-            return CBM_NOT_FOUND;
-        }
-        free(line);
-
-        char *body = malloc(content_len + SKIP_ONE);
-        if (!body) {
-            return CBM_NOT_FOUND;
-        }
-        size_t total = 0;
-        while (total < content_len) {
-            size_t nread = fread(body + total, SKIP_ONE, content_len - total, in);
-            if (nread == 0) {
-                free(body);
-                return CBM_NOT_FOUND;
-            }
-            total += nread;
-        }
-        if (memchr(body, '\0', content_len) != NULL) {
-            free(body);
-            return CBM_NOT_FOUND;
-        }
-        body[content_len] = '\0';
-        *message = body;
-        *content_length_framed = true;
-        return SKIP_ONE;
-    }
-}
-
-#ifndef _WIN32
-/* Unix 3-phase poll: non-blocking fd check, FILE* buffer peek, blocking poll.
- * Returns: 1 = data ready, 0 = timeout (evicted idle stores), -1 = error/EOF. */
-static int poll_for_input_unix(cbm_mcp_server_t *srv, int fd, FILE *in) {
-    struct pollfd pfd = {.fd = fd, .events = POLLIN};
-    int pr = poll(&pfd, SKIP_ONE, 0); /* Phase 1: non-blocking */
-
-    if (pr < 0) {
-        return CBM_NOT_FOUND;
-    }
-    if (pr > 0) {
-        return SKIP_ONE;
-    }
-
-    /* Phase 2: peek FILE* buffer */
-    int saved_flags = fcntl(fd, F_GETFL);
-    if (saved_flags < 0) {
-        /* fcntl failed — fall through to a short blocking poll (see the Phase-3
-         * note below on why the interval is bounded, not the full idle timeout) */
-        pr = poll(&pfd, SKIP_ONE, MCP_TIMEOUT_MS);
-        if (pr < 0) {
-            return CBM_NOT_FOUND;
-        }
-        if (pr == 0) {
-            cbm_mcp_server_evict_idle(srv, STORE_IDLE_TIMEOUT_S);
-            return 0;
-        }
-        return SKIP_ONE;
-    }
-
-    (void)fcntl(fd, F_SETFL, saved_flags | O_NONBLOCK);
-    int c = fgetc(in);
-    (void)fcntl(fd, F_SETFL, saved_flags);
-
-    if (c == EOF) {
-        if (feof(in)) {
-            return CBM_NOT_FOUND; /* true EOF */
-        }
-        clearerr(in);
-        /* Phase 3: blocking poll, bounded to a SHORT interval (not the full idle
-         * timeout). macOS poll()/select() do NOT report POLLIN/POLLHUP when a
-         * FIFO's last writer closes — only read() returns 0 there (verified). A
-         * 60s poll would therefore leave the server blocked up to a full idle
-         * timeout after stdin EOF (a client that closes the pipe would appear to
-         * hang). Waking every MCP_TIMEOUT_MS lets the Phase-2 read() above detect
-         * the EOF within ~1s. Idle-store eviction (threshold STORE_IDLE_TIMEOUT_S)
-         * is idempotent, so checking it on each short tick is harmless. */
-        pr = poll(&pfd, SKIP_ONE, MCP_TIMEOUT_MS);
-        if (pr < 0) {
-            return CBM_NOT_FOUND;
-        }
-        if (pr == 0) {
-            cbm_mcp_server_evict_idle(srv, STORE_IDLE_TIMEOUT_S);
-            return 0;
-        }
-        return SKIP_ONE;
-    }
-
-    (void)ungetc(c, in);
-    return SKIP_ONE;
-}
-#endif
-
-/* ── Event loop ───────────────────────────────────────────────── */
-
-int cbm_mcp_server_run(cbm_mcp_server_t *srv, FILE *in, FILE *out) {
-    int fd = cbm_fileno(in);
-
-#ifdef _WIN32
-    /* Ensure stdio is in binary mode to prevent CRLF translation from corrupting
-     * Content-Length byte counts and causing fread() to hang. */
-    _setmode(cbm_fileno(in), _O_BINARY);
-    _setmode(cbm_fileno(out), _O_BINARY);
-#endif
-
-    for (;;) {
-        /* Poll with idle timeout so we can evict unused stores between requests.
-         *
-         * IMPORTANT: poll() operates on the raw fd, but getline() reads from a
-         * buffered FILE*. When a client sends multiple messages in rapid
-         * succession, the first getline() call may drain ALL kernel data into
-         * libc's internal FILE* buffer. Subsequent poll() calls then see an
-         * empty kernel fd and block for STORE_IDLE_TIMEOUT_S seconds even
-         * though the next messages are already in the FILE* buffer.
-         *
-         * Fix (Unix): use a three-phase approach —
-         *   Phase 1: non-blocking poll (timeout=0) to check the kernel fd.
-         *   Phase 2: if Phase 1 returns 0, peek the FILE* buffer via fgetc/
-         *            ungetc to detect data buffered by a prior getline() call.
-         *            The fd is temporarily set O_NONBLOCK so fgetc() returns
-         *            immediately (EAGAIN → EOF + ferror) instead of blocking
-         *            when the FILE* buffer is empty, which would otherwise
-         *            bypass the Phase 3 idle eviction timeout.
-         *   Phase 3: only if both phases confirm no data, do blocking poll. */
-#ifdef _WIN32
-        /* Windows: WaitForSingleObject on stdin handle */
-        HANDLE hStdin = (HANDLE)_get_osfhandle(fd);
-        DWORD wr = WaitForSingleObject(hStdin, STORE_IDLE_TIMEOUT_S * MCP_TIMEOUT_MS);
-        if (wr == WAIT_FAILED) {
-            break;
-        }
-        if (wr == WAIT_TIMEOUT) {
-            cbm_mcp_server_evict_idle(srv, STORE_IDLE_TIMEOUT_S);
-            continue;
-        }
-#else
-        int pr = poll_for_input_unix(srv, fd, in);
-        if (pr < 0) {
-            break;
-        }
-        if (pr == 0) {
-            continue; /* timeout — idle stores evicted */
-        }
-#endif
-
-        char *message = NULL;
-        bool content_length_framed = false;
-        if (cbm_mcp_read_message(in, &message, &content_length_framed) <= 0) {
-            break;
-        }
-
-        char *resp = cbm_mcp_server_handle(srv, message);
-        free(message);
-        if (resp) {
-            if (content_length_framed) {
-                size_t response_len = strlen(resp);
-                (void)fprintf(out, "Content-Length: %zu\r\n\r\n%s", response_len, resp);
-            } else {
-                (void)fprintf(out, "%s\n", resp);
-            }
-            (void)fflush(out);
-            free(resp);
-        }
-    }
-
-    return 0;
-}
-
-/* ── cbm_parse_file_uri ──────────────────────────────────────── */
-
-bool cbm_parse_file_uri(const char *uri, char *out_path, int out_size) {
-    if (!uri || !out_path || out_size <= 0) {
-        if (out_path && out_size > 0) {
-            out_path[0] = '\0';
-        }
-        return false;
-    }
-
-    /* Must start with file:// */
-    if (strncmp(uri, "file://", SLEN("file://")) != 0) {
-        out_path[0] = '\0';
-        return false;
-    }
-
-    const char *path = uri + MCP_URI_PREFIX;
-
-    /* On Windows, file:///C:/path → /C:/path. Strip leading / before drive letter. */
-    if (path[0] == '/' && path[SKIP_ONE] &&
-        ((path[SKIP_ONE] >= 'A' && path[SKIP_ONE] <= 'Z') ||
-         (path[SKIP_ONE] >= 'a' && path[SKIP_ONE] <= 'z')) &&
-        path[PAIR_LEN] == ':') {
-        path++; /* skip the leading / */
-    }
-
-    snprintf(out_path, out_size, "%s", path);
-    return true;
 }

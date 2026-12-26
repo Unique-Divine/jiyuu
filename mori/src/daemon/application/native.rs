@@ -514,10 +514,6 @@ unsafe extern "C" {
         server: *mut McpServer,
         profile: c_int,
     );
-    pub(super) fn cbm_mcp_server_set_background_tasks(
-        server: *mut McpServer,
-        enabled: bool,
-    );
     pub(super) fn cbm_mcp_server_set_config(
         server: *mut McpServer,
         config: *mut Config,

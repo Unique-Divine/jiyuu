@@ -55,7 +55,6 @@ pub(super) unsafe extern "C" fn open(
             one_shot: AtomicBool::new(false),
         }));
         let context = session.cast();
-        cbm_mcp_server_set_background_tasks(mcp, false);
         cbm_mcp_server_set_config(mcp, app.config);
         cbm_mcp_server_set_watch_status_provider(mcp, watches::status, context);
         cbm_mcp_server_set_index_executor(mcp, index::execute, context);
