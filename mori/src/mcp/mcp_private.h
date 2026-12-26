@@ -49,8 +49,6 @@ enum {
 #include "mcp/mcp.h"
 #include "mcp/mcp_internal.h"
 #include "mcp/architecture_jobs.h"
-#include "mcp/test_impact.h"
-#include "mcp/test_impact_engine.h"
 #include "store/graph_mem.h"
 #include "store/store.h"
 #include "store/store_impact.h"
