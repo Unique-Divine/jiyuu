@@ -17,9 +17,9 @@ const SCAN_LIMIT: c_int = -4;
 
 #[repr(C)]
 pub(crate) struct OutlineRow {
-    name: *const c_char,
-    label: *const c_char,
-    qualified_name: *const c_char,
+    pub(crate) name: *const c_char,
+    pub(crate) label: *const c_char,
+    pub(crate) qualified_name: *const c_char,
     start_line: c_int,
     end_line: c_int,
 }
@@ -35,7 +35,7 @@ struct Page {
 
 impl Page {
     fn new(limit: usize, text_budget: usize) -> Result<Self, c_int> {
-        // SAFETY: The C store bounds limit. SQLite supplies aligned memory
+        // SAFETY: The store bounds limit. SQLite supplies aligned memory
         // and the C caller releases it through the same SQLite allocator.
         let rows = unsafe {
             sqlite3_malloc64((limit * mem::size_of::<OutlineRow>()) as u64)
@@ -215,7 +215,7 @@ fn read_page(
 }
 
 /// C validates all inputs and owns the progress handler on this connection.
-/// On success the C store owns the row allocation and its strings.
+/// On success the store owns the row allocation and its strings.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn mori_read_file_outline(
     db: *mut sqlite3,

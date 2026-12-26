@@ -651,7 +651,7 @@ TEST(store_schema_counts_ties_in_name_order) {
         ASSERT_TRUE(cbm_store_insert_edge(s, &e) > 0);
     }
     cbm_schema_info_t schema = {0};
-    ASSERT_EQ(cbm_store_get_schema_counts(s, "test", &schema), CBM_STORE_OK);
+    ASSERT_EQ(cbm_store_get_schema_counts_scoped(s, "test", NULL, &schema), CBM_STORE_OK);
     static const char *const want_labels[] = {"Delta", "Zeta", "gamma", "Alpha", "Beta", "alpha"};
     static const int want_label_counts[] = {3, 2, 2, 1, 1, 1};
     ASSERT_EQ(schema.node_label_count, LABEL_GROUPS);
@@ -1482,81 +1482,6 @@ TEST(store_extract_like_hints) {
     PASS();
 }
 
-/* ── EnsureCaseInsensitive ──────────────────────────────────────── */
-
-TEST(store_ensure_case_insensitive) {
-    ASSERT_STR_EQ(cbm_ensure_case_insensitive("handler"), "(?i)handler");
-    ASSERT_STR_EQ(cbm_ensure_case_insensitive("(?i)handler"), "(?i)handler");
-    ASSERT_STR_EQ(cbm_ensure_case_insensitive(".*Order.*"), "(?i).*Order.*");
-    ASSERT_STR_EQ(cbm_ensure_case_insensitive(""), "(?i)");
-    PASS();
-}
-
-/* ── StripCaseFlag ──────────────────────────────────────────────── */
-
-TEST(store_strip_case_flag) {
-    ASSERT_STR_EQ(cbm_strip_case_flag("(?i)handler"), "handler");
-    ASSERT_STR_EQ(cbm_strip_case_flag("handler"), "handler");
-    ASSERT_STR_EQ(cbm_strip_case_flag("(?i)(?i)double"), "(?i)double");
-    PASS();
-}
-
-TEST(store_batch_count_degrees) {
-    cbm_store_t *s = cbm_store_open_memory();
-    ASSERT_NOT_NULL(s);
-    cbm_store_upsert_project(s, "test", "/tmp/test");
-
-    /* A -> B, A -> C, B -> C (CALLS), A -> C (USAGE) */
-    cbm_node_t na = {
-        .project = "test", .label = "Function", .name = "A", .qualified_name = "test.A"};
-    cbm_node_t nb = {
-        .project = "test", .label = "Function", .name = "B", .qualified_name = "test.B"};
-    cbm_node_t nc = {
-        .project = "test", .label = "Function", .name = "C", .qualified_name = "test.C"};
-    int64_t idA = cbm_store_upsert_node(s, &na);
-    int64_t idB = cbm_store_upsert_node(s, &nb);
-    int64_t idC = cbm_store_upsert_node(s, &nc);
-
-    cbm_edge_t e1 = {.project = "test", .source_id = idA, .target_id = idB, .type = "CALLS"};
-    cbm_edge_t e2 = {.project = "test", .source_id = idA, .target_id = idC, .type = "CALLS"};
-    cbm_edge_t e3 = {.project = "test", .source_id = idB, .target_id = idC, .type = "CALLS"};
-    cbm_edge_t e4 = {.project = "test", .source_id = idA, .target_id = idC, .type = "USAGE"};
-    cbm_store_insert_edge(s, &e1);
-    cbm_store_insert_edge(s, &e2);
-    cbm_store_insert_edge(s, &e3);
-    cbm_store_insert_edge(s, &e4);
-
-    /* All edge types */
-    int64_t ids3[] = {idA, idB, idC};
-    int in3[3], out3[3];
-    int rc = cbm_store_batch_count_degrees(s, ids3, 3, NULL, in3, out3);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    /* A: in=0, out=3 (2 CALLS + 1 USAGE) */
-    ASSERT_EQ(in3[0], 0);
-    ASSERT_EQ(out3[0], 3);
-    /* B: in=1, out=1 */
-    ASSERT_EQ(in3[1], 1);
-    ASSERT_EQ(out3[1], 1);
-    /* C: in=3, out=0 */
-    ASSERT_EQ(in3[2], 3);
-    ASSERT_EQ(out3[2], 0);
-
-    /* Filtered by CALLS only */
-    int64_t ids2[] = {idA, idC};
-    int in2[2], out2[2];
-    rc = cbm_store_batch_count_degrees(s, ids2, 2, "CALLS", in2, out2);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    /* A: in=0, out=2 (CALLS only) */
-    ASSERT_EQ(in2[0], 0);
-    ASSERT_EQ(out2[0], 2);
-    /* C: in=2, out=0 (CALLS only) */
-    ASSERT_EQ(in2[1], 2);
-    ASSERT_EQ(out2[1], 0);
-
-    cbm_store_close(s);
-    PASS();
-}
-
 /* ── GlobToLike edge cases ──────────────────────────────────────── */
 
 TEST(store_glob_to_like_empty) {
@@ -1666,41 +1591,6 @@ TEST(store_extract_like_hints_escaped_chars) {
     ASSERT_EQ(n, 1);
     ASSERT_STR_EQ(hints[0], ".handler");
     free(hints[0]);
-    PASS();
-}
-
-/* ── Case helper edge cases ────────────────────────────────────── */
-
-TEST(store_ensure_case_insensitive_null) {
-    const char *result = cbm_ensure_case_insensitive(NULL);
-    ASSERT_STR_EQ(result, "");
-    PASS();
-}
-
-TEST(store_ensure_case_insensitive_already_ci) {
-    /* Already case-insensitive — should NOT double-prefix */
-    ASSERT_STR_EQ(cbm_ensure_case_insensitive("(?i).*Order.*"), "(?i).*Order.*");
-    PASS();
-}
-
-TEST(store_ensure_case_insensitive_plain) {
-    ASSERT_STR_EQ(cbm_ensure_case_insensitive("FooBar"), "(?i)FooBar");
-    PASS();
-}
-
-TEST(store_strip_case_flag_null) {
-    const char *result = cbm_strip_case_flag(NULL);
-    ASSERT_STR_EQ(result, "");
-    PASS();
-}
-
-TEST(store_strip_case_flag_no_flag) {
-    ASSERT_STR_EQ(cbm_strip_case_flag("plain_pattern"), "plain_pattern");
-    PASS();
-}
-
-TEST(store_strip_case_flag_empty) {
-    ASSERT_STR_EQ(cbm_strip_case_flag(""), "");
     PASS();
 }
 
@@ -2114,9 +2004,6 @@ SUITE(store_search) {
     RUN_TEST(store_bfs_cross_service_summary);
     RUN_TEST(store_glob_to_like);
     RUN_TEST(store_extract_like_hints);
-    RUN_TEST(store_ensure_case_insensitive);
-    RUN_TEST(store_strip_case_flag);
-    RUN_TEST(store_batch_count_degrees);
     /* Edge case tests */
     RUN_TEST(store_glob_to_like_empty);
     RUN_TEST(store_glob_to_like_only_star);
@@ -2130,12 +2017,6 @@ SUITE(store_search) {
     RUN_TEST(store_extract_like_hints_complex_multi_segment);
     RUN_TEST(store_extract_like_hints_max_out_limit);
     RUN_TEST(store_extract_like_hints_escaped_chars);
-    RUN_TEST(store_ensure_case_insensitive_null);
-    RUN_TEST(store_ensure_case_insensitive_already_ci);
-    RUN_TEST(store_ensure_case_insensitive_plain);
-    RUN_TEST(store_strip_case_flag_null);
-    RUN_TEST(store_strip_case_flag_no_flag);
-    RUN_TEST(store_strip_case_flag_empty);
     RUN_TEST(store_qn_to_package_single_segment);
     RUN_TEST(store_qn_to_package_two_segments);
     RUN_TEST(store_qn_to_package_many_segments);

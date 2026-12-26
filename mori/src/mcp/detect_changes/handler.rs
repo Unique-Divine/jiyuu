@@ -16,7 +16,6 @@ use crate::request::{Arguments, Reply, Request, Store, serve};
 
 const DEFAULT_DEPTH: c_int = 2;
 const BYTES_PER_TOKEN: usize = 4;
-const MAX_PATH: usize = 4096;
 const MAX_MESSAGE: usize = 2048;
 
 /// Tool detect_changes.
@@ -24,7 +23,7 @@ const MAX_MESSAGE: usize = 2048;
 /// # Safety
 /// As for [`serve`].
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_detect_changes(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_detect_changes(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
@@ -44,6 +43,9 @@ fn detect_changes(request: &Request<'_>) -> Result<Reply, Reply> {
     let project = request.project();
     let arguments = Arguments::parse(request.arguments).unwrap_or_default();
     let scope = arguments.string("scope");
+    if scope.as_deref() == Some(c"tests") {
+        return Err(refuse(c"detect_changes scope 'tests' is not available while test impact is paused"));
+    }
     let depth = native::clamp_depth(int(&arguments, "depth", DEFAULT_DEPTH));
     let given_base = arguments
         .string("since")
@@ -62,9 +64,6 @@ fn detect_changes(request: &Request<'_>) -> Result<Reply, Reply> {
         root: &root,
     };
     let base = Base::resolve(&git, given_base);
-    if scope.as_deref() == Some(c"tests") {
-        return test_impact(&arguments, &root, &base.name);
-    }
 
     // The generation is part of every snapshot, so check it before git runs.
     let generation = native::generation(&store).ok_or_else(|| {
@@ -234,7 +233,7 @@ impl Base {
 fn edge_types(store: &Store<'_>, project: &CStr) -> Option<Vec<CString>> {
     let schema = Schema::try_read(store, project)?;
     let types = schema.edge_types().iter();
-    Some(types.map(|row| row.name.get().to_owned()).collect())
+    Some(types.map(|row| row.name().to_owned()).collect())
 }
 
 /// `path` below `root`, unless it is absolute.
@@ -330,22 +329,4 @@ fn follow(
     }
     page.offset = cursors.decode(stream, &page.cursor)?;
     Ok(())
-}
-
-/// Scope "tests": which tests the change needs. The answer comes from a graph
-/// of exactly the HEAD commit that is built for this request. Missing evidence
-/// is an answer that runs every test and names the reason, not an error.
-fn test_impact(
-    arguments: &Arguments<'_>,
-    root: &CStr,
-    base: &CStr,
-) -> Result<Reply, Reply> {
-    let seeds =
-        SeedRequest::parse(arguments).map_err(|message| refuse(&message))?;
-    let config = (!seeds.config_path.is_empty()).then(|| {
-        bounded(below(root, &seeds.config_path).into_bytes(), MAX_PATH)
-    });
-    native::test_impact(root, base, config.as_deref())
-        .map(|json| Reply::text(&json))
-        .map_err(|message| refuse(&message))
 }

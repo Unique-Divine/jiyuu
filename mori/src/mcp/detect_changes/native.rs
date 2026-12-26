@@ -1,20 +1,20 @@
-//! Reads through the C store, and the C functions that the tool calls.
+//! Reads through the store, and the C functions that the tool calls.
 
 use crate::ffi_output::{self, c_str};
 use crate::git_diff::ChangedHunk;
 use crate::mcp_impact_graph::{
     Hit, ImpactWalk, Node, Store as StoreHandle, StoreRows, WalkPolicy,
     cbm_impact_walk_close, cbm_impact_walk_count, cbm_impact_walk_hits,
-    cbm_impact_walk_run, cbm_store_free_nodes, view,
+    cbm_impact_walk_run, view,
 };
 use crate::request::{
     Arguments, Request, Store, boolean, integer, lend, optional, string,
 };
-use crate::test_impact_cli::{NativeResult, SelectRequest, select_tests};
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{NonNull, null, null_mut};
 
-use super::arguments::{Walk as WalkArguments, bounded};
+use super::arguments::Walk as WalkArguments;
 
 /// Rows that the depth-bounded traversal returns at most.
 const MAX_VISITED: c_int = 5000;
@@ -40,11 +40,11 @@ pub(super) struct GraphRequest<'a> {
 
 impl GraphRequest<'_> {
     pub(super) fn nodes(&self, file: &CStr) -> Result<StoreRows<Node>, ()> {
-        StoreRows::read(cbm_store_free_nodes, |rows, count| {
+        StoreRows::read(store_api::free_nodes, |rows, count| {
             // SAFETY: The store is open, C reads the terminated strings and
             // writes both out parameters.
             unsafe {
-                cbm_store_find_nodes_by_file(
+                store_api::find_nodes_by_file(
                     self.store.cast(),
                     c_str(self.project),
                     c_str(file),
@@ -68,7 +68,7 @@ impl GraphRequest<'_> {
             // SAFETY: C reads the lent seeds and fills both outputs, and the
             // result owns what C allocated.
             unsafe {
-                cbm_store_bfs_multi(
+                store_api::bfs_multi(
                     self.store.cast(),
                     seeds,
                     count,
@@ -77,7 +77,7 @@ impl GraphRequest<'_> {
                     0,
                     self.depth,
                     MAX_VISITED,
-                    &mut result,
+                    &mut result.0,
                     &mut saturated,
                 )
             };
@@ -123,7 +123,7 @@ impl GraphRequest<'_> {
             let mut node = Node::default();
             // SAFETY: C fills the node, and the rows free its fields.
             let found = unsafe {
-                cbm_store_find_node_by_id(self.store.cast(), hit.id, &mut node)
+                store_api::find_node_by_id(self.store.cast(), hit.id, &mut node)
             };
             if found != 0 {
                 return Err(());
@@ -134,35 +134,23 @@ impl GraphRequest<'_> {
     }
 }
 
-#[repr(C)]
-pub(crate) struct NodeHop {
-    pub(crate) node: Node,
-    pub(super) hop: c_int,
-}
+pub(crate) use crate::store_rows::Hop as NodeHop;
 
-#[repr(C)]
+use crate::store_bfs_ffi::Traversal as RawTraversal;
 #[derive(Default)]
-pub(crate) struct Traversal {
-    root: Node,
-    visited: *mut NodeHop,
-    visited_count: c_int,
-    edges: *mut c_void,
-    edge_count: c_int,
-    truncated: bool,
-    edges_truncated: bool,
-}
+pub(crate) struct Traversal(pub(crate) RawTraversal);
 
 impl Traversal {
     pub(crate) fn rows(&self) -> &[NodeHop] {
         // SAFETY: Native BFS populated this result, and Drop frees it.
-        unsafe { view(self.visited, self.visited_count as usize) }
+        unsafe { view(self.0.visited, self.0.n as usize) }
     }
 }
 
 impl Drop for Traversal {
     fn drop(&mut self) {
         // SAFETY: Native BFS populated this result and owns its allocations.
-        unsafe { cbm_store_traverse_free(self) };
+        unsafe { store_api::traverse_free(&mut self.0) };
     }
 }
 
@@ -226,31 +214,6 @@ impl Impact {
 }
 
 unsafe extern "C" {
-    fn cbm_store_find_nodes_by_file(
-        store: *mut StoreHandle,
-        project: Text,
-        file: Text,
-        rows: *mut *mut Node,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_find_node_by_id(
-        store: *mut StoreHandle,
-        id: i64,
-        out: *mut Node,
-    ) -> c_int;
-    fn cbm_store_bfs_multi(
-        store: *mut StoreHandle,
-        seeds: *const i64,
-        count: c_int,
-        direction: Text,
-        types: *const Text,
-        type_count: c_int,
-        depth: c_int,
-        limit: c_int,
-        out: *mut Traversal,
-        saturated: *mut bool,
-    ) -> c_int;
-    fn cbm_store_traverse_free(result: *mut Traversal);
     fn cbm_node_free_fields(node: *mut Node);
     fn cbm_impact_walk_open(
         store: *mut StoreHandle,
@@ -262,11 +225,6 @@ unsafe extern "C" {
     fn cbm_test_config_digest(config: *const c_void) -> Text;
     fn cbm_test_config_is_test_file(config: *const c_void, file: Text) -> bool;
     fn cbm_test_config_free(config: *mut c_void);
-    fn cbm_store_generation(
-        store: *mut c_void,
-        out: *mut c_char,
-        size: usize,
-    ) -> c_int;
     fn cbm_mcp_clamp_depth(depth: c_int, tool: Text) -> c_int;
     fn cbm_mcp_repo_path_is_absolute(path: Text) -> bool;
     fn cbm_mcp_run_shell_command_cancellable(
@@ -283,9 +241,6 @@ unsafe extern "C" {
     fn cbm_path_info_utf8(path: Text, info: *mut PathInfo) -> c_int;
     fn cbm_fopen(path: Text, mode: Text) -> *mut libc::FILE;
     fn cbm_unlink(path: Text) -> c_int;
-    fn cbm_resolve_cache_dir() -> Text;
-    fn cbm_mkdir_p(path: Text, mode: c_int) -> bool;
-    fn cbm_now_ms() -> u64;
     fn cbm_log(level: c_int, message: Text, ...);
 }
 
@@ -322,7 +277,7 @@ impl Drop for TestConfig {
 /// Whether the properties of a definition mark it as a test.
 pub(super) fn is_test(node: &Node) -> bool {
     // SAFETY: The store row owns its properties.
-    let Some(properties) = (unsafe { optional(node.properties_json) }) else {
+    let Some(properties) = (unsafe { optional(node.properties) }) else {
         return false;
     };
     let properties = Arguments::parse(properties).unwrap_or_default();
@@ -332,8 +287,7 @@ pub(super) fn is_test(node: &Node) -> bool {
     }) || matches!(role.as_deref(), Some("case" | "suite" | "helper"))
 }
 
-/// The same rule for C callers. The test selection of `test_impact.c` may use
-/// it, but nothing in C calls it now.
+/// The same rule for C callers.
 ///
 /// # Safety
 /// `node` is a live store row.
@@ -375,7 +329,7 @@ pub(super) fn generation(store: &Store<'_>) -> Option<CString> {
     let mut text = [0_u8; 96];
     // SAFETY: C writes a terminated string within the buffer.
     let status = unsafe {
-        cbm_store_generation(
+        store_api::generation(
             store.as_ptr(),
             ffi_output::lend_mut(&mut text).cast(),
             text.len(),
@@ -504,6 +458,12 @@ pub(super) fn run(
 pub(super) struct File(NonNull<libc::FILE>);
 
 impl File {
+    pub(super) fn close(self) -> bool {
+        let file = std::mem::ManuallyDrop::new(self);
+        // SAFETY: The guard transfers ownership of this stream to fclose.
+        unsafe { libc::fclose(file.0.as_ptr()) == 0 }
+    }
+
     pub(super) fn open(path: &CStr) -> Option<Self> {
         // SAFETY: C reads both strings and returns a stream this guard owns.
         NonNull::new(unsafe { cbm_fopen(c_str(path), c_str(c"rb")) }).map(Self)
@@ -573,44 +533,4 @@ pub(super) fn may_read(request: &Request<'_>, path: &CStr) -> bool {
 #[cfg(not(feature = "native-engine-test-seams"))]
 pub(super) fn may_read(_: &Request<'_>, _: &CStr) -> bool {
     true
-}
-
-/// Select the tests for the change since `base`, as the JSON of the reply.
-pub(super) fn test_impact(
-    root: &CStr,
-    base: &CStr,
-    config: Option<&CStr>,
-) -> Result<CString, CString> {
-    const LIMIT_MS: u64 = 30 * 60 * 1000;
-    // SAFETY: C returns a terminated path that lives until the next call on
-    // this thread.
-    let cache = unsafe { optional(cbm_resolve_cache_dir()) }.unwrap_or(c"");
-    let work = bounded([cache.to_bytes(), b"/test-impact"].concat(), 4096);
-    // SAFETY: C reads the terminated path.
-    if !unsafe { cbm_mkdir_p(c_str(&work), 0o700) } {
-        return Err(c"test_impact_failed: no private work directory".into());
-    }
-    let mut request = SelectRequest::default();
-    request.repo_root = c_str(root);
-    request.base_ref = c_str(base);
-    request.work_parent = c_str(&work);
-    request.config_path = config.map_or(null(), c_str);
-    // SAFETY: C reads the clock.
-    request.deadline_ms = unsafe { cbm_now_ms() } + LIMIT_MS;
-    // SAFETY: The strings of the request live until the call returns.
-    let (status, result, note) = unsafe { select_tests(&request) };
-    if status != 0 {
-        let colon = if note.is_empty() { "" } else { ": " };
-        let mut text =
-            format!("test_impact_failed: status {status}{colon}").into_bytes();
-        text.extend(note.to_bytes());
-        return Err(bounded(text, 1024));
-    }
-    result
-        .as_ref()
-        .and_then(NativeResult::json)
-        .and_then(|json| {
-            CString::new([b"{\"test_impact\":", json, b"}"].concat()).ok()
-        })
-        .ok_or_else(|| c"test_impact_failed: out of memory".into())
 }

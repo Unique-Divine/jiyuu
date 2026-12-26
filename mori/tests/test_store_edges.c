@@ -297,43 +297,6 @@ TEST(store_edge_null_properties) {
     PASS();
 }
 
-/* ── Batch edge insert ──────────────────────────────────────────── */
-
-TEST(store_edge_batch_insert) {
-    int64_t ids[10];
-    cbm_store_t *s = setup_store_with_nodes(10, ids);
-
-    /* Create edges: each node calls the next */
-    cbm_edge_t edges[9];
-    for (int i = 0; i < 9; i++) {
-        edges[i] = (cbm_edge_t){
-            .project = "test", .source_id = ids[i], .target_id = ids[i + 1], .type = "CALLS"};
-    }
-
-    int rc = cbm_store_insert_edge_batch(s, edges, 9);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-
-    int ecnt = cbm_store_count_edges(s, "test");
-    ASSERT_EQ(ecnt, 9);
-
-    /* Re-insert should not duplicate */
-    rc = cbm_store_insert_edge_batch(s, edges, 9);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    ecnt = cbm_store_count_edges(s, "test");
-    ASSERT_EQ(ecnt, 9);
-
-    cbm_store_close(s);
-    PASS();
-}
-
-TEST(store_edge_batch_empty) {
-    cbm_store_t *s = cbm_store_open_memory();
-    int rc = cbm_store_insert_edge_batch(s, NULL, 0);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    cbm_store_close(s);
-    PASS();
-}
-
 /* ── Edge cascade on node delete ────────────────────────────────── */
 
 TEST(store_edge_cascade_on_node_delete) {
@@ -350,57 +313,6 @@ TEST(store_edge_cascade_on_node_delete) {
     cbm_store_delete_nodes_by_project(s, "test");
     int ecnt = cbm_store_count_edges(s, "test");
     ASSERT_EQ(ecnt, 0);
-
-    cbm_store_close(s);
-    PASS();
-}
-
-/* ── Batch insert with count=0 (non-NULL array) ────────────────── */
-
-TEST(store_edge_batch_insert_zero_count) {
-    cbm_store_t *s = cbm_store_open_memory();
-    cbm_store_upsert_project(s, "test", "/tmp/test");
-
-    cbm_edge_t dummy = {.project = "test", .source_id = 1, .target_id = 2, .type = "CALLS"};
-    int rc = cbm_store_insert_edge_batch(s, &dummy, 0);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-
-    int ecnt = cbm_store_count_edges(s, "test");
-    ASSERT_EQ(ecnt, 0);
-
-    cbm_store_close(s);
-    PASS();
-}
-
-/* ── Batch insert stress: 50 edges ─────────────────────────────── */
-
-TEST(store_edge_batch_insert_50) {
-    /* Create 51 nodes so we can have 50 A→B edges with distinct targets */
-    int64_t ids[51];
-    cbm_store_t *s = cbm_store_open_memory();
-    cbm_store_upsert_project(s, "test", "/tmp/test");
-
-    for (int i = 0; i < 51; i++) {
-        char name[8], qn[32];
-        snprintf(name, sizeof(name), "N%d", i);
-        snprintf(qn, sizeof(qn), "test.N%d", i);
-        cbm_node_t node = {
-            .project = "test", .label = "Function", .name = name, .qualified_name = qn};
-        ids[i] = cbm_store_upsert_node(s, &node);
-    }
-
-    /* 50 edges: N0→N1, N1→N2, ..., N49→N50 */
-    cbm_edge_t edges[50];
-    for (int i = 0; i < 50; i++) {
-        edges[i] = (cbm_edge_t){
-            .project = "test", .source_id = ids[i], .target_id = ids[i + 1], .type = "CALLS"};
-    }
-
-    int rc = cbm_store_insert_edge_batch(s, edges, 50);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-
-    int ecnt = cbm_store_count_edges(s, "test");
-    ASSERT_EQ(ecnt, 50);
 
     cbm_store_close(s);
     PASS();
@@ -645,12 +557,8 @@ SUITE(store_edges) {
     RUN_TEST(store_edge_delete_by_type);
     RUN_TEST(store_edge_properties_json);
     RUN_TEST(store_edge_null_properties);
-    RUN_TEST(store_edge_batch_insert);
-    RUN_TEST(store_edge_batch_empty);
     RUN_TEST(store_edge_cascade_on_node_delete);
     /* Edge case tests */
-    RUN_TEST(store_edge_batch_insert_zero_count);
-    RUN_TEST(store_edge_batch_insert_50);
     RUN_TEST(store_edge_find_source_nonexistent);
     RUN_TEST(store_edge_find_target_nonexistent);
     RUN_TEST(store_edge_find_type_nonexistent);

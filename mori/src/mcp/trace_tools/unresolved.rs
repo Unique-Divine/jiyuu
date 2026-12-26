@@ -90,7 +90,7 @@ fn is_open(
     callers: &HashMap<&CStr, &Node>,
     row: &CoverageRow,
 ) -> bool {
-    let Some(sites) = sites(row.detail_text()) else {
+    let Some(sites) = sites(row.detail()) else {
         return true;
     };
     sites.iter().any(|site| {
@@ -107,7 +107,7 @@ fn is_open(
             return false;
         };
         let line = site.get("line").and_then(integer).unwrap_or(0) as c_int;
-        node.path() == row.file()
+        node.path() == row.path()
             && (line <= 0 || (node.start_line..=node.end_line).contains(&line))
             && can_target_project(graph, site.string("leaf").as_deref())
     })

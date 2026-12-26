@@ -104,7 +104,7 @@ impl Search<'_> {
             }
             head += 1;
             for edge in edges.iter() {
-                if seen.contains(&edge.source_id) {
+                if seen.contains(&edge.source) {
                     continue;
                 }
                 if self.budget == 0 {
@@ -112,8 +112,8 @@ impl Search<'_> {
                     return;
                 }
                 self.budget -= 1;
-                seen.insert(edge.source_id);
-                self.visit(contract, edge.source_id, &mut frontier);
+                seen.insert(edge.source);
+                self.visit(contract, edge.source, &mut frontier);
             }
         }
     }
@@ -145,7 +145,7 @@ impl Search<'_> {
             return false;
         }
         calls.iter().any(|call| {
-            self.traced.contains(&call.source_id)
+            self.traced.contains(&call.source)
                 && edge_text::dispatches(
                     Arguments::parse(call.properties())
                         .unwrap_or_default()

@@ -1,5 +1,6 @@
 //! Tool query_graph: one Cypher query, shown a page at a time.
 
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::RwLock;
 use std::{ptr, slice};
@@ -117,7 +118,7 @@ fn generation(store: &Store<'_>) -> Option<CString> {
     ffi_output::bytes(&buffer);
     // SAFETY: C writes a terminated string within the buffer.
     let status = unsafe {
-        cbm_store_generation(
+        store_api::generation(
             store.as_ptr(),
             buffer.as_mut_ptr().cast(),
             buffer.len(),
@@ -133,7 +134,7 @@ fn shadow_project(project: &CStr) -> CString {
     ffi_output::bytes(&buffer);
     // SAFETY: C writes a terminated string within the buffer.
     unsafe {
-        cbm_store_coverage_shadow_project(
+        store_api::coverage_shadow_project(
             buffer.as_mut_ptr().cast(),
             buffer.len(),
             c_str(project),
@@ -204,7 +205,7 @@ type Evaluate = unsafe extern "C" fn(
     *const Sink,
 ) -> c_int;
 
-// Keep in sync with the graph query ABI assertions in mcp.c.
+// Keep in sync with the graph query ABI assertions in tests/test_mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{offset_of, size_of};
@@ -718,16 +719,6 @@ impl Page<'_> {
 }
 
 unsafe extern "C" {
-    fn cbm_store_generation(
-        store: *mut c_void,
-        buffer: *mut c_char,
-        size: usize,
-    ) -> c_int;
-    fn cbm_store_coverage_shadow_project(
-        buffer: *mut c_char,
-        size: usize,
-        project: *const c_char,
-    );
     fn cbm_mcp_read_request_cancelled(server: *mut c_void) -> bool;
     fn cbm_runtime_getenv(name: *const c_char) -> *const c_char;
     fn cbm_cypher_budget_start(

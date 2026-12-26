@@ -18,7 +18,7 @@ use crate::request::{
 const SYSTEM_STRUCTURE: &CStr = c"system_structure";
 const CYCLES: &CStr = c"cycles";
 
-/// The aspects schema enum in mcp.c lists the same names for clients.
+/// The aspects schema enum in the registry lists the same names for clients.
 const VALID_ASPECTS: [&CStr; 15] = [
     c"all",
     c"overview",
@@ -224,7 +224,7 @@ fn architecture(request: &Request<'_>) -> Reply {
     let empty = report.is_json();
     let counted = |row| -> [Cell<'_>; 2] {
         let row: &native::CountRow = row;
-        [row.name.cell(), Cell::Int(row.count)]
+        [Cell::Text(row.name()), Cell::Int(row.count)]
     };
     let labels = schema.node_labels();
     if aspects.wanted(c"structure") && (empty || !labels.is_empty()) {
@@ -235,7 +235,7 @@ fn architecture(request: &Request<'_>) -> Reply {
         report.table(c"edge_types", [c"type", c"count"], types, counted);
     }
     if aspects.wanted(c"routes") {
-        report.patterns(schema.patterns());
+        report.patterns(&schema.patterns());
     }
     found.report(&mut report);
 
@@ -244,7 +244,7 @@ fn architecture(request: &Request<'_>) -> Reply {
         .filter_map(|name| {
             types
                 .iter()
-                .find(|row| row.name.get() == *name)
+                .find(|row| row.name() == *name)
                 .map(|row| (*name, row.count))
         })
         .collect();
@@ -264,7 +264,7 @@ fn architecture(request: &Request<'_>) -> Reply {
 /// # Safety
 /// The dispatcher passes its live server and a terminated argument string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_get_architecture(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_get_architecture(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {

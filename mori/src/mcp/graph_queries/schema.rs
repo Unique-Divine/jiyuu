@@ -63,8 +63,7 @@ fn render(store: &Store<'_>, project: &CStr, options: &Options) -> Json {
     let nodes = schema.node_labels().iter().map(|row| (false, row));
     let edges = schema.edge_types().iter().map(|row| (true, row));
     let mut records: Vec<(bool, &CountRow)> = nodes.chain(edges).collect();
-    records
-        .sort_by_key(|(edge, row)| (*edge, Reverse(row.count), row.name.get()));
+    records.sort_by_key(|(edge, row)| (*edge, Reverse(row.count), row.name()));
 
     let total = records.len();
     let start = (options.offset as usize).min(total);
@@ -82,11 +81,11 @@ fn render(store: &Store<'_>, project: &CStr, options: &Options) -> Json {
             }
             json.open(b'{');
             json.key(name);
-            json.text(row.name.get());
+            json.text(row.name());
             json.key(c"count");
             json.int(row.count);
             if full {
-                let keys = row.properties().iter().map(|key| key.get());
+                let keys = row.properties();
                 json.key(c"properties");
                 json.texts(keys.filter(|key| edges || !is_internal(key)));
             }
@@ -113,7 +112,7 @@ pub(super) fn is_internal(property: &CStr) -> bool {
     matches!(property.to_bytes(), b"fp" | b"sp" | b"bt")
 }
 
-// Keep in sync with the graph query ABI assertions in mcp.c.
+// Keep in sync with the graph query ABI assertions in tests/test_mcp.c.
 const _: () = assert!(std::mem::size_of::<Options>() == 12);
 
 unsafe extern "C" {

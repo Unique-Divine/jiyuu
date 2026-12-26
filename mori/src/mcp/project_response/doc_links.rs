@@ -1,7 +1,8 @@
 //! The doc-comment references in index_status: how many resolved, why the
 //! others did not, and a sample of those.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use crate::store_api;
+use std::ffi::{CStr, c_char, c_int};
 use std::{ptr, slice};
 
 use serde::Serialize;
@@ -18,31 +19,11 @@ const LOOKAHEAD: usize = 3;
 /// CBM_DOCLINK_REASON_COUNT in doc_links.h.
 const REASONS: c_int = 8;
 
-/// `cbm_doc_link_reason_count_t`.
-#[repr(C)]
-struct ReasonCount {
-    reason: *const c_char,
-    count: c_int,
-}
+use crate::store_doc_links_ffi::Reason as ReasonCount;
 
-/// `cbm_doc_link_preview_text_t`: the start of a stored text, which can hold
-/// any byte.
-#[repr(C)]
-struct PreviewText {
-    text: *const c_char,
-    length: usize,
-    original_bytes: u64,
-}
+use crate::doc_links_preview::PreviewText;
 
-/// `cbm_doc_link_preview_row_t`.
-#[repr(C)]
-struct PreviewRow {
-    path: PreviewText,
-    line: c_int,
-    syntax: PreviewText,
-    raw: PreviewText,
-    reason: PreviewText,
-}
+use crate::doc_links_preview::PreviewRow;
 
 #[derive(Debug, PartialEq)]
 struct Preview {
@@ -153,7 +134,7 @@ fn reasons(
     // SAFETY: The store is live. C allocates both lists, which are released
     // after the reasons are copied.
     unsafe {
-        let status = cbm_store_doc_links_summary(
+        let status = store_api::doc_links_summary(
             store.as_ptr(),
             c_str(project),
             &mut rows,
@@ -170,8 +151,8 @@ fn reasons(
                 (reason.to_string_lossy().into_owned(), row.count.into())
             })
             .collect();
-        cbm_store_free_doc_link_reasons(rows, count);
-        cbm_store_free_doc_links(samples, sample_count);
+        store_api::free_doc_link_reasons(rows, count);
+        store_api::free_doc_links(samples, sample_count);
         (copy, present, status == OK)
     }
 }
@@ -201,7 +182,7 @@ fn samples(
     // SAFETY: The store is live. C allocates the rows, which are released
     // after the previews are made.
     unsafe {
-        let status = cbm_store_doc_links_preview(
+        let status = store_api::doc_links_preview(
             store.as_ptr(),
             c_str(project),
             &mut rows,
@@ -211,7 +192,7 @@ fn samples(
         let samples = (status == OK && present == table_present)
             .then(|| previews(view(rows, count)))
             .flatten();
-        cbm_store_free_doc_link_previews(rows, count);
+        store_api::free_doc_link_previews(rows, count);
         samples
     }
 }
@@ -222,7 +203,7 @@ unsafe fn previews(rows: &[PreviewRow]) -> Option<Samples> {
     let mut samples = Vec::new();
     let mut shortened = Vec::new();
     // A row without a path marks a failure of the whole layer.
-    for row in rows.iter().filter(|row| row.path.original_bytes != 0) {
+    for row in rows.iter().filter(|row| row.rel_path.original_bytes != 0) {
         let sample_index = samples.len();
         let mut show = |field, source: &PreviewText, budget| {
             if source.text.is_null()
@@ -250,7 +231,7 @@ unsafe fn previews(rows: &[PreviewRow]) -> Option<Samples> {
             Some(preview.text)
         };
         samples.push(Sample {
-            rel_path: show("rel_path", &row.path, LONG_FIELD)?,
+            rel_path: show("rel_path", &row.rel_path, LONG_FIELD)?,
             line: row.line,
             syntax: show("syntax", &row.syntax, SHORT_FIELD)?,
             raw: show("raw", &row.raw, LONG_FIELD)?,
@@ -277,7 +258,7 @@ pub(super) fn read(
 ) -> DocLinks {
     // SAFETY: The store is live.
     let mentions = unsafe {
-        cbm_store_count_edges_by_type(
+        store_api::count_edges_by_type(
             store.as_ptr(),
             c_str(project),
             c_str(c"MENTIONS"),
@@ -379,41 +360,9 @@ mod seam {
     }
 }
 
-// Keep in sync with the assertions in mcp_project_tools.c.
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    assert!(size_of::<ReasonCount>() == 16);
-    assert!(size_of::<PreviewRow>() == 104);
-};
-
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_doclink_reason_name(reason: c_int) -> *const c_char;
-    fn cbm_store_count_edges_by_type(
-        store: *mut c_void,
-        project: *const c_char,
-        edge_type: *const c_char,
-    ) -> c_int;
-    fn cbm_store_doc_links_summary(
-        store: *mut c_void,
-        project: *const c_char,
-        reasons: *mut *mut ReasonCount,
-        reason_count: *mut c_int,
-        samples: *mut *mut c_void,
-        sample_count: *mut c_int,
-        sample_limit: c_int,
-        present: *mut bool,
-    ) -> c_int;
-    fn cbm_store_doc_links_preview(
-        store: *mut c_void,
-        project: *const c_char,
-        rows: *mut *mut PreviewRow,
-        count: *mut c_int,
-        present: *mut bool,
-    ) -> c_int;
-    fn cbm_store_free_doc_link_reasons(rows: *mut ReasonCount, count: c_int);
-    fn cbm_store_free_doc_links(rows: *mut c_void, count: c_int);
-    fn cbm_store_free_doc_link_previews(rows: *mut PreviewRow, count: c_int);
 }
 
 #[cfg(test)]

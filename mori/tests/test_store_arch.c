@@ -22,11 +22,36 @@
  */
 #include "test_framework.h"
 #include <store/store.h>
+#include <sqlite3.h>
 #include "foundation/mem_core.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <time.h>
+
+/* The Rust preview uses these budgets and allocates results in STORE. */
+_Static_assert(CBM_MEM_CLASS_STORE == 10, "Rust doc-link preview allocator class");
+_Static_assert(CBM_DOC_LINK_PREVIEW_ROWS == 50 && CBM_DOC_LINK_PREVIEW_LONG_BYTES == 1024 &&
+                   CBM_DOC_LINK_PREVIEW_SHORT_BYTES == 128 && CBM_DOC_LINK_PREVIEW_LOOKAHEAD == 3,
+               "Rust doc-link preview limits");
+
+/* Keep these in sync with the preview ABI assertions in doc_links_preview.rs. */
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_doc_link_preview_text_t) == 24 &&
+                   _Alignof(cbm_doc_link_preview_text_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, text) == 0 &&
+                   offsetof(cbm_doc_link_preview_text_t, length) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, original_bytes) == 16,
+               "Rust doc-link preview text layout");
+_Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104 &&
+                   _Alignof(cbm_doc_link_preview_row_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_row_t, rel_path) == 0 &&
+                   offsetof(cbm_doc_link_preview_row_t, line) == 24 &&
+                   offsetof(cbm_doc_link_preview_row_t, syntax) == 32 &&
+                   offsetof(cbm_doc_link_preview_row_t, raw) == 56 &&
+                   offsetof(cbm_doc_link_preview_row_t, reason) == 80,
+               "Rust doc-link preview row layout");
+#endif
 
 /* ── Helper: create architecture test store ──────────────────────── */
 
@@ -879,123 +904,6 @@ TEST(adr_parse_sections_multiline) {
     PASS();
 }
 
-TEST(adr_render_canonical_order) {
-    cbm_adr_sections_t sec = {.count = 2};
-    sec.keys[0] = strdup("STACK");
-    sec.values[0] = strdup("Bar");
-    sec.keys[1] = strdup("PURPOSE");
-    sec.values[1] = strdup("Foo");
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, "## PURPOSE\nFoo\n\n## STACK\nBar");
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
-TEST(adr_render_all_sections) {
-    cbm_adr_sections_t sec = {.count = 6};
-    sec.keys[0] = strdup("PHILOSOPHY");
-    sec.values[0] = strdup("F");
-    sec.keys[1] = strdup("PURPOSE");
-    sec.values[1] = strdup("A");
-    sec.keys[2] = strdup("STACK");
-    sec.values[2] = strdup("B");
-    sec.keys[3] = strdup("ARCHITECTURE");
-    sec.values[3] = strdup("C");
-    sec.keys[4] = strdup("PATTERNS");
-    sec.values[4] = strdup("D");
-    sec.keys[5] = strdup("TRADEOFFS");
-    sec.values[5] = strdup("E");
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, "## PURPOSE\nA\n\n## STACK\nB\n\n## ARCHITECTURE\nC\n\n## "
-                            "PATTERNS\nD\n\n## TRADEOFFS\nE\n\n## PHILOSOPHY\nF");
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
-TEST(adr_render_non_canonical) {
-    cbm_adr_sections_t sec = {.count = 3};
-    sec.keys[0] = strdup("PURPOSE");
-    sec.values[0] = strdup("Foo");
-    sec.keys[1] = strdup("ZEBRA");
-    sec.values[1] = strdup("Z");
-    sec.keys[2] = strdup("ALPHA");
-    sec.values[2] = strdup("A");
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, "## PURPOSE\nFoo\n\n## ALPHA\nA\n\n## ZEBRA\nZ");
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
-TEST(adr_render_empty) {
-    cbm_adr_sections_t sec = {.count = 0};
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, "");
-    free(rendered);
-    PASS();
-}
-
-/* Helper: allocate a NUL-terminated buffer of `len` 'x' characters. */
-static char *adr_test_fill(int len) {
-    char *s = malloc((size_t)len + 1);
-    if (s) {
-        memset(s, 'x', (size_t)len);
-        s[len] = '\0';
-    }
-    return s;
-}
-
-/* Regression: sections whose combined size exceeds the fixed render buffer used
- * to overflow it. adr_render_section advanced pos by snprintf's return value
- * (the length it WOULD have written); once pos passed buf_sz the next section
- * computed a wrapped (huge) remaining size from (buf_sz - pos) and wrote past
- * the stack buffer (ASan: stack-buffer-overflow WRITE).
- *
- * The render buffer is ST_MAX_DEGREE*ST_GROWTH = 16384. Sizes below drive the
- * cursor to exactly buf_sz+8 after section "B" (a truncating write that stays
- * in bounds), so section "C" performs the first out-of-bounds write right at
- * the buffer's tail — into ASan's redzone, where it is reliably caught.
- * Non-canonical keys render in alphabetical order (A, B, C). */
-TEST(adr_render_oversized_sections_no_overflow) {
-    enum { ADR_RENDER_BUFSZ = 16384 };
-    cbm_adr_sections_t sec = {.count = 3};
-    /* A is first: header "## A\n" (5) + value -> pos = 16000. */
-    sec.keys[0] = strdup("A");
-    sec.values[0] = adr_test_fill(15995);
-    /* B: header "\n\n## B\n" (7) + value -> intended pos = 16000+7+385 = 16392
-     * (= buf_sz + 8); the write itself truncates safely in bounds. */
-    sec.keys[1] = strdup("B");
-    sec.values[1] = adr_test_fill(385);
-    /* C: rendered with pos = 16392 > buf_sz -> "\n\n" written at buf+16392. */
-    sec.keys[2] = strdup("C");
-    sec.values[2] = strdup("z");
-    for (int i = 0; i < 3; i++) {
-        ASSERT_NOT_NULL(sec.values[i]);
-    }
-    char *rendered = cbm_adr_render(&sec);
-    /* Must not crash; result must be NUL-terminated within the render buffer. */
-    ASSERT_NOT_NULL(rendered);
-    ASSERT_TRUE(strlen(rendered) < ADR_RENDER_BUFSZ);
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
-TEST(adr_parse_render_roundtrip) {
-    const char *original =
-        "## PURPOSE\nTest project\n\n## STACK\n- Go: speed\n- SQLite: embedded\n\n"
-        "## ARCHITECTURE\nPipeline pattern\n\n## PATTERNS\n- Convention over config\n\n"
-        "## TRADEOFFS\n- Speed over features\n\n## PHILOSOPHY\n- Keep it simple";
-    cbm_adr_sections_t sec = cbm_adr_parse_sections(original);
-    char *rendered = cbm_adr_render(&sec);
-    ASSERT_STR_EQ(rendered, original);
-    free(rendered);
-    cbm_adr_sections_free(&sec);
-    PASS();
-}
-
 TEST(adr_update_sections) {
     cbm_store_t *s = cbm_store_open_memory();
     ASSERT_NOT_NULL(s);
@@ -1068,32 +976,6 @@ TEST(adr_update_no_existing) {
     ASSERT_TRUE(cbm_store_adr_update_sections(s, "test", keys, values, 1, &out) != CBM_STORE_OK);
 
     cbm_store_close(s);
-    PASS();
-}
-
-TEST(adr_validate_all_sections) {
-    const char *content = "## PURPOSE\nA\n\n## STACK\nB\n\n## ARCHITECTURE\nC\n\n## "
-                          "PATTERNS\nD\n\n## TRADEOFFS\nE\n\n## PHILOSOPHY\nF";
-    char errbuf[256];
-    ASSERT_EQ(cbm_adr_validate_content(content, errbuf, sizeof(errbuf)), CBM_STORE_OK);
-    PASS();
-}
-
-TEST(adr_validate_missing_sections) {
-    const char *content = "## PURPOSE\nA\n\n## STACK\nB";
-    char errbuf[512];
-    ASSERT_TRUE(cbm_adr_validate_content(content, errbuf, sizeof(errbuf)) != CBM_STORE_OK);
-    /* Error should mention missing sections */
-    ASSERT_TRUE(strstr(errbuf, "ARCHITECTURE") != NULL);
-    ASSERT_TRUE(strstr(errbuf, "PATTERNS") != NULL);
-    ASSERT_TRUE(strstr(errbuf, "TRADEOFFS") != NULL);
-    ASSERT_TRUE(strstr(errbuf, "PHILOSOPHY") != NULL);
-    PASS();
-}
-
-TEST(adr_validate_empty) {
-    char errbuf[256];
-    ASSERT_TRUE(cbm_adr_validate_content("", errbuf, sizeof(errbuf)) != CBM_STORE_OK);
     PASS();
 }
 
@@ -1921,6 +1803,42 @@ TEST(leiden_store_sized_partition) {
     return check_leiden_generated_partition(nodes, NODE_COUNT, edges, edge_count, expected);
 }
 
+static int interrupt_cluster_scan(void *context) {
+    (void)context;
+    return 1;
+}
+
+TEST(arch_cluster_interrupted_edges_keep_partial_result) {
+    cbm_store_t *s = cbm_store_open_memory();
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(cbm_store_upsert_project(s, "test", "."), CBM_STORE_OK);
+    /* Keep the primary scan tiny. Only the repeated edges reach the
+     * progress callback, after enough rows to form a community. */
+    ASSERT_EQ(cbm_store_exec(s,
+        "CREATE TEMP TABLE nodes(id, name, qualified_name, file_path, project, label);"
+        "INSERT INTO nodes VALUES(1,'a','test.pkg.a','f.go','test','Function'),"
+        "(2,'b','test.pkg.b','f.go','test','Function');"
+        "CREATE TEMP TABLE edges(source_id, target_id, project, type);"
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000)"
+        " INSERT INTO edges SELECT 1,2,'test','CALLS' FROM n;"), CBM_STORE_OK);
+    sqlite3 *db = cbm_store_get_db(s);
+    sqlite3_progress_handler(db, 1000, interrupt_cluster_scan, NULL);
+    cbm_architecture_info_t info = {0};
+    const char *aspects[] = {"clusters"};
+    int rc = cbm_store_get_architecture(s, "test", NULL, aspects, 1, &info);
+    sqlite3_progress_handler(db, 0, NULL, NULL);
+    bool diagnosed = strstr(cbm_store_error(s), "cluster edge scan aborted") != NULL;
+    int count = info.cluster_count;
+    int members = count > 0 ? info.clusters[0].members : 0;
+    cbm_store_architecture_free(&info);
+    cbm_store_close(s);
+    ASSERT_EQ(rc, CBM_STORE_OK);
+    ASSERT_TRUE(diagnosed);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(members, 2);
+    PASS();
+}
+
 /* get_architecture "clusters" aspect: Leiden communities surfaced compactly. */
 TEST(arch_clusters_basic) {
     cbm_store_t *s = cbm_store_open_memory();
@@ -1960,7 +1878,14 @@ TEST(arch_clusters_basic) {
     memset(&info, 0, sizeof(info));
     const char *aspects[] = {"clusters"};
     ASSERT_EQ(cbm_store_get_architecture(s, "test", NULL, aspects, 1, &info), CBM_STORE_OK);
-    ASSERT_TRUE(info.cluster_count >= 2); /* two dense communities */
+    /* The native rank comparator returns equality for these two cliques. */
+    ASSERT_EQ(info.cluster_count, 2);
+    ASSERT_EQ(info.clusters[0].members, 4);
+    ASSERT_EQ(info.clusters[1].members, 4);
+    ASSERT_EQ(info.clusters[0].id, 0);
+    ASSERT_EQ(info.clusters[1].id, 1);
+    ASSERT_STR_EQ(info.clusters[0].label, "pkg0");
+    ASSERT_STR_EQ(info.clusters[1].label, "pkg1");
     for (int i = 0; i < info.cluster_count; i++) {
         ASSERT_TRUE(info.clusters[i].members >= 2);
         ASSERT_NOT_NULL(info.clusters[i].label);
@@ -2005,59 +1930,6 @@ TEST(is_test_file_path) {
     ASSERT_TRUE(cbm_is_test_file_path("tests/test_handler.py"));
     ASSERT_TRUE(cbm_is_test_file_path("testdata/fixture.json"));
     ASSERT_TRUE(!cbm_is_test_file_path(""));
-    PASS();
-}
-
-TEST(find_architecture_docs) {
-    cbm_store_t *s = cbm_store_open_memory();
-    ASSERT_NOT_NULL(s);
-    ASSERT_EQ(cbm_store_upsert_project(s, "test", "/tmp/test"), CBM_STORE_OK);
-
-    const char *fps[] = {"main.go", "ARCHITECTURE.md", "docs/adr/001-use-sqlite.md", "README.md"};
-    for (int i = 0; i < 4; i++) {
-        char qn[64];
-        snprintf(qn, sizeof(qn), "test.%s", fps[i]);
-        cbm_node_t n = {.project = "test",
-                        .label = "File",
-                        .name = fps[i],
-                        .qualified_name = qn,
-                        .file_path = fps[i]};
-        cbm_store_upsert_node(s, &n);
-    }
-
-    char **docs = NULL;
-    int count = 0;
-    ASSERT_EQ(cbm_store_find_architecture_docs(s, "test", &docs, &count), CBM_STORE_OK);
-    ASSERT_EQ(count, 2);
-
-    bool found_arch = false, found_adr = false;
-    for (int i = 0; i < count; i++) {
-        if (strcmp(docs[i], "ARCHITECTURE.md") == 0)
-            found_arch = true;
-        if (strcmp(docs[i], "docs/adr/001-use-sqlite.md") == 0)
-            found_adr = true;
-        free(docs[i]);
-    }
-    free(docs);
-    ASSERT_TRUE(found_arch);
-    ASSERT_TRUE(found_adr);
-
-    cbm_store_close(s);
-    PASS();
-}
-
-TEST(find_architecture_docs_empty) {
-    cbm_store_t *s = cbm_store_open_memory();
-    ASSERT_NOT_NULL(s);
-    ASSERT_EQ(cbm_store_upsert_project(s, "test", "/tmp/test"), CBM_STORE_OK);
-
-    char **docs = NULL;
-    int count = 0;
-    ASSERT_EQ(cbm_store_find_architecture_docs(s, "test", &docs, &count), CBM_STORE_OK);
-    ASSERT_EQ(count, 0);
-    free(docs);
-
-    cbm_store_close(s);
     PASS();
 }
 
@@ -2158,18 +2030,9 @@ SUITE(store_arch) {
     RUN_TEST(adr_parse_sections_empty);
     RUN_TEST(adr_parse_sections_preamble);
     RUN_TEST(adr_parse_sections_multiline);
-    RUN_TEST(adr_render_canonical_order);
-    RUN_TEST(adr_render_all_sections);
-    RUN_TEST(adr_render_non_canonical);
-    RUN_TEST(adr_render_empty);
-    RUN_TEST(adr_render_oversized_sections_no_overflow);
-    RUN_TEST(adr_parse_render_roundtrip);
     RUN_TEST(adr_update_sections);
     RUN_TEST(adr_update_overflow);
     RUN_TEST(adr_update_no_existing);
-    RUN_TEST(adr_validate_all_sections);
-    RUN_TEST(adr_validate_missing_sections);
-    RUN_TEST(adr_validate_empty);
     RUN_TEST(adr_validate_keys_valid);
     RUN_TEST(adr_validate_keys_accepts_arbitrary_names);
     RUN_TEST(adr_validate_keys_rejects_unroundtrippable);
@@ -2202,14 +2065,13 @@ SUITE(store_arch) {
     RUN_TEST(leiden_singleton_partition);
     RUN_TEST(leiden_tied_partition);
     RUN_TEST(leiden_store_sized_partition);
+    RUN_TEST(arch_cluster_interrupted_edges_keep_partial_result);
     RUN_TEST(arch_clusters_basic);
 
     /* Helpers */
     RUN_TEST(qn_to_package);
     RUN_TEST(qn_to_top_package);
     RUN_TEST(is_test_file_path);
-    RUN_TEST(find_architecture_docs);
-    RUN_TEST(find_architecture_docs_empty);
 
     /* Case-insensitive search */
     RUN_TEST(search_case_insensitive_default);

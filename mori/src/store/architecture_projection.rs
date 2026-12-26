@@ -1,5 +1,11 @@
 //! Stable architecture grouping and result selection for the native projection.
 
+#[path = "projection/mod.rs"]
+mod projection;
+pub(crate) use projection::{
+    Options as ProjectionOptions, cbm_store_architecture_projection,
+};
+
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -32,6 +38,7 @@ const HANDLES: c_int = 19;
 
 // These layouts mirror store/architecture_projection_ffi.h.
 #[repr(C)]
+#[derive(Default)]
 struct Node {
     id: i64,
     name: *const c_char,

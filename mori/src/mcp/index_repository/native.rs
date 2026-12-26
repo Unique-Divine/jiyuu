@@ -1,11 +1,15 @@
 //! The C that index_repository calls, and owners for what it returns.
 
+use crate::index_supervision::worker::native::{
+    cbm_index_spawn_worker_with_policy_log_cancel, cbm_index_worker_now_ms,
+    cbm_index_worker_result_free,
+};
+use crate::store_api;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_uint, c_void};
 use std::path::PathBuf;
 use std::{env, ptr};
 
 use crate::ffi_output::{c_str, lend, lend_mut};
-use crate::project_listing::native::NativeRecord;
 use crate::request::{Owned, Reply, optional};
 
 pub(super) const PATH_CAPACITY: usize = 1024;
@@ -15,8 +19,6 @@ pub(super) const ERROR_CAPACITY: usize = 1024;
 const STORE_OK: c_int = 0;
 const PATH_INFO_OK: c_int = 0;
 const MKDIR_FOLLOW_OWNED: c_uint = 1;
-const RECORD_OK: c_int = 1;
-const RECORD_OUT_OF_MEMORY: c_int = -1;
 
 type Text = *const c_char;
 type Executor =
@@ -29,22 +31,23 @@ pub(super) type PublishGate = unsafe extern "C" fn(*mut c_void) -> bool;
 
 /// `cbm_mcp_index_host_t`: what the server lends to one index request.
 #[repr(C)]
-struct NativeHost {
-    session_root: Text,
-    allowed_root: Text,
-    config: *mut c_void,
-    executor: Option<Executor>,
-    executor_context: *mut c_void,
-    status: Option<StatusProvider>,
-    status_context: *mut c_void,
-    named_owner: Option<NamedOwner>,
-    named_owner_context: *mut c_void,
-    log: Option<LogLine>,
-    log_context: *mut c_void,
+#[derive(Default)]
+pub(crate) struct NativeHost {
+    pub(crate) session_root: Text,
+    pub(crate) allowed_root: Text,
+    pub(crate) config: *mut c_void,
+    pub(crate) executor: Option<Executor>,
+    pub(crate) executor_context: *mut c_void,
+    pub(crate) status: Option<StatusProvider>,
+    pub(crate) status_context: *mut c_void,
+    pub(crate) named_owner: Option<NamedOwner>,
+    pub(crate) named_owner_context: *mut c_void,
+    pub(crate) log: Option<LogLine>,
+    pub(crate) log_context: *mut c_void,
     /// An `atomic_int` that is not zero once the request is cancelled.
-    cancelled: *mut c_void,
+    pub(crate) cancelled: *mut c_void,
     /// The session chose its boundary, even if it chose to have none.
-    has_policy: bool,
+    pub(crate) has_policy: bool,
 }
 
 /// The server and its session. A watcher index has no server.
@@ -57,13 +60,14 @@ impl Host {
     /// # Safety
     /// `server` is NULL or outlives the host.
     pub(super) unsafe fn read(server: *mut c_void) -> Self {
-        // SAFETY: Zero is a valid empty value of every field, and C fills them
-        // from the live server. It accepts NULL.
-        unsafe {
-            let mut native: NativeHost = std::mem::zeroed();
-            cbm_mcp_read_index_host(server, lend_mut(&mut native));
-            Self { server, native }
-        }
+        // SAFETY: The server outlives the host and all borrowed callbacks.
+        let native =
+            unsafe { server.cast::<crate::mcp_server::Server>().as_ref() }
+                .map_or_else(
+                    NativeHost::default,
+                    crate::mcp_server::Server::host,
+                );
+        Self { server, native }
     }
 
     /// The root against which a relative path resolves.
@@ -225,13 +229,16 @@ impl Host {
         let status = unsafe {
             cbm_index_spawn_worker_with_policy_log_cancel(
                 c_str(args),
-                lend(policy),
+                Some(policy),
                 false,
                 path(marker),
                 path(quarantine),
                 self.native.log,
                 self.native.log_context,
-                self.native.cancelled,
+                self.native
+                    .cancelled
+                    .cast::<std::sync::atomic::AtomicI32>()
+                    .as_ref(),
                 started_ms,
                 lend_mut(&mut *worker.0),
             )
@@ -247,9 +254,7 @@ impl Host {
         unsafe {
             cbm_pipeline_lock();
             cbm_pipeline_bind_cancel_flag(pipeline.0, self.native.cancelled);
-            cbm_mcp_set_active_pipeline(self.server, pipeline.0);
             let status = cbm_pipeline_run(pipeline.0);
-            cbm_mcp_set_active_pipeline(self.server, ptr::null_mut());
             cbm_pipeline_unlock();
             status
         }
@@ -279,19 +284,9 @@ impl Buffer {
     }
 }
 
-/// Whether one resource has a limit, and which.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Limit {
-    enabled: bool,
-    value: u64,
-}
-
-/// `cbm_index_resource_policy_t`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(super) struct Policy([Limit; 4]);
-
+pub(super) use crate::index_supervision::worker::{
+    Policy, Violation, WorkerResult,
+};
 impl Policy {
     /// The policy in which `value` gives the text of every key.
     pub(super) fn parse(
@@ -337,7 +332,7 @@ impl Policy {
             .collect()
     }
 
-    pub(super) fn limits_workers(&self) -> bool {
+    pub(crate) fn limits_workers(&self) -> bool {
         // SAFETY: C reads the live policy.
         unsafe { cbm_index_policy_worker_enabled(lend(self)) }
     }
@@ -349,15 +344,6 @@ pub(super) fn policy_keys() -> impl Iterator<Item = &'static CStr> {
         (0..cbm_index_policy_key_count())
             .map(|index| CStr::from_ptr(cbm_index_policy_key_at(index)))
     }
-}
-
-/// `cbm_index_resource_violation_t`. Resource 0 is none.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(super) struct Violation {
-    pub(super) resource: c_int,
-    pub(super) observed: u64,
-    pub(super) limit: u64,
 }
 
 impl Violation {
@@ -387,26 +373,6 @@ pub(super) const SPAWN_FAILED: c_int = 5;
 pub(super) fn outcome_name(outcome: c_int) -> &'static CStr {
     // SAFETY: C returns a static string for every value.
     unsafe { CStr::from_ptr(cbm_proc_outcome_str(outcome)) }
-}
-
-/// `cbm_index_worker_result_t`.
-#[repr(C)]
-pub(super) struct WorkerResult {
-    pub(super) outcome: c_int,
-    exit_code: c_int,
-    term_signal: c_int,
-    pub(super) cancellation_requested: bool,
-    forced: bool,
-    pub(super) tree_quiesced: bool,
-    pub(super) supervision_failed: bool,
-    pub(super) response_missing: bool,
-    last_phase: [c_char; 128],
-    worker_log: [c_char; 4096],
-    response_rejected: bool,
-    pub(super) violation: Violation,
-    pub(super) resource_probe_failed: bool,
-    pub(super) publication_committed: bool,
-    pub(super) response: *mut c_char,
 }
 
 impl WorkerResult {
@@ -445,8 +411,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // SAFETY: C allocated what the result holds.
-        unsafe { cbm_index_worker_result_free(lend_mut(&mut *self.0)) };
+        // SAFETY: The worker transferred ownership of the result to us.
+        unsafe { cbm_index_worker_result_free(Some(&mut *self.0)) };
     }
 }
 
@@ -656,21 +622,21 @@ pub(super) fn counts(store: *mut c_void, project: &CStr) -> (c_int, c_int) {
     // SAFETY: The caller holds the live store.
     unsafe {
         (
-            cbm_store_count_nodes(store, c_str(project)),
-            cbm_store_count_edges(store, c_str(project)),
+            store_api::count_nodes(store, c_str(project)),
+            store_api::count_edges(store, c_str(project)),
         )
     }
 }
 
 pub(super) fn checkpoint(store: *mut c_void) {
     // SAFETY: The caller holds the live store.
-    unsafe { cbm_store_checkpoint(store) };
+    unsafe { store_api::checkpoint(store) };
 }
 
 /// Whether files changed while the run that made this index read them.
 pub(super) fn inputs_moved(store: *mut c_void, project: &CStr) -> bool {
     // SAFETY: The caller holds the live store.
-    unsafe { cbm_store_inputs_moved(store, c_str(project)) }
+    unsafe { store_api::inputs_moved(store, c_str(project)) }
 }
 
 /// How many files the index of `project` has.
@@ -683,14 +649,14 @@ pub(super) fn indexed_files(
     // SAFETY: The caller holds the live store. C returns rows that it also
     // releases.
     unsafe {
-        let status = cbm_store_get_file_hashes(
+        let status = store_api::get_file_hashes(
             store,
             c_str(project),
             &mut hashes,
             &mut count,
         );
         (status == STORE_OK).then(|| {
-            cbm_store_free_file_hashes(hashes, count);
+            store_api::free_file_hashes(hashes, count);
             count
         })
     }
@@ -761,13 +727,7 @@ pub(super) fn database_path(project: &CStr) -> CString {
     path.text()
 }
 
-/// `cbm_project_t`.
-#[repr(C)]
-struct StoredProject {
-    name: Text,
-    indexed_at: Text,
-    root_path: Text,
-}
+pub(crate) use crate::store_projects_ffi::Project as StoredProject;
 
 /// The directory that the index of `project` describes. This opens the
 /// database only to read, and never touches the store that the server keeps.
@@ -779,7 +739,7 @@ pub(super) fn stored_root(project: &CStr) -> Option<CString> {
     // SAFETY: C returns a store that is closed here, and fills a record whose
     // strings are copied before C releases them.
     unsafe {
-        let store = cbm_store_open_path_query(c_str(&path));
+        let store = store_api::open_path_query(c_str(&path));
         if store.is_null() {
             return None;
         }
@@ -789,13 +749,13 @@ pub(super) fn stored_root(project: &CStr) -> Option<CString> {
             root_path: ptr::null(),
         };
         let found =
-            cbm_store_get_project(store, c_str(project), lend_mut(&mut row))
+            store_api::get_project(store, c_str(project), lend_mut(&mut row))
                 == STORE_OK;
         let root = optional(row.root_path)
             .filter(|_| found)
             .map(CStr::to_owned);
-        cbm_project_free_fields(&mut row);
-        cbm_store_close(store);
+        store_api::project_free_fields(&mut row);
+        store_api::close(store);
         root
     }
 }
@@ -836,25 +796,8 @@ pub(super) fn project_record(
     directory: &CStr,
     file: &CStr,
 ) -> Result<Option<(CString, CString)>, ()> {
-    let mut record = NativeRecord::default();
-    // SAFETY: C reads the strings and fills an empty record, whose drop
-    // releases it.
-    let status = unsafe {
-        cbm_mcp_read_project_record_identity(
-            c_str(directory),
-            c_str(file),
-            0,
-            lend_mut(&mut record),
-        )
-    };
-    match status {
-        RECORD_OK => {
-            let (name, root, _) = record.identity();
-            Ok(Some((name.to_owned(), root.to_owned())))
-        }
-        RECORD_OUT_OF_MEMORY => Err(()),
-        _ => Ok(None),
-    }
+    Ok(crate::projects::catalog::identity(directory, file, 0)?
+        .map(|record| (record.name, record.root)))
 }
 
 pub(super) fn is_project_database(file: &CStr) -> bool {
@@ -967,8 +910,7 @@ pub(super) fn publish_gate() -> Option<PublishGate> {
 }
 
 pub(super) fn now_ms() -> u64 {
-    // SAFETY: C reads the clock of the supervisor.
-    unsafe { cbm_index_worker_now_ms() }
+    cbm_index_worker_now_ms()
 }
 
 /// The memory budget and the highest resident memory, in MiB.
@@ -1127,8 +1069,6 @@ impl Drop for CrossRepo {
 // Other modules declare the same C handles with their own opaque types.
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
-    fn cbm_mcp_read_index_host(server: *mut c_void, host: *mut NativeHost);
-    fn cbm_mcp_set_active_pipeline(server: *mut c_void, pipeline: *mut c_void);
     fn cbm_mcp_invalidate_cached_store(server: *mut c_void);
     fn cbm_mcp_ignore_worktrees_enabled(server: *const c_void) -> bool;
     fn cbm_mcp_heap_strdup(text: Text) -> *mut c_char;
@@ -1147,12 +1087,6 @@ unsafe extern "C" {
         project: Text,
         root: Text,
     ) -> bool;
-    fn cbm_mcp_read_project_record_identity(
-        directory: Text,
-        file: Text,
-        size_bytes: i64,
-        record: *mut NativeRecord,
-    ) -> c_int;
     fn cbm_workspace_root_allowed(
         path: Text,
         home: Text,
@@ -1224,21 +1158,6 @@ unsafe extern "C" {
     fn cbm_index_supervisor_should_wrap() -> bool;
     fn cbm_index_worker_publish_fence() -> Text;
     fn cbm_index_worker_claim_publication() -> bool;
-    fn cbm_index_worker_now_ms() -> u64;
-    fn cbm_index_spawn_worker_with_policy_log_cancel(
-        args: Text,
-        policy: *const Policy,
-        single_thread: bool,
-        marker: Text,
-        quarantine: Text,
-        log: Option<LogLine>,
-        log_context: *mut c_void,
-        cancelled: *const c_void,
-        started_ms: u64,
-        result: *mut WorkerResult,
-    ) -> c_int;
-    fn cbm_index_worker_result_free(result: *mut WorkerResult);
-
     fn cbm_pipeline_new(root: Text, database: Text, mode: c_int) -> *mut c_void;
     fn cbm_pipeline_free(pipeline: *mut c_void);
     fn cbm_pipeline_set_project_name(pipeline: *mut c_void, name: Text) -> bool;
@@ -1308,25 +1227,6 @@ unsafe extern "C" {
         database: Text,
         project: Text,
     ) -> c_int;
-    fn cbm_store_open_path_query(path: Text) -> *mut c_void;
-    fn cbm_store_close(store: *mut c_void);
-    fn cbm_store_get_project(
-        store: *mut c_void,
-        project: Text,
-        out: *mut StoredProject,
-    ) -> c_int;
-    fn cbm_project_free_fields(project: *mut StoredProject);
-    fn cbm_store_count_nodes(store: *mut c_void, project: Text) -> c_int;
-    fn cbm_store_count_edges(store: *mut c_void, project: Text) -> c_int;
-    fn cbm_store_inputs_moved(store: *mut c_void, project: Text) -> bool;
-    fn cbm_store_checkpoint(store: *mut c_void) -> c_int;
-    fn cbm_store_get_file_hashes(
-        store: *mut c_void,
-        project: Text,
-        hashes: *mut *mut c_void,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_free_file_hashes(hashes: *mut c_void, count: c_int);
 
     fn cbm_cross_repo_match_cancellable(
         project: Text,

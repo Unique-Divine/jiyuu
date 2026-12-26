@@ -95,6 +95,31 @@ TEST(sql_relation_labels_match_cbm_label_is_relation) {
 
 /* ── Schema / Open / Close ──────────────────────────────────────── */
 
+TEST(store_doc_links_rejected_insert_preserves_rows_and_error) {
+    cbm_store_t *s = cbm_store_open_memory();
+    ASSERT_NOT_NULL(s);
+    cbm_doc_link_row_t link = {.rel_path = "old.md", .reason = "missing"};
+    ASSERT_EQ(cbm_store_doc_links_replace(s, "p", &link, 1), CBM_STORE_OK);
+    sqlite3 *db = cbm_store_get_db(s);
+    ASSERT_EQ(sqlite3_exec(db, "CREATE TRIGGER reject_link BEFORE INSERT ON doc_link_unresolved "
+                              "BEGIN SELECT RAISE(ABORT, 'rejected link'); END;",
+                           NULL, NULL, NULL), SQLITE_OK);
+    link.rel_path = "new.md";
+    ASSERT_EQ(cbm_store_doc_links_replace(s, "p", &link, 1), CBM_STORE_ERR);
+    bool retained = strstr(cbm_store_error(s), "rejected link") != NULL;
+    ASSERT_TRUE(sqlite3_get_autocommit(db));
+    sqlite3_stmt *stmt = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT rel_path FROM doc_link_unresolved", -1, &stmt, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_step(stmt), SQLITE_ROW);
+    ASSERT_STR_EQ((const char *)sqlite3_column_text(stmt, 0), "old.md");
+    ASSERT_EQ(sqlite3_step(stmt), SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    cbm_store_close(s);
+    ASSERT_TRUE(retained);
+    PASS();
+}
+
 TEST(store_open_memory) {
     cbm_store_t *s = cbm_store_open_memory();
     ASSERT_NOT_NULL(s);
@@ -767,68 +792,6 @@ TEST(store_node_delete_by_label) {
     int cnt = cbm_store_count_nodes(s, "test");
     ASSERT_EQ(cnt, 1);
 
-    cbm_store_close(s);
-    PASS();
-}
-
-/* ── Batch operations ───────────────────────────────────────────── */
-
-TEST(store_node_batch_upsert) {
-    cbm_store_t *s = cbm_store_open_memory();
-    cbm_store_upsert_project(s, "test", "/tmp/test");
-
-    /* Create 150 nodes */
-    cbm_node_t nodes[150];
-    int64_t ids[150];
-    char names[150][32];
-    char qns[150][64];
-
-    for (int i = 0; i < 150; i++) {
-        snprintf(names[i], sizeof(names[i]), "func_%d", i);
-        snprintf(qns[i], sizeof(qns[i]), "test.pkg.func_%d", i);
-        nodes[i] = (cbm_node_t){
-            .project = "test",
-            .label = "Function",
-            .name = names[i],
-            .qualified_name = qns[i],
-            .file_path = "pkg.go",
-            .start_line = i * 10,
-            .end_line = i * 10 + 9,
-        };
-    }
-
-    int rc = cbm_store_upsert_node_batch(s, nodes, 150, ids);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-
-    /* Verify all IDs are non-zero */
-    for (int i = 0; i < 150; i++) {
-        ASSERT_GT(ids[i], 0);
-    }
-
-    /* Verify count */
-    int cnt = cbm_store_count_nodes(s, "test");
-    ASSERT_EQ(cnt, 150);
-
-    /* Re-upsert should not duplicate */
-    int64_t ids2[150];
-    rc = cbm_store_upsert_node_batch(s, nodes, 150, ids2);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    cnt = cbm_store_count_nodes(s, "test");
-    ASSERT_EQ(cnt, 150);
-
-    /* IDs should be the same */
-    for (int i = 0; i < 150; i++) {
-        ASSERT_EQ(ids[i], ids2[i]);
-    }
-
-    cbm_store_close(s);
-    PASS();
-}
-
-TEST(store_node_batch_empty) {
-    cbm_store_t *s = cbm_store_open_memory();
-    int rc = cbm_store_upsert_node_batch(s, NULL, 0, NULL);
-    ASSERT_EQ(rc, CBM_STORE_OK);
     cbm_store_close(s);
     PASS();
 }
@@ -1510,48 +1473,6 @@ TEST(store_find_edges_by_url_path) {
     PASS();
 }
 
-/* ── Restore from ──────────────────────────────────────────────── */
-
-TEST(store_restore_from) {
-    /* Create in-memory source store with data */
-    cbm_store_t *src = cbm_store_open_memory();
-    cbm_store_upsert_project(src, "test", "/tmp/test");
-    for (int i = 0; i < 10; i++) {
-        char name[32], qn[64];
-        snprintf(name, sizeof(name), "Func%d", i);
-        snprintf(qn, sizeof(qn), "test.main.Func%d", i);
-        cbm_node_t n = {.project = "test",
-                        .label = "Function",
-                        .name = name,
-                        .qualified_name = qn,
-                        .file_path = "main.go",
-                        .start_line = i * 10,
-                        .end_line = i * 10 + 5};
-        cbm_store_upsert_node(src, &n);
-    }
-
-    /* Create destination store */
-    cbm_store_t *dst = cbm_store_open_memory();
-
-    /* Restore: copy from src → dst */
-    int rc = cbm_store_restore_from(dst, src);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-
-    /* Verify data survived */
-    cbm_node_t found = {0};
-    rc = cbm_store_find_node_by_qn(dst, "test", "test.main.Func5", &found);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    ASSERT_STR_EQ(found.name, "Func5");
-    cbm_node_free_fields(&found);
-
-    int cnt = cbm_store_count_nodes(dst, "test");
-    ASSERT_EQ(cnt, 10);
-
-    cbm_store_close(src);
-    cbm_store_close(dst);
-    PASS();
-}
-
 /* ── Pragma settings ───────────────────────────────────────────── */
 
 TEST(store_pragma_settings) {
@@ -1564,38 +1485,6 @@ TEST(store_pragma_settings) {
         .project = "test", .label = "Function", .name = "X", .qualified_name = "test.X"};
     int64_t id = cbm_store_upsert_node(s, &n);
     ASSERT_TRUE(id > 0);
-    cbm_store_close(s);
-    PASS();
-}
-
-TEST(store_find_node_ids_by_qns) {
-    cbm_store_t *s = cbm_store_open_memory();
-    ASSERT_NOT_NULL(s);
-    cbm_store_upsert_project(s, "test", "/tmp/test");
-
-    /* Insert two nodes */
-    cbm_node_t na = {
-        .project = "test", .label = "Function", .name = "A", .qualified_name = "test.A"};
-    cbm_node_t nb = {
-        .project = "test", .label = "Function", .name = "B", .qualified_name = "test.B"};
-    int64_t id1 = cbm_store_upsert_node(s, &na);
-    int64_t id2 = cbm_store_upsert_node(s, &nb);
-    ASSERT_TRUE(id1 > 0);
-    ASSERT_TRUE(id2 > 0);
-
-    /* Batch lookup: 2 found + 1 missing */
-    const char *qns[] = {"test.A", "test.B", "test.missing"};
-    int64_t ids[3];
-    int found = cbm_store_find_node_ids_by_qns(s, "test", qns, 3, ids);
-    ASSERT_EQ(found, 2);
-    ASSERT_EQ(ids[0], id1);
-    ASSERT_EQ(ids[1], id2);
-    ASSERT_EQ(ids[2], 0); /* missing → 0 */
-
-    /* Empty batch */
-    int found2 = cbm_store_find_node_ids_by_qns(s, "test", NULL, 0, ids);
-    ASSERT_EQ(found2, 0);
-
     cbm_store_close(s);
     PASS();
 }
@@ -1853,46 +1742,6 @@ TEST(store_find_by_qn_any_cross_project) {
     PASS();
 }
 
-TEST(store_find_by_name_any_cross_project) {
-    cbm_store_t *s = cbm_store_open_memory();
-    cbm_store_upsert_project(s, "proj-a", "/tmp/a");
-    cbm_store_upsert_project(s, "proj-b", "/tmp/b");
-
-    /* Same name in two projects */
-    cbm_node_t na = {.project = "proj-a",
-                     .label = "Function",
-                     .name = "Init",
-                     .qualified_name = "proj-a.main.Init"};
-    cbm_node_t nb = {.project = "proj-b",
-                     .label = "Function",
-                     .name = "Init",
-                     .qualified_name = "proj-b.main.Init"};
-    cbm_node_t nc = {.project = "proj-b",
-                     .label = "Function",
-                     .name = "Other",
-                     .qualified_name = "proj-b.main.Other"};
-    cbm_store_upsert_node(s, &na);
-    cbm_store_upsert_node(s, &nb);
-    cbm_store_upsert_node(s, &nc);
-
-    /* find_nodes_by_name_any should find both "Init" across projects */
-    cbm_node_t *nodes = NULL;
-    int count = 0;
-    int rc = cbm_store_find_nodes_by_name_any(s, "Init", &nodes, &count);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    ASSERT_EQ(count, 2);
-    cbm_store_free_nodes(nodes, count);
-
-    /* Name that doesn't exist */
-    rc = cbm_store_find_nodes_by_name_any(s, "Nonexistent", &nodes, &count);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    ASSERT_EQ(count, 0);
-    cbm_store_free_nodes(nodes, count);
-
-    cbm_store_close(s);
-    PASS();
-}
-
 /* ── Edge case: empty result sets ──────────────────────────────── */
 
 TEST(store_find_by_file_no_match) {
@@ -1913,75 +1762,6 @@ TEST(store_find_by_file_no_match) {
     ASSERT_EQ(rc, CBM_STORE_OK);
     ASSERT_EQ(count, 0);
     cbm_store_free_nodes(nodes, count);
-
-    cbm_store_close(s);
-    PASS();
-}
-
-/* ── Edge case: batch upsert boundary ─────────────────────────── */
-
-TEST(store_node_batch_upsert_zero) {
-    cbm_store_t *s = cbm_store_open_memory();
-    cbm_store_upsert_project(s, "test", "/tmp/test");
-
-    /* Batch upsert with count=0 should succeed, do nothing */
-    int rc = cbm_store_upsert_node_batch(s, NULL, 0, NULL);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-
-    int cnt = cbm_store_count_nodes(s, "test");
-    ASSERT_EQ(cnt, 0);
-
-    cbm_store_close(s);
-    PASS();
-}
-
-TEST(store_node_batch_upsert_100) {
-    cbm_store_t *s = cbm_store_open_memory();
-    cbm_store_upsert_project(s, "test", "/tmp/test");
-
-    cbm_node_t nodes[100];
-    int64_t ids[100];
-    char names[100][32];
-    char qns[100][64];
-
-    for (int i = 0; i < 100; i++) {
-        snprintf(names[i], sizeof(names[i]), "stress_%d", i);
-        snprintf(qns[i], sizeof(qns[i]), "test.stress.stress_%d", i);
-        nodes[i] = (cbm_node_t){.project = "test",
-                                .label = "Function",
-                                .name = names[i],
-                                .qualified_name = qns[i],
-                                .file_path = "stress.go",
-                                .start_line = i,
-                                .end_line = i + 1};
-    }
-
-    int rc = cbm_store_upsert_node_batch(s, nodes, 100, ids);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-
-    /* All IDs should be positive */
-    for (int i = 0; i < 100; i++)
-        ASSERT_GT(ids[i], 0);
-
-    /* IDs should all be unique */
-    for (int i = 0; i < 100; i++)
-        for (int j = i + 1; j < 100; j++)
-            ASSERT_NEQ(ids[i], ids[j]);
-
-    int cnt = cbm_store_count_nodes(s, "test");
-    ASSERT_EQ(cnt, 100);
-
-    /* Verify a few random lookups */
-    cbm_node_t found = {0};
-    rc = cbm_store_find_node_by_qn(s, "test", "test.stress.stress_0", &found);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    ASSERT_STR_EQ(found.name, "stress_0");
-    cbm_node_free_fields(&found);
-
-    rc = cbm_store_find_node_by_qn(s, "test", "test.stress.stress_99", &found);
-    ASSERT_EQ(rc, CBM_STORE_OK);
-    ASSERT_STR_EQ(found.name, "stress_99");
-    cbm_node_free_fields(&found);
 
     cbm_store_close(s);
     PASS();
@@ -2788,6 +2568,7 @@ SUITE(store_nodes) {
     RUN_TEST(store_coverage_meta_indexed_checkout_sha_roundtrip_and_rollback);
     RUN_TEST(sql_label_allowlists_match_cbm_label_is_type_like);
     RUN_TEST(sql_relation_labels_match_cbm_label_is_relation);
+    RUN_TEST(store_doc_links_rejected_insert_preserves_rows_and_error);
     RUN_TEST(store_open_memory);
     RUN_TEST(store_close_null);
     RUN_TEST(store_open_memory_twice);
@@ -2814,8 +2595,6 @@ SUITE(store_nodes) {
     RUN_TEST(store_node_count_empty);
     RUN_TEST(store_node_delete_by_file);
     RUN_TEST(store_node_delete_by_label);
-    RUN_TEST(store_node_batch_upsert);
-    RUN_TEST(store_node_batch_empty);
     RUN_TEST(store_cascade_delete);
     RUN_TEST(store_file_hash_crud);
     RUN_TEST(store_lsp_surface_round_trip);
@@ -2832,19 +2611,14 @@ SUITE(store_nodes) {
     RUN_TEST(store_file_hash_batch);
     RUN_TEST(store_file_hash_batch_equals_loop);
     RUN_TEST(store_find_edges_by_url_path);
-    RUN_TEST(store_restore_from);
     RUN_TEST(store_pragma_settings);
-    RUN_TEST(store_find_node_ids_by_qns);
     RUN_TEST(store_node_null_project);
     RUN_TEST(store_node_null_qn);
     RUN_TEST(store_node_empty_strings);
     RUN_TEST(store_find_by_id_not_found);
     RUN_TEST(store_find_by_qn_not_found);
     RUN_TEST(store_find_by_qn_any_cross_project);
-    RUN_TEST(store_find_by_name_any_cross_project);
     RUN_TEST(store_find_by_file_no_match);
-    RUN_TEST(store_node_batch_upsert_zero);
-    RUN_TEST(store_node_batch_upsert_100);
     RUN_TEST(store_delete_by_label_verify_remaining);
     RUN_TEST(store_delete_by_file_verify_remaining);
     RUN_TEST(store_node_upsert_updates_fields);

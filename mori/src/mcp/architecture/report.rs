@@ -8,7 +8,7 @@ use std::ptr;
 use serde::{Serialize, Serializer};
 
 use super::cycles::Cycles;
-use super::native::Text;
+
 use crate::ffi_output::{self, c_str};
 use crate::file_outline::request::TreeBuffer;
 use crate::project_response::encode_text;
@@ -270,19 +270,21 @@ impl Report {
     }
 
     /// The JSON form is a plain list, because the rows have one column.
-    pub(super) fn patterns(&mut self, patterns: &[Text]) {
+    pub(super) fn patterns(&mut self, patterns: &[&CStr]) {
         const NAME: &CStr = c"relationship_patterns";
         if patterns.is_empty() {
             return;
         }
         match self {
             Self::Tree(_) => {
-                self.table(NAME, [c"pattern"], patterns, |row| [row.cell()]);
+                self.table(NAME, [c"pattern"], patterns, |row| {
+                    [Cell::Text(row)]
+                });
             }
             Self::Json(report) => {
                 let list = patterns
                     .iter()
-                    .map(|pattern| Json::text(pattern.get()))
+                    .map(|pattern| Json::text(pattern))
                     .collect::<Option<_>>();
                 Self::add(report, NAME, list.map(Json::List));
             }
