@@ -1532,6 +1532,15 @@ mod store_compare_ffi;
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/graph_cache.rs"]
+mod store_graph_cache;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/graph_mem.rs"]
+mod store_graph_mem;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/graph_mem_ffi.rs"]
+mod store_graph_mem_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/impact.rs"]
 mod store_impact;
 #[cfg(feature = "native-engine-abi")]
