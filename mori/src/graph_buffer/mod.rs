@@ -1,4 +1,5 @@
 mod abi;
+mod dump;
 mod edges;
 mod graph_buffer_merge;
 mod keys;
@@ -100,26 +101,7 @@ unsafe fn mori_gbuf_variants(
         }
     }
 }
-#[repr(C)]
-struct DumpVector {
-    node_id: i64,
-    project: *const c_char,
-    vector: *const u8,
-    vector_len: i32,
-}
 
-#[repr(C)]
-struct DumpTokenVector {
-    id: i64,
-    project: *const c_char,
-    token: *const c_char,
-    vector: *const u8,
-    vector_len: i32,
-    idf: f32,
-}
-
-// The C dump borrows only this view of the buffer.
-#[repr(C)]
 struct DumpRows {
     project: *const c_char,
     root: *const c_char,
@@ -289,4 +271,64 @@ unsafe fn new(
         });
         p
     }
+}
+
+#[repr(C)]
+pub(crate) struct DumpNode {
+    pub(crate) id: i64,
+    pub(crate) project: *const c_char,
+    pub(crate) label: *const c_char,
+    pub(crate) name: *const c_char,
+    pub(crate) qualified_name: *const c_char,
+    pub(crate) file_path: *const c_char,
+    pub(crate) start_line: i32,
+    pub(crate) end_line: i32,
+    pub(crate) properties: *const c_char,
+}
+
+#[repr(C)]
+pub(crate) struct DumpEdge {
+    pub(crate) id: i64,
+    pub(crate) project: *const c_char,
+    pub(crate) source_id: i64,
+    pub(crate) target_id: i64,
+    pub(crate) kind: *const c_char,
+    pub(crate) properties: *const c_char,
+    pub(crate) url_path: *const c_char,
+    pub(crate) local_name: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct DumpVector {
+    pub(crate) node_id: i64,
+    pub(crate) project: *const c_char,
+    pub(crate) vector: *const u8,
+    pub(crate) vector_len: i32,
+}
+
+#[repr(C)]
+pub(crate) struct DumpTokenVector {
+    pub(crate) id: i64,
+    pub(crate) project: *const c_char,
+    pub(crate) token: *const c_char,
+    pub(crate) vector: *const u8,
+    pub(crate) vector_len: i32,
+    pub(crate) idf: f32,
+}
+
+#[repr(C)]
+pub(crate) struct Dump {
+    pub(crate) path: *const c_char,
+    pub(crate) project: *const c_char,
+    pub(crate) indexed_at: *const c_char,
+    pub(crate) root_path: *const c_char,
+    pub(crate) nodes: *const DumpNode,
+    pub(crate) node_count: i32,
+    pub(crate) edges: *const DumpEdge,
+    pub(crate) edge_count: i32,
+    pub(crate) vectors: *const DumpVector,
+    pub(crate) vector_count: i32,
+    pub(crate) tokens: *const DumpTokenVector,
+    pub(crate) token_count: i32,
 }

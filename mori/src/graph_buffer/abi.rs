@@ -234,7 +234,7 @@ unsafe extern "C" fn cbm_gbuf_foreach_edge(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_gbuf_settle_variants(g: *mut Buffer) {
+pub(super) unsafe extern "C" fn cbm_gbuf_settle_variants(g: *mut Buffer) {
     // SAFETY: each QN belongs to a live node. Deletion removes its pending spans.
     unsafe {
         let Some(b) = g.as_mut() else { return };
@@ -576,17 +576,5 @@ unsafe extern "C" fn cbm_gbuf_token_vectors(
     unsafe {
         *count = (*g).rows.tokens.count;
         (*g).rows.tokens.items
-    }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_rows(g: *mut Buffer) -> *mut DumpRows {
-    // SAFETY: the synchronous dump exclusively borrows rows until it returns.
-    unsafe { &raw mut (*g).rows }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_gbuf_release(g: *mut Buffer) {
-    // SAFETY: the dump has finished using lookup indexes.
-    unsafe {
-        (*g).release();
     }
 }
