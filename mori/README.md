@@ -128,11 +128,6 @@ repositories with `CROSS_*` edges; see
 traces you collect separately, next to the static graph. A static call path
 alone does not show what ran.
 
-**Test selection (experimental).** Mori can choose which C and C++ tests a
-change reaches from static reachability plus per-test coverage, falling back
-to running everything when evidence is missing. See
-[ADR 02 on Smart CI](docs/02-smart-ci.md).
-
 A graph answer is a lead, not proof. Before treating a missing result as
 "nothing uses this", call `check_index_coverage` for the paths involved: a
 clean result means no recorded gap, not a complete index.

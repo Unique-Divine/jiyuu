@@ -242,7 +242,7 @@ struct ArchitectureInfo {
     file_tree_count: c_int,
 }
 
-// Keep in sync with the graph tool ABI assertions in mcp.c.
+// Keep in sync with the graph tool ABI assertions in tests/test_mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{offset_of, size_of};

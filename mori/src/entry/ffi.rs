@@ -215,15 +215,8 @@ unsafe extern "C" {
     fn cbm_log_init_for_process(quiet: bool, worker: bool);
     fn cbm_system_info() -> SystemInfo;
     fn cbm_mem_ram_fraction_for_total(total: usize) -> f64;
-    fn cbm_mem_init(fraction: f64);
     fn cbm_mem_init_with_cap(fraction: f64, cap: usize);
     fn cbm_index_worker_memory_budget_bytes() -> usize;
-    fn cbm_rust_test_impact_cli(
-        argc: libc::c_int,
-        argv: *mut *mut c_char,
-        out: *mut libc::FILE,
-        err: *mut libc::FILE,
-    ) -> libc::c_int;
 }
 
 #[unsafe(no_mangle)]
@@ -293,17 +286,6 @@ unsafe extern "C" fn cbm_rust_handle_subcommand(
             run_cli(argc, argv)
         }
         Parsed::AllowRoot(options) => allow_root(options, out, err),
-        Parsed::TestImpact(args) => {
-            let (argc, argv) = c_argv(args);
-            // SAFETY: the command requires memory initialization first,
-            // and the leaked argv and the streams remain live.
-            unsafe {
-                cbm_mem_init(cbm_mem_ram_fraction_for_total(
-                    cbm_system_info().total_ram,
-                ));
-                cbm_rust_test_impact_cli(argc, argv, out, err)
-            }
-        }
         Parsed::Install { dry_run } => {
             crate::install::install(*dry_run, invocation.home.is_some())
         }

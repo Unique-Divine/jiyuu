@@ -85,8 +85,8 @@ typedef struct {
      */
     atomic_int *cancelled;
 
-    /* Optional: the files to index, from a classified pinned ledger (see
-     * test_impact_classify.h). With a list the build walks no directory: it
+    /* Optional: the files to index, from a classified pinned ledger.
+     * With a list the build walks no directory. It
      * indexes exactly these files under these languages, and the pre-commit
      * reconciliation re-hashes exactly them, so a file added to source_root
      * after the ledger was made is never indexed and a listed file that is not

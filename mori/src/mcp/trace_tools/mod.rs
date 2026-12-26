@@ -508,7 +508,7 @@ fn respond(request: &Request<'_>) -> Result<Reply, Reply> {
 /// `server` must be the live server, and a non-null `arguments` a terminated
 /// string, for the whole call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_trace_path(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_trace_path(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
