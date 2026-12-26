@@ -110,7 +110,7 @@ impl Query<'_> {
                 break;
             }
             out.nodes.push((
-                Node::read(row).map_err(|_| scan)?,
+                Node::read(db, row).map_err(|_| scan)?,
                 row.get(9).map_err(|_| scan)?,
             ));
             if self.trail {
@@ -146,7 +146,7 @@ impl Query<'_> {
             if out.nodes.len() > self.limit as usize {
                 break;
             }
-            match stmt.query_row([id], Node::read) {
+            match stmt.query_row([id], |row| Node::read(db, row)) {
                 Ok(node) => out.nodes.push((node, hop)),
                 Err(rusqlite::Error::QueryReturnedNoRows) => continue,
                 Err(_) => return Err(c"bfs node row"),
