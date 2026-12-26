@@ -153,7 +153,8 @@ badge, focused-pane marker, harness, status, pane ID, and title. Pane IDs are
 location labels; digits `0` through `9` select the first ten matching rows.
 Use `j`/`k` or arrows and Enter to reach every pane, with no pane count limit.
 Press `/` to search the displayed fields. Digits are text in search mode;
-Enter or Escape returns to navigation, and Escape in navigation closes.
+Enter or Escape returns to navigation, and Escape or `:q` in navigation
+closes.
 The picker stays open until selection or cancellation and refreshes metadata
 once per second. A one-pane tab and selecting the active pane are successful
 no-ops. Before changing focus, it validates the selected pane's tab and

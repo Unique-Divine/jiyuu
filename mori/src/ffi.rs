@@ -253,10 +253,7 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
         }
         #[cfg(unix)]
         jiyuu_mori::mori_register_staged_graph_writer();
-        crate::initialize::c_initialize::register();
-        crate::mcp_dispatch::register();
         crate::cypher_ffi::register();
-        crate::tool_list::c_tool_list::register();
         jiyuu_mori::register_search_readers();
     }
 

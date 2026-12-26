@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Close the pane picker with `:q`, like the agent picker. Escape still works.
+
 ## 0.4.2
 
 - Move the source, releases, and signatures from the dotfiles repository to

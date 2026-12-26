@@ -336,7 +336,7 @@ fn search(call: &request::Request<'_>) -> Reply {
 /// `server` is live, and `arguments` is NULL or a terminated string, for the
 /// whole call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_search_code(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_search_code(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {

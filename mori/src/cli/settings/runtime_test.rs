@@ -278,7 +278,7 @@ fn snapshot_json_matches_the_c_writer() {
     ));
     // Field order, null values and the real-number form of yyjson.
     assert!(json.contains(
-        r#"{"key":"auto_index_limit","label":"Automatic indexing file limit","description":"Maximum discovered files for automatic indexing of a new project.","category":"Indexing","type":"integer","defaultValue":"50000","value":"50000","override":null,"effective":"50000","effectiveKnown":true,"source":"default","applyMode":"next-session","sourceFile":"src/mcp/mcp.c","pendingRestart":false,"editable":true,"cli":"config set auto_index_limit <value>","minimum":1.0,"maximum":2147483647.0}"#
+        r#"{"key":"auto_index_limit","label":"Automatic indexing file limit","description":"Maximum discovered files for automatic indexing of a new project.","category":"Indexing","type":"integer","defaultValue":"50000","value":"50000","override":null,"effective":"50000","effectiveKnown":true,"source":"default","applyMode":"next-session","sourceFile":"src/mcp/server/session.rs","pendingRestart":false,"editable":true,"cli":"config set auto_index_limit <value>","minimum":1.0,"maximum":2147483647.0}"#
     ));
     assert!(json.contains(
         r#""editable":true,"cli":"config set ui-lang <value>","options":["auto","en","zh"]}"#

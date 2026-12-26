@@ -211,7 +211,7 @@ impl Supervision {
     }
 }
 
-// Keep the response status codes in sync with index_supervision_abi.h.
+// Status codes from worker response reads.
 fn response_disposition(status: i32) -> Disposition {
     match status {
         0 => Disposition::Clean,
@@ -221,7 +221,8 @@ fn response_disposition(status: i32) -> Disposition {
 }
 
 #[cfg(feature = "native-engine-abi")]
-mod ffi;
+#[path = "../../mcp/index_supervisor/mod.rs"]
+pub(crate) mod worker;
 
 #[cfg(test)]
 mod tests {
