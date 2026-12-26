@@ -1502,6 +1502,15 @@ mod index_repository;
 #[path = "store/rows_recorded_test.rs"]
 mod rows_recorded_test;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/adr.rs"]
+mod store_adr;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/adr_ffi.rs"]
+mod store_adr_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/adr_store.rs"]
+mod store_adr_store;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/architecture.rs"]
 mod store_architecture;
 #[cfg(feature = "native-engine-abi")]
