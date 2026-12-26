@@ -213,9 +213,6 @@ mod terraform;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/test_edges.rs"]
 mod test_edges;
-#[cfg(feature = "native-engine-abi")]
-#[path = "cli/test_impact_cli.rs"]
-mod test_impact_cli;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/trace_page.rs"]
 mod trace_page;
@@ -231,12 +228,6 @@ mod trace_tools_recorded_test;
 
 #[cfg(all(feature = "c-backend", not(test)))]
 pub use search::register_search_readers;
-#[cfg(feature = "native-engine-abi")]
-#[path = "mcp/test_impact_engine_reach/mod.rs"]
-mod test_impact_engine_reach;
-#[cfg(feature = "native-engine-abi")]
-#[path = "mcp/test_impact_git.rs"]
-mod test_impact_git;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_cli/mod.rs"]
@@ -1640,3 +1631,7 @@ mod ui_http_server;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/tool_cli/mod.rs"]
 mod tool_cli;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "discover/find_git.rs"]
+mod find_git;

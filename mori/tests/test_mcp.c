@@ -17,6 +17,12 @@
 #include "../src/mcp/compact_out.h"
 #include "test_framework.h"
 #include "test_helpers.h"
+#include "foundation/mem_core.h"
+typedef struct cbm_test_config cbm_test_config_t;
+cbm_test_config_t *cbm_test_config_load(const char *path, bool optional);
+void cbm_test_config_free(cbm_test_config_t *config);
+bool cbm_test_config_is_test_file(const cbm_test_config_t *config, const char *file);
+const char *cbm_test_config_digest(const cbm_test_config_t *config);
 #include <cli/cli.h>
 #include <git/git_context.h>
 #include <mcp/index_supervisor.h> /* spawn-count hook — #845 in-process guard */
@@ -20878,25 +20884,139 @@ TEST(detect_changes_product_filter_uses_project_config_and_override) {
     PASS();
 }
 
-/* scope:"tests" answers with the test_impact object (mcp/test_impact_engine.h).
- * The selection reads committed changes only: the fixture's edit is in the
- * worktree, so against main nothing changed. A config_path that does not
- * exist is evidence missing, never a narrower answer: everything runs. */
-TEST(detect_changes_scope_tests_answers_test_impact) {
+TEST(test_test_config_loads_globs_and_optional_absence) {
+    char dir[512], path[600];
+    snprintf(dir, sizeof(dir), "%s/cbm-impact-config-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(dir));
+    snprintf(path, sizeof(path), "%s/project.json", dir);
+    size_t before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA);
+    cbm_test_config_t *config = cbm_test_config_load(path, true);
+    ASSERT_NOT_NULL(config);
+    ASSERT_EQ(strlen(cbm_test_config_digest(config)), 64);
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "tests/example.c"));
+    char missing_digest[65];
+    snprintf(missing_digest, sizeof(missing_digest), "%s", cbm_test_config_digest(config));
+    cbm_test_config_free(config);
+    ASSERT_NULL(cbm_test_config_load(path, false));
+    ASSERT_EQ(th_write_file(path, "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":["
+                                  "\"spec/**\",\"**/*_test.c\"]}}}"),
+              0);
+    config = cbm_test_config_load(path, false);
+    ASSERT_NOT_NULL(config);
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "spec/nested/test.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "src/parser_test.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "parser_test.c"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "src/parser.c"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "other/spec/parser.c"));
+    ASSERT_TRUE(strcmp(missing_digest, cbm_test_config_digest(config)) != 0);
+    char digest[65];
+    snprintf(digest, sizeof(digest), "%s", cbm_test_config_digest(config));
+    cbm_test_config_free(config);
+    config = cbm_test_config_load(path, false);
+    ASSERT_NOT_NULL(config);
+    ASSERT_STR_EQ(digest, cbm_test_config_digest(config));
+    cbm_test_config_free(config);
+
+    const char *empty[] = {"{}", "{\"extra_extensions\":{\".foo\":\"c\"}}",
+                           "{\"test_impact\":{\"version\":1}}",
+                           "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[]}}}"};
+    for (size_t i = 0; i < sizeof(empty) / sizeof(empty[0]); i++) {
+        ASSERT_EQ(th_write_file(path, empty[i]), 0);
+        config = cbm_test_config_load(path, false);
+        ASSERT_NOT_NULL(config);
+        ASSERT_FALSE(cbm_test_config_is_test_file(config, "spec/example.c"));
+        cbm_test_config_free(config);
+    }
+    char *boundary = malloc(65538);
+    ASSERT_NOT_NULL(boundary);
+    memset(boundary, ' ', 65537);
+    boundary[0] = '{';
+    boundary[1] = '}';
+    boundary[65536] = '\0';
+    ASSERT_EQ(th_write_file(path, boundary), 0);
+    config = cbm_test_config_load(path, false);
+    ASSERT_NOT_NULL(config);
+    cbm_test_config_free(config);
+    boundary[65536] = ' ';
+    boundary[65537] = '\0';
+    ASSERT_EQ(th_write_file(path, boundary), 0);
+    ASSERT_NULL(cbm_test_config_load(path, false));
+    free(boundary);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA), before);
+    th_rmtree(dir);
+    PASS();
+}
+
+TEST(test_test_config_rejects_malformed_consumed_fields) {
+    char dir[512], path[600];
+    snprintf(dir, sizeof(dir), "%s/cbm-impact-invalid-config-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(dir));
+    snprintf(path, sizeof(path), "%s/project.json", dir);
+    const char *bad[] = {
+        "",
+        "[]",
+        "{",
+        "{\"test_impact\":null}",
+        "{\"test_impact\":{}}",
+        "{\"test_impact\":{\"version\":2}}",
+        "{\"test_impact\":{\"version\":1.0}}",
+        "{\"test_impact\":{\"version\":1,\"version\":1}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":[]}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":\"test*\"}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[3]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"!spec/**\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"#spec/**\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"spec/**\\nother/**\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[\"spec/**\\u0000other/**\"]}}}",
+        "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":[],\"test_globs\":[]}}}",
+    };
+    size_t before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA);
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        ASSERT_EQ(th_write_file(path, bad[i]), 0);
+        cbm_test_config_t *config = cbm_test_config_load(path, true);
+        bool accepted = config != NULL;
+        cbm_test_config_free(config);
+        if (accepted)
+            printf("  invalid config case %zu accepted\n", i);
+        ASSERT_FALSE(accepted);
+    }
+    ASSERT_NULL(cbm_test_config_load(dir, true));
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA), before);
+    th_rmtree(dir);
+    PASS();
+}
+
+TEST(test_test_config_directory_globs_match_descendants) {
+    char dir[512], path[600];
+    snprintf(dir, sizeof(dir), "%s/cbm-impact-directory-globs-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(dir));
+    snprintf(path, sizeof(path), "%s/project.json", dir);
+    ASSERT_EQ(th_write_file(path, "{\"test_impact\":{\"version\":1,\"tests\":{\"test_globs\":["
+                                  "\"tests/\",\"/spec/\",\"fixtures\"]}}}"),
+              0);
+    size_t before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA);
+    cbm_test_config_t *config = cbm_test_config_load(path, false);
+    ASSERT_NOT_NULL(config);
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "tests/case.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "nested/tests/case.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "spec/case.c"));
+    ASSERT_TRUE(cbm_test_config_is_test_file(config, "fixtures/data.c"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "nested/spec/case.c"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "tests"));
+    ASSERT_FALSE(cbm_test_config_is_test_file(config, "src/testing.c"));
+    cbm_test_config_free(config);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_ARENA), before);
+    th_rmtree(dir);
+    PASS();
+}
+
+TEST(detect_changes_scope_tests_paused) {
     dc_walk_fixture_t fx;
     ASSERT_TRUE(dc_walk_fixture_open(&fx));
     char *text = dc_walk_call(&fx, ",\"scope\":\"tests\"");
     ASSERT_NOT_NULL(text);
-    if (!strstr(text, "\"decision\":\"nothing\"")) {
-        printf("  %.400s\n", text);
-    }
-    ASSERT_TRUE(strncmp(text, "{\"test_impact\":{", 16) == 0);
-    ASSERT_NOT_NULL(strstr(text, "\"decision\":\"nothing\""));
-    free(text);
-    text = dc_walk_call(&fx, ",\"scope\":\"tests\",\"config_path\":\"missing/config.json\"");
-    ASSERT_NOT_NULL(text);
-    ASSERT_NOT_NULL(strstr(text, "\"decision\":\"run_all\""));
-    ASSERT_NOT_NULL(strstr(text, "CONFIG_INVALID"));
+    ASSERT_NOT_NULL(strstr(text, "not available"));
     free(text);
     dc_walk_fixture_close(&fx);
     PASS();
@@ -29180,7 +29300,10 @@ SUITE(mcp) {
     RUN_TEST(detect_changes_product_filter_does_not_inflate_fallback);
     RUN_TEST(detect_changes_seed_params_reject_misuse);
     RUN_TEST(detect_changes_product_filter_uses_project_config_and_override);
-    RUN_TEST(detect_changes_scope_tests_answers_test_impact);
+    RUN_TEST(test_test_config_loads_globs_and_optional_absence);
+    RUN_TEST(test_test_config_rejects_malformed_consumed_fields);
+    RUN_TEST(test_test_config_directory_globs_match_descendants);
+    RUN_TEST(detect_changes_scope_tests_paused);
     RUN_TEST(detect_changes_fixpoint_walks_past_depth);
     RUN_TEST(detect_changes_edge_types_reach_references);
     RUN_TEST(detect_changes_via_names_the_parent);

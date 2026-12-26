@@ -10,6 +10,7 @@ mod handler;
 pub(crate) mod native;
 mod render;
 mod snapshot;
+mod test_config;
 
 use std::ffi::{CStr, CString, c_int};
 
