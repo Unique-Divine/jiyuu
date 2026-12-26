@@ -1,5 +1,5 @@
 //! Supervised child commands used by search_code and detect_changes.
-mod native;
+pub(crate) mod native;
 
 const SUCCESS: i32 = 0;
 const FAILURE: i32 = 1;

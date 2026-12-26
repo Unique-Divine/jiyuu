@@ -55,47 +55,9 @@ struct PathInfo {
     mtime_ns: i64,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Limit {
-    enabled: bool,
-    value: u64,
-}
-
-/// `cbm_index_resource_policy_t`.
-#[repr(C)]
-#[derive(Default)]
-pub(super) struct Policy([Limit; 4]);
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Violation {
-    resource: c_int,
-    observed: u64,
-    limit: u64,
-}
-
-/// `cbm_index_worker_result_t`.
-#[repr(C)]
-#[derive(Clone)]
-pub(super) struct WorkerResult {
-    pub(super) outcome: c_int,
-    pub(super) exit_code: c_int,
-    pub(super) term_signal: c_int,
-    pub(super) cancellation_requested: bool,
-    forced: bool,
-    pub(super) tree_quiesced: bool,
-    pub(super) supervision_failed: bool,
-    pub(super) response_missing: bool,
-    pub(super) last_phase: [c_char; 128],
-    pub(super) worker_log: [c_char; 4096],
-    response_rejected: bool,
-    violation: Violation,
-    resource_probe_failed: bool,
-    publication_committed: bool,
-    pub(super) response: *mut c_char,
-}
-
+pub(super) use crate::index_supervision::worker::{
+    Policy, Violation, WorkerResult,
+};
 pub(super) const OUTCOME_EXIT_NONZERO: c_int = 1;
 pub(super) const OUTCOME_CRASH: c_int = 2;
 pub(super) const OUTCOME_HANG: c_int = 3;
@@ -325,7 +287,6 @@ unsafe extern "C" {
         out: *mut c_char,
         capacity: usize,
     ) -> bool;
-    fn cbm_index_policy_worker_enabled(policy: *const Policy) -> bool;
     fn cbm_mcp_index_policy_from_internal_args(
         args: *const c_char,
         policy: *mut Policy,
@@ -996,12 +957,7 @@ pub(super) fn policy_from_args(args: &CStr) -> Result<Policy, CString> {
 }
 
 impl Policy {
-    pub(super) fn limits_workers(&self) -> bool {
-        // SAFETY: C filled the policy.
-        unsafe { cbm_index_policy_worker_enabled(self) }
-    }
-
-    fn members(&self) -> Option<Vec<(String, String)>> {
+    fn daemon_members(&self) -> Option<Vec<(String, String)>> {
         // SAFETY: C filled the policy, its keys are static strings, and it
         // writes a terminated value within the capacity.
         unsafe {
@@ -1068,7 +1024,7 @@ pub(super) fn index_settings(config: *mut Config) -> Option<IndexSettings> {
     }
     Some(IndexSettings {
         doc_candidates,
-        policy: policy.members()?,
+        policy: policy.daemon_members()?,
     })
 }
 

@@ -482,7 +482,7 @@ const SETTINGS: [Setting; 49] = [
         1.0,
         (i32::MAX / 1000) as f64,
         None,
-        "src/mcp/index_supervisor.c",
+        "src/mcp/index_supervisor/mod.rs",
     ),
     env(
         "CBM_STARTUP_TIMEOUT_MS",
@@ -662,7 +662,7 @@ const SETTINGS: [Setting; 49] = [
         "CBM_INDEX_SUPERVISOR",
         "Index supervisor",
         "Process isolation is a safety boundary; disabling it is refused on physical hosts.",
-        "src/mcp/index_supervisor.c",
+        "src/mcp/index_supervisor/mod.rs",
     ),
     reference(
         "CBM_HOOK_TIMEOUT_LOG",

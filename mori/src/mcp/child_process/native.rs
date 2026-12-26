@@ -13,38 +13,39 @@ type Handle = *mut c_void;
 /// `cbm_proc_opts_t` in `src/foundation/subprocess.h`.
 #[repr(C)]
 #[derive(Default)]
-struct ProcessOptions<'a> {
-    bin: *const c_char,
-    argv: *const *const c_char,
-    env_overrides: *const *const c_char,
-    windows_cmd_payload: *const c_char,
-    log_file: *const c_char,
-    on_log_line: Option<unsafe extern "C" fn(*const c_char, *mut c_void)>,
-    log_context: *mut c_void,
-    quiet_timeout_ms: c_int,
-    cancel_grace_ms: c_int,
-    memory_limit_bytes: usize,
-    delete_log_on_exit: bool,
-    strip_git_repo_env: bool,
-    stdout_file: *const c_char,
-    stdin_file: *const c_char,
-    strings: std::marker::PhantomData<&'a std::ffi::CStr>,
+pub(crate) struct ProcessOptions<'a> {
+    pub(crate) bin: *const c_char,
+    pub(crate) argv: *const *const c_char,
+    pub(crate) env_overrides: *const *const c_char,
+    pub(crate) windows_cmd_payload: *const c_char,
+    pub(crate) log_file: *const c_char,
+    pub(crate) on_log_line:
+        Option<unsafe extern "C" fn(*const c_char, *mut c_void)>,
+    pub(crate) log_context: *mut c_void,
+    pub(crate) quiet_timeout_ms: c_int,
+    pub(crate) cancel_grace_ms: c_int,
+    pub(crate) memory_limit_bytes: usize,
+    pub(crate) delete_log_on_exit: bool,
+    pub(crate) strip_git_repo_env: bool,
+    pub(crate) stdout_file: *const c_char,
+    pub(crate) stdin_file: *const c_char,
+    pub(crate) strings: std::marker::PhantomData<&'a std::ffi::CStr>,
 }
 
 /// `cbm_proc_result_t` in `src/foundation/subprocess.h`.
 #[repr(C)]
 #[derive(Default)]
-struct ProcessResult {
-    outcome: c_int,
-    exit_code: c_int,
-    term_signal: c_int,
-    cancellation_requested: bool,
-    forced: bool,
-    tree_quiesced: bool,
-    supervision_failed: bool,
-    job_memory_limit_bytes: usize,
-    peak_job_memory_bytes: usize,
-    job_memory_available: bool,
+pub(crate) struct ProcessResult {
+    pub(crate) outcome: c_int,
+    pub(crate) exit_code: c_int,
+    pub(crate) term_signal: c_int,
+    pub(crate) cancellation_requested: bool,
+    pub(crate) forced: bool,
+    pub(crate) tree_quiesced: bool,
+    pub(crate) supervision_failed: bool,
+    pub(crate) job_memory_limit_bytes: usize,
+    pub(crate) peak_job_memory_bytes: usize,
+    pub(crate) job_memory_available: bool,
 }
 
 unsafe extern "C" {

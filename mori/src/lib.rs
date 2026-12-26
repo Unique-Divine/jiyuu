@@ -391,7 +391,7 @@ mod daemon_host_named_watch;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/service/mod.rs"]
 mod daemon_service;
-#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[cfg(any(feature = "native-engine-abi", all(unix, test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
 #[cfg(all(unix, any(feature = "native-engine-abi", test)))]
