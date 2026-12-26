@@ -1,9 +1,11 @@
 use super::*;
-use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(super) struct Operations {
-    names: BTreeSet<String>,
+    names: Vec<String>,
+    slots: Charge<INDEX>,
+    name_bytes: Charge<STRING>,
+    base_bytes: Charge<STRING>,
     base: Option<(f64, String)>,
     current: *mut c_char,
 }
@@ -16,13 +18,21 @@ impl Drop for Operations {
     }
 }
 impl Operations {
+    fn add_name(&mut self, name: String) {
+        if let Err(at) = self.names.binary_search(&name) {
+            self.name_bytes.add(name.capacity());
+            self.names.insert(at, name);
+            self.slots.set(self.names.capacity() * size_of::<String>());
+        }
+    }
+
     fn absorb(&mut self, raw: &CStr) {
         let Ok(obj) = serde_json::from_slice::<props::Object>(raw.to_bytes())
         else {
             return;
         };
         if let Some(name) = obj.string("operation") {
-            self.names.insert(name);
+            self.add_name(name);
         }
         if let Some((_, list)) = obj.0.iter().find(|(k, _)| k == "operations")
             && let Ok(names) =
@@ -30,7 +40,7 @@ impl Operations {
         {
             for name in names {
                 if let serde_json::Value::String(n) = name {
-                    self.names.insert(n);
+                    self.add_name(n);
                 }
             }
         }
@@ -47,11 +57,18 @@ impl Operations {
             };
             base.push_str(&name);
             base.push(':');
-            base.push_str(v.get());
+            // The C union compared serialized bases, including normalized
+            // numbers. Unmerged edges still retain the original blob.
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(v.get())
+            else {
+                return;
+            };
+            base.push_str(&value.to_string());
         }
         base.push('}');
         let candidate = (props::confidence(raw), base);
         if self.base.as_ref().is_none_or(|old| candidate > *old) {
+            self.base_bytes.set(candidate.1.capacity());
             self.base = Some(candidate);
         }
     }
@@ -73,7 +90,8 @@ impl Operations {
             }
             out.push('"');
         }
-        let mut out = self.base.as_ref()?.1.clone();
+        let base = self.base.as_ref()?;
+        let mut out = base.1.clone();
         out.pop();
         if out.len() > 1 {
             out.push(',');
@@ -196,13 +214,7 @@ impl Buffer {
                 cbm_free(EDGE, e.cast());
                 return 0;
             }
-            let cap = self.dedup.capacity();
-            self.dedup.insert(key, e);
-            account(
-                (self.dedup.capacity() - cap)
-                    * size_of::<((u64, u64), *mut Edge)>(),
-                true,
-            );
+            self.dedup.entry(key).or_insert(e);
             if let Some(s) = &mut self.secondary {
                 s.index(e, false);
             }
@@ -232,6 +244,9 @@ impl Buffer {
                     bytes(e.kind),
                     bytes(e.properties_json),
                 ));
+                if bytes(e.kind) == b"GRAPHQL_CALLS" {
+                    self.operations.remove(&e.id);
+                }
                 if cascade && let Some(s) = &mut self.secondary {
                     s.index(p, true);
                 }

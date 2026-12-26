@@ -1566,6 +1566,42 @@ TEST(gbuf_worker_buffer_keeps_no_by_id_array) {
     PASS();
 }
 
+TEST(gbuf_delete_all_edges_releases_index_charge) {
+    enum { N = 3584 };
+    size_t before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX);
+    cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
+    for (int i = 0; i < N; i++) {
+        cbm_gbuf_insert_edge(gb, 1, i + 2, "CALLS", "{}");
+    }
+    const cbm_gbuf_edge_t **edges = NULL;
+    int count = 0;
+    cbm_gbuf_find_edges_by_type(gb, "CALLS", &edges, &count);
+    ASSERT_EQ(count, N);
+    const cbm_gbuf_edge_t *remove[N];
+    memcpy(remove, edges, sizeof(remove));
+    ASSERT_EQ(cbm_gbuf_delete_edges(gb, remove, N), 0);
+    ASSERT_EQ(cbm_gbuf_edge_count(gb), 0);
+    cbm_gbuf_free(gb);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX), before);
+    PASS();
+}
+
+TEST(gbuf_variant_index_released_at_settlement) {
+    size_t before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX);
+    cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
+    cbm_gbuf_upsert_node(gb, "Function", "f", "p.f", "a.c", 1, 2, "{}");
+    size_t single = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX);
+    cbm_gbuf_upsert_node(gb, "Function", "f", "p.f", "b.c", 3, 4, "{}");
+    size_t pending = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX);
+    cbm_gbuf_settle_variants(gb);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX), single);
+    cbm_gbuf_free(gb);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX), before);
+    /* The four initial span slots and the index mapping are both live. */
+    ASSERT_GT(pending - single, 4 * (sizeof(char *) + 2 * sizeof(int)));
+    PASS();
+}
+
 /* loadBoth.ts emits 0.80. Only a merged base goes through JSON serialization. */
 TEST(gbuf_graphql_operations_union_exact_properties) {
     cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
@@ -1578,15 +1614,34 @@ TEST(gbuf_graphql_operations_union_exact_properties) {
     cbm_gbuf_find_edges_by_type(gb, "GRAPHQL_CALLS", &edges, &count);
     ASSERT_EQ(count, 1);
     ASSERT_STR_EQ(edges[0]->properties_json, first);
-    cbm_gbuf_insert_edge(gb, 1, 2, "GRAPHQL_CALLS",
-                         "{\"callee\":\"JSON.stringify\",\"operation\":\"Second\",\"operation_type\":"
-                         "\"query\",\"field_path\":\"perp.trades\",\"confidence\":0.80,"
-                         "\"operations\":[\"Second\"]}");
+    cbm_gbuf_insert_edge(
+        gb, 1, 2, "GRAPHQL_CALLS",
+        "{\"callee\":\"JSON.stringify\",\"operation\":\"Second\",\"operation_type\":"
+        "\"query\",\"field_path\":\"perp.trades\",\"confidence\":0.80,"
+        "\"operations\":[\"Second\"]}");
     ASSERT_EQ(cbm_gbuf_edge_count(gb), 1);
     ASSERT_STR_EQ(edges[0]->properties_json,
                   "{\"callee\":\"JSON.stringify\",\"operation_type\":\"query\","
                   "\"field_path\":\"perp.trades\",\"confidence\":0.8,\"operation\":\"First\","
                   "\"operations\":[\"First\",\"Second\"]}");
+    cbm_gbuf_free(gb);
+    PASS();
+}
+
+/* Normalizing only at render time would let the longer numeric spelling win. */
+TEST(gbuf_graphql_operations_compare_serialized_bases) {
+    cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
+    cbm_gbuf_insert_edge(gb, 1, 2, "GRAPHQL_CALLS",
+                         "{\"confidence\":0.80,\"callee\":\"a\",\"operation\":\"A\"}");
+    cbm_gbuf_insert_edge(gb, 1, 2, "GRAPHQL_CALLS",
+                         "{\"confidence\":0.8,\"callee\":\"z\",\"operation\":\"B\"}");
+    const cbm_gbuf_edge_t **edges = NULL;
+    int count = 0;
+    cbm_gbuf_find_edges_by_type(gb, "GRAPHQL_CALLS", &edges, &count);
+    ASSERT_EQ(count, 1);
+    ASSERT_STR_EQ(
+        edges[0]->properties_json,
+        "{\"confidence\":0.8,\"callee\":\"z\",\"operation\":\"A\",\"operations\":[\"A\",\"B\"]}");
     cbm_gbuf_free(gb);
     PASS();
 }
@@ -1631,6 +1686,10 @@ TEST(gbuf_graphql_operations_union_unbounded_and_order_free) {
 /* 3,000 operations selecting one field produce one sorted, deduplicated union. */
 TEST(gbuf_graphql_operations_union_keeps_every_name) {
     enum { OPS = 3000 };
+    size_t index_before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX);
+    size_t strings_before = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_STRING);
+    size_t index_first = 0;
+    size_t strings_first = 0;
     cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
     int64_t src = cbm_gbuf_upsert_node(gb, "Function", "gen", "pkg.gen", "a.ts", 1, 2, "{}");
     int64_t tgt = cbm_gbuf_upsert_node(gb, "Route", "Query.viewer", "__graphql__Query.viewer", "",
@@ -1643,6 +1702,10 @@ TEST(gbuf_graphql_operations_union_keeps_every_name) {
                        "\"operations\":[\"Q%04d\"]}",
                        i, i);
         cbm_gbuf_insert_edge(gb, src, tgt, "GRAPHQL_CALLS", p);
+        if (i == 0) {
+            index_first = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX);
+            strings_first = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_STRING);
+        }
         if (i % 500 == 0) {
             cbm_gbuf_insert_edge(gb, src, tgt, "GRAPHQL_CALLS", p);
         }
@@ -1664,18 +1727,29 @@ TEST(gbuf_graphql_operations_union_keeps_every_name) {
         ASSERT_STR_EQ(yyjson_get_str(operation), name);
     }
     yyjson_doc_free(doc);
+    size_t index_live = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX);
+    size_t strings_live = cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_STRING);
+    size_t rendered = strlen(properties) + 1;
     cbm_gbuf_free(gb);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_INDEX), index_before);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_GBUF_STRING), strings_before);
+    ASSERT_GT(index_live, index_first);
+    /* The retained names and winning base are separate from the rendered JSON. */
+    ASSERT_GT(strings_live, strings_first + rendered + OPS * strlen("Q0000"));
     PASS();
 }
 
 SUITE(graph_buffer) {
     RUN_TEST(gbuf_worker_buffer_keeps_no_by_id_array);
+    RUN_TEST(gbuf_delete_all_edges_releases_index_charge);
+    RUN_TEST(gbuf_variant_index_released_at_settlement);
     /* Original tests */
     RUN_TEST(gbuf_create_free);
     RUN_TEST(gbuf_free_null);
     RUN_TEST(gbuf_upsert_node);
     RUN_TEST(gbuf_upsert_updates);
     RUN_TEST(gbuf_graphql_operations_union_exact_properties);
+    RUN_TEST(gbuf_graphql_operations_compare_serialized_bases);
     RUN_TEST(gbuf_graphql_operations_union_unbounded_and_order_free);
     RUN_TEST(gbuf_graphql_operations_union_keeps_every_name);
     RUN_TEST(gbuf_swift_declaration_and_extension_keep_both_markers);
