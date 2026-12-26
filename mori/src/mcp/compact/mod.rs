@@ -35,40 +35,60 @@ fn numeric(s: &str) -> bool {
     digit
 }
 
-fn quoted(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' | '\\' => {
-                out.push('\\');
-                out.push(c);
+fn quoted(out: &mut impl Write, raw: &[u8], prefix: &str) -> std::fmt::Result {
+    out.write_char('"')?;
+    out.write_str(prefix)?;
+    for chunk in raw.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '"' | '\\' => {
+                    out.write_char('\\')?;
+                    out.write_char(c)?;
+                }
+                '\n' => out.write_str("\\n")?,
+                '\r' => out.write_str("\\r")?,
+                '\0'..='\x1f' | '\x7f' => write!(out, "\\u{:04x}", c as u32)?,
+                _ => out.write_char(c)?,
             }
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\0'..='\x1f' | '\x7f' => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            _ => out.push(c),
+        }
+        for byte in chunk.invalid() {
+            write!(out, "\\u00{byte:02x}")?;
         }
     }
-    out.push('"');
+    out.write_char('"')
 }
 
-pub(crate) fn text(out: &mut String, raw: &[u8], key: bool) {
+fn write_text(out: &mut impl Write, raw: &[u8], key: bool) -> std::fmt::Result {
     if raw.is_empty() && !key {
-        out.push('-');
-        return;
+        return out.write_char('-');
     }
-    let s = encode(raw);
-    if matches!(s.as_ref(), "" | "true" | "false" | "null" | "-")
-        || numeric(&s)
+    let Ok(s) = str::from_utf8(raw) else {
+        out.write_str("@bytes:")?;
+        for byte in raw {
+            write!(out, "{byte:02x}")?;
+        }
+        return Ok(());
+    };
+    let prefix = if s.starts_with("@bytes:") || s.starts_with("@utf8:") {
+        "@utf8:"
+    } else {
+        ""
+    };
+    if matches!(s, "" | "true" | "false" | "null" | "-")
+        || numeric(s)
         || s.bytes().any(|b| b <= b' ' || b == 127 || b == b'"')
         || key && s.contains([':', '(', ')', '\\'])
     {
-        quoted(out, &s);
+        quoted(out, raw, prefix)
     } else {
-        out.push_str(&s);
+        out.write_str(prefix)?;
+        out.write_str(s)
     }
+}
+
+pub(crate) fn text(out: &mut impl Write, raw: &[u8], key: bool) {
+    // String writes always succeed. The native buffer records a sticky OOM.
+    let _ = write_text(out, raw, key);
 }
 
 fn header(out: &mut String, key: &[u8], rows: i32, cols: &[&[u8]]) {

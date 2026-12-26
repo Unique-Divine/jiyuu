@@ -188,3 +188,17 @@ fn nested_table_on_protocol_stack() {
         .unwrap();
     assert!(result);
 }
+
+#[test]
+fn real_ties_round_to_even() {
+    assert_eq!(
+        tree(b"1000000000000000.2").as_deref(),
+        Some("value: 1000000000000000.2\n")
+    );
+}
+
+#[test]
+fn rejects_inputs_beyond_the_shared_parser_limit() {
+    let input = format!("{}0{}", "[".repeat(4097), "]".repeat(4097));
+    assert!(tree(input.as_bytes()).is_none());
+}

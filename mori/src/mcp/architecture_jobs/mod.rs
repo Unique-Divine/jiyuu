@@ -93,7 +93,7 @@ impl State {
         if self.worker.is_none() {
             let cancelled = Arc::clone(cancelled);
             let worker = thread::Builder::new()
-                .stack_size(8 * 1024 * 1024)
+                .stack_size(native::stack_size())
                 .spawn(move || {
                     let result = native::project(&snapshot, &cancelled);
                     let touched = native::now();

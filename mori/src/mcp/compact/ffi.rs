@@ -161,6 +161,17 @@ unsafe extern "C" fn cbm_json_to_tree(json: Text) -> *mut c_char {
         .map_or(null_mut(), |s| owned(s.as_bytes()))
 }
 
+impl std::fmt::Write for Buffer {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.append(s.as_bytes());
+        if self.oom {
+            Err(std::fmt::Error)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 unsafe fn emit(
     sb: &mut Buffer,
     key: Option<Text>,
@@ -168,23 +179,21 @@ unsafe fn emit(
     value: &[u8],
     string: bool,
 ) {
-    let mut out = String::new();
     if let Some(key) = key {
         // SAFETY: A supplied key lives through the call.
-        text(&mut out, unsafe { bytes(key) }, true);
-        out.push_str(": ");
+        text(sb, unsafe { bytes(key) }, true);
+        sb.append(b": ");
     } else if !first {
-        out.push(' ');
+        sb.append(b" ");
     }
     if string {
-        text(&mut out, value, false);
+        text(sb, value, false);
     } else {
-        out.push_str(&String::from_utf8_lossy(value));
+        sb.append(value);
     }
     if key.is_some() {
-        out.push('\n');
+        sb.append(b"\n");
     }
-    sb.append(out.as_bytes());
     // SAFETY: All buffer fields are initialized.
     unsafe {
         written(sb, 1);

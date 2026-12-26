@@ -76,9 +76,8 @@ fn literal(out: &mut String, raw: &[u8]) {
     if let Some(rest) = raw.strip_prefix(b"@")
         && rest.first().is_some_and(u8::is_ascii_digit)
         && rest.iter().find(|b| !b.is_ascii_digit()) == Some(&b'+')
-        && let Ok(s) = str::from_utf8(raw)
     {
-        quoted(out, s);
+        let _ = quoted(out, raw, "");
     } else {
         text(out, raw, false);
     }
@@ -220,4 +219,38 @@ impl Table<'_> {
             plain
         }
     }
+}
+
+#[test]
+fn reference_literals_preserve_c_escaping_only_with_a_directory() {
+    let table = Table {
+        key: b"projects",
+        cols: &[b"name"],
+        rows: 5,
+        cells: &[
+            Some(b"@123+\xff"),
+            Some(b"@0+\xc3\xa9\x80"),
+            Some(b"@+\xfe"),
+            Some(b"@1+abc"),
+            Some(b"@2\xff"),
+        ],
+        strings: &[true],
+        prefixes: &[false],
+    };
+    let rows = |s: String| s.split_once("(cols: name)\n").unwrap().1.to_owned();
+    assert_eq!(
+        rows(table.render(&["/root/"])),
+        concat!(
+            "  \"@123+\\u00ff\"\n",
+            "  \"@0+é\\u0080\"\n",
+            "  @bytes:402bfe\n  \"@1+abc\"\n  @bytes:4032ff\n"
+        )
+    );
+    assert_eq!(
+        rows(table.render(&[])),
+        concat!(
+            "  @bytes:403132332bff\n  @bytes:40302bc3a980\n",
+            "  @bytes:402bfe\n  @1+abc\n  @bytes:4032ff\n"
+        )
+    );
 }

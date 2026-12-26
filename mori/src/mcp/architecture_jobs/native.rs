@@ -39,8 +39,14 @@ struct Options {
     context: *mut c_void,
 }
 
+pub(super) fn stack_size() -> usize {
+    // SAFETY: The native policy takes no arguments and returns a byte count.
+    unsafe { cbm_thread_default_stack_size() }
+}
+
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
+    fn cbm_thread_default_stack_size() -> usize;
     fn cbm_store_db_path(store: Store) -> Text;
     fn cbm_store_get_db(store: Store) -> *mut ffi::sqlite3;
     fn cbm_store_get_project(
