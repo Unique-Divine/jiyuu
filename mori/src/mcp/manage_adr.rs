@@ -537,7 +537,7 @@ fn manage(request: &Request<'_>) -> Result<Reply, Reply> {
 /// # Safety
 /// The dispatcher passes its live server and a terminated argument string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_manage_adr(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_manage_adr(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {

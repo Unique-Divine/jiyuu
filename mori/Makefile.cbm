@@ -89,7 +89,7 @@ ifeq ($(TEST_SEAMS),1)
 TEST_SEAM_DEFINE := -DCBM_ENABLE_TEST_SEAMS=1
 endif
 
-# Per-test coverage for the test-impact map. TEST_COVERAGE=1 compiles clang
+# Per-test coverage. TEST_COVERAGE=1 compiles clang
 # source coverage into OUR code only -- the one-shot sources, the LSP unity
 # object and the preprocessor -- in the test runner and in the product binary,
 # and turns on the runner's per-test profile hooks (tests/test_framework.h).
@@ -467,13 +467,6 @@ STORE_SRCS = src/store/store.c
 # Cypher module (new)
 CYPHER_SRCS = src/cypher/cypher.c
 
-# MCP server module (new)
-MCP_SRCS = src/mcp/mcp.c src/mcp/mcp_project_tools.c \
-	src/mcp/mcp_child_process.c \
-	src/mcp/index_supervisor.c src/mcp/compact_out.c src/mcp/architecture_jobs.c \
-	src/mcp/test_impact.c src/mcp/test_impact_diff.c src/mcp/test_impact_classify.c src/mcp/test_impact_source.c src/mcp/test_impact_seed.c src/mcp/test_impact_engine.c src/mcp/test_impact_engine_snapshot.c src/mcp/test_impact_engine_artifact.c src/mcp/test_impact_artifact.c src/mcp/test_impact_changes.c src/mcp/test_impact_origins.c src/mcp/test_impact_coverage.c src/mcp/test_impact_config.c src/mcp/test_impact_select.c src/mcp/test_impact_policy.c src/mcp/test_impact_git_io.c src/mcp/test_impact_inventory.c src/mcp/test_impact_inventory_input.c src/mcp/test_impact_tree.c src/mcp/test_impact_tree_audit.c src/mcp/test_impact_tree_read.c src/mcp/test_impact_tree_batch.c src/mcp/test_impact_tree_digest.c src/mcp/test_impact_tree_names.c src/mcp/test_impact_tree_plan.c src/mcp/test_impact_tree_posix.c src/mcp/test_impact_tree_posix_acl.c src/mcp/test_impact_tree_posix_io.c src/mcp/test_impact_tree_util.c src/mcp/test_impact_tree_windows.c src/mcp/test_impact_tree_windows_acl.c src/mcp/test_impact_tree_windows_io.c \
-	src/mcp/test_impact_result.c src/mcp/test_impact_result_json.c src/mcp/test_impact_result_project.c src/mcp/test_impact_result_receipt.c src/mcp/test_impact_result_rows.c src/mcp/test_impact_result_util.c src/mcp/test_impact_result_validate.c src/mcp/test_impact_result_wire.c
-
 # Shared MCP daemon coordination and local transport. Unix only: on Windows
 # daemon/ipc.h stops every target that needs the daemon with an #error.
 ifneq ($(IS_MINGW),yes)
@@ -705,7 +698,7 @@ TRE_CFLAGS = -std=c11 -g -O1 -w -Ivendored/tre
 YYJSON_SRC = vendored/yyjson/yyjson.c
 
 # All production sources
-PROD_SRCS = $(MEMWASTE_SRCS) $(FOUNDATION_SRCS) $(STORE_SRCS) $(CYPHER_SRCS) $(MCP_SRCS) $(DAEMON_SRCS) $(DISCOVER_SRCS) $(GRAPH_BUFFER_SRCS) $(PIPELINE_SRCS) $(SIMHASH_SRCS) $(SEMANTIC_SRCS) $(TRACES_SRCS) $(WATCHER_SRCS) $(GIT_SRCS) $(UI_SRCS) $(YYJSON_SRC)
+PROD_SRCS = $(MEMWASTE_SRCS) $(FOUNDATION_SRCS) $(STORE_SRCS) $(CYPHER_SRCS) $(DAEMON_SRCS) $(DISCOVER_SRCS) $(GRAPH_BUFFER_SRCS) $(PIPELINE_SRCS) $(SIMHASH_SRCS) $(SEMANTIC_SRCS) $(TRACES_SRCS) $(WATCHER_SRCS) $(GIT_SRCS) $(UI_SRCS) $(YYJSON_SRC)
 EXISTING_C_SRCS = $(EXTRACTION_SRCS) $(LSP_SRCS) $(TS_RUNTIME_SRC) \
                   $(GRAMMAR_SRCS) $(AC_LZ4_SRCS) $(ZSTD_SRCS) $(SQLITE_WRITER_SRC)
 
@@ -777,23 +770,6 @@ TEST_CYPHER_SRCS = \
 
 TEST_MCP_SRCS = \
     tests/test_mcp.c \
-    tests/test_test_impact.c \
-    tests/test_test_impact_profiles.c \
-    tests/test_test_impact_changes.c \
-    tests/test_test_impact_origins.c \
-    tests/test_test_impact_git.c \
-    tests/test_test_impact_tree.c \
-    tests/test_test_impact_inventory.c \
-    tests/test_test_impact_classify.c \
-    tests/test_test_impact_source.c \
-    tests/test_test_impact_seed.c \
-    tests/test_test_impact_engine.c \
-    tests/test_test_impact_artifact.c \
-    tests/test_test_impact_inventory_errors.c \
-    tests/test_test_impact_inventory_support.c \
-    tests/test_test_impact_runner_filter.c \
-    tests/test_test_impact_runner_filter_fixture.c \
-    tests/test_test_impact_runner_filter_process.c \
     tests/test_index_supervisor.c
 
 TEST_DAEMON_SRCS = \
@@ -812,15 +788,6 @@ TEST_DISCOVER_SRCS = \
     tests/test_gitignore.c \
     tests/test_gitignore_checked.c \
     tests/if_native_git_path.c \
-    tests/test_inventory_filter.c \
-    tests/test_inventory_filter_cases.c \
-    tests/test_inventory_filter_errors.c \
-    tests/test_inventory_filter_limits.c \
-    tests/test_inventory_filter_native.c \
-    tests/test_inventory_filter_native_fixture.c \
-    tests/test_inventory_filter_native_platform.c \
-    tests/test_inventory_filter_structure_extra.c \
-    tests/test_inventory_filter_support.c \
     tests/test_git_context.c \
     tests/test_git_passes.c \
     tests/test_discover.c
@@ -1607,7 +1574,7 @@ SYSROOT = $(shell xcrun --show-sdk-path 2>/dev/null)
 SYSROOT_FLAG = $(if $(SYSROOT),-isysroot $(SYSROOT),)
 
 # Our source files (excluding vendored, grammars, tree-sitter runtime)
-LINT_SRCS = $(FOUNDATION_SRCS) $(STORE_SRCS) $(CYPHER_SRCS) $(MCP_SRCS) $(DAEMON_SRCS) \
+LINT_SRCS = $(FOUNDATION_SRCS) $(STORE_SRCS) $(CYPHER_SRCS) $(DAEMON_SRCS) \
             $(DISCOVER_SRCS) $(GRAPH_BUFFER_SRCS) $(PIPELINE_SRCS) $(SIMHASH_SRCS) $(SEMANTIC_SRCS) \
             $(TRACES_SRCS) $(WATCHER_SRCS) $(EXTRACTION_SRCS) $(AC_LZ4_SRCS) \
             $(ZSTD_SRCS) $(SQLITE_WRITER_SRC) $(MAIN_SRC)
@@ -1757,7 +1724,7 @@ test-lsan:
 	cd $(CURDIR) && ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" \
 		./build/lsan/test-runner $(LSAN_SUITES)
 
-# ── Per-test coverage build (test-impact map) ───────────────────
+# ── Per-test coverage build ───────────────────
 # The instrumented runner and product binary (TEST_COVERAGE=1 above), in their
 # own build directory. Homebrew LLVM rather than Apple clang: the raw profile
 # format is versioned with the compiler, so llvm-profdata and llvm-cov have to
@@ -1789,51 +1756,6 @@ test-coverage-flush: test-runner-cov
 			--runner "$(COV_BUILD_DIR)/test-runner" \
 			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
 			--output-dir "$$evidence_dir/proof"
-
-.PHONY: test-coverage-children
-# Genuine child profile/marker and setup-reducer controls; evidence is retained.
-test-coverage-children: test-runner-cov
-	@evidence_dir=$$(mktemp -d "$(COV_BUILD_DIR)/coverage-children.XXXXXX") && \
-		printf 'Coverage child evidence: %s/proof\n' "$$evidence_dir" && \
-		python3 tests/test_coverage_children.py \
-			--runner "$(COV_BUILD_DIR)/test-runner" \
-			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
-			--reducer scripts/test-impact/coverage-map.py \
-			--output-dir "$$evidence_dir/proof"
-
-.PHONY: test-coverage-parent-failure
-# Positive default plus genuine owned EMFILE; all evidence is retained.
-test-coverage-parent-failure: test-runner-cov
-	@evidence_dir=$$(mktemp -d "$(COV_BUILD_DIR)/coverage-parent-failure.XXXXXX") && \
-		printf 'Coverage parent failure evidence: %s/proof\n' "$$evidence_dir" && \
-		python3 tests/test_coverage_parent_failure.py \
-			--runner "$(COV_BUILD_DIR)/test-runner" \
-			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
-			--reducer scripts/test-impact/coverage-map.py \
-			--output-dir "$$evidence_dir/proof"
-
-.PHONY: test-coverage-terminal
-# A readable stale terminal profile cannot hide a failed parent write.
-test-coverage-terminal: test-runner-cov
-	@evidence_dir=$$(mktemp -d "$(COV_BUILD_DIR)/coverage-terminal.XXXXXX") && \
-		printf 'Coverage terminal evidence: %s/proof\n' "$$evidence_dir" && \
-		python3 tests/test_coverage_terminal.py \
-			--runner "$(COV_BUILD_DIR)/test-runner" \
-			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
-			--helper tests/test_coverage_children.py \
-			--reducer scripts/test-impact/coverage-map.py \
-			--output-dir "$$evidence_dir/proof"
-
-.PHONY: test-coverage-live-v2
-# Native full-identity transport remains explicitly unadmitted; evidence is retained.
-test-coverage-live-v2: test-runner-cov
-	@evidence_dir=$$(mktemp -d "$(COV_BUILD_DIR)/coverage-live-v2.XXXXXX") && \
-		printf 'Coverage live-v2 evidence: %s/proof\n' "$$evidence_dir" && \
-		PYTHONDONTWRITEBYTECODE=1 python3 tests/test_coverage_live_v2.py \
-			--collector scripts/test-impact/coverage-map.py \
-			--runner "$(COV_BUILD_DIR)/test-runner" \
-			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
-			--output "$$evidence_dir/proof" $(if $(COV_LIVE_V2_CASE),--case "$(COV_LIVE_V2_CASE)")
 
 # ── Coverage-guided fuzzing (libFuzzer) ─────────────────────────
 # One binary, three targets (tests/fuzz/cbm_fuzz.c): the per-file extractor,
