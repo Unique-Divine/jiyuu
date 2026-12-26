@@ -411,8 +411,11 @@ local function save()
     local report = herdr({ "tab-order", "--apply" }, { original = original, desired = desired })
     local row = row_at(vim.api.nvim_win_get_cursor(0)[1])
     show(open_tabs(), row and row.id)
+    local stuck = report.forced > 0
+        and quantity(report.forced, "chat") .. " did not exit by " .. (report.forced == 1 and "itself" or "themselves")
+        or nil
     if report.error then
-        error(report.error, 0)
+        error(report.error .. (stuck and ". " .. stuck or ""), 0)
     end
     local done = {}
     if report.moved > 0 then
@@ -421,9 +424,7 @@ local function save()
     if report.closed > 0 then
         done[#done + 1] = "Closed " .. quantity(report.closed, "pane")
     end
-    if report.forced > 0 then
-        done[#done + 1] = quantity(report.forced, "chat") .. " did not exit by " .. (report.forced == 1 and "itself" or "themselves")
-    end
+    done[#done + 1] = stuck
     local message = #done > 0 and table.concat(done, ". ")
         or report.reordered and "Tab order applied"
         or "Nothing to change. Pane order within a tab is not saved."

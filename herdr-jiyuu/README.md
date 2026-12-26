@@ -41,7 +41,7 @@ From an empty directory, download the archive and verify its SHA-256 checksum.
 Set the `target` variable to the value for your platform.
 
 ```bash
-version=0.4.0
+version=0.4.1
 target=x86_64-unknown-linux-musl
 archive="herdr-jiyuu-v$version-$target.tar.gz"
 base="https://github.com/Unique-Divine/dotfiles/releases/download/herdr-jiyuu/v$version"
@@ -80,7 +80,7 @@ With Rust and Cargo installed, Herdr can build and register the source plugin
 at a pinned release tag.
 
 ```bash
-herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.0
+herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.1
 ```
 
 ### Build from crates.io
@@ -88,7 +88,7 @@ herdr plugin install Unique-Divine/dotfiles/herdr-jiyuu --ref herdr-jiyuu/v0.4.0
 When the version is available on crates.io, use Cargo to build the executable.
 
 ```bash
-cargo install herdr-jiyuu --version 0.4.0 --locked
+cargo install herdr-jiyuu --version 0.4.1 --locked
 herdr-jiyuu plugin register
 ```
 
@@ -223,9 +223,8 @@ a bold name. Terminals have a hollow dot and dimmed text.
   close. Closing a pane ends its processes and cannot be undone.
 
 Deleted panes close at the same time. A Codex or Claude chat gets Ctrl+C to
-stop its turn and clear any draft, then `/exit`, and then its shell gets `exit`.
-A chat that does not exit in time is closed like any other pane, which signals
-its processes to stop and then kills them.
+stop its turn and clear any draft, then `/exit`. Its pane closes once it exits,
+or after a few seconds if it does not.
 
 Use `/` to search. Yellow notes and the bottom bar show what saving will change.
 Keep workspace headings in order and one or more panes in each workspace. A tab
