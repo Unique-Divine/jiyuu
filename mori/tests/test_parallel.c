@@ -1388,10 +1388,32 @@ typedef struct {
     int duplicates;
 } edge_id_probe_t;
 
+static void collect_edge_id(const cbm_gbuf_edge_t *edge, void *ctx) {
+    int64_t **next = ctx;
+    *(*next)++ = edge->id;
+}
+
+static int compare_edge_ids(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
 static void probe_edge_ids(const cbm_gbuf_t *gb, void *ctx) {
     edge_id_probe_t *probe = ctx;
     probe->edges = cbm_gbuf_edge_count(gb);
-    probe->duplicates = cbm_gbuf_duplicate_edge_ids(gb);
+    int64_t *ids = calloc((size_t)probe->edges, sizeof(*ids));
+    if (!ids) {
+        probe->duplicates = -1;
+        return;
+    }
+    int64_t *next = ids;
+    cbm_gbuf_foreach_edge(gb, collect_edge_id, &next);
+    qsort(ids, (size_t)probe->edges, sizeof(*ids), compare_edge_ids);
+    probe->duplicates = 0;
+    for (int i = 1; i < probe->edges; i++) {
+        probe->duplicates += ids[i] == ids[i - 1];
+    }
+    free(ids);
 }
 
 /* `count` Go files; each function calls the next file's. */

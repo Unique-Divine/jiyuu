@@ -48,4 +48,4 @@ pub(crate) fn text(text: &CStr) -> String {
 }
 
 mod doc_links;
-mod index_status;
+pub(crate) mod index_status;

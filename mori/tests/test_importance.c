@@ -523,9 +523,8 @@ TEST(importance_pass_is_idempotent_across_reruns) {
     PASS();
 }
 
-/* The literal incremental shape: index, rehydrate the stored graph exactly as
- * pipeline_incremental.c does, re-run the pass. Nodes arrive already carrying
- * the key — an append-only write-back yields two. */
+/* Published functions already carry an importance key. Recomputing
+ * their score must replace it exactly once. */
 TEST(importance_rehydrated_node_keeps_exactly_one_key) {
     char *tmp = th_mktempdir("cbm_imp_rehy");
     if (!tmp) {
@@ -549,7 +548,19 @@ TEST(importance_rehydrated_node_keeps_exactly_one_key) {
 
     cbm_gbuf_t *gb = cbm_gbuf_new(project, root);
     ASSERT_NOT_NULL(gb);
-    ASSERT_EQ(cbm_gbuf_load_from_db(gb, db_path, project), 0);
+    cbm_store_t *published = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(published);
+    cbm_node_t *nodes = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_store_find_nodes_by_label(published, project, "Function", &nodes, &count), 0);
+    for (int i = 0; i < count; i++) {
+        const cbm_node_t *node = &nodes[i];
+        ASSERT_GT(cbm_gbuf_upsert_node(gb, node->label, node->name, node->qualified_name,
+                                       node->file_path, node->start_line, node->end_line,
+                                       node->properties_json), 0);
+    }
+    cbm_store_free_nodes(nodes, count);
+    cbm_store_close(published);
 
     /* Precondition: the rehydrated nodes already carry the key. Without this
      * the test could pass while proving nothing. */
@@ -1084,6 +1095,36 @@ TEST(importance_pass_regression) {
 }
 
 /* Graph content digests and row counts captured from the C SQL recompute. */
+/* imp_build inserts all nodes before any edge, so the empty store
+ * assigns the same IDs as the fixture. */
+typedef struct {
+    cbm_store_t *store;
+    bool failed;
+} imp_store_fixture_t;
+
+static void imp_store_node(const cbm_gbuf_node_t *node, void *data) {
+    imp_store_fixture_t *fixture = data;
+    cbm_node_t row = {.project = "imp-proj",
+                      .label = node->label,
+                      .name = node->name,
+                      .qualified_name = node->qualified_name,
+                      .file_path = node->file_path,
+                      .start_line = node->start_line,
+                      .end_line = node->end_line,
+                      .properties_json = node->properties_json};
+    fixture->failed |= cbm_store_upsert_node(fixture->store, &row) != node->id;
+}
+
+static void imp_store_edge(const cbm_gbuf_edge_t *edge, void *data) {
+    imp_store_fixture_t *fixture = data;
+    cbm_edge_t row = {.project = "imp-proj",
+                      .source_id = edge->source_id,
+                      .target_id = edge->target_id,
+                      .type = edge->type,
+                      .properties_json = edge->properties_json};
+    fixture->failed |= cbm_store_insert_edge(fixture->store, &row) <= 0;
+}
+
 TEST(importance_store_recompute_regression) {
     static const struct {
         const char *digest;
@@ -1103,7 +1144,12 @@ TEST(importance_store_recompute_regression) {
         imp_build(graph, seed * 3266489917U);
         cbm_store_t *store = cbm_store_open_memory();
         ASSERT_NOT_NULL(store);
-        ASSERT_EQ(cbm_gbuf_flush_to_store(graph, store), 0);
+        ASSERT_EQ(cbm_store_upsert_project(store, "imp-proj", "/tmp/imp"), 0);
+        imp_store_fixture_t fixture = {.store = store};
+        cbm_gbuf_settle_variants(graph);
+        cbm_gbuf_foreach_node(graph, imp_store_node, &fixture);
+        cbm_gbuf_foreach_edge(graph, imp_store_edge, &fixture);
+        ASSERT_FALSE(fixture.failed);
         cbm_gbuf_free(graph);
 
         uint64_t rows = atomic_load_explicit(&g_importance_store_rows, memory_order_relaxed);
