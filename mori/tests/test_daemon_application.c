@@ -3307,7 +3307,9 @@ static bool app_log_line_has_field(const char *line, const char *field) {
     return false;
 }
 
-TEST(daemon_application_auto_index_honors_tracked_file_limit) {
+typedef enum { APP_TRACKED_LIMIT, APP_LINKED_DEFAULT, APP_LINKED_IGNORE } app_auto_case_t;
+
+static int app_test_auto_admission(app_auto_case_t scenario) {
     app_env_backup_t cache_environment;
     bool cache_saved = app_env_backup_capture(&cache_environment, "CBM_CACHE_DIR");
     char root[APP_TEST_PATH_CAP];
@@ -3321,10 +3323,25 @@ TEST(daemon_application_auto_index_honors_tracked_file_limit) {
     bool git_ready = dirs_ok && app_test_create_empty_file(tracked) &&
                      app_test_git(root, "init", "-q", NULL) == 0 &&
                      app_test_git(root, "add", "--", "tracked.c") == 0;
+    char linked[APP_TEST_PATH_CAP];
+    (void)snprintf(linked, sizeof(linked), "%s/linked", root);
+    const char *session_root = root;
+    if (scenario != APP_TRACKED_LIMIT) {
+        git_ready = git_ready &&
+                    app_test_git(root, "config", "user.name", "Mori") == 0 &&
+                    app_test_git(root, "config", "user.email", "test@example.invalid") == 0 &&
+                    app_test_git(root, "config", "commit.gpgsign", "false") == 0 &&
+                    app_test_git(root, "commit", "-qm", "fixture") == 0 &&
+                    app_test_git(root, "worktree", "add", linked) == 0;
+        session_root = linked;
+    }
     cbm_config_t *stored_config = cache_set ? cbm_config_open(cache) : NULL;
     bool config_ready = stored_config &&
                         cbm_config_set(stored_config, CBM_CONFIG_AUTO_INDEX, "true") == 0 &&
-                        cbm_config_set(stored_config, CBM_CONFIG_AUTO_INDEX_LIMIT, "0") == 0 &&
+                        cbm_config_set(stored_config, CBM_CONFIG_AUTO_INDEX_LIMIT,
+                                       scenario == APP_LINKED_DEFAULT ? "1" : "0") == 0 &&
+                        (scenario != APP_LINKED_IGNORE ||
+                         cbm_config_set(stored_config, CBM_CONFIG_IGNORE_WORKTREES, "true") == 0) &&
                         cbm_config_set(stored_config, CBM_CONFIG_AUTO_WATCH, "false") == 0;
 
     app_fake_worker_context_t fake;
@@ -3355,10 +3372,12 @@ TEST(daemon_application_auto_index_honors_tracked_file_limit) {
     cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
     cbm_log_set_sink_ex(app_autoindex_skipped_sink, CBM_LOG_SINK_REPLACE);
     int bg_baseline = cbm_daemon_application_background_initializes_for_test();
-    bool initialized = app_test_initialize_profile(&callbacks, session, root,
+    bool initialized = app_test_initialize_profile(&callbacks, session, session_root,
                                                    CBM_MCP_TOOL_PROFILE_ALL, NULL, NULL);
     bool admission_evaluated = app_wait_for_background_initializes(bg_baseline + 1);
-    bool limit_prevented_admission = initialized && admission_evaluated &&
+    bool admitted = scenario == APP_LINKED_DEFAULT && admission_evaluated &&
+                    app_wait_for_atomic_int(&fake.starts, 1);
+    bool prevented_admission = initialized && admission_evaluated &&
                                      atomic_load(&fake.starts) == 0 &&
                                      cbm_daemon_application_active_jobs(application) == 0;
     cbm_log_set_sink(NULL);
@@ -3384,14 +3403,37 @@ TEST(daemon_application_auto_index_honors_tracked_file_limit) {
     ASSERT_TRUE(git_ready);
     ASSERT_TRUE(config_ready);
     ASSERT_TRUE(initialized);
-    ASSERT_TRUE(limit_prevented_admission);
-    ASSERT_TRUE(skip_logged);
-    ASSERT_TRUE(app_log_line_has_field(app_autoindex_skipped_line, "reason=too_many_files"));
-    ASSERT_TRUE(app_log_line_has_field(app_autoindex_skipped_line, "files=1"));
-    ASSERT_TRUE(app_log_line_has_field(app_autoindex_skipped_line, "limit=0"));
+    ASSERT_TRUE(admission_evaluated);
+    if (scenario == APP_LINKED_DEFAULT) {
+        ASSERT_TRUE(admitted);
+        ASSERT_FALSE(skip_logged);
+    } else {
+        ASSERT_TRUE(prevented_admission);
+        ASSERT_TRUE(skip_logged);
+        if (scenario == APP_LINKED_IGNORE) {
+            /* A zero file limit would otherwise log too_many_files. */
+            ASSERT_TRUE(app_log_line_has_field(app_autoindex_skipped_line, "reason=linked_worktree"));
+        } else {
+            ASSERT_TRUE(app_log_line_has_field(app_autoindex_skipped_line, "reason=too_many_files"));
+            ASSERT_TRUE(app_log_line_has_field(app_autoindex_skipped_line, "files=1"));
+            ASSERT_TRUE(app_log_line_has_field(app_autoindex_skipped_line, "limit=0"));
+        }
+    }
     ASSERT_TRUE(stopped);
     ASSERT_TRUE(cache_restored);
     PASS();
+}
+
+TEST(daemon_application_auto_index_honors_tracked_file_limit) {
+    return app_test_auto_admission(APP_TRACKED_LIMIT);
+}
+
+TEST(daemon_application_auto_index_admits_linked_worktree_by_default) {
+    return app_test_auto_admission(APP_LINKED_DEFAULT);
+}
+
+TEST(daemon_application_auto_index_skips_ignored_worktree_before_count) {
+    return app_test_auto_admission(APP_LINKED_IGNORE);
 }
 
 /* Native discovery never interprets a repository path as command text. Valid
@@ -8510,6 +8552,8 @@ SUITE(daemon_application) {
     RUN_TEST(daemon_application_programmatic_index_forwards_set_doc_candidates);
     RUN_TEST(daemon_application_worker_resource_failure_is_structured_and_not_retried);
     RUN_TEST(daemon_application_auto_index_honors_tracked_file_limit);
+    RUN_TEST(daemon_application_auto_index_admits_linked_worktree_by_default);
+    RUN_TEST(daemon_application_auto_index_skips_ignored_worktree_before_count);
     RUN_TEST(daemon_application_auto_index_file_count_handles_literal_metacharacter_path);
     RUN_TEST(daemon_application_auto_index_file_count_supports_non_git_roots);
     RUN_TEST(daemon_application_auto_index_retries_transient_busy_admission);
