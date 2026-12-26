@@ -16,9 +16,6 @@ enum {
     GB_DEDUP_LOOKAHEAD = 1,  /* compare current with next element */
 };
 
-/* Sentinel for an edge property blob carrying no parseable "confidence": any
- * blob that states one outranks a blob that does not. */
-#define CBM_EDGE_CONF_ABSENT (-1.0)
 #include "graph_buffer/graph_buffer.h"
 #include <yyjson/yyjson.h> // url_path extraction must match json_extract semantics
 #include "store/store.h"
@@ -50,7 +47,7 @@ static inline void *intptr_to_ptr(intptr_t v) {
 /* Edge key for dedup hash table — composite key as string "srcID:tgtID:type",
  * plus ":local_name" for IMPORTS edges (#768). 256 bytes fit two int64s, the
  * type and a ~200-char local_name verbatim; longer local_names are re-keyed
- * with a hash of the full name in make_edge_key (never silently truncated). */
+ * with a hash of the full name in mori_gbuf_edge_key (never silently truncated). */
 #define EDGE_KEY_BUF CBM_SZ_256
 
 /* Per-type or per-key edge list stored in hash tables as values */
@@ -167,81 +164,9 @@ static void make_id_key(char *buf, size_t bufsz, int64_t id) {
     snprintf(buf, bufsz, "%lld", (long long)id);
 }
 
-/* FNV-1a 64-bit over a byte slice — for re-keying oversized local_names. */
-static uint64_t fnv1a64(const char *s, size_t len) {
-    uint64_t h = 14695981039346656037ULL;
-    for (size_t i = 0; i < len; i++) {
-        h ^= (uint8_t)s[i];
-        h *= 1099511628211ULL;
-    }
-    return h;
-}
-
-/* IMPORTS edges carry exactly one imported symbol's local_name (#768): two
- * named imports from the same specifier resolve to the same (source,
- * target) pair but are distinct symbols. Key on local_name too so the
- * second import doesn't dedup-collide with and overwrite the first —
- * every pass that walks IMPORTS edges (pass_calls.c, pass_usages.c,
- * pass_semantic.c, pass_lsp_cross.c) expects one local_name per edge, so
- * losing an edge here silently breaks cross-file call resolution for
- * whichever symbol got dropped, not just "who imports X" queries. Other
- * edge types keep the plain (source,target,type) key: collapsing repeat
- * edges of the same type between the same two nodes (e.g. multiple call
- * sites) into one is the existing, intended dedup behavior there.
- *
- * A local_name too long for the key buffer is re-keyed with an FNV-1a hash
- * of the FULL name instead of being truncated — a truncated key would
- * collide two long names sharing a prefix and silently drop an edge again.
- * The hash key is prefixed with byte 0x01, which cannot appear in the raw
- * JSON slice (control characters must be \u-escaped in JSON), so hash keys
- * can never collide with verbatim keys. */
-static void make_edge_key(char *buf, size_t bufsz, int64_t src, int64_t tgt, const char *type,
-                          const char *properties_json) {
-    if (properties_json && strcmp(type, "IMPORTS") == 0) {
-        static const char local_name_key[] = "\"local_name\":\"";
-        const char *ln = strstr(properties_json, local_name_key);
-        if (ln) {
-            ln += sizeof(local_name_key) - 1;
-            const char *end = strchr(ln, '"');
-            size_t ln_len = end ? (size_t)(end - ln) : strlen(ln);
-            int n = snprintf(buf, bufsz, "%lld:%lld:%s:%.*s", (long long)src, (long long)tgt, type,
-                             (int)ln_len, ln);
-            if (n < 0 || (size_t)n >= bufsz) {
-                snprintf(buf, bufsz, "%lld:%lld:%s:\x01%016llx", (long long)src, (long long)tgt,
-                         type, (unsigned long long)fnv1a64(ln, ln_len));
-            }
-            return;
-        }
-    }
-    snprintf(buf, bufsz, "%lld:%lld:%s", (long long)src, (long long)tgt, type);
-}
-
-static void make_src_type_key(char *buf, size_t bufsz, int64_t src, const char *type) {
-    snprintf(buf, bufsz, "%lld:%s", (long long)src, type);
-}
-
-/* ── Edge dedup index: 128-bit key hash -> edge, open addressing ──────
- *
- * The dedup key is "src:tgt:type:props" (make_edge_key). Keeping it as a
- * string per edge cost the kernel 15.8M heap strings (~1.2 GB live, and the
- * same again transiently in worker buffers during merge). Two independent
- * 64-bit FNV-1a hashes of the composed key take 16 bytes; a false match needs
- * both to collide, ~n^2 / 2^129 for n edges -- below any other failure mode of
- * the index. Linear probing, backward-shift deletion (no tombstones), load
- * kept under 1/2. Values are the edge pointers (stable heap records). */
-
-static void edge_key_hash(const char *key, uint64_t *h0, uint64_t *h1) {
-    uint64_t a = 1469598103934665603ULL;
-    uint64_t b = 0x9E3779B97F4A7C15ULL;
-    for (const unsigned char *p = (const unsigned char *)key; *p; p++) {
-        a ^= *p;
-        a *= 1099511628211ULL;
-        b = (b ^ *p) * 0xFF51AFD7ED558CCDULL;
-        b ^= b >> 29;
-    }
-    *h0 = a;
-    *h1 = b ^ (a >> 17);
-}
+extern void mori_gbuf_edge_key(char *, size_t, int64_t, int64_t, const char *, const char *);
+extern void mori_gbuf_index_key(char *, size_t, int64_t, const char *);
+extern void mori_gbuf_hash(const char *, uint64_t *, uint64_t *);
 
 static void edge_key_map_free(edge_key_map_t *m) {
     cbm_free(CBM_MEM_CLASS_GBUF_INDEX, m->slots);
@@ -451,18 +376,18 @@ static void remove_node_from_ptr_array(node_ptr_array_t *arr, int64_t node_id) {
 
 /* Remove an edge from all indexes (dedup + source_type + target_type + type). */
 static void unindex_edge(cbm_gbuf_t *gb, const cbm_gbuf_edge_t *e) {
-    char key[EDGE_KEY_BUF];
+    char key[EDGE_KEY_BUF] = {0};
 
-    make_edge_key(key, sizeof(key), e->source_id, e->target_id, e->type, e->properties_json);
+    mori_gbuf_edge_key(key, sizeof(key), e->source_id, e->target_id, e->type, e->properties_json);
     uint64_t h0;
     uint64_t h1;
-    edge_key_hash(key, &h0, &h1);
+    mori_gbuf_hash(key, &h0, &h1);
     edge_key_map_delete(&gb->edge_by_key, h0, h1);
 
-    make_src_type_key(key, sizeof(key), e->source_id, e->type);
+    mori_gbuf_index_key(key, sizeof(key), e->source_id, e->type);
     remove_edge_from_ptr_array(cbm_ht_get(gb->edges_by_source_type, key), e->id);
 
-    make_src_type_key(key, sizeof(key), e->target_id, e->type);
+    mori_gbuf_index_key(key, sizeof(key), e->target_id, e->type);
     remove_edge_from_ptr_array(cbm_ht_get(gb->edges_by_target_type, key), e->id);
 
     remove_edge_from_ptr_array(cbm_ht_get(gb->edges_by_type, e->type), e->id);
@@ -547,12 +472,12 @@ static void index_edge_by_key(CBMHashTable *ht, const char *key, cbm_gbuf_edge_t
 
 /* Register an edge in secondary indexes (source_type, target_type, type). */
 static void register_edge_in_indexes(cbm_gbuf_t *gb, cbm_gbuf_edge_t *edge) {
-    char key[EDGE_KEY_BUF];
+    char key[EDGE_KEY_BUF] = {0};
 
-    make_src_type_key(key, sizeof(key), edge->source_id, edge->type);
+    mori_gbuf_index_key(key, sizeof(key), edge->source_id, edge->type);
     index_edge_by_key(gb->edges_by_source_type, key, edge);
 
-    make_src_type_key(key, sizeof(key), edge->target_id, edge->type);
+    mori_gbuf_index_key(key, sizeof(key), edge->target_id, edge->type);
     index_edge_by_key(gb->edges_by_target_type, key, edge);
 
     index_edge_by_key(gb->edges_by_type, edge->type, edge);
@@ -920,29 +845,7 @@ typedef struct {
     size_t cap;
 } gb_span_vec_t;
 
-static bool gb_variant_label(const char *label) {
-    static const char *const labels[] = {"Function", "Method", "Class", "Interface", "Enum",
-                                         "Struct",   "Trait",  "Type",  "Macro"};
-    for (size_t i = 0; label && i < sizeof(labels) / sizeof(labels[0]); i++) {
-        if (strcmp(label, labels[i]) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static int gb_span_cmp(const void *a, const void *b) {
-    const gb_span_t *x = a;
-    const gb_span_t *y = b;
-    int c = strcmp(x->file, y->file);
-    if (c == 0) {
-        c = (x->start > y->start) - (x->start < y->start);
-    }
-    if (c == 0) {
-        c = (x->end > y->end) - (x->end < y->end);
-    }
-    return c;
-}
+extern bool mori_gbuf_definition(const char *label);
 
 /* The non-empty `variants` list of a properties document, or NULL. */
 static yyjson_val *gb_variants_list(yyjson_doc *doc) {
@@ -956,7 +859,7 @@ static bool gb_props_have_variants(const char *props) {
 
 /* Does this side carry a span: a variants list, or a definition's own span? */
 static bool gb_def_has_spans(const gb_def_t *d) {
-    return gb_props_have_variants(d->props) || (gb_variant_label(d->label) && d->start > 0);
+    return gb_props_have_variants(d->props) || (mori_gbuf_definition(d->label) && d->start > 0);
 }
 
 static void gb_span_push(gb_span_vec_t *vec, gb_span_t span) {
@@ -996,7 +899,7 @@ static void gb_collect_spans(cbm_gbuf_t *gb, gb_span_vec_t *vec, const gb_def_t 
         }
         yyjson_doc_free(doc);
     }
-    if (gb_variant_label(d->label) && d->start > 0) {
+    if (mori_gbuf_definition(d->label) && d->start > 0) {
         gb_span_push(vec, (gb_span_t){gb_intern(gb, d->file ? d->file : ""), d->start, d->end});
     }
 }
@@ -1084,62 +987,14 @@ static void gb_drop_variant_spans(cbm_gbuf_t *gb, const char *qn) {
 
 /* Write a node's gathered spans into its properties: sorted, distinct, the
  * list left out only when it would say no more than the node's own span. */
-static void gb_write_variants(cbm_gbuf_node_t *node, gb_span_vec_t *vec) {
-    qsort(vec->items, vec->count, sizeof(vec->items[0]), gb_span_cmp);
-    size_t unique = 0;
-    for (size_t i = 0; i < vec->count; i++) {
-        if (unique == 0 || gb_span_cmp(&vec->items[unique - SKIP_ONE], &vec->items[i]) != 0) {
-            vec->items[unique++] = vec->items[i];
-        }
-    }
-    gb_span_t own = {node->file_path ? node->file_path : "", node->start_line, node->end_line};
-    bool own_is_span = gb_variant_label(node->label) && node->start_line > 0;
-    bool only_own =
-        own_is_span ? unique == SKIP_ONE && gb_span_cmp(&vec->items[0], &own) == 0 : unique == 0;
-    if (only_own && !gb_props_have_variants(node->properties_json)) {
-        return;
-    }
-    /* Numbers stay as written: a pass printed them (importance 0.000000). */
-    const char *props = node->properties_json;
-    yyjson_doc *doc = props ? yyjson_read_opts((char *)props, strlen(props),
-                                               YYJSON_READ_NUMBER_AS_RAW, &gb_yy_alc, NULL)
-                            : NULL;
-    yyjson_mut_doc *mut = yyjson_mut_doc_new(&gb_yy_alc);
-    yyjson_mut_val *root = NULL;
-    if (mut) {
-        root = doc && yyjson_is_obj(yyjson_doc_get_root(doc))
-                   ? yyjson_val_mut_copy(mut, yyjson_doc_get_root(doc))
-                   : yyjson_mut_obj(mut);
-    }
-    yyjson_mut_val *list = root && !only_own ? yyjson_mut_arr(mut) : NULL;
-    for (size_t i = 0; list && i < unique; i++) {
-        yyjson_mut_val *v = yyjson_mut_arr_add_obj(mut, list);
-        yyjson_mut_obj_add_strcpy(mut, v, "file_path", vec->items[i].file);
-        yyjson_mut_obj_add_int(mut, v, "start_line", vec->items[i].start);
-        yyjson_mut_obj_add_int(mut, v, "end_line", vec->items[i].end);
-    }
-    if (root && (only_own || list)) {
-        yyjson_mut_obj_remove_key(root, "variants");
-        if (list) {
-            yyjson_mut_obj_add_val(mut, root, "variants", list);
-        }
-        yyjson_mut_doc_set_root(mut, root);
-        char *out = yyjson_mut_write_opts(mut, 0, &gb_yy_alc, NULL, NULL);
-        if (out) {
-            cbm_free(CBM_MEM_CLASS_GBUF_STRING, node->properties_json);
-            node->properties_json = out;
-        }
-    }
-    yyjson_mut_doc_free(mut);
-    yyjson_doc_free(doc);
-}
+extern void mori_gbuf_variants(cbm_gbuf_node_t *, const gb_span_t *, size_t);
 
 static void gb_settle_one(const char *qn, void *value, void *ud) {
     cbm_gbuf_t *gb = ud;
     gb_span_vec_t *vec = value;
     cbm_gbuf_node_t *node = gb->node_by_qn ? cbm_ht_get(gb->node_by_qn, qn) : NULL;
     if (node && vec) {
-        gb_write_variants(node, vec);
+        mori_gbuf_variants(node, vec->items, vec->count);
     }
     gb_span_vec_free(vec);
 }
@@ -1202,74 +1057,13 @@ void cbm_gbuf_settle_variants(cbm_gbuf_t *gb) {
 
 /* ── Node operations ─────────────────────────────────────────────── */
 
-/* First key of the canonical same-QN collision order: how strong a claim the
- * entity has on a qualified name. A macro is the weakest: when a "Macro" and
- * a definition share a QN, the definition, which carries the body, the
- * signature and every edge, owns it whichever comes first.
- *
- * C-preprocessor macros no longer get here: their QN carries its own
- * namespace (`...#macro`, CBM_MACRO_QN_SUFFIX) and cannot equal a definition's.
- * The case left is Chialisp, whose `defmacro` / `defmac` defs are labelled
- * "Macro" under a plain QN: a macro and a `defun` of one name in one file, or
- * in a same-stem `.clsp` / `.clib` pair (one module QN). */
-/* A GraphQL field-path Route from the schema (pass_route_nodes.c) shares its
- * QN with the placeholder Route a client selecting that field upserts (no
- * file, props {"source":"graphql"}). Only the schema's carries the location,
- * type and deprecation, so it outranks any other claim in either order. */
-static bool gb_is_graphql_schema_route(const char *label, const char *props) {
-    return label && strcmp(label, "Route") == 0 && props &&
-           strstr(props, "\"source\":\"graphql_schema\"") != NULL;
-}
-
-static int gb_qn_claim_rank(const char *label, const char *props) {
-    if (gb_is_graphql_schema_route(label, props)) {
-        return 2;
-    }
-    return (label && strcmp(label, "Macro") == 0) ? 0 : 1;
-}
-
-/* A Swift declaration and its same-file extensions share one QN. Keep the
- * declaration's metadata even when a later extension wins the source span. */
-static char *gb_swift_type_props(const char *preferred, const char *other) {
-    if (!preferred || !other || !strstr(preferred, "\"swift_") || !strstr(other, "\"swift_")) {
-        return NULL;
-    }
-    yyjson_doc *first = yyjson_read_opts((char *)preferred, strlen(preferred),
-                                         YYJSON_READ_NUMBER_AS_RAW, &gb_yy_alc, NULL);
-    yyjson_doc *second =
-        yyjson_read_opts((char *)other, strlen(other), YYJSON_READ_NUMBER_AS_RAW, &gb_yy_alc, NULL);
-    yyjson_val *left = yyjson_doc_get_root(first);
-    yyjson_val *right = yyjson_doc_get_root(second);
-    yyjson_val *declaration = yyjson_is_str(yyjson_obj_get(left, "swift_type_path")) ? left : right;
-    const char *target = yyjson_get_str(yyjson_obj_get(left, "swift_extension"));
-    if (!target) {
-        target = yyjson_get_str(yyjson_obj_get(right, "swift_extension"));
-    }
-    const char *path = yyjson_get_str(yyjson_obj_get(declaration, "swift_type_path"));
-    char *merged = NULL;
-    if (path && target && strcmp(path, target) == 0) {
-        yyjson_mut_doc *doc = yyjson_mut_doc_new(&gb_yy_alc);
-        if (doc) {
-            yyjson_mut_val *root = yyjson_val_mut_copy(doc, declaration);
-            if (root) {
-                yyjson_mut_obj_remove_key(root, "swift_extension");
-                if (yyjson_mut_obj_add_strcpy(doc, root, "swift_extension", target)) {
-                    yyjson_mut_doc_set_root(doc, root);
-                    merged = yyjson_mut_write_opts(doc, 0, &gb_yy_alc, NULL, NULL);
-                }
-            }
-            yyjson_mut_doc_free(doc);
-        }
-    }
-    yyjson_doc_free(second);
-    yyjson_doc_free(first);
-    return merged;
-}
+extern int mori_gbuf_rank(const char *, const char *);
+extern char *mori_gbuf_swift(const char *, const char *);
 
 static const char *gb_swift_merge_node_props(cbm_gbuf_node_t *existing, const char *arrival,
                                              bool arrival_wins) {
-    char *merged = arrival_wins ? gb_swift_type_props(arrival, existing->properties_json)
-                                : gb_swift_type_props(existing->properties_json, arrival);
+    char *merged = arrival_wins ? mori_gbuf_swift(arrival, existing->properties_json)
+                                : mori_gbuf_swift(existing->properties_json, arrival);
     if (!merged) {
         return arrival;
     }
@@ -1322,11 +1116,11 @@ int64_t cbm_gbuf_upsert_node(cbm_gbuf_t *gb, const char *label, const char *name
          * deterministically, because intra-file arrival order is fixed. A
          * full tie is the same entity re-upserted → refresh in place.
          * Ahead of all of these, a definition beats a macro and a GraphQL
-         * schema Route beats its client placeholder (gb_qn_claim_rank).
+         * schema Route beats its client placeholder (mori_gbuf_rank).
          * Kind-disambiguated QNs (the real cure) remain
          * a follow-up. */
-        int c = gb_qn_claim_rank(existing->label, existing->properties_json) -
-                gb_qn_claim_rank(label, properties_json);
+        int c = mori_gbuf_rank(existing->label, existing->properties_json) -
+                mori_gbuf_rank(label, properties_json);
         if (c == 0) {
             c = strcmp(file_path ? file_path : "", existing->file_path ? existing->file_path : "");
         }
@@ -1575,60 +1369,8 @@ void cbm_gbuf_foreach_edge(const cbm_gbuf_t *gb, cbm_gbuf_edge_visitor_fn fn, vo
 /* Read "confidence":<double> out of an edge property blob. Absent/unparseable
  * reads as -1 so any edge that carries a confidence outranks one that does
  * not. */
-static double edge_props_confidence(const char *props_json) {
-    if (!props_json) {
-        return CBM_EDGE_CONF_ABSENT;
-    }
-    static const char conf_key[] = "\"confidence\":";
-    const char *p = strstr(props_json, conf_key);
-    if (!p) {
-        return CBM_EDGE_CONF_ABSENT;
-    }
-    /* strtod answers 0.0 for text it cannot read, and 0.0 is a real
-     * confidence that beats CBM_EDGE_CONF_ABSENT. So a blob carrying
-     * "confidence":null used to outrank a clean blob that carries no
-     * confidence at all, and displace it. Ask strtod where it stopped: an
-     * end pointer that never moved means it read nothing. */
-    const char *value = p + sizeof(conf_key) - SKIP_ONE;
-    char *end = NULL;
-    double conf = strtod(value, &end);
-    if (end == value) {
-        return CBM_EDGE_CONF_ABSENT;
-    }
-    return conf;
-}
-
-/* Decide whether an incoming property blob replaces the stored one on a
- * duplicate edge key.
- *
- * confidence/strategy/via are not part of the edge key, and the same logical
- * edge is legitimately minted by more than one strategy carrying different
- * values — LSP resolution and registry-textual matching both produce CALLS
- * edges. Per-worker edge buffers merge in worker-slot order, so any rule that
- * depends on arrival order makes the surviving attributes a function of thread
- * scheduling.
- *
- * This rule is a total order over the two candidates, hence commutative and
- * associative — the outcome is independent of arrival order:
- *   1. higher "confidence" wins, which also enforces the intended precedence
- *      that an LSP-resolved call outranks a textual match;
- *   2. on equal confidence, the lexicographically greater blob wins, giving a
- *      deterministic choice between otherwise equal candidates.
- * An empty or absent incoming blob never displaces stored properties. */
-static bool edge_props_should_replace(const char *existing_json, const char *incoming_json) {
-    if (!incoming_json || strcmp(incoming_json, "{}") == 0) {
-        return false;
-    }
-    if (!existing_json || strcmp(existing_json, "{}") == 0) {
-        return true;
-    }
-    double inc = edge_props_confidence(incoming_json);
-    double cur = edge_props_confidence(existing_json);
-    if (inc != cur) {
-        return inc > cur;
-    }
-    return strcmp(incoming_json, existing_json) > 0;
-}
+extern double mori_gbuf_confidence(const char *);
+extern bool mori_gbuf_replace(const char *, const char *);
 
 /* Operation union of one GRAPHQL_CALLS edge from its first merge on: the
  * sorted, deduplicated operation names, the winning props without the
@@ -1714,7 +1456,7 @@ static void gb_gql_absorb(gb_gql_ops_t *ops, const char *props) {
     if (!base) {
         return;
     }
-    double conf = edge_props_confidence(props);
+    double conf = mori_gbuf_confidence(props);
     if (!ops->base || conf > ops->base_conf ||
         (conf == ops->base_conf && strcmp(base, ops->base) > 0)) {
         gb_yy_free(NULL, ops->base);
@@ -1855,16 +1597,16 @@ static int64_t gbuf_insert_edge(cbm_gbuf_t *gb, int64_t source_id, int64_t targe
     }
 
     /* Check for dedup */
-    char key[EDGE_KEY_BUF];
-    make_edge_key(key, sizeof(key), source_id, target_id, type, properties_json);
+    char key[EDGE_KEY_BUF] = {0};
+    mori_gbuf_edge_key(key, sizeof(key), source_id, target_id, type, properties_json);
 
     uint64_t h0;
     uint64_t h1;
-    edge_key_hash(key, &h0, &h1);
+    mori_gbuf_hash(key, &h0, &h1);
     edge_key_slot_t *hit = edge_key_map_find(&gb->edge_by_key, h0, h1);
     cbm_gbuf_edge_t *existing = hit ? hit->edge : NULL;
     if (existing) {
-        bool replace = edge_props_should_replace(existing->properties_json, properties_json);
+        bool replace = mori_gbuf_replace(existing->properties_json, properties_json);
         if (properties_json && existing->properties_json && strcmp(type, "GRAPHQL_CALLS") == 0) {
             const char *merged = gb_graphql_merge(gb, existing, properties_json);
             if (merged) {
@@ -1928,8 +1670,8 @@ int cbm_gbuf_find_edges_by_source_type(const cbm_gbuf_t *gb, int64_t source_id, 
     if (!gb || !out || !count) {
         return CBM_NOT_FOUND;
     }
-    char key[EDGE_KEY_BUF];
-    make_src_type_key(key, sizeof(key), source_id, type);
+    char key[EDGE_KEY_BUF] = {0};
+    mori_gbuf_index_key(key, sizeof(key), source_id, type);
     edge_ptr_array_t *arr = cbm_ht_get(gb->edges_by_source_type, key);
     if (arr && arr->count > 0) {
         *out = arr->items;
@@ -1946,8 +1688,8 @@ int cbm_gbuf_find_edges_by_target_type(const cbm_gbuf_t *gb, int64_t target_id, 
     if (!gb || !out || !count) {
         return CBM_NOT_FOUND;
     }
-    char key[EDGE_KEY_BUF];
-    make_src_type_key(key, sizeof(key), target_id, type);
+    char key[EDGE_KEY_BUF] = {0};
+    mori_gbuf_index_key(key, sizeof(key), target_id, type);
     edge_ptr_array_t *arr = cbm_ht_get(gb->edges_by_target_type, key);
     if (arr && arr->count > 0) {
         *out = arr->items;
@@ -1996,12 +1738,12 @@ static int gbuf_delete_edges_if(cbm_gbuf_t *gb, gbuf_edge_pred_t drop, const voi
     for (int i = 0; i < gb->edges.count; i++) {
         cbm_gbuf_edge_t *e = gb->edges.items[i];
         if (drop(gb, e, ud)) {
-            char key[EDGE_KEY_BUF];
-            make_edge_key(key, sizeof(key), e->source_id, e->target_id, e->type,
+            char key[EDGE_KEY_BUF] = {0};
+            mori_gbuf_edge_key(key, sizeof(key), e->source_id, e->target_id, e->type,
                           e->properties_json);
             uint64_t h0;
             uint64_t h1;
-            edge_key_hash(key, &h0, &h1);
+            mori_gbuf_hash(key, &h0, &h1);
             edge_key_map_delete(&gb->edge_by_key, h0, h1);
             free_edge_strings(e);
             cbm_free(CBM_MEM_CLASS_GBUF_EDGE, e);
@@ -2089,8 +1831,8 @@ static bool merge_update_existing(cbm_gbuf_t *dst, cbm_gbuf_node_t *existing,
         return true;
     }
     bool sn_wins = mori_gbuf_source_wins(
-        existing, gb_qn_claim_rank(existing->label, existing->properties_json), sn,
-        gb_qn_claim_rank(sn->label, sn->properties_json));
+        existing, mori_gbuf_rank(existing->label, existing->properties_json), sn,
+        mori_gbuf_rank(sn->label, sn->properties_json));
     gb_def_t src_def = {sn->label, sn->properties_json, sn->file_path, sn->start_line,
                         sn->end_line};
     if (!sn_wins) {
@@ -2103,7 +1845,7 @@ static bool merge_update_existing(cbm_gbuf_t *dst, cbm_gbuf_node_t *existing,
     const char *new_label = gb_intern(dst, sn->label);
     char *new_name = heap_strdup(sn->name);
     const char *new_path = gb_intern(dst, sn->file_path);
-    char *new_properties = gb_swift_type_props(sn->properties_json, existing->properties_json);
+    char *new_properties = mori_gbuf_swift(sn->properties_json, existing->properties_json);
     if (!new_properties && sn->properties_json) {
         new_properties = heap_strdup(sn->properties_json);
     }
