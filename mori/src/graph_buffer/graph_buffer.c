@@ -12,13 +12,6 @@
 
 enum {
     GB_ERR = -1,
-    GB_COL_2 = 2,
-    GB_COL_3 = 3,
-    GB_COL_4 = 4,
-    GB_COL_5 = 5,
-    GB_COL_6 = 6,
-    GB_COL_7 = 7,
-    GB_URL_PATH_PREFIX = 12, /* strlen(""url_path":"") */
     GB_MIN_FOR_DEDUP = 2,    /* need at least 2 vectors to sort+dedup */
     GB_DEDUP_LOOKAHEAD = 1,  /* compare current with next element */
 };
@@ -37,7 +30,6 @@ enum {
 #include "foundation/profile.h"
 #include "foundation/mem.h"
 #include "foundation/mem_core.h"
-#include <sqlite3.h>
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -869,33 +861,6 @@ void cbm_gbuf_raise_next_id(cbm_gbuf_t *gb, int64_t next_id) {
     }
 }
 
-static int gb_id_cmp(const void *a, const void *b) {
-    int64_t x = *(const int64_t *)a;
-    int64_t y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
-
-int cbm_gbuf_duplicate_edge_ids(const cbm_gbuf_t *gb) {
-    if (!gb || gb->edges.count < 2) {
-        return 0;
-    }
-    int n = gb->edges.count;
-    int64_t *ids = cbm_calloc(CBM_MEM_CLASS_GBUF_INDEX, (size_t)n * sizeof(*ids));
-    if (!ids) {
-        return CBM_NOT_FOUND;
-    }
-    for (int i = 0; i < n; i++) {
-        ids[i] = gb->edges.items[i]->id;
-    }
-    qsort(ids, (size_t)n, sizeof(*ids), gb_id_cmp);
-    int dups = 0;
-    for (int i = 1; i < n; i++) {
-        dups += ids[i] == ids[i - SKIP_ONE];
-    }
-    cbm_free(CBM_MEM_CLASS_GBUF_INDEX, ids);
-    return dups;
-}
-
 /* ── Definition variants ─────────────────────────────────────────────
  * One name defined more than once under mutually exclusive conditions —
  * C-family #if/#else, Rust #[cfg], build-tagged files, a definition under an
@@ -1515,108 +1480,6 @@ int cbm_gbuf_node_count(const cbm_gbuf_t *gb) {
     return gb ? (int)cbm_ht_count(gb->node_by_qn) : 0;
 }
 
-int cbm_gbuf_delete_by_label(cbm_gbuf_t *gb, const char *label) {
-    if (!gb || !label) {
-        return CBM_NOT_FOUND;
-    }
-
-    node_ptr_array_t *arr = cbm_ht_get(gb->nodes_by_label, label);
-    if (!arr || arr->count == 0) {
-        return 0;
-    }
-
-    /* Build hash set of deleted node IDs for O(1) lookup */
-    CBMHashTable *deleted_set = cbm_ht_create(arr->count);
-    for (int i = 0; i < arr->count; i++) {
-        const cbm_gbuf_node_t *n = arr->items[i];
-
-        char id_buf[CBM_SZ_32];
-        make_id_key(id_buf, sizeof(id_buf), n->id);
-        cbm_ht_set(deleted_set, cbm_mem_strdup(CBM_MEM_CLASS_GBUF_INDEX, id_buf),
-                   intptr_to_ptr(SKIP_ONE));
-
-        /* Remove from primary indexes */
-        gb_drop_variant_spans(gb, n->qualified_name);
-        cbm_ht_delete(gb->node_by_qn, n->qualified_name);
-        if (n->id >= 0 && n->id < gb->by_id_cap) {
-            gb->by_id[n->id] = NULL;
-        }
-    }
-
-    /* Clear the label array */
-    cbm_da_clear(arr);
-
-    /* Cascade-delete edges referencing deleted nodes */
-    cascade_delete_edges(gb, deleted_set);
-
-    cbm_ht_foreach(deleted_set, free_index_key, NULL);
-    cbm_ht_free(deleted_set);
-    return 0;
-}
-
-int cbm_gbuf_delete_by_file(cbm_gbuf_t *gb, const char *file_path) {
-    if (!gb || !file_path) {
-        return CBM_NOT_FOUND;
-    }
-
-    /* Collect IDs of nodes in this file */
-    CBMHashTable *deleted_set = cbm_ht_create(CBM_SZ_64);
-    int deleted_count = 0;
-    int scanned = 0;
-
-    for (int i = 0; i < gb->nodes.count; i++) {
-        cbm_gbuf_node_t *n = gb->nodes.items[i];
-        scanned++;
-        if (!n->file_path || strcmp(n->file_path, file_path) != 0) {
-            continue;
-        }
-        if (!n->qualified_name || !cbm_ht_get(gb->node_by_qn, n->qualified_name)) {
-            continue;
-        }
-
-        char id_buf[CBM_SZ_32];
-        make_id_key(id_buf, sizeof(id_buf), n->id);
-        cbm_ht_set(deleted_set, cbm_mem_strdup(CBM_MEM_CLASS_GBUF_INDEX, id_buf),
-                   intptr_to_ptr(SKIP_ONE));
-
-        /* Remove from secondary indexes */
-        remove_node_from_ptr_array(cbm_ht_get(gb->nodes_by_label, n->label), n->id);
-        remove_node_from_ptr_array(cbm_ht_get(gb->nodes_by_name, n->name), n->id);
-
-        /* Remove from primary indexes */
-        gb_drop_variant_spans(gb, n->qualified_name);
-        cbm_ht_delete(gb->node_by_qn, n->qualified_name);
-        if (n->id >= 0 && n->id < gb->by_id_cap) {
-            gb->by_id[n->id] = NULL;
-        }
-
-        /* NULL out QN so dump's liveness check (cbm_ht_get by QN) fails
-         * even if a new node with the same QN is inserted later via merge. */
-        cbm_free(CBM_MEM_CLASS_GBUF_STRING, n->qualified_name);
-        n->qualified_name = NULL;
-        deleted_count++;
-    }
-
-    if (deleted_count == 0) {
-        cbm_ht_free(deleted_set);
-        return 0;
-    }
-
-    /* Cascade-delete edges referencing deleted nodes */
-    cascade_delete_edges(gb, deleted_set);
-
-    cbm_ht_foreach(deleted_set, free_index_key, NULL);
-    cbm_ht_free(deleted_set);
-    {
-        char s_buf[CBM_SZ_16];
-        char d_buf[CBM_SZ_16];
-        snprintf(s_buf, sizeof(s_buf), "%d", scanned);
-        snprintf(d_buf, sizeof(d_buf), "%d", deleted_count);
-        cbm_log_info("gbuf.delete_by_file", "file", file_path, "scanned", s_buf, "deleted", d_buf);
-    }
-    return deleted_count;
-}
-
 /* Whether an edge of `types` (NULL-terminated) touches node `id`. */
 static bool gbuf_node_touched(const cbm_gbuf_t *gb, int64_t id, const char *const *types) {
     for (int t = 0; types[t]; t++) {
@@ -1632,10 +1495,10 @@ static bool gbuf_node_touched(const cbm_gbuf_t *gb, int64_t id, const char *cons
     return false;
 }
 
-/* Delete the `label` nodes no edge of `types` (NULL-terminated) touches --
- * with `fileless`, only those carrying no file; returns how many. */
-static int gbuf_delete_untouched(cbm_gbuf_t *gb, const char *label, const char *const *types,
-                                 bool fileless) {
+int cbm_gbuf_delete_unreferenced(cbm_gbuf_t *gb, const char *label, const char *const *types) {
+    if (!gb || !label || !types || !types[0]) {
+        return CBM_NOT_FOUND;
+    }
     node_ptr_array_t *arr = cbm_ht_get(gb->nodes_by_label, label);
     if (!arr || arr->count == 0) {
         return 0;
@@ -1650,8 +1513,7 @@ static int gbuf_delete_untouched(cbm_gbuf_t *gb, const char *label, const char *
     for (int i = 0; i < arr->count; i++) {
         const char *qn = arr->items[i]->qualified_name;
         cbm_gbuf_node_t *node = qn ? cbm_ht_get(gb->node_by_qn, qn) : NULL;
-        if (node && !(fileless && node->file_path && node->file_path[0]) &&
-            !gbuf_node_touched(gb, node->id, types)) {
+        if (node && !gbuf_node_touched(gb, node->id, types)) {
             victims[n++] = node;
         }
     }
@@ -1676,7 +1538,7 @@ static int gbuf_delete_untouched(cbm_gbuf_t *gb, const char *label, const char *
         if (node->id >= 0 && node->id < gb->by_id_cap) {
             gb->by_id[node->id] = NULL;
         }
-        /* As delete_by_file: a NULL QN fails the dump's liveness check. */
+        /* A NULL QN fails the dump's liveness check. */
         cbm_free(CBM_MEM_CLASS_GBUF_STRING, node->qualified_name);
         node->qualified_name = NULL;
     }
@@ -1685,139 +1547,6 @@ static int gbuf_delete_untouched(cbm_gbuf_t *gb, const char *label, const char *
     cbm_ht_free(deleted_set);
     cbm_free(CBM_MEM_CLASS_GBUF_INDEX, victims);
     return n;
-}
-
-int cbm_gbuf_delete_unreferenced(cbm_gbuf_t *gb, const char *label, const char *const *edge_types) {
-    if (!gb || !label || !edge_types || !edge_types[0]) {
-        return CBM_NOT_FOUND;
-    }
-    return gbuf_delete_untouched(gb, label, edge_types, false);
-}
-
-typedef struct {
-    const char **items;
-    uint32_t count;
-} gb_type_list_t;
-
-static void collect_edge_type(const char *key, void *value, void *ud) {
-    (void)value;
-    gb_type_list_t *list = ud;
-    list->items[list->count++] = key;
-}
-
-int cbm_gbuf_delete_edgeless(cbm_gbuf_t *gb, const char *label) {
-    if (!gb || !label) {
-        return CBM_NOT_FOUND;
-    }
-    /* Edges are indexed by (node, type) only: "any edge" is an edge of any
-     * type the buffer holds (NULL-terminated by the calloc). */
-    gb_type_list_t list = {
-        cbm_calloc(CBM_MEM_CLASS_GBUF_INDEX,
-                   ((size_t)cbm_ht_count(gb->edges_by_type) + 1) * sizeof(*list.items)),
-        0};
-    if (!list.items) {
-        return CBM_NOT_FOUND;
-    }
-    cbm_ht_foreach(gb->edges_by_type, collect_edge_type, &list);
-    int n = gbuf_delete_untouched(gb, label, list.items, true);
-    cbm_free(CBM_MEM_CLASS_GBUF_INDEX, list.items);
-    return n;
-}
-
-int cbm_gbuf_load_from_db(cbm_gbuf_t *gb, const char *db_path, const char *project) {
-    if (!gb || !db_path || !project) {
-        return CBM_NOT_FOUND;
-    }
-
-    cbm_store_t *store = cbm_store_open_path(db_path);
-    if (!store) {
-        return CBM_NOT_FOUND;
-    }
-
-    sqlite3 *db = cbm_store_get_db(store);
-    if (!db) {
-        cbm_store_close(store);
-        return CBM_NOT_FOUND;
-    }
-
-    /* First pass: find max node ID for mapping array */
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT MAX(id) FROM nodes WHERE project = ?", CBM_NOT_FOUND, &stmt,
-                           NULL) != SQLITE_OK) {
-        cbm_store_close(store);
-        return CBM_NOT_FOUND;
-    }
-    sqlite3_bind_text(stmt, SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC);
-    int64_t max_old_id = 0;
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
-        max_old_id = sqlite3_column_int64(stmt, 0);
-    }
-    sqlite3_finalize(stmt);
-
-    int64_t *old_to_new =
-        cbm_calloc(CBM_MEM_CLASS_GBUF_INDEX, (size_t)(max_old_id + SKIP_ONE) * sizeof(int64_t));
-    if (!old_to_new) {
-        cbm_store_close(store);
-        return CBM_NOT_FOUND;
-    }
-
-    /* Load all nodes */
-    if (sqlite3_prepare_v2(
-            db,
-            "SELECT id, label, name, qualified_name, file_path, start_line, end_line, properties "
-            "FROM nodes WHERE project = ? ORDER BY id",
-            CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
-        cbm_free(CBM_MEM_CLASS_GBUF_INDEX, old_to_new);
-        cbm_store_close(store);
-        return CBM_NOT_FOUND;
-    }
-    sqlite3_bind_text(stmt, SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC);
-
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
-        int64_t old_id = sqlite3_column_int64(stmt, 0);
-        const char *label = (const char *)sqlite3_column_text(stmt, SKIP_ONE);
-        const char *name = (const char *)sqlite3_column_text(stmt, GB_COL_2);
-        const char *qn = (const char *)sqlite3_column_text(stmt, GB_COL_3);
-        const char *fp = (const char *)sqlite3_column_text(stmt, GB_COL_4);
-        int sl = sqlite3_column_int(stmt, GB_COL_5);
-        int el = sqlite3_column_int(stmt, GB_COL_6);
-        const char *props = (const char *)sqlite3_column_text(stmt, GB_COL_7);
-
-        int64_t new_id = cbm_gbuf_upsert_node(gb, label, name, qn, fp, sl, el, props);
-        if (new_id > 0 && old_id <= max_old_id) {
-            old_to_new[old_id] = new_id;
-        }
-    }
-    sqlite3_finalize(stmt);
-
-    /* Load all edges, remap IDs */
-    if (sqlite3_prepare_v2(db,
-                           "SELECT source_id, target_id, type, properties "
-                           "FROM edges WHERE project = ?",
-                           CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
-        cbm_free(CBM_MEM_CLASS_GBUF_INDEX, old_to_new);
-        cbm_store_close(store);
-        return CBM_NOT_FOUND;
-    }
-    sqlite3_bind_text(stmt, SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC);
-
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
-        int64_t old_src = sqlite3_column_int64(stmt, 0);
-        int64_t old_tgt = sqlite3_column_int64(stmt, SKIP_ONE);
-        const char *type = (const char *)sqlite3_column_text(stmt, GB_COL_2);
-        const char *props = (const char *)sqlite3_column_text(stmt, GB_COL_3);
-
-        int64_t new_src = (old_src <= max_old_id) ? old_to_new[old_src] : 0;
-        int64_t new_tgt = (old_tgt <= max_old_id) ? old_to_new[old_tgt] : 0;
-        if (new_src > 0 && new_tgt > 0) {
-            cbm_gbuf_insert_edge(gb, new_src, new_tgt, type, props);
-        }
-    }
-    sqlite3_finalize(stmt);
-
-    cbm_free(CBM_MEM_CLASS_GBUF_INDEX, old_to_new);
-    cbm_store_close(store);
-    return 0;
 }
 
 void cbm_gbuf_foreach_node(const cbm_gbuf_t *gb, cbm_gbuf_node_visitor_fn fn, void *userdata) {
@@ -2286,40 +2015,6 @@ static int gbuf_delete_edges_if(cbm_gbuf_t *gb, gbuf_edge_pred_t drop, const voi
     rebuild_edge_secondary_indexes(gb);
 
     return 0;
-}
-
-static bool gbuf_edge_is_type(const cbm_gbuf_t *gb, const cbm_gbuf_edge_t *e, const void *ud) {
-    (void)gb;
-    return strcmp(e->type, (const char *)ud) == 0;
-}
-
-int cbm_gbuf_delete_edges_by_type(cbm_gbuf_t *gb, const char *type) {
-    if (!gb || !type) {
-        return CBM_NOT_FOUND;
-    }
-    return gbuf_delete_edges_if(gb, gbuf_edge_is_type, type);
-}
-
-typedef struct {
-    const char *type;
-    const char *label;
-} gbuf_type_label_t;
-
-static bool gbuf_edge_from_label(const cbm_gbuf_t *gb, const cbm_gbuf_edge_t *e, const void *ud) {
-    const gbuf_type_label_t *tl = ud;
-    if (strcmp(e->type, tl->type) != 0) {
-        return false;
-    }
-    const cbm_gbuf_node_t *src = cbm_gbuf_find_by_id(gb, e->source_id);
-    return src && src->label && strcmp(src->label, tl->label) == 0;
-}
-
-int cbm_gbuf_delete_edges_from_label(cbm_gbuf_t *gb, const char *type, const char *label) {
-    if (!gb || !type || !label) {
-        return CBM_NOT_FOUND;
-    }
-    gbuf_type_label_t tl = {type, label};
-    return gbuf_delete_edges_if(gb, gbuf_edge_from_label, &tl);
 }
 
 static int gbuf_ptr_cmp(const void *k, const void *v) {
@@ -2807,7 +2502,7 @@ void cbm_gbuf_set_staged_writer(cbm_staged_graph_writer_fn writer) {
     staged_graph_writer = writer;
 }
 
-static int dump_to_sqlite(cbm_gbuf_t *gb, const char *path, bool allow_staged_writer) {
+int cbm_gbuf_dump_to_sqlite_staged(cbm_gbuf_t *gb, const char *path) {
     if (!gb || !path) {
         return CBM_NOT_FOUND;
     }
@@ -2844,7 +2539,7 @@ static int dump_to_sqlite(cbm_gbuf_t *gb, const char *path, bool allow_staged_wr
     char indexed_at[CBM_SZ_64];
     generate_iso_timestamp(indexed_at, sizeof(indexed_at));
 
-    if (allow_staged_writer && staged_graph_writer) {
+    if (staged_graph_writer) {
         int edge_count = 0;
         char **url_paths = NULL;
         char **local_names = NULL;
@@ -2956,147 +2651,4 @@ static int dump_to_sqlite(cbm_gbuf_t *gb, const char *path, bool allow_staged_wr
     free_dump_resources(url_paths, local_names, edge_idx, dump_edges, dump_nodes, temp_to_final);
     cbm_free(CBM_MEM_CLASS_DUMP, src_nodes);
     return rc;
-}
-
-int cbm_gbuf_dump_to_sqlite(cbm_gbuf_t *gb, const char *path) {
-    return dump_to_sqlite(gb, path, false);
-}
-
-int cbm_gbuf_dump_to_sqlite_staged(cbm_gbuf_t *gb, const char *stage_path) {
-    return dump_to_sqlite(gb, stage_path, true);
-}
-
-int cbm_gbuf_flush_to_store(cbm_gbuf_t *gb, cbm_store_t *store) {
-    if (!gb || !store) {
-        return CBM_NOT_FOUND;
-    }
-    cbm_gbuf_settle_variants(gb);
-
-    /* Upsert project */
-    cbm_store_upsert_project(store, gb->project, gb->root_path);
-
-    /* Begin bulk mode */
-    cbm_store_begin_bulk(store);
-    cbm_store_drop_indexes(store);
-    cbm_store_begin(store);
-
-    /* Delete existing project data */
-    cbm_store_delete_edges_by_project(store, gb->project);
-    cbm_store_delete_nodes_by_project(store, gb->project);
-
-    /* Build temp_id → real_id map.
-     * Temp IDs start at 1 and are sequential, but can have gaps from edge inserts.
-     * Use max_id as size. */
-    int64_t max_temp_id = gb->next_id;
-    int64_t *temp_to_real = cbm_calloc(CBM_MEM_CLASS_DUMP, (size_t)max_temp_id * sizeof(int64_t));
-
-    for (int i = 0; i < gb->nodes.count; i++) {
-        cbm_gbuf_node_t *n = gb->nodes.items[i];
-
-        /* Skip if deleted from QN index */
-        if (!n->qualified_name || !cbm_ht_get(gb->node_by_qn, n->qualified_name)) {
-            continue;
-        }
-
-        cbm_node_t sn = {
-            .project = gb->project,
-            .label = n->label,
-            .name = n->name,
-            .qualified_name = n->qualified_name,
-            .file_path = n->file_path,
-            .start_line = n->start_line,
-            .end_line = n->end_line,
-            .properties_json = n->properties_json,
-        };
-        int64_t real_id = cbm_store_upsert_node(store, &sn);
-        if (real_id > 0 && n->id < max_temp_id) {
-            temp_to_real[n->id] = real_id;
-        }
-    }
-
-    /* Insert all edges with remapped IDs */
-    for (int i = 0; i < gb->edges.count; i++) {
-        cbm_gbuf_edge_t *e = gb->edges.items[i];
-        int64_t real_src = (e->source_id < max_temp_id) ? temp_to_real[e->source_id] : 0;
-        int64_t real_tgt = (e->target_id < max_temp_id) ? temp_to_real[e->target_id] : 0;
-        if (real_src == 0 || real_tgt == 0) {
-            continue;
-        }
-
-        cbm_edge_t se = {
-            .project = gb->project,
-            .source_id = real_src,
-            .target_id = real_tgt,
-            .type = e->type,
-            .properties_json = e->properties_json,
-        };
-        cbm_store_insert_edge(store, &se);
-    }
-
-    cbm_store_commit(store);
-    cbm_store_create_indexes(store);
-    cbm_store_end_bulk(store);
-
-    cbm_free(CBM_MEM_CLASS_DUMP, temp_to_real);
-    return 0;
-}
-
-int cbm_gbuf_merge_into_store(cbm_gbuf_t *gb, cbm_store_t *store) {
-    if (!gb || !store) {
-        return CBM_NOT_FOUND;
-    }
-    cbm_gbuf_settle_variants(gb);
-
-    /* Begin bulk mode — no project wipe */
-    cbm_store_begin(store);
-
-    /* Build temp_id → real_id map */
-    int64_t max_temp_id = gb->next_id;
-    int64_t *temp_to_real = cbm_calloc(CBM_MEM_CLASS_DUMP, (size_t)max_temp_id * sizeof(int64_t));
-
-    for (int i = 0; i < gb->nodes.count; i++) {
-        cbm_gbuf_node_t *n = gb->nodes.items[i];
-
-        if (!n->qualified_name || !cbm_ht_get(gb->node_by_qn, n->qualified_name)) {
-            continue;
-        }
-
-        cbm_node_t sn = {
-            .project = gb->project,
-            .label = n->label,
-            .name = n->name,
-            .qualified_name = n->qualified_name,
-            .file_path = n->file_path,
-            .start_line = n->start_line,
-            .end_line = n->end_line,
-            .properties_json = n->properties_json,
-        };
-        int64_t real_id = cbm_store_upsert_node(store, &sn);
-        if (real_id > 0 && n->id < max_temp_id) {
-            temp_to_real[n->id] = real_id;
-        }
-    }
-
-    for (int i = 0; i < gb->edges.count; i++) {
-        cbm_gbuf_edge_t *e = gb->edges.items[i];
-        int64_t real_src = (e->source_id < max_temp_id) ? temp_to_real[e->source_id] : 0;
-        int64_t real_tgt = (e->target_id < max_temp_id) ? temp_to_real[e->target_id] : 0;
-        if (real_src == 0 || real_tgt == 0) {
-            continue;
-        }
-
-        cbm_edge_t se = {
-            .project = gb->project,
-            .source_id = real_src,
-            .target_id = real_tgt,
-            .type = e->type,
-            .properties_json = e->properties_json,
-        };
-        cbm_store_insert_edge(store, &se);
-    }
-
-    cbm_store_commit(store);
-
-    cbm_free(CBM_MEM_CLASS_DUMP, temp_to_real);
-    return 0;
 }
