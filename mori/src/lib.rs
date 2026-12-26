@@ -1502,6 +1502,12 @@ mod index_repository;
 #[path = "store/rows_recorded_test.rs"]
 mod rows_recorded_test;
 #[cfg(feature = "native-engine-abi")]
+#[path = "store/bfs.rs"]
+mod store_bfs;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/bfs_ffi.rs"]
+mod store_bfs_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "store/compare.rs"]
 mod store_compare;
 #[cfg(feature = "native-engine-abi")]
@@ -1534,6 +1540,12 @@ mod store_outline_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/param.rs"]
 mod store_param;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/pattern.rs"]
+mod store_pattern;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/pattern_ffi.rs"]
+mod store_pattern_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/rows.rs"]
 mod store_rows;
