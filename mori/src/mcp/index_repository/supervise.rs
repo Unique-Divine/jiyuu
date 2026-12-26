@@ -149,14 +149,21 @@ pub(super) fn no_response(args: &CStr, result: Option<&WorkerResult>) -> Reply {
     };
     let phase = or(result.map(WorkerResult::last_phase), c"unknown");
     let worker_log = or(result.map(WorkerResult::worker_log), c"unavailable");
+    let (reason, message): (&str, &[u8]) = if result
+        .is_some_and(|r| r.response_rejected)
+    {
+        ("malformed_response", b"Indexing worker returned an incomplete or invalid tool response. Last phase reached: ")
+    } else {
+        ("no_response", b"Indexing worker exited cleanly (exit 0) without writing a response; the index was not published. Last phase reached: ")
+    };
     let hint = [
-        b"Indexing worker exited cleanly (exit 0) without writing a response; the index was not published. Last phase reached: ",
+        message,
         phase.to_bytes(),
         b". Inspect the worker log: ",
         worker_log.to_bytes(),
     ];
     let body = outcome_body(CLEAN)
-        .with("reason", "no_response")
+        .with("reason", reason)
         .with("last_phase", text(&phase))
         .with("worker_log", text(&worker_log))
         .with("hint", text(&bounded(hint.concat(), HINT_CAPACITY)));
