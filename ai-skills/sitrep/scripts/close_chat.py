@@ -203,7 +203,8 @@ def send(target: Record, *keys: str, pending: bool = False) -> None:
     codex = target["chat"].startswith("codex:")
     lines, revision = screen(pane)
     agent = check(target)
-    if keys == ("esc",):
+    require(not agent.get("launch_pending"), "launch pending")
+    if keys == ("ctrl+c",):
         require(
             target["interrupt"]
             and agent["state_change_seq"] == target["seq"]
@@ -211,13 +212,11 @@ def send(target: Record, *keys: str, pending: bool = False) -> None:
             "turn changed",
         )
     else:
-        require(
-            agent["agent_status"] in READY
-            and agent.get("interactive_ready") is True
-            and agent["state_change_seq"] == target["seq"]
-            and composer(lines, codex, pending),
-            "chat busy, draft or unknown prompt",
-        )
+        # Herdr only sets interactive_ready for managed launches. A shell
+        # launch has the same foreground process and visible composer.
+        require(agent["state_change_seq"] == target["seq"], "new turn")
+        require(agent["agent_status"] in READY, "chat busy")
+    require(composer(lines, codex, pending), "draft or unknown prompt")
     guards = (
         [
             "--guard-terminal",
@@ -265,8 +264,8 @@ def retire(target: Record) -> None:
         elapsed = time.monotonic() - start
         require(elapsed < 90, "turn still running")
         if target["interrupt"] and elapsed > 10:
-            send(target, "esc")
-            record(target, "interrupt sent")
+            send(target, "ctrl+c")
+            record(target, "Ctrl+C sent")
             target["interrupt"] = False
         time.sleep(0.5)
 
@@ -331,7 +330,7 @@ def main() -> None:
     parser.add_argument(
         "--interrupt",
         action="store_true",
-        help="authorize one Escape on a specific other turn",
+        help="authorize one Ctrl+C on a specific other turn",
     )
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     args = parser.parse_args()

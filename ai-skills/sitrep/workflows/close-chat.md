@@ -38,6 +38,8 @@ reject self-archival even when graceful exit works.
 1. Save the native resume ID, Herdr server, workspace, tab, pane, terminal,
    and original agent and shell process identities. Wait for the turn to
    finish and verify the empty input box.
+   Herdr omits `interactive_ready` for shell launches. Verify the foreground
+   process and the visible prompt even when that field is absent.
 2. Send `/exit` and Enter to the agent. If Codex still displays exactly
    `/exit` in its input box, verify the same recipient and send one more
    Enter. Wait for the original agent process to exit.
@@ -61,8 +63,10 @@ python3 "$skill/scripts/close_chat.py" DONE --pane "$pane" --chat "$provider:$uu
 ```
 
 Add `--interrupt` only with permission to interrupt that specific turn.
-After ten seconds of continued work, the helper can send Escape once to
-the original turn. A changed turn stops closure. Never interrupt yourself.
+After ten seconds, the helper sends Ctrl+C once if the original turn is
+still running and the input box is empty. It waits for the turn to stop
+before sending `/exit`. A changed turn or draft stops closure. Never
+interrupt yourself.
 Read the printed receipt after the target exits and check sibling panes.
 
 ## Other Clients

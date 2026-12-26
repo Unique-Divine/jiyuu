@@ -26,6 +26,7 @@ class Session:
         self.busy = False
         self.draft = ""
         self.pending = False
+        self.launch_pending = False
         self.sibling = {"pane_id": "other", "terminal_id": "keep"}
 
     def process(self, pid: int) -> tuple[int, int, int] | None:
@@ -49,11 +50,13 @@ class Session:
         assert "p" in rest
         if action == "get":
             if live:
+                # Shell-launched agents omit interactive_ready, even when done.
+                if self.launch_pending:
+                    pane["launch_pending"] = True
                 pane.update(
                     agent=self.provider,
                     agent_status=self.state,
                     state_change_seq=self.seq,
-                    interactive_ready=True,
                     agent_session={
                         "kind": "id",
                         "agent": self.provider,
@@ -96,7 +99,7 @@ class Session:
             rest = rest[:-6]
         keys = "".join(rest[1:])
         self.keys.append(keys)
-        if keys == "esc":
+        if keys == "ctrl+c":
             self.state = "done"
             self.seq += 1
         elif keys == "/exitenter" and self.pending:
@@ -152,6 +155,7 @@ def test_exit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str) ->
         ("chat", "new"),
         ("seq", 4),
         ("state", "blocked"),
+        ("launch_pending", True),
     ],
 )
 def test_hold(
@@ -171,11 +175,21 @@ def test_interrupt(
     sim, data = fixture(monkeypatch, tmp_path, state="working", interrupt=interrupt)
     if interrupt:
         close.retire(data)
-        assert sim.keys == ["esc", "/exitenter", "exitenter"]
+        assert sim.keys == ["ctrl+c", "/exitenter", "exitenter"]
     else:
         with pytest.raises(close.Hold, match="still running"):
             close.retire(data)
         assert not sim.keys
+
+
+def test_interrupt_preserves_draft(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sim, data = fixture(monkeypatch, tmp_path, state="working", interrupt=True)
+    sim.draft = "unsent"
+    with pytest.raises(close.Hold, match="draft"):
+        close.retire(data)
+    assert not sim.keys
 
 
 def test_shell_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
