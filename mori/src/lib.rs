@@ -1489,6 +1489,9 @@ mod settings;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/index_repository/mod.rs"]
 mod index_repository;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "store/rows_recorded_test.rs"]
+mod rows_recorded_test;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
