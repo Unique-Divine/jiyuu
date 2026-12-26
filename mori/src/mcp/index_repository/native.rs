@@ -274,19 +274,9 @@ impl Buffer {
     }
 }
 
-/// Whether one resource has a limit, and which.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Limit {
-    enabled: bool,
-    value: u64,
-}
-
-/// `cbm_index_resource_policy_t`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(super) struct Policy([Limit; 4]);
-
+pub(super) use crate::index_supervision::worker::{
+    Policy, Violation, WorkerResult,
+};
 impl Policy {
     /// The policy in which `value` gives the text of every key.
     pub(super) fn parse(
@@ -332,7 +322,7 @@ impl Policy {
             .collect()
     }
 
-    pub(super) fn limits_workers(&self) -> bool {
+    pub(crate) fn limits_workers(&self) -> bool {
         // SAFETY: C reads the live policy.
         unsafe { cbm_index_policy_worker_enabled(lend(self)) }
     }
@@ -344,15 +334,6 @@ pub(super) fn policy_keys() -> impl Iterator<Item = &'static CStr> {
         (0..cbm_index_policy_key_count())
             .map(|index| CStr::from_ptr(cbm_index_policy_key_at(index)))
     }
-}
-
-/// `cbm_index_resource_violation_t`. Resource 0 is none.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(super) struct Violation {
-    pub(super) resource: c_int,
-    pub(super) observed: u64,
-    pub(super) limit: u64,
 }
 
 impl Violation {
@@ -382,26 +363,6 @@ pub(super) const SPAWN_FAILED: c_int = 5;
 pub(super) fn outcome_name(outcome: c_int) -> &'static CStr {
     // SAFETY: C returns a static string for every value.
     unsafe { CStr::from_ptr(cbm_proc_outcome_str(outcome)) }
-}
-
-/// `cbm_index_worker_result_t`.
-#[repr(C)]
-pub(super) struct WorkerResult {
-    pub(super) outcome: c_int,
-    exit_code: c_int,
-    term_signal: c_int,
-    pub(super) cancellation_requested: bool,
-    forced: bool,
-    pub(super) tree_quiesced: bool,
-    pub(super) supervision_failed: bool,
-    pub(super) response_missing: bool,
-    last_phase: [c_char; 128],
-    worker_log: [c_char; 4096],
-    response_rejected: bool,
-    pub(super) violation: Violation,
-    pub(super) resource_probe_failed: bool,
-    pub(super) publication_committed: bool,
-    pub(super) response: *mut c_char,
 }
 
 impl WorkerResult {
