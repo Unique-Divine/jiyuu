@@ -83,20 +83,18 @@ impl State {
             }
             return None;
         }
-        if self.agent_picker {
-            let pending_colon = std::mem::take(&mut self.pending_colon);
-            if key.code == KeyCode::Char(':')
-                && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
-            {
-                self.pending_colon = true;
-                return None;
-            }
-            if pending_colon
-                && key.code == KeyCode::Char('q')
-                && key.modifiers.is_empty()
-            {
-                return Some(Choice::Cancel);
-            }
+        let pending_colon = std::mem::take(&mut self.pending_colon);
+        if key.code == KeyCode::Char(':')
+            && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+        {
+            self.pending_colon = true;
+            return None;
+        }
+        if pending_colon
+            && key.code == KeyCode::Char('q')
+            && key.modifiers.is_empty()
+        {
+            return Some(Choice::Cancel);
         }
         if !key.modifiers.is_empty() {
             return None;
@@ -313,7 +311,7 @@ pub(crate) fn render<W: Write>(
                         if state.agent_picker {
                             ":q close · j/k move · enter open"
                         } else {
-                            "j/k move · enter open · esc close"
+                            "j/k move · enter open · :q close"
                         },
                         width,
                     )
@@ -390,7 +388,7 @@ pub(crate) fn render<W: Write>(
                     ":q close · enter open · ↑↓/j/k rows · / search · 0-9 jump",
                 (false, true) => "type to search · enter/esc navigate",
                 (false, false) =>
-                    "↑↓/j/k rows · / search · 0-9 jump · enter open · esc close",
+                    "↑↓/j/k rows · / search · 0-9 jump · enter open · :q close",
             },
             width
         )
@@ -622,6 +620,23 @@ mod tests {
             state.handle(key(KeyCode::Char('q')), 3, &[]),
             Some(Choice::Cancel)
         );
+    }
+
+    #[test]
+    fn pane_picker_quits_with_colon_q_and_escape() {
+        for keys in [
+            [KeyCode::Char(':'), KeyCode::Char('q')].as_slice(),
+            &[KeyCode::Esc],
+        ] {
+            let mut state = State::default();
+            let (last, first) = keys.split_last().unwrap();
+            for code in first {
+                assert_eq!(state.handle(key(*code), 3, &[]), None);
+            }
+            assert_eq!(state.handle(key(*last), 3, &[]), Some(Choice::Cancel));
+        }
+        let mut state = State::default();
+        assert_eq!(state.handle(key(KeyCode::Char('q')), 3, &[]), None);
     }
 
     #[test]
