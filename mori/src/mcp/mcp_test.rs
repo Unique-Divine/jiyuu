@@ -670,3 +670,6 @@ mod index_limits_test;
 
 #[path = "index_recovery_test.rs"]
 mod index_recovery_test;
+
+#[path = "index_policy_test.rs"]
+mod index_policy_test;
