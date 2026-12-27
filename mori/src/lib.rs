@@ -1820,7 +1820,7 @@ mod child_process;
 #[path = "mcp/server/mod.rs"]
 mod mcp_server;
 
-#[cfg(all(test, unix, feature = "c-backend"))]
+#[cfg(all(test, feature = "c-backend"))]
 #[path = "mcp/mcp_test.rs"]
 mod mcp_test;
 #[cfg(feature = "native-engine-abi")]

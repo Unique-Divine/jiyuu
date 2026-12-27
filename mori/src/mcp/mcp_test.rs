@@ -1,7 +1,5 @@
 //! Shared linked fixtures for the MCP tool tests.
-use crate::{
-    daemon_test::TempDir, store_adr_ffi::Adr, store_api, store_rows::Node,
-};
+use crate::{store_adr_ffi::Adr, store_api, store_rows::Node};
 use rusqlite::ffi;
 use serde_json::{Value, json};
 use std::{
@@ -529,6 +527,7 @@ mod query_test;
 #[path = "architecture_test.rs"]
 mod architecture_test;
 
+#[cfg(unix)]
 #[path = "adr_test.rs"]
 mod adr_test;
 
@@ -555,12 +554,14 @@ mod projects_test;
 #[path = "storage_test.rs"]
 mod storage_test;
 
+#[cfg(unix)]
 #[path = "catalog_test.rs"]
 mod catalog_test;
 
 #[path = "code_args_test.rs"]
 mod code_args_test;
 
+#[cfg(unix)]
 #[path = "code_scope_test.rs"]
 mod code_scope_test;
 
@@ -569,3 +570,41 @@ mod code_pages_test;
 
 #[path = "code_raw_test.rs"]
 mod code_raw_test;
+
+#[path = "code_text_test.rs"]
+mod code_text_test;
+
+#[cfg(unix)]
+use crate::daemon_test::TempDir;
+
+#[cfg(windows)]
+struct TempDir(std::path::PathBuf);
+
+#[cfg(windows)]
+impl TempDir {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let dir = std::env::temp_dir().join(format!(
+                "mori-mcp-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    continue;
+                }
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
