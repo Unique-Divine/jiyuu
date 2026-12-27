@@ -547,7 +547,7 @@ fn release_admission() {
 
 fn uncooperative(
     body: &'static [u8],
-    observe: impl FnOnce(&Runtime),
+    observe: impl FnOnce(&Runtime, Instant),
     check_ack: bool,
 ) {
     serve_app(
@@ -562,8 +562,9 @@ fn uncooperative(
                 let task = scope.spawn(|| owner.exchange(None, body));
                 let release = ReleaseOnDrop(&app.release);
                 assert!(until(|| app.started.load(SeqCst)));
+                let started = Instant::now();
                 assert!(owner.begin());
-                observe(rt);
+                observe(rt, started);
                 drop(release);
                 task.join().unwrap();
             });
@@ -581,7 +582,7 @@ fn uncooperative(
 fn bounded_stop() {
     uncooperative(
         b"ignore",
-        |rt| {
+        |rt, _| {
             let start = Instant::now();
             // SAFETY: the runtime still owns its live service and all callbacks.
             assert!(!unsafe { cbm_daemon_runtime_service_stop(rt.service, 50) });
@@ -606,8 +607,13 @@ fn abandoned_join() {
         .unwrap();
     uncooperative(
         b"wedge",
-        |_| {
-            assert!(within(5000, || FIRED.load(SeqCst) != 0));
+        |_, started| {
+            let budget = Duration::from_secs(5);
+            let remaining = budget.saturating_sub(started.elapsed());
+            assert!(
+                within(remaining.as_millis() as u32, || FIRED.load(SeqCst) != 0)
+            );
+            assert!(started.elapsed() <= budget);
         },
         false,
     );
