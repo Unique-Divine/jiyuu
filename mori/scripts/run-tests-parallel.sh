@@ -210,12 +210,12 @@ fi
 
 # Deal the known-heavy suites round-robin FIRST so no shard receives a
 # second heavy suite before every shard holds one — shard wall time is
-# bounded by its heaviest member, and naive modulo can stack store_arch and
-# daemon_runtime (the two slowest sanitized suites) onto one job.
+# bounded by its heaviest member, and naive modulo can stack incremental and
+# daemon_runtime onto one job.
 shard_filter() {
     awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '
         BEGIN {
-            nh = split("store_arch daemon_runtime incremental extraction " \
+            nh = split("daemon_runtime incremental extraction " \
                        "watcher daemon_ipc subprocess httpd py_lsp_stress " \
                        "grammar_regression mcp daemon_frontend pipeline", h, " ")
         }
@@ -326,8 +326,8 @@ trap 'collect_failed_suite_logs "$LOGDIR" "$RESULTS_FILE" "$SHARD_EXPECT"' EXIT
 
 # Per-suite wall-clock ceilings make a wedged child fail loudly. The
 # `incremental` suite legitimately re-indexes large fixtures (minutes), while
-# `daemon_runtime` measures ~610s solo on arm64 under ASan; those and
-# `store_arch` receive the wider ceiling. Process ownership and result
+# `daemon_runtime` measures ~610s solo on arm64 under ASan. Both
+# receive the wider ceiling. Process ownership and result
 # accounting live in one Python parent — no exported MSYS bash worker remains
 # between a completed native child and its durable result line.
 run_wave() {
