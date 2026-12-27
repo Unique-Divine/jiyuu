@@ -1,7 +1,7 @@
 use super::*;
 use crate::store_rows::Edge;
 unsafe extern "C" {
-    fn cbm_mcp_server_set_session_context(
+    pub(super) fn cbm_mcp_server_set_session_context(
         server: *mut crate::hook_augment::HookServer,
         root: Text,
         allowed: Text,
