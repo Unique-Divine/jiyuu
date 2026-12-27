@@ -12,7 +12,6 @@ use std::{
         },
     },
     ptr,
-    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -332,21 +331,6 @@ unsafe extern "C" fn cbm_daemon_conflict_format(
     }
 }
 
-type Hook = unsafe extern "C" fn(*mut c_void, c_int);
-
-/// The context as an address, so the static is `Sync`.
-static TEST_HOOK: Mutex<Option<(Hook, usize)>> = Mutex::new(None);
-
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_conflict_log_set_test_hook(
-    hook: Option<Hook>,
-    context: *mut c_void,
-) {
-    if let Ok(mut slot) = TEST_HOOK.lock() {
-        *slot = hook.map(|hook| (hook, context as usize));
-    }
-}
-
 /// # Safety
 /// `path` is a live C string or NULL.
 unsafe fn append(
@@ -361,14 +345,7 @@ unsafe fn append(
     let record = conflict.get()?.record(now.as_secs() as i64)?;
     // SAFETY: the caller vouches for the string.
     let path = unsafe { CStr::from_ptr(path) };
-    conflict_log::append(path, record.as_bytes(), cap, |stage| {
-        let hook = TEST_HOOK.lock().ok().and_then(|slot| *slot);
-        if let Some((hook, context)) = hook {
-            // SAFETY: the test keeps the context alive while the hook is set.
-            unsafe { hook(context as *mut c_void, stage as c_int) };
-        }
-    })
-    .ok()
+    conflict_log::append(path, record.as_bytes(), cap, |_| {}).ok()
 }
 
 #[unsafe(no_mangle)]
@@ -424,3 +401,7 @@ unsafe extern "C" fn cbm_daemon_conflict_log(
             && append(path.as_ptr(), conflict, LOG_CAP).is_some()
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "version_test.rs"]
+mod version_test;

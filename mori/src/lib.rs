@@ -1823,3 +1823,7 @@ mod protocol;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/projects/mod.rs"]
 mod projects;
+
+#[cfg(all(unix, test, feature = "c-backend"))]
+#[path = "daemon/daemon_test.rs"]
+mod daemon_test;

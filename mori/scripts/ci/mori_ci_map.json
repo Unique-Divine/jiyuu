@@ -11,7 +11,6 @@
     "daemon_frontend",
     "daemon_ipc",
     "daemon_runtime",
-    "daemon_version",
     "diagrams",
     "doc_links_md",
     "doc_links_pdf",
@@ -101,9 +100,6 @@
     ],
     "mori/tests/test_daemon_runtime.c": [
       "daemon_runtime"
-    ],
-    "mori/tests/test_daemon_version.c": [
-      "daemon_version"
     ],
     "mori/tests/test_diagrams.c": [
       "diagrams"
