@@ -1639,7 +1639,6 @@ extern void suite_grammar_labels(void);
 extern void suite_grammar_imports(void);
 extern void suite_ac(void);
 extern void suite_store_nodes(void);
-extern void suite_store_search(void);
 extern void suite_cypher(void);
 extern void suite_mcp(void);
 extern void suite_mcp_mutation_guard(void);
@@ -2298,7 +2297,6 @@ int main(int argc, char **argv) {
 
     /* Store (M5) */
     RUN_SELECTED_SUITE(store_nodes);
-    RUN_SELECTED_SUITE(store_search);
     RUN_SELECTED_SUITE(store_checkpoint);
     RUN_SELECTED_SUITE(dump_verify_io);
 

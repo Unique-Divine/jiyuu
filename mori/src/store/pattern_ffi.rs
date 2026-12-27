@@ -403,3 +403,7 @@ pub(crate) unsafe extern "C" fn cbm_store_search_pattern(
     // SAFETY: The registered reader returns before the borrowed inputs expire.
     unsafe { search(store, p, out, reader) }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "search_test.rs"]
+mod store_search;
