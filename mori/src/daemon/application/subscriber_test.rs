@@ -180,3 +180,6 @@ fn fresh_generation() {
         counts(w, 2, 0);
     });
 }
+
+#[path = "limits_test.rs"]
+mod limits_test;

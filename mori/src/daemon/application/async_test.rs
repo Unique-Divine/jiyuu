@@ -494,3 +494,12 @@ mod admission_test;
 
 #[path = "subscriber_test.rs"]
 mod subscriber_test;
+// The index callback accepts a concurrent programmatic request. The
+// scoped thread must finish before the application is freed.
+struct Index<'a>(&'a Application);
+unsafe impl Send for Index<'_> {}
+impl Index<'_> {
+    fn run(self, name: &CStr, root: &CStr) -> c_int {
+        self.0.index(name, root)
+    }
+}

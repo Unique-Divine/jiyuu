@@ -41,15 +41,9 @@ pub(super) use async_hint;
 /// Temporary files and worker starts are one at a time.
 static TEMPORARY_FILES: Mutex<()> = Mutex::new(());
 
-static FAIL_NEXT_THREAD: AtomicBool = AtomicBool::new(false);
+pub(super) static FAIL_NEXT_THREAD: AtomicBool = AtomicBool::new(false);
 static HOLD_BEFORE_START: AtomicBool = AtomicBool::new(false);
 static BACKGROUND_INITIALIZES: AtomicI32 = AtomicI32::new(0);
-
-/// Make the next job thread fail to start, for tests.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_fail_next_job_thread_start_for_test() {
-    FAIL_NEXT_THREAD.store(true, Ordering::Release);
-}
 
 /// Park new job threads before their first check for cancellation, so a test
 /// can cancel a job before its worker starts.
