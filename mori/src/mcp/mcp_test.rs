@@ -331,3 +331,6 @@ mod corrupt_test;
 
 #[path = "rpc_test.rs"]
 mod rpc_test;
+
+#[path = "discovery_test.rs"]
+mod discovery_test;

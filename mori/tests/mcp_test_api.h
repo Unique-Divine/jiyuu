@@ -62,9 +62,6 @@ char *cbm_mcp_tools_list(void);
 const char *cbm_mcp_tool_input_schema(const char *tool_name);
 int cbm_mcp_tool_count(void);
 const char *cbm_mcp_tool_name(int index);
-const char *cbm_mcp_tool_description(const char *tool_name);
-char *cbm_mcp_tools_help_list(void);
-char *cbm_mcp_initialize_response(const char *params_json);
 char *cbm_mcp_get_string_arg(const char *args_json, const char *key);
 int cbm_mcp_get_int_arg(const char *args_json, const char *key, int default_val);
 bool cbm_mcp_get_bool_arg(const char *args_json, const char *key);
@@ -173,8 +170,6 @@ char *cbm_mcp_index_worker_resource_response(const char *args,
 const char *cbm_mcp_edge_strategy_class(const char *strategy);
 bool cbm_mcp_auto_index_within_file_limit(const char *root_path, int file_limit,
                                           int *file_count_out);
-bool cbm_mcp_ignore_worktrees_enabled(const cbm_mcp_server_t *srv);
-bool cbm_mcp_ignore_worktrees_runtime_enabled(const cbm_mcp_server_t *srv);
 bool cbm_detect_node_in_hunks(const cbm_node_t *node, const cbm_changed_hunk_t *hunks,
                               int hunk_count, const char *file);
 bool cbm_search_code_file_pattern_can_prefilter(const char *file_pattern);
