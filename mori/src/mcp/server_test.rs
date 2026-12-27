@@ -55,7 +55,7 @@ unsafe extern "C" fn capture(line: Text) {
         LOG.lock().unwrap_or_else(|e| e.into_inner()).push(text);
     }
 }
-fn logging(debug: bool) {
+pub(super) fn logging(debug: bool) {
     // SAFETY: this test runs in its own child and the sink has static storage.
     unsafe {
         if debug {
@@ -65,7 +65,7 @@ fn logging(debug: bool) {
         cbm_log_set_sink_ex(Some(capture), 0);
     }
 }
-fn logs() -> Vec<String> {
+pub(super) fn logs() -> Vec<String> {
     std::mem::take(&mut *LOG.lock().unwrap())
 }
 #[test]

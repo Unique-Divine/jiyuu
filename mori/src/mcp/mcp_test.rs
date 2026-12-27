@@ -611,3 +611,6 @@ impl Drop for TempDir {
 
 #[path = "code_filter_test.rs"]
 mod code_filter_test;
+
+#[path = "code_scan_test.rs"]
+mod code_scan_test;
