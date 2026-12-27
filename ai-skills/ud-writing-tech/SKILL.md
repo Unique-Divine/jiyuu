@@ -1,20 +1,18 @@
 ---
 name: ud-writing-tech
-description: Improve technical writing for specs, implementation notes, READMEs, engineering references, and agent-authored docs. Use when drafting, editing, reviewing, or polishing technical prose; when the user mentions technical writing, style, clarity, ambiguity, specs, docs, documentation, or Google developer docs; or when docs contain many code symbols, database names, API endpoints, GraphQL schema items, commands, or skills.
+description: Improving writing with for specs, implementation, notes, retrospectives, and docs using Unique's principles on language specifity and general engineering writing. This skill is for prose akin to what we'd see in a well-written graduate phsyics textbook. Great for agent skills
 ---
 
 # UD writing tech
 
-Use this skill to write and edit clear technical documentation for engineers and
-agents. Choose wording that makes the project clear, even when it departs from
-general style rules.
+Use this skill to write and edit clear technical prose. Bias yourself toward clear and rigorous wording that makes communication clear, even when it departs from general style rules.
 
 ## General guidance
 
 - Write for readers who work with code, schemas, databases, APIs, commands,
   services, and operational systems.
 - Make the entity type clear when referring to code-formatted symbols.
-- Be concise, but don't let brevity create ambiguity.
+- Be cogent, yet don't let brevity create ambiguity.
 - Adapt these guidelines when another wording makes the document clearer.
 
 ## Qualify code symbols with entity type
@@ -25,20 +23,20 @@ that tells the reader what it is.
 Backticks identify the exact symbol. The surrounding noun tells the reader what
 the symbol is.
 
-Prefer:
+#### Prefer qualified symbols for named entities, especially as it pertains to the `lexicon-domain-lang` skill patterns. 
 
+Examples:
 - table `stats_perp_by_user`
-- database column `market_id`
-- GraphQL field `volume`
-- GraphQL type `PerpBorrowing`
-- function `Delegation`
+- "database column `market_id`", OR "the `market_id` column of the X table", OR "column `X.market_id`"
+- GraphQL field `volume`, GraphQL type `PerpBorrowing`
+- function `Delegation`, OR better fn `Delegation`, OR the `Delegation` fn is even better
 - agent skill `nibiru-cli`
 - command `just fmt`
 - REST endpoint `GET /dexpal/v1/stats`
 - file `graphql/graph/perp.graphqls`
 - service `StatsRefresher`
 
-Avoid bare references when the entity type is not obvious:
+#### Avoid bare references when the entity type is not obvious. 
 
 - `stats_perp_by_user` refreshes
 - `Delegation` handles this
@@ -46,10 +44,9 @@ Avoid bare references when the entity type is not obvious:
 - run `just fmt`
 
 Better:
-
 - table `stats_perp_by_user` refreshes
 - function `Delegation` handles this
-- use agent skill `nibiru-cli`
+- use the `nibiru-cli` agent skill
 - run command `just fmt`
 
 ## How strict to be
@@ -80,17 +77,18 @@ Better:
 
 ## Prose conventions
 
-- Prefer active voice. Make clear who or what performs the action.
-- Put conditions, circumstances, or goals before instructions when that helps
+1. Prefer active voice. Make clear who or what performs the action.
+2. Put conditions, circumstances, or goals before instructions when that helps
   readers skip irrelevant content.
-- Use present tense for current behavior.
-- Avoid future-tense promises unless distinguishing a future action is necessary.
-- Avoid time-sensitive words like now, new, currently, soon, and as of this
+3. Use present tense for current behavior.
+4. Avoid future-tense promises unless distinguishing a future action is necessary.
+5. Avoid time-sensitive words like now, new, currently, soon, and as of this
   writing in durable docs.
-- Use claims readers can verify. Avoid unsupported words such as best, simplest,
+6. Use claims readers can verify. Avoid unsupported words such as best, simplest,
   fastest, never, always, ensure, and guarantee.
-- Define domain jargon on first use when the reader might not already know it.
-- Avoid anthropomorphism when literal wording is clearer.
+7. Define domain jargon on first use when the reader might not already know it.
+And repeat definitions as needed for long agent chat discussions.
+8. Avoid anthropomorphism when literal wording is clearer.
 
 ## Editing checklist
 
