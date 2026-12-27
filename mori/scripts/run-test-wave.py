@@ -492,7 +492,7 @@ def run_wave(args: argparse.Namespace) -> None:
             "daemon_frontend": 17, "daemon_runtime": 16, "extraction": 14,
             "doc_mentions_jvm": 12, "watcher": 12, "httpd": 10,
             "py_lsp": 8, "lang_contract": 6, "doc_mentions_msbuild": 5,
-            "doc_mentions_rs": 5, "edge_imports": 5, "ui": 4,
+            "doc_mentions_rs": 5, "edge_imports": 5,
             "c_lsp@1/2": 4, "c_lsp@2/2": 3, "edge_structural": 2,
         }
         if os.environ.get("CBM_TEST_FULL_CHAINS") != "false":
