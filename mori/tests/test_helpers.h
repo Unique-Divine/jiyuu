@@ -70,30 +70,6 @@ static inline int th_write_file(const char *path, const char *content) {
     return 0;
 }
 
-/* Copy src over dst byte for byte. Returns 0 on success, -1 on any error. */
-static inline int th_copy_file(const char *src, const char *dst) {
-    FILE *in = fopen(src, "rb");
-    if (!in) {
-        return -1;
-    }
-    FILE *out = fopen(dst, "wb");
-    if (!out) {
-        (void)fclose(in);
-        return -1;
-    }
-    char buf[8192];
-    size_t n;
-    bool failed = false;
-    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
-        if (fwrite(buf, 1, n, out) != n) {
-            failed = true;
-            break;
-        }
-    }
-    failed = failed || ferror(in);
-    (void)fclose(in);
-    return fclose(out) == 0 && !failed ? 0 : -1;
-}
 
 /* Append content to a file. */
 static inline int th_append_file(const char *path, const char *content) {
