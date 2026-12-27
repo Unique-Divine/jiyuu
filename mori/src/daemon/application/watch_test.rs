@@ -5,7 +5,7 @@ use std::{
 };
 
 unsafe extern "C" {
-    fn cbm_store_open_path(path: *const c_char) -> Handle;
+    pub(super) fn cbm_store_open_path(path: *const c_char) -> Handle;
     fn cbm_store_upsert_project(
         store: Handle,
         name: *const c_char,
@@ -13,7 +13,7 @@ unsafe extern "C" {
     ) -> c_int;
     fn cbm_watcher_touch(watcher: Handle, project: *const c_char);
     fn cbm_watcher_poll_once(watcher: Handle) -> c_int;
-    fn cbm_watcher_index_failure_count(
+    pub(super) fn cbm_watcher_index_failure_count(
         watcher: Handle,
         project: *const c_char,
     ) -> c_int;
@@ -78,7 +78,7 @@ impl Watch {
             cbm_watcher_poll_once(self.watcher);
         }
     }
-    fn touch(&self, name: &CStr) {
+    pub(super) fn touch(&self, name: &CStr) {
         // SAFETY: the watcher borrows the name for the call.
         unsafe {
             cbm_watcher_touch(self.watcher, name.as_ptr());

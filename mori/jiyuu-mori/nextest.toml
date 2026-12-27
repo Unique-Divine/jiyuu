@@ -20,6 +20,7 @@ filter = """
     | test(=daemon_host::host_test::bounded_cleanup)
     | test(=daemon_host::host_test::lost_participant)
     | test(frontend_test::)
+    | test(race_test::snapshot_test::)
     | test(=daemon_bootstrap::start_test::publication_failure)
     | test(=published_provider_repair_preserves_other_links_without_client_sources)
     | binary(=resolver_acceptance)

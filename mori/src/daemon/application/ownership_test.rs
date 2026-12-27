@@ -5,7 +5,7 @@ use crate::daemon_application::watches::{
 };
 
 impl Race<'_> {
-    fn permanent(&self) {
+    pub(super) fn permanent(&self) {
         // SAFETY: the test owns the live application.
         unsafe {
             cbm_daemon_application_set_permanent(self.app.handle, true);

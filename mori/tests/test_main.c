@@ -1591,7 +1591,6 @@ extern void suite_mcp(void);
 extern void suite_mcp_mutation_guard(void);
 extern void suite_index_supervisor(void);
 extern void suite_daemon_fingerprint(void);
-extern void suite_daemon_application(void);
 extern void suite_language(void);
 extern void suite_userconfig(void);
 extern void suite_gitignore(void);
@@ -2232,7 +2231,6 @@ int main(int argc, char **argv) {
 
     /* Shared MCP daemon coordination + private framing */
     RUN_SELECTED_SUITE(daemon_fingerprint);
-    RUN_SELECTED_SUITE(daemon_application);
 
     /* Discover (M2) */
     RUN_SELECTED_SUITE(language);

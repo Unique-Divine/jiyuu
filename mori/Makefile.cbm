@@ -767,8 +767,7 @@ TEST_MCP_SRCS = \
     tests/test_index_supervisor.c
 
 TEST_DAEMON_SRCS = \
-    tests/test_daemon_fingerprint.c \
-    tests/test_daemon_application.c
+    tests/test_daemon_fingerprint.c
 
 TEST_DISCOVER_SRCS = \
     tests/test_language.c \
@@ -1282,10 +1281,10 @@ test-repro: $(BUILD_DIR)/test-repro-runner
 # (parallel, worker_pool, pipeline), the filesystem watcher (watcher), the
 # embedded HTTP server (httpd), diagnostics sampling (diagnostics), the MCP
 # server + mutation guard (mcp, mcp_mutation_guard), subprocess supervision
-# (subprocess), daemon applications and process fingerprints. The other daemon
+# (subprocess), process fingerprints. The other daemon
 # suites now run under nextest.
 TEST_TSAN_SUITES ?= mem slab_alloc parallel worker_pool watcher httpd pipeline \
-                    diagnostics mcp mcp_mutation_guard subprocess daemon_application \
+                    diagnostics mcp mcp_mutation_guard subprocess \
                     daemon_fingerprint
 # halt_on_error: a race is a bug, stop at the first one.
 #
