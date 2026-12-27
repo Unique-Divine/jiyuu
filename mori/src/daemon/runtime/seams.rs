@@ -1,4 +1,4 @@
-//! Time limits that the C tests can change, and points where they can pause.
+//! Test time limits and synchronization points.
 //! Release builds use the constants and compile the rest to nothing.
 
 #[cfg(feature = "native-engine-test-seams")]
@@ -29,20 +29,8 @@ pub enum HelloPoint {
 mod release {
     use std::ffi::CStr;
 
-    use super::HelloPoint;
-
-    pub fn hello_point(_point: HelloPoint) {}
-
     pub fn abandoned_request_join_timeout_ms() -> u32 {
         super::ABANDONED_REQUEST_JOIN_TIMEOUT_MS
-    }
-
-    pub fn first_frame_timeout_ms(request_timeout_ms: u32) -> u32 {
-        request_timeout_ms
-    }
-
-    pub fn reject_drain_timeout_ms() -> u32 {
-        super::REJECT_DRAIN_TIMEOUT_MS
     }
 
     pub fn containment_hook(_component: &CStr) -> bool {
@@ -56,28 +44,15 @@ pub use release::*;
 mod testing {
     use std::ffi::{CStr, c_char};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
-    use super::super::native::{WAIT_FOREVER, lock};
-    use super::HelloPoint;
+    use super::super::native::lock;
 
-    type HelloHook = unsafe extern "C" fn(u32);
     type ContainmentHook = unsafe extern "C" fn(*const c_char);
 
-    static HELLO_HOOK: Mutex<Option<HelloHook>> = Mutex::new(None);
     static CONTAINMENT_HOOK: Mutex<Option<ContainmentHook>> = Mutex::new(None);
     /// Zero keeps the release limit.
     static JOIN_TIMEOUT_MS: AtomicU32 = AtomicU32::new(0);
-    static HOLD_PEER_WAITS: AtomicBool = AtomicBool::new(false);
-
-    pub fn hello_point(point: HelloPoint) {
-        let hook = *lock(&HELLO_HOOK);
-        if let Some(hook) = hook {
-            // SAFETY: The test keeps the hook valid until it removes it.
-            unsafe { hook(point as u32) };
-        }
-    }
-
     pub fn abandoned_request_join_timeout_ms() -> u32 {
         match JOIN_TIMEOUT_MS.load(SeqCst) {
             0 => super::ABANDONED_REQUEST_JOIN_TIMEOUT_MS,
@@ -85,37 +60,14 @@ mod testing {
         }
     }
 
-    pub fn first_frame_timeout_ms(request_timeout_ms: u32) -> u32 {
-        if HOLD_PEER_WAITS.load(SeqCst) {
-            WAIT_FOREVER
-        } else {
-            request_timeout_ms
-        }
-    }
-
-    pub fn reject_drain_timeout_ms() -> u32 {
-        if HOLD_PEER_WAITS.load(SeqCst) {
-            WAIT_FOREVER
-        } else {
-            super::REJECT_DRAIN_TIMEOUT_MS
-        }
-    }
-
     /// Reports a stuck request to the test instead of ending the process.
     pub fn containment_hook(component: &CStr) -> bool {
         let hook = *lock(&CONTAINMENT_HOOK);
         if let Some(hook) = hook {
-            // SAFETY: As in hello_point().
+            // SAFETY: The test keeps the hook alive for the call.
             unsafe { hook(component.as_ptr()) };
         }
         hook.is_some()
-    }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_set_hello_hook_for_testing(
-        hook: Option<HelloHook>,
-    ) {
-        *lock(&HELLO_HOOK) = hook;
     }
 
     #[unsafe(no_mangle)]
@@ -130,11 +82,6 @@ mod testing {
         timeout_ms: u32,
     ) {
         JOIN_TIMEOUT_MS.store(timeout_ms, SeqCst);
-    }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_hold_peer_waits_for_testing(hold: bool) {
-        HOLD_PEER_WAITS.store(hold, SeqCst);
     }
 }
 
@@ -151,4 +98,33 @@ pub fn ephemeral_linger_ms() -> u32 {
     {
         EPHEMERAL_LINGER_MS
     }
+}
+
+#[cfg(test)]
+pub(super) static HELLO_HOOK: std::sync::OnceLock<fn(HelloPoint)> =
+    std::sync::OnceLock::new();
+#[cfg(test)]
+pub(super) static HOLD_PEERS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn hello_point(_point: HelloPoint) {
+    #[cfg(test)]
+    if let Some(hook) = HELLO_HOOK.get() {
+        hook(_point);
+    }
+}
+
+fn peer_timeout(ms: u32) -> u32 {
+    #[cfg(test)]
+    if HOLD_PEERS.load(std::sync::atomic::Ordering::SeqCst) {
+        return super::native::WAIT_FOREVER;
+    }
+    ms
+}
+
+pub fn first_frame_timeout_ms(request_timeout_ms: u32) -> u32 {
+    peer_timeout(request_timeout_ms)
+}
+pub fn reject_drain_timeout_ms() -> u32 {
+    peer_timeout(REJECT_DRAIN_TIMEOUT_MS)
 }

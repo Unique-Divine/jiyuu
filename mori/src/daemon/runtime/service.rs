@@ -763,7 +763,7 @@ pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_active_clients(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_active_connections(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_active_connections(
     handle: *const Handle,
 ) -> usize {
     // SAFETY: The handle is null or live.

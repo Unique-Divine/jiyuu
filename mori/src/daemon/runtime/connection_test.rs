@@ -39,6 +39,14 @@ impl Runtime {
         Self::start(5000, false)
     }
     fn start(lease: u64, cache: bool) -> Self {
+        Self::configured(lease, cache, 8, false)
+    }
+    fn configured(
+        lease: u64,
+        cache: bool,
+        max_clients: u32,
+        permanent: bool,
+    ) -> Self {
         let dir = TempDir::new();
         let ep = Fixture::new(&dir);
         let path = dir.path("conflicts.ndjson");
@@ -53,11 +61,11 @@ impl Runtime {
             identity: id,
             conflict_log_path: path.as_ptr(),
             conflict_log_cap_bytes: 65536,
-            max_clients: 8,
+            max_clients,
             lease_timeout_ms: lease,
             request_timeout_ms: TIMEOUT,
             shutdown_timeout_ms: TIMEOUT,
-            permanent: false,
+            permanent,
             // SAFETY: the default application has only null callbacks and context.
             application: unsafe { std::mem::zeroed::<RawCallbacks>() },
         };
@@ -147,6 +155,13 @@ impl Drop for Peer {
 }
 
 fn attempt(ep: &Fixture, id: &Identity) -> (Option<Peer>, ConnectResult) {
+    attempt_with_timeout(ep, id, TIMEOUT)
+}
+fn attempt_with_timeout(
+    ep: &Fixture,
+    id: &Identity,
+    timeout: u32,
+) -> (Option<Peer>, ConnectResult) {
     // SAFETY: both handles live for the call. ConnectResult is a C record
     // of numbers and inline character arrays.
     unsafe {
@@ -154,7 +169,7 @@ fn attempt(ep: &Fixture, id: &Identity) -> (Option<Peer>, ConnectResult) {
         let client = cbm_daemon_runtime_client_connect(
             ep.0.cast(),
             id,
-            TIMEOUT,
+            timeout,
             &mut result,
         );
         ((!client.is_null()).then(|| Peer(client)), result)
@@ -639,3 +654,6 @@ fn idle_client() {
     drop(owner);
     rt.exited();
 }
+
+#[path = "control_test.rs"]
+mod control_test;
