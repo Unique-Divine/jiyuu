@@ -632,3 +632,6 @@ mod changes_seed_test;
 
 #[path = "changes_config_test.rs"]
 mod changes_config_test;
+
+#[path = "changes_walk_test.rs"]
+mod changes_walk_test;
