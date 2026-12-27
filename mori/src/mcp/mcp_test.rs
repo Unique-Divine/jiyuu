@@ -641,3 +641,6 @@ mod compare_test;
 
 #[path = "index_tools_test.rs"]
 mod index_tools_test;
+
+#[path = "index_results_test.rs"]
+mod index_results_test;

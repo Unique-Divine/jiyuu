@@ -141,7 +141,7 @@ fn worker_stopped(args: &CStr, outcome: c_int, is_cancelled: bool) -> Reply {
 
 /// The reply for a worker that ended well and wrote no response. It names how
 /// far the worker came.
-pub(super) fn no_response(args: &CStr, result: Option<&WorkerResult>) -> Reply {
+pub(crate) fn no_response(args: &CStr, result: Option<&WorkerResult>) -> Reply {
     let or = |text: Option<&CStr>, other: &'static CStr| {
         text.filter(|text| !text.is_empty())
             .unwrap_or(other)
@@ -392,7 +392,7 @@ pub(super) fn run(host: &Host, args: &CStr, policy: &Policy) -> Reply {
 }
 
 /// How often a failed worker starts again.
-pub(super) fn restart_cap() -> c_int {
+pub(crate) fn restart_cap() -> c_int {
     const NAME: &CStr = c"CBM_INDEX_MAX_RESTARTS";
     let Some(value) = native::environment_number(NAME) else {
         let value = native::environment_text(NAME);

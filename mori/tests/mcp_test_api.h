@@ -105,17 +105,6 @@ typedef struct {
     int offset;
     bool include_properties;
 } cbm_mcp_graph_schema_options_t;
-char *cbm_mcp_index_worker_no_response_failure(const char *args,
-                                               const cbm_index_worker_result_t *worker_result);
-typedef enum {
-    CBM_MCP_SUPERVISED_RESULT_FALLBACK = 0,
-    CBM_MCP_SUPERVISED_RESULT_SUCCESS,
-    CBM_MCP_SUPERVISED_RESULT_RESOURCE_FAILURE,
-    CBM_MCP_SUPERVISED_RESULT_CONTAINED_FAILURE,
-    CBM_MCP_SUPERVISED_RESULT_UNSAFE_TERMINAL,
-} cbm_mcp_supervised_result_disposition_t;
-cbm_mcp_supervised_result_disposition_t cbm_mcp_supervised_result_disposition(
-    int spawn_result, const cbm_index_worker_result_t *worker_result);
 char *cbm_mcp_index_run_supervised_path(const char *root_path);
 void cbm_mcp_server_evict_idle(cbm_mcp_server_t *srv, int timeout_s);
 bool cbm_mcp_server_has_cached_store(cbm_mcp_server_t *srv);
@@ -124,7 +113,6 @@ void cbm_mcp_server_set_project(cbm_mcp_server_t *srv, const char *project);
 bool cbm_mcp_server_cancel_active(cbm_mcp_server_t *srv);
 bool cbm_mcp_server_request_scope_begin(cbm_mcp_server_t *srv);
 void cbm_mcp_server_request_scope_end(cbm_mcp_server_t *srv);
-int cbm_index_restart_cap_for_testing(void);
 typedef struct {
     const cbm_node_t *node;
     double probability;
@@ -137,16 +125,6 @@ typedef struct {
 } cbm_mcp_snippet_candidate_t;
 void cbm_mcp_doc_links_test_fail_sample_alloc_after(int successful_copies);
 bool cbm_mcp_doc_links_test_sample_alloc_failed(void);
-typedef struct {
-    bool serving_index_existed;
-    bool publication_committed;
-} cbm_mcp_index_request_facts_t;
-void cbm_mcp_index_request_facts_begin(const char *args, cbm_mcp_index_request_facts_t *facts);
-void cbm_mcp_index_request_facts_record(cbm_mcp_index_request_facts_t *facts,
-                                        const cbm_index_worker_result_t *worker_result);
-char *cbm_mcp_index_worker_resource_response(const char *args,
-                                             const cbm_index_worker_result_t *worker_result,
-                                             const cbm_mcp_index_request_facts_t *facts);
 bool cbm_mcp_auto_index_within_file_limit(const char *root_path, int file_limit,
                                           int *file_count_out);
 
