@@ -1042,3 +1042,7 @@ mod tests {
 #[cfg(all(test, feature = "c-backend"))]
 #[path = "remedy_test.rs"]
 mod remedy_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "connection_test.rs"]
+mod connection_test;

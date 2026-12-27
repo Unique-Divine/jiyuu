@@ -13,6 +13,7 @@ report-skipped = "ignored"
 [[profile.mori-ci.overrides]]
 filter = """
     test(=index_through_worker_reexec_matches_c)
+    | test(=daemon_runtime::client::connection_test::activation_other_build)
     | test(=daemon_host::host_test::bounded_cleanup)
     | test(=daemon_host::host_test::lost_participant)
     | test(frontend_test::)
