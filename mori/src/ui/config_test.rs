@@ -1,7 +1,10 @@
 use super::*;
 use crate::store_fixture::isolated_store_test;
 fn load() -> UiConfig {
-    let mut cfg = DEFAULT;
+    let mut cfg = UiConfig {
+        enabled: true,
+        port: 1234,
+    };
     // SAFETY: The output is writable through load.
     unsafe { cbm_ui_config_load(&mut cfg) };
     cfg

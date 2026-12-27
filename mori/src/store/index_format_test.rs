@@ -233,6 +233,8 @@ fn index_format_siblings_distinct_and_searchable() {
         // SAFETY: Copy each path before freeing the array and its strings.
         unsafe {
             assert_eq!(api::list_files(s.0, f.p(), &mut paths, &mut n), 0);
+            assert!(n >= 0);
+            assert!(n == 0 || !paths.is_null());
             for i in 0..n as usize {
                 let p = *paths.add(i);
                 if !p.is_null() {
@@ -346,8 +348,12 @@ fn calls(s: &TestStore, id: i64, n: i32, check: impl FnOnce(&[Edge])) {
             0
         );
         assert_eq!(count, n);
-        assert!(!edges.is_null());
-        check(std::slice::from_raw_parts(edges, count as usize));
+        if count == 0 {
+            check(&[]);
+        } else {
+            assert!(count > 0 && !edges.is_null());
+            check(std::slice::from_raw_parts(edges, count as usize));
+        }
         api::free_edges(edges, count);
     }
 }
@@ -421,7 +427,10 @@ fn index_format_swift_collisions_and_stale_calls_rebuild() {
                     assert!(!rows.is_null());
                     let picks = std::slice::from_raw_parts(rows, 2);
                     let caller = f.lookup(&r, &f.qn("Service.caller()"), 0).0;
-                    f.lookup(&r, &wrong, 0);
+                    let bad = f.lookup(&r, &wrong, 0).0;
+                    calls(&r, bad, 0, |edges| assert!(edges.is_empty()));
+                    assert_ne!(picks[0].id, picks[1].id);
+                    assert_ne!(picks[0].start_line, picks[1].start_line);
                     for pick in picks {
                         let marker = if pick.start_line == 1 {
                             "first"
