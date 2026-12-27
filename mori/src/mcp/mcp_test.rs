@@ -635,3 +635,6 @@ mod changes_config_test;
 
 #[path = "changes_walk_test.rs"]
 mod changes_walk_test;
+
+#[path = "compare_test.rs"]
+mod compare_test;
