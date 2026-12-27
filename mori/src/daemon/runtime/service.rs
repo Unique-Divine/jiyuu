@@ -923,7 +923,10 @@ unsafe extern "C" fn cbm_daemon_runtime_service_free(
 
 /// Starts a service that also takes the startup lock, participant guard and
 /// reservation which the daemon host normally holds.
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(any(
+    feature = "native-engine-test-seams",
+    all(test, feature = "c-backend")
+))]
 mod fixture {
     use super::*;
     use crate::daemon_runtime::native::{Endpoint, fail_stop};
@@ -933,6 +936,8 @@ mod fixture {
         _opaque: [u8; 0],
     }
 
+    // Bootstrap and host use opaque void pointers for these same IPC handles.
+    #[allow(clashing_extern_declarations)]
     unsafe extern "C" {
         fn cbm_daemon_ipc_startup_lock_try_acquire(
             endpoint: *const Endpoint,

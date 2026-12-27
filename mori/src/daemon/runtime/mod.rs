@@ -11,7 +11,7 @@ mod wire;
 #[cfg(feature = "native-engine-abi")]
 mod client;
 #[cfg(feature = "native-engine-abi")]
-mod native;
+pub(crate) mod native;
 #[cfg(feature = "native-engine-abi")]
 mod seams;
 #[cfg(feature = "native-engine-abi")]
