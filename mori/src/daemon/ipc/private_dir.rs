@@ -99,11 +99,7 @@ pub(super) fn private_file_at(
 // this.
 
 /// True only for one mapping line `<inside> <outside> 1` with `inside` euid.
-#[cfg(any(
-    target_os = "linux",
-    feature = "native-engine-test-seams",
-    all(test, feature = "c-backend")
-))]
+#[cfg(any(target_os = "linux", all(test, feature = "c-backend")))]
 pub(super) fn is_single_uid_map(map: &[u8], euid: libc::uid_t) -> bool {
     let fields: Vec<_> = map
         .split(u8::is_ascii_whitespace)
@@ -113,11 +109,7 @@ pub(super) fn is_single_uid_map(map: &[u8], euid: libc::uid_t) -> bool {
     matches!(fields[..], [Some(inside), Some(_), Some(1)] if inside == u64::from(euid))
 }
 
-#[cfg(any(
-    target_os = "linux",
-    feature = "native-engine-test-seams",
-    all(test, feature = "c-backend")
-))]
+#[cfg(any(target_os = "linux", all(test, feature = "c-backend")))]
 fn decimal(text: &[u8]) -> Option<u64> {
     std::str::from_utf8(text).ok()?.parse().ok()
 }
@@ -128,13 +120,8 @@ fn decimal(text: &[u8]) -> Option<u64> {
 /// forked child would inherit a cached answer, so a cache here would base a
 /// security decision on a stale map.
 fn ancestor_overflow_uid() -> Option<libc::uid_t> {
-    #[cfg(any(
-        feature = "native-engine-test-seams",
-        all(test, feature = "c-backend")
-    ))]
-    if let Some(overridden) = super::seams::ancestor_overflow_uid() {
-        return overridden;
-    }
+    #[cfg(all(test, feature = "c-backend", target_os = "linux"))]
+    super::seams::OVERFLOW_READS.set(super::seams::OVERFLOW_READS.get() + 1);
     #[cfg(target_os = "linux")]
     {
         let map = std::fs::read("/proc/self/uid_map").ok()?;
@@ -206,11 +193,11 @@ fn is_secure_parent(directory: &OwnedFd) -> bool {
 }
 
 fn observed_owner(status: &libc::stat) -> libc::uid_t {
-    #[cfg(any(
-        feature = "native-engine-test-seams",
-        all(test, feature = "c-backend")
-    ))]
-    if let Some(owner) = super::seams::foreign_owner(sys::file_id(status)) {
+    #[cfg(all(test, feature = "c-backend"))]
+    if let Some((_, owner)) = super::seams::FOREIGN_OWNER
+        .get()
+        .filter(|(id, _)| *id == sys::file_id(status))
+    {
         return owner;
     }
     status.st_uid
@@ -329,11 +316,8 @@ fn is_secure_step(parent: &OwnedFd, child: &OwnedFd, child_path: &[u8]) -> bool 
 /// option it reports 0777 for every directory and ignores chmod, so the
 /// refusal is right. This only lets the text name the remedy (#1687).
 fn is_wsl_drvfs(directory: &OwnedFd) -> bool {
-    #[cfg(any(
-        feature = "native-engine-test-seams",
-        all(test, feature = "c-backend")
-    ))]
-    if super::seams::wsl_drvfs_forced() {
+    #[cfg(all(test, feature = "c-backend"))]
+    if super::seams::WSL_DRVFS.get() {
         return true;
     }
     #[cfg(target_os = "linux")]

@@ -1651,7 +1651,6 @@ extern void suite_mcp_mutation_guard(void);
 extern void suite_index_supervisor(void);
 extern void suite_daemon_runtime(void);
 extern void suite_daemon_application(void);
-extern void suite_daemon_ipc(void);
 extern void suite_language(void);
 extern void suite_userconfig(void);
 extern void suite_gitignore(void);
@@ -1981,32 +1980,6 @@ static int tf_role_build_config(int argc, char **argv) {
     return 0;
 }
 
-/* #1830 userns smoke probe -- see the test that spawns it.
- *
- * The ancestor overflow uid is derived ONCE per process (pthread_once in
- * src/daemon/ipc/private_dir.rs) from /proc/self/uid_map. That file is not immutable:
- * unshare(CLONE_NEWUSER) is exactly what changes it, and pthread_once state
- * survives fork(). A forked child therefore keeps the HOST answer and never
- * re-derives inside its new namespace, so a fork-only smoke test refuses and
- * cannot pass once anything earlier in the suite has primed the cache --
- * seven call sites do. Re-exec into this probe so the decision is made by a
- * process that STARTED inside the namespace, which is the production shape
- * the test means to cover. */
-static int tf_role_userns_secure_probe(int argc, char **argv) {
-#if defined(__linux__) && defined(CBM_ENABLE_TEST_SEAMS)
-    if (argc == 3) {
-        /* _exit, not return: this process exists to answer ONE boolean. A
-         * return runs the atexit chain, and the runner is built with
-         * -fsanitize=address, so a future leak anywhere in the prologue would
-         * exit 23 and read as a security verdict on a test that has none. */
-        _exit(cbm_daemon_ipc_private_directory_secure(argv[2]) ? 0 : 1);
-    }
-#endif
-    (void)argc;
-    (void)argv;
-    return -1;
-}
-
 /* The runner's subprocess roles: a test spawns this binary with argv[1] = the
  * literal, and main hands over to the handler at the entry's phase. A handler
  * returns the process's exit code, or -1 to let main continue.
@@ -2040,7 +2013,6 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_GIT_CLEAN, "__cbm_windows_memory_limit_probe", tf_maybe_run_windows_memory_limit_probe),
     TF_ROLE(TF_PHASE_INSTALL, "--version", tf_role_version),
     TF_ROLE(TF_PHASE_INSTALL, "--build-config", tf_role_build_config),
-    TF_ROLE(TF_PHASE_SEAMED, "--userns-secure-probe", tf_role_userns_secure_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_mcp_idxfailclosed_probe", tf_maybe_run_mcp_idxfailclosed_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_image_holder", tf_maybe_run_runtime_image_holder),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_hello_client", tf_maybe_run_runtime_hello_client),
@@ -2322,7 +2294,6 @@ int main(int argc, char **argv) {
     /* Shared MCP daemon coordination + private framing */
     RUN_SELECTED_SUITE(daemon_runtime);
     RUN_SELECTED_SUITE(daemon_application);
-    RUN_SELECTED_SUITE(daemon_ipc);
 
     /* Discover (M2) */
     RUN_SELECTED_SUITE(language);

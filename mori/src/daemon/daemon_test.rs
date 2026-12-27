@@ -10,6 +10,10 @@ impl TempDir {
         let parent = PathBuf::from("/private/tmp");
         #[cfg(not(target_os = "macos"))]
         let parent = std::env::temp_dir();
+        Self::under(&parent)
+    }
+
+    pub(crate) fn under(parent: &std::path::Path) -> Self {
         let path = parent.join("mori-daemon.XXXXXX");
         let mut bytes = CString::new(path.as_os_str().as_bytes())
             .unwrap()

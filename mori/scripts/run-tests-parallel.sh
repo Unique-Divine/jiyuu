@@ -216,8 +216,8 @@ shard_filter() {
     awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '
         BEGIN {
             nh = split("store_arch daemon_runtime incremental extraction " \
-                       "watcher daemon_ipc subprocess httpd py_lsp_stress " \
-                       "grammar_regression mcp daemon_frontend pipeline", h, " ")
+                       "watcher subprocess httpd py_lsp_stress " \
+                       "grammar_regression mcp pipeline", h, " ")
         }
         { present[$0] = NR; lines[NR] = $0 }
         END {
@@ -250,7 +250,7 @@ shard_filter() {
 TAIL_EXCL="daemon_application"
 TAIL_FLEX="watcher httpd ui"
 if [ "$(uname -s)" != Linux ]; then
-    TAIL_EXCL="$TAIL_EXCL mcp index_supervisor daemon_runtime daemon_frontend daemon_bootstrap daemon_ipc extraction"
+    TAIL_EXCL="$TAIL_EXCL mcp index_supervisor daemon_runtime extraction"
 elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
     # Use available Linux candidate workers for the flexible suites.
     # Keep the cross-machine shard manifest and the full harness unchanged.

@@ -497,3 +497,9 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+pub(crate) unsafe fn close_test_directory(directory: *mut std::ffi::c_void) {
+    // SAFETY: the test transfers the directory from the IPC constructor.
+    unsafe { cbm_private_lock_directory_close(directory.cast()) }
+}
