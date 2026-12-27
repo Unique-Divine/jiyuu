@@ -1751,7 +1751,222 @@ TEST(mem_core_class_names_are_total) {
     PASS();
 }
 
+#include "ui/atlas.h"
+#include "ui/layout3d.h"
+#include "store/store.h"
+
+static cbm_store_t *regions_fixture(void) {
+    cbm_store_t *store = cbm_store_open_memory();
+    if (!store)
+        return NULL;
+    cbm_store_upsert_project(store, "regions-test", "/tmp/regions-test");
+    static const struct {
+        const char *name;
+        const char *file;
+    } defs[] = {
+        {"alpha_one", "src/alpha/a1.c"},   {"alpha_two", "src/alpha/a1.c"},
+        {"alpha_three", "src/alpha/a2.c"}, {"beta_one", "src/beta/b1.c"},
+        {"beta_two", "src/beta/b1.c"},     {"beta_three", "src/beta/b2.c"},
+    };
+    int64_t ids[6];
+    for (int i = 0; i < 6; i++) {
+        cbm_node_t node;
+        memset(&node, 0, sizeof(node));
+        node.project = "regions-test";
+        node.label = "Function";
+        node.name = defs[i].name;
+        char qn[128];
+        snprintf(qn, sizeof(qn), "regions-test::%s", defs[i].name);
+        node.qualified_name = qn;
+        node.file_path = defs[i].file;
+        node.start_line = 1;
+        node.end_line = 5;
+        ids[i] = cbm_store_upsert_node(store, &node);
+    }
+    /* Dense intra-community calls, one cross call alpha_one → beta_one. */
+    static const int pairs[][2] = {{0, 1}, {1, 2}, {2, 0}, {0, 2}, {3, 4},
+                                   {4, 5}, {5, 3}, {3, 5}, {0, 3}};
+    for (size_t e = 0; e < sizeof(pairs) / sizeof(pairs[0]); e++) {
+        cbm_edge_t edge;
+        memset(&edge, 0, sizeof(edge));
+        edge.project = "regions-test";
+        edge.source_id = ids[pairs[e][0]];
+        edge.target_id = ids[pairs[e][1]];
+        edge.type = "CALLS";
+        cbm_store_insert_edge(store, &edge);
+    }
+    return store;
+}
+
+static cbm_store_t *atlas_fixture(int64_t *alpha_one_id_out) {
+    cbm_store_t *store = regions_fixture();
+    if (!store)
+        return NULL;
+    /* Find alpha_one / alpha_two / beta_two ids by qualified name. */
+    int64_t ids[3] = {-1, -1, -1};
+    static const char *qns[3] = {"regions-test::alpha_one", "regions-test::alpha_two",
+                                 "regions-test::beta_two"};
+    for (int i = 0; i < 3; i++) {
+        cbm_search_params_t params;
+        memset(&params, 0, sizeof(params));
+        params.project = "regions-test";
+        params.qn_pattern = qns[i];
+        params.limit = 1;
+        params.min_degree = -1;
+        params.max_degree = -1;
+        cbm_search_output_t out;
+        memset(&out, 0, sizeof(out));
+        if (cbm_store_search(store, &params, &out) == CBM_STORE_OK && out.count == 1)
+            ids[i] = out.results[0].node.id;
+        cbm_store_search_free(&out);
+    }
+    if (ids[0] < 0 || ids[1] < 0 || ids[2] < 0) {
+        cbm_store_close(store);
+        return NULL;
+    }
+    /* Re-upsert alpha_one with docstring + entry flag. */
+    cbm_node_t node;
+    memset(&node, 0, sizeof(node));
+    node.project = "regions-test";
+    node.label = "Function";
+    node.name = "alpha_one";
+    node.qualified_name = "regions-test::alpha_one";
+    node.file_path = "src/alpha/a1.c";
+    node.start_line = 1;
+    node.end_line = 5;
+    node.properties_json = "{\"docstring\":\"Entry of alpha.\",\"is_entry_point\":true}";
+    int64_t alpha_one_new = cbm_store_upsert_node(store, &node);
+    if (alpha_one_new > 0)
+        ids[0] = alpha_one_new;
+    if (alpha_one_id_out)
+        *alpha_one_id_out = ids[0];
+
+    /* A test node exercising alpha_one. */
+    memset(&node, 0, sizeof(node));
+    node.project = "regions-test";
+    node.label = "Function";
+    node.name = "test_alpha_one";
+    node.qualified_name = "regions-test::test_alpha_one";
+    node.file_path = "tests/test_alpha.c";
+    node.start_line = 1;
+    node.end_line = 9;
+    int64_t test_id = cbm_store_upsert_node(store, &node);
+
+    /* File nodes for co-change. */
+    int64_t file_ids[2];
+    static const char *files[2] = {"src/alpha/a1.c", "src/beta/b1.c"};
+    for (int i = 0; i < 2; i++) {
+        memset(&node, 0, sizeof(node));
+        node.project = "regions-test";
+        node.label = "File";
+        node.name = files[i];
+        char qn[128];
+        snprintf(qn, sizeof(qn), "regions-test::file::%d", i);
+        node.qualified_name = qn;
+        node.file_path = files[i];
+        file_ids[i] = cbm_store_upsert_node(store, &node);
+    }
+
+    cbm_edge_t edge;
+    memset(&edge, 0, sizeof(edge));
+    edge.project = "regions-test";
+    edge.source_id = test_id;
+    edge.target_id = ids[0];
+    edge.type = "TESTS";
+    cbm_store_insert_edge(store, &edge);
+
+    memset(&edge, 0, sizeof(edge));
+    edge.project = "regions-test";
+    edge.source_id = ids[1];
+    edge.target_id = ids[2];
+    edge.type = "SIMILAR_TO";
+    edge.properties_json = "{\"score\":0.91}";
+    cbm_store_insert_edge(store, &edge);
+
+    memset(&edge, 0, sizeof(edge));
+    edge.project = "regions-test";
+    edge.source_id = ids[1]; /* alpha_two */
+    edge.target_id = ids[2]; /* beta_two */
+    edge.type = "DATA_FLOWS";
+    edge.properties_json = "{\"args\":\"payload->config\"}";
+    cbm_store_insert_edge(store, &edge);
+
+    memset(&edge, 0, sizeof(edge));
+    edge.project = "regions-test";
+    edge.source_id = file_ids[0];
+    edge.target_id = file_ids[1];
+    edge.type = "FILE_CHANGES_WITH";
+    edge.properties_json = "{\"coupling_score\":0.66}";
+    cbm_store_insert_edge(store, &edge);
+
+    /* One not-fully-covered file in the coverage shadow project. */
+    char shadow[512];
+    cbm_store_coverage_shadow_project(shadow, sizeof(shadow), "regions-test");
+    cbm_store_upsert_project(store, shadow, "/tmp/regions-test");
+    memset(&node, 0, sizeof(node));
+    node.project = shadow;
+    node.label = "File";
+    node.name = "gen.sql";
+    node.qualified_name = "regions-test::missed::gen.sql";
+    node.file_path = "src/alpha/gen.sql";
+    cbm_store_upsert_node(store, &node);
+
+    return store;
+}
+
+TEST(atlas_response_memory_cache_and_passthrough) {
+    cbm_atlas_flows_cache_clear();
+    cbm_atlas_metrics_cache_clear();
+    cbm_layout_regions_cache_clear();
+    cbm_store_t *store = atlas_fixture(NULL);
+    ASSERT_NOT_NULL(store);
+    /* This fixture exercises graph response caches without retained Git history. */
+    ASSERT_EQ(cbm_store_upsert_project(store, "regions-test", ""), CBM_STORE_OK);
+    /* Replace any history retained by an earlier metrics test before taking the
+     * baseline; clearing response caches alone does not clear history. */
+    char *settled = cbm_atlas_metrics_json(store, "regions-test");
+    ASSERT_NOT_NULL(settled);
+    cbm_free(CBM_MEM_CLASS_OTHER, settled);
+    cbm_atlas_metrics_cache_clear();
+    cbm_layout_regions_cache_clear();
+    size_t before_blocks = cbm_mem_class_live_blocks(CBM_MEM_CLASS_OTHER);
+    size_t before_bytes = cbm_mem_class_live_bytes(CBM_MEM_CLASS_OTHER);
+    char *(*responses[])(cbm_store_t *, const char *) = {cbm_atlas_metrics_json,
+                                                         cbm_atlas_flows_json};
+    for (size_t i = 0; i < sizeof(responses) / sizeof(responses[0]); i++) {
+        char *cold = responses[i](store, "regions-test");
+        ASSERT_NOT_NULL(cold);
+        size_t with_cold = cbm_mem_class_live_blocks(CBM_MEM_CLASS_OTHER);
+        ASSERT_GT(with_cold, before_blocks);
+        char *warm = responses[i](store, "regions-test");
+        ASSERT_NOT_NULL(warm);
+        ASSERT_EQ(cbm_mem_class_live_blocks(CBM_MEM_CLASS_OTHER), with_cold + 1);
+        ASSERT_STR_EQ(cold, warm);
+        cbm_free(CBM_MEM_CLASS_OTHER, warm);
+        cbm_free(CBM_MEM_CLASS_OTHER, cold);
+        ASSERT_EQ(cbm_mem_class_live_blocks(CBM_MEM_CLASS_OTHER), with_cold - 1);
+    }
+    cbm_atlas_flows_cache_clear();
+    cbm_atlas_metrics_cache_clear();
+    cbm_layout_regions_cache_clear();
+    ASSERT_EQ(cbm_mem_class_live_blocks(CBM_MEM_CLASS_OTHER), before_blocks);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_OTHER), before_bytes);
+
+    char *input = cbm_mem_strdup(CBM_MEM_CLASS_OTHER, "{");
+    ASSERT_NOT_NULL(input);
+    char *unchanged = cbm_atlas_attach_observed(store, "regions-test", input);
+    ASSERT_TRUE(unchanged == input);
+    ASSERT_EQ(cbm_mem_class_live_blocks(CBM_MEM_CLASS_OTHER), before_blocks + 1);
+    cbm_free(CBM_MEM_CLASS_OTHER, unchanged);
+    ASSERT_NULL(cbm_atlas_calloc_array(SIZE_MAX, 2));
+    ASSERT_EQ(cbm_mem_class_live_blocks(CBM_MEM_CLASS_OTHER), before_blocks);
+    ASSERT_EQ(cbm_mem_class_live_bytes(CBM_MEM_CLASS_OTHER), before_bytes);
+    cbm_store_close(store);
+    PASS();
+}
+
 SUITE(mem) {
+    RUN_TEST(atlas_response_memory_cache_and_passthrough);
     /* mem API */
     RUN_TEST(mem_arena_eager_commit_follows_platform_commit_cost);
     RUN_TEST(mem_map_attributes_a_known_allocation);
