@@ -80,7 +80,7 @@ fn stop_busy() {
 fn control_wire() {
     let rt = Runtime::permanent();
     let (client, _) = rt.connect();
-    let request = rt._build.map(|ch| ch as u8);
+    let request = rt._build.map(|ch| ch.to_ne_bytes()[0]);
     let pid = std::process::id().to_be_bytes();
     let mut status = [0; 121];
     status[..4].copy_from_slice(&[1, 1, 0, 1]);
