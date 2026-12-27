@@ -349,7 +349,7 @@ fn activation_other_build() {
         assert!(!ep.0.is_null());
         let build = current_build();
         assert_ne!(
-            build.map(|ch| ch as u8)[..64].as_ref(),
+            build.map(|ch| ch.to_ne_bytes()[0])[..64].as_ref(),
             std::env::var("MORI_ORIGINAL").unwrap().as_bytes()
         );
         let mut id = identity(c"9.9.9", B);
@@ -427,7 +427,7 @@ fn rendezvous_layout() {
     assert_eq!(&bytes[..4], &3u32.to_be_bytes());
     assert_eq!(&bytes[4..10], b"2.4.0\0");
     assert!(bytes[10..68].iter().all(|b| *b == 0));
-    assert_eq!(&bytes[68..], &build.map(|c| c as u8));
+    assert_eq!(&bytes[68..], &build.map(|ch| ch.to_ne_bytes()[0]));
     id.cache_fingerprint = A.as_ptr();
     assert_eq!(bytes, hello(&id));
 }
