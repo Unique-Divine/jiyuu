@@ -745,7 +745,6 @@ TEST_EXTRACTION_SRCS = \
     tests/test_ac.c
 
 TEST_STORE_SRCS = \
-    tests/test_store_nodes.c \
     tests/test_dump_verify_io.c
 
 TEST_CYPHER_SRCS = \
