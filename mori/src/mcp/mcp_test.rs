@@ -499,3 +499,6 @@ mod recursion_test;
 
 #[path = "override_test.rs"]
 mod override_test;
+
+#[path = "paging_test.rs"]
+mod paging_test;
