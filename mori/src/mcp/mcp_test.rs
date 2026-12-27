@@ -620,3 +620,6 @@ mod code_files_test;
 
 #[path = "changes_base_test.rs"]
 mod changes_base_test;
+
+#[path = "changes_paths_test.rs"]
+mod changes_paths_test;
