@@ -20,6 +20,7 @@ struct Release<'a>(&'a Workers);
 impl Drop for Release<'_> {
     fn drop(&mut self) {
         self.0.complete.store(true, Ordering::Release);
+        self.0.hold_destroy.store(false, Ordering::Release);
     }
 }
 
@@ -490,3 +491,6 @@ fn exact_replies() {
 
 #[path = "admission_test.rs"]
 mod admission_test;
+
+#[path = "subscriber_test.rs"]
+mod subscriber_test;

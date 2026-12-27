@@ -14,6 +14,7 @@ struct Workers {
     destroys: AtomicI32,
     cancels: AtomicI32,
     complete: AtomicBool,
+    hold_destroy: AtomicBool,
     unsafe_clean: bool,
     reply: &'static CStr,
     log: CString,
@@ -28,6 +29,7 @@ impl Workers {
             destroys: AtomicI32::new(0),
             cancels: AtomicI32::new(0),
             complete: AtomicBool::new(true),
+            hold_destroy: AtomicBool::new(false),
             unsafe_clean: false,
             reply,
             log: path_text(&cache.join("cbm-fake-worker.log")),
@@ -172,6 +174,15 @@ unsafe extern "C" fn destroy(ctx: Handle, handle: Handle) {
         (*ctx.cast::<Workers>())
             .destroys
             .fetch_add(1, Ordering::Release);
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(TIMEOUT.into());
+        while (*ctx.cast::<Workers>())
+            .hold_destroy
+            .load(Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
         drop(Box::from_raw(handle.cast::<Worker>()));
     }
 }
