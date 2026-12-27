@@ -673,3 +673,6 @@ mod index_recovery_test;
 
 #[path = "index_policy_test.rs"]
 mod index_policy_test;
+
+#[path = "index_roots_test.rs"]
+mod index_roots_test;

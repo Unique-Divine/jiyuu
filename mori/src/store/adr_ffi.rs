@@ -463,3 +463,6 @@ pub(crate) unsafe extern "C" fn cbm_store_adr_update_sections(
         })
     }
 }
+
+#[cfg(all(test, target_pointer_width = "64"))]
+const _: () = assert!(size_of::<NativeHeading>() == 40);

@@ -4,7 +4,7 @@ default_suites := (
     " edge_types_probe lang_contract cross_repo extraction graph_buffer pipeline yaml language" +
     " doclinks doc_links_pdf watcher" +
     " daemon_fingerprint" +
-    " mcp index_policy" +
+    " index_policy" +
     " store_nodes store_arch store_search architecture_projection graph_mem" +
     " store_edges store_checkpoint index_format store_scope store_bulk" +
     " store_pragmas store_impact dump_verify_io" +

@@ -47,7 +47,6 @@ pub(crate) struct Candidate {
     pub(crate) has_name_tokens: bool,
 }
 
-// Keep in sync with the file-outline ABI assertions in tests/test_mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};

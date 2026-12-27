@@ -217,7 +217,7 @@ shard_filter() {
         BEGIN {
             nh = split("store_arch daemon_fingerprint incremental extraction " \
                        "watcher subprocess httpd py_lsp_stress " \
-                       "grammar_regression mcp pipeline", h, " ")
+                       "grammar_regression pipeline", h, " ")
         }
         { present[$0] = NR; lines[NR] = $0 }
         END {
@@ -248,7 +248,7 @@ shard_filter() {
 TAIL_EXCL=""
 TAIL_FLEX="watcher httpd ui"
 if [ "$(uname -s)" != Linux ]; then
-    TAIL_EXCL="mcp daemon_fingerprint extraction"
+    TAIL_EXCL="daemon_fingerprint extraction"
 elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
     # Use available Linux candidate workers for the flexible suites.
     # Keep the cross-machine shard manifest and the full harness unchanged.

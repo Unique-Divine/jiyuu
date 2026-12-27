@@ -1252,3 +1252,13 @@ unsafe extern "C" {
 #[cfg(all(test, feature = "c-backend"))]
 pub(crate) static TEST_WORKERS: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(all(test, target_pointer_width = "64"))]
+const _: () = {
+    assert!(size_of::<Policy>() == 64);
+    assert!(size_of::<CrossRepo>() == 64);
+    assert!(std::mem::offset_of!(CrossRepo, skipped) == 48);
+    assert!(size_of::<NativeSkip>() == 16);
+    assert!(size_of::<Ignored>() == 16);
+    assert!(size_of::<FileError>() == 24);
+};
