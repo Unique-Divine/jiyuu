@@ -30,7 +30,7 @@ SKIPPED = re.compile(r"(?:^|, )(?P<skipped>[0-9]+) skipped")
 # or alone on a line when the test wrote to stderr in between.
 PASS_MARKER = re.compile(r"^(?:  [A-Za-z_].*)?PASS\s*$")
 # Suites on the slow tier carry a stated reason (O10: no unexplained
-# entries). incremental/store_arch/daemon_runtime: the heaviest sanitized
+# entries). incremental/daemon_runtime: the heaviest sanitized
 # suites by steady-state cost. node_creation_probe/grammar_probe_b: full-
 # pipeline indexing probes whose FIRST run in a fresh checkout pays a
 # one-time environment tax (every artifact is AV-scan-cold on the Windows
@@ -46,7 +46,6 @@ PASS_MARKER = re.compile(r"^(?:  [A-Za-z_].*)?PASS\s*$")
 SLOW_SUITES = frozenset(
     (
         "incremental",
-        "store_arch",
         "daemon_runtime",
         "node_creation_probe",
         "grammar_probe_b",
@@ -491,9 +490,9 @@ def run_wave(args: argparse.Namespace) -> None:
             "pipeline@4/4": 59, "pipeline@3/4": 40, "doc_mentions": 23,
             "mcp": 20, "pipeline@1/4": 20, "pipeline@2/4": 19, "edge_types_probe": 19,
             "daemon_runtime": 16, "extraction": 14,
-            "doc_mentions_jvm": 12, "watcher": 12, "httpd": 10,
+            "doc_mentions_jvm": 12, "watcher": 12,
             "py_lsp": 8, "lang_contract": 6, "doc_mentions_msbuild": 5,
-            "doc_mentions_rs": 5, "edge_imports": 5, "ui": 4,
+            "doc_mentions_rs": 5, "edge_imports": 5,
             "c_lsp@1/2": 4, "c_lsp@2/2": 3, "edge_structural": 2,
         }
         if os.environ.get("CBM_TEST_FULL_CHAINS") != "false":
