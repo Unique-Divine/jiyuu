@@ -1463,6 +1463,16 @@ LIBMORI_OBJS = $(patsubst %.c,$(LIBMORI_DIR)/%.o,$(LIBMORI_SRCS))
 LIBMORI_MAIN_OBJ = $(LIBMORI_DIR)/cbm_c_main.o
 LIBMORI_A = $(BUILD_DIR)/libmori-c.a
 
+# Recompile only the objects that own linked test hooks. Never replace a
+# production object or archive with one containing the hooks.
+ifeq ($(LINKED_TEST_HOOKS),1)
+LIBMORI_A = $(BUILD_DIR)/linked-tests/libmori-c.a
+LINKED_TEST_OBJS = $(LIBMORI_DIR)/internal/cbm/cbm.o $(LIBMORI_DIR)/src/pipeline/pipeline.o
+LIBMORI_OBJS := $(foreach o,$(LIBMORI_OBJS),$(if $(filter $(o),$(LINKED_TEST_OBJS)),$(o:.o=.test.o),$(o)))
+$(LIBMORI_DIR)/%.test.o: %.c $(BUILD_DIR)/.build-config | $(BUILD_DIR)
+	$(call prod-compile,$(CFLAGS_PROD) -DCBM_LINKED_TEST_HOOKS=1)
+endif
+
 # Publish the object last so an interrupted write cannot leave an old object
 # paired with a new include graph.
 define prod-compile
@@ -1505,6 +1515,7 @@ $(LIBMORI_DIR)/src/ui/embedded_assets.o: $(EMBED_TABLE) $(BUILD_DIR)/.build-conf
 # Invalidate warm archives when the source list drops a member. Asset names
 # carry content hashes, so a changed bundle also changes the table.
 $(LIBMORI_A): $(LIBMORI_MAIN_OBJ) $(LIBMORI_OBJS) $(OBJS_VENDORED_PROD) $(LIBMORI_EMBED_OBJS) Makefile.cbm
+	@mkdir -p $(dir $@)
 	rm -f $@ $@.tmp
 	$(AR) qc $@.tmp $(LIBMORI_MAIN_OBJ) $(LIBMORI_OBJS) $(OBJS_VENDORED_PROD) \
 		$(LIBMORI_EMBED_OBJS)

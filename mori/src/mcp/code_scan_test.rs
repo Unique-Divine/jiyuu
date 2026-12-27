@@ -37,6 +37,11 @@ fn timeout(s: &Server, ms: Option<u64>) {
         )
     };
 }
+#[cfg(windows)]
+const NOOP: &CStr = c"cd .";
+#[cfg(not(windows))]
+const NOOP: &CStr = c":";
+
 fn command(s: &Server, cmd: &'static CStr) {
     // SAFETY: the command lives for the process lifetime.
     unsafe {
@@ -164,7 +169,7 @@ fn cancelled_log() {
     isolated(|root| {
         let mut probe = ScanProbe::new(root, Action::Cancel);
         let s = fixture(root);
-        command(&s, c":");
+        command(&s, NOOP);
         probe.install(&s);
         let r = logged(
             &s,
@@ -355,6 +360,9 @@ fn live_child() {
         unsafe {
             cbm_mcp_server_set_search_scratch_dir_for_test(s.0, scratch.as_ptr())
         };
+        #[cfg(windows)]
+        command(&s, cr#"echo deadline-partial-output & powershell.exe -NoProfile -Command "Start-Sleep -Seconds 6""#);
+        #[cfg(not(windows))]
         command(
             &s,
             c"printf 'deadline-partial-output\\n'; trap '' TERM; sleep 6",
@@ -388,7 +396,7 @@ fn deadline_before_limit() {
     isolated(|root| {
         let mut probe = ScanProbe::new(root, Action::Fill);
         let s = fixture(root);
-        command(&s, c":");
+        command(&s, NOOP);
         probe.install(&s);
         timeout(&s, Some(1000));
         // SAFETY: the server copies the byte limit.
@@ -411,7 +419,7 @@ fn rejection() {
         unsafe {
             cbm_mcp_server_set_search_scratch_dir_for_test(s.0, scratch.as_ptr())
         };
-        command(&s, c":");
+        command(&s, NOOP);
         probe.install(&s);
         let r = search(&s);
         assert_eq!(probe.calls, 1);
@@ -447,6 +455,9 @@ fn scratch_failure() {
 fn exit_one() {
     isolated(|root| {
         let s = fixture(root);
+        #[cfg(windows)]
+        command(&s, c"exit /b 1");
+        #[cfg(not(windows))]
         command(&s, c"exit 1");
         let r = s.call("search_code", args());
         error(&r, "contained command could not complete");

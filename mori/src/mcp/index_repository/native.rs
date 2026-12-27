@@ -485,18 +485,6 @@ impl Pipeline {
         // needs no context.
         unsafe {
             cbm_pipeline_set_background(self.0, background);
-            #[cfg(all(test, feature = "c-backend"))]
-            {
-                unsafe extern "C" {
-                    fn cbm_pipeline_worker_count(
-                        pipeline: *const c_void,
-                    ) -> c_int;
-                }
-                TEST_WORKERS.store(
-                    cbm_pipeline_worker_count(self.0),
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-            }
             cbm_pipeline_set_persistence(self.0, persistence);
             cbm_pipeline_set_resource_policy(self.0, lend(policy));
             if gate.is_some() {
@@ -1248,7 +1236,3 @@ unsafe extern "C" {
     ) -> CrossRepo;
     fn cbm_cross_repo_result_free(result: *mut CrossRepo);
 }
-
-#[cfg(all(test, feature = "c-backend"))]
-pub(crate) static TEST_WORKERS: std::sync::atomic::AtomicI32 =
-    std::sync::atomic::AtomicI32::new(0);
