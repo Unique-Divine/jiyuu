@@ -1448,7 +1448,7 @@ LIBMORI_A = $(BUILD_DIR)/libmori-c.a
 # production object or archive with one containing the hooks.
 ifeq ($(LINKED_TEST_HOOKS),1)
 LIBMORI_A = $(BUILD_DIR)/linked-tests/libmori-c.a
-LINKED_TEST_OBJS = $(LIBMORI_DIR)/internal/cbm/cbm.o
+LINKED_TEST_OBJS = $(LIBMORI_DIR)/internal/cbm/cbm.o $(LIBMORI_DIR)/src/pipeline/pipeline.o
 LIBMORI_OBJS := $(foreach o,$(LIBMORI_OBJS),$(if $(filter $(o),$(LINKED_TEST_OBJS)),$(o:.o=.test.o),$(o)))
 $(LIBMORI_DIR)/%.test.o: %.c $(BUILD_DIR)/.build-config | $(BUILD_DIR)
 	$(call prod-compile,$(CFLAGS_PROD) -DCBM_LINKED_TEST_HOOKS=1)
