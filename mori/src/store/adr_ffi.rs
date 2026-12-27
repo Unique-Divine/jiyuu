@@ -466,3 +466,7 @@ pub(crate) unsafe extern "C" fn cbm_store_adr_update_sections(
 
 #[cfg(all(test, target_pointer_width = "64"))]
 const _: () = assert!(size_of::<NativeHeading>() == 40);
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "adr_test.rs"]
+mod store_arch;
