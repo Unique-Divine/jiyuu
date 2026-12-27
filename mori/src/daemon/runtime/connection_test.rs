@@ -47,6 +47,24 @@ impl Runtime {
         max_clients: u32,
         permanent: bool,
     ) -> Self {
+        // SAFETY: a zeroed application has no callbacks or context.
+        unsafe {
+            Self::with_callbacks(
+                lease,
+                cache,
+                max_clients,
+                permanent,
+                std::mem::zeroed(),
+            )
+        }
+    }
+    unsafe fn with_callbacks(
+        lease: u64,
+        cache: bool,
+        max_clients: u32,
+        permanent: bool,
+        application: RawCallbacks,
+    ) -> Self {
         let dir = TempDir::new();
         let ep = Fixture::new(&dir);
         let path = dir.path("conflicts.ndjson");
@@ -66,8 +84,7 @@ impl Runtime {
             request_timeout_ms: TIMEOUT,
             shutdown_timeout_ms: TIMEOUT,
             permanent,
-            // SAFETY: the default application has only null callbacks and context.
-            application: unsafe { std::mem::zeroed::<RawCallbacks>() },
+            application,
         };
         // SAFETY: Runtime owns the borrowed endpoint and strings through shutdown.
         let service =
@@ -657,3 +674,6 @@ fn idle_client() {
 
 #[path = "control_test.rs"]
 mod control_test;
+
+#[path = "application_test.rs"]
+mod application_test;
