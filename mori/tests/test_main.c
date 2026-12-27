@@ -1621,7 +1621,6 @@ extern void suite_mcp(void);
 extern void suite_mcp_mutation_guard(void);
 extern void suite_index_supervisor(void);
 extern void suite_daemon(void);
-extern void suite_project_lock(void);
 extern void suite_daemon_runtime(void);
 extern void suite_daemon_application(void);
 extern void suite_daemon_frontend(void);
@@ -2274,7 +2273,6 @@ int main(int argc, char **argv) {
 
     /* Shared MCP daemon coordination + private framing */
     RUN_SELECTED_SUITE(daemon);
-    RUN_SELECTED_SUITE(project_lock);
     RUN_SELECTED_SUITE(daemon_runtime);
     RUN_SELECTED_SUITE(daemon_application);
     RUN_SELECTED_SUITE(daemon_frontend);

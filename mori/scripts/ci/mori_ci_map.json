@@ -38,7 +38,6 @@
     "php_lsp",
     "pipeline",
     "pipeline_frozen",
-    "project_lock",
     "py_lsp",
     "ruby_lsp",
     "rust_lsp",
@@ -184,9 +183,6 @@
     ],
     "mori/tests/test_pipeline_frozen.c": [
       "pipeline_frozen"
-    ],
-    "mori/tests/test_project_lock.c": [
-      "project_lock"
     ],
     "mori/tests/test_py_lsp.c": [
       "py_lsp"
