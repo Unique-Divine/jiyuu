@@ -162,11 +162,6 @@ bool cbm_mcp_auto_index_within_file_limit(const char *root_path, int file_limit,
                                           int *file_count_out);
 bool cbm_detect_node_in_hunks(const cbm_node_t *node, const cbm_changed_hunk_t *hunks,
                               int hunk_count, const char *file);
-bool cbm_search_code_file_pattern_can_prefilter(const char *file_pattern);
-bool cbm_search_code_windows_path_matches_prefilter(const char *path, const char *file_pattern);
-void cbm_search_code_build_grep_cmd(char *cmd, size_t cmd_sz, bool use_regex, bool scoped,
-                                    const char *file_pattern, const char *tmpfile,
-                                    const char *filelist, const char *root_path);
 typedef bool (*cbm_mcp_snapshot_read_test_hook_fn)(void *context, const char *absolute_path);
 void cbm_mcp_server_set_snapshot_read_test_hook(cbm_mcp_server_t *srv,
                                                 cbm_mcp_snapshot_read_test_hook_fn hook,
