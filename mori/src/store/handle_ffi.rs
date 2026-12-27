@@ -343,14 +343,17 @@ fn configure(
     let n = unsafe { cbm_store_resolve_mmap_size() };
     db.execute_batch(&format!("PRAGMA mmap_size = {n};"))
 }
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(any(
+    feature = "native-engine-test-seams",
+    all(test, feature = "c-backend")
+))]
 mod seam {
     use super::*;
     use std::sync::Mutex;
     type Hook = unsafe extern "C" fn(Store);
     static FIRST: Mutex<Option<(Hook, usize)>> = Mutex::new(None);
     #[unsafe(no_mangle)]
-    extern "C" fn cbm_store_query_first_access_hook_for_testing(
+    pub(super) extern "C" fn cbm_store_query_first_access_hook_for_testing(
         cb: Option<Hook>,
         p: Store,
     ) {
@@ -429,7 +432,10 @@ unsafe fn open(
                 return null_mut();
             }
             let db = first_access(name, wait);
-            #[cfg(feature = "native-engine-test-seams")]
+            #[cfg(any(
+                feature = "native-engine-test-seams",
+                all(test, feature = "c-backend")
+            ))]
             seam::run();
             sqlite3_mutex_leave(lock);
             db
@@ -884,3 +890,7 @@ mod store_pragmas;
 #[cfg(all(test, feature = "c-backend"))]
 #[path = "bulk_test.rs"]
 mod store_bulk;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "checkpoint_test.rs"]
+mod store_checkpoint;
