@@ -169,8 +169,9 @@ fn disconnect_drops_watch() {
             wait(|| job.is_finished());
             assert_eq!(job.join().unwrap(), (CANCELLED, None));
             assert_eq!(r.watch.count(), 0);
+            // Keep Release alive until cancellation has reached the worker.
+            wait(|| r.workers.destroys.load(Ordering::Acquire) == 1);
         });
-        wait(|| r.workers.destroys.load(Ordering::Acquire) == 1);
         counts(r.workers, 1, 1);
     });
 }
