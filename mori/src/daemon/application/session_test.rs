@@ -520,3 +520,61 @@ fn restricted_profile() {
 
 #[path = "watch_test.rs"]
 mod watch_test;
+
+#[test]
+fn malformed_frames() {
+    isolated(|_| {
+        let dir = TempDir::new();
+        let root = path_text(&dir.0);
+        let app = Application::new();
+        // SAFETY: app owns the handle for the entire test.
+        unsafe {
+            cbm_daemon_application_set_permanent(app.handle, true);
+        }
+        let session = app.open(7951);
+
+        let before_context:&[&[u8]]=&[
+b"\0",
+b"\x07abc",
+b"\xff",
+b"\x02{}",
+b"\x03\0\0\0\x01a{}",
+b"\x04{}",
+b"\x05\x01\x01\0\0\0\0",
+b"\x060123456789abcdef0123456789abcdef",
+b"\x01\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0",
+b"\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+b"\x01\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0/",
+b"\x01\0\0\0\x01\x02\0\0\0\0\0\0\0\0\0\0\0\0\0/",
+b"\x01\0\0\0\x01\0\0\0\0\x01\0\0\0\0\0\0\0\0\0//",
+b"\x01\0\0\0\x01\0\0\0\0\0\x03\0\0\0\0\0\0\0\0/",
+b"\x01\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0/\0",
+b"\x01\0\0\0\x01\0\0\0\0\0\x01\0\0\0\x01\0\0\0\0/x",
+b"\x01\0\0\0\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0/",
+b"\x01\xff\xff\xff\xff\x01\xff\xff\xff\xff\0\xff\xff\xff\xff\xff\xff\xff\xff/",
+];
+        for frame in before_context {
+            assert_eq!(session.send(frame, REJECTED), None, "{frame:?}");
+        }
+        session.send(&context(&root, Some(&root)), OK);
+        let after_context: &[&[u8]] = &[
+            b"\x02",
+            b"\x02{\0}",
+            b"\x03\0\0\0\x01",
+            b"\x03\0\0\0\0a{}",
+            b"\x03\0\0\0\x03a{}",
+            b"\x03\xff\xff\xff\xffa{}",
+            b"\x03\0\0\0\x01a{\0",
+            b"\x04",
+            b"\x04{\0}",
+            b"\x05\x01\x01\0\0\0",
+            b"\x07",
+        ];
+        for frame in after_context {
+            assert_eq!(session.send(frame, REJECTED), None, "{frame:?}");
+        }
+        session.text(wire::MCP, cr#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        drop(session);
+        app.shutdown();
+    });
+}
