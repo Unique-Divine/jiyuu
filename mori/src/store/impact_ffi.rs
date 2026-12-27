@@ -355,3 +355,7 @@ unsafe extern "C" fn cbm_deduplicate_hops(
     }
     0
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "impact_test.rs"]
+mod store_impact;
