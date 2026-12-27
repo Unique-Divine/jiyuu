@@ -618,16 +618,3 @@ pub(super) unsafe extern "C" fn close(
         free(session);
     }
 }
-
-/// Whether a live session holds a store open, for tests.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_application_session_retains_store_for_test(
-    session: *const SessionHandle,
-) -> bool {
-    // SAFETY: the test serializes this with the session's callbacks.
-    unsafe {
-        session.as_ref().is_some_and(|handle| {
-            !cbm_mcp_server_store(handle.mcp.as_ref()).is_null()
-        })
-    }
-}
