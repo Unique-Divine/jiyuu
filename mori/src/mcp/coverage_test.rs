@@ -7,7 +7,14 @@ const PROJECT: &str = "test-project";
 const READ: &str = "read_source_and_reindex";
 const BEST: &str = "use_graph_with_best_effort_caveat";
 
-fn hash(s: &Server, p: &str, file: &str, value: &str, time: i64, size: i64) {
+pub(super) fn hash(
+    s: &Server,
+    p: &str,
+    file: &str,
+    value: &str,
+    time: i64,
+    size: i64,
+) {
     unsafe extern "C" {
         fn cbm_store_upsert_file_hash(
             s: Handle,
@@ -40,7 +47,7 @@ unsafe extern "C" {
         meta: *const Meta,
     ) -> i32;
 }
-fn replace(s: &Server, p: &str, records: &[(&str, &str, &str)]) {
+pub(super) fn replace(s: &Server, p: &str, records: &[(&str, &str, &str)]) {
     let strings: Vec<_> = records
         .iter()
         .map(|&(file, kind, detail)| [file, kind, detail].map(c))
