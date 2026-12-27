@@ -260,8 +260,8 @@ unsafe extern "C" {
     ) -> c_int;
     fn cbm_project_lock_lease_release(lease: *mut *mut LockLease) -> c_int;
 
-    fn cbm_config_open(cache: *const c_char) -> *mut Config;
-    fn cbm_config_close(config: *mut Config);
+    pub(super) fn cbm_config_open(cache: *const c_char) -> *mut Config;
+    pub(super) fn cbm_config_close(config: *mut Config);
     fn cbm_config_get_bool_set(
         config: *mut Config,
         key: *const c_char,

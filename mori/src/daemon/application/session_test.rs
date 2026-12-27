@@ -578,3 +578,6 @@ b"\x01\xff\xff\xff\xff\x01\xff\xff\xff\xff\0\xff\xff\xff\xff\xff\xff\xff\xff/",
         app.shutdown();
     });
 }
+
+#[path = "worker_test.rs"]
+mod worker_test;
