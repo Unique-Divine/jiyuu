@@ -1,5 +1,9 @@
 //! Rust implementations and registration for the C graph engine.
 
+// Link the native archive prepared by its build script, including hooks in tests.
+#[cfg(any(feature = "c-backend", test))]
+use mori_native_sys as _;
+
 #[cfg(unix)]
 #[path = "daemon/ipc/mod.rs"]
 pub mod ipc;

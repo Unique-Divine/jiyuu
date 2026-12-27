@@ -84,6 +84,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+mori-native-sys = { path = "../mori-native-sys", features = ["linked-test-hooks"] }
 libc = "0.2"
 sha2 = "0.10"
 # The settings store tests run without the C program.
