@@ -880,3 +880,7 @@ unsafe extern "C" fn store_graph_mem(s: Store) -> Store {
 #[cfg(all(test, feature = "c-backend"))]
 #[path = "pragmas_test.rs"]
 mod store_pragmas;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "bulk_test.rs"]
+mod store_bulk;
