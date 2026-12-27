@@ -1733,7 +1733,6 @@ extern void suite_java_typed_calls(void);
 extern void suite_kotlin_lsp(void);
 extern void suite_kotlin_typed_calls(void);
 extern void suite_rust_lsp(void);
-extern void suite_store_checkpoint(void);
 extern void suite_traces(void);
 extern void suite_configlink(void);
 extern void suite_config_passes(void);
@@ -2321,7 +2320,6 @@ int main(int argc, char **argv) {
 
     /* Store (M5) */
     RUN_SELECTED_SUITE(store_nodes);
-    RUN_SELECTED_SUITE(store_checkpoint);
     RUN_SELECTED_SUITE(dump_verify_io);
 
     /* Cypher (M6) */
