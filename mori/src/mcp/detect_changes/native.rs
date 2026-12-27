@@ -233,7 +233,7 @@ unsafe extern "C" {
         output_path: *mut c_char,
         result: *mut ProcessResult,
     ) -> c_int;
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     fn cbm_mcp_run_snapshot_read_test_hook(
         server: *mut c_void,
         path: Text,
@@ -524,13 +524,13 @@ pub(super) fn metadata(path: &CStr) -> Metadata {
 }
 
 /// Tests can refuse to open a changed file.
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 pub(super) fn may_read(request: &Request<'_>, path: &CStr) -> bool {
     // SAFETY: C passes the terminated path to the server's hook.
     unsafe { cbm_mcp_run_snapshot_read_test_hook(request.server(), c_str(path)) }
 }
 
-#[cfg(not(feature = "native-engine-test-seams"))]
+#[cfg(not(test))]
 pub(super) fn may_read(_: &Request<'_>, _: &CStr) -> bool {
     true
 }

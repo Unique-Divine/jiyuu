@@ -20,7 +20,7 @@ pub(super) struct Hooks {
     pub(super) quarantine: Provider<Check>,
     command: Provider<Check>,
     search: Overrides,
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     snapshot: Provider<Check>,
     #[cfg(test)]
     snippet: Provider<Notify>,
@@ -47,7 +47,7 @@ provider!(cbm_mcp_server_set_index_status_provider, status, Status);
 provider!(cbm_mcp_server_set_index_named_owner, owner, Owner);
 provider!(cbm_mcp_server_set_quarantine_test_hook, quarantine, Check);
 provider!(cbm_mcp_server_set_command_test_hook, command, Check);
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 provider!(cbm_mcp_server_set_snapshot_read_test_hook, snapshot, Check);
 #[cfg(test)]
 provider!(
@@ -138,7 +138,7 @@ pub(crate) unsafe extern "C" fn cbm_mcp_project_scan_should_stop(
     }
     cbm_mcp_request_cancelled(server)
 }
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_mcp_run_snapshot_read_test_hook(
     s: &Server,

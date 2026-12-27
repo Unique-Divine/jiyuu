@@ -623,3 +623,6 @@ mod changes_base_test;
 
 #[path = "changes_paths_test.rs"]
 mod changes_paths_test;
+
+#[path = "changes_pages_test.rs"]
+mod changes_pages_test;
