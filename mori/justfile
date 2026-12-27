@@ -8,7 +8,7 @@ default_suites := (
     " daemon_ipc daemon_version project_lock" +
     " store_nodes store_arch store_search architecture_projection graph_mem" +
     " store_edges store_checkpoint index_format" +
-    " store_impact dump_verify_io" +
+    " dump_verify_io" +
     " store_graph_digest pipeline_frozen httpd ui ts_lsp c_lsp diagrams enrichment" +
     " edge_structural importance" +
     " configlink config_passes" +

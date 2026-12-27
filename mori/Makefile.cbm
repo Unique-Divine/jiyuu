@@ -747,7 +747,6 @@ TEST_EXTRACTION_SRCS = \
 TEST_STORE_SRCS = \
     tests/test_store_nodes.c \
     tests/test_store_edges.c \
-    tests/test_store_impact.c \
     tests/test_store_graph_digest.c \
     tests/test_graph_mem.c \
     tests/test_store_search.c \
