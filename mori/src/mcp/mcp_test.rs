@@ -551,3 +551,6 @@ mod output_test;
 
 #[path = "projects_test.rs"]
 mod projects_test;
+
+#[path = "storage_test.rs"]
+mod storage_test;
