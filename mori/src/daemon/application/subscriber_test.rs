@@ -257,3 +257,6 @@ fn stop_retry() {
         assert_eq!(w.destroys.load(Ordering::Acquire), 1);
     });
 }
+
+#[path = "profile_test.rs"]
+mod profile_test;

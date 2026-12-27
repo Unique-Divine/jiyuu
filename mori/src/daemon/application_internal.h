@@ -16,8 +16,4 @@
  * assert the worker was never started and its ops were never invoked. */
 void cbm_daemon_application_hold_job_before_start_for_test(bool hold);
 
-/* Completed background-initialize passes (auto-index admission tail).
- * Waiting for a delta here replaces sleep-then-assert negatives. */
-int cbm_daemon_application_background_initializes_for_test(void);
-
 #endif /* CBM_DAEMON_APPLICATION_INTERNAL_H */

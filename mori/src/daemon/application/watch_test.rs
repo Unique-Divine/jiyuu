@@ -65,7 +65,7 @@ pub(super) fn seed_project(cache: &Path, root: &CStr, project: &str) {
     }
 }
 
-fn empty(cache: &Path, root: &CStr) -> PathBuf {
+pub(super) fn empty(cache: &Path, root: &CStr) -> PathBuf {
     let path = cache.join(format!("{}.db", project(root)));
     fs::File::create(&path).unwrap();
     path

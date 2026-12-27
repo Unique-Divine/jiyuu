@@ -43,20 +43,13 @@ static TEMPORARY_FILES: Mutex<()> = Mutex::new(());
 
 pub(super) static FAIL_NEXT_THREAD: AtomicBool = AtomicBool::new(false);
 static HOLD_BEFORE_START: AtomicBool = AtomicBool::new(false);
-static BACKGROUND_INITIALIZES: AtomicI32 = AtomicI32::new(0);
+pub(super) static BACKGROUND_INITIALIZES: AtomicI32 = AtomicI32::new(0);
 
 /// Park new job threads before their first check for cancellation, so a test
 /// can cancel a job before its worker starts.
 #[unsafe(no_mangle)]
 extern "C" fn cbm_daemon_application_hold_job_before_start_for_test(hold: bool) {
     HOLD_BEFORE_START.store(hold, Ordering::Release);
-}
-
-/// Completed background initializations. A client can read its `initialize`
-/// reply before that work ends, so a test waits for this count to change.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_background_initializes_for_test() -> c_int {
-    BACKGROUND_INITIALIZES.load(Ordering::Acquire)
 }
 
 /// Why a request got no job.
