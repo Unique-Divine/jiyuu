@@ -578,11 +578,11 @@ mod code_text_test;
 use crate::daemon_test::TempDir;
 
 #[cfg(windows)]
-struct TempDir(std::path::PathBuf);
+pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
 
 #[cfg(windows)]
 impl TempDir {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
