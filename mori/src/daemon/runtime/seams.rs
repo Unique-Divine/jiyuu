@@ -37,10 +37,6 @@ mod release {
         super::ABANDONED_REQUEST_JOIN_TIMEOUT_MS
     }
 
-    pub fn ephemeral_linger_ms() -> u32 {
-        super::EPHEMERAL_LINGER_MS
-    }
-
     pub fn first_frame_timeout_ms(request_timeout_ms: u32) -> u32 {
         request_timeout_ms
     }
@@ -72,8 +68,6 @@ mod testing {
     static CONTAINMENT_HOOK: Mutex<Option<ContainmentHook>> = Mutex::new(None);
     /// Zero keeps the release limit.
     static JOIN_TIMEOUT_MS: AtomicU32 = AtomicU32::new(0);
-    /// u32::MAX keeps the release limit, and zero expires at once.
-    static LINGER_MS: AtomicU32 = AtomicU32::new(u32::MAX);
     static HOLD_PEER_WAITS: AtomicBool = AtomicBool::new(false);
 
     pub fn hello_point(point: HelloPoint) {
@@ -87,13 +81,6 @@ mod testing {
     pub fn abandoned_request_join_timeout_ms() -> u32 {
         match JOIN_TIMEOUT_MS.load(SeqCst) {
             0 => super::ABANDONED_REQUEST_JOIN_TIMEOUT_MS,
-            timeout_ms => timeout_ms,
-        }
-    }
-
-    pub fn ephemeral_linger_ms() -> u32 {
-        match LINGER_MS.load(SeqCst) {
-            u32::MAX => super::EPHEMERAL_LINGER_MS,
             timeout_ms => timeout_ms,
         }
     }
@@ -146,14 +133,22 @@ mod testing {
     }
 
     #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_service_set_ephemeral_linger_timeout_for_testing(
-        timeout_ms: u32,
-    ) {
-        LINGER_MS.store(timeout_ms, SeqCst);
-    }
-
-    #[unsafe(no_mangle)]
     extern "C" fn cbm_daemon_runtime_hold_peer_waits_for_testing(hold: bool) {
         HOLD_PEER_WAITS.store(hold, SeqCst);
+    }
+}
+
+#[cfg(test)]
+pub(super) static LINGER_MS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(EPHEMERAL_LINGER_MS);
+
+pub fn ephemeral_linger_ms() -> u32 {
+    #[cfg(test)]
+    {
+        LINGER_MS.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    #[cfg(not(test))]
+    {
+        EPHEMERAL_LINGER_MS
     }
 }
