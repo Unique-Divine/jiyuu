@@ -240,7 +240,9 @@ impl Worker {
         // libtest owns main in the linked test binary. Pass the original
         // command intact to its worker probe after the option terminator.
         #[cfg(all(test, unix, feature = "c-backend"))]
-        if args.to_bytes().starts_with(br#"{"__cbm_test_worker":"#) {
+        if args.to_bytes().starts_with(br#"{"__cbm_test_worker":"#)
+            || std::env::var_os("MORI_TOOL_TEST_DIR").is_some()
+        {
             argv.splice(
                 0..0,
                 [

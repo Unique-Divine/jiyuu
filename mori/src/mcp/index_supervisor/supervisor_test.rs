@@ -164,12 +164,18 @@ fn probe() {
     let json: serde_json::Value = unsafe {
         serde_json::from_slice(CStr::from_ptr(inv.args).to_bytes()).unwrap()
     };
-    let mode = json["__cbm_test_worker"].as_str().unwrap();
+    let mode = json["__cbm_test_worker"].as_str().unwrap_or("index");
     let repo = CString::new(json["repo_path"].as_str().unwrap_or("")).unwrap();
     let mut buffer = [0; 4096];
     // SAFETY: this isolated child owns its stderr and all role arguments. It
     // exits without returning from this function while the buffer is live.
     unsafe {
+        if mode == "index" {
+            unsafe extern "C" {
+                fn cbm_alloc_init();
+            }
+            cbm_alloc_init();
+        }
         if mode == "buffered-kill" {
             assert_eq!(
                 libc::setvbuf(
@@ -196,6 +202,7 @@ fn probe() {
     }
     let response = Path::new(args[8].to_str().unwrap());
     match mode {
+        "index" => crate::mcp_test::run_worker(inv.args, response),
         "hang-tree" => hang(),
         "clean" | "heartbeat" => {
             fs::write(response,format!(r#"{{"content":[{{"type":"text","text":"{mode}"}}],"isError":false}}"#)).unwrap();

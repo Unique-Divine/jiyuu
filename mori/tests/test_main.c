@@ -465,21 +465,6 @@ static int tf_maybe_run_runtime_image_holder(int argc, char **argv) {
     return count == 0 ? 0 : 25;
 }
 
-static int tf_maybe_run_mcp_idxfailclosed_probe(int argc, char **argv) {
-#ifndef _WIN32
-    if (argc != 4 || strcmp(argv[1], "__cbm_mcp_idxfailclosed_probe") != 0) {
-        return -1;
-    }
-    extern int mcp_test_idxfailclosed_supervisor_start_check(const char *repo_dir,
-                                                             const char *cache_dir);
-    alarm(20);
-    return mcp_test_idxfailclosed_supervisor_start_check(argv[2], argv[3]);
-#else
-    (void)argc;
-    (void)argv;
-    return -1;
-#endif
-}
 
 static int tf_maybe_run_deleted_self_probe(int argc, char **argv) {
 #if defined(__linux__) || defined(__APPLE__)
@@ -1815,7 +1800,6 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_GIT_CLEAN, "__cbm_windows_memory_limit_probe", tf_maybe_run_windows_memory_limit_probe),
     TF_ROLE(TF_PHASE_INSTALL, "--version", tf_role_version),
     TF_ROLE(TF_PHASE_INSTALL, "--build-config", tf_role_build_config),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_mcp_idxfailclosed_probe", tf_maybe_run_mcp_idxfailclosed_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_image_holder", tf_maybe_run_runtime_image_holder),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_deleted_self_probe", tf_maybe_run_deleted_self_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_sockprobe", tf_maybe_run_socket_probe),

@@ -644,3 +644,21 @@ mod index_tools_test;
 
 #[path = "index_results_test.rs"]
 mod index_results_test;
+
+#[path = "index_host_test.rs"]
+mod index_host_test;
+
+#[cfg(unix)]
+pub(crate) fn run_worker(args: Text, response: &Path) {
+    // The production worker exits immediately after writing the response.
+    let server = std::mem::ManuallyDrop::new(Server::new());
+    // SAFETY: the worker invocation keeps its arguments live until process exit.
+    let result = unsafe {
+        take(cbm_mcp_handle_tool(
+            server.0,
+            c"index_repository".as_ptr(),
+            args,
+        ))
+    };
+    fs::write(response, result).unwrap();
+}
