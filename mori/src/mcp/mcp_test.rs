@@ -557,3 +557,6 @@ mod storage_test;
 
 #[path = "catalog_test.rs"]
 mod catalog_test;
+
+#[path = "code_args_test.rs"]
+mod code_args_test;
