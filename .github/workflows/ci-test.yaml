@@ -273,7 +273,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
         if: needs.changes.outputs.typescript == 'true'
@@ -346,7 +346,7 @@ jobs:
           persist-credentials: false
       - if: needs.changes.outputs.mdtoc == 'true'
         name: Install bun
-        uses: oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
       - if: needs.changes.outputs.mdtoc == 'true'
@@ -1416,7 +1416,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
@@ -1478,7 +1478,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
@@ -1543,7 +1543,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
@@ -1664,7 +1664,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
@@ -1726,7 +1726,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
