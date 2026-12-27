@@ -46,10 +46,10 @@ fn conflict(version: &'static CStr, build: &'static CStr) -> NativeConflict {
 #[test]
 fn stable_rendezvous_key() {
     for _ in 0..2 {
-        let mut key = [0; KEY_CAP];
+        let mut key = [0u8; KEY_CAP];
         // SAFETY: key holds KEY_CAP bytes.
-        assert!(unsafe { cbm_daemon_rendezvous_key(key.as_mut_ptr()) });
-        assert_eq!(key.map(|v| v as u8), *b"c888acc3ae367a1e\0");
+        assert!(unsafe { cbm_daemon_rendezvous_key(key.as_mut_ptr().cast()) });
+        assert_eq!(key, *b"c888acc3ae367a1e\0");
     }
     // SAFETY: null is a rejected output.
     assert!(!unsafe { cbm_daemon_rendezvous_key(ptr::null_mut()) });
@@ -61,16 +61,15 @@ fn fingerprints_exact_bytes() {
     fs::write(dir.0.join("build-a.bin"), "same-version-build-a").unwrap();
     fs::write(dir.0.join("build-b.bin"), "same-version-build-b").unwrap();
     let hash = |file| {
-        let mut out = [0; FINGERPRINT_CAP];
+        let mut out = [0u8; FINGERPRINT_CAP];
         // SAFETY: path and output live through the call.
         assert!(unsafe {
             cbm_daemon_build_fingerprint_file(
                 dir.path(file).as_ptr(),
-                out.as_mut_ptr(),
+                out.as_mut_ptr().cast(),
             )
         });
-        let bytes = out.map(|v| v as u8);
-        let digest = text(&bytes).unwrap();
+        let digest = text(&out).unwrap();
         assert_eq!(digest.len(), 64);
         assert!(
             digest
@@ -113,12 +112,12 @@ fn protocol_and_legacy_conflicts() {
     assert_eq!(c.requested_build, B.to_bytes_with_nul());
     assert_eq!((c.active_protocol, c.requested_protocol), (3, 4));
     let message = |c: &NativeConflict| {
-        let mut out = [0; 512];
+        let mut out = [0u8; 512];
         // SAFETY: the conflict and full output buffer live through the call.
         assert!(unsafe {
-            cbm_daemon_conflict_format(c, out.as_mut_ptr(), out.len())
+            cbm_daemon_conflict_format(c, out.as_mut_ptr().cast(), out.len())
         });
-        text(&out.map(|v| v as u8)).unwrap().to_owned()
+        text(&out).unwrap().to_owned()
     };
     assert_eq!(
         message(&c),
