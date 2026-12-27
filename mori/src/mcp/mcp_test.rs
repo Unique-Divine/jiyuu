@@ -638,3 +638,6 @@ mod changes_walk_test;
 
 #[path = "compare_test.rs"]
 mod compare_test;
+
+#[path = "index_tools_test.rs"]
+mod index_tools_test;
