@@ -95,3 +95,59 @@ fn truncated_remedy() {
         ));
     }
 }
+
+#[test]
+fn exact_conflict_remedy() {
+    let format = |status: *const Status, size: usize| {
+        let mut out = [0; 640];
+        assert!(size <= out.len());
+        // SAFETY: status is null or borrowed from this test and size fits out.
+        let ok = unsafe {
+            cbm_daemon_conflict_remedy_format(status, out.as_mut_ptr(), size)
+        };
+        let bytes = out.map(|ch| ch as u8);
+        (
+            ok,
+            CStr::from_bytes_until_nul(&bytes)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+    let hint = "Usually another editor or agent session (for example Codex or Claude Code) launched a different Mori binary: close it, or point every client at one binary (compare `which -a mori` with each client's MCP config). `mori daemon stop` retires the daemon once no session uses it.";
+    assert_eq!(
+        format(std::ptr::null(), 640),
+        (
+            true,
+            format!(
+                "Run `mori daemon status` to see the active daemon and the sessions using it. {hint}"
+            )
+        )
+    );
+    let mut status = active(b"2.4.0", 42);
+    status.build_fingerprint.fill(0);
+    status.stopping = true;
+    status.committed_clients = 5;
+    status.client_count = 2;
+    status.client_pids[..2].copy_from_slice(&[7, u32::MAX]);
+    assert_eq!(
+        format(&status, 640),
+        (
+            true,
+            format!(
+                "Active daemon: pid 42, version 2.4.0, session-managed, exits when its last session closes, already stopping; CBM sessions using it: pids 7, 4294967295 and 3 more. {hint}"
+            )
+        )
+    );
+    let mut status = active(b"", 42);
+    status.build_fingerprint.fill(0);
+    status.permanent = true;
+    let (ok, text) = format(&status, 640);
+    assert!(
+        ok && text
+            .starts_with("Active daemon: pid 42, version , permanent. Usually")
+    );
+    assert!(format(&status, text.len() + 1).0);
+    assert_eq!(format(&status, text.len()), (false, String::new()));
+}
