@@ -273,9 +273,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.typescript == 'true'
       - name: Install TypeScript project dependencies
         run: |
@@ -318,9 +316,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.graph_ui == 'true'
       - name: Install graph UI dependencies
         working-directory: mori/graph-ui
@@ -346,9 +342,7 @@ jobs:
           persist-credentials: false
       - if: needs.changes.outputs.mdtoc == 'true'
         name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       - if: needs.changes.outputs.mdtoc == 'true'
         run: |
           bun install
@@ -521,9 +515,7 @@ jobs:
           workspaces: herdr-jiyuu
           cache-bin: false
       - uses: extractions/setup-just@v3
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
+      - uses: ./.github/actions/setup-bun
       - name: Lint
         run: just lint
       - name: Test
@@ -596,9 +588,7 @@ jobs:
         if: needs.changes.outputs.discord == 'true'
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
+      - uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.discord == 'true'
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -630,9 +620,7 @@ jobs:
         if: needs.changes.outputs.slack == 'true'
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
+      - uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.slack == 'true'
       - name: Install locked dependencies
         run: |
@@ -708,9 +696,7 @@ jobs:
         if: needs.changes.outputs.mcp_manifest == 'true'
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
+      - uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.mcp_manifest == 'true'
       - uses: astral-sh/setup-uv@v6
         if: needs.changes.outputs.mcp_manifest == 'true'
@@ -843,9 +829,7 @@ jobs:
           if [[ -n "$(ls -A ~/.cache/ccache 2>/dev/null)" ]]; then state=warm; fi
           echo "Namespace cache volume: $state" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b
       - name: Install build dependencies
@@ -1159,9 +1143,7 @@ jobs:
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
           echo /usr/lib/ccache >> "$GITHUB_PATH"
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -1416,9 +1398,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -1478,9 +1458,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -1543,9 +1521,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -1664,9 +1640,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -1726,9 +1700,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
