@@ -378,3 +378,115 @@ impl Server {
 }
 #[path = "outline_test.rs"]
 mod outline_test;
+
+impl Server {
+    fn edge(&self, project: &str, source: i64, target: i64, kind: &str) -> i64 {
+        self.insert_edge(project, source, target, kind, None)
+    }
+    fn insert_edge(
+        &self,
+        project: &str,
+        source: i64,
+        target: i64,
+        kind: &str,
+        props: Option<&str>,
+    ) -> i64 {
+        let props = props.map(c);
+        use crate::store_rows::Edge;
+        unsafe extern "C" {
+            fn cbm_store_insert_edge(store: Handle, edge: *const Edge) -> i64;
+        }
+        let [project, kind] = [project, kind].map(c);
+        let edge = Edge {
+            id: 0,
+            project: project.as_ptr(),
+            source,
+            target,
+            kind: kind.as_ptr(),
+            props: props.as_ref().map_or(null(), |p| p.as_ptr()),
+        };
+        // SAFETY: the store copies both strings before returning the edge ID.
+        let id = unsafe { cbm_store_insert_edge(self.store(), &edge) };
+        assert!(id > 0);
+        id
+    }
+}
+fn content(reply: &str) -> String {
+    let envelope: Value = serde_json::from_str(reply).unwrap();
+    envelope.get("result").unwrap_or(&envelope)["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+#[path = "search_test.rs"]
+mod search_test;
+
+fn grouped_row<'a>(leg: &'a Value, name: &str) -> (&'a Value, &'a Value) {
+    for group in leg["groups"].as_array().unwrap() {
+        for row in group["rows"].as_array().unwrap() {
+            if row[0] == name {
+                return (&group["qn_prefix"], row);
+            }
+        }
+    }
+    panic!("missing {name} in {leg}");
+}
+
+fn snippet(run: impl FnOnce(&Server, &Path)) {
+    isolated(|cache| {
+        let root = cache.join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("main.go"),"package main\n\nfunc HandleRequest() error {\n\treturn nil\n}\n\nfunc ProcessOrder(id int) {\n\t// process\n}\n\nfunc Run() {\n\t// server\n}\n").unwrap();
+        let project = "test-project";
+        let s = Server::embedded(project, &root);
+        let function = |name: &str, qn: &str, start: i32, properties: &CStr| {
+            let name = c(name);
+            let qn = c(qn);
+            // SAFETY: all strings live through insertion into the embedded store.
+            let id = unsafe {
+                cbm_store_upsert_node(
+                    s.store(),
+                    &Node {
+                        project: c"test-project".as_ptr(),
+                        label: c"Function".as_ptr(),
+                        name: name.as_ptr(),
+                        qualified_name: qn.as_ptr(),
+                        file_path: c"main.go".as_ptr(),
+                        start_line: start,
+                        end_line: start + 2,
+                        properties: properties.as_ptr(),
+                        ..Node::default()
+                    },
+                )
+            };
+            assert!(id > 0);
+            id
+        };
+        let handler=function("HandleRequest","test-project.cmd.server.main.HandleRequest",3,cr#"{"signature":"func HandleRequest() error","return_type":"error","is_exported":true,"base_classes":["HandlerBase","Audited"]}"#);
+        let order = function(
+            "ProcessOrder",
+            "test-project.cmd.server.main.ProcessOrder",
+            7,
+            cr#"{"signature":"func ProcessOrder(id int)"}"#,
+        );
+        let server = s.node(
+            project,
+            "Function",
+            "Run",
+            "test-project.cmd.server.Run",
+            "main.go",
+            11..=13,
+        );
+        s.node(
+            project,
+            "Function",
+            "Run",
+            "test-project.cmd.worker.Run",
+            "main.go",
+            11..=13,
+        );
+        s.edge(project, handler, order, "CALLS");
+        s.edge(project, handler, server, "CALLS");
+        run(&s, &root);
+    });
+}
