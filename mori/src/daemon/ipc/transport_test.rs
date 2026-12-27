@@ -170,6 +170,12 @@ fn raw_frames() {
     let dir = TempDir::new();
     let ep = endpoint(&dir, c"0a1b2c3d4e5f6076");
     let listener = listen(Some(&ep)).unwrap();
+    let mut pending = None;
+    // SAFETY: the listener is live and the output slot is writable.
+    let status =
+        unsafe { cbm_daemon_ipc_accept(Some(&listener), 0, &mut pending) };
+    assert_eq!(status, 0);
+    assert!(pending.is_none());
     let pair = || {
         let peer = UnixStream::connect(ep.address.to_str().unwrap()).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
