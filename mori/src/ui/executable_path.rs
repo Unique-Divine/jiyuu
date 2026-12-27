@@ -174,4 +174,126 @@ mod tests {
         assert_eq!(call(Some(c"/bin/sh"), 7), None);
         assert_eq!(call(Some(c"/bin/sh"), 0), None);
     }
+    #[cfg(feature = "c-backend")]
+    mod httpd {
+        use super::*;
+        use crate::settings::test_dir::TestDir;
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+        fn child(exe: &std::path::Path) -> Command {
+            let mut cmd = Command::new(exe);
+            cmd.args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ]);
+            cmd
+        }
+        #[test]
+        fn httpd_resolves_bare_binary_path_from_path() {
+            if let Some(expected) = std::env::var_os("MORI_EXPECTED_EXE") {
+                assert_eq!(
+                    call(Some(c"codebase-memory-mcp"), 1024).unwrap(),
+                    expected.to_str().unwrap()
+                );
+                return;
+            }
+            let dir = TestDir::new("http-path");
+            let exe = dir.path().join("codebase-memory-mcp");
+            fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let output = child(&std::env::current_exe().unwrap())
+                .env("PATH", dir.path())
+                .env("MORI_EXPECTED_EXE", &exe)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .contains("1 passed"),
+                "{output:?}"
+            );
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn httpd_deleted_self_spawn_path_follows_platform_ruling() {
+            use std::{
+                io::{Read, Write},
+                process::Stdio,
+                time::{Duration, Instant},
+            };
+            if let Some(launch) = std::env::var_os("MORI_PROBE_LAUNCH") {
+                let launch = std::path::PathBuf::from(launch);
+                let path = std::ffi::CString::new(
+                    launch.as_os_str().as_encoded_bytes(),
+                )
+                .unwrap();
+                cbm_http_server_set_binary_path(path.as_ptr());
+                fs::write(launch.with_extension("ready"), b"R").unwrap();
+                let mut go = [0];
+                std::io::stdin().read_exact(&mut go).unwrap();
+                assert_eq!(&go, b"G");
+                let resolved = call(None, 1024);
+                #[cfg(target_os = "linux")]
+                {
+                    assert!(
+                        fs::read_link("/proc/self/exe")
+                            .unwrap()
+                            .to_string_lossy()
+                            .contains(" (deleted)")
+                    );
+                    assert_eq!(resolved.as_deref(), Some("/proc/self/exe"));
+                    // SAFETY: The literal is a NUL-terminated path.
+                    assert_eq!(
+                        unsafe {
+                            libc::access(c"/proc/self/exe".as_ptr(), libc::X_OK)
+                        },
+                        0
+                    );
+                }
+                #[cfg(target_os = "macos")]
+                assert!(resolved.is_none());
+                return;
+            }
+            let dir = TestDir::new("deleted-image");
+            let launch = dir.path().join("test-runner");
+            let current = std::env::current_exe().unwrap();
+            fs::copy(&current, &launch).unwrap();
+            fs::set_permissions(&launch, fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let mut probe = child(&launch)
+                .env("MORI_PROBE_LAUNCH", &launch)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while fs::read(launch.with_extension("ready")).ok().as_deref()
+                != Some(b"R")
+            {
+                assert!(
+                    probe.try_wait().unwrap().is_none()
+                        && Instant::now() < deadline
+                );
+                std::thread::yield_now();
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let new = launch.with_extension("new");
+                fs::copy(&current, &new).unwrap();
+                fs::rename(new, &launch).unwrap();
+            }
+            #[cfg(target_os = "macos")]
+            fs::remove_file(&launch).unwrap();
+            probe.stdin.take().unwrap().write_all(b"G").unwrap();
+            let output = probe.wait_with_output().unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .contains("1 passed"),
+                "{output:?}"
+            );
+        }
+    }
 }

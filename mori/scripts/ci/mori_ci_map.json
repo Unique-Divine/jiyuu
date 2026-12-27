@@ -25,8 +25,6 @@
     "git_passes",
     "go_lsp",
     "grammar_imports",
-    "graph_buffer",
-    "httpd",
     "importance",
     "java_lsp",
     "kotlin_lsp",
@@ -40,9 +38,7 @@
     "ruby_lsp",
     "rust_lsp",
     "semantic",
-    "store_graph_digest",
     "ts_lsp",
-    "ui",
     "watcher",
     "yaml"
   ],
@@ -145,12 +141,6 @@
     "mori/tests/test_grammar_regression.c": [
       "lang_contract"
     ],
-    "mori/tests/test_graph_buffer.c": [
-      "graph_buffer"
-    ],
-    "mori/tests/test_httpd.c": [
-      "httpd"
-    ],
     "mori/tests/test_importance.c": [
       "importance"
     ],
@@ -190,14 +180,8 @@
     "mori/tests/test_semantic.c": [
       "semantic"
     ],
-    "mori/tests/test_store_graph_digest.c": [
-      "store_graph_digest"
-    ],
     "mori/tests/test_ts_lsp.c": [
       "ts_lsp"
-    ],
-    "mori/tests/test_ui.c": [
-      "ui"
     ],
     "mori/tests/test_watcher.c": [
       "watcher"
