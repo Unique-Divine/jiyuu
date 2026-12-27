@@ -956,7 +956,130 @@ TEST(worktree_status_unavailable_non_repo) {
 
 /* ── Suite ──────────────────────────────────────────────────────── */
 
+#ifdef _WIN32
+#include "foundation/compat_thread.h"
+#include "foundation/platform.h"
+#include "ui/http_server.h"
+
+typedef struct {
+    cbm_http_server_t *srv;
+    cbm_thread_t tid;
+} th_server_t;
+
+static void *th_server_thread(void *arg) {
+    cbm_http_server_run((cbm_http_server_t *)arg);
+    return NULL;
+}
+
+static int th_server_thread_start(cbm_thread_t *thread, cbm_http_server_t *server) {
+    if (!cbm_http_server_schedule_run(server))
+        return -1;
+    int rc = cbm_thread_create(thread, 0, th_server_thread, server);
+    if (rc != 0 && !cbm_http_server_cancel_scheduled_run(server))
+        return -1;
+    return rc;
+}
+
+static int th_server_start(th_server_t *ts) {
+    ts->srv = cbm_http_server_new(0);
+    if (!ts->srv)
+        return -1;
+    if (th_server_thread_start(&ts->tid, ts->srv) != 0) {
+        (void)cbm_http_server_free(ts->srv);
+        return -1;
+    }
+    return 0;
+}
+
+static bool th_server_wait_free(cbm_http_server_t *server) {
+    uint64_t deadline = cbm_now_ms() + 2000;
+    while (!cbm_http_server_free(server)) {
+        if (cbm_now_ms() >= deadline)
+            return false;
+        cbm_usleep(1000);
+    }
+    return true;
+}
+
+static void th_server_stop(th_server_t *ts) {
+    cbm_http_server_stop(ts->srv);
+    /* The listener can stop while the index worker is still finishing.
+     * A timed-out worker may still hold the test's stack-backed context. */
+    if (cbm_thread_join(&ts->tid) != 0 || !th_server_wait_free(ts->srv)) {
+        fprintf(stderr, "HTTP test server failed to stop and free\n");
+        abort();
+    }
+}
+
+typedef struct {
+    char path[512];
+    int resolved_ok;
+} th_gitctx_probe_t;
+
+static DWORD WINAPI th_gitctx_probe_thread(LPVOID arg) {
+    th_gitctx_probe_t *p = (th_gitctx_probe_t *)arg;
+    cbm_git_context_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    int rc = cbm_git_context_resolve(p->path, &ctx);
+    p->resolved_ok = (rc == 0 && ctx.is_git) ? 1 : 0;
+    cbm_git_context_free(&ctx);
+    return 0;
+}
+#endif
+
+/* The load-bearing end-to-end repro of #798: while the single-threaded UI server
+ * holds LIVE listening/AFD socket handles in this process, cbm_git_context_resolve
+ * — the exact path list_projects runs (add_git_context_json → resolve →
+ * cbm_popen(git)) — must not hang. Under a raw-_popen regression git inherits
+ * those sockets and its MSYS2 runtime deadlocks in NtQueryObject; the watchdog
+ * turns that into a hard FAIL instead of an infinite hang. */
+TEST(git_context_resolve_no_hang_under_live_ui_sockets) {
+#ifndef _WIN32
+    SKIP_PLATFORM("Windows-only: #798 UI listening-socket handle inheritance");
+#else
+    char *tmp = th_mktempdir("cbm_798repro");
+    if (!tmp)
+        FAIL("th_mktempdir returned NULL");
+
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd),
+             "git -C \"%s\" init -q && git -C \"%s\" -c user.email=t@t -c user.name=t "
+             "commit -q --allow-empty -m init",
+             tmp, tmp);
+    if (system(cmd) != 0) {
+        th_rmtree(tmp);
+        SKIP_PLATFORM("git not available to init a repo");
+    }
+
+    th_server_t ts;
+    ASSERT_EQ(th_server_start(&ts), 0);
+
+    th_gitctx_probe_t *probe = (th_gitctx_probe_t *)calloc(1, sizeof(*probe));
+    ASSERT_NOT_NULL(probe);
+    snprintf(probe->path, sizeof(probe->path), "%s", tmp);
+
+    HANDLE h = CreateThread(NULL, 0, th_gitctx_probe_thread, probe, 0, NULL);
+    ASSERT_NOT_NULL(h);
+    DWORD w = WaitForSingleObject(h, 30000);
+    if (w != WAIT_OBJECT_0) {
+        /* Wedged on the inherited-socket NtQueryObject walk. Deliberately leak
+         * the heap probe + thread (a late wake must not touch freed memory);
+         * process exit reaps them. Fail loudly rather than hang CI. */
+        th_server_stop(&ts);
+        FAIL("cbm_git_context_resolve hung under live UI sockets (#798 regression)");
+    }
+    CloseHandle(h);
+    th_server_stop(&ts);
+    int ok = probe->resolved_ok;
+    free(probe);
+    th_rmtree(tmp);
+    ASSERT_EQ(ok, 1);
+    PASS();
+#endif
+}
+
 SUITE(git_context) {
+    RUN_TEST(git_context_resolve_no_hang_under_live_ui_sockets);
     RUN_TEST(git_branch_resolve_matches_full_context);
     RUN_TEST(root_exists_non_ascii_directory);
     RUN_TEST(canonical_root_repo_root);
