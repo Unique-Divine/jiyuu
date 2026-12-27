@@ -802,7 +802,24 @@ TEST(index_reports_excluded_subtrees_issue411) {
  *  SUITE
  * ══════════════════════════════════════════════════════════════════ */
 
+#include "ui/embedded_assets.h"
+
+TEST(embedded_lookup_not_found) {
+    /* With stub, everything should return NULL */
+    const cbm_embedded_file_t *f = cbm_embedded_lookup("/nonexistent");
+    ASSERT_NULL(f);
+    PASS();
+}
+
+TEST(embedded_stub_count) {
+    /* Stub should have 0 files */
+    ASSERT_EQ(CBM_EMBEDDED_FILE_COUNT, 0);
+    PASS();
+}
+
 SUITE(integration) {
+    RUN_TEST(embedded_stub_count);
+    RUN_TEST(embedded_lookup_not_found);
     RUN_TEST(index_reports_excluded_subtrees_issue411);
     /* Set up: create temp project and index it */
     if (integration_setup() != 0) {
