@@ -1330,3 +1330,6 @@ pub(crate) unsafe fn run_for_test(
     // SAFETY: the test owns the endpoint and identity and all fields stay live through shutdown.
     unsafe { cbm_daemon_host_run(&config) }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+mod host_test;

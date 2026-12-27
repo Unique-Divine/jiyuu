@@ -182,7 +182,7 @@ impl Fixture {
         Self(endpoint)
     }
 
-    pub(super) fn address(&self) -> &CStr {
+    pub(crate) fn address(&self) -> &CStr {
         // SAFETY: the endpoint owns its address.
         unsafe { CStr::from_ptr(cbm_daemon_ipc_endpoint_address(self.0)) }
     }
@@ -756,4 +756,17 @@ fn publication_failure() {
         "{message}"
     );
     assert!(!message.contains("active or starting"));
+}
+
+impl Fixture {
+    pub(crate) fn keyed(key: &CStr) -> Self {
+        let parent = std::env::var_os("CBM_RUNTIME_DIR").unwrap();
+        let parent = std::ffi::CString::new(parent.as_encoded_bytes()).unwrap();
+        // SAFETY: both arguments are live C strings. Fixture owns the new endpoint.
+        let ep = unsafe {
+            cbm_daemon_ipc_endpoint_new(key.as_ptr(), parent.as_ptr())
+        };
+        assert!(!ep.is_null());
+        Self(ep.cast())
+    }
 }
