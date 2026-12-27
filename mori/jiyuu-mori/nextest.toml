@@ -14,6 +14,7 @@ report-skipped = "ignored"
 filter = """
     test(=index_through_worker_reexec_matches_c)
     | test(=mcp_test::code_scan_test::deadline_before_limit)
+    | test(mcp_test::index_recovery_test::)
     | test(=daemon_runtime::client::connection_test::activation_other_build)
     | test(=daemon_runtime::client::connection_test::hello_other_build)
     | test(=daemon_runtime::client::connection_test::peer_test::mute_holder)

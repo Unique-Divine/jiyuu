@@ -29,7 +29,7 @@ fn fixture(src: &str) -> TempDir {
     fs::write(repo.0.join("main.py"), src).unwrap();
     repo
 }
-fn search(s: &Server, name: &str, function: &str) {
+pub(super) fn search(s: &Server, name: &str, function: &str) {
     let result = s.call(
         "search_graph",
         json!({"project":name,"name_pattern":function,"label":"Function"}),
