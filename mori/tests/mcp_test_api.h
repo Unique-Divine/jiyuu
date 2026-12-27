@@ -56,17 +56,11 @@ typedef struct cbm_store cbm_store_t;
 struct cbm_config;
 char *cbm_mcp_text_result(const char *text, bool is_error);
 char *cbm_mcp_tool_result_add_notice(char *result, const char *notice);
-bool cbm_mcp_cancel_request_matches(const char *params_json, int64_t active_id,
-                                    const char *active_id_str);
 char *cbm_mcp_tools_list(void);
 const char *cbm_mcp_tool_input_schema(const char *tool_name);
 int cbm_mcp_tool_count(void);
 const char *cbm_mcp_tool_name(int index);
 char *cbm_mcp_get_string_arg(const char *args_json, const char *key);
-int cbm_mcp_get_int_arg(const char *args_json, const char *key, int default_val);
-bool cbm_mcp_get_bool_arg(const char *args_json, const char *key);
-char *cbm_mcp_get_tool_name(const char *params_json);
-char *cbm_mcp_get_arguments(const char *params_json);
 int cbm_mcp_parse_tool_profile_args(int argc, const char *const argv[const],
                                     cbm_mcp_tool_profile_t *profile_out);
 bool cbm_mcp_tool_profile_allows_http(cbm_mcp_tool_profile_t profile);

@@ -334,3 +334,6 @@ mod rpc_test;
 
 #[path = "discovery_test.rs"]
 mod discovery_test;
+
+#[path = "argument_test.rs"]
+mod argument_test;
