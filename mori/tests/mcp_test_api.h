@@ -171,7 +171,5 @@ typedef bool (*cbm_mcp_snapshot_read_test_hook_fn)(void *context, const char *ab
 void cbm_mcp_server_set_snapshot_read_test_hook(cbm_mcp_server_t *srv,
                                                 cbm_mcp_snapshot_read_test_hook_fn hook,
                                                 void *context);
-char *cbm_mcp_render_raw_preview_for_testing(const char *content, bool content_offset_set,
-                                             size_t content_offset, bool json_format);
 
 #endif
