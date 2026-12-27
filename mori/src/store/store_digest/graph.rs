@@ -752,3 +752,7 @@ unsafe extern "C" fn cbm_store_graph_digest(
     }
     STORE_OK
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "graph_test.rs"]
+mod store_graph_digest;
