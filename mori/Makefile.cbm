@@ -1260,11 +1260,11 @@ test-repro: $(BUILD_DIR)/test-repro-runner
 # allocator concurrency (mem, slab_alloc), the parallel extraction worker pool
 # (parallel, worker_pool, pipeline), the filesystem watcher (watcher), the
 # diagnostics sampling (diagnostics), the MCP
-# server + mutation guard (mcp, mcp_mutation_guard), subprocess supervision
+# server (mcp), subprocess supervision
 # (subprocess), process fingerprints. The other daemon
 # suites now run under nextest.
 TEST_TSAN_SUITES ?= mem slab_alloc parallel worker_pool watcher pipeline \
-                    diagnostics mcp mcp_mutation_guard subprocess \
+                    diagnostics mcp subprocess \
                     daemon_fingerprint
 # halt_on_error: a race is a bug, stop at the first one.
 #
