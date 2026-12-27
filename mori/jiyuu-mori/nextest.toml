@@ -18,6 +18,9 @@ filter = """
     | test(frontend_test::)
     | test(=daemon_bootstrap::start_test::publication_failure)
     | test(=published_provider_repair_preserves_other_links_without_client_sources)
+    | test(::httpd::activity_errors_survive_routine_log_retention_and_reopen)
+    | test(::httpd::httpd_nonreading_large_response_hits_send_deadline_without_interrupt)
+    | test(::httpd::ui_server_project_health_live_watcher_state)
     | binary(=resolver_acceptance)
     | binary(=staged_graph_writer)
 """
