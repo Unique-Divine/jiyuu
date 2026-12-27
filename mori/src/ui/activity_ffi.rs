@@ -1,4 +1,4 @@
-//! `ui/activity.h`, which only the C test suites call now.
+//! Activity journal entry points declared in `ui/activity.h`.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
@@ -260,3 +260,7 @@ unsafe extern "C" fn cbm_activity_logs_filtered(
         with(db, |db| activity::logs(db, &filter)).map_or(ptr::null_mut(), give)
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "activity_ffi_httpd_test.rs"]
+mod httpd;
