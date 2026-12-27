@@ -95,6 +95,13 @@ fn cancel_keeps_watch() {
             let _release = Release(w);
             let job = spawn(scope, &session, 8201, &request);
             wait(|| r.owners() == 1 && w.count() == 1);
+            let args: serde_json::Value =
+                serde_json::from_slice(w.starts.lock().unwrap()[0].as_bytes())
+                    .unwrap();
+            assert!(matches!(
+                args.get("_cbm_background"),
+                None | Some(serde_json::Value::Bool(false))
+            ));
             session.cancel_request(8201);
             wait(|| job.is_finished());
             assert_eq!(job.join().unwrap(), (CANCELLED, None));
