@@ -1,0 +1,29 @@
+name: Set up Bun
+description: Install the Bun version pinned in .github/mise with mise, from a locked download.
+runs:
+  using: composite
+  steps:
+    # The lock file holds the GitHub release URL and checksum per platform.
+    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5
+      with:
+        version: '2026.11.5'
+        working_directory: .github/mise
+        install_args: --locked
+        cache: true
+    - name: Put the pinned Bun on PATH
+      shell: bash
+      env:
+        MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      run: |
+        set -euo pipefail
+        pins="$GITHUB_WORKSPACE/.github/mise"
+        dir="$(dirname "$(mise --cd "$pins" which bun)")"
+        echo "$dir" >> "$GITHUB_PATH"
+        want="$(sed -n 's/^bun = "\(.*\)"$/\1/p' "$pins/mise.toml")"
+        got="$("$dir/bun" --version)"
+        if [[ -z "$want" || "$got" != "$want" ]]; then
+          echo "::error::Bun '$got' is installed but .github/mise/mise.toml pins '$want'"
+          exit 1
+        fi
+        "$dir/bunx" --version >/dev/null
+        echo "Bun $got from $dir"
