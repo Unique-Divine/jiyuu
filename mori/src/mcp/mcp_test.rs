@@ -517,3 +517,6 @@ mod snippet_test;
 
 #[path = "coverage_test.rs"]
 mod coverage_test;
+
+#[path = "query_test.rs"]
+mod query_test;

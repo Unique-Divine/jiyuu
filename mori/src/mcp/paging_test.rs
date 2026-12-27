@@ -337,10 +337,10 @@ fn optional_args() {
 }
 
 unsafe extern "C" {
-    fn cbm_store_begin_bulk(s: Handle) -> i32;
-    fn cbm_store_end_bulk(s: Handle) -> i32;
-    fn cbm_store_begin(s: Handle) -> i32;
-    fn cbm_store_commit(s: Handle) -> i32;
+    pub(super) fn cbm_store_begin_bulk(s: Handle) -> i32;
+    pub(super) fn cbm_store_end_bulk(s: Handle) -> i32;
+    pub(super) fn cbm_store_begin(s: Handle) -> i32;
+    pub(super) fn cbm_store_commit(s: Handle) -> i32;
 }
 #[test]
 fn saturation() {
