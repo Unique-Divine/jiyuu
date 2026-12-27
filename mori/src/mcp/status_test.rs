@@ -166,7 +166,7 @@ fn lean() {
     });
 }
 
-fn git(root: &Path, args: &[&str]) -> String {
+pub(super) fn git(root: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .current_dir(root)
         .args(args)

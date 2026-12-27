@@ -149,7 +149,5 @@ char *cbm_mcp_index_worker_resource_response(const char *args,
                                              const cbm_mcp_index_request_facts_t *facts);
 bool cbm_mcp_auto_index_within_file_limit(const char *root_path, int file_limit,
                                           int *file_count_out);
-bool cbm_detect_node_in_hunks(const cbm_node_t *node, const cbm_changed_hunk_t *hunks,
-                              int hunk_count, const char *file);
 
 #endif
