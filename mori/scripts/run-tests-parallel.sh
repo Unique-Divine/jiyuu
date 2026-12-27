@@ -216,7 +216,7 @@ shard_filter() {
     awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '
         BEGIN {
             nh = split("daemon_runtime incremental extraction " \
-                       "watcher daemon_ipc subprocess httpd py_lsp_stress " \
+                       "watcher daemon_ipc subprocess py_lsp_stress " \
                        "grammar_regression mcp daemon_frontend pipeline", h, " ")
         }
         { present[$0] = NR; lines[NR] = $0 }
@@ -248,7 +248,7 @@ shard_filter() {
 # Keep the existing quiet runs on macOS (worker readiness deadlines)
 # and Windows (extraction's scaling ratio fails under contention).
 TAIL_EXCL="daemon_application"
-TAIL_FLEX="watcher httpd"
+TAIL_FLEX="watcher"
 if [ "$(uname -s)" != Linux ]; then
     TAIL_EXCL="$TAIL_EXCL mcp index_supervisor daemon_runtime daemon_frontend daemon_bootstrap daemon_ipc extraction"
 elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
