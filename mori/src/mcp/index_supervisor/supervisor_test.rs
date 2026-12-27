@@ -1,6 +1,10 @@
 use super::*;
+#[cfg(unix)]
 use crate::daemon_test::TempDir;
+#[cfg(windows)]
+use crate::mcp_test::TempDir;
 use arguments::{BUDGET, BUILD, FENCE, MARKER, QUARANTINE, SINGLE};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::AtomicU64;
 use std::{
@@ -26,6 +30,9 @@ unsafe extern "C" {
     fn cbm_progress_sink_init(file: *mut libc::FILE);
     fn cbm_progress_sink_fn(line: Text);
     fn cbm_progress_sink_fini();
+    #[cfg(windows)]
+    fn __acrt_iob_func(index: u32) -> *mut libc::FILE;
+    #[cfg(unix)]
     #[cfg_attr(target_os = "macos", link_name = "__stderrp")]
     static mut stderr: *mut libc::FILE;
     #[link_name = "cbm_profile_active"]
@@ -149,6 +156,12 @@ fn memory_floor() {
 #[test]
 #[ignore = "invoked by the supervisor"]
 fn probe() {
+    #[cfg(windows)]
+    if std::env::var_os("MORI_TEST_DESCENDANT").is_some() {
+        loop {
+            thread::park();
+        }
+    }
     let args = std::env::args()
         .skip_while(|a| a != "--")
         .skip(1)
@@ -179,7 +192,10 @@ fn probe() {
         if mode == "buffered-kill" {
             assert_eq!(
                 libc::setvbuf(
+                    #[cfg(unix)]
                     stderr,
+                    #[cfg(windows)]
+                    __acrt_iob_func(2),
                     buffer.as_mut_ptr(),
                     libc::_IOFBF,
                     buffer.len()
@@ -202,6 +218,7 @@ fn probe() {
     }
     let response = Path::new(args[8].to_str().unwrap());
     match mode {
+        #[cfg(unix)]
         "index" => crate::mcp_test::run_worker(inv.args, response),
         "hang-tree" => hang(),
         "clean" | "heartbeat" => {
@@ -210,7 +227,7 @@ fn probe() {
                 log!(1, c"pipeline.discover", c"files", c"1");
                 eprintln!("async worker heartbeat probe ready");
             } else {
-                eprintln!("async worker clean probe");
+                eprintln!("async worker clean probe pid={}", std::process::id());
             }
         }
         "silent-exit" => {
@@ -230,8 +247,12 @@ fn probe() {
             );
             // SAFETY: terminate only this probe without flushing stderr.
             unsafe {
+                #[cfg(unix)]
                 libc::raise(libc::SIGKILL);
+                #[cfg(windows)]
+                libc::_exit(1);
             }
+            #[cfg(unix)]
             unreachable!()
         }
         "truncated" => {
@@ -257,6 +278,7 @@ fn probe() {
 fn hang() -> ! {
     // SAFETY: this isolated probe ignores termination. Its descendant calls
     // only pause after fork and is reaped by process tree supervision.
+    #[cfg(unix)]
     let pid = unsafe {
         libc::signal(libc::SIGTERM, libc::SIG_IGN);
         let pid = libc::fork();
@@ -267,6 +289,17 @@ fn hang() -> ! {
         }
         pid
     };
+    #[cfg(windows)]
+    let pid = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "index_supervision::worker::role::supervisor_test::probe",
+        ])
+        .env("MORI_TEST_DESCENDANT", "1")
+        .spawn()
+        .unwrap()
+        .id();
     assert!(pid > 0);
     if let Ok(marker) = std::env::var("CBM_INDEX_MARKER_FILE") {
         let single =
@@ -434,18 +467,28 @@ fn log_lifecycle() {
                 },
             );
             let result = terminal(&w);
-            assert_eq!(result.outcome, outcome);
+            if cfg!(windows) && mode == "crash" {
+                assert_ne!(result.outcome, 0);
+            } else {
+                assert_eq!(result.outcome, outcome);
+            }
             assert_eq!(!result.response.is_null(), reply);
             assert_eq!(path(&w.files.log).exists(), log);
             assert!(!path(&w.files.response).exists());
         }
-        assert!(
-            !EVENTS
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| e.contains("index.supervisor.worker_memory"))
-        );
+        let events = EVENTS.lock().unwrap();
+        let memory: Vec<_> = events
+            .iter()
+            .filter(|e| e.contains("index.supervisor.worker_memory"))
+            .collect();
+        if cfg!(windows) {
+            assert_eq!(memory.len(), 1);
+            assert!(memory[0].contains("job_limit_bytes=1610612736"));
+            assert!(memory[0].contains("peak_job_memory_bytes="));
+            assert!(!memory[0].contains("unavailable"));
+        } else {
+            assert!(memory.is_empty());
+        }
     });
 }
 
@@ -597,6 +640,7 @@ fn async_jobs() {
                 assert!(path(file).starts_with(cache.join("logs")));
                 let metadata = path(file).metadata().unwrap();
                 assert!(metadata.is_file());
+                #[cfg(unix)]
                 assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
             }
             let suffix = ["a", "b"][i];
@@ -690,6 +734,7 @@ fn backlog() {
         logged(&w, "async worker clean probe");
         // SAFETY: this isolated parent has one child. Observe its exit without
         // reaping it or draining progress before the backlog has been appended.
+        #[cfg(unix)]
         wait(60, || unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             assert_eq!(
@@ -703,6 +748,27 @@ fn backlog() {
             );
             info.si_pid() > 0
         });
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::{
+                Foundation::{CloseHandle, WAIT_OBJECT_0},
+                System::Threading::{
+                    OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+                },
+            };
+            let log = fs::read_to_string(path(&w.files.log)).unwrap();
+            let (_, pid) =
+                log.split_once("async worker clean probe pid=").unwrap();
+            let pid = pid.lines().next().unwrap().trim().parse().unwrap();
+            // SAFETY: this child remains owned by the worker until its first poll.
+            unsafe {
+                let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+                assert!(!process.is_null());
+                let status = WaitForSingleObject(process, 60_000);
+                CloseHandle(process);
+                assert_eq!(status, WAIT_OBJECT_0);
+            }
+        }
         let text = "level=info msg=pipeline.discover files=7";
         let json = r#"{"level":"info","event":"pass.start","pass":"structure"}"#;
         {

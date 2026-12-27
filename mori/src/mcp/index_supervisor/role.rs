@@ -300,6 +300,6 @@ extern "C" fn cbm_index_worker_argv_status_message(status: i32) -> Text {
  })
 }
 
-#[cfg(all(test, unix, feature = "c-backend"))]
+#[cfg(all(test, feature = "c-backend"))]
 #[path = "supervisor_test.rs"]
 mod supervisor_test;
