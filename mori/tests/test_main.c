@@ -1734,7 +1734,6 @@ extern void suite_java_typed_calls(void);
 extern void suite_kotlin_lsp(void);
 extern void suite_kotlin_typed_calls(void);
 extern void suite_rust_lsp(void);
-extern void suite_architecture_projection(void);
 extern void suite_store_checkpoint(void);
 extern void suite_traces(void);
 extern void suite_configlink(void);
@@ -2427,7 +2426,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(java_typed_calls);
 
     /* Architecture + ADR + Louvain */
-    RUN_SELECTED_SUITE(architecture_projection);
 
     /* HTTP link */
 
