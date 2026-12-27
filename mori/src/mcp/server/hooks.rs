@@ -24,7 +24,7 @@ pub(super) struct Hooks {
     snapshot: Provider<Check>,
     #[cfg(test)]
     snippet: Provider<Notify>,
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     scan: Provider<Notify>,
 }
 macro_rules! provider {
@@ -55,7 +55,7 @@ provider!(
     snippet,
     Notify
 );
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 provider!(cbm_mcp_server_set_project_scan_test_hook, scan, Notify);
 
 #[unsafe(no_mangle)]
@@ -129,7 +129,7 @@ pub(crate) unsafe extern "C" fn cbm_mcp_project_scan_should_stop(
     server: Option<&Server>,
     _db: Text,
 ) -> bool {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     if let Some((Some(f), context)) = server.map(|s| s.hooks.scan) {
         // SAFETY: Test hooks borrow the current file through the call.
         unsafe {
