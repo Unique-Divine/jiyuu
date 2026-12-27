@@ -1,9 +1,9 @@
 //! Entry points that tests/test_mcp.c calls directly.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_char};
 use std::ptr;
 
-use super::gather::{Gathered, RawMatch, SearchResult};
+use super::gather::{Gathered, RawMatch};
 use super::operands::{self, Scope};
 use super::{Request, Response};
 use crate::ffi_output::c_str;
@@ -20,40 +20,6 @@ fn render(data: &Gathered, json: bool) -> *mut c_char {
         .map_or(ptr::null_mut(), |text| unsafe {
             cbm_mcp_heap_strdup(c_str(&text))
         })
-}
-
-/// # Safety
-/// Both arrays hold `count` entries, each NULL or a terminated string.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_render_search_rows_for_testing(
-    qualified_names: *const *const c_char,
-    file_paths: *const *const c_char,
-    count: c_int,
-    json: bool,
-) -> *mut c_char {
-    let Ok(count) = usize::try_from(count) else {
-        return ptr::null_mut();
-    };
-    if qualified_names.is_null() || file_paths.is_null() {
-        return ptr::null_mut();
-    }
-    // SAFETY: The test lends `count` entries of each array.
-    let text = |array: *const *const c_char, index| unsafe {
-        optional(*array.add(index)).unwrap_or_default()
-    };
-    let data = Gathered {
-        results: (0..count)
-            .map(|index| {
-                SearchResult::fixture(
-                    text(qualified_names, index),
-                    text(file_paths, index),
-                )
-            })
-            .collect(),
-        grep_count: count,
-        ..Gathered::default()
-    };
-    render(&data, json)
 }
 
 /// # Safety
