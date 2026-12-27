@@ -1,8 +1,6 @@
 //! The daemon process: startup, the lifetime loop and teardown.
 
 mod log;
-#[cfg(feature = "native-engine-test-seams")]
-mod test_seams;
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -1330,6 +1328,9 @@ pub(crate) unsafe fn run_for_test(
     // SAFETY: the test owns the endpoint and identity and all fields stay live through shutdown.
     unsafe { cbm_daemon_host_run(&config) }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+mod host_test;
 
 #[cfg(all(test, feature = "c-backend"))]
 mod httpd {
