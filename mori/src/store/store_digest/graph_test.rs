@@ -758,6 +758,7 @@ fn store_graph_digest_concurrent_isolation_with_held_callback_gates() {
     // A leaked callback or scope from round one must affect round two.
     std::thread::scope(|threads| {
         let worker = |reverse: bool| {
+            let (start, ready) = mpsc::channel();
             let (arrive, arrived) = mpsc::channel();
             let (resume, wait) = mpsc::channel();
             let (send, results) = mpsc::channel();
@@ -772,6 +773,7 @@ fn store_graph_digest_concurrent_isolation_with_held_callback_gates() {
                     ..Default::default()
                 };
                 for cancel in [false, !reverse] {
+                    ready.recv_timeout(Duration::from_secs(15)).unwrap();
                     probe.calls.set(0);
                     probe.cancel = cancel;
                     send.send(measured(&store, &probe, false)).unwrap();
@@ -779,15 +781,18 @@ fn store_graph_digest_concurrent_isolation_with_held_callback_gates() {
             });
             let timeout = Duration::from_secs(15);
             let baseline = results.recv_timeout(timeout).unwrap();
-            (baseline, arrived, move || {
+            (baseline, start, arrived, move || {
                 resume.send(()).unwrap();
                 results.recv_timeout(timeout).unwrap()
             })
         };
-        let (a, started_a, finish_a) = worker(false);
-        let (b, started_b, finish_b) = worker(true);
+        let (a, start_a, started_a, finish_a) = worker(false);
+        let (b, start_b, started_b, finish_b) = worker(true);
         assert_ne!(a.sha256, b.sha256);
         for cancel in [false, true] {
+            // Both controls (or both previous results) have arrived.
+            start_a.send(()).unwrap();
+            start_b.send(()).unwrap();
             started_a.recv_timeout(Duration::from_secs(15)).unwrap();
             started_b.recv_timeout(Duration::from_secs(15)).unwrap();
             if cancel {
