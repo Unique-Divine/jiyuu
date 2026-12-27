@@ -767,7 +767,6 @@ TEST_MCP_SRCS = \
     tests/test_index_supervisor.c
 
 TEST_DAEMON_SRCS = \
-    tests/test_daemon.c \
     tests/test_daemon_runtime.c \
     tests/test_daemon_application.c \
     tests/test_daemon_frontend.c \

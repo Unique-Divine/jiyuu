@@ -271,4 +271,76 @@ mod tests {
             assert!(!bind(c"/work/other"));
         });
     }
+
+    #[test]
+    fn distinct_roots_and_allowed_root_policy() {
+        // SAFETY: both servers live through all getter calls. The paths are
+        // static strings and the getters return server-owned strings.
+        unsafe {
+            let a = cbm_mcp_server_new(null());
+            let b = cbm_mcp_server_new(null());
+            assert!(!a.is_null() && !b.is_null());
+            assert!(cbm_mcp_server_set_session_context(
+                a.as_ref(),
+                c"/tmp/cbm-session-a".as_ptr(),
+                c"/tmp".as_ptr()
+            ));
+            assert!(cbm_mcp_server_set_session_context(
+                b.as_ref(),
+                c"/tmp/cbm-session-b".as_ptr(),
+                null()
+            ));
+            assert_eq!(
+                optional(cbm_mcp_server_session_root(a.as_ref()))
+                    .expect("published session field"),
+                c"/tmp/cbm-session-a"
+            );
+            assert_eq!(
+                optional(cbm_mcp_server_allowed_root(a.as_ref()))
+                    .expect("published session field"),
+                c"/tmp"
+            );
+            assert_eq!(
+                optional(cbm_mcp_server_session_root(b.as_ref()))
+                    .expect("published session field"),
+                c"/tmp/cbm-session-b"
+            );
+            assert!(cbm_mcp_server_allowed_root(b.as_ref()).is_null());
+            assert_ne!(
+                optional(cbm_mcp_server_session_project(a.as_ref()))
+                    .expect("published session field"),
+                optional(cbm_mcp_server_session_project(b.as_ref()))
+                    .expect("published session field")
+            );
+            cbm_mcp_server_free(a);
+            cbm_mcp_server_free(b);
+        }
+    }
+
+    #[test]
+    fn policy_spelling() {
+        // SAFETY: the server owns the returned paths until freed.
+        unsafe {
+            let server = cbm_mcp_server_new(null());
+            assert!(!server.is_null());
+            let root = cr"C:\repos\cbm";
+            let allowed = cr"C:\repos";
+            assert!(cbm_mcp_server_set_session_context(
+                server.as_ref(),
+                root.as_ptr(),
+                allowed.as_ptr()
+            ));
+            assert_eq!(
+                optional(cbm_mcp_server_session_root(server.as_ref()))
+                    .expect("published session field"),
+                root
+            );
+            assert_eq!(
+                optional(cbm_mcp_server_allowed_root(server.as_ref()))
+                    .expect("published session field"),
+                allowed
+            );
+            cbm_mcp_server_free(server);
+        }
+    }
 }
