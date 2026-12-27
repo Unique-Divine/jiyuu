@@ -907,3 +907,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "http_transport_httpd_test.rs"]
+mod httpd;
