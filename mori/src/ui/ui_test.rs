@@ -2679,11 +2679,21 @@ unsafe fn response(p: *mut c_char) -> Value {
         data
     }
 }
+fn clean_git_env(mut command: Command) -> Command {
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            command.env_remove(key);
+        }
+    }
+    command
+}
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = clean_git_env(Command::new("git"))
         .current_dir(dir)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
             "GIT_CONFIG_GLOBAL",
@@ -2772,7 +2782,8 @@ fn atlas_who_reports_authorship_evidence() {
 fn atlas_symbol_history_log_l_and_remote() {
     // SAFETY: The store is live and file paths are terminated for each request.
     unsafe {
-        let probe = TestStore::memory();
+        let missing = TestDir::new("missing-history");
+        let probe = project(c"hist-test", &missing.path().join("absent"));
         let p = c"hist-test".as_ptr();
         for start in [0, 5] {
             assert!(
@@ -2872,9 +2883,14 @@ fn atlas_history_ignores_inherited_git_context() {
             "decoy repository history",
             "https://example.invalid/decoy/repo.git",
         );
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact",std::thread::current().name().unwrap(),"--nocapture"])
-            .env(SELECTED,&selected)
+        let mut child =
+            clean_git_env(Command::new(std::env::current_exe().unwrap()));
+        child.args([
+            "--exact",
+            std::thread::current().name().unwrap(),
+            "--nocapture",
+        ]);
+        let output = child.env(SELECTED, &selected)
             .env("GIT_DIR", decoy.join(".git"))
             .env("GIT_WORK_TREE", &decoy)
             .env("GIT_CONFIG", decoy.join(".git/config"))
@@ -2914,6 +2930,8 @@ fn atlas_history_ignores_inherited_git_context() {
     let [file, symbol] = histories(&s, p);
     assert_eq!(vars(), before);
     for (data, key) in [(file, "recent"), (symbol, "commits")] {
+        assert_eq!(data["available"], true);
+        assert_eq!(data[key].as_array().unwrap().len(), 1);
         assert_eq!(data[key][0]["subject"], "selected repository history");
         assert_eq!(data["remote_url"], "https://example.invalid/selected/repo");
     }
