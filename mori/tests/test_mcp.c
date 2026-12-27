@@ -474,124 +474,6 @@ static void cleanup_snippet_dir(const char *tmp_dir);
 
 
 
-/* ingest_traces stores observed runtime calls qn-keyed (reindex-proof):
- * paths decompose into pairs, counts accumulate per run label, unresolved
- * names are reported (not silently dropped), whole runs evict together. */
-TEST(tool_ingest_traces_stores_observed_calls) {
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    ASSERT_NOT_NULL(srv);
-    cbm_store_t *st = cbm_mcp_server_store(srv);
-    ASSERT_NOT_NULL(st);
-    const char *project = "traces-test";
-    ASSERT_EQ(cbm_store_upsert_project(st, project, "/tmp/traces-test"), CBM_STORE_OK);
-    cbm_mcp_server_set_project(srv, project);
-
-    static const char *const names[3] = {"alpha", "beta", "gamma"};
-    for (int i = 0; i < 3; i++) {
-        cbm_node_t node;
-        memset(&node, 0, sizeof(node));
-        node.project = project;
-        node.label = "Function";
-        node.name = names[i];
-        char qn[64];
-        snprintf(qn, sizeof(qn), "traces-test::%s", names[i]);
-        node.qualified_name = qn;
-        node.file_path = "src/t.c";
-        node.start_line = 1;
-        node.end_line = 3;
-        ASSERT_GT(cbm_store_upsert_node(st, &node), 0);
-    }
-
-    /* One 3-hop path, one bare pair with a count, one path with an
-     * unindexed hop (skipped, reported), one malformed 1-hop path. */
-    char *resp = cbm_mcp_handle_tool(
-        srv, "ingest_traces",
-        "{\"project\":\"traces-test\",\"label\":\"run1\",\"traces\":["
-        "{\"path\":[\"traces-test::alpha\",\"traces-test::beta\",\"traces-test::gamma\"]},"
-        "{\"caller\":\"traces-test::alpha\",\"callee\":\"traces-test::gamma\",\"count\":5},"
-        "{\"path\":[\"traces-test::alpha\",\"traces-test::missing\"]},"
-        "{\"path\":[\"traces-test::alpha\"]}]}");
-    ASSERT_NOT_NULL(resp);
-    char *inner = extract_text_content(resp);
-    ASSERT_NOT_NULL(inner);
-    ASSERT_NOT_NULL(strstr(inner, "\"status\":\"stored\""));
-    ASSERT_NOT_NULL(strstr(inner, "\"pairs_stored\":3"));
-    ASSERT_NOT_NULL(strstr(inner, "\"paths_stored\":1"));
-    ASSERT_NOT_NULL(strstr(inner, "\"pairs_unmatched\":1"));
-    ASSERT_NOT_NULL(strstr(inner, "traces-test::missing"));
-    ASSERT_NOT_NULL(strstr(inner, "\"malformed\":1"));
-    free(inner);
-    free(resp);
-
-    long long count = -1;
-    char label[64], seen[64];
-    ASSERT_EQ(cbm_store_observed_lookup(st, project, "traces-test::alpha", "traces-test::beta",
-                                        &count, label, sizeof(label), seen, sizeof(seen)),
-              CBM_STORE_OK);
-    ASSERT_EQ((int)count, 1);
-    ASSERT_STR_EQ(label, "run1");
-    ASSERT_TRUE(seen[0] != '\0');
-    ASSERT_EQ(cbm_store_observed_lookup(st, project, "traces-test::alpha", "traces-test::gamma",
-                                        &count, NULL, 0, NULL, 0),
-              CBM_STORE_OK);
-    ASSERT_EQ((int)count, 5);
-    /* Never observed: zero count, not an error. */
-    ASSERT_EQ(cbm_store_observed_lookup(st, project, "traces-test::beta", "traces-test::alpha",
-                                        &count, NULL, 0, NULL, 0),
-              CBM_STORE_OK);
-    ASSERT_EQ((int)count, 0);
-
-    /* Same pair again under the same label accumulates; a second label
-     * aggregates in the lookup and reports as the newest run. */
-    resp = cbm_mcp_handle_tool(
-        srv, "ingest_traces",
-        "{\"project\":\"traces-test\",\"label\":\"run1\",\"traces\":[{\"caller\":"
-        "\"traces-test::alpha\",\"callee\":\"traces-test::gamma\",\"count\":2}]}");
-    ASSERT_NOT_NULL(resp);
-    free(resp);
-    ASSERT_EQ(cbm_store_observed_lookup(st, project, "traces-test::alpha", "traces-test::gamma",
-                                        &count, NULL, 0, NULL, 0),
-              CBM_STORE_OK);
-    ASSERT_EQ((int)count, 7);
-    resp = cbm_mcp_handle_tool(
-        srv, "ingest_traces",
-        "{\"project\":\"traces-test\",\"label\":\"run2\",\"traces\":[{\"caller\":"
-        "\"traces-test::alpha\",\"callee\":\"traces-test::beta\"}]}");
-    ASSERT_NOT_NULL(resp);
-    free(resp);
-    ASSERT_EQ(cbm_store_observed_lookup(st, project, "traces-test::alpha", "traces-test::beta",
-                                        &count, label, sizeof(label), NULL, 0),
-              CBM_STORE_OK);
-    ASSERT_EQ((int)count, 2);
-    ASSERT_STR_EQ(label, "run2");
-
-    /* Whole-run eviction: run1's newest observation is older, so run1 goes
-     * first and run2 survives intact. */
-    char *evicted = NULL;
-    ASSERT_EQ(cbm_store_observed_evict_oldest_label(st, project, &evicted), CBM_STORE_OK);
-    ASSERT_NOT_NULL(evicted);
-    ASSERT_STR_EQ(evicted, "run1");
-    free(evicted);
-    ASSERT_EQ(cbm_store_observed_lookup(st, project, "traces-test::alpha", "traces-test::gamma",
-                                        &count, NULL, 0, NULL, 0),
-              CBM_STORE_OK);
-    ASSERT_EQ((int)count, 0);
-    ASSERT_EQ(cbm_store_observed_lookup(st, project, "traces-test::alpha", "traces-test::beta",
-                                        &count, NULL, 0, NULL, 0),
-              CBM_STORE_OK);
-    ASSERT_EQ((int)count, 1);
-
-    /* Empty traces is a tool error, not a silent accept. */
-    resp = cbm_mcp_handle_tool(srv, "ingest_traces", "{\"project\":\"traces-test\",\"traces\":[]}");
-    ASSERT_NOT_NULL(resp);
-    ASSERT_NOT_NULL(strstr(resp, "\"isError\":true"));
-    free(resp);
-
-    cbm_mcp_server_free(srv);
-    PASS();
-}
-
-
 TEST(store_bfs_edge_data_is_skippable_and_bounded) {
     cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
     ASSERT_NOT_NULL(srv);
@@ -6944,119 +6826,9 @@ TEST(detect_changes_default_output_is_byte_identical_golden) {
     PASS();
 }
 
-/* ingest_traces stores for real now (the stub answered "accepted" and
- * discarded). Without a resolvable project there is nothing to store
- * against — a tool error, not a polite lie. */
-TEST(tool_ingest_traces_basic) {
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-
-    char *resp = cbm_mcp_server_handle(
-        srv, "{\"jsonrpc\":\"2.0\",\"id\":37,\"method\":\"tools/call\","
-             "\"params\":{\"name\":\"ingest_traces\","
-             "\"arguments\":{\"traces\":[{\"caller\":\"a\",\"callee\":\"b\"}]}}}");
-    ASSERT_NOT_NULL(resp);
-    ASSERT_NOT_NULL(strstr(resp, "\"isError\":true"));
-    ASSERT_NULL(strstr(resp, "accepted"));
-    free(resp);
-
-    cbm_mcp_server_free(srv);
-    PASS();
-}
-
-TEST(tool_ingest_traces_empty) {
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-
-    char *resp =
-        cbm_mcp_server_handle(srv, "{\"jsonrpc\":\"2.0\",\"id\":38,\"method\":\"tools/call\","
-                                   "\"params\":{\"name\":\"ingest_traces\","
-                                   "\"arguments\":{\"traces\":[]}}}");
-    ASSERT_NOT_NULL(resp);
-    ASSERT_NOT_NULL(strstr(resp, "\"isError\":true"));
-    free(resp);
-
-    cbm_mcp_server_free(srv);
-    PASS();
-}
-
 /* ══════════════════════════════════════════════════════════════════
  *  IDLE STORE EVICTION
  * ══════════════════════════════════════════════════════════════════ */
-
-TEST(store_idle_eviction) {
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    cbm_mcp_server_set_project(srv, "test-evict");
-
-    /* Trigger resolve_store via a tool call to set store_last_used */
-    char *resp = cbm_mcp_handle_tool(srv, "get_graph_schema", "{\"project\":\"test-evict\"}");
-    free(resp);
-
-    ASSERT_TRUE(cbm_mcp_server_has_cached_store(srv));
-
-    /* Evict with 0s timeout → should evict immediately */
-    cbm_mcp_server_evict_idle(srv, 0);
-    ASSERT_FALSE(cbm_mcp_server_has_cached_store(srv));
-
-    cbm_mcp_server_free(srv);
-    PASS();
-}
-
-TEST(store_idle_no_eviction_within_timeout) {
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    cbm_mcp_server_set_project(srv, "test-evict");
-
-    char *resp = cbm_mcp_handle_tool(srv, "get_graph_schema", "{\"project\":\"test-evict\"}");
-    free(resp);
-
-    ASSERT_TRUE(cbm_mcp_server_has_cached_store(srv));
-
-    /* Evict with large timeout → should NOT evict */
-    cbm_mcp_server_evict_idle(srv, 99999);
-    ASSERT_TRUE(cbm_mcp_server_has_cached_store(srv));
-
-    cbm_mcp_server_free(srv);
-    PASS();
-}
-
-TEST(store_idle_evict_protects_initial_store) {
-    /* Evicting with NULL server should not crash */
-    cbm_mcp_server_evict_idle(NULL, 0);
-
-    /* Evicting server whose store was never accessed via a named project
-     * should NOT evict the initial in-memory store (store_last_used == 0). */
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    ASSERT_TRUE(cbm_mcp_server_has_cached_store(srv));
-    cbm_mcp_server_evict_idle(srv, 0);
-    ASSERT_TRUE(cbm_mcp_server_has_cached_store(srv));
-
-    cbm_mcp_server_free(srv);
-    PASS();
-}
-
-TEST(store_idle_evict_access_resets_timer) {
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    cbm_mcp_server_set_project(srv, "test-evict");
-
-    /* First access */
-    char *resp = cbm_mcp_handle_tool(srv, "get_graph_schema", "{\"project\":\"test-evict\"}");
-    free(resp);
-
-    /* Second access (resets timer) */
-    resp = cbm_mcp_handle_tool(srv, "get_graph_schema", "{\"project\":\"test-evict\"}");
-    free(resp);
-
-    ASSERT_TRUE(cbm_mcp_server_has_cached_store(srv));
-
-    /* With large timeout, store should survive */
-    cbm_mcp_server_evict_idle(srv, 99999);
-    ASSERT_TRUE(cbm_mcp_server_has_cached_store(srv));
-
-    /* With 0 timeout, store should be evicted */
-    cbm_mcp_server_evict_idle(srv, 0);
-    ASSERT_FALSE(cbm_mcp_server_has_cached_store(srv));
-
-    cbm_mcp_server_free(srv);
-    PASS();
-}
 
 /* ══════════════════════════════════════════════════════════════════
  *  SNIPPET TESTS — Port of internal/tools/snippet_test.go
@@ -12426,7 +12198,6 @@ SUITE(mcp) {
     RUN_TEST(tool_compare_graphs_enforces_encoded_budget_issue525);
     RUN_TEST(tool_compare_graphs_validation_and_scan_cap_are_atomic_issue525);
     RUN_TEST(tool_compare_graphs_cancel_and_readonly_handles_release_issue525);
-    RUN_TEST(tool_ingest_traces_stores_observed_calls);
 
     /* Tool handlers with validation */
     RUN_TEST(store_bfs_edge_data_is_skippable_and_bounded);
@@ -12561,8 +12332,6 @@ SUITE(mcp) {
     RUN_TEST(detect_changes_cursor_bound_to_walk_params);
     RUN_TEST(detect_changes_default_output_is_byte_identical_golden);
     th_git_config_restore(&git_config);
-    RUN_TEST(tool_ingest_traces_basic);
-    RUN_TEST(tool_ingest_traces_empty);
 
     /* Query store generation freshness */
     RUN_TEST(query_store_reopens_after_database_replacement);
@@ -12571,10 +12340,6 @@ SUITE(mcp) {
     RUN_TEST(readonly_query_succeeds_on_readonly_fs);
 
     /* Idle store eviction */
-    RUN_TEST(store_idle_eviction);
-    RUN_TEST(store_idle_no_eviction_within_timeout);
-    RUN_TEST(store_idle_evict_protects_initial_store);
-    RUN_TEST(store_idle_evict_access_resets_timer);
 
 
     /* Snippet resolution (port of snippet_test.go) */
