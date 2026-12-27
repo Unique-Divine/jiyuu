@@ -184,7 +184,5 @@ char *cbm_mcp_render_search_rows_for_testing(const char *const *qualified_names,
                                              bool json_format);
 char *cbm_mcp_render_raw_preview_for_testing(const char *content, bool content_offset_set,
                                              size_t content_offset, bool json_format);
-char *cbm_mcp_render_semantic_paging_for_testing(int total, int offset, int returned, int limit,
-                                                 bool total_exact, bool json_format);
 
 #endif

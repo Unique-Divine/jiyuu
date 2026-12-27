@@ -508,3 +508,6 @@ mod evidence_test;
 
 #[path = "bm25_test.rs"]
 mod bm25_test;
+
+#[path = "semantic_test.rs"]
+mod semantic_test;
