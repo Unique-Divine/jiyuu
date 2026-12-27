@@ -81,10 +81,11 @@ fn store_hop_to_risk() {
 }
 #[test]
 fn store_hop_to_risk_all_levels() {
-    assert_eq!(
-        [0, 1, 2, 3, 4, 100, -1].map(|h| cbm_hop_to_risk(h)),
-        [3, 0, 1, 2, 3, 3, 3]
-    );
+    for (hop, expected) in
+        [(0, 3), (1, 0), (2, 1), (3, 2), (4, 3), (100, 3), (-1, 3)]
+    {
+        assert_eq!(cbm_hop_to_risk(hop), expected, "hop {hop}");
+    }
 }
 #[test]
 fn store_risk_label_all_levels() {
