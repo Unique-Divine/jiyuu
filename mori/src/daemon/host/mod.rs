@@ -1312,3 +1312,24 @@ unsafe extern "C" fn cbm_daemon_host_run(config: *const HostConfig) -> c_int {
         -1
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+mod httpd {
+    use super::*;
+    #[test]
+    fn daemon_host_http_thread_create_failure_cancels_scheduled_run() {
+        // SAFETY: We own this server and fail creation before a thread can start.
+        unsafe {
+            let server = cbm_http_server_new(0);
+            assert!(!server.is_null());
+            let mut refused = false;
+            let started = start_http_thread(server, |server| {
+                refused = !cbm_http_server_free(server);
+                Err(-1)
+            });
+            assert!(started.is_err());
+            assert!(refused);
+            assert!(cbm_http_server_free(server));
+        }
+    }
+}

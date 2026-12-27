@@ -14,6 +14,9 @@ report-skipped = "ignored"
 filter = """
     test(=index_through_worker_reexec_matches_c)
     | test(=published_provider_repair_preserves_other_links_without_client_sources)
+    | test(::httpd::activity_errors_survive_routine_log_retention_and_reopen)
+    | test(::httpd::httpd_nonreading_large_response_hits_send_deadline_without_interrupt)
+    | test(::httpd::ui_server_project_health_live_watcher_state)
     | binary(=resolver_acceptance)
     | binary(=staged_graph_writer)
 """
