@@ -289,3 +289,7 @@ unsafe extern "C" fn cbm_layout_region_for_file(
 extern "C" fn cbm_layout_regions_cache_clear() {
     regions::clear_cache();
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "ui_test.rs"]
+mod ui;
