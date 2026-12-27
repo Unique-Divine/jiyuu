@@ -17,7 +17,6 @@ filter = """
     | test(=daemon_runtime::client::connection_test::hello_other_build)
     | test(=daemon_runtime::client::connection_test::peer_test::mute_holder)
     | test(=daemon_runtime::client::connection_test::peer_test::child_disconnect)
-    | test(=daemon_host::host_test::bounded_cleanup)
     | test(=daemon_host::host_test::lost_participant)
     | test(frontend_test::)
     | test(index_supervision::worker::role::supervisor_test::)
@@ -28,3 +27,9 @@ filter = """
     | binary(=staged_graph_writer)
 """
 priority = 10
+
+# Keep the two-second cleanup deadline out of the first burst of process
+# launches after linking, while overlapping the ordinary unit tests.
+[[profile.mori-ci.overrides]]
+filter = "test(=daemon_host::host_test::bounded_cleanup)"
+priority = 9
