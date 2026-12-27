@@ -736,7 +736,7 @@ unsafe fn service<'a>(handle: *const Handle) -> Option<&'a Service> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_state(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_state(
     handle: *const Handle,
 ) -> u32 {
     // SAFETY: The handle is null or live.
@@ -754,7 +754,7 @@ unsafe extern "C" fn cbm_daemon_runtime_service_clients_admitted_total(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_active_clients(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_active_clients(
     handle: *const Handle,
 ) -> usize {
     // SAFETY: The handle is null or live.
@@ -801,7 +801,7 @@ unsafe extern "C" fn cbm_daemon_runtime_service_reconcile_lifetime(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_client_process_id(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_client_process_id(
     handle: *const Handle,
     client_id: u64,
 ) -> u64 {
@@ -818,7 +818,7 @@ unsafe extern "C" fn cbm_daemon_runtime_service_client_process_id(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_wait_for_clients(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_wait_for_clients(
     handle: *const Handle,
     expected: usize,
     timeout_ms: u32,
@@ -832,7 +832,7 @@ unsafe extern "C" fn cbm_daemon_runtime_service_wait_for_clients(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_wait_for_connections(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_wait_for_connections(
     handle: *const Handle,
     expected: usize,
     timeout_ms: u32,
@@ -846,7 +846,7 @@ unsafe extern "C" fn cbm_daemon_runtime_service_wait_for_connections(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_wait_exited(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_wait_exited(
     handle: *const Handle,
     timeout_ms: u32,
 ) -> bool {
@@ -856,7 +856,7 @@ unsafe extern "C" fn cbm_daemon_runtime_service_wait_exited(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_stop(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_stop(
     handle: *const Handle,
     timeout_ms: u32,
 ) -> bool {
@@ -907,7 +907,7 @@ impl Handle {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_free(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_free(
     handle: *mut Handle,
 ) -> bool {
     // SAFETY: C owns the handle and calls this from one thread. A true result
@@ -927,7 +927,7 @@ unsafe extern "C" fn cbm_daemon_runtime_service_free(
     feature = "native-engine-test-seams",
     all(test, feature = "c-backend")
 ))]
-mod fixture {
+pub(super) mod fixture {
     use super::*;
     use crate::daemon_runtime::native::{Endpoint, fail_stop};
 
@@ -1015,7 +1015,7 @@ mod fixture {
     }
 
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn cbm_daemon_runtime_service_start(
+    pub(in crate::daemon_runtime) unsafe extern "C" fn cbm_daemon_runtime_service_start(
         config: *const ServiceConfig,
     ) -> *mut Handle {
         // SAFETY: C lends the config for the call.
