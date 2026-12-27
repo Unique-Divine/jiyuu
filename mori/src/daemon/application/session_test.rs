@@ -13,18 +13,25 @@ const TIMEOUT: u32 = 10000;
 // The native cache resolver reads process state. Re-exec before creating
 // the application so it can only open this test's databases.
 fn isolated(run: impl FnOnce(&std::path::Path)) {
+    run_isolated(false, run);
+}
+fn run_isolated(prune: bool, run: impl FnOnce(&std::path::Path)) {
     if let Some(cache) = std::env::var_os("MORI_APPLICATION_CHILD") {
         run(cache.as_ref());
         return;
     }
     let cache = TempDir::new();
-    let result = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.env_clear();
+    if prune {
+        child.env("CBM_WATCHER_PRUNE_GRACE_S", "0");
+    }
+    let result = child
         .args([
             "--exact",
             std::thread::current().name().unwrap(),
             "--nocapture",
         ])
-        .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("MORI_APPLICATION_CHILD", &cache.0)
         .env("CBM_CACHE_DIR", &cache.0)
@@ -510,3 +517,6 @@ fn restricted_profile() {
         app.shutdown();
     });
 }
+
+#[path = "watch_test.rs"]
+mod watch_test;
