@@ -3,7 +3,7 @@ default_suites := (
     "extraction_imports edge_imports grammar_imports" +
     " edge_types_probe lang_contract cross_repo extraction pipeline yaml language" +
     " doclinks doc_links_pdf watcher" +
-    " daemon_application daemon_fingerprint" +
+    " daemon_fingerprint" +
     " mcp mcp_mutation_guard index_supervisor index_policy" +
     " pipeline_frozen ts_lsp c_lsp diagrams enrichment" +
     " edge_structural importance" +

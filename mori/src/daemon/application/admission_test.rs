@@ -2,9 +2,9 @@ use super::*;
 use std::fs;
 
 unsafe extern "C" {
-    fn cbm_log_set_level(level: c_int);
-    fn cbm_log_set_format(format: c_int);
-    fn cbm_log_set_sink_ex(
+    pub(super) fn cbm_log_set_level(level: c_int);
+    pub(super) fn cbm_log_set_format(format: c_int);
+    pub(super) fn cbm_log_set_sink_ex(
         sink: Option<unsafe extern "C" fn(*const c_char)>,
         mode: c_int,
     );

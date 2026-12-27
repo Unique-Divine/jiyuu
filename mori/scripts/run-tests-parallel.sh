@@ -243,14 +243,12 @@ shard_filter() {
 # when co-STARTED with a large wave on Apple Silicon (2s staggered vs ~230s
 # simultaneous — a local scheduler/zone quirk, not contention: job count
 # does not change it). Staggered in the tail they cost seconds.
-# Each runner has a private home and daemon runtime. On Linux only
-# daemon_application failed its reverse probes under parallel load.
 # Keep the existing quiet runs on macOS (worker readiness deadlines)
 # and Windows (extraction's scaling ratio fails under contention).
-TAIL_EXCL="daemon_application"
+TAIL_EXCL=""
 TAIL_FLEX="watcher"
 if [ "$(uname -s)" != Linux ]; then
-    TAIL_EXCL="$TAIL_EXCL mcp index_supervisor daemon_fingerprint extraction"
+    TAIL_EXCL="mcp index_supervisor daemon_fingerprint extraction"
 elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
     # Use available Linux candidate workers for the flexible suites.
     # Keep the cross-machine shard manifest and the full harness unchanged.

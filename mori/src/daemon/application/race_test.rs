@@ -20,6 +20,14 @@ struct Race<'a> {
 }
 
 fn race(id: u64, auto: Option<bool>, run: impl FnOnce(&Race<'_>, Session<'_>)) {
+    race_with(id, auto, noop, run);
+}
+fn race_with(
+    id: u64,
+    auto: Option<bool>,
+    callback: IndexFn,
+    run: impl FnOnce(&Race<'_>, Session<'_>),
+) {
     isolated(|cache| {
         let dir = TempDir::new();
         let root = path_text(&dir.0);
@@ -30,7 +38,7 @@ fn race(id: u64, auto: Option<bool>, run: impl FnOnce(&Race<'_>, Session<'_>)) {
                 &[(c"auto_watch", if enabled { c"true" } else { c"false" })],
             )
         });
-        let watch = Watch::new(noop);
+        let watch = Watch::new(callback);
         let workers = Workers::new(cache);
         workers.complete.store(false, Ordering::Release);
         let cfg = AppConfig {
@@ -255,3 +263,6 @@ mod ownership_test;
 
 #[path = "target_test.rs"]
 mod target_test;
+
+#[path = "snapshot_test.rs"]
+mod snapshot_test;
