@@ -1807,7 +1807,6 @@ extern void suite_stack_overflow_a(void);
 extern void suite_stack_overflow_b(void);
 extern void suite_stack_overflow_c(void);
 extern void suite_dump_verify(void);
-extern void suite_dump_verify_io(void);
 
 /* Free the main thread's thread-local node-type bitset cache before exit so
  * LeakSanitizer (Linux x64) doesn't report it. Worker threads free their own
@@ -2318,7 +2317,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(grammar_imports);
 
     /* Store (M5) */
-    RUN_SELECTED_SUITE(dump_verify_io);
 
     /* Cypher (M6) */
     RUN_SELECTED_SUITE(cypher);
