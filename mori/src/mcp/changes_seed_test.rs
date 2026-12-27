@@ -122,7 +122,7 @@ impl Walk {
     }
 }
 
-fn source(x: i32) -> String {
+pub(super) fn source(x: i32) -> String {
     format!(
         "def leaf():\n    x = {x}\n    return x\n\n\ndef mid1():\n    return leaf()\n\n\ndef mid2():\n    return mid1()\n\n\ndef mid3():\n    return mid2()\n\n\ndef top():\n    return mid3()\n\n\ndef holder():\n    f = leaf\n    return f\n"
     )
