@@ -7,7 +7,6 @@ default_suites := (
     " mcp mcp_mutation_guard index_supervisor index_policy" +
     " daemon_ipc daemon_version project_lock" +
     " index_format" +
-    " dump_verify_io" +
     " pipeline_frozen httpd ui ts_lsp c_lsp diagrams enrichment" +
     " edge_structural importance" +
     " configlink config_passes" +

@@ -894,3 +894,7 @@ mod store_bulk;
 #[cfg(all(test, feature = "c-backend"))]
 #[path = "checkpoint_test.rs"]
 mod store_checkpoint;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "dump_verify_io_test.rs"]
+mod dump_verify_io;
