@@ -382,3 +382,7 @@ unsafe extern "C" fn cbm_store_node_scan_close(p: *mut Scan) {
         cbm_free(STORE, p.cast())
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "nodes_test.rs"]
+mod store_nodes;
