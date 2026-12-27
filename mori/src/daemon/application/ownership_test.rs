@@ -33,16 +33,15 @@ impl Race<'_> {
             cbm_daemon_application_named_watches_match(self.app.handle, entry, 1)
         }
     }
-    fn auto_watch(&self, value: &CStr) {
+    pub(super) fn auto_watch(&self, value: &CStr) {
+        self.setting(c"auto_watch", value);
+    }
+    pub(super) fn setting(&self, key: &CStr, value: &CStr) {
         let config = self.settings.unwrap().0;
         // SAFETY: the fixture owns this configuration and both strings.
         assert_eq!(
             unsafe {
-                cbm_config_set(
-                    config.cast(),
-                    c"auto_watch".as_ptr(),
-                    value.as_ptr(),
-                )
+                cbm_config_set(config.cast(), key.as_ptr(), value.as_ptr())
             },
             0
         );

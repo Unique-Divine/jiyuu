@@ -245,3 +245,6 @@ fn exact_owners() {
 
 #[path = "ownership_test.rs"]
 mod ownership_test;
+
+#[path = "target_test.rs"]
+mod target_test;
