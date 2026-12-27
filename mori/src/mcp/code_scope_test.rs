@@ -53,7 +53,10 @@ fn global_rank() {
 
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
-    fn cbm_mcp_server_set_search_scan_command_for_test(s: Handle, command: Text);
+    pub(super) fn cbm_mcp_server_set_search_scan_command_for_test(
+        s: Handle,
+        command: Text,
+    );
 }
 
 #[test]

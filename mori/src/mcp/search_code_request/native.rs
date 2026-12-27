@@ -300,14 +300,14 @@ impl Stream {
             .map(Self)
     }
 
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     pub(super) fn create(path: &CStr) -> Option<Self> {
         // SAFETY: Both strings are terminated.
         ptr::NonNull::new(unsafe { cbm_fopen(c_str(path), c"wb".as_ptr()) })
             .map(Self)
     }
 
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     pub(super) fn as_ptr(&self) -> *mut libc::FILE {
         self.0.as_ptr()
     }

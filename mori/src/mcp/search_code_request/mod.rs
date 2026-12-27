@@ -427,3 +427,6 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod fixtures;
+
+#[cfg(test)]
+pub(crate) use scan::scan_for_test;
