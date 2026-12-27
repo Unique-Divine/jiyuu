@@ -394,3 +394,7 @@ unsafe extern "C" fn cbm_tree_table_rows(
         cbm_tree_table_rows_typed(sb, key, rows, cols, n, cells, null());
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "compact_test.rs"]
+mod compact_test;

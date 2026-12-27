@@ -47,24 +47,6 @@ void cbm_index_supervisor_set_resource_hooks_for_testing(cbm_index_supervisor_cl
                                                          cbm_index_supervisor_rss_fn rss_fn,
                                                          void *context);
 void cbm_index_supervisor_reset_resource_hooks_for_testing(void);
-typedef struct {
-    char *buf;
-    size_t len;
-    size_t cap;
-    bool oom;
-} cbm_sb_t;
-void cbm_sb_init(cbm_sb_t *sb);
-char *cbm_sb_finish(cbm_sb_t *sb);
-bool cbm_output_encode_text(const char *data, size_t len, char **encoded, size_t *encoded_len);
-void cbm_tree_cell_str(cbm_sb_t *sb, const char *val, bool first);
-void cbm_tree_table_rows(cbm_sb_t *sb, const char *key, int nrows, const char *const *cols,
-                         int ncols, const char *const *cells);
-void cbm_tree_table_rows_typed(cbm_sb_t *sb, const char *key, int nrows, const char *const *cols,
-                               int ncols, const char *const *cells, const bool *string_cols);
-void cbm_tree_table_rows_profiled(cbm_sb_t *sb, const char *key, int nrows, const char *const *cols,
-                                  int ncols, const char *const *cells, const bool *string_cols,
-                                  const bool *prefix_cols);
-char *cbm_json_to_tree(const char *json);
 typedef struct cbm_architecture_jobs cbm_architecture_jobs_t;
 cbm_architecture_jobs_t *cbm_architecture_jobs_new(void);
 void cbm_architecture_jobs_free(cbm_architecture_jobs_t *jobs);
