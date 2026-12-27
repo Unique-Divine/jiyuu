@@ -898,3 +898,7 @@ mod store_checkpoint;
 #[cfg(all(test, feature = "c-backend"))]
 #[path = "dump_verify_io_test.rs"]
 mod dump_verify_io;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "index_format_test.rs"]
+mod index_format;
