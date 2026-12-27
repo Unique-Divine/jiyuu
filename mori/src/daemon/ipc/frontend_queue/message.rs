@@ -155,3 +155,7 @@ unsafe extern "C" fn cbm_daemon_frontend_cancelled_error_message(
 ) -> *const c_char {
     unsafe { cancelled_message(message) }.as_ptr()
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "message_test.rs"]
+mod message_test;

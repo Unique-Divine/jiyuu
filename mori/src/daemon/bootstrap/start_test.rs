@@ -148,7 +148,7 @@ unsafe extern "C" fn show(ctx: Native, message: *const c_char) {
         .push(message.to_bytes().to_vec());
 }
 
-fn identity(build: &'static CStr) -> BuildIdentity {
+pub(crate) fn identity(build: &'static CStr) -> BuildIdentity {
     BuildIdentity {
         semantic_version: c"2.4.0".as_ptr(),
         build_fingerprint: build.as_ptr(),
@@ -158,7 +158,7 @@ fn identity(build: &'static CStr) -> BuildIdentity {
         protocol_abi: 3,
     }
 }
-const A: &CStr =
+pub(crate) const A: &CStr =
     c"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &CStr =
     c"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -172,9 +172,9 @@ unsafe extern "C" {
     ) -> *const c_char;
 }
 
-pub(super) struct Fixture(pub(super) Native);
+pub(crate) struct Fixture(pub(crate) Native);
 impl Fixture {
-    pub(super) fn new(dir: &TempDir) -> Self {
+    pub(crate) fn new(dir: &TempDir) -> Self {
         // SAFETY: the parent path is a live C string.
         let endpoint =
             unsafe { cbm_daemon_bootstrap_endpoint_new(dir.path("").as_ptr()) };
@@ -194,7 +194,7 @@ impl Drop for Fixture {
     }
 }
 
-fn config(endpoint: &Fixture, id: &BuildIdentity) -> BootstrapConfig {
+pub(crate) fn config(endpoint: &Fixture, id: &BuildIdentity) -> BootstrapConfig {
     BootstrapConfig {
         role: ProcessRole::McpClient as c_int,
         endpoint: endpoint.0,
@@ -646,7 +646,7 @@ os.replace(path + '.tmp', path + '.out')
     );
 }
 
-fn current_build() -> [c_char; 65] {
+pub(crate) fn current_build() -> [c_char; 65] {
     unsafe extern "C" {
         fn cbm_daemon_runtime_process_build_fingerprint(
             pid: u64,

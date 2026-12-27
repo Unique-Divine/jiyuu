@@ -28,11 +28,12 @@ use crate::stdio::{
 const REQUEST_TIMEOUT_MS: u32 = 24 * 60 * 60 * 1000;
 const CLOSE_TIMEOUT_MS: u32 = 5000;
 // Linked debug binaries can enable test seams while serving real MCP requests.
-const SHORT_TIMERS: bool = cfg!(all(
-    feature = "native-engine-test-seams",
-    not(feature = "c-backend"),
-    debug_assertions
-));
+const SHORT_TIMERS: bool = cfg!(test)
+    || cfg!(all(
+        feature = "native-engine-test-seams",
+        not(feature = "c-backend"),
+        debug_assertions
+    ));
 const JOIN_TIMEOUT: Duration = if SHORT_TIMERS {
     Duration::from_secs(2)
 } else {
@@ -40,12 +41,6 @@ const JOIN_TIMEOUT: Duration = if SHORT_TIMERS {
 };
 const EOF_DRAIN_TIMEOUT: Duration =
     Duration::from_secs(if SHORT_TIMERS { 1 } else { 15 });
-
-#[cfg(feature = "native-engine-test-seams")]
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_frontend_test_eof_drain_ms() -> u32 {
-    EOF_DRAIN_TIMEOUT.as_millis() as u32
-}
 
 const INVALID_TOKEN: u64 = 0;
 const TRANSPORT_ERROR: c_int = 0;
@@ -357,6 +352,8 @@ impl Session<'_> {
     fn stop_begin(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         state.stopping = true;
+        #[cfg(all(test, feature = "c-backend"))]
+        frontend_test::STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
         self.changed.notify_all();
         state.client.is_null()
             || unsafe { cbm_daemon_runtime_client_close_begin(state.client) }
@@ -529,7 +526,7 @@ unsafe extern "C" fn route_cancellation(
         state.active.as_mut().unwrap().cancelled = true;
     }
     if targets_active || route == CancellationRoute::Queued as c_int {
-        #[cfg(feature = "native-engine-test-seams")]
+        #[cfg(all(test, feature = "c-backend"))]
         super::test_seams::note_cancellation();
     }
     unsafe { active.write(targets_active) };
@@ -615,7 +612,7 @@ impl SessionConfig {
     /// and a slow save of the UI settings would end a good recovery.
     fn replay(&self, client: Native) -> bool {
         let timeout_ms = self.bootstrap.startup_timeout_ms;
-        #[cfg(feature = "native-engine-test-seams")]
+        #[cfg(all(test, feature = "c-backend"))]
         super::test_seams::note_replay(timeout_ms);
         // SAFETY: The worker owns the client, and C lends both roots.
         unsafe {
@@ -682,3 +679,7 @@ unsafe extern "C" fn cbm_daemon_frontend_mcp_run(
     }
     .run(input)
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "frontend_test.rs"]
+mod frontend_test;

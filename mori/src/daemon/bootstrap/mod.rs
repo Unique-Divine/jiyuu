@@ -83,8 +83,8 @@ struct Conflict {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct ConnectResult {
-    status: c_int,
+pub(crate) struct ConnectResult {
+    pub(crate) status: c_int,
     hello_status: c_int,
     client_id: u64,
     authenticated_process_id: u64,
@@ -99,8 +99,8 @@ pub(crate) struct BootstrapConfig {
     role: c_int,
     pub(crate) endpoint: *const c_void,
     pub(crate) identity: *const BuildIdentity,
-    executable_path: *const c_char,
-    connect_timeout_ms: u32,
+    pub(crate) executable_path: *const c_char,
+    pub(crate) connect_timeout_ms: u32,
     pub(crate) startup_timeout_ms: u32,
     spawn_permanent: bool,
 }
@@ -309,7 +309,7 @@ mod test_seams {
 /// Every product endpoint comes from here, so no caller can miss the
 /// CBM_RUNTIME_DIR override.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_bootstrap_endpoint_new(
+pub(crate) unsafe extern "C" fn cbm_daemon_bootstrap_endpoint_new(
     explicit: *const c_char,
 ) -> Native {
     let mut key = [0; KEY_SIZE];
@@ -824,4 +824,4 @@ unsafe extern "C" fn cbm_daemon_bootstrap_classify_failed_connect(
 
 #[cfg(all(unix, test, feature = "c-backend"))]
 #[path = "start_test.rs"]
-mod start_test;
+pub(crate) mod start_test;
