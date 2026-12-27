@@ -384,12 +384,8 @@ extern "C" fn cbm_daemon_ipc_local_transition_try_release(
 
 /// Takes every startup guard itself, then listens. Daemon hosts use
 /// `cbm_daemon_ipc_listen_reserved`.
-#[cfg(any(
-    feature = "native-engine-test-seams",
-    all(test, feature = "c-backend")
-))]
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn cbm_daemon_ipc_listen(
+#[cfg(all(test, feature = "c-backend"))]
+pub(super) fn cbm_daemon_ipc_listen(
     endpoint: Option<&Endpoint>,
 ) -> Option<Box<Listener>> {
     let endpoint = endpoint?;

@@ -14,6 +14,9 @@ report-skipped = "ignored"
 filter = """
     test(=index_through_worker_reexec_matches_c)
     | test(=daemon_runtime::client::connection_test::activation_other_build)
+    | test(=daemon_runtime::client::connection_test::hello_other_build)
+    | test(=daemon_runtime::client::connection_test::peer_test::mute_holder)
+    | test(=daemon_runtime::client::connection_test::peer_test::child_disconnect)
     | test(=daemon_host::host_test::bounded_cleanup)
     | test(=daemon_host::host_test::lost_participant)
     | test(frontend_test::)

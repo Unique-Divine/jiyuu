@@ -370,6 +370,17 @@ fn activation_snapshot() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn activation_other_build() {
+    other_build(true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn hello_other_build() {
+    other_build(false);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn other_build(activation: bool) {
     if let Some(parent) = std::env::var_os("MORI_PARENT") {
         let parent = CString::new(parent.as_encoded_bytes()).unwrap();
         // SAFETY: the endpoint copies the parent path and is owned by Fixture.
@@ -384,9 +395,19 @@ fn activation_other_build() {
             build.map(|ch| ch as u8)[..64].as_ref(),
             std::env::var("MORI_ORIGINAL").unwrap().as_bytes()
         );
-        let mut id = identity(c"9.9.9", B);
+        let mut id = identity(if activation { c"9.9.9" } else { c"2.5.0" }, B);
         id.build_fingerprint = build.as_ptr();
-        activate(&ep, &id, 1, 60000);
+        if activation {
+            activate(&ep, &id, 1, 60000);
+        } else {
+            let (client, result) = attempt_with_timeout(&ep, &id, 60000);
+            assert_eq!(result.status, CONNECT_ACCEPTED);
+            assert_eq!(result.hello_status, HELLO_COMPATIBLE);
+            let mut client = client.unwrap();
+            let raw = std::mem::replace(&mut client.0, null_mut());
+            // SAFETY: the copied-image client owns this handle exclusively.
+            assert!(unsafe { cbm_daemon_runtime_client_close(raw, 60000) });
+        }
         return;
     }
     let dir = TempDir::new();
@@ -419,7 +440,7 @@ fn activation_other_build() {
             .success()
     );
     let rt = Runtime::new();
-    let (owner, _) = rt.connect();
+    let owner = activation.then(|| rt.connect().0);
     assert!(
         subprocess(&image)
             .env("MORI_PARENT", &rt.dir.0)
@@ -428,8 +449,9 @@ fn activation_other_build() {
             .unwrap()
             .success()
     );
-    assert!(!owner.answers());
-    drop(owner);
+    if let Some(owner) = owner {
+        assert!(!owner.answers());
+    }
     rt.exited();
 }
 
@@ -677,3 +699,6 @@ mod control_test;
 
 #[path = "application_test.rs"]
 mod application_test;
+
+#[path = "peer_test.rs"]
+mod peer_test;
