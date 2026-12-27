@@ -1,0 +1,10 @@
+# Tool pins for CI, installed by .github/actions/setup-bun.
+# To bump: edit the version, run
+#   mise lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64
+# in this directory, and commit both files.
+
+[settings]
+lockfile = true
+
+[tools]
+bun = "1.5.0"
