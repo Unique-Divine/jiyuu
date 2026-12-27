@@ -363,14 +363,6 @@ int cbm_store_compare_graphs(cbm_store_t *base_store, const char *base_project,
                              cbm_graph_compare_node_fn on_node, cbm_graph_compare_edge_fn on_edge,
                              void *context, cbm_graph_compare_result_t *out);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Deterministic one-shot comparison fault seams. Values count successful
- * comparison binds/cancellation checks before the injected event; -1 disables
- * the seam. */
-void cbm_store_compare_test_fail_bind_after(int successful_binds);
-void cbm_store_compare_test_cancel_after(int successful_checks);
-void cbm_store_compare_test_cancel_from_progress(bool enabled);
-#endif
 
 /* ── Lifecycle ──────────────────────────────────────────────────── */
 

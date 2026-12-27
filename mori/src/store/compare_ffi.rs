@@ -66,44 +66,20 @@ unsafe extern "C" {
     fn store_progress_release(s: Handle, owner: Handle) -> bool;
 }
 
-#[cfg(feature = "native-engine-test-seams")]
-mod seams {
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
-    pub static BIND: AtomicI32 = AtomicI32::new(-1);
-    pub static CANCEL: AtomicI32 = AtomicI32::new(-1);
-    pub static PROGRESS: AtomicBool = AtomicBool::new(false);
-    pub fn fires(counter: &AtomicI32) -> bool {
-        counter.fetch_update(SeqCst, SeqCst, |n| {
-            if n >= 0 { Some(n - 1) } else { None }
-        }) == Ok(0)
-    }
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_store_compare_test_fail_bind_after(n: i32) {
-        BIND.store(n, SeqCst);
-    }
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_store_compare_test_cancel_after(n: i32) {
-        CANCEL.store(n, SeqCst);
-    }
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_store_compare_test_cancel_from_progress(enabled: bool) {
-        PROGRESS.store(enabled, SeqCst);
-    }
-}
 fn fail_bind() -> bool {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     {
-        return seams::fires(&seams::BIND);
+        seams::fires(&seams::BIND)
     }
-    #[cfg(not(feature = "native-engine-test-seams"))]
+    #[cfg(not(test))]
     false
 }
 fn force_progress() -> bool {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     {
-        return seams::PROGRESS.load(std::sync::atomic::Ordering::SeqCst);
+        seams::PROGRESS.load(std::sync::atomic::Ordering::SeqCst)
     }
-    #[cfg(not(feature = "native-engine-test-seams"))]
+    #[cfg(not(test))]
     false
 }
 
@@ -114,7 +90,7 @@ struct Guard {
 }
 impl Guard {
     fn cancelled(&self) -> bool {
-        #[cfg(feature = "native-engine-test-seams")]
+        #[cfg(test)]
         if seams::fires(&seams::CANCEL) {
             return true;
         }
@@ -327,4 +303,17 @@ pub(crate) unsafe extern "C" fn cbm_store_compare_graphs(
         }
     }
     result.err().unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(crate) mod seams {
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
+    pub static BIND: AtomicI32 = AtomicI32::new(-1);
+    pub static CANCEL: AtomicI32 = AtomicI32::new(-1);
+    pub static PROGRESS: AtomicBool = AtomicBool::new(false);
+    pub fn fires(counter: &AtomicI32) -> bool {
+        counter.try_update(SeqCst, SeqCst, |n| {
+            if n >= 0 { Some(n - 1) } else { None }
+        }) == Ok(0)
+    }
 }
