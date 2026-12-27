@@ -629,3 +629,6 @@ mod changes_pages_test;
 
 #[path = "changes_seed_test.rs"]
 mod changes_seed_test;
+
+#[path = "changes_config_test.rs"]
+mod changes_config_test;
