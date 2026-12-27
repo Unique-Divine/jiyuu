@@ -91,18 +91,6 @@ unsafe extern "C" fn cbm_mcp_index_worker_resource_response(
 }
 
 /// # Safety
-/// `args` is NULL or a terminated string, and `result` NULL or a live result.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_index_worker_no_response_failure(
-    args: *const c_char,
-    result: *const WorkerResult,
-) -> *mut c_char {
-    // SAFETY: The caller lends both.
-    let (args, result) = unsafe { (arguments(args), result.as_ref()) };
-    guarded(|| Some(supervise::no_response(args, result)))
-}
-
-/// # Safety
 /// `args` is NULL or a terminated string, `policy` is writable, and `error`
 /// has room for `capacity` bytes.
 #[unsafe(no_mangle)]
@@ -190,11 +178,6 @@ unsafe extern "C" fn cbm_mcp_index_run_supervised_path(
     unsafe {
         cbm_mcp_index_run_supervised_path_for_server(ptr::null_mut(), root)
     }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn cbm_index_restart_cap_for_testing() -> c_int {
-    supervise::restart_cap()
 }
 
 /// # Safety

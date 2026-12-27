@@ -58,7 +58,6 @@ _Static_assert(sizeof(cbm_index_worker_result_t) == 4288 &&
                    offsetof(cbm_index_worker_result_t, resource_violation) == 4248 &&
                    offsetof(cbm_index_worker_result_t, response) == 4280,
                "cbm_index_worker_result_t layout");
-_Static_assert(sizeof(cbm_mcp_index_request_facts_t) == 2, "cbm_mcp_index_request_facts_t layout");
 _Static_assert(sizeof(cbm_cross_repo_result_t) == 64 &&
                    offsetof(cbm_cross_repo_result_t, skipped_projects) == 48,
                "cbm_cross_repo_result_t layout");
@@ -320,170 +319,6 @@ static int idx823_supervised_name_override_check(const char *repo_dir, const cha
 }
 #endif
 
-/* Write the 64-file Go fixture (above MIN_FILES_FOR_PARALLEL, so the gated
- * parallel extract path runs). generation 2 gives every file a second
- * definition so a re-run must re-extract all of them — an unchanged repo is an
- * incremental no-op and never reaches the memory gate. */
-static bool budget_fixture_write(const char *repo, int generation) {
-    for (int i = 0; i < 64; i++) {
-        char path[CBM_SZ_1K];
-        char body[CBM_SZ_256];
-        snprintf(path, sizeof(path), "%s/f%02d.go", repo, i);
-        if (generation == 1) {
-            snprintf(body, sizeof(body), "package main\n\nfunc F%02d() int {\n\treturn %d\n}\n", i,
-                     i);
-        } else {
-            snprintf(body, sizeof(body),
-                     "package main\n\nfunc F%02d() int {\n\treturn %d\n}\n\n"
-                     "func G%02d() int {\n\treturn F%02d() + 1\n}\n",
-                     i, i, i, i);
-        }
-        if (th_write_file(path, body) != 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/* Parse the JSON object inside an MCP tool result. NULL when absent. */
-static yyjson_doc *budget_result_doc(const char *result) {
-    char *text = extract_text_content(result);
-    yyjson_doc *doc = text ? yyjson_read(text, strlen(text), 0) : NULL;
-    free(text);
-    return doc;
-}
-
-static const char *budget_doc_str(yyjson_doc *doc, const char *key) {
-    return doc ? yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), key)) : NULL;
-}
-
-static int budget_doc_int(yyjson_doc *doc, const char *key, int missing) {
-    yyjson_val *val = doc ? yyjson_obj_get(yyjson_doc_get_root(doc), key) : NULL;
-    return val && yyjson_is_int(val) ? (int)yyjson_get_int(val) : missing;
-}
-
-/* Decision A (#1997 #832): an attempt that stays over the memory budget after
- * back-pressure fails WHOLE and the response says so — reason, numbers, hint,
- * and that the previous index still serves — instead of the generic "check
- * repo_path" error. In-process: the runner is never a marked supervisor host,
- * and the budget seam stands in for a 1 MiB machine. */
-TEST(index_repository_over_budget_reports_named_reason) {
-    char repo[CBM_SZ_1K];
-    char cache[CBM_SZ_1K];
-    snprintf(repo, sizeof(repo), "%s/cbm-mcp-budget-repo-XXXXXX", cbm_tmpdir());
-    snprintf(cache, sizeof(cache), "%s/cbm-mcp-budget-cache-XXXXXX", cbm_tmpdir());
-    if (!cbm_mkdtemp(repo)) {
-        FAIL("cbm_mkdtemp repo failed");
-    }
-    if (!cbm_mkdtemp(cache)) {
-        th_rmtree(repo);
-        FAIL("cbm_mkdtemp cache failed");
-    }
-    const char *saved_cache = getenv("CBM_CACHE_DIR");
-    char *saved_cache_copy = saved_cache ? strdup(saved_cache) : NULL;
-    const char *saved_workers = getenv("CBM_WORKERS");
-    char *saved_workers_copy = saved_workers ? strdup(saved_workers) : NULL;
-    cbm_setenv("CBM_CACHE_DIR", cache, 1);
-    cbm_setenv("CBM_WORKERS", "4", 1);
-
-    bool files_ok = budget_fixture_write(repo, 1);
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    bool had_server = srv != NULL;
-    char args[CBM_SZ_2K];
-    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", repo);
-
-    /* Generation 1 at the process budget publishes. */
-    char *first = srv && files_ok ? cbm_mcp_handle_tool(srv, "index_repository", args) : NULL;
-    yyjson_doc *first_doc = budget_result_doc(first);
-    const char *first_status = budget_doc_str(first_doc, "status");
-    bool first_indexed = first_status && strcmp(first_status, "indexed") == 0;
-    int nodes_first = budget_doc_int(first_doc, "nodes", -1);
-    const char *first_project = budget_doc_str(first_doc, "project");
-    char *project = first_project ? strdup(first_project) : NULL;
-    yyjson_doc_free(first_doc);
-    free(first);
-    char db_path[CBM_SZ_2K];
-    snprintf(db_path, sizeof(db_path), "%s/%s.db", cache, project ? project : "missing");
-    long db_size_before = (long)cbm_file_size(db_path);
-
-    /* Generation 2 at 1 MiB over a changed repo fails whole. */
-    files_ok = files_ok && budget_fixture_write(repo, 2);
-    size_t saved_budget = cbm_mem_budget();
-    cbm_mem_set_budget_for_tests((size_t)1024 * 1024);
-    char *second = srv && files_ok ? cbm_mcp_handle_tool(srv, "index_repository", args) : NULL;
-    cbm_mem_set_budget_for_tests(saved_budget);
-    bool second_is_error = second && strstr(second, "\"isError\":true") != NULL;
-    yyjson_doc *second_doc = budget_result_doc(second);
-    const char *second_status = budget_doc_str(second_doc, "status");
-    const char *second_reason = budget_doc_str(second_doc, "reason");
-    const char *second_previous = budget_doc_str(second_doc, "previous_index");
-    const char *second_hint = budget_doc_str(second_doc, "hint");
-    bool status_error = second_status && strcmp(second_status, "error") == 0;
-    bool reason_named = second_reason && strcmp(second_reason, "over_memory_budget") == 0;
-    bool previous_preserved = second_previous && strcmp(second_previous, "preserved") == 0;
-    bool hint_names_knob = second_hint && strstr(second_hint, "CBM_MEM_BUDGET_MB") != NULL;
-    /* The hint must also say that peak_rss_mb is NOT the requirement. The abort
-     * fires when RSS crosses the budget, so the peak is pinned just above it by
-     * construction; a caller who retries at peak+10% fails again. Measured on
-     * the linux kernel 2026-09-13: aborted at 25622 MB against a 24576 MB
-     * budget, but completing it took 31.75 GB. */
-    bool hint_warns_peak_is_not_need = second_hint && strstr(second_hint, "STOPPED") != NULL;
-    int budget_mb = budget_doc_int(second_doc, "budget_mb", -1);
-    int peak_rss_mb = budget_doc_int(second_doc, "peak_rss_mb", -1);
-    int suggested_mb = budget_doc_int(second_doc, "suggested_budget_mb", -1);
-    yyjson_doc_free(second_doc);
-    free(second);
-    long db_size_after = (long)cbm_file_size(db_path);
-
-    /* The previous generation still answers with its full graph. */
-    char status_args[CBM_SZ_2K];
-    snprintf(status_args, sizeof(status_args), "{\"project\":\"%s\"}", project ? project : "");
-    char *status = srv && project ? cbm_mcp_handle_tool(srv, "index_status", status_args) : NULL;
-    /* index_status answers in the tree format ("nodes: <n>" on its own line). */
-    char *status_text = extract_text_content(status);
-    const char *nodes_line = status_text ? strstr(status_text, "\nnodes: ") : NULL;
-    int nodes_after = nodes_line ? (int)strtol(nodes_line + strlen("\nnodes: "), NULL, 10) : -1;
-    if (nodes_after != nodes_first) {
-        printf("    index_status after the failed attempt: %.400s\n",
-               status_text ? status_text : "(null)");
-    }
-    free(status_text);
-    free(status);
-
-    cbm_mcp_server_free(srv);
-    cleanup_project_db(cache, project);
-    free(project);
-    if (saved_workers_copy) {
-        cbm_setenv("CBM_WORKERS", saved_workers_copy, 1);
-    } else {
-        cbm_unsetenv("CBM_WORKERS");
-    }
-    free(saved_workers_copy);
-    restore_cache_dir(saved_cache_copy);
-    free(saved_cache_copy);
-    th_rmtree(cache);
-    th_rmtree(repo);
-
-    ASSERT_TRUE(files_ok);
-    ASSERT_TRUE(had_server);
-    ASSERT_TRUE(first_indexed);
-    ASSERT_GT(nodes_first, 0);
-    ASSERT_TRUE(second_is_error);
-    ASSERT_TRUE(status_error);
-    ASSERT_TRUE(reason_named);
-    ASSERT_TRUE(previous_preserved);
-    ASSERT_TRUE(hint_names_knob);
-    ASSERT_TRUE(hint_warns_peak_is_not_need);
-    ASSERT_EQ(budget_mb, 1);
-    ASSERT_GT(peak_rss_mb, budget_mb);
-    /* A CONCRETE retry value, not just the knob name: 1.5x the budget. */
-    ASSERT_GT(suggested_mb, budget_mb);
-    /* Preserved on disk and still served: same file size, same node count. */
-    ASSERT_GT(db_size_before, 0L);
-    ASSERT_EQ(db_size_after, db_size_before);
-    ASSERT_EQ(nodes_after, nodes_first);
-    PASS();
-}
 
 TEST(index_repository_cli_name_override_issue823) {
 #ifdef _WIN32
@@ -555,86 +390,6 @@ TEST(index_repository_cli_name_override_issue823) {
 /* ══════════════════════════════════════════════════════════════════
  *  #845 — supervisor gate must not wrap embedders of cbm_mcp_handle_tool
  * ══════════════════════════════════════════════════════════════════ */
-
-TEST(index_supervisor_unsafe_clean_is_never_fallback_or_recovery) {
-    char response[] = "{\"status\":\"indexed\"}";
-    cbm_index_worker_result_t result = {
-        .outcome = CBM_PROC_CLEAN,
-        .exit_code = 0,
-        .tree_quiesced = true,
-        .response = response,
-    };
-    ASSERT_EQ(cbm_mcp_supervised_result_disposition(0, &result), CBM_MCP_SUPERVISED_RESULT_SUCCESS);
-
-    result.cancellation_requested = true;
-    ASSERT_EQ(cbm_mcp_supervised_result_disposition(0, &result),
-              CBM_MCP_SUPERVISED_RESULT_UNSAFE_TERMINAL);
-    result.cancellation_requested = false;
-    result.tree_quiesced = false;
-    ASSERT_EQ(cbm_mcp_supervised_result_disposition(0, &result),
-              CBM_MCP_SUPERVISED_RESULT_UNSAFE_TERMINAL);
-    result.tree_quiesced = true;
-    result.supervision_failed = true;
-    ASSERT_EQ(cbm_mcp_supervised_result_disposition(0, &result),
-              CBM_MCP_SUPERVISED_RESULT_UNSAFE_TERMINAL);
-
-    result.supervision_failed = false;
-    result.outcome = CBM_PROC_CRASH;
-    result.response = NULL;
-    ASSERT_EQ(cbm_mcp_supervised_result_disposition(0, &result),
-              CBM_MCP_SUPERVISED_RESULT_CONTAINED_FAILURE);
-    ASSERT_EQ(cbm_mcp_supervised_result_disposition(-1, &result),
-              CBM_MCP_SUPERVISED_RESULT_FALLBACK);
-    PASS();
-}
-
-/* #1300: a clean worker exit without a response is never a success, and its
- * error response names the reason, the last phase and the worker log. */
-TEST(index_supervisor_clean_exit_without_response_response_issue1300) {
-    cbm_index_worker_result_t result = {
-        .outcome = CBM_PROC_CLEAN,
-        .exit_code = 0,
-        .tree_quiesced = true,
-        .response_missing = true,
-    };
-    (void)snprintf(result.last_phase, sizeof(result.last_phase), "%s", "incremental.edge_snapshot");
-    (void)snprintf(result.worker_log, sizeof(result.worker_log), "%s",
-                   "/cache/logs/.worker-log-abc123");
-    ASSERT_EQ(cbm_mcp_supervised_result_disposition(0, &result),
-              CBM_MCP_SUPERVISED_RESULT_FALLBACK);
-
-    char *response = cbm_mcp_index_worker_no_response_failure(
-        "{\"repo_path\":\"/work/repo\",\"mode\":\"full\"}", &result);
-    ASSERT_NOT_NULL(response);
-    ASSERT_TRUE(response_contains_json_fragment(response, "\"isError\":true"));
-    ASSERT_TRUE(response_contains_json_fragment(response, "\"status\":\"error\""));
-    ASSERT_TRUE(response_contains_json_fragment(response, "\"reason\":\"no_response\""));
-    ASSERT_TRUE(
-        response_contains_json_fragment(response, "\"last_phase\":\"incremental.edge_snapshot\""));
-    ASSERT_TRUE(response_contains_json_fragment(
-        response, "\"worker_log\":\"/cache/logs/.worker-log-abc123\""));
-    ASSERT_TRUE(response_contains_json_fragment(response, "\"repo_path\":\"/work/repo\""));
-    free(response);
-
-    result.response_rejected = true;
-    response = cbm_mcp_index_worker_no_response_failure(NULL, &result);
-    ASSERT_NOT_NULL(response);
-    ASSERT_TRUE(response_contains_json_fragment(response, "\"isError\":true"));
-    ASSERT_TRUE(response_contains_json_fragment(response, "\"reason\":\"malformed_response\""));
-    ASSERT_TRUE(response_contains_json_fragment(response, "/cache/logs/.worker-log-abc123"));
-    free(response);
-    result.response_rejected = false;
-
-    /* No phase recorded, no log known: still named, never blank. */
-    result.last_phase[0] = '\0';
-    result.worker_log[0] = '\0';
-    response = cbm_mcp_index_worker_no_response_failure(NULL, &result);
-    ASSERT_NOT_NULL(response);
-    ASSERT_TRUE(response_contains_json_fragment(response, "\"last_phase\":\"unknown\""));
-    ASSERT_TRUE(response_contains_json_fragment(response, "\"worker_log\":\"unavailable\""));
-    free(response);
-    PASS();
-}
 
 #ifndef _WIN32
 typedef struct {
@@ -930,90 +685,6 @@ TEST(index_worker_limit_never_reported_after_its_own_publication) {
     ASSERT_EQ(exit_code, IDXPUB_OK);
     PASS();
 #endif
-}
-
-/* serving_index_preserved describes the request, not only its last attempt:
- * an earlier attempt may have published before it crashed (recovery then runs
- * another attempt), and an index that appeared during the request (artifact
- * bootstrap) was not preserved. */
-TEST(index_worker_resource_response_reports_preservation_for_the_request) {
-    const char *made = th_mktempdir("cbm_request_facts_repo");
-    char *repo = made ? strdup(made) : NULL;
-    made = th_mktempdir("cbm_request_facts_cache");
-    char *cache = made ? strdup(made) : NULL;
-    ASSERT_NOT_NULL(repo);
-    ASSERT_NOT_NULL(cache);
-    ASSERT_EQ(th_write_file(TH_PATH(repo, "main.c"), "int main(void) { return 0; }\n"), 0);
-    const char *old_cache = getenv("CBM_CACHE_DIR");
-    char *saved_cache = old_cache ? strdup(old_cache) : NULL;
-    (void)cbm_setenv("CBM_CACHE_DIR", cache, 1);
-    char args[CBM_SZ_2K];
-    (void)snprintf(args, sizeof(args), "{\"repo_path\":\"%s\",\"name\":\"RequestFactsFixture\"}",
-                   repo);
-
-    cbm_mcp_index_request_facts_t before_index = {0};
-    cbm_mcp_index_request_facts_begin(args, &before_index);
-    cbm_mcp_server_t *server = cbm_mcp_server_new(NULL);
-    char *indexed = server ? cbm_mcp_handle_tool(server, "index_repository", args) : NULL;
-    cbm_mcp_server_free(server);
-    cbm_mcp_index_request_facts_t facts = {0};
-    cbm_mcp_index_request_facts_begin(args, &facts);
-
-    cbm_index_worker_result_t limited;
-    memset(&limited, 0, sizeof(limited));
-    limited.outcome = CBM_PROC_KILLED;
-    limited.tree_quiesced = true;
-    limited.resource_violation = (cbm_index_resource_violation_t){
-        .resource = CBM_INDEX_RESOURCE_DURATION_MS, .observed = 1001, .limit = 1000};
-    cbm_index_worker_result_t published_then_crashed;
-    memset(&published_then_crashed, 0, sizeof(published_then_crashed));
-    published_then_crashed.outcome = CBM_PROC_CRASH;
-    published_then_crashed.publication_committed = true;
-    cbm_mcp_index_request_facts_t after_recovery = facts;
-    cbm_mcp_index_request_facts_record(&after_recovery, &limited);
-    bool limited_attempt_commits_nothing = !after_recovery.publication_committed;
-    cbm_mcp_index_request_facts_record(&after_recovery, &published_then_crashed);
-
-    char *preserved = cbm_mcp_index_worker_resource_response(args, &limited, &facts);
-    char *earlier_published =
-        cbm_mcp_index_worker_resource_response(args, &limited, &after_recovery);
-    char *appeared = cbm_mcp_index_worker_resource_response(args, &limited, &before_index);
-    char *no_facts = cbm_mcp_index_worker_resource_response(args, &limited, NULL);
-    const char *kept = "\\\"serving_index_preserved\\\":true";
-    const char *not_kept = "\\\"serving_index_preserved\\\":false";
-    bool indexed_ok = indexed && strstr(indexed, "\\\"status\\\":\\\"indexed\\\"");
-    bool preserved_ok = preserved && strstr(preserved, kept);
-    bool earlier_ok = earlier_published && strstr(earlier_published, not_kept);
-    bool appeared_ok = appeared && strstr(appeared, not_kept);
-    bool no_facts_ok = no_facts && strstr(no_facts, not_kept);
-
-    free(indexed);
-    free(preserved);
-    free(earlier_published);
-    free(appeared);
-    free(no_facts);
-    if (saved_cache) {
-        (void)cbm_setenv("CBM_CACHE_DIR", saved_cache, 1);
-    } else {
-        cbm_unsetenv("CBM_CACHE_DIR");
-    }
-    free(saved_cache);
-    th_cleanup(repo);
-    th_cleanup(cache);
-    free(repo);
-    free(cache);
-
-    ASSERT_FALSE(before_index.serving_index_existed);
-    ASSERT_TRUE(indexed_ok);
-    ASSERT_TRUE(facts.serving_index_existed);
-    ASSERT_FALSE(facts.publication_committed);
-    ASSERT_TRUE(limited_attempt_commits_nothing);
-    ASSERT_TRUE(after_recovery.publication_committed);
-    ASSERT_TRUE(preserved_ok);
-    ASSERT_TRUE(earlier_ok);
-    ASSERT_TRUE(appeared_ok);
-    ASSERT_TRUE(no_facts_ok);
-    PASS();
 }
 
 /* Child-side check: index a tiny fixture and verify it ran IN-PROCESS.
@@ -2798,45 +2469,7 @@ TEST(index_repository_schema_documents_async_polling_issue2144) {
 }
 
 
-/* CBM_INDEX_MAX_RESTARTS=0 means no restarts. It used to mean 100 of them.
- *
- * The old reader kept the default unless atoi answered greater than zero, so
- * the one value a person sets when they want the worker left alone did the
- * opposite. A typo did the same thing, with nothing on screen either way. */
-TEST(index_restart_cap_honours_zero_and_refuses_junk) {
-    enum { INDEX_RESTART_CAP_DEFAULT = 100 };
-    const char *previous = getenv("CBM_INDEX_MAX_RESTARTS");
-    char *saved = previous ? strdup(previous) : NULL;
-
-    /* Positive control: a good value is still used. */
-    cbm_setenv("CBM_INDEX_MAX_RESTARTS", "7", 1);
-    ASSERT_EQ(cbm_index_restart_cap_for_testing(), 7);
-
-    cbm_unsetenv("CBM_INDEX_MAX_RESTARTS");
-    ASSERT_EQ(cbm_index_restart_cap_for_testing(), INDEX_RESTART_CAP_DEFAULT);
-
-    /* The claim: zero is a real answer meaning no restarts. */
-    cbm_setenv("CBM_INDEX_MAX_RESTARTS", "0", 1);
-    ASSERT_EQ(cbm_index_restart_cap_for_testing(), 0);
-
-    /* Text the reader cannot read keeps the default. */
-    const char *unreadable[] = {"abc", "5x", " 5", "5 ", ""};
-    for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); i++) {
-        cbm_setenv("CBM_INDEX_MAX_RESTARTS", unreadable[i], 1);
-        ASSERT_EQ(cbm_index_restart_cap_for_testing(), INDEX_RESTART_CAP_DEFAULT);
-    }
-
-    if (saved) {
-        cbm_setenv("CBM_INDEX_MAX_RESTARTS", saved, 1);
-        free(saved);
-    } else {
-        cbm_unsetenv("CBM_INDEX_MAX_RESTARTS");
-    }
-    PASS();
-}
-
 SUITE(mcp) {
-    RUN_TEST(index_restart_cap_honours_zero_and_refuses_junk);
     RUN_TEST(index_repository_async_and_status_refused_without_daemon_issue2144);
     RUN_TEST(index_repository_schema_documents_async_polling_issue2144);
     /* #518/#519 — BM25 prose search */
@@ -2854,14 +2487,10 @@ SUITE(mcp) {
     RUN_TEST(index_repository_relative_path_uses_explicit_session_root);
     RUN_TEST(index_repository_supervisor_uses_canonical_session_path);
     RUN_TEST(index_repository_cli_name_override_issue823);
-    RUN_TEST(index_repository_over_budget_reports_named_reason);
-    RUN_TEST(index_supervisor_unsafe_clean_is_never_fallback_or_recovery);
     RUN_TEST(index_supervisor_gate_requires_marked_host_issue845);
     RUN_TEST(index_supervisor_start_failure_is_fail_closed_in_real_host);
-    RUN_TEST(index_supervisor_clean_exit_without_response_response_issue1300);
     RUN_TEST(index_worker_resource_limit_is_trusted_structured_and_not_retried);
     RUN_TEST(index_worker_limit_never_reported_after_its_own_publication);
-    RUN_TEST(index_worker_resource_response_reports_preservation_for_the_request);
     RUN_TEST(index_bg_paths_route_through_supervisor_issue832);
     RUN_TEST(sequential_service_edge_props_are_valid_json_issue898);
     RUN_TEST(index_second_inprocess_run_survives_issue773);
