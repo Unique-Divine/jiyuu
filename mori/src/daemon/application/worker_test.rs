@@ -9,8 +9,10 @@ unsafe extern "C" {
 }
 
 struct Workers {
+    script: Mutex<std::collections::VecDeque<Outcome>>,
     starts: Mutex<Vec<CString>>,
     destroys: AtomicI32,
+    cancels: AtomicI32,
     complete: AtomicBool,
     unsafe_clean: bool,
     reply: &'static CStr,
@@ -19,13 +21,16 @@ struct Workers {
 
 impl Workers {
     fn new(cache: &std::path::Path) -> Self {
-        Self{
-            starts:Mutex::default(),
-            destroys:AtomicI32::new(0),
-            complete:AtomicBool::new(true),
-            unsafe_clean:false,
-            reply:cr#"{"content":[{"type":"text","text":"{\"status\":\"indexed\"}"}]}"#,
-            log:path_text(&cache.join("cbm-fake-worker.log")),
+        let reply = cr#"{"content":[{"type":"text","text":"{\"status\":\"indexed\"}"}]}"#;
+        Self {
+            script: Mutex::default(),
+            starts: Mutex::default(),
+            destroys: AtomicI32::new(0),
+            cancels: AtomicI32::new(0),
+            complete: AtomicBool::new(true),
+            unsafe_clean: false,
+            reply,
+            log: path_text(&cache.join("cbm-fake-worker.log")),
         }
     }
     fn run(&self, mut cfg: AppConfig, test: impl FnOnce(&Application)) {
@@ -46,7 +51,13 @@ impl Workers {
     }
 }
 
+enum Outcome {
+    Reply(CString),
+    Crash,
+}
+
 struct Worker {
+    outcome: Option<Outcome>,
     cancelled: bool,
     result: WorkerResult,
 }
@@ -72,6 +83,7 @@ unsafe extern "C" fn start(
             .push(CStr::from_ptr(args).to_owned());
         *out = Box::into_raw(Box::new(Worker {
             cancelled: false,
+            outcome: workers.script.lock().unwrap().pop_front(),
             result: WorkerResult::cancelled(),
         }))
         .cast();
@@ -98,16 +110,33 @@ unsafe extern "C" fn poll(
             worker.result.cancellation_requested = false;
             worker.result.tree_quiesced = !workers.unsafe_clean;
             worker.result.supervision_failed = workers.unsafe_clean;
-            worker.result.response = workers.reply.as_ptr().cast_mut();
+            match &worker.outcome {
+                None => {
+                    worker.result.response = workers.reply.as_ptr().cast_mut()
+                }
+                Some(Outcome::Reply(reply)) => {
+                    worker.result.response = reply.as_ptr().cast_mut()
+                }
+                Some(Outcome::Crash) => {
+                    worker.result.outcome = OUTCOME_CRASH;
+                    worker.result.exit_code = -1;
+                }
+            }
         }
         *out = &worker.result;
     }
     1
 }
-unsafe extern "C" fn cancel(_: Handle, handle: Handle) -> bool {
+unsafe extern "C" fn cancel(ctx: Handle, handle: Handle) -> bool {
     // SAFETY: only the owning job cancels this worker.
     unsafe {
-        (*handle.cast::<Worker>()).cancelled = true;
+        let worker = &mut *handle.cast::<Worker>();
+        if !worker.cancelled {
+            worker.cancelled = true;
+            (*ctx.cast::<Workers>())
+                .cancels
+                .fetch_add(1, Ordering::Release);
+        }
     }
     true
 }
@@ -305,3 +334,6 @@ fn worker_json() {
         assert_eq!(args, expected);
     });
 }
+
+#[path = "async_test.rs"]
+mod async_test;
