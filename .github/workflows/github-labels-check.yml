@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/labeler.yml'
       - '.github/workflows/github-labels*.yml'
+      - '.github/actions/setup-bun/**'
+      - '.github/mise/**'
       - 'scripts/github-labels/**'
       - 'GITHUB.md'
       - 'ai-skills/gh-labels/**'
@@ -15,6 +17,8 @@ on:
     paths:
       - '.github/labeler.yml'
       - '.github/workflows/github-labels*.yml'
+      - '.github/actions/setup-bun/**'
+      - '.github/mise/**'
       - 'scripts/github-labels/**'
       - 'GITHUB.md'
       - 'ai-skills/gh-labels/**'
