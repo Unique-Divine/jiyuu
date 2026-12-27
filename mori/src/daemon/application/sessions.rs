@@ -1,7 +1,7 @@
 //! The runtime's callbacks: one session for each connection, and at most one
 //! request at a time in each.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_int, c_void};
 use std::mem::MaybeUninit;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -513,22 +513,6 @@ fn framable(response: CText, request: Option<&RpcRequest>) -> Option<CText> {
     unsafe { CText::new(cbm_jsonrpc_format_response(&response)) }
 }
 
-/// The replacement of an oversized reply, for tests. A real one needs an
-/// index of about 20,000 nodes.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_application_framable_response_for_test(
-    response: *mut c_char,
-    request: *const RpcRequest,
-) -> *mut c_char {
-    // SAFETY: the test gives up an owned response and lends the request.
-    unsafe {
-        into_raw(
-            CText::new(response)
-                .and_then(|response| framable(response, request.as_ref())),
-        )
-    }
-}
-
 pub(super) unsafe extern "C" fn request_cancel(
     context: *mut c_void,
     session: *mut SessionHandle,
@@ -618,3 +602,7 @@ pub(super) unsafe extern "C" fn close(
         free(session);
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "reply_test.rs"]
+mod reply_test;
