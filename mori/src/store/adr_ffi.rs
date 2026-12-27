@@ -463,3 +463,7 @@ pub(crate) unsafe extern "C" fn cbm_store_adr_update_sections(
         })
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "adr_test.rs"]
+mod store_arch;
