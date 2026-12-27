@@ -102,3 +102,12 @@ pub(crate) unsafe fn fail_publication(endpoint: *mut std::ffi::c_void) {
     set_write_failure(0);
     assert!(listener.is_none());
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+pub(crate) unsafe fn test_listener(
+    endpoint: *mut std::ffi::c_void,
+) -> *mut std::ffi::c_void {
+    // SAFETY: caller supplies a live IPC endpoint and owns the listener.
+    let ep = unsafe { endpoint.cast::<endpoint::Endpoint>().as_ref() };
+    Box::into_raw(native::cbm_daemon_ipc_listen(ep).unwrap()).cast()
+}

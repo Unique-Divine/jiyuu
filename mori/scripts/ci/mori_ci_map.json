@@ -6,7 +6,7 @@
     "cross_repo",
     "cs_lsp",
     "daemon_application",
-    "daemon_runtime",
+    "daemon_fingerprint",
     "diagrams",
     "doc_links_md",
     "doc_links_pdf",
@@ -77,8 +77,8 @@
     "mori/tests/test_daemon_application.c": [
       "daemon_application"
     ],
-    "mori/tests/test_daemon_runtime.c": [
-      "daemon_runtime"
+    "mori/tests/test_daemon_fingerprint.c": [
+      "daemon_fingerprint"
     ],
     "mori/tests/test_diagrams.c": [
       "diagrams"

@@ -53,12 +53,6 @@ cbm_private_file_lock_status_t cbm_daemon_ipc_private_lock_directory_new(
 
 /* Listener and connection handles are non-inheritable. */
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Test fixture: takes every startup guard itself, then listens. Production
- * hosts use cbm_daemon_ipc_listen_reserved. */
-cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen(const cbm_daemon_ipc_endpoint_t *endpoint);
-#endif
-
 /* A daemon host may reserve endpoint ownership before constructing any
  * stateful subsystem, then transfer that exact reservation into its listener.
  * POSIX listener publication binds a private generation anchor, durably

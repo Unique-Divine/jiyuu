@@ -12,7 +12,6 @@ int tf_deselected_count = 0;
 #include "mcp_test_api.h"
 #include "test_framework.h"
 #include "test_helpers.h"
-#include "test_daemon_runtime_contract.h"
 #include "foundation/compat.h"         /* cbm_setenv — #845 supervisor kill switch */
 #include "foundation/compat_fs.h"      /* cbm_fopen — worker response file */
 #include "foundation/constants.h"      /* CBM_SZ_4K — forced stderr buffer */
@@ -84,7 +83,7 @@ _Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104 &&
 #endif
 #endif
 
-/* daemon_runtime places an exact copy of this runner at a private PATH entry
+/* test_watcher places an exact copy of this runner at a private PATH entry
  * named git/git.exe. Only that copied basename plus this private marker opt in
  * to the probe, so an inherited environment value cannot turn the ordinary
  * test runner into a blocking process. The first invocation publishes its PID
@@ -626,36 +625,6 @@ static int tf_maybe_run_runtime_image_holder(int argc, char **argv) {
         count = read(STDIN_FILENO, release, sizeof(release));
     } while (count > 0 || (count < 0 && errno == EINTR));
     return count == 0 ? 0 : 25;
-}
-
-/* Real copied-image HELLO probe used by daemon_runtime. Keeping this in the
- * test runner avoids any production-only test hook: the daemon authenticates
- * and fingerprints an ordinary, separately executed process image. */
-static int tf_maybe_run_runtime_hello_client(int argc, char **argv) {
-    if (argc != 6 || strcmp(argv[1], "__cbm_runtime_hello_client") != 0) {
-        return -1;
-    }
-    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(argv[3], argv[2]);
-    cbm_daemon_build_identity_t identity = {
-        .semantic_version = argv[4],
-        .build_fingerprint = argv[5],
-        .protocol_abi = 3, /* the daemon_runtime fixtures' */
-    };
-    cbm_daemon_runtime_connect_result_t result;
-    memset(&result, 0, sizeof(result));
-    cbm_daemon_runtime_client_t *client =
-        endpoint ? cbm_daemon_runtime_client_connect(endpoint, &identity,
-                                                     TF_RUNTIME_IMAGE_EXCHANGE_TIMEOUT_MS, &result)
-                 : NULL;
-    bool accepted = client && result.status == CBM_DAEMON_RUNTIME_CONNECT_ACCEPTED &&
-                    result.hello_status == CBM_DAEMON_HELLO_COMPATIBLE;
-    bool closed =
-        !client || cbm_daemon_runtime_client_close(client, TF_RUNTIME_IMAGE_EXCHANGE_TIMEOUT_MS);
-    cbm_daemon_ipc_endpoint_free(endpoint);
-    if (!accepted) {
-        return 26;
-    }
-    return closed ? 0 : 27;
 }
 
 static int tf_maybe_run_mcp_idxfailclosed_probe(int argc, char **argv) {
@@ -1592,7 +1561,7 @@ extern void suite_cypher(void);
 extern void suite_mcp(void);
 extern void suite_mcp_mutation_guard(void);
 extern void suite_index_supervisor(void);
-extern void suite_daemon_runtime(void);
+extern void suite_daemon_fingerprint(void);
 extern void suite_daemon_application(void);
 extern void suite_language(void);
 extern void suite_userconfig(void);
@@ -1948,7 +1917,6 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_INSTALL, "--build-config", tf_role_build_config),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_mcp_idxfailclosed_probe", tf_maybe_run_mcp_idxfailclosed_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_image_holder", tf_maybe_run_runtime_image_holder),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_hello_client", tf_maybe_run_runtime_hello_client),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_sockprobe", tf_maybe_run_socket_probe),
     /* The supervised index worker (`<self> cli --index-worker ...`): production
      * code starts it only where a test re-enables the supervisor, which main
@@ -2212,7 +2180,7 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(index_supervisor);
 
     /* Shared MCP daemon coordination + private framing */
-    RUN_SELECTED_SUITE(daemon_runtime);
+    RUN_SELECTED_SUITE(daemon_fingerprint);
     RUN_SELECTED_SUITE(daemon_application);
 
     /* Discover (M2) */

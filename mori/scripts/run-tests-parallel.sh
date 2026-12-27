@@ -211,11 +211,11 @@ fi
 # Deal the known-heavy suites round-robin FIRST so no shard receives a
 # second heavy suite before every shard holds one — shard wall time is
 # bounded by its heaviest member, and naive modulo can stack incremental and
-# daemon_runtime onto one job.
+# daemon_fingerprint onto one job.
 shard_filter() {
     awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '
         BEGIN {
-            nh = split("daemon_runtime incremental extraction " \
+            nh = split("daemon_fingerprint incremental extraction " \
                        "watcher subprocess py_lsp_stress " \
                        "grammar_regression mcp pipeline", h, " ")
         }
@@ -250,7 +250,7 @@ shard_filter() {
 TAIL_EXCL="daemon_application"
 TAIL_FLEX="watcher"
 if [ "$(uname -s)" != Linux ]; then
-    TAIL_EXCL="$TAIL_EXCL mcp index_supervisor daemon_runtime extraction"
+    TAIL_EXCL="$TAIL_EXCL mcp index_supervisor daemon_fingerprint extraction"
 elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
     # Use available Linux candidate workers for the flexible suites.
     # Keep the cross-machine shard manifest and the full harness unchanged.
@@ -326,7 +326,7 @@ trap 'collect_failed_suite_logs "$LOGDIR" "$RESULTS_FILE" "$SHARD_EXPECT"' EXIT
 
 # Per-suite wall-clock ceilings make a wedged child fail loudly. The
 # `incremental` suite legitimately re-indexes large fixtures (minutes), while
-# `daemon_runtime` measures ~610s solo on arm64 under ASan. Both
+# process image hashing can be slow under ASan on arm64. Both
 # receive the wider ceiling. Process ownership and result
 # accounting live in one Python parent — no exported MSYS bash worker remains
 # between a completed native child and its durable result line.

@@ -26,7 +26,7 @@ struct Session {
 fn until(predicate: impl Fn() -> bool) -> bool {
     within(TIMEOUT, predicate)
 }
-fn within(ms: u32, predicate: impl Fn() -> bool) -> bool {
+pub(super) fn within(ms: u32, predicate: impl Fn() -> bool) -> bool {
     let end = Instant::now() + Duration::from_millis(ms.into());
     while !predicate() {
         if Instant::now() >= end {
@@ -325,11 +325,11 @@ fn exact_cancel() {
 }
 
 impl Peer {
-    fn begin(&self) -> bool {
+    pub(super) fn begin(&self) -> bool {
         // SAFETY: begin does not consume the peer.
         unsafe { cbm_daemon_runtime_client_close_begin(self.0) }
     }
-    fn finish(mut self) -> bool {
+    pub(super) fn finish(mut self) -> bool {
         let client = std::mem::replace(&mut self.0, null_mut());
         // SAFETY: finish follows begin once all other users have joined.
         unsafe { cbm_daemon_runtime_client_close_finish(client, TIMEOUT) }
