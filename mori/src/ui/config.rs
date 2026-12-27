@@ -314,3 +314,7 @@ unsafe extern "C" fn cbm_ui_config_daemon_start_ui(
     }
     start.is_some()
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "config_test.rs"]
+mod ui;
