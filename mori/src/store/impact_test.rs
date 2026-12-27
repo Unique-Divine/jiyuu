@@ -401,6 +401,7 @@ fn impact_walk_rejects_what_it_cannot_answer() {
         let w = walk(&s);
         assert_eq!(cbm_impact_walk_run(w.raw, &unknown, 1), -1);
         assert_eq!(cbm_impact_walk_add_sinks(w.raw, &unknown, 1), -1);
+        cbm_impact_walk_close(ptr::null_mut());
     }
     let mut w = walk(&s);
     w.run(&[seed, seed]);

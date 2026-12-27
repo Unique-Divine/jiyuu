@@ -2645,99 +2645,114 @@ fn live(class: i32) -> usize {
 }
 #[test]
 fn gbuf_dump_failure_logs_reason() {
-    use std::sync::Mutex;
-    static LOG: Mutex<String> = Mutex::new(String::new());
-    unsafe extern "C" fn capture(line: *const c_char) {
-        // SAFETY: The logger lends a terminated line through this call.
-        let line = unsafe { CStr::from_ptr(line) };
-        LOG.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_str(&line.to_string_lossy());
-    }
-    let dir = crate::settings::test_dir::TestDir::new("dump-failure");
-    let dest = CString::new(dir.path().as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: The graph copies static keys. The callback has static storage and is reset after the dump.
-    unsafe {
-        let g = Graph(cbm_gbuf_new(c"test".as_ptr(), c"/tmp/repo".as_ptr()));
-        assert!(!g.0.is_null());
-        g.add(c"Function", "main", "pkg.main", "main.go", (1, 10), "{}");
-        let level = cbm_log_get_level();
-        let format = cbm_log_get_format();
-        cbm_log_set_level(0);
-        cbm_log_set_format(0);
-        cbm_log_set_sink(Some(capture));
-        let rc = cbm_gbuf_dump_to_sqlite_staged(g.0.cast(), dest.as_ptr());
-        cbm_log_set_sink(None);
-        cbm_log_set_level(level);
-        cbm_log_set_format(format);
-        assert_ne!(rc, 0);
-    }
-    let logs = LOG.lock().unwrap();
-    assert!(
-        logs.contains("gbuf.dump_failed") && logs.contains("errno="),
-        "{logs}"
-    );
-    assert!(!logs.contains("errno=0 ") && !logs.contains("msg=gbuf.dump "));
+    crate::store_fixture::isolated_store_test(|| {
+        use std::sync::Mutex;
+        static LOG: Mutex<String> = Mutex::new(String::new());
+        unsafe extern "C" fn capture(line: *const c_char) {
+            // SAFETY: The logger lends a terminated line through this call.
+            let line = unsafe { CStr::from_ptr(line) };
+            LOG.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_str(&line.to_string_lossy());
+        }
+        let dir = crate::settings::test_dir::TestDir::new("dump-failure");
+        let dest =
+            CString::new(dir.path().as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: The graph copies static keys. The callback has static storage and is reset after the dump.
+        unsafe {
+            let g = Graph(cbm_gbuf_new(c"test".as_ptr(), c"/tmp/repo".as_ptr()));
+            assert!(!g.0.is_null());
+            g.add(c"Function", "main", "pkg.main", "main.go", (1, 10), "{}");
+            let level = cbm_log_get_level();
+            let format = cbm_log_get_format();
+            cbm_log_set_level(0);
+            cbm_log_set_format(0);
+            cbm_log_set_sink(Some(capture));
+            let rc = cbm_gbuf_dump_to_sqlite_staged(g.0.cast(), dest.as_ptr());
+            cbm_log_set_sink(None);
+            cbm_log_set_level(level);
+            cbm_log_set_format(format);
+            assert_ne!(rc, 0);
+        }
+        let logs = LOG.lock().unwrap();
+        assert!(
+            logs.contains("gbuf.dump_failed") && logs.contains("errno="),
+            "{logs}"
+        );
+        assert!(!logs.contains("errno=0 ") && !logs.contains("msg=gbuf.dump "));
+    });
 }
 #[test]
 fn gbuf_worker_buffer_keeps_no_by_id_array() {
-    let ids = AtomicI64::new(1 << 21);
-    let before = live(INDEX);
-    // SAFETY: The worker borrows ids until it drops. The main graph owns the merged row.
-    unsafe {
-        let w = Graph(cbm_gbuf_new_worker(
-            c"p".as_ptr(),
-            c"/r".as_ptr(),
-            ptr::from_ref(&ids).cast_mut(),
-        ));
-        assert!(!w.0.is_null());
-        let id = w.add(c"Function", "f", "p.f", "a.c", (1, 2), "{}");
-        assert!(id >= 1 << 21);
-        assert!(live(INDEX).saturating_sub(before) < 1 << 20);
-        assert!(cbm_gbuf_find_by_id(w.0, id).is_null());
-        w.node("p.f");
-        let main = Graph(cbm_gbuf_new(c"p".as_ptr(), c"/r".as_ptr()));
-        assert!(!main.0.is_null());
-        main.merge(&w);
-        assert!(!cbm_gbuf_find_by_id(main.0, id).is_null());
-    }
+    crate::store_fixture::isolated_store_test(|| {
+        let ids = AtomicI64::new(1 << 21);
+        let before = live(INDEX);
+        // SAFETY: The worker borrows ids until it drops. The main graph owns the merged row.
+        unsafe {
+            let w = Graph(cbm_gbuf_new_worker(
+                c"p".as_ptr(),
+                c"/r".as_ptr(),
+                ptr::from_ref(&ids).cast_mut(),
+            ));
+            assert!(!w.0.is_null());
+            let id = w.add(c"Function", "f", "p.f", "a.c", (1, 2), "{}");
+            assert!(id >= 1 << 21);
+            assert!(live(INDEX).saturating_sub(before) < 1 << 20);
+            assert!(cbm_gbuf_find_by_id(w.0, id).is_null());
+            w.node("p.f");
+            let main = Graph(cbm_gbuf_new(c"p".as_ptr(), c"/r".as_ptr()));
+            assert!(!main.0.is_null());
+            main.merge(&w);
+            assert!(!cbm_gbuf_find_by_id(main.0, id).is_null());
+        }
+    });
 }
 #[test]
 fn gbuf_delete_all_edges_releases_index_charge() {
-    let before = live(INDEX);
-    let g = Graph::new();
-    for i in 0..3584 {
-        g.link(1, i + 2, c"CALLS", "{}");
-    }
-    let mut rows = ptr::null();
-    let mut n = 0;
-    // SAFETY: Copy the index before handing a mutable list of its edges to delete.
-    unsafe {
-        cbm_gbuf_find_edges_by_type(g.0, c"CALLS".as_ptr(), &mut rows, &mut n);
-        assert_eq!(n, 3584);
-        let mut remove = std::slice::from_raw_parts(rows, n as usize).to_vec();
-        assert_eq!(cbm_gbuf_delete_edges(g.0, remove.as_mut_ptr(), n), 0);
-        assert_eq!(cbm_gbuf_edge_count(g.0), 0);
-    }
-    drop(g);
-    assert_eq!(live(INDEX), before);
+    crate::store_fixture::isolated_store_test(|| {
+        let before = live(INDEX);
+        let g = Graph::new();
+        for i in 0..3584 {
+            g.link(1, i + 2, c"CALLS", "{}");
+        }
+        let mut rows = ptr::null();
+        let mut n = 0;
+        // SAFETY: Copy the index before handing a mutable list of its edges to delete.
+        unsafe {
+            cbm_gbuf_find_edges_by_type(
+                g.0,
+                c"CALLS".as_ptr(),
+                &mut rows,
+                &mut n,
+            );
+            assert_eq!(n, 3584);
+            let mut remove =
+                std::slice::from_raw_parts(rows, n as usize).to_vec();
+            assert_eq!(cbm_gbuf_delete_edges(g.0, remove.as_mut_ptr(), n), 0);
+            assert_eq!(cbm_gbuf_edge_count(g.0), 0);
+        }
+        drop(g);
+        assert_eq!(live(INDEX), before);
+    });
 }
 #[test]
 fn gbuf_variant_index_released_at_settlement() {
-    let before = live(INDEX);
-    let g = Graph::new();
-    g.add(c"Function", "f", "p.f", "a.c", (1, 2), "{}");
-    let single = live(INDEX);
-    g.add(c"Function", "f", "p.f", "b.c", (3, 4), "{}");
-    let pending = live(INDEX);
-    g.settle();
-    assert_eq!(live(INDEX), single);
-    drop(g);
-    assert_eq!(live(INDEX), before);
-    assert!(
-        pending - single
-            > 4 * (size_of::<*const c_char>() + 2 * size_of::<i32>())
-    );
+    crate::store_fixture::isolated_store_test(|| {
+        let before = live(INDEX);
+        let g = Graph::new();
+        g.add(c"Function", "f", "p.f", "a.c", (1, 2), "{}");
+        let single = live(INDEX);
+        g.add(c"Function", "f", "p.f", "b.c", (3, 4), "{}");
+        let pending = live(INDEX);
+        g.settle();
+        assert_eq!(live(INDEX), single);
+        drop(g);
+        assert_eq!(live(INDEX), before);
+        assert!(
+            pending - single
+                > 4 * (size_of::<*const c_char>() + 2 * size_of::<i32>())
+        );
+    });
 }
 fn graphql(g: &Graph) -> String {
     let mut rows = ptr::null();
@@ -2773,47 +2788,49 @@ graphql(&g)
 }
 #[test]
 fn gbuf_graphql_operations_union_keeps_every_name() {
-    let usage = || (live(INDEX), live(STRING));
-    let before = usage();
-    let mut first = (0, 0);
-    let g = Graph::new();
-    let src = g.add(c"Function", "gen", "pkg.gen", "a.ts", (1, 2), "{}");
-    let tgt = g.add(
-        c"Route",
-        "Query.viewer",
-        "__graphql__Query.viewer",
-        "",
-        (0, 0),
-        "{}",
-    );
-    for i in 0..3000 {
-        let props = format!(
-            r#"{{"callee":"gql","operation":"Q{i:04}","operation_type":"query","field_path":"viewer","confidence":0.80,"operations":["Q{i:04}"]}}"#
+    crate::store_fixture::isolated_store_test(|| {
+        let usage = || (live(INDEX), live(STRING));
+        let before = usage();
+        let mut first = (0, 0);
+        let g = Graph::new();
+        let src = g.add(c"Function", "gen", "pkg.gen", "a.ts", (1, 2), "{}");
+        let tgt = g.add(
+            c"Route",
+            "Query.viewer",
+            "__graphql__Query.viewer",
+            "",
+            (0, 0),
+            "{}",
         );
-        g.link(src, tgt, c"GRAPHQL_CALLS", &props);
-        if i == 0 {
-            first = usage();
-        }
-        if i % 500 == 0 {
+        for i in 0..3000 {
+            let props = format!(
+                r#"{{"callee":"gql","operation":"Q{i:04}","operation_type":"query","field_path":"viewer","confidence":0.80,"operations":["Q{i:04}"]}}"#
+            );
             g.link(src, tgt, c"GRAPHQL_CALLS", &props);
+            if i == 0 {
+                first = usage();
+            }
+            if i % 500 == 0 {
+                g.link(src, tgt, c"GRAPHQL_CALLS", &props);
+            }
         }
-    }
-    let props = graphql(&g);
-    let doc: serde_json::Value = serde_json::from_str(&props).unwrap();
-    let ops = doc["operations"].as_array().unwrap();
-    assert_eq!(ops.len(), 3000);
-    for (i, op) in ops.iter().enumerate() {
-        assert_eq!(op, &format!("Q{i:04}"));
-    }
-    let current = usage();
-    drop(g);
-    assert_eq!(usage(), before);
-    assert_eq!(current.0, first.0);
-    assert!(
-        current.1
-            > first.1
-                + props.len()
-                + 1
-                + 3000 * (size_of::<*const c_char>() + 5)
-    );
+        let props = graphql(&g);
+        let doc: serde_json::Value = serde_json::from_str(&props).unwrap();
+        let ops = doc["operations"].as_array().unwrap();
+        assert_eq!(ops.len(), 3000);
+        for (i, op) in ops.iter().enumerate() {
+            assert_eq!(op, &format!("Q{i:04}"));
+        }
+        let current = usage();
+        drop(g);
+        assert_eq!(usage(), before);
+        assert_eq!(current.0, first.0);
+        assert!(
+            current.1
+                > first.1
+                    + props.len()
+                    + 1
+                    + 3000 * (size_of::<*const c_char>() + 5)
+        );
+    });
 }

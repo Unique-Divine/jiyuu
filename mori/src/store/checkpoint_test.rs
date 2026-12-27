@@ -214,39 +214,42 @@ fn dump_install_ignores_stale_wal_sidecar() {
 
 #[test]
 fn store_query_first_access_is_one_process_section() {
-    use std::thread;
-    unsafe extern "C" fn hold(ctx: Store) {
-        // SAFETY: The sender outlives the opener thread.
-        let tx = unsafe { &*ctx.cast::<mpsc::Sender<thread::Thread>>() };
-        if tx.send(thread::current()).is_ok() {
-            thread::park_timeout(Duration::from_secs(15));
+    crate::store_fixture::isolated_store_test(|| {
+        use std::thread;
+        unsafe extern "C" fn hold(ctx: Store) {
+            // SAFETY: The sender outlives the opener thread.
+            let tx = unsafe { &*ctx.cast::<mpsc::Sender<mpsc::Sender<()>>>() };
+            let (release, wait) = mpsc::channel();
+            if tx.send(release).is_ok() {
+                let _ = wait.recv_timeout(Duration::from_secs(15));
+            }
         }
-    }
-    let dir = TestDir::new("first-access");
-    let path = dir.path().join("g.db");
-    drop(TestStore::open(&path));
-    let (tx, rx) = mpsc::channel::<thread::Thread>();
-    seam::cbm_store_query_first_access_hook_for_testing(
-        Some(hold),
-        ptr::from_ref(&tx).cast_mut().cast(),
-    );
-    let opener = thread::spawn(move || drop(TestStore::query(&path)));
-    let inside = rx.recv_timeout(Duration::from_secs(10));
-    // SAFETY: Release the static mutex only if this thread acquired it.
-    let rc = unsafe {
-        let section = sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_APP1);
-        let rc = sqlite3_mutex_try(section);
-        if rc == SQLITE_OK {
-            sqlite3_mutex_leave(section);
+        let dir = TestDir::new("first-access");
+        let path = dir.path().join("g.db");
+        drop(TestStore::open(&path));
+        let (tx, rx) = mpsc::channel::<mpsc::Sender<()>>();
+        seam::cbm_store_query_first_access_hook_for_testing(
+            Some(hold),
+            ptr::from_ref(&tx).cast_mut().cast(),
+        );
+        let opener = thread::spawn(move || drop(TestStore::query(&path)));
+        let inside = rx.recv_timeout(Duration::from_secs(10));
+        // SAFETY: Release the static mutex only if this thread acquired it.
+        let rc = unsafe {
+            let section = sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_APP1);
+            let rc = sqlite3_mutex_try(section);
+            if rc == SQLITE_OK {
+                sqlite3_mutex_leave(section);
+            }
+            rc
+        };
+        if let Ok(release) = &inside {
+            let _ = release.send(());
         }
-        rc
-    };
-    if let Ok(thread) = &inside {
-        thread.unpark();
-    }
-    let result = opener.join();
-    seam::cbm_store_query_first_access_hook_for_testing(None, null_mut());
-    result.unwrap();
-    inside.unwrap();
-    assert_eq!(rc, SQLITE_BUSY);
+        let result = opener.join();
+        seam::cbm_store_query_first_access_hook_for_testing(None, null_mut());
+        result.unwrap();
+        inside.unwrap();
+        assert_eq!(rc, SQLITE_BUSY);
+    });
 }

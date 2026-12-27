@@ -54,3 +54,28 @@ impl Drop for TestStore {
         unsafe { handle::cbm_store_close(self.0) }
     }
 }
+
+// Run tests that change process-wide callbacks or measure allocator counters alone.
+pub(crate) fn isolated_store_test(test: impl FnOnce()) {
+    const CHILD: &str = "MORI_ISOLATED_STORE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        test();
+        return;
+    }
+    let dir = crate::settings::test_dir::TestDir::new("store-child");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            std::thread::current().name().unwrap(),
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("CBM_CACHE_DIR", dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{output:?}"
+    );
+}

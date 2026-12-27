@@ -409,6 +409,8 @@ fn search_rows(s: &TestStore, p: Params) -> Results {
     // SAFETY: Callers keep the filters live. Copy the result strings before freeing the output.
     unsafe {
         assert_eq!(cbm_store_search(s.0, &p, &mut out), 0);
+        assert!(out.count >= 0);
+        assert!(out.count == 0 || !out.rows.is_null());
         let rows = (0..out.count)
             .map(|i| {
                 let r = &*out.rows.add(i as usize);
@@ -783,6 +785,7 @@ fn store_schema_counts_ties_in_name_order() {
             assert_eq!(list.len as usize, want.len());
             for (i, expected) in want.iter().enumerate() {
                 let entry = &*list.items.add(i);
+                assert!(!entry.name.is_null());
                 assert_eq!((CStr::from_ptr(entry.name), entry.count), *expected);
             }
         };
@@ -837,6 +840,7 @@ fn store_dump_to_file() {
             api::find_node_by_qn(disk.0, PROJECT, n.qualified_name, &mut found),
             0
         );
+        assert!(!found.name.is_null());
         assert_eq!(CStr::from_ptr(found.name), c"Hello");
         cbm_node_free_fields(&mut found);
     }
@@ -1020,6 +1024,7 @@ fn chain() -> (TestStore, i64) {
 fn store_bfs_outbound() {
     let (s, a) = chain();
     let w = bfs(&s, a, c"outbound", &[c"CALLS"], 3, 100, false);
+    assert!(!w.0.root.name.is_null());
     // SAFETY: The traversal owns the root name.
     assert_eq!(unsafe { CStr::from_ptr(w.0.root.name) }, c"A");
     assert!(w.0.n >= 3);
@@ -1130,39 +1135,42 @@ fn store_bfs_trail_preserves_deeper_match_under_hub_budget() {
 }
 #[test]
 fn store_bfs_trail_warns_when_path_rows_are_truncated() {
-    static LOG: Mutex<String> = Mutex::new(String::new());
-    unsafe extern "C" fn capture(line: Text) {
-        // SAFETY: The logger lends a terminated line during the callback.
-        let line = unsafe { CStr::from_ptr(line) };
-        LOG.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_str(&line.to_string_lossy());
-    }
-    let s = project();
-    let ids: [i64; 18] = std::array::from_fn(|i| {
-        let name = format!("node-{i}");
-        node(&s, c"Function", &name, &name, Some(c"graph.c"))
-    });
-    for (i, &a) in ids.iter().enumerate() {
-        for &b in &ids[i + 1..] {
-            edge(&s, a, b, c"CALLS");
+    crate::store_fixture::isolated_store_test(|| {
+        static LOG: Mutex<String> = Mutex::new(String::new());
+        unsafe extern "C" fn capture(line: Text) {
+            // SAFETY: The logger lends a terminated line during the callback.
+            let line = unsafe { CStr::from_ptr(line) };
+            LOG.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_str(&line.to_string_lossy());
         }
-    }
-    // SAFETY: Callback uses static state throughout the traversal.
-    unsafe {
-        cbm_log_set_sink(Some(capture));
-    }
-    let w = bfs(&s, ids[0], c"outbound", &[c"CALLS"], 10, 5000, true);
-    // SAFETY: Clear the process-wide callback.
-    unsafe {
-        cbm_log_set_sink(None);
-    }
-    assert!(w.0.truncated);
-    let log = LOG.lock().unwrap();
-    assert!(
-        log.contains("cypher.trail_truncated") && log.contains("result=partial"),
-        "{log}"
-    );
+        let s = project();
+        let ids: [i64; 18] = std::array::from_fn(|i| {
+            let name = format!("node-{i}");
+            node(&s, c"Function", &name, &name, Some(c"graph.c"))
+        });
+        for (i, &a) in ids.iter().enumerate() {
+            for &b in &ids[i + 1..] {
+                edge(&s, a, b, c"CALLS");
+            }
+        }
+        // SAFETY: Callback uses static state throughout the traversal.
+        unsafe {
+            cbm_log_set_sink(Some(capture));
+        }
+        let w = bfs(&s, ids[0], c"outbound", &[c"CALLS"], 10, 5000, true);
+        // SAFETY: Clear the process-wide callback.
+        unsafe {
+            cbm_log_set_sink(None);
+        }
+        assert!(w.0.truncated);
+        let log = LOG.lock().unwrap();
+        assert!(
+            log.contains("cypher.trail_truncated")
+                && log.contains("result=partial"),
+            "{log}"
+        );
+    });
 }
 #[test]
 fn store_find_nodes_rejects_null_store_without_ub() {

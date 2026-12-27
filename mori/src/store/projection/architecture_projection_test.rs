@@ -1281,169 +1281,175 @@ fn usage() -> (usize, usize) {
 }
 #[test]
 fn projection_scratch_contributes_to_peak_and_unwinds() {
-    use crate::architecture_projection::{
-        Component, Edge as PartEdge, GroupRow, Node as PartNode, Partition,
-        mori_architecture_partition, mori_architecture_snapshot,
-    };
-    struct State {
-        partition: Partition,
-        polls: i32,
-        unexpected: bool,
-    }
-    unsafe extern "C" fn cancel(ctx: Store) -> bool {
-        // SAFETY: Snapshot invokes callbacks synchronously with the test state.
-        let s = unsafe {
-            &mut *std::ptr::addr_of_mut!((*ctx.cast::<State>()).polls)
+    crate::store_fixture::isolated_store_test(|| {
+        use crate::architecture_projection::{
+            Component, Edge as PartEdge, GroupRow, Node as PartNode, Partition,
+            mori_architecture_partition, mori_architecture_snapshot,
         };
-        *s += 1;
-        *s == 2
-    }
-    unsafe extern "C" fn unexpected(
-        ctx: Store,
-        _row: *const GroupRow,
-        _id: usize,
-        _label: usize,
-    ) -> bool {
-        // SAFETY: The caller retains the test state for this callback.
-        unsafe {
-            (*ctx.cast::<State>()).unexpected = true;
+        struct State {
+            partition: Partition,
+            polls: i32,
+            unexpected: bool,
         }
-        false
-    }
-    unsafe extern "C" fn run(ctx: Store) -> i32 {
-        // SAFETY: The partition borrows the test arrays for the entire snapshot.
-        unsafe {
-            mori_architecture_partition(
-                std::ptr::addr_of_mut!((*ctx.cast::<State>()).partition),
-                ctx,
-                cancel,
-                unexpected,
-            )
+        unsafe extern "C" fn cancel(ctx: Store) -> bool {
+            // SAFETY: Snapshot invokes callbacks synchronously with the test state.
+            let s = unsafe {
+                &mut *std::ptr::addr_of_mut!((*ctx.cast::<State>()).polls)
+            };
+            *s += 1;
+            *s == 2
         }
-    }
-    let g = Graph::new();
-    let mut nodes = [(c"projection.a", c"a.c"), (c"projection.b", c"b.c")].map(
-        |(qn, file)| PartNode {
-            qn: qn.as_ptr(),
-            file: file.as_ptr(),
-            label: c"Function".as_ptr(),
-            ..Default::default()
-        },
-    );
-    let edges: [PartEdge; 64] = std::array::from_fn(|_| PartEdge {
-        id: 0,
-        source: 0,
-        target: 1,
-        kind: 1,
+        unsafe extern "C" fn unexpected(
+            ctx: Store,
+            _row: *const GroupRow,
+            _id: usize,
+            _label: usize,
+        ) -> bool {
+            // SAFETY: The caller retains the test state for this callback.
+            unsafe {
+                (*ctx.cast::<State>()).unexpected = true;
+            }
+            false
+        }
+        unsafe extern "C" fn run(ctx: Store) -> i32 {
+            // SAFETY: The partition borrows the test arrays for the entire snapshot.
+            unsafe {
+                mori_architecture_partition(
+                    std::ptr::addr_of_mut!((*ctx.cast::<State>()).partition),
+                    ctx,
+                    cancel,
+                    unexpected,
+                )
+            }
+        }
+        let g = Graph::new();
+        let mut nodes = [(c"projection.a", c"a.c"), (c"projection.b", c"b.c")]
+            .map(|(qn, file)| PartNode {
+                qn: qn.as_ptr(),
+                file: file.as_ptr(),
+                label: c"Function".as_ptr(),
+                ..Default::default()
+            });
+        let edges: [PartEdge; 64] = std::array::from_fn(|_| PartEdge {
+            id: 0,
+            source: 0,
+            target: 1,
+            kind: 1,
+        });
+        let mut parts = [Component::default(); 2];
+        let mut state = State {
+            partition: Partition {
+                nodes: nodes.as_mut_ptr(),
+                edges: edges.as_ptr(),
+                components: parts.as_mut_ptr(),
+                node_count: 2,
+                edge_count: 64,
+                component_count: 0,
+                accounted: 0,
+                grouping_depth: 0,
+                relationship_edges: 0,
+                text_bytes: 0,
+                text_budget: 1024,
+            },
+            polls: 0,
+            unexpected: false,
+        };
+        let before = usage();
+        // SAFETY: Test owns all arrays and the database until the synchronous snapshot completes.
+        unsafe {
+            cbm_mem_class_reset_peaks();
+            assert_eq!(
+                mori_architecture_snapshot(
+                    api::get_db(g.raw()),
+                    std::ptr::from_mut(&mut state).cast(),
+                    cancel,
+                    run
+                ),
+                -1
+            );
+            assert_eq!(state.polls, 2);
+            assert!(!state.unexpected);
+            assert!(g.0.sql(|db| db.is_autocommit()));
+            assert!(
+                cbm_mem_class_peak_bytes(0)
+                    >= before.1 + 64 * 4 * size_of::<usize>()
+            );
+        }
+        assert_eq!(usage(), before);
     });
-    let mut parts = [Component::default(); 2];
-    let mut state = State {
-        partition: Partition {
-            nodes: nodes.as_mut_ptr(),
-            edges: edges.as_ptr(),
-            components: parts.as_mut_ptr(),
-            node_count: 2,
-            edge_count: 64,
-            component_count: 0,
-            accounted: 0,
-            grouping_depth: 0,
-            relationship_edges: 0,
-            text_bytes: 0,
-            text_budget: 1024,
-        },
-        polls: 0,
-        unexpected: false,
-    };
-    let before = usage();
-    // SAFETY: Test owns all arrays and the database until the synchronous snapshot completes.
-    unsafe {
-        cbm_mem_class_reset_peaks();
-        assert_eq!(
-            mori_architecture_snapshot(
-                api::get_db(g.raw()),
-                std::ptr::from_mut(&mut state).cast(),
-                cancel,
-                run
-            ),
-            -1
-        );
-        assert_eq!(state.polls, 2);
-        assert!(!state.unexpected);
-        assert!(g.0.sql(|db| db.is_autocommit()));
-        assert!(
-            cbm_mem_class_peak_bytes(0)
-                >= before.1 + 64 * 4 * size_of::<usize>()
-        );
-    }
-    assert_eq!(usage(), before);
 }
 #[test]
 fn projection_response_memory_returns_to_caller_baseline() {
-    let g = Graph::new();
-    g.node(c"File", "projection.a.c", "a.c", false);
-    let entry = g.function("projection.start", "a.c", true);
-    let target = g.function("projection.finish", "b.c", false);
-    g.calls(entry, target);
-    let before = usage();
-    for nodes in [0, 1] {
-        let out = g.run(
-            P,
-            Some(&Options {
-                entry,
-                evidence: true,
-                nodes,
-                ..Default::default()
-            }),
-            0,
-        );
-        // SAFETY: The response is still owned by this caller when measured.
-        unsafe {
-            assert_eq!(
-                usage(),
-                (before.0 + 1, before.1 + cbm_mem_usable_size(out.cast()))
+    crate::store_fixture::isolated_store_test(|| {
+        let g = Graph::new();
+        g.node(c"File", "projection.a.c", "a.c", false);
+        let entry = g.function("projection.start", "a.c", true);
+        let target = g.function("projection.finish", "b.c", false);
+        g.calls(entry, target);
+        let before = usage();
+        for nodes in [0, 1] {
+            let out = g.run(
+                P,
+                Some(&Options {
+                    entry,
+                    evidence: true,
+                    nodes,
+                    ..Default::default()
+                }),
+                0,
             );
-            cbm_free(0, out.cast());
+            // SAFETY: The response is still owned by this caller when measured.
+            unsafe {
+                assert_eq!(
+                    usage(),
+                    (before.0 + 1, before.1 + cbm_mem_usable_size(out.cast()))
+                );
+                cbm_free(0, out.cast());
+            }
+            assert_eq!(usage(), before);
         }
-        assert_eq!(usage(), before);
-    }
+    });
 }
 #[test]
 fn projection_completed_job_memory_returns_to_caller_baseline() {
-    use std::time::{Duration, Instant};
-    let dir = crate::settings::test_dir::TestDir::new("projection-job");
-    let g = Graph(TestStore::open(&dir.path().join("index.db")));
-    let root = CString::new(dir.path().as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: The root is live through project insertion.
-    assert_eq!(
-        unsafe { cbm_store_upsert_project(g.raw(), P, root.as_ptr()) },
-        0
-    );
-    g.function("projection.entry", "entry.c", true);
-    // SAFETY: The jobs own the worker until join. Responses and the sentinel are freed by this caller.
-    unsafe {
-        let sentinel = cbm_alloc(0, 64);
-        assert!(!sentinel.is_null());
-        let before = usage();
-        let jobs = cbm_architecture_jobs_new();
-        assert!(!jobs.is_null());
-        let request = || {
-            let out = cbm_architecture_jobs_request(jobs, g.raw(), P, 0);
-            assert!(!out.is_null());
-            decode(out)
-        };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let ready = loop {
-            let d = request();
-            if d["status"] != "pending" || Instant::now() >= deadline {
-                break d["status"] == "ready";
-            }
-            std::thread::yield_now();
-        };
-        let cached = ready && request()["status"] == "ready";
-        cbm_architecture_jobs_free(jobs);
-        let after = usage();
-        cbm_free(0, sentinel);
-        assert!(ready && cached);
-        assert_eq!(before, after);
-    }
+    crate::store_fixture::isolated_store_test(|| {
+        use std::time::{Duration, Instant};
+        let dir = crate::settings::test_dir::TestDir::new("projection-job");
+        let g = Graph(TestStore::open(&dir.path().join("index.db")));
+        let root =
+            CString::new(dir.path().as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: The root is live through project insertion.
+        assert_eq!(
+            unsafe { cbm_store_upsert_project(g.raw(), P, root.as_ptr()) },
+            0
+        );
+        g.function("projection.entry", "entry.c", true);
+        // SAFETY: The jobs own the worker until join. Responses and the sentinel are freed by this caller.
+        unsafe {
+            let sentinel = cbm_alloc(0, 64);
+            assert!(!sentinel.is_null());
+            let before = usage();
+            let jobs = cbm_architecture_jobs_new();
+            assert!(!jobs.is_null());
+            let request = || {
+                let out = cbm_architecture_jobs_request(jobs, g.raw(), P, 0);
+                assert!(!out.is_null());
+                decode(out)
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let ready = loop {
+                let d = request();
+                if d["status"] != "pending" || Instant::now() >= deadline {
+                    break d["status"] == "ready";
+                }
+                std::thread::yield_now();
+            };
+            let cached = ready && request()["status"] == "ready";
+            cbm_architecture_jobs_free(jobs);
+            let after = usage();
+            cbm_free(0, sentinel);
+            assert!(ready && cached);
+            assert_eq!(before, after);
+        }
+    });
 }

@@ -754,45 +754,51 @@ fn store_graph_digest_cancellation_large_blob_never_publishes_prefix() {
 
 #[test]
 fn store_graph_digest_concurrent_isolation_with_held_callback_gates() {
-    let control = |reverse| {
-        let p = Probe::default();
-        let out = measured(&fixture(reverse, reverse), &p, false);
-        assert!(p.calls.get() > 1);
-        (out, p.calls.get() / 2)
-    };
-    let (a, trip_a) = control(false);
-    let (b, trip_b) = control(true);
-    assert_ne!(a.sha256, b.sha256);
-    let worker = |reverse, trip, cancel| {
-        let (arrive, arrived) = mpsc::channel();
-        let (resume, wait) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let p = Probe {
-                trip,
-                cancel,
-                gate: Some((arrive, wait)),
-                ..Default::default()
-            };
-            measured(&fixture(reverse, reverse), &p, false)
-        });
-        (arrived, move || {
-            resume.send(()).unwrap();
-            handle.join().unwrap()
-        })
-    };
-    for cancel in [false, true] {
-        let (started_a, finish_a) = worker(false, trip_a, cancel);
-        let (started_b, finish_b) = worker(true, trip_b, false);
-        started_a.recv_timeout(Duration::from_secs(15)).unwrap();
-        started_b.recv_timeout(Duration::from_secs(15)).unwrap();
-        if cancel {
-            zero(&finish_a());
-            same(&finish_b(), &b);
-        } else {
-            same(&finish_b(), &b);
-            same(&finish_a(), &a);
+    // Keep each handle on its worker through the control and both overlaps.
+    // A leaked callback or scope from round one must affect round two.
+    std::thread::scope(|threads| {
+        let worker = |reverse: bool| {
+            let (arrive, arrived) = mpsc::channel();
+            let (resume, wait) = mpsc::channel();
+            let (send, results) = mpsc::channel();
+            threads.spawn(move || {
+                let store = fixture(reverse, reverse);
+                let control = Probe::default();
+                send.send(measured(&store, &control, false)).unwrap();
+                assert!(control.calls.get() > 1);
+                let mut probe = Probe {
+                    trip: control.calls.get() / 2,
+                    gate: Some((arrive, wait)),
+                    ..Default::default()
+                };
+                for cancel in [false, !reverse] {
+                    probe.calls.set(0);
+                    probe.cancel = cancel;
+                    send.send(measured(&store, &probe, false)).unwrap();
+                }
+            });
+            let timeout = Duration::from_secs(15);
+            let baseline = results.recv_timeout(timeout).unwrap();
+            (baseline, arrived, move || {
+                resume.send(()).unwrap();
+                results.recv_timeout(timeout).unwrap()
+            })
+        };
+        let (a, started_a, finish_a) = worker(false);
+        let (b, started_b, finish_b) = worker(true);
+        assert_ne!(a.sha256, b.sha256);
+        for cancel in [false, true] {
+            started_a.recv_timeout(Duration::from_secs(15)).unwrap();
+            started_b.recv_timeout(Duration::from_secs(15)).unwrap();
+            if cancel {
+                zero(&finish_a());
+                same(&finish_b(), &b);
+            } else {
+                same(&finish_b(), &b);
+                same(&finish_a(), &a);
+            }
         }
-    }
+    });
 }
 
 #[test]
