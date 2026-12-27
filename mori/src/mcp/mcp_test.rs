@@ -304,3 +304,6 @@ fn inner(reply: &str) -> Value {
 }
 #[path = "mutation_test.rs"]
 mod mutation_test;
+
+#[path = "cross_test.rs"]
+mod cross_test;
