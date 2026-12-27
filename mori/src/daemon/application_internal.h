@@ -10,11 +10,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* Read-only test diagnostic for a live session. The caller must serialize
- * this check with request, cancellation, and close callbacks. */
-bool cbm_daemon_application_session_retains_store_for_test(
-    const cbm_daemon_runtime_application_session_t *session);
-
 /* Fail exactly one physical index supervisor-thread admission before any
  * worker starts. This keeps the otherwise OS-dependent thread-create failure
  * path deterministic and verifies that its linked job reservation is rolled

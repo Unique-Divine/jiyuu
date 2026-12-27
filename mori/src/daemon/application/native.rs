@@ -117,7 +117,7 @@ pub(super) use crate::mcp_server::{
     Server as McpServer, cbm_mcp_server_cancel_active, cbm_mcp_server_free,
     cbm_mcp_server_new, cbm_mcp_server_release_pristine_memory_store,
     cbm_mcp_server_request_scope_begin, cbm_mcp_server_request_scope_end,
-    cbm_mcp_server_set_tool_profile, cbm_mcp_server_store,
+    cbm_mcp_server_set_tool_profile,
     dispatch::{cbm_mcp_handle_tool, cbm_mcp_server_handle},
     hooks::{
         WatchStatus, cbm_mcp_server_set_config,
