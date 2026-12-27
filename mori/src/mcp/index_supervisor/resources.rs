@@ -9,33 +9,8 @@ unsafe extern "C" {
     fn cbm_index_resource_name(resource: i32) -> Text;
 }
 
-#[cfg(any(test, feature = "native-engine-test-seams"))]
-pub(super) mod hooks {
-    use super::*;
-    type Clock = Option<unsafe extern "C" fn(Handle) -> u64>;
-    type Probe = Option<unsafe extern "C" fn(Handle, *mut u64, Handle) -> i32>;
-    pub(super) static HOOKS: Mutex<(Clock, Probe, usize)> =
-        Mutex::new((None, None, 0));
-    #[unsafe(no_mangle)]
-    pub(in crate::index_supervision::worker) extern "C" fn cbm_index_supervisor_set_resource_hooks_for_testing(
-        clock: Clock,
-        probe: Probe,
-        context: Handle,
-    ) {
-        *HOOKS.lock().unwrap_or_else(|e| e.into_inner()) =
-            (clock, probe, context as usize);
-    }
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_index_supervisor_reset_resource_hooks_for_testing() {
-        cbm_index_supervisor_set_resource_hooks_for_testing(
-            None,
-            None,
-            null_mut(),
-        );
-    }
-}
 pub(super) fn now() -> u64 {
-    #[cfg(any(test, feature = "native-engine-test-seams"))]
+    #[cfg(test)]
     if let (Some(clock), _, context) =
         *hooks::HOOKS.lock().unwrap_or_else(|e| e.into_inner())
     {
@@ -46,7 +21,7 @@ pub(super) fn now() -> u64 {
     unsafe { cbm_now_ms() }
 }
 fn rss(process: Handle, bytes: &mut u64) -> i32 {
-    #[cfg(any(test, feature = "native-engine-test-seams"))]
+    #[cfg(test)]
     if let (_, Some(probe), context) =
         *hooks::HOOKS.lock().unwrap_or_else(|e| e.into_inner())
     {
@@ -188,5 +163,22 @@ impl Limits {
             self.terminate(w, r, 4, elapsed, false);
         }
         failed
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod hooks {
+    use super::*;
+    type Clock = Option<unsafe extern "C" fn(Handle) -> u64>;
+    type Probe = Option<unsafe extern "C" fn(Handle, *mut u64, Handle) -> i32>;
+    pub(super) static HOOKS: Mutex<(Clock, Probe, usize)> =
+        Mutex::new((None, None, 0));
+    pub(crate) extern "C" fn cbm_index_supervisor_set_resource_hooks_for_testing(
+        clock: Clock,
+        probe: Probe,
+        context: Handle,
+    ) {
+        *HOOKS.lock().unwrap_or_else(|e| e.into_inner()) =
+            (clock, probe, context as usize);
     }
 }

@@ -36,7 +36,7 @@ macro_rules! log{
 mod arguments;
 mod files;
 pub(crate) mod native;
-mod resources;
+pub(crate) mod resources;
 pub(crate) mod role;
 use files::{Artifacts, claim};
 use resources::{Limits, now};

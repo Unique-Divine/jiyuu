@@ -662,3 +662,7 @@ pub(crate) fn run_worker(args: Text, response: &Path) {
     };
     fs::write(response, result).unwrap();
 }
+
+#[cfg(unix)]
+#[path = "index_limits_test.rs"]
+mod index_limits_test;

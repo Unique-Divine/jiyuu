@@ -39,14 +39,6 @@ const char *cbm_index_worker_argv_status_message(cbm_index_worker_argv_status_t 
 void cbm_index_supervisor_mark_host(void);
 int cbm_index_supervisor_spawn_count(void);
 int cbm_index_supervisor_spawn_st_count(void);
-typedef uint64_t (*cbm_index_supervisor_clock_fn)(void *context);
-typedef cbm_proc_tree_rss_status_t (*cbm_index_supervisor_rss_fn)(cbm_subprocess_t *process,
-                                                                  uint64_t *rss_bytes,
-                                                                  void *context);
-void cbm_index_supervisor_set_resource_hooks_for_testing(cbm_index_supervisor_clock_fn clock_fn,
-                                                         cbm_index_supervisor_rss_fn rss_fn,
-                                                         void *context);
-void cbm_index_supervisor_reset_resource_hooks_for_testing(void);
 typedef struct cbm_architecture_jobs cbm_architecture_jobs_t;
 cbm_architecture_jobs_t *cbm_architecture_jobs_new(void);
 void cbm_architecture_jobs_free(cbm_architecture_jobs_t *jobs);
