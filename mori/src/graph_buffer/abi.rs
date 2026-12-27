@@ -578,3 +578,7 @@ unsafe extern "C" fn cbm_gbuf_token_vectors(
         (*g).rows.tokens.items
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "graph_buffer_test.rs"]
+mod graph_buffer;
