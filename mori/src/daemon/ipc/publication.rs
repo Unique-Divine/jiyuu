@@ -20,7 +20,7 @@ use super::private_dir::{
 use super::sys::{self, Attempt, FileId, Level, Refused};
 use super::{SOCKET_RECORD_SIZE, SocketRecord, SocketRecordKind};
 
-/// `cbm_daemon_ipc_posix_publication_stage_t` in ipc_internal.h.
+/// Publication boundaries used by crash recovery tests.
 #[derive(Clone, Copy)]
 #[repr(i32)]
 pub(super) enum Stage {
@@ -37,15 +37,9 @@ pub(super) enum Stage {
 
 /// Lets a test stop the process at an exact publication step.
 fn reached(stage: Stage) {
-    #[cfg(any(
-        feature = "native-engine-test-seams",
-        all(test, feature = "c-backend")
-    ))]
+    #[cfg(all(test, feature = "c-backend"))]
     super::seams::publication_stage(stage);
-    #[cfg(not(any(
-        feature = "native-engine-test-seams",
-        all(test, feature = "c-backend")
-    )))]
+    #[cfg(not(all(test, feature = "c-backend")))]
     let _ = stage;
 }
 
@@ -313,10 +307,7 @@ fn publish_failure(errno: libc::c_int, name: &CStr) -> PublishFailure {
 }
 
 fn write_record(fd: &OwnedFd, bytes: &[u8]) -> bool {
-    #[cfg(any(
-        feature = "native-engine-test-seams",
-        all(test, feature = "c-backend")
-    ))]
+    #[cfg(all(test, feature = "c-backend"))]
     if super::seams::record_write_fails() {
         return false;
     }

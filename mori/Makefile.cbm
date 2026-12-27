@@ -753,8 +753,7 @@ TEST_MCP_SRCS = \
 
 TEST_DAEMON_SRCS = \
     tests/test_daemon_runtime.c \
-    tests/test_daemon_application.c \
-    tests/test_daemon_ipc.c
+    tests/test_daemon_application.c
 
 TEST_DISCOVER_SRCS = \
     tests/test_language.c \
@@ -1264,33 +1263,18 @@ test-repro: $(BUILD_DIR)/test-repro-runner
 # (parallel, worker_pool, pipeline), the filesystem watcher (watcher), the
 # diagnostics sampling (diagnostics), the MCP
 # server + mutation guard (mcp, mcp_mutation_guard), subprocess supervision
-# (subprocess), and the runnable daemon-coordination paths (daemon,
-# daemon_application). Was `mem slab_alloc parallel` — a keyhole that ran TSan
-# over no real threaded production code.
-#
-# NO EXCLUSIONS. A sanitizer covers the complete surface or it is asserting
-# coverage it does not have. The three suites once excluded here
-# (daemon_runtime, daemon_ipc, daemon_frontend) are back:
-#   daemon_ipc, daemon_frontend — the documented test-harness race and thread
-#     leaks no longer reproduce; both run clean under TSan.
-#   daemon_runtime — did NOT deadlock as documented. It reported a REAL
-#     production data race on the log sink (plain global function pointer,
-#     written by the configuring thread, read AND CALLED by connection
-#     workers), now fixed with atomics in log.c. Excluding the suite is what
-#     had hidden it.
+# (subprocess), daemon applications and daemon runtime. The other daemon
+# suites now run under nextest.
 TEST_TSAN_SUITES ?= mem slab_alloc parallel worker_pool watcher pipeline \
-                    diagnostics mcp mcp_mutation_guard subprocess daemon daemon_application \
-                    daemon_runtime daemon_ipc daemon_frontend
+                    diagnostics mcp mcp_mutation_guard subprocess daemon_application \
+                    daemon_runtime
 # halt_on_error: a race is a bug, stop at the first one.
 #
 # report_thread_leaks=0: this disables TSan's thread-HYGIENE check only —
 # RACE detection, the reason the lane exists, is completely unaffected. Some
 # daemon fixtures fork after the process has gone multi-threaded, and in the
 # forked child TSan sees the parent's finished threads as never-joined even
-# though the fixture joins them (test_daemon_frontend.c:726 joins the thread
-# reported at :698). It fires on macOS and not Linux, i.e. it tracks fork
-# semantics rather than anything about our code. The alternative was dropping
-# whole suites from the lane, which costs real race coverage; this costs none.
+# though the fixture joins them. Keep race detection enabled.
 TSAN_OPTIONS ?= halt_on_error=1:report_thread_leaks=0
 # A fixed concurrent envelope keeps TSan deterministic across developer hosts
 # and GitHub runners. Four workers still exercise real races without turning

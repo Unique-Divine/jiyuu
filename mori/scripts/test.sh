@@ -21,7 +21,7 @@ Modes:
   (default)      The venue leg. Clean build (scripts/clean.sh) + all suites +
                  all contract steps. This is the shape every gate runs.
   --suites LIST  ITERATION mode: comma- or space-separated suite names, e.g.
-                 --suites daemon,daemon_ipc. Rebuilds the test-runner
+                 --suites lock_registry,watcher. Rebuilds the test-runner
                  INCREMENTALLY (make dependency tracking, no clean) and runs
                  only those suites — seconds, not minutes. Skips the contract
                  steps and prod-binary guards; the full default run remains
@@ -64,9 +64,9 @@ Environment:
 
 Examples:
   scripts/test.sh                          # the full venue leg (what CI runs)
-  scripts/test.sh --suites daemon_ipc      # one suite, incremental, seconds
+  scripts/test.sh --suites lock_registry      # one suite, incremental, seconds
   scripts/test.sh --suites "arena hash_table" CC=clang CXX=clang++
-  scripts/test.sh SANITIZE= --suites daemon_ipc # plain build for trap debugging
+  scripts/test.sh SANITIZE= --suites lock_registry # plain build for trap debugging
 EOF
 }
 

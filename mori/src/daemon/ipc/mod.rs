@@ -20,10 +20,7 @@ mod native;
 mod private_dir;
 #[cfg(feature = "native-engine-abi")]
 mod publication;
-#[cfg(any(
-    feature = "native-engine-test-seams",
-    all(test, feature = "c-backend")
-))]
+#[cfg(all(test, feature = "c-backend"))]
 mod seams;
 #[cfg(feature = "native-engine-abi")]
 mod sys;
@@ -93,13 +90,13 @@ pub(crate) fn idle_endpoints(
 }
 
 #[cfg(all(test, feature = "c-backend"))]
-pub(crate) use seams::cbm_daemon_ipc_posix_record_write_failure_set_for_test as set_write_failure;
+pub(crate) use seams::set_write_failure;
 
 #[cfg(all(test, feature = "c-backend"))]
 pub(crate) unsafe fn fail_publication(endpoint: *mut std::ffi::c_void) {
     set_write_failure(libc::ENOSPC);
     // SAFETY: the test supplies an endpoint created by the IPC constructor.
-    let listener = seams::cbm_daemon_ipc_listen(unsafe {
+    let listener = native::cbm_daemon_ipc_listen(unsafe {
         endpoint.cast::<endpoint::Endpoint>().as_ref()
     });
     set_write_failure(0);

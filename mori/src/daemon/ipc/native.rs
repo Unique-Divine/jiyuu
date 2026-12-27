@@ -382,6 +382,28 @@ extern "C" fn cbm_daemon_ipc_local_transition_try_release(
 
 // Listener and connections.
 
+/// Takes every startup guard itself, then listens. Daemon hosts use
+/// `cbm_daemon_ipc_listen_reserved`.
+#[cfg(any(
+    feature = "native-engine-test-seams",
+    all(test, feature = "c-backend")
+))]
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn cbm_daemon_ipc_listen(
+    endpoint: Option<&Endpoint>,
+) -> Option<Box<Listener>> {
+    let endpoint = endpoint?;
+    // Released last, after everything below.
+    let startup = StartupLock::try_acquire(endpoint).ok()??;
+    startup.clean_stale(endpoint).ok()??;
+    let participant = ParticipantGuard::try_join(endpoint).ok()??;
+    let mut reservation =
+        Some(Box::new(LifetimeReservation::try_acquire(endpoint).ok()??));
+    let mut listener = publication::listen(Some(endpoint), &mut reservation)?;
+    listener.participant = Some(participant);
+    Some(Box::new(listener))
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn cbm_daemon_ipc_listen_reserved(
     endpoint: Option<&Endpoint>,
@@ -707,3 +729,31 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "endpoint_test.rs"]
+mod endpoint_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "transport_test.rs"]
+mod transport_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "transition_test.rs"]
+mod transition_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "process_test.rs"]
+mod process_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "recovery_test.rs"]
+mod recovery_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "private_test.rs"]
+mod private_test;
+
+#[cfg(all(test, feature = "c-backend", target_os = "macos"))]
+#[path = "acl_test.rs"]
+mod acl_test;
