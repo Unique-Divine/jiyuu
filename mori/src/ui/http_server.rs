@@ -1095,3 +1095,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "http_server_httpd_test.rs"]
+mod httpd;
