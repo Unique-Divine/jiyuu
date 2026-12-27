@@ -52,6 +52,8 @@ impl Workers {
 }
 
 enum Outcome {
+    DurationLimit,
+    Silent,
     Reply(CString),
     Crash,
 }
@@ -117,6 +119,26 @@ unsafe extern "C" fn poll(
                 Some(Outcome::Reply(reply)) => {
                     worker.result.response = reply.as_ptr().cast_mut()
                 }
+                Some(Outcome::Silent) => {
+                    worker.result.response_missing = true;
+                    for (slot, byte) in worker
+                        .result
+                        .last_phase
+                        .iter_mut()
+                        .zip(b"incremental.purge.progress")
+                    {
+                        *slot = c_char::from_ne_bytes([*byte]);
+                    }
+                }
+                Some(Outcome::DurationLimit) => {
+                    worker.result.outcome = 4;
+                    worker.result.exit_code = -1;
+                    worker.result.violation = Violation {
+                        resource: 4,
+                        observed: 7001,
+                        limit: 7000,
+                    };
+                }
                 Some(Outcome::Crash) => {
                     worker.result.outcome = OUTCOME_CRASH;
                     worker.result.exit_code = -1;
@@ -145,7 +167,7 @@ unsafe extern "C" fn log_path(ctx: Handle, _: Handle) -> *const c_char {
     unsafe { (*ctx.cast::<Workers>()).log.as_ptr() }
 }
 unsafe extern "C" fn destroy(ctx: Handle, handle: Handle) {
-    // SAFETY: balance the one allocation in start. Reply bytes are static.
+    // SAFETY: balance the one allocation in start. The result borrows static or worker-owned bytes.
     unsafe {
         (*ctx.cast::<Workers>())
             .destroys
@@ -337,3 +359,76 @@ fn worker_json() {
 
 #[path = "async_test.rs"]
 mod async_test;
+
+fn failed_worker(
+    id: u64,
+    outcome: Outcome,
+    extra: &str,
+    check: impl FnOnce(&str, &CStr),
+) {
+    isolated(|cache| {
+        let dir = TempDir::new();
+        let root = path_text(&dir.0);
+        let workers = Workers::new(cache);
+        let has_policy = matches!(outcome, Outcome::DurationLimit);
+        workers.script.lock().unwrap().push_back(outcome);
+        let settings = has_policy.then(|| Settings::new(cache, &[]));
+        let mut cfg = config();
+        if let Some(saved) = &settings {
+            cfg.config = saved.0;
+        }
+        workers.run(cfg, |app| {
+            let session = app.session(id, &root);
+            let args = CString::new(format!(
+                r#"{{"repo_path":"{}"{extra}}}"#,
+                root.to_str().unwrap()
+            ))
+            .unwrap();
+            let request = wire::encode_tool(c"index_repository", &args).unwrap();
+            let reply = session.send(&request, OK).unwrap();
+            check(std::str::from_utf8(&reply).unwrap(), &workers.log);
+        });
+        assert_eq!(workers.starts.lock().unwrap().len(), 1);
+        assert_eq!(workers.destroys.load(Ordering::Acquire), 1);
+    });
+}
+
+#[test]
+fn duration_limit() {
+    failed_worker(
+        4188,
+        Outcome::DurationLimit,
+        r#","name":"DaemonWorkerResourceFixture""#,
+        |reply, _| {
+            for part in [
+                "resource_limit_exceeded",
+                r#"\"stage\":\"worker\""#,
+                r#"\"resource\":\"duration_ms\""#,
+                r#"\"observed\":7001"#,
+                r#"\"limit\":7000"#,
+                r#"\"unit\":\"milliseconds\""#,
+            ] {
+                assert!(reply.contains(part), "{reply}");
+            }
+        },
+    );
+}
+
+#[test]
+fn missing_reply() {
+    failed_worker(1300, Outcome::Silent, "", |reply, log| {
+        assert!(reply.contains("without writing a response"));
+        assert!(reply.contains("incremental.purge.progress"));
+        assert!(reply.contains(log.to_str().unwrap()));
+        assert!(!reply.contains("indexed"));
+    });
+}
+
+#[test]
+fn over_budget() {
+    let response=cr#"{"content":[{"type":"text","text":"{\"project\":\"budget\",\"status\":\"error\",\"reason\":\"over_memory_budget\",\"previous_index\":\"preserved\"}"}],"isError":true}"#;
+    failed_worker(71, Outcome::Reply(response.to_owned()), "", |reply, _| {
+        assert!(reply.contains("over_memory_budget"));
+        assert!(reply.contains(r#""isError":true"#));
+    });
+}

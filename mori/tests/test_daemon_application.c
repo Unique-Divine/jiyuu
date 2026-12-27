@@ -314,15 +314,12 @@ static bool app_test_seed_project_db(const char *cache, const char *project, con
 
 enum { APP_FAKE_MAX_ATTEMPTS = 16 };
 enum { APP_FAKE_ARGS_CAP = 2048 };
-/* Scripted response slot: a CLEAN exit that wrote no response (#1300). */
-static const char APP_FAKE_NO_RESPONSE[] = "<no response>";
 
 typedef struct {
     atomic_int starts;
     atomic_int cancels;
     atomic_int destroys;
     atomic_bool allow_completion;
-    atomic_bool unsafe_clean;
     atomic_bool scripted;
     atomic_int hold_destroy_attempt;
     atomic_bool release_destroy;
@@ -331,8 +328,6 @@ typedef struct {
     cbm_project_lock_manager_t *project_locks;
     bool project_lock_busy_is_error;
     cbm_proc_outcome_t outcomes[APP_FAKE_MAX_ATTEMPTS];
-    cbm_index_resource_violation_t resource_violations[APP_FAKE_MAX_ATTEMPTS];
-    bool resource_probe_failures[APP_FAKE_MAX_ATTEMPTS];
     const char *responses[APP_FAKE_MAX_ATTEMPTS];
     const char *marker_payloads[APP_FAKE_MAX_ATTEMPTS];
     char marker_paths[APP_FAKE_MAX_ATTEMPTS][APP_TEST_PATH_CAP];
@@ -362,7 +357,6 @@ static void app_fake_worker_context_init(app_fake_worker_context_t *context) {
     atomic_init(&context->cancels, 0);
     atomic_init(&context->destroys, 0);
     atomic_init(&context->allow_completion, false);
-    atomic_init(&context->unsafe_clean, false);
     atomic_init(&context->scripted, false);
     atomic_init(&context->hold_destroy_attempt, -1);
     atomic_init(&context->release_destroy, false);
@@ -514,35 +508,20 @@ static cbm_index_worker_poll_t app_fake_worker_poll(void *opaque,
         worker->result.outcome = outcome;
         worker->result.exit_code = outcome == CBM_PROC_CLEAN ? 0 : -1;
         worker->result.tree_quiesced = true;
-        if (worker->attempt < APP_FAKE_MAX_ATTEMPTS) {
-            worker->result.resource_violation =
-                worker->context->resource_violations[worker->attempt];
-            worker->result.resource_probe_failed =
-                worker->context->resource_probe_failures[worker->attempt];
-        }
         const char *response =
             worker->attempt < APP_FAKE_MAX_ATTEMPTS && worker->context->responses[worker->attempt]
                 ? worker->context->responses[worker->attempt]
                 : "{\"content\":[{\"type\":\"text\",\"text\":\"{"
                   "\\\"status\\\":\\\"indexed\\\"}\"}]}";
-        bool silent = response == APP_FAKE_NO_RESPONSE;
         worker->result.response =
-            outcome == CBM_PROC_CLEAN && !silent ? cbm_strdup(response) : NULL;
-        if (silent) {
-            /* What the supervisor reports for a clean exit without a
-             * response (#1300). */
-            worker->result.response_missing = true;
-            (void)snprintf(worker->result.last_phase, sizeof(worker->result.last_phase), "%s",
-                           "incremental.purge.progress");
-        }
+            outcome == CBM_PROC_CLEAN ? cbm_strdup(response) : NULL;
         *result_out = &worker->result;
         return CBM_INDEX_WORKER_POLL_TERMINAL;
     }
     if (atomic_load(&worker->context->allow_completion)) {
         worker->result.outcome = CBM_PROC_CLEAN;
         worker->result.exit_code = 0;
-        worker->result.tree_quiesced = !atomic_load(&worker->context->unsafe_clean);
-        worker->result.supervision_failed = atomic_load(&worker->context->unsafe_clean);
+        worker->result.tree_quiesced = true;
         worker->result.response = cbm_strdup(
             "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"status\\\":\\\"indexed\\\"}\"}]}");
         *result_out = &worker->result;
@@ -1739,86 +1718,6 @@ TEST(daemon_application_permanent_workspace_release_still_ends_watch) {
 }
 
 
-TEST(daemon_application_worker_resource_failure_is_structured_and_not_retried) {
-    char *cache = th_mktempdir("cbm_app_worker_resource_cache");
-    cbm_config_t *stored_config = cache ? cbm_config_open(cache) : NULL;
-    app_fake_worker_context_t fake;
-    app_fake_worker_context_init(&fake);
-    atomic_store(&fake.scripted, true);
-    fake.outcomes[0] = CBM_PROC_KILLED;
-    fake.resource_violations[0] = (cbm_index_resource_violation_t){
-        .resource = CBM_INDEX_RESOURCE_DURATION_MS, .observed = 7001, .limit = 7000};
-    cbm_daemon_application_worker_ops_t worker_ops = {
-        .context = &fake,
-        .start = app_fake_worker_start,
-        .poll = app_fake_worker_poll,
-        .cancel = app_fake_worker_cancel,
-        .log_path = app_fake_worker_log_path,
-        .destroy = app_fake_worker_destroy,
-    };
-    cbm_daemon_application_config_t config = {
-        .config = stored_config,
-        .worker_ops = &worker_ops,
-    };
-    cbm_daemon_application_t *application =
-        stored_config ? cbm_daemon_application_new(&config) : NULL;
-    cbm_daemon_runtime_application_callbacks_t callbacks =
-        cbm_daemon_application_runtime_callbacks(application);
-    cbm_daemon_runtime_application_session_t *session = app_test_open(&callbacks, 4188);
-    char *root = th_mktempdir("cbm_app_worker_resource");
-    uint8_t *context = NULL;
-    uint32_t context_length = 0;
-    uint8_t *tool = NULL;
-    uint32_t tool_length = 0;
-    char args[APP_TEST_PATH_CAP + 96];
-    (void)snprintf(args, sizeof(args),
-                   "{\"repo_path\":\"%s\",\"name\":\"DaemonWorkerResourceFixture\"}",
-                   root ? root : "");
-    bool setup = cache && stored_config && application && session && root &&
-                 app_test_context_request(root, root, &context, &context_length) &&
-                 app_test_tool_request("index_repository", args, &tool, &tool_length);
-    uint8_t *response = NULL;
-    uint32_t response_length = 0;
-    if (setup) {
-        uint8_t *context_response = NULL;
-        uint32_t context_response_length = 0;
-        setup = app_test_request(&callbacks, session, context, context_length, &context_response,
-                                 &context_response_length) == CBM_DAEMON_RUNTIME_APPLICATION_OK;
-        free(context_response);
-    }
-    cbm_daemon_runtime_application_status_t status =
-        setup
-            ? app_test_request(&callbacks, session, tool, tool_length, &response, &response_length)
-            : CBM_DAEMON_RUNTIME_APPLICATION_TRANSPORT_ERROR;
-    bool structured = response && strstr((char *)response, "resource_limit_exceeded") &&
-                      strstr((char *)response, "\\\"stage\\\":\\\"worker\\\"") &&
-                      strstr((char *)response, "\\\"resource\\\":\\\"duration_ms\\\"") &&
-                      strstr((char *)response, "\\\"observed\\\":7001") &&
-                      strstr((char *)response, "\\\"limit\\\":7000") &&
-                      strstr((char *)response, "\\\"unit\\\":\\\"milliseconds\\\"");
-    if (session) {
-        callbacks.session_close(callbacks.context, session);
-    }
-    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-    int starts = atomic_load(&fake.starts);
-    int destroys = atomic_load(&fake.destroys);
-    cbm_daemon_application_free(application);
-    cbm_config_close(stored_config);
-    free(response);
-    free(context);
-    free(tool);
-    th_cleanup(root);
-    th_cleanup(cache);
-
-    ASSERT_TRUE(setup);
-    ASSERT_EQ(status, CBM_DAEMON_RUNTIME_APPLICATION_OK);
-    ASSERT_TRUE(structured);
-    ASSERT_EQ(starts, 1);
-    ASSERT_EQ(destroys, 1);
-    ASSERT_TRUE(stopped);
-    PASS();
-}
-
 /* #1818: the daemon.autoindex.skipped warning must name the effective limit,
  * like the MCP autoindex.skip event does (#1466). The warning is emitted on the
  * background-initialize thread, before the release increment of the
@@ -2675,76 +2574,6 @@ TEST(daemon_application_disconnect_before_request_callback_is_sticky) {
     ASSERT_TRUE(stopped);
 
     free(cancelled_response);
-    free(response);
-    free(context);
-    free(tool);
-    (void)cbm_rmdir(root);
-    PASS();
-}
-
-/* #1300: a worker that exits cleanly without a response must reach the
- * client as a named failure: said to be a clean exit with no response, with
- * the last phase it reached and the worker log to inspect — not the generic
- * "ended with clean" line. No recovery re-run for a worker that did not
- * crash. */
-TEST(daemon_application_clean_exit_without_response_is_named_failure_issue1300) {
-    app_fake_worker_context_t fake;
-    app_fake_worker_context_init(&fake);
-    atomic_store(&fake.scripted, true);
-    fake.outcomes[0] = CBM_PROC_CLEAN;
-    fake.responses[0] = APP_FAKE_NO_RESPONSE;
-    cbm_daemon_application_worker_ops_t worker_ops = {
-        .context = &fake,
-        .start = app_fake_worker_start,
-        .poll = app_fake_worker_poll,
-        .cancel = app_fake_worker_cancel,
-        .log_path = app_fake_worker_log_path,
-        .destroy = app_fake_worker_destroy,
-    };
-    cbm_daemon_application_config_t config = {.worker_ops = &worker_ops};
-    cbm_daemon_application_t *application = cbm_daemon_application_new(&config);
-    cbm_daemon_runtime_application_callbacks_t callbacks =
-        cbm_daemon_application_runtime_callbacks(application);
-    cbm_daemon_runtime_application_session_t *session = app_test_open(&callbacks, 1300);
-    char root[APP_TEST_PATH_CAP];
-    snprintf(root, sizeof(root), "%s/cbm-app-no-response-XXXXXX", cbm_tmpdir());
-    bool root_ok = cbm_mkdtemp(root) != NULL;
-    uint8_t *context = NULL;
-    uint32_t context_length = 0;
-    char args[APP_TEST_PATH_CAP + 32];
-    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", root);
-    uint8_t *tool = NULL;
-    uint32_t tool_length = 0;
-    bool setup = application && session && root_ok &&
-                 app_test_context_request(root, root, &context, &context_length) &&
-                 app_test_tool_request("index_repository", args, &tool, &tool_length);
-    uint8_t *response = NULL;
-    uint32_t response_length = 0;
-    setup = setup && app_test_request(&callbacks, session, context, context_length, &response,
-                                      &response_length) == CBM_DAEMON_RUNTIME_APPLICATION_OK;
-    free(response);
-    response = NULL;
-    response_length = 0;
-    cbm_daemon_runtime_application_status_t status =
-        setup
-            ? app_test_request(&callbacks, session, tool, tool_length, &response, &response_length)
-            : CBM_DAEMON_RUNTIME_APPLICATION_HANDLER_ERROR;
-    if (session) {
-        callbacks.session_close(callbacks.context, session);
-    }
-    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-    cbm_daemon_application_free(application);
-
-    const char *text = response ? (const char *)response : "";
-    ASSERT_TRUE(setup);
-    ASSERT_EQ(status, CBM_DAEMON_RUNTIME_APPLICATION_OK);
-    ASSERT_TRUE(strstr(text, "without writing a response") != NULL);
-    ASSERT_TRUE(strstr(text, "incremental.purge.progress") != NULL);
-    ASSERT_TRUE(strstr(text, "/tmp/cbm-fake-worker.log") != NULL);
-    ASSERT_TRUE(strstr(text, "indexed") == NULL);
-    ASSERT_EQ(atomic_load(&fake.starts), 1);
-    ASSERT_TRUE(stopped);
-
     free(response);
     free(context);
     free(tool);
@@ -5620,83 +5449,6 @@ TEST(daemon_application_worker_slice_leaves_room_for_graph_cache) {
     PASS();
 }
 
-/* Decision A (#1997 #832): the over-budget verdict travels as a CLEAN worker
- * exit carrying an error response. The daemon passes that response through
- * verbatim on the first attempt — no crash/hang recovery loop, no quarantine
- * of innocent files — because a healthy process reported an honest failure. */
-TEST(daemon_application_over_budget_response_passes_through_without_recovery) {
-    static const char over_budget_response[] =
-        "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"project\\\":\\\"budget\\\","
-        "\\\"status\\\":\\\"error\\\",\\\"reason\\\":\\\"over_memory_budget\\\","
-        "\\\"previous_index\\\":\\\"preserved\\\"}\"}],\"isError\":true}";
-    app_fake_worker_context_t fake;
-    app_fake_worker_context_init(&fake);
-    atomic_store(&fake.scripted, true);
-    fake.outcomes[0] = CBM_PROC_CLEAN;
-    fake.responses[0] = over_budget_response;
-    fake.outcomes[1] = CBM_PROC_CLEAN; /* a second start would be the recovery loop */
-    cbm_daemon_application_worker_ops_t worker_ops = {
-        .context = &fake,
-        .start = app_fake_worker_start,
-        .poll = app_fake_worker_poll,
-        .cancel = app_fake_worker_cancel,
-        .log_path = app_fake_worker_log_path,
-        .destroy = app_fake_worker_destroy,
-    };
-    cbm_daemon_application_config_t config = {.worker_ops = &worker_ops};
-    cbm_daemon_application_t *application = cbm_daemon_application_new(&config);
-    cbm_daemon_runtime_application_callbacks_t callbacks =
-        cbm_daemon_application_runtime_callbacks(application);
-    cbm_daemon_runtime_application_session_t *session =
-        application ? app_test_open(&callbacks, 71) : NULL;
-    char root[APP_TEST_PATH_CAP];
-    snprintf(root, sizeof(root), "%s/cbm-app-over-budget-XXXXXX", cbm_tmpdir());
-    bool root_ok = cbm_mkdtemp(root) != NULL;
-    uint8_t *context = NULL;
-    uint32_t context_length = 0;
-    char args[APP_TEST_PATH_CAP + 32];
-    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", root);
-    uint8_t *tool = NULL;
-    uint32_t tool_length = 0;
-    bool setup = application && session && root_ok &&
-                 app_test_context_request(root, root, &context, &context_length) &&
-                 app_test_tool_request("index_repository", args, &tool, &tool_length);
-    uint8_t *response = NULL;
-    uint32_t response_length = 0;
-    if (setup) {
-        setup = app_test_request(&callbacks, session, context, context_length, &response,
-                                 &response_length) == CBM_DAEMON_RUNTIME_APPLICATION_OK;
-        free(response);
-        response = NULL;
-        response_length = 0;
-    }
-    cbm_daemon_runtime_application_status_t status =
-        setup
-            ? app_test_request(&callbacks, session, tool, tool_length, &response, &response_length)
-            : CBM_DAEMON_RUNTIME_APPLICATION_HANDLER_ERROR;
-    bool passed_through = response && response_length > 0 &&
-                          strstr((char *)response, "over_memory_budget") != NULL &&
-                          strstr((char *)response, "\"isError\":true") != NULL;
-    free(response);
-    free(context);
-    free(tool);
-    if (session) {
-        callbacks.session_cancel(callbacks.context, session);
-        callbacks.session_close(callbacks.context, session);
-    }
-    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-    cbm_daemon_application_free(application);
-    (void)cbm_rmdir(root);
-
-    ASSERT_TRUE(setup);
-    ASSERT_EQ(status, CBM_DAEMON_RUNTIME_APPLICATION_OK);
-    ASSERT_TRUE(passed_through);
-    ASSERT_EQ(atomic_load(&fake.starts), 1);
-    ASSERT_EQ(atomic_load(&fake.destroys), 1);
-    ASSERT_TRUE(stopped);
-    PASS();
-}
-
 /* RED on the former void destruction contract: free could retain an
  * application with live owners, but the daemon host had no way to observe that
  * refusal and freed the application's borrowed dependencies anyway. */
@@ -5729,7 +5481,6 @@ SUITE(daemon_application) {
     RUN_TEST(daemon_application_sensitive_root_blocks_watch_but_preserves_controls);
     RUN_TEST(daemon_application_permanent_workspace_release_still_ends_watch);
     RUN_TEST(daemon_application_ui_index_accepts_non_ascii_directory);
-    RUN_TEST(daemon_application_worker_resource_failure_is_structured_and_not_retried);
     RUN_TEST(daemon_application_auto_index_honors_tracked_file_limit);
     RUN_TEST(daemon_application_auto_index_admits_linked_worktree_by_default);
     RUN_TEST(daemon_application_auto_index_skips_ignored_worktree_before_count);
@@ -5783,7 +5534,5 @@ SUITE(daemon_application) {
     RUN_TEST(daemon_application_default_limit_admits_four_and_rejects_fifth);
     RUN_TEST(daemon_application_worker_slice_is_aggregate_over_active_jobs);
     RUN_TEST(daemon_application_worker_slice_leaves_room_for_graph_cache);
-    RUN_TEST(daemon_application_over_budget_response_passes_through_without_recovery);
     RUN_TEST(daemon_application_free_reports_retained_live_ownership);
-    RUN_TEST(daemon_application_clean_exit_without_response_is_named_failure_issue1300);
 }
