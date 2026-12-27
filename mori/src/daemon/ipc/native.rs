@@ -672,4 +672,38 @@ mod tests {
         };
         assert_eq!(frame, expected);
     }
+
+    #[test]
+    fn frame_header_rejects_wrong_protocol_and_oversize() {
+        let mut header = [0; FRAME_HEADER_SIZE];
+        let mut frame = NativeFrame {
+            kind: 0,
+            flags: 0,
+            length: 0,
+        };
+        let request = FrameKind::Request as c_int;
+        // SAFETY: header and frame are complete objects, or the output is null.
+        unsafe {
+            assert!(cbm_daemon_frame_header_encode(
+                &mut header,
+                request,
+                0,
+                1234
+            ));
+            assert!(cbm_daemon_frame_header_decode(&header, &mut frame));
+            assert_eq!(
+                (frame.kind, frame.flags, frame.length),
+                (request, 0, 1234)
+            );
+            header[4] += 1;
+            assert!(!cbm_daemon_frame_header_decode(&header, &mut frame));
+            assert!(!cbm_daemon_frame_header_decode(&header, ptr::null_mut()));
+            assert!(!cbm_daemon_frame_header_encode(
+                &mut header,
+                request,
+                0,
+                MAX_FRAME_PAYLOAD + 1
+            ));
+        }
+    }
 }

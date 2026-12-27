@@ -185,3 +185,7 @@ mod tests {
         assert_eq!(state.connect(), None);
     }
 }
+
+#[cfg(test)]
+#[path = "coordinator_test.rs"]
+mod coordinator_test;
