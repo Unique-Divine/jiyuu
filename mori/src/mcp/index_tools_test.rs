@@ -197,7 +197,7 @@ fn docs(repo: &Path) {
     fs::write(repo.join("README.md"),"# Mail configuration\n\nThe mail config file is parsed by ParseMailConfig, which loads the mail config from disk and validates the mail config fields before anything reads them. Missing fields fail the validation, and the parsed mail config can be written back to disk afterwards.\n").unwrap();
 }
 
-struct Settings(*mut Config);
+pub(super) struct Settings(pub(super) *mut Config);
 impl Drop for Settings {
     fn drop(&mut self) {
         // SAFETY: the server borrowing these settings has been dropped.
