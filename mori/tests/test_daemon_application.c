@@ -210,10 +210,6 @@ typedef struct {
     atomic_bool release_destroy;
     cbm_proc_outcome_t outcomes[APP_FAKE_MAX_ATTEMPTS];
     const char *responses[APP_FAKE_MAX_ATTEMPTS];
-    const char *marker_payloads[APP_FAKE_MAX_ATTEMPTS];
-    char marker_paths[APP_FAKE_MAX_ATTEMPTS][APP_TEST_PATH_CAP];
-    char quarantine_paths[APP_FAKE_MAX_ATTEMPTS][APP_TEST_PATH_CAP];
-    char quarantine_seen[APP_FAKE_MAX_ATTEMPTS][APP_TEST_PATH_CAP];
     char args_json[APP_FAKE_MAX_ATTEMPTS][APP_FAKE_ARGS_CAP];
     /* `starts` is incremented before the slot is filled, so waiting on it says
      * a worker began, not that its arguments are readable. Each slot publishes
@@ -240,19 +236,6 @@ static void app_fake_worker_context_init(app_fake_worker_context_t *context) {
     atomic_init(&context->release_destroy, false);
 }
 
-static void app_fake_worker_read_file(const char *path, char *out, size_t out_size) {
-    if (!path || !path[0] || !out || out_size == 0) {
-        return;
-    }
-    FILE *file = cbm_fopen(path, "rb");
-    if (!file) {
-        return;
-    }
-    size_t read = fread(out, 1, out_size - 1U, file);
-    out[read] = '\0';
-    (void)fclose(file);
-}
-
 static int app_fake_worker_start(void *opaque, const char *args_json, size_t memory_budget_bytes,
                                  const char *marker_file, const char *quarantine_file,
                                  uint64_t duration_origin_ms,
@@ -273,24 +256,6 @@ static int app_fake_worker_start(void *opaque, const char *args_json, size_t mem
         atomic_store(&context->args_captured[worker->attempt], true);
         context->background_requests[worker->attempt] =
             cbm_mcp_get_bool_arg(args_json, "_cbm_background");
-        if (marker_file) {
-            (void)snprintf(context->marker_paths[worker->attempt], APP_TEST_PATH_CAP, "%s",
-                           marker_file);
-        }
-        if (quarantine_file) {
-            (void)snprintf(context->quarantine_paths[worker->attempt], APP_TEST_PATH_CAP, "%s",
-                           quarantine_file);
-            app_fake_worker_read_file(quarantine_file, context->quarantine_seen[worker->attempt],
-                                      sizeof(context->quarantine_seen[worker->attempt]));
-        }
-        const char *payload = context->marker_payloads[worker->attempt];
-        if (marker_file && payload) {
-            FILE *marker = cbm_fopen(marker_file, "ab");
-            if (marker) {
-                (void)fputs(payload, marker);
-                (void)fclose(marker);
-            }
-        }
     }
     *worker_out = worker;
     return 0;
@@ -3360,180 +3325,6 @@ TEST(daemon_application_cancels_mutation_wait_without_cancelling_shared_job) {
     PASS();
 }
 
-TEST(daemon_application_recovers_with_unique_per_job_quarantine_files) {
-    const char *old_restarts = getenv("CBM_INDEX_MAX_RESTARTS");
-    char *saved_restarts = old_restarts ? cbm_strdup(old_restarts) : NULL;
-    bool saved_ok = !old_restarts || saved_restarts;
-    const char *old_cache = getenv("CBM_CACHE_DIR");
-    bool had_cache = old_cache != NULL;
-    char *saved_cache = old_cache ? cbm_strdup(old_cache) : NULL;
-    bool saved_cache_ok = !had_cache || saved_cache;
-    app_fake_worker_context_t fake;
-    app_fake_worker_context_init(&fake);
-    atomic_store(&fake.scripted, true);
-    for (int base = 0; base <= 4; base += 4) {
-        fake.outcomes[base] = CBM_PROC_CRASH;
-        fake.outcomes[base + 1] = CBM_PROC_CRASH;
-        fake.outcomes[base + 2] = CBM_PROC_CRASH;
-        fake.outcomes[base + 3] = CBM_PROC_CLEAN;
-        fake.marker_payloads[base + 1] = "S crashing.c\n";
-        fake.marker_payloads[base + 2] = "S crashing.c\n";
-    }
-    cbm_daemon_application_worker_ops_t worker_ops = {
-        .context = &fake,
-        .start = app_fake_worker_start,
-        .poll = app_fake_worker_poll,
-        .cancel = app_fake_worker_cancel,
-        .log_path = app_fake_worker_log_path,
-        .destroy = app_fake_worker_destroy,
-    };
-    cbm_daemon_application_config_t config = {.worker_ops = &worker_ops};
-    cbm_daemon_application_t *application = cbm_daemon_application_new(&config);
-    char root[APP_TEST_PATH_CAP];
-    char cache[APP_TEST_PATH_CAP];
-    snprintf(root, sizeof(root), "%s/cbm-app-recovery-XXXXXX", cbm_tmpdir());
-    snprintf(cache, sizeof(cache), "%s/cbm-app-recovery-cache-XXXXXX", cbm_tmpdir());
-    bool root_ok = cbm_mkdtemp(root) != NULL;
-    bool cache_ok = cbm_mkdtemp(cache) != NULL;
-    bool env_ok = saved_ok && saved_cache_ok && cache_ok &&
-                  cbm_setenv("CBM_INDEX_MAX_RESTARTS", "3", 1) == 0 &&
-                  cbm_setenv("CBM_CACHE_DIR", cache, 1) == 0;
-
-    int first = application && root_ok && env_ok
-                    ? cbm_daemon_application_index(application, "recovery-one", root)
-                    : -1;
-    int second = application && root_ok && env_ok
-                     ? cbm_daemon_application_index(application, "recovery-two", root)
-                     : -1;
-    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-    bool first_marker_removed = !cbm_file_exists(fake.marker_paths[1]);
-    bool first_quarantine_removed = !cbm_file_exists(fake.quarantine_paths[1]);
-    bool second_marker_removed = !cbm_file_exists(fake.marker_paths[5]);
-    bool second_quarantine_removed = !cbm_file_exists(fake.quarantine_paths[5]);
-    cbm_daemon_application_free(application);
-    if (saved_restarts) {
-        (void)cbm_setenv("CBM_INDEX_MAX_RESTARTS", saved_restarts, 1);
-    } else if (!old_restarts) {
-        (void)cbm_unsetenv("CBM_INDEX_MAX_RESTARTS");
-    }
-    free(saved_restarts);
-    if (saved_cache) {
-        (void)cbm_setenv("CBM_CACHE_DIR", saved_cache, 1);
-    } else if (!had_cache) {
-        (void)cbm_unsetenv("CBM_CACHE_DIR");
-    }
-    free(saved_cache);
-
-    ASSERT_TRUE(env_ok);
-    ASSERT_TRUE(root_ok);
-    ASSERT_TRUE(cache_ok);
-    ASSERT_EQ(first, 0);
-    ASSERT_EQ(second, 0);
-    ASSERT_TRUE(stopped);
-    ASSERT_EQ(atomic_load(&fake.starts), 8);
-    ASSERT_EQ(atomic_load(&fake.destroys), 8);
-    ASSERT_STR_EQ(fake.marker_paths[0], "");
-    ASSERT_STR_EQ(fake.quarantine_paths[0], "");
-    ASSERT_TRUE(fake.marker_paths[1][0] != '\0');
-    ASSERT_TRUE(fake.quarantine_paths[1][0] != '\0');
-    ASSERT_STR_EQ(fake.marker_paths[1], fake.marker_paths[2]);
-    ASSERT_STR_EQ(fake.marker_paths[2], fake.marker_paths[3]);
-    ASSERT_STR_EQ(fake.quarantine_paths[1], fake.quarantine_paths[3]);
-    ASSERT_STR_NEQ(fake.marker_paths[1], fake.quarantine_paths[1]);
-    ASSERT_STR_NEQ(fake.marker_paths[1], fake.marker_paths[5]);
-    ASSERT_STR_NEQ(fake.quarantine_paths[1], fake.quarantine_paths[5]);
-    ASSERT_TRUE(strstr(fake.quarantine_seen[3], "crashing.c\tcrash\n") != NULL);
-    ASSERT_TRUE(strstr(fake.quarantine_seen[7], "crashing.c\tcrash\n") != NULL);
-    ASSERT_TRUE(first_marker_removed);
-    ASSERT_TRUE(first_quarantine_removed);
-    ASSERT_TRUE(second_marker_removed);
-    ASSERT_TRUE(second_quarantine_removed);
-
-    (void)cbm_rmdir(root);
-    char logs[APP_TEST_PATH_CAP];
-    snprintf(logs, sizeof(logs), "%s/logs", cache);
-    ASSERT_TRUE(strstr(fake.marker_paths[1], logs) == fake.marker_paths[1]);
-    ASSERT_TRUE(strstr(fake.quarantine_paths[1], logs) == fake.quarantine_paths[1]);
-    (void)cbm_rmdir(logs);
-    (void)cbm_rmdir(cache);
-    PASS();
-}
-
-TEST(daemon_application_cancellation_between_recovery_attempts_stops_retry) {
-    app_fake_worker_context_t fake;
-    app_fake_worker_context_init(&fake);
-    atomic_store(&fake.scripted, true);
-    atomic_store(&fake.hold_destroy_attempt, 0);
-    fake.outcomes[0] = CBM_PROC_CRASH;
-    cbm_daemon_application_worker_ops_t worker_ops = {
-        .context = &fake,
-        .start = app_fake_worker_start,
-        .poll = app_fake_worker_poll,
-        .cancel = app_fake_worker_cancel,
-        .log_path = app_fake_worker_log_path,
-        .destroy = app_fake_worker_destroy,
-    };
-    cbm_daemon_application_config_t config = {.worker_ops = &worker_ops};
-    cbm_daemon_application_t *application = cbm_daemon_application_new(&config);
-    cbm_daemon_runtime_application_callbacks_t callbacks =
-        cbm_daemon_application_runtime_callbacks(application);
-    cbm_daemon_runtime_application_session_t *session = app_test_open(&callbacks, 41);
-    char root[APP_TEST_PATH_CAP];
-    snprintf(root, sizeof(root), "%s/cbm-app-retry-cancel-XXXXXX", cbm_tmpdir());
-    bool root_ok = cbm_mkdtemp(root) != NULL;
-    uint8_t *context = NULL;
-    uint32_t context_length = 0;
-    char args[APP_TEST_PATH_CAP + 32];
-    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", root);
-    uint8_t *tool = NULL;
-    uint32_t tool_length = 0;
-    bool setup = application && session && root_ok &&
-                 app_test_context_request(root, root, &context, &context_length) &&
-                 app_test_tool_request("index_repository", args, &tool, &tool_length);
-    uint8_t *empty = NULL;
-    uint32_t empty_length = 0;
-    if (setup) {
-        setup = app_test_request(&callbacks, session, context, context_length, &empty,
-                                 &empty_length) == CBM_DAEMON_RUNTIME_APPLICATION_OK;
-    }
-    free(empty);
-    app_request_thread_t request = {
-        .callbacks = callbacks,
-        .session = session,
-        .request = tool,
-        .request_length = tool_length,
-    };
-    cbm_thread_t thread;
-    bool started = setup && cbm_thread_create(&thread, 0, app_request_thread, &request) == 0;
-    bool between_attempts = started && app_wait_for_atomic_int(&fake.destroys, 1);
-    if (between_attempts) {
-        callbacks.session_cancel(callbacks.context, session);
-    }
-    atomic_store(&fake.release_destroy, true);
-    if (started) {
-        (void)cbm_thread_join(&thread);
-    }
-    callbacks.session_close(callbacks.context, session);
-    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-    cbm_daemon_application_free(application);
-
-    ASSERT_TRUE(setup);
-    ASSERT_TRUE(started);
-    ASSERT_TRUE(between_attempts);
-    ASSERT_TRUE(stopped);
-    ASSERT_EQ(atomic_load(&fake.starts), 1);
-    ASSERT_EQ(atomic_load(&fake.destroys), 1);
-    ASSERT_EQ(request.status, CBM_DAEMON_RUNTIME_APPLICATION_CANCELLED);
-    ASSERT_NULL(request.response);
-    ASSERT_EQ(request.response_length, 0);
-
-    free(request.response);
-    free(context);
-    free(tool);
-    (void)cbm_rmdir(root);
-    PASS();
-}
-
 SUITE(daemon_application) {
     RUN_TEST(daemon_application_initialize_coalesces_auto_index_for_full_sessions);
     RUN_TEST(daemon_application_sensitive_root_blocks_auto_index_but_preserves_controls);
@@ -3569,6 +3360,4 @@ SUITE(daemon_application) {
     RUN_TEST(daemon_application_retries_own_reverse_snapshot_after_noop);
     RUN_TEST(daemon_application_follows_up_on_an_index_whose_inputs_moved);
     RUN_TEST(daemon_application_cancels_mutation_wait_without_cancelling_shared_job);
-    RUN_TEST(daemon_application_recovers_with_unique_per_job_quarantine_files);
-    RUN_TEST(daemon_application_cancellation_between_recovery_attempts_stops_retry);
 }

@@ -9,6 +9,7 @@ unsafe extern "C" {
 }
 
 struct Workers {
+    recovery: Option<Recovery>,
     lock_manager: Handle,
     attempts: AtomicI32,
     acquired: AtomicI32,
@@ -35,6 +36,7 @@ impl Workers {
             attempts: AtomicI32::new(0),
             acquired: AtomicI32::new(0),
             fail_busy: false,
+            recovery: None,
             starts: Mutex::default(),
             destroys: AtomicI32::new(0),
             cancels: AtomicI32::new(0),
@@ -84,8 +86,8 @@ unsafe extern "C" fn start(
     ctx: Handle,
     args: *const c_char,
     budget: usize,
-    _marker: *const c_char,
-    _quarantine: *const c_char,
+    marker: *const c_char,
+    quarantine: *const c_char,
     _origin: u64,
     out: *mut Handle,
 ) -> c_int {
@@ -104,6 +106,11 @@ unsafe extern "C" fn start(
                 .unwrap();
             Some(CString::new(project(&CString::new(name).unwrap())).unwrap())
         };
+        if let Some(capture) = &workers.recovery
+            && capture.capture(borrow(marker), borrow(quarantine)).is_err()
+        {
+            return -1;
+        }
         workers.budgets.lock().unwrap().push(budget);
         workers
             .starts
@@ -485,4 +492,35 @@ fn over_budget() {
         assert!(reply.contains("over_memory_budget"));
         assert!(reply.contains(r#""isError":true"#));
     });
+}
+use std::{fs, io::Write, path::PathBuf};
+
+#[derive(Default)]
+struct Recovery {
+    files: Mutex<Vec<(PathBuf, PathBuf, String)>>,
+}
+
+impl Recovery {
+    fn capture(
+        &self,
+        marker: Option<&CStr>,
+        quarantine: Option<&CStr>,
+    ) -> std::io::Result<()> {
+        let path = |name: Option<&CStr>| {
+            PathBuf::from(name.unwrap_or_default().to_str().unwrap())
+        };
+        let marker = path(marker);
+        let quarantine = path(quarantine);
+        let seen = fs::read_to_string(&quarantine).unwrap_or_default();
+        let mut attempts = self.files.lock().unwrap();
+        if matches!(attempts.len(), 1 | 2 | 5 | 6) {
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&marker)?;
+            file.write_all(b"S crashing.c\n")?;
+        }
+        attempts.push((marker, quarantine, seen));
+        Ok(())
+    }
 }

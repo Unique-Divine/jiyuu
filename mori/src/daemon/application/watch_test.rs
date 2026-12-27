@@ -237,7 +237,7 @@ fn tree_status() {
 
 #[test]
 fn live_watch_teardown() {
-    run_isolated(true, |cache| {
+    run_isolated(Some(("CBM_WATCHER_PRUNE_GRACE_S", "0")), |cache| {
         let dir = TempDir::new();
         let folder = dir.0.join("root");
         fs::create_dir(&folder).unwrap();
@@ -279,7 +279,7 @@ fn live_watch_teardown() {
 #[test]
 fn watch_after_prune() {
     use std::os::unix::fs::DirBuilderExt;
-    run_isolated(true, |cache| {
+    run_isolated(Some(("CBM_WATCHER_PRUNE_GRACE_S", "0")), |cache| {
         let dir = TempDir::new();
         let folder = dir.0.join("root");
         fs::create_dir(&folder).unwrap();
