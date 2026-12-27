@@ -291,3 +291,87 @@ fn cancel_lock_wait() {
         counts(w, 1, 1);
     });
 }
+
+fn adr_wait(cancel: bool) {
+    isolated(|cache| {
+        let dir = TempDir::new();
+        let root = path_text(&dir.0);
+        let name = project(&root);
+        if !cancel {
+            watch_test::seed_project(cache, &root, &name);
+        }
+        let workers = Workers::new(cache);
+        workers.complete.store(false, Ordering::Release);
+        workers.run(config(), |app| {
+            let id = if cancel { 35 } else { 33 };
+            let index = app.session(id, &root);
+            let writer = app.session(id + 1, &root);
+            let request = index_frame(&root);
+            let content = if cancel { "x" } else { "serialized ADR" };
+            let args = CString::new(format!(
+                r#"{{"project":"{name}","mode":"update","content":"{content}"}}"#
+            ))
+            .unwrap();
+            let update = wire::encode_tool(c"manage_adr", &args).unwrap();
+            thread::scope(|scope| {
+                let release = Release(&workers);
+                let job = spawn(scope, &index, 3, &request);
+                subscribers(app, &root, 1);
+                wait(|| workers.count() == 1);
+                let mutation = spawn(scope, &writer, 4, &update);
+                let deadline = Instant::now() + Duration::from_millis(100);
+                while Instant::now() < deadline {
+                    assert!(!mutation.is_finished());
+                    thread::yield_now();
+                }
+                if cancel {
+                    writer.cancel();
+                    wait(|| mutation.is_finished());
+                    assert_eq!(workers.cancelled(), 0);
+                }
+                drop(release);
+                assert_eq!(job.join().unwrap().0, OK);
+                let result = mutation.join().unwrap();
+                if cancel {
+                    assert_eq!(result, (CANCELLED, None));
+                } else {
+                    assert_eq!(result.0, OK);
+                    assert!(
+                        String::from_utf8(result.1.unwrap())
+                            .unwrap()
+                            .contains("updated")
+                    );
+                }
+            });
+            if !cancel {
+                let db = path_text(&cache.join(format!("{name}.db")));
+                let key = CString::new(name).unwrap();
+                let mut row = crate::store_adr_ffi::Adr::default();
+                // SAFETY: the query borrows the store and strings. Copy the
+                // content before freeing the row and closing the store.
+                let value = unsafe {
+                    let store = crate::store_api::open_path_query(db.as_ptr());
+                    assert!(!store.is_null());
+                    let rc =
+                        crate::store_api::adr_get(store, key.as_ptr(), &mut row);
+                    let content = borrow(row.fields[1]).map(CStr::to_owned);
+                    crate::store_api::adr_free(&mut row);
+                    crate::store_api::close(store);
+                    assert_eq!(rc, 0);
+                    content
+                };
+                assert_eq!(value.as_deref(), Some(c"serialized ADR"));
+            }
+        });
+    });
+}
+
+#[test]
+fn serialized_adr() {
+    adr_wait(false);
+}
+
+#[test]
+fn cancel_adr_wait() {
+    adr_wait(true);
+}
