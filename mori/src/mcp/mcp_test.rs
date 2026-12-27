@@ -490,3 +490,6 @@ fn snippet(run: impl FnOnce(&Server, &Path)) {
         run(&s, &root);
     });
 }
+
+#[path = "trace_test.rs"]
+mod trace_test;
