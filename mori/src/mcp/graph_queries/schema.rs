@@ -112,7 +112,6 @@ pub(super) fn is_internal(property: &CStr) -> bool {
     matches!(property.to_bytes(), b"fp" | b"sp" | b"bt")
 }
 
-// Keep in sync with the graph query ABI assertions in tests/test_mcp.c.
 const _: () = assert!(std::mem::size_of::<Options>() == 12);
 
 unsafe extern "C" {

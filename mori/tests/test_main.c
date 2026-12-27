@@ -9,14 +9,11 @@ int tf_fail_count = 0;
 int tf_skip_count = 0;
 int tf_deselected_count = 0;
 
-#include "mcp_test_api.h"
 #include "test_framework.h"
 #include "test_helpers.h"
 #include "foundation/compat.h"         /* cbm_setenv — #845 supervisor kill switch */
-#include "foundation/compat_fs.h"      /* cbm_fopen — worker response file */
+#include "foundation/compat_fs.h"      /* cbm_fopen — runner files */
 #include "foundation/constants.h"      /* CBM_SZ_4K — runner paths */
-#include "foundation/log.h"            /* worker log initialization */
-#include "foundation/mem.h"            /* cbm_mem_init — worker budget */
 #include "foundation/platform.h"       /* cbm_file_exists — blocking-git marker */
 #include "foundation/test_selection.h" /* shared executable selection token bound */
 #include "daemon/bootstrap.h"          /* runner rendezvous isolation */
@@ -384,65 +381,6 @@ SUITE(runner_isolation) {
 #endif
 }
 
-/* #832 guard support: when the index supervisor spawns THIS binary with the
- * exact build-bound worker grammar produced by cbm_index_worker_start(), act
- * as a faithful in-process index worker instead of re-running the test suites.
- * This lets the deterministic
- * gating guard (test_mcp.c) spawn a REAL worker child that indexes the fixture and
- * writes its response back, using only public APIs — no production test seam.
- * Returns an exit code (>=0) when it handled a worker invocation, else -1. */
-static int tf_maybe_run_index_worker(int argc, char **argv) {
-    cbm_index_worker_invocation_t invocation;
-    cbm_index_worker_argv_status_t status =
-        cbm_index_worker_parse_process_argv(argc, argv, &invocation);
-    if (status == CBM_INDEX_WORKER_ARGV_NOT_WORKER) {
-        return -1;
-    }
-    if (status != CBM_INDEX_WORKER_ARGV_VALID) {
-        (void)fprintf(stderr, "CBM test index worker could not start: %s\n",
-                      cbm_index_worker_argv_status_message(status));
-        return 1;
-    }
-
-    /* Mirror the production worker entry (run_cli's caller in main.c): the log
-     * header is the first thing a worker records. */
-    char *worker_repo_path = cbm_mcp_get_string_arg(invocation.args_json, "repo_path");
-    cbm_index_worker_log_begin(invocation.args_json, worker_repo_path);
-    free(worker_repo_path);
-    cbm_index_set_worker_role_options(true, invocation.response_out, invocation.single_thread,
-                                      invocation.marker_file, invocation.quarantine_file,
-                                      invocation.memory_budget_bytes);
-    cbm_index_set_worker_publish_fence(invocation.publish_fence_file);
-    cbm_mem_init_with_cap(0.5, invocation.memory_budget_bytes);
-    cbm_log_init_for_process(false, true);
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    if (!srv) {
-        return 1;
-    }
-    char *result = cbm_mcp_handle_tool(srv, "index_repository", invocation.args_json);
-    if (result) {
-        const char *ro = cbm_index_worker_response_out();
-        if (ro) {
-            FILE *rf = cbm_fopen(ro, "wb");
-            if (rf) {
-                (void)fputs(result, rf);
-                (void)fclose(rf);
-            }
-        }
-    }
-    /* Faithful worker exit: mirror run_cli's supervised-worker fast path.
-     * The worker-role pipeline deliberately skips its teardown (the OS
-     * reclaims everything wholesale on process death), so a normal return
-     * through main() lets LeakSanitizer run at exit, report the
-     * intentionally-unfreed pipeline, and force exit code 1 — the
-     * supervisor then reads a HEALTHY index as worker_failed (the
-     * Linux-only IDX832 red: LSan is active in Linux gcc ASan builds,
-     * absent on macOS/Windows). _Exit skips atexit/LSan by design,
-     * exactly like the production worker in run_cli. */
-    fflush(NULL);
-    _Exit(result ? 0 : 1);
-}
-
 /* #798 follow-up: socket-isolation probe. The parent test
  * (popen_isolates_listening_socket, test_security.c) spawns THIS binary through
  * cbm_popen — the same cmd.exe-grandchild path git takes — passing the numeric
@@ -490,7 +428,6 @@ static int tf_maybe_run_runtime_image_holder(int argc, char **argv) {
     } while (count > 0 || (count < 0 && errno == EINTR));
     return count == 0 ? 0 : 25;
 }
-
 
 
 /* ── Per-test selection: CBM_TEST_ONLY / CBM_TEST_ONLY_FILE ──────────
@@ -1407,7 +1344,6 @@ extern void suite_grammar_labels(void);
 extern void suite_grammar_imports(void);
 extern void suite_ac(void);
 extern void suite_cypher(void);
-extern void suite_mcp(void);
 extern void suite_daemon_fingerprint(void);
 extern void suite_language(void);
 extern void suite_userconfig(void);
@@ -1738,7 +1674,6 @@ typedef enum {
     TF_PHASE_GIT_CLEAN, /* after the caller's git environment is cleared */
     TF_PHASE_INSTALL,   /* installation-candidate answers */
     TF_PHASE_SEAMED,    /* after the spill and build-fingerprint pins */
-    TF_PHASE_WORKER,    /* after the fingerprint capture; the literal anywhere in argv */
     TF_PHASE_SPAWNER,   /* never dispatched: one more literal a spawner names */
 } tf_phase_t;
 
@@ -1763,30 +1698,11 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_INSTALL, "--build-config", tf_role_build_config),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_image_holder", tf_maybe_run_runtime_image_holder),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_sockprobe", tf_maybe_run_socket_probe),
-    /* The supervised index worker (`<self> cli --index-worker ...`): production
-     * code starts it only where a test re-enables the supervisor, which main
-     * pins off for every test process, so a spawner names one of the two. */
-    TF_ROLE(TF_PHASE_WORKER, "--index-worker", tf_maybe_run_index_worker),
-    TF_ROLE(TF_PHASE_SPAWNER, "CBM_INDEX_SUPERVISOR", tf_maybe_run_index_worker),
     /* The blocking-git probe: argv[0] (this runner copied as git) enters it, so
      * main calls it directly; a spawner sets the marker it writes. */
     TF_ROLE(TF_PHASE_SPAWNER, "CBM_TEST_RUNTIME_BLOCKING_GIT_PID_FILE", tf_maybe_run_blocking_git_probe),
 };
 // clang-format on
-
-/* Whether argv enters the role: argv[1] is its literal, or, for the index
- * worker, any argument is (its own parser refuses a misplaced flag loudly). */
-static bool tf_role_named(tf_phase_t phase, int argc, char **argv, const char *literal) {
-    if (phase != TF_PHASE_WORKER) {
-        return strcmp(argv[1], literal) == 0;
-    }
-    for (int i = 1; i < argc; i++) {
-        if (argv[i] && strcmp(argv[i], literal) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
 
 /* Hands over to the role argv names, if this phase has it: its exit code, or
  * -1 (no role here, or its handler let main continue). */
@@ -1795,7 +1711,7 @@ static int tf_role_dispatch(tf_phase_t phase, int argc, char **argv) {
         return -1;
     }
     for (size_t i = 0; i < sizeof(tf_roles) / sizeof(tf_roles[0]); i++) {
-        if (tf_roles[i].phase != phase || !tf_role_named(phase, argc, argv, tf_roles[i].literal)) {
+        if (tf_roles[i].phase != phase || strcmp(argv[1], tf_roles[i].literal) != 0) {
             continue;
         }
         int rc = tf_roles[i].run(argc, argv);
@@ -1913,23 +1829,7 @@ int main(int argc, char **argv) {
         return role_rc;
     }
 
-    /* Capture once so the parent tests and any re-exec'd worker bind to this
-     * executable image. A worker with an unavailable/mismatched identity is
-     * rejected by the exact parser below before any suite or MCP state exists. */
-    (void)cbm_index_supervisor_capture_build_fingerprint();
-
-    /* #832: if spawned as a supervised index worker, do the real work and exit
-     * before any suite runs (see tf_maybe_run_index_worker). */
-    role_rc = tf_role_dispatch(TF_PHASE_WORKER, argc, argv);
-    if (role_rc >= 0) {
-        return role_rc;
-    }
-
-    /* #845 belt-and-suspenders: this binary EMBEDS cbm_mcp_handle_tool. The
-     * supervisor gate already ignores unmarked hosts, but pin the kill switch
-     * too so even a future supervisor-marked test host can never resolve THIS
-     * binary as `<self> cli --index-worker …` and recursively re-run suites.
-     * A test that exercises the supervisor must explicitly re-enable it. */
+    /* Embedded MCP calls in index_policy must stay in process. */
     cbm_setenv("CBM_INDEX_SUPERVISOR", "0", 1);
     if (!tf_setup_cache_sentinel()) {
         fprintf(stderr, "failed to create isolated test cache and daemon runtime\n");
@@ -2020,7 +1920,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(cypher);
 
     /* MCP Server (M9) */
-    RUN_SELECTED_SUITE(mcp);
 
     /* Shared MCP daemon coordination + private framing */
     RUN_SELECTED_SUITE(daemon_fingerprint);

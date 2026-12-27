@@ -6,118 +6,46 @@
 #include "mcp/mcp.h"
 #include "pipeline/pipeline.h"
 #include "store/store.h"
+#include "cypher/cypher.h"
+#include "foundation/compat_fs.h"
+#include "git/git_context.h"
+#include "pipeline/pass_cross_repo.h"
 #include <stdatomic.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Match the Rust layout checks against the live C declarations. */
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_cypher_result_t) == 48 && offsetof(cbm_cypher_result_t, truncated) == 28 &&
+                   offsetof(cbm_cypher_result_t, error) == 32 && sizeof(cbm_cypher_budget_t) == 24,
+               "Rust query_graph layout");
+_Static_assert(sizeof(cbm_path_info_t) == 24, "cbm_path_info_t layout");
+_Static_assert(sizeof(cbm_git_context_t) == 80, "cbm_git_context_t layout");
+_Static_assert(sizeof(cbm_worktree_status_t) == 48, "cbm_worktree_status_t layout");
+_Static_assert(sizeof(cbm_adr_heading_t) == 40, "cbm_adr_heading_t layout");
+
+_Static_assert(sizeof(cbm_index_resource_policy_t) == 64, "cbm_index_resource_policy_t layout");
+_Static_assert(sizeof(cbm_index_worker_result_t) == 4288 &&
+                   offsetof(cbm_index_worker_result_t, resource_violation) == 4248 &&
+                   offsetof(cbm_index_worker_result_t, response) == 4280,
+               "cbm_index_worker_result_t layout");
+_Static_assert(sizeof(cbm_cross_repo_result_t) == 64 &&
+                   offsetof(cbm_cross_repo_result_t, skipped_projects) == 48,
+               "cbm_cross_repo_result_t layout");
+_Static_assert(sizeof(cbm_cross_repo_skip_t) == 16, "cbm_cross_repo_skip_t layout");
+_Static_assert(sizeof(cbm_ignored_file_t) == 16, "cbm_ignored_file_t layout");
+_Static_assert(sizeof(cbm_file_error_t) == 24, "cbm_file_error_t layout");
+#endif
 
 void cbm_index_set_worker_role(bool is_worker, const char *response_out);
-void cbm_index_set_worker_role_options(bool is_worker, const char *response_out, bool single_thread,
-                                       const char *marker_file, const char *quarantine_file,
-                                       size_t memory_budget_bytes);
-const char *cbm_index_worker_response_out(void);
-void cbm_index_set_worker_publish_fence(const char *fence_file);
-void cbm_index_worker_log_begin(const char *args_json, const char *repo_path);
-bool cbm_index_supervisor_capture_build_fingerprint(void);
-typedef struct {
-    const char *expected_build_fingerprint;
-    const char *args_json;
-    const char *response_out;
-    bool single_thread;
-    const char *marker_file;
-    const char *quarantine_file;
-    size_t memory_budget_bytes;
-    const char *publish_fence_file;
-} cbm_index_worker_invocation_t;
-typedef enum {
-    CBM_INDEX_WORKER_ARGV_NOT_WORKER = 0,
-    CBM_INDEX_WORKER_ARGV_VALID,
-    CBM_INDEX_WORKER_ARGV_INVALID,
-    CBM_INDEX_WORKER_ARGV_BUILD_UNAVAILABLE,
-    CBM_INDEX_WORKER_ARGV_BUILD_MISMATCH,
-} cbm_index_worker_argv_status_t;
-cbm_index_worker_argv_status_t cbm_index_worker_parse_process_argv(
-    int argc, char *const argv[], cbm_index_worker_invocation_t *invocation_out);
-const char *cbm_index_worker_argv_status_message(cbm_index_worker_argv_status_t status);
-void cbm_index_supervisor_mark_host(void);
-int cbm_index_supervisor_spawn_count(void);
-int cbm_index_supervisor_spawn_st_count(void);
 typedef struct cbm_architecture_jobs cbm_architecture_jobs_t;
 cbm_architecture_jobs_t *cbm_architecture_jobs_new(void);
 void cbm_architecture_jobs_free(cbm_architecture_jobs_t *jobs);
 char *cbm_architecture_jobs_request(cbm_architecture_jobs_t *jobs, cbm_store_t *store,
                                     const char *project, int64_t entry_node_id);
-typedef struct cbm_store cbm_store_t;
 struct cbm_config;
-char *cbm_mcp_text_result(const char *text, bool is_error);
-char *cbm_mcp_tool_result_add_notice(char *result, const char *notice);
-char *cbm_mcp_tools_list(void);
-const char *cbm_mcp_tool_input_schema(const char *tool_name);
-int cbm_mcp_tool_count(void);
-const char *cbm_mcp_tool_name(int index);
-char *cbm_mcp_get_string_arg(const char *args_json, const char *key);
-typedef char *(*cbm_mcp_index_executor_fn)(void *context, const char *repo_path,
-                                           const char *args_json, bool async);
-typedef bool (*cbm_mcp_project_mutation_begin_fn)(void *context, const char *project);
-typedef void (*cbm_mcp_project_mutation_end_fn)(void *context, const char *project);
-typedef bool (*cbm_mcp_project_mutation_try_begin_fn)(void *context, const char *project);
-void cbm_mcp_server_set_tool_profile(cbm_mcp_server_t *srv, cbm_mcp_tool_profile_t profile);
-typedef struct {
-    bool watched;
-    const char *reason;
-    const char *strategy;
-    int poll_interval_ms;
-    int64_t last_scan_unix_s;
-    int index_failures;
-} cbm_mcp_watch_status_t;
 void cbm_mcp_server_set_config(cbm_mcp_server_t *srv, struct cbm_config *cfg);
-bool cbm_mcp_server_set_session_context(cbm_mcp_server_t *srv, const char *session_root,
-                                        const char *allowed_root);
-const char *cbm_mcp_server_session_root(const cbm_mcp_server_t *srv);
-const char *cbm_mcp_server_session_project(const cbm_mcp_server_t *srv);
-const char *cbm_mcp_server_allowed_root(const cbm_mcp_server_t *srv);
-void cbm_mcp_server_set_index_executor(cbm_mcp_server_t *srv, cbm_mcp_index_executor_fn executor,
-                                       void *context);
-void cbm_mcp_server_set_project_mutation_guard(cbm_mcp_server_t *srv,
-                                               cbm_mcp_project_mutation_begin_fn begin,
-                                               cbm_mcp_project_mutation_end_fn end, void *context);
-void cbm_mcp_server_set_project_mutation_try_guard(cbm_mcp_server_t *srv,
-                                                   cbm_mcp_project_mutation_try_begin_fn try_begin);
-char *cbm_mcp_server_handle(cbm_mcp_server_t *srv, const char *line);
-typedef struct {
-    const char *data;
-    size_t len;
-} cbm_mcp_cypher_cell_t;
-typedef struct {
-    void *context;
-    bool (*begin)(void *context, const cbm_mcp_cypher_cell_t *columns, size_t column_count,
-                  size_t row_capacity, bool truncated, cbm_mcp_cypher_cell_t warning);
-    bool (*row)(void *context, const cbm_mcp_cypher_cell_t *cells);
-    void (*storage_error)(void *context, cbm_mcp_cypher_cell_t detail);
-} cbm_mcp_cypher_sink_t;
-typedef struct {
-    int limit;
-    int offset;
-    bool include_properties;
-} cbm_mcp_graph_schema_options_t;
-char *cbm_mcp_index_run_supervised_path(const char *root_path);
-void cbm_mcp_server_evict_idle(cbm_mcp_server_t *srv, int timeout_s);
-bool cbm_mcp_server_has_cached_store(cbm_mcp_server_t *srv);
-cbm_store_t *cbm_mcp_server_store(cbm_mcp_server_t *srv);
-void cbm_mcp_server_set_project(cbm_mcp_server_t *srv, const char *project);
-bool cbm_mcp_server_cancel_active(cbm_mcp_server_t *srv);
-bool cbm_mcp_server_request_scope_begin(cbm_mcp_server_t *srv);
-void cbm_mcp_server_request_scope_end(cbm_mcp_server_t *srv);
-typedef struct {
-    const cbm_node_t *node;
-    double probability;
-    const char *kind;
-    const char *position;
-    int shared_terms;
-    int name_tokens;
-    bool has_shared_terms;
-    bool has_name_tokens;
-} cbm_mcp_snippet_candidate_t;
 void cbm_mcp_doc_links_test_fail_sample_alloc_after(int successful_copies);
 bool cbm_mcp_doc_links_test_sample_alloc_failed(void);
-bool cbm_mcp_auto_index_within_file_limit(const char *root_path, int file_limit,
-                                          int *file_count_out);
 
 #endif

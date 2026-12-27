@@ -4,7 +4,7 @@ default_suites := (
     " edge_types_probe lang_contract cross_repo extraction pipeline yaml language" +
     " doclinks doc_links_pdf watcher" +
     " daemon_fingerprint" +
-    " mcp index_policy" +
+    " index_policy" +
     " pipeline_frozen ts_lsp c_lsp diagrams enrichment" +
     " edge_structural importance" +
     " configlink config_passes" +

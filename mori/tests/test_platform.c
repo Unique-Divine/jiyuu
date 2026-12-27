@@ -1336,7 +1336,7 @@ TEST(regex_compile_accepts_ordinary_intervals) {
         "^(ENV|ARG)[[:space:]]+([A-Za-z0-9_]+)[= ](.*)",
         "(default|value)[[:space:]]*=[[:space:]]*\"(https?://[^\"]+)\"",
         "(export[[:space:]]+)?([A-Za-z0-9_]+)=[\"']?(https?://[^ \t\"']+)",
-        /* test_mcp.c and test_cypher.c */
+        /* MCP and Cypher tests */
         ".*Order.*",
         "^src/",
         "^no_such_dir/",

@@ -949,7 +949,6 @@ unsafe extern "C" fn cbm_mcp_coverage_path_freshness_capture(
     }
 }
 
-// Keep in sync with the assertions in tests/test_mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::size_of;
