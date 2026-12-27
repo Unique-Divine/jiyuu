@@ -1,0 +1,307 @@
+use super::*;
+
+unsafe extern "C" {
+    fn cbm_daemon_application_index(
+        app: Handle,
+        project: *const c_char,
+        root: *const c_char,
+    ) -> c_int;
+}
+
+struct Workers {
+    starts: Mutex<Vec<CString>>,
+    destroys: AtomicI32,
+    complete: AtomicBool,
+    unsafe_clean: bool,
+    reply: &'static CStr,
+    log: CString,
+}
+
+impl Workers {
+    fn new(cache: &std::path::Path) -> Self {
+        Self{
+            starts:Mutex::default(),
+            destroys:AtomicI32::new(0),
+            complete:AtomicBool::new(true),
+            unsafe_clean:false,
+            reply:cr#"{"content":[{"type":"text","text":"{\"status\":\"indexed\"}"}]}"#,
+            log:path_text(&cache.join("cbm-fake-worker.log")),
+        }
+    }
+    fn run(&self, mut cfg: AppConfig, test: impl FnOnce(&Application)) {
+        let ops = WorkerOps {
+            context: ptr::from_ref(self).cast_mut().cast(),
+            start: Some(start),
+            poll: Some(poll),
+            cancel: Some(cancel),
+            log_path: Some(log_path),
+            destroy: Some(destroy),
+        };
+        cfg.worker_ops = &ops;
+        // SAFETY: all worker calls finish before the application releases
+        // the borrowed callback table and context.
+        let app = unsafe { Application::configured(&cfg) };
+        test(&app);
+        app.shutdown();
+    }
+}
+
+struct Worker {
+    cancelled: bool,
+    result: WorkerResult,
+}
+
+// A single job thread owns each worker between start and destroy. Results
+// and log names are borrowed only until that thread copies them.
+unsafe extern "C" fn start(
+    ctx: Handle,
+    args: *const c_char,
+    _budget: usize,
+    _marker: *const c_char,
+    _quarantine: *const c_char,
+    _origin: u64,
+    out: *mut Handle,
+) -> c_int {
+    // SAFETY: run lends the context, the job lends args and an output slot.
+    unsafe {
+        let workers = &*ctx.cast::<Workers>();
+        workers
+            .starts
+            .lock()
+            .unwrap()
+            .push(CStr::from_ptr(args).to_owned());
+        *out = Box::into_raw(Box::new(Worker {
+            cancelled: false,
+            result: WorkerResult::cancelled(),
+        }))
+        .cast();
+    }
+    0
+}
+
+unsafe extern "C" fn poll(
+    ctx: Handle,
+    handle: Handle,
+    out: *mut *const WorkerResult,
+) -> c_int {
+    // SAFETY: the job polls a live worker with an exclusive output slot.
+    unsafe {
+        let workers = &*ctx.cast::<Workers>();
+        let worker = &mut *handle.cast::<Worker>();
+        *out = null();
+        if !worker.cancelled {
+            if !workers.complete.load(Ordering::Acquire) {
+                return 0;
+            }
+            worker.result.outcome = 0;
+            worker.result.exit_code = 0;
+            worker.result.cancellation_requested = false;
+            worker.result.tree_quiesced = !workers.unsafe_clean;
+            worker.result.supervision_failed = workers.unsafe_clean;
+            worker.result.response = workers.reply.as_ptr().cast_mut();
+        }
+        *out = &worker.result;
+    }
+    1
+}
+unsafe extern "C" fn cancel(_: Handle, handle: Handle) -> bool {
+    // SAFETY: only the owning job cancels this worker.
+    unsafe {
+        (*handle.cast::<Worker>()).cancelled = true;
+    }
+    true
+}
+unsafe extern "C" fn log_path(ctx: Handle, _: Handle) -> *const c_char {
+    // SAFETY: run retains the log name through destroy.
+    unsafe { (*ctx.cast::<Workers>()).log.as_ptr() }
+}
+unsafe extern "C" fn destroy(ctx: Handle, handle: Handle) {
+    // SAFETY: balance the one allocation in start. Reply bytes are static.
+    unsafe {
+        (*ctx.cast::<Workers>())
+            .destroys
+            .fetch_add(1, Ordering::Release);
+        drop(Box::from_raw(handle.cast::<Worker>()));
+    }
+}
+
+impl Application {
+    fn index(&self, name: &CStr, root: &CStr) -> c_int {
+        // SAFETY: the application and both strings stay live for the call.
+        unsafe {
+            cbm_daemon_application_index(
+                self.handle.cast(),
+                name.as_ptr(),
+                root.as_ptr(),
+            )
+        }
+    }
+}
+
+#[test]
+fn tool_errors() {
+    isolated(|cache| {
+        let replies=[
+            cr#"{"content":[{"type":"text","text":"indexed"}],"isError":false}"#,
+            cr#"{"content":[{"type":"text","text":"aborted_previous_preserved"}],"isError":true}"#,
+            cr#"{"content":[{"type":"text","text":"persist_failed"}],"isError":true}"#,
+            cr#"{"error":"malformed worker response"}"#,
+        ];
+        for (i, reply) in replies.into_iter().enumerate() {
+            let workers = Workers {
+                reply,
+                ..Workers::new(cache)
+            };
+            workers.run(config(), |app| {
+                let result = app.index(c"tool-error-fixture", &path_text(cache));
+                if i == 0 {
+                    assert_eq!(result, 0);
+                } else {
+                    assert!(result < 0);
+                }
+            });
+            assert_eq!(workers.starts.lock().unwrap().len(), 1);
+            assert_eq!(workers.destroys.load(Ordering::Acquire), 1);
+        }
+    });
+}
+#[test]
+fn uncontained_tree() {
+    isolated(|cache| {
+        let workers = Workers {
+            unsafe_clean: true,
+            ..Workers::new(cache)
+        };
+        workers.run(config(), |app| {
+            assert!(app.index(c"unsafe-clean-project", &path_text(cache)) < 0);
+        });
+        assert_eq!(workers.starts.lock().unwrap().len(), 1);
+        assert_eq!(workers.destroys.load(Ordering::Acquire), 1);
+    });
+}
+
+unsafe extern "C" {
+    fn cbm_config_set(
+        config: Handle,
+        key: *const c_char,
+        value: *const c_char,
+    ) -> c_int;
+}
+
+struct Settings(*mut Config);
+impl Drop for Settings {
+    fn drop(&mut self) {
+        // SAFETY: the application released this config before drop.
+        unsafe {
+            cbm_config_close(self.0);
+        }
+    }
+}
+impl Settings {
+    fn new(cache: &std::path::Path, values: &[(&CStr, &CStr)]) -> Self {
+        // SAFETY: open copies the path and each setter copies its arguments.
+        unsafe {
+            let raw = cbm_config_open(path_text(cache).as_ptr());
+            assert!(!raw.is_null());
+            let settings = Self(raw);
+            for (key, value) in values {
+                assert_eq!(
+                    cbm_config_set(raw.cast(), key.as_ptr(), value.as_ptr()),
+                    0
+                );
+            }
+            settings
+        }
+    }
+}
+
+fn arguments(name: &CStr, root: &CStr, values: &[(&CStr, &CStr)]) -> String {
+    let dir = TempDir::new();
+    let settings = Settings::new(&dir.0, values);
+    let workers = Workers::new(&dir.0);
+    workers.run(
+        AppConfig {
+            config: settings.0,
+            ..config()
+        },
+        |app| {
+            assert_eq!(app.index(name, root), 0);
+        },
+    );
+    workers
+        .starts
+        .into_inner()
+        .unwrap()
+        .remove(0)
+        .into_string()
+        .unwrap()
+}
+
+#[test]
+fn resource_policy() {
+    isolated(|_| {
+        let root = TempDir::new();
+        let args = arguments(
+            c"policy-programmatic",
+            &path_text(&root.0),
+            &[
+                (c"index_max_files", c"5"),
+                (c"index_max_source_mb", c"6"),
+                (c"index_max_rss_mb", c"64"),
+                (c"index_max_duration_seconds", c"7"),
+            ],
+        );
+        let args: serde_json::Value = serde_json::from_str(&args).unwrap();
+        let policy = &args["_cbm_index_policy"];
+        assert_eq!(policy["index_max_files"], "5");
+        assert_eq!(policy["index_max_source_mb"], "6");
+        assert_eq!(policy["index_max_rss_mb"], "64");
+        assert_eq!(policy["index_max_duration_seconds"], "7");
+    });
+}
+
+#[test]
+fn doc_candidates() {
+    isolated(|_| {
+        for (setting, expected) in [
+            (None, None),
+            (Some(c"false"), Some(false)),
+            (Some(c"on"), Some(true)),
+            (Some(c"maybe"), None),
+        ] {
+            let root = TempDir::new();
+            let values = setting.map(|value| (c"doc_candidates", value));
+            let args = arguments(
+                c"doccand-programmatic",
+                &path_text(&root.0),
+                values.as_slice(),
+            );
+            let args: serde_json::Value = serde_json::from_str(&args).unwrap();
+            assert!(args.is_object());
+            assert_eq!(
+                args.get("doc_candidates").map(|v| v.as_bool().unwrap()),
+                expected
+            );
+        }
+    });
+}
+
+#[test]
+fn worker_json() {
+    use std::os::unix::fs::DirBuilderExt;
+    isolated(|_| {
+        let root = TempDir::new();
+        let odd = root.0.join("q\"\x1fé");
+        std::fs::DirBuilder::new().mode(0o700).create(&odd).unwrap();
+        let args = arguments(
+            c"custom",
+            &path_text(&odd),
+            &[(c"doc_candidates", c"true"), (c"index_max_files", c"5")],
+        );
+        let expected = format!(
+            r#"{{"repo_path":"{}/q\"\u001Fé","doc_candidates":true,"_cbm_index_policy":{{"index_max_files":"5","index_max_source_mb":"off","index_max_rss_mb":"off","index_max_duration_seconds":"off"}},"_cbm_background":true,"name":"custom"}}"#,
+            root.0.display()
+        );
+        assert_eq!(args, expected);
+    });
+}

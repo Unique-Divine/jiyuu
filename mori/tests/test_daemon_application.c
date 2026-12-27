@@ -1738,122 +1738,6 @@ TEST(daemon_application_permanent_workspace_release_still_ends_watch) {
     PASS();
 }
 
-TEST(daemon_application_programmatic_index_injects_resource_policy) {
-    char *root = th_mktempdir("cbm_app_policy_root");
-    char *cache = th_mktempdir("cbm_app_policy_cache");
-    ASSERT_NOT_NULL(root);
-    ASSERT_NOT_NULL(cache);
-    cbm_config_t *stored_config = cbm_config_open(cache);
-    bool configured =
-        stored_config && cbm_config_set(stored_config, CBM_INDEX_CONFIG_MAX_FILES, "5") == 0 &&
-        cbm_config_set(stored_config, CBM_INDEX_CONFIG_MAX_SOURCE_MB, "6") == 0 &&
-        cbm_config_set(stored_config, CBM_INDEX_CONFIG_MAX_RSS_MB, "64") == 0 &&
-        cbm_config_set(stored_config, CBM_INDEX_CONFIG_MAX_DURATION_SECONDS, "7") == 0;
-
-    app_fake_worker_context_t fake;
-    app_fake_worker_context_init(&fake);
-    atomic_store(&fake.allow_completion, true);
-    cbm_daemon_application_worker_ops_t worker_ops = {
-        .context = &fake,
-        .start = app_fake_worker_start,
-        .poll = app_fake_worker_poll,
-        .cancel = app_fake_worker_cancel,
-        .log_path = app_fake_worker_log_path,
-        .destroy = app_fake_worker_destroy,
-    };
-    cbm_daemon_application_config_t config = {
-        .config = stored_config,
-        .worker_ops = &worker_ops,
-    };
-    cbm_daemon_application_t *application = configured ? cbm_daemon_application_new(&config) : NULL;
-    int index_rc =
-        application ? cbm_daemon_application_index(application, "policy-programmatic", root) : -1;
-    bool policy_propagated =
-        index_rc == 0 && app_fake_worker_policy_equals(&fake, 0, "5", "6", "64", "7");
-    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-
-    cbm_daemon_application_free(application);
-    cbm_config_close(stored_config);
-    th_cleanup(root);
-    th_cleanup(cache);
-    ASSERT_TRUE(configured);
-    ASSERT_TRUE(policy_propagated);
-    ASSERT_TRUE(stopped);
-    PASS();
-}
-
-/* The doc_candidates key a programmatic (UI / watcher) index hands its worker
- * with the setting stored as value (NULL: unset): 1 true, 0 false, -1 absent,
- * -2 on a failure. */
-static int app_programmatic_index_doc_candidates(const char *value) {
-    /* th_mktempdir returns one static buffer: copy each path. */
-    char *made = th_mktempdir("cbm_app_doccand_root");
-    char *root = made ? strdup(made) : NULL;
-    made = th_mktempdir("cbm_app_doccand_cache");
-    char *cache = made ? strdup(made) : NULL;
-    cbm_config_t *stored_config = cache ? cbm_config_open(cache) : NULL;
-    bool configured =
-        root && stored_config &&
-        (!value || cbm_config_set(stored_config, CBM_CONFIG_DOC_CANDIDATES, value) == 0);
-
-    app_fake_worker_context_t fake;
-    app_fake_worker_context_init(&fake);
-    atomic_store(&fake.allow_completion, true);
-    cbm_daemon_application_worker_ops_t worker_ops = {
-        .context = &fake,
-        .start = app_fake_worker_start,
-        .poll = app_fake_worker_poll,
-        .cancel = app_fake_worker_cancel,
-        .log_path = app_fake_worker_log_path,
-        .destroy = app_fake_worker_destroy,
-    };
-    cbm_daemon_application_config_t config = {
-        .config = stored_config,
-        .worker_ops = &worker_ops,
-    };
-    cbm_daemon_application_t *application = configured ? cbm_daemon_application_new(&config) : NULL;
-    int index_rc =
-        application ? cbm_daemon_application_index(application, "doccand-programmatic", root) : -1;
-    int forwarded = -2;
-    if (index_rc == 0 && app_wait_for_atomic_bool(&fake.args_captured[0], true)) {
-        const char *args = fake.args_json[0];
-        yyjson_doc *document = args ? yyjson_read(args, strlen(args), 0) : NULL;
-        yyjson_val *args_root = document ? yyjson_doc_get_root(document) : NULL;
-        yyjson_val *doc_candidates = args_root && yyjson_is_obj(args_root)
-                                         ? yyjson_obj_get(args_root, "doc_candidates")
-                                         : NULL;
-        forwarded = !args_root                        ? -2
-                    : !doc_candidates                 ? -1
-                    : !yyjson_is_bool(doc_candidates) ? -2
-                    : yyjson_get_bool(doc_candidates) ? 1
-                                                      : 0;
-        yyjson_doc_free(document);
-    }
-    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-
-    cbm_daemon_application_free(application);
-    cbm_config_close(stored_config);
-    th_cleanup(root);
-    th_cleanup(cache);
-    free(root);
-    free(cache);
-    return stopped ? forwarded : -2;
-}
-
-/* A doc_candidates setting the user set reaches a programmatic index's
- * worker, which has no config of its own; unset (or unparseable) it is not
- * forwarded, so the worker's index mode decides. */
-TEST(daemon_application_programmatic_index_forwards_set_doc_candidates) {
-    int unset = app_programmatic_index_doc_candidates(NULL);
-    int off = app_programmatic_index_doc_candidates("false");
-    int on = app_programmatic_index_doc_candidates("on");
-    int garbage = app_programmatic_index_doc_candidates("maybe");
-    ASSERT_EQ(unset, -1);
-    ASSERT_EQ(off, 0);
-    ASSERT_EQ(on, 1);
-    ASSERT_EQ(garbage, -1);
-    PASS();
-}
 
 TEST(daemon_application_worker_resource_failure_is_structured_and_not_retried) {
     char *cache = th_mktempdir("cbm_app_worker_resource_cache");
@@ -5839,79 +5723,7 @@ TEST(daemon_application_free_reports_retained_live_ownership) {
     PASS();
 }
 
-TEST(daemon_application_tool_error_is_failed_job_even_after_clean_worker_exit) {
-    const char *responses[] = {
-        "{\"content\":[{\"type\":\"text\",\"text\":\"indexed\"}],\"isError\":false}",
-        ("{\"content\":[{\"type\":\"text\",\"text\":\"aborted_previous_preserved\"}],\"isError\":"
-         "true}"),
-        "{\"content\":[{\"type\":\"text\",\"text\":\"persist_failed\"}],\"isError\":true}",
-        "{\"error\":\"malformed worker response\"}",
-    };
-    for (size_t i = 0; i < sizeof(responses) / sizeof(responses[0]); i++) {
-        app_fake_worker_context_t fake;
-        app_fake_worker_context_init(&fake);
-        atomic_store(&fake.scripted, true);
-        fake.outcomes[0] = CBM_PROC_CLEAN;
-        fake.responses[0] = responses[i];
-        cbm_daemon_application_worker_ops_t worker_ops = {
-            .context = &fake,
-            .start = app_fake_worker_start,
-            .poll = app_fake_worker_poll,
-            .cancel = app_fake_worker_cancel,
-            .log_path = app_fake_worker_log_path,
-            .destroy = app_fake_worker_destroy,
-        };
-        cbm_daemon_application_config_t config = {.worker_ops = &worker_ops};
-        cbm_daemon_application_t *application = cbm_daemon_application_new(&config);
-        int result = application ? cbm_daemon_application_index(application, "tool-error-fixture",
-                                                                cbm_tmpdir())
-                                 : -1;
-        bool stopped =
-            application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-        cbm_daemon_application_free(application);
-        ASSERT_NOT_NULL(application);
-        ASSERT_TRUE(stopped);
-        if (i == 0) {
-            ASSERT_EQ(result, 0);
-        } else {
-            ASSERT_LT(result, 0);
-        }
-        /* An honestly reported tool error must not cause crash recovery loops. */
-        ASSERT_EQ(atomic_load(&fake.starts), 1);
-        ASSERT_EQ(atomic_load(&fake.destroys), 1);
-    }
-    PASS();
-}
 
-TEST(daemon_application_rejects_clean_exit_when_process_tree_is_not_contained) {
-    app_fake_worker_context_t fake;
-    app_fake_worker_context_init(&fake);
-    atomic_store(&fake.allow_completion, true);
-    atomic_store(&fake.unsafe_clean, true);
-    cbm_daemon_application_worker_ops_t worker_ops = {
-        .context = &fake,
-        .start = app_fake_worker_start,
-        .poll = app_fake_worker_poll,
-        .cancel = app_fake_worker_cancel,
-        .log_path = app_fake_worker_log_path,
-        .destroy = app_fake_worker_destroy,
-    };
-    cbm_daemon_application_config_t config = {.worker_ops = &worker_ops};
-    cbm_daemon_application_t *application = cbm_daemon_application_new(&config);
-
-    int result = application ? cbm_daemon_application_index(application, "unsafe-clean-project",
-                                                            cbm_tmpdir())
-                             : -1;
-    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-    cbm_daemon_application_free(application);
-
-    ASSERT_NOT_NULL(application);
-    ASSERT_LT(result, 0);
-    ASSERT_TRUE(stopped);
-    ASSERT_EQ(atomic_load(&fake.starts), 1);
-    ASSERT_EQ(atomic_load(&fake.destroys), 1);
-    PASS();
-}
 
 
 
@@ -6876,62 +6688,10 @@ TEST(daemon_application_async_and_status_exact_text) {
     PASS();
 }
 
-TEST(daemon_application_worker_args_exact_text) {
-    app_fake_worker_context_t fake;
-    app_fake_worker_context_init(&fake);
-    atomic_store(&fake.allow_completion, true);
-    cbm_daemon_application_worker_ops_t worker_ops = {
-        .context = &fake,
-        .start = app_fake_worker_start,
-        .poll = app_fake_worker_poll,
-        .cancel = app_fake_worker_cancel,
-        .log_path = app_fake_worker_log_path,
-        .destroy = app_fake_worker_destroy,
-    };
-    char *made = th_mktempdir("cbm_app_args_cache");
-    char *cache = made ? strdup(made) : NULL;
-    made = th_mktempdir("cbm_app_args_root");
-    char *root = made ? strdup(made) : NULL;
-    ASSERT_TRUE(cache && root);
-    /* A quote, a control byte and a non-ASCII letter in the path. */
-    char odd[APP_TEST_PATH_CAP];
-    char odd_json[APP_TEST_PATH_CAP];
-    (void)snprintf(odd, sizeof(odd), "%s/q\"\x1f\xC3\xA9", root);
-    (void)snprintf(odd_json, sizeof(odd_json), "%s/q\\\"\\u001F\xC3\xA9", root);
-    bool made_odd = cbm_mkdir_p(odd, 0700);
-    cbm_config_t *stored = cbm_config_open(cache);
-    bool configured = stored && cbm_config_set(stored, CBM_CONFIG_DOC_CANDIDATES, "true") == 0 &&
-                      cbm_config_set(stored, CBM_INDEX_CONFIG_MAX_FILES, "5") == 0;
-    cbm_daemon_application_config_t config = {.config = stored, .worker_ops = &worker_ops};
-    cbm_daemon_application_t *application = configured ? cbm_daemon_application_new(&config) : NULL;
-    int rc = application && made_odd ? cbm_daemon_application_index(application, "custom", odd) : -1;
-    char expected[APP_FAKE_ARGS_CAP];
-    (void)snprintf(expected, sizeof(expected),
-                   "{\"repo_path\":\"%s\",\"doc_candidates\":true,\"_cbm_index_policy\":{"
-                   "\"index_max_files\":\"5\",\"index_max_source_mb\":\"off\","
-                   "\"index_max_rss_mb\":\"off\",\"index_max_duration_seconds\":\"off\"},"
-                   "\"_cbm_background\":true,\"name\":\"custom\"}",
-                   odd_json);
-    if (strcmp(fake.args_json[0], expected) != 0) {
-        printf("  args:     %s\n  expected: %s\n", fake.args_json[0], expected);
-    }
-    bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
-    cbm_daemon_application_free(application);
-    cbm_config_close(stored);
-    th_cleanup(root);
-    th_cleanup(cache);
-    free(root);
-    free(cache);
-    ASSERT_EQ(rc, 0);
-    ASSERT_STR_EQ(fake.args_json[0], expected);
-    ASSERT_TRUE(stopped);
-    PASS();
-}
 
 
 SUITE(daemon_application) {
     RUN_TEST(daemon_application_async_and_status_exact_text);
-    RUN_TEST(daemon_application_worker_args_exact_text);
     RUN_TEST(daemon_application_initialize_coalesces_auto_index_for_full_sessions);
     RUN_TEST(daemon_application_sensitive_root_blocks_auto_index_but_preserves_controls);
     RUN_TEST(daemon_application_sensitive_root_blocks_watch_but_preserves_controls);
@@ -6948,8 +6708,6 @@ SUITE(daemon_application) {
     RUN_TEST(daemon_application_unnamed_status_finds_async_job_of_root_owner_issue2134);
     RUN_TEST(daemon_application_unnamed_status_keeps_path_derived_key_issue2134);
     RUN_TEST(daemon_application_unnamed_async_and_status_refuse_ambiguous_root_issue2134);
-    RUN_TEST(daemon_application_programmatic_index_injects_resource_policy);
-    RUN_TEST(daemon_application_programmatic_index_forwards_set_doc_candidates);
     RUN_TEST(daemon_application_worker_resource_failure_is_structured_and_not_retried);
     RUN_TEST(daemon_application_auto_index_honors_tracked_file_limit);
     RUN_TEST(daemon_application_auto_index_admits_linked_worktree_by_default);
@@ -7006,7 +6764,5 @@ SUITE(daemon_application) {
     RUN_TEST(daemon_application_worker_slice_leaves_room_for_graph_cache);
     RUN_TEST(daemon_application_over_budget_response_passes_through_without_recovery);
     RUN_TEST(daemon_application_free_reports_retained_live_ownership);
-    RUN_TEST(daemon_application_tool_error_is_failed_job_even_after_clean_worker_exit);
-    RUN_TEST(daemon_application_rejects_clean_exit_when_process_tree_is_not_contained);
     RUN_TEST(daemon_application_clean_exit_without_response_is_named_failure_issue1300);
 }
