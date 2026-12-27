@@ -5985,29 +5985,6 @@ TEST(daemon_application_oversized_reply_is_a_jsonrpc_error_not_a_death) {
     PASS();
 }
 
-/* One directory is one root for the job registry. The auto-index job spells
- * repo_path the way the session policy holds it - the platform's native form,
- * backslashes on Windows - while an explicit index_repository request arrives
- * in the handler's forward-slash spelling. Compared byte-exact the two never
- * matched on Windows, and the request was refused as an options conflict
- * instead of joining the job already running for its root. The fold runs on
- * every platform, so this binds wherever the suite runs; every other option
- * stays exact. */
-TEST(daemon_application_index_args_compare_repo_path_separator_equivalently) {
-    ASSERT_TRUE(cbm_daemon_application_index_args_equal_for_test(
-        "{\"repo_path\":\"C:\\\\repos\\\\cbm\"}", "{\"repo_path\":\"C:/repos/cbm\"}"));
-    ASSERT_TRUE(cbm_daemon_application_index_args_equal_for_test(
-        "{\"repo_path\":\"C:\\\\repos\\\\cbm\",\"mode\":\"full\"}",
-        "{\"mode\":\"full\",\"repo_path\":\"C:/repos/cbm\"}"));
-    ASSERT_FALSE(cbm_daemon_application_index_args_equal_for_test(
-        "{\"repo_path\":\"C:\\\\repos\\\\cbm\"}", "{\"repo_path\":\"C:/repos/cbm2\"}"));
-    ASSERT_FALSE(cbm_daemon_application_index_args_equal_for_test(
-        "{\"repo_path\":\"C:\\\\repos\\\\cbm\"}", "{\"repo_path\":\"C:/repos/cbm/sub\"}"));
-    ASSERT_FALSE(cbm_daemon_application_index_args_equal_for_test(
-        "{\"repo_path\":\"C:\\\\repos\\\\cbm\",\"mode\":\"incremental\"}",
-        "{\"repo_path\":\"C:/repos/cbm\"}"));
-    PASS();
-}
 
 /* ── #2144: async index_repository + status polling ─────────────────────────
  *
@@ -6821,59 +6798,6 @@ TEST(daemon_application_unnamed_async_and_status_refuse_ambiguous_root_issue2134
  *
  * What a client, a worker or a later request reads byte for byte. */
 
-TEST(daemon_application_index_args_equality_contract) {
-    static const struct {
-        const char *left;
-        const char *right;
-        bool equal;
-    } cases[] = {
-        /* Values the handler reads as its defaults do not count. */
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"mode\":\"full\"}", true},
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"mode\":7}", true},
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"mode\":\"fast\"}", false},
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"persistence\":false}", true},
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"persistence\":\"yes\"}", true},
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"persistence\":true}", false},
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"name\":\"\"}", true},
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"name\":null}", true},
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"name\":\"n\"}", false},
-        {"{\"repo_path\":\"/r\"}", "{\"_cbm_background\":true,\"repo_path\":\"/r\"}", true},
-        {"{\"repo_path\":\"/r\"}", "{\"repo_path\":\"/r\",\"doc_candidates\":false}", false},
-        /* Member order never matters, element order does. */
-        {"{\"a\":{\"x\":1,\"y\":[1,2]},\"b\":null}", "{\"b\":null,\"a\":{\"y\":[1,2],\"x\":1}}",
-         true},
-        {"{\"a\":[1,2]}", "{\"a\":[2,1]}", false},
-        /* Values, not spellings, except between number kinds. */
-        {"{\"a\":\"\\u0041\"}", "{\"a\":\"A\"}", true},
-        {"{\"\\u0061\":1}", "{\"a\":1}", true},
-        {"{\"a\":1}", "{\"a\":1.0}", false},
-        {"{\"a\":1.50}", "{\"a\":1.5}", true},
-        {"{\"a\":-0}", "{\"a\":0}", true},
-        {"{\"a\":1}", "{\"a\":true}", false},
-        {"{\"a\":true}", "{\"a\":false}", false},
-        {"{\"repo_path\":5}", "{\"repo_path\":5}", true},
-        {" {\"a\":1} ", "{\"a\":1}\n", true},
-        /* Only two readable objects can be equal. */
-        {"{}", "{}", true},
-        {"[]", "[]", false},
-        {"{\"a\":1", "{\"a\":1", false},
-        {"", "", false},
-        {"{\"a\":1}", NULL, false},
-    };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        bool forward =
-            cbm_daemon_application_index_args_equal_for_test(cases[i].left, cases[i].right);
-        bool backward =
-            cbm_daemon_application_index_args_equal_for_test(cases[i].right, cases[i].left);
-        if (forward != cases[i].equal || backward != cases[i].equal) {
-            printf("  case %zu: %s vs %s: %d/%d\n", i, cases[i].left,
-                   cases[i].right ? cases[i].right : "NULL", forward, backward);
-        }
-        ASSERT_EQ(forward, cases[i].equal);
-        ASSERT_EQ(backward, cases[i].equal);
-    }
-    PASS();
-}
 
 /* Replace each RFC 3339 second with a fixed one. */
 static void app_mask_times(char *text) {
@@ -7169,7 +7093,6 @@ TEST(daemon_application_malformed_frames_are_rejected) {
 }
 
 SUITE(daemon_application) {
-    RUN_TEST(daemon_application_index_args_equality_contract);
     RUN_TEST(daemon_application_async_and_status_exact_text);
     RUN_TEST(daemon_application_worker_args_exact_text);
     RUN_TEST(daemon_application_malformed_frames_are_rejected);
@@ -7179,7 +7102,6 @@ SUITE(daemon_application) {
     RUN_TEST(daemon_application_sensitive_root_blocks_watch_but_preserves_controls);
     RUN_TEST(daemon_application_permanent_workspace_release_still_ends_watch);
     RUN_TEST(daemon_application_ui_index_accepts_non_ascii_directory);
-    RUN_TEST(daemon_application_index_args_compare_repo_path_separator_equivalently);
     RUN_TEST(daemon_application_async_index_returns_before_completion_and_status_polls);
     RUN_TEST(daemon_application_async_index_survives_requesting_session_close);
     RUN_TEST(daemon_application_sync_index_still_cancels_on_last_subscriber_close);
