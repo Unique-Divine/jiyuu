@@ -348,3 +348,33 @@ fn check(raw: &str, expected: &[&str], excluded: &[&str]) {
         assert!(!raw.contains(piece), "unexpected {piece} in {raw}");
     }
 }
+impl Server {
+    fn node(
+        &self,
+        project: &str,
+        label: &str,
+        name: &str,
+        qn: &str,
+        file: &str,
+        lines: std::ops::RangeInclusive<i32>,
+    ) -> i64 {
+        let [project, label, name, qn, file] =
+            [project, label, name, qn, file].map(c);
+        let node = Node {
+            project: project.as_ptr(),
+            label: label.as_ptr(),
+            name: name.as_ptr(),
+            qualified_name: qn.as_ptr(),
+            file_path: file.as_ptr(),
+            start_line: *lines.start(),
+            end_line: *lines.end(),
+            ..Node::default()
+        };
+        // SAFETY: all strings stay live until the store copies the row.
+        let id = unsafe { cbm_store_upsert_node(self.store(), &node) };
+        assert!(id > 0);
+        id
+    }
+}
+#[path = "outline_test.rs"]
+mod outline_test;
