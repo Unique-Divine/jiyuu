@@ -1,5 +1,6 @@
 //! Buffer-owned storage uses the same allocator classes as the native pipeline.
 use super::*;
+#[cfg(not(all(test, feature = "c-backend")))]
 pub(super) use crate::abi_rows::cbm_mem_strdup;
 use crate::native_hash_table::*;
 use std::marker::PhantomData;
@@ -139,8 +140,12 @@ impl<T, const CLASS: i32> Array<T, CLASS> {
             return false;
         };
         // SAFETY: the allocation belongs to this array and realloc preserves old slots.
-        let items: *mut T =
-            unsafe { cbm_realloc(CLASS, self.items.cast(), size).cast() };
+        let grow = || unsafe {
+            cbm_realloc(CLASS, self.items.cast(), size).cast::<T>()
+        };
+        #[cfg(all(test, feature = "c-backend"))]
+        let grow = || allocation_failure::inject(CLASS, None, grow);
+        let items = grow();
         if items.is_null() {
             return false;
         }
@@ -297,5 +302,25 @@ impl<T> Drop for Index<T> {
         }
         // SAFETY: no lookup follows this final walk.
         unsafe { cbm_ht_foreach(self.0.0, free::<T>, ptr::null_mut()) }
+    }
+}
+
+#[cfg(all(test, feature = "c-backend"))]
+pub(super) unsafe fn cbm_mem_strdup(
+    class: i32,
+    s: *const c_char,
+) -> *mut c_char {
+    // SAFETY: Same borrowed string as the underlying allocation.
+    unsafe {
+        if class == STRING
+            && !s.is_null()
+            && allocation_failure::fail(
+                class,
+                Some(CStr::from_ptr(s).to_bytes_with_nul().len()),
+            )
+        {
+            return ptr::null_mut();
+        }
+        crate::abi_rows::cbm_mem_strdup(class, s)
     }
 }
