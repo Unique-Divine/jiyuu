@@ -560,3 +560,6 @@ mod catalog_test;
 
 #[path = "code_args_test.rs"]
 mod code_args_test;
+
+#[path = "code_scope_test.rs"]
+mod code_scope_test;
