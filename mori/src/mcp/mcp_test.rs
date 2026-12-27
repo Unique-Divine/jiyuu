@@ -493,3 +493,6 @@ fn snippet(run: impl FnOnce(&Server, &Path)) {
 
 #[path = "trace_test.rs"]
 mod trace_test;
+
+#[path = "recursion_test.rs"]
+mod recursion_test;
