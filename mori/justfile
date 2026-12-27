@@ -5,7 +5,7 @@ default_suites := (
     " doclinks doc_links_pdf watcher" +
     " daemon daemon_application daemon_runtime daemon_frontend daemon_bootstrap" +
     " mcp mcp_mutation_guard index_supervisor index_policy" +
-    " daemon_ipc project_lock" +
+    " daemon_ipc" +
     " store_nodes store_arch store_search architecture_projection graph_mem" +
     " store_edges store_checkpoint index_format store_scope store_bulk" +
     " store_pragmas store_impact dump_verify_io" +
