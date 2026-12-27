@@ -1559,6 +1559,9 @@ mod store_file_records;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/file_records_ffi.rs"]
 mod store_file_records_ffi;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "store/test_fixture.rs"]
+mod store_fixture;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/generation.rs"]
 mod store_generation;
