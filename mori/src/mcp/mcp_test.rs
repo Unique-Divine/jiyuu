@@ -650,7 +650,7 @@ mod index_host_test;
 
 #[cfg(unix)]
 pub(crate) fn run_worker(args: Text, response: &Path) {
-    index_recovery_test::inject(args);
+    index_recovery_test::install_fault();
     // The production worker exits immediately after writing the response.
     let server = std::mem::ManuallyDrop::new(Server::new());
     // SAFETY: the worker invocation keeps its arguments live until process exit.
