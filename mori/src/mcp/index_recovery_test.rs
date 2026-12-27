@@ -58,40 +58,40 @@ fn second_run() {
     });
 }
 
-// Linked builds omit the C fault injector. Use the same quarantine check and
-// start marker in the child and let the real supervisor handle its death.
 #[cfg(unix)]
-pub(super) fn inject(args: Text) {
+pub(super) fn install_fault() {
+    use std::sync::OnceLock;
+    static FAULT: OnceLock<(String, bool)> = OnceLock::new();
     unsafe extern "C" {
-        fn cbm_index_is_quarantined(file: Text) -> bool;
-        fn cbm_index_mark_start(file: Text);
+        fn cbm_set_extraction_test_hook(hook: unsafe extern "C" fn(Text));
     }
-    let Some((key, pattern)) = ["CBM_TEST_CRASH_ON", "CBM_TEST_EXIT_ON"]
-        .into_iter()
-        .find_map(|k| std::env::var(k).ok().map(|pattern| (k, pattern)))
-    else {
-        return;
-    };
-    // SAFETY: args borrows the worker invocation for the entire call.
-    let request: Value =
-        serde_json::from_slice(unsafe { CStr::from_ptr(args) }.to_bytes())
-            .unwrap();
-    for entry in fs::read_dir(request["repo_path"].as_str().unwrap()).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
-        if !name.contains(&pattern) {
-            continue;
+    unsafe extern "C" fn fault(file: Text) {
+        let Some((pattern, crash)) = FAULT.get() else {
+            return;
+        };
+        // SAFETY: extraction lends its terminated relative path for this call.
+        if !file.is_null()
+            && unsafe { CStr::from_ptr(file) }
+                .to_string_lossy()
+                .contains(pattern.as_str())
+        {
+            if *crash {
+                std::process::abort();
+            }
+            // SAFETY: terminate only this worker, without running process teardown.
+            unsafe { libc::_exit(1) }
         }
-        let file = c(&name);
-        // SAFETY: both calls borrow this live path. Only this child exits.
-        unsafe {
-            if cbm_index_is_quarantined(file.as_ptr()) {
-                continue;
-            }
-            cbm_index_mark_start(file.as_ptr());
-            if key == "CBM_TEST_CRASH_ON" {
-                libc::abort();
-            }
-            libc::_exit(1);
+    }
+    for (key, crash) in
+        [("CBM_TEST_CRASH_ON", true), ("CBM_TEST_EXIT_ON", false)]
+    {
+        if let Ok(pattern) = std::env::var(key)
+            && !pattern.is_empty()
+        {
+            FAULT.set((pattern, crash)).unwrap();
+            // SAFETY: the callback and its immutable data live until worker exit.
+            unsafe { cbm_set_extraction_test_hook(fault) };
+            break;
         }
     }
 }

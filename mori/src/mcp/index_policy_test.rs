@@ -84,6 +84,8 @@ fn width(committed: bool) {
             foreground: i32,
             headroom: i32,
         ) -> i32;
+        fn cbm_pipeline_worker_count_test_reset();
+        fn cbm_pipeline_worker_count_test_last() -> i32;
         fn cbm_default_worker_count(initial: bool) -> i32;
     }
     indexing(&[], |cache| {
@@ -104,6 +106,8 @@ fn width(committed: bool) {
             upsert(db.0, &name, &repo);
         }
         let s = Server::new();
+        // SAFETY: reset the atomic observation in this isolated test process.
+        unsafe { cbm_pipeline_worker_count_test_reset() };
         let result = s.call(
             "index_repository",
             json!({"_cbm_background":true,"repo_path":repo}),
@@ -122,11 +126,8 @@ fn width(committed: bool) {
                 foreground
             }
         };
-        assert_eq!(
-            crate::index_repository::native::TEST_WORKERS
-                .load(std::sync::atomic::Ordering::Relaxed),
-            expected
-        );
+        // SAFETY: read the atomic count recorded by the pipeline during indexing.
+        assert_eq!(unsafe { cbm_pipeline_worker_count_test_last() }, expected);
     });
 }
 #[test]
