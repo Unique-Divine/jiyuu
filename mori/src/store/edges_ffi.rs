@@ -435,3 +435,7 @@ pub(crate) unsafe extern "C" fn cbm_store_fetch_call_edges(
         }
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "edges_test.rs"]
+mod store_edges;
