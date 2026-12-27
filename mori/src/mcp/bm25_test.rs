@@ -1,5 +1,5 @@
 use super::*;
-fn execute(s: &Server, sql: &CStr) {
+pub(super) fn execute(s: &Server, sql: &CStr) {
     unsafe extern "C" {
         fn cbm_store_exec(s: Handle, sql: Text) -> i32;
     }
