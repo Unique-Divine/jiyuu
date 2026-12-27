@@ -825,25 +825,22 @@ fn paging_only(
     out.finish()
 }
 
-/// The paging part of a reply for vectors alone. A test cannot store enough
-/// vectors to pass the last offset. The caller frees the string.
-#[cfg(feature = "native-engine-test-seams")]
-#[unsafe(no_mangle)]
-extern "C" fn cbm_mcp_render_semantic_paging_for_testing(
-    total: c_int,
-    offset: c_int,
-    returned: c_int,
-    limit: c_int,
+/// Render the engine ceiling without inserting 100,000 vectors.
+#[cfg(test)]
+pub(crate) fn semantic_paging_for_test(
+    total: usize,
+    offset: usize,
+    returned: usize,
+    limit: usize,
     total_exact: bool,
     json: bool,
-) -> *mut std::ffi::c_char {
+) -> String {
     let semantic = Semantic {
-        total: total as usize,
-        offset: offset as usize,
-        limit: limit as usize,
+        total,
+        offset,
+        limit,
         exact: total_exact,
     };
-    let returned = returned as usize;
     let paging = Paging {
         total: semantic.total,
         offset: semantic.offset,
@@ -858,8 +855,7 @@ extern "C" fn cbm_mcp_render_semantic_paging_for_testing(
     };
     let text = paging_only(Some(semantic.fields(returned)), &paging, json)
         .expect("render the paging fields");
-    // SAFETY: C copies the terminated string with malloc.
-    unsafe { libc::strdup(crate::ffi_output::c_str(&text)) }
+    text.into_string().unwrap()
 }
 
 #[cfg(test)]
