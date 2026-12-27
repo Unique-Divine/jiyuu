@@ -127,7 +127,7 @@ unsafe extern "C" fn poll(
                         .iter_mut()
                         .zip(b"incremental.purge.progress")
                     {
-                        *slot = *byte as c_char;
+                        *slot = c_char::from_ne_bytes([*byte]);
                     }
                 }
                 Some(Outcome::DurationLimit) => {
