@@ -144,7 +144,7 @@ fn missing_reply() {
         (r.worker_log.as_mut_slice(), log),
     ] {
         for (slot, b) in buf.iter_mut().zip(text.bytes()) {
-            *slot = b as c_char;
+            *slot = c_char::from_ne_bytes([b]);
         }
     }
     assert_eq!(disposition(0, &r), 0);
