@@ -748,8 +748,7 @@ TEST_CYPHER_SRCS = \
     tests/test_cypher.c
 
 TEST_MCP_SRCS = \
-    tests/test_mcp.c \
-    tests/test_index_supervisor.c
+    tests/test_mcp.c
 
 TEST_DAEMON_SRCS = \
     tests/test_daemon_fingerprint.c

@@ -90,14 +90,6 @@ pub(crate) extern "C" fn cbm_index_worker_log_path(
 ) -> Text {
     worker.map_or(null(), |w| c_str(&w.files.log))
 }
-#[cfg(feature = "native-engine-test-seams")]
-#[unsafe(no_mangle)]
-extern "C" fn cbm_index_worker_publish_fence_path_for_testing(
-    worker: Option<&Worker>,
-) -> Text {
-    worker.and_then(|w| w.files.fence()).map_or(null(), c_str)
-}
-
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_index_worker_destroy(worker: *mut Worker) {
     if worker.is_null() {

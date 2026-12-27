@@ -8,26 +8,14 @@
 #include "store/store.h"
 #include <stdatomic.h>
 
-#define CBM_INDEX_WORKER_SINGLE_THREAD_ARG "--index-worker-single-thread"
-#define CBM_INDEX_WORKER_MARKER_ARG "--index-worker-marker"
-#define CBM_INDEX_WORKER_QUARANTINE_ARG "--index-worker-quarantine"
-#define CBM_INDEX_WORKER_MEMORY_BUDGET_ARG "--index-worker-memory-budget-bytes"
-#define CBM_INDEX_WORKER_BUILD_ARG "--index-worker-build"
-#define CBM_INDEX_WORKER_PUBLISH_FENCE_ARG "--index-worker-publish-fence"
-#define CBM_INDEX_WORKER_BUILD_FINGERPRINT_LENGTH 64U
-#define CBM_INDEX_WORKER_BUILD_FINGERPRINT_SIZE 65U
-#define CBM_INDEX_WORKER_LOG_START_EVENT "index.worker.start"
 void cbm_index_set_worker_role(bool is_worker, const char *response_out);
 void cbm_index_set_worker_role_options(bool is_worker, const char *response_out, bool single_thread,
                                        const char *marker_file, const char *quarantine_file,
                                        size_t memory_budget_bytes);
 const char *cbm_index_worker_response_out(void);
 void cbm_index_set_worker_publish_fence(const char *fence_file);
-const char *cbm_index_worker_publish_fence(void);
-bool cbm_index_worker_claim_publication(void);
 void cbm_index_worker_log_begin(const char *args_json, const char *repo_path);
 bool cbm_index_supervisor_capture_build_fingerprint(void);
-const char *cbm_index_supervisor_build_fingerprint(void);
 typedef struct {
     const char *expected_build_fingerprint;
     const char *args_json;
@@ -51,32 +39,6 @@ const char *cbm_index_worker_argv_status_message(cbm_index_worker_argv_status_t 
 void cbm_index_supervisor_mark_host(void);
 int cbm_index_supervisor_spawn_count(void);
 int cbm_index_supervisor_spawn_st_count(void);
-typedef struct cbm_index_worker_handle cbm_index_worker_handle_t;
-size_t cbm_index_worker_job_memory_limit(size_t memory_budget_bytes);
-int cbm_index_worker_start(const char *args_json, size_t memory_budget_bytes, bool single_thread,
-                           const char *marker_file, const char *quarantine_file,
-                           cbm_index_worker_handle_t **handle_out);
-int cbm_index_worker_start_with_policy(const char *args_json, size_t memory_budget_bytes,
-                                       const cbm_index_resource_policy_t *resource_policy,
-                                       bool single_thread, const char *marker_file,
-                                       const char *quarantine_file, uint64_t duration_origin_ms,
-                                       cbm_index_worker_handle_t **handle_out);
-int cbm_index_worker_start_with_log(const char *args_json, size_t memory_budget_bytes,
-                                    bool single_thread, const char *marker_file,
-                                    const char *quarantine_file, cbm_proc_log_cb log_callback,
-                                    void *log_context, cbm_index_worker_handle_t **handle_out);
-cbm_index_worker_poll_t cbm_index_worker_poll(cbm_index_worker_handle_t *handle,
-                                              const cbm_index_worker_result_t **result_out);
-bool cbm_index_worker_request_cancel(cbm_index_worker_handle_t *handle);
-const char *cbm_index_worker_response_path(const cbm_index_worker_handle_t *handle);
-const char *cbm_index_worker_log_path(const cbm_index_worker_handle_t *handle);
-void cbm_index_worker_destroy(cbm_index_worker_handle_t *handle);
-int cbm_index_spawn_worker_with_log_cancel(const char *args_json, bool single_thread,
-                                           const char *marker_file, const char *quarantine_file,
-                                           cbm_proc_log_cb log_callback, void *log_context,
-                                           const atomic_int *cancel_requested,
-                                           cbm_index_worker_result_t *result);
-void cbm_index_worker_result_free(cbm_index_worker_result_t *result);
 typedef uint64_t (*cbm_index_supervisor_clock_fn)(void *context);
 typedef cbm_proc_tree_rss_status_t (*cbm_index_supervisor_rss_fn)(cbm_subprocess_t *process,
                                                                   uint64_t *rss_bytes,
@@ -85,8 +47,6 @@ void cbm_index_supervisor_set_resource_hooks_for_testing(cbm_index_supervisor_cl
                                                          cbm_index_supervisor_rss_fn rss_fn,
                                                          void *context);
 void cbm_index_supervisor_reset_resource_hooks_for_testing(void);
-const char *cbm_index_worker_publish_fence_path_for_testing(
-    const cbm_index_worker_handle_t *handle);
 typedef struct {
     char *buf;
     size_t len;

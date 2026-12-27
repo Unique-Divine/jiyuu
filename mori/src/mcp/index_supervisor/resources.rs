@@ -9,15 +9,15 @@ unsafe extern "C" {
     fn cbm_index_resource_name(resource: i32) -> Text;
 }
 
-#[cfg(feature = "native-engine-test-seams")]
-mod hooks {
+#[cfg(any(test, feature = "native-engine-test-seams"))]
+pub(super) mod hooks {
     use super::*;
     type Clock = Option<unsafe extern "C" fn(Handle) -> u64>;
     type Probe = Option<unsafe extern "C" fn(Handle, *mut u64, Handle) -> i32>;
     pub(super) static HOOKS: Mutex<(Clock, Probe, usize)> =
         Mutex::new((None, None, 0));
     #[unsafe(no_mangle)]
-    extern "C" fn cbm_index_supervisor_set_resource_hooks_for_testing(
+    pub(in crate::index_supervision::worker) extern "C" fn cbm_index_supervisor_set_resource_hooks_for_testing(
         clock: Clock,
         probe: Probe,
         context: Handle,
@@ -35,7 +35,7 @@ mod hooks {
     }
 }
 pub(super) fn now() -> u64 {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(any(test, feature = "native-engine-test-seams"))]
     if let (Some(clock), _, context) =
         *hooks::HOOKS.lock().unwrap_or_else(|e| e.into_inner())
     {
@@ -46,7 +46,7 @@ pub(super) fn now() -> u64 {
     unsafe { cbm_now_ms() }
 }
 fn rss(process: Handle, bytes: &mut u64) -> i32 {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(any(test, feature = "native-engine-test-seams"))]
     if let (_, Some(probe), context) =
         *hooks::HOOKS.lock().unwrap_or_else(|e| e.into_inner())
     {

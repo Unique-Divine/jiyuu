@@ -248,7 +248,7 @@ shard_filter() {
 TAIL_EXCL=""
 TAIL_FLEX="watcher"
 if [ "$(uname -s)" != Linux ]; then
-    TAIL_EXCL="mcp index_supervisor daemon_fingerprint extraction"
+    TAIL_EXCL="mcp daemon_fingerprint extraction"
 elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
     # Use available Linux candidate workers for the flexible suites.
     # Keep the cross-machine shard manifest and the full harness unchanged.
