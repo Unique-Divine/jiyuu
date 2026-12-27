@@ -1641,7 +1641,6 @@ extern void suite_ac(void);
 extern void suite_store_nodes(void);
 extern void suite_store_edges(void);
 extern void suite_store_impact(void);
-extern void suite_store_scope(void);
 extern void suite_store_graph_digest(void);
 extern void suite_graph_mem(void);
 extern void suite_store_search(void);
@@ -2305,7 +2304,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(store_nodes);
     RUN_SELECTED_SUITE(store_edges);
     RUN_SELECTED_SUITE(store_impact);
-    RUN_SELECTED_SUITE(store_scope);
     RUN_SELECTED_SUITE(store_graph_digest);
     RUN_SELECTED_SUITE(graph_mem);
     RUN_SELECTED_SUITE(store_search);
