@@ -496,3 +496,6 @@ mod trace_test;
 
 #[path = "recursion_test.rs"]
 mod recursion_test;
+
+#[path = "override_test.rs"]
+mod override_test;
