@@ -427,12 +427,17 @@ fn failed_listener_starts_no_watcher() {
 
 fn forced(component: &str, action: impl FnOnce()) {
     if std::env::var_os("MORI_HOST_CHILD").is_some() {
+        // Start the two-second shutdown deadline after libtest startup.
+        // SAFETY: the alarm belongs to this disposable child process.
+        unsafe {
+            libc::alarm(2);
+        }
         action();
         panic!("forced shutdown returned");
     }
     let dir = TempDir::new();
     let mut proc = child(&dir).spawn().unwrap();
-    let end = Instant::now() + Duration::from_millis(TIMEOUT.into());
+    let end = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = proc.try_wait().unwrap() {
             assert_eq!(status.code(), Some(libc::EXIT_FAILURE));
