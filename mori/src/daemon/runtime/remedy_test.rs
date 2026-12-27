@@ -99,16 +99,19 @@ fn truncated_remedy() {
 #[test]
 fn exact_conflict_remedy() {
     let format = |status: *const Status, size: usize| {
-        let mut out = [0; 640];
+        let mut out = [0u8; 640];
         assert!(size <= out.len());
         // SAFETY: status is null or borrowed from this test and size fits out.
         let ok = unsafe {
-            cbm_daemon_conflict_remedy_format(status, out.as_mut_ptr(), size)
+            cbm_daemon_conflict_remedy_format(
+                status,
+                out.as_mut_ptr().cast(),
+                size,
+            )
         };
-        let bytes = out.map(|ch| ch as u8);
         (
             ok,
-            CStr::from_bytes_until_nul(&bytes)
+            CStr::from_bytes_until_nul(&out)
                 .unwrap()
                 .to_str()
                 .unwrap()

@@ -10,19 +10,17 @@ fn formatted<const N: usize>(
     failure: *const StartFailure,
     logs: *const c_char,
 ) -> String {
-    let mut out = [0; N];
+    let mut out = [0u8; N];
     // SAFETY: both inputs are live or null and the output holds N bytes.
     unsafe {
         cbm_daemon_bootstrap_start_failure_format(
             failure,
             logs,
-            out.as_mut_ptr(),
+            out.as_mut_ptr().cast(),
             N,
         );
     }
-    std::str::from_utf8(text(&out.map(|v| v as u8)))
-        .unwrap()
-        .to_owned()
+    std::str::from_utf8(text(&out)).unwrap().to_owned()
 }
 
 #[test]
