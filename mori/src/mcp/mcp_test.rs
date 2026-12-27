@@ -617,3 +617,6 @@ mod code_scan_test;
 
 #[path = "code_files_test.rs"]
 mod code_files_test;
+
+#[path = "changes_base_test.rs"]
+mod changes_base_test;
