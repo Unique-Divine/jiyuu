@@ -510,3 +510,10 @@ pub(super) fn process(
         }
     }
 }
+
+#[test]
+fn windows_segments() {
+    assert!(contains(b"C:/Repo", b"c:/repo/src/main.c", true));
+    assert!(!contains(b"C:/Repo", b"c:/repository/src/main.c", true));
+    assert!(!contains(b"C:/Repo", b"c:/repo/src/main.c", false));
+}

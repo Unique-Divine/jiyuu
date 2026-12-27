@@ -61,9 +61,6 @@ const char *cbm_mcp_tool_input_schema(const char *tool_name);
 int cbm_mcp_tool_count(void);
 const char *cbm_mcp_tool_name(int index);
 char *cbm_mcp_get_string_arg(const char *args_json, const char *key);
-int cbm_mcp_parse_tool_profile_args(int argc, const char *const argv[const],
-                                    cbm_mcp_tool_profile_t *profile_out);
-bool cbm_mcp_tool_profile_allows_http(cbm_mcp_tool_profile_t profile);
 typedef char *(*cbm_mcp_index_executor_fn)(void *context, const char *repo_path,
                                            const char *args_json, bool async);
 typedef bool (*cbm_mcp_project_mutation_begin_fn)(void *context, const char *project);

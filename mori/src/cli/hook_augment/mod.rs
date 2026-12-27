@@ -363,17 +363,6 @@ unsafe extern "C" fn cbm_hook_augment_invocation_supported_for_testing(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_hook_path_contains_for_testing(
-    root: *const c_char,
-    candidate: *const c_char,
-    case_insensitive: bool,
-) -> bool {
-    unsafe { c_bytes(root).zip(c_bytes(candidate)) }.is_some_and(
-        |(root, candidate)| engine::contains(root, candidate, case_insensitive),
-    )
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_hook_no_project_index_guidance_for_testing(
     event: *const c_char,
     ignored: bool,

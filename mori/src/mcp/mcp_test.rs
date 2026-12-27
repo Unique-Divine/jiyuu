@@ -337,3 +337,14 @@ mod discovery_test;
 
 #[path = "argument_test.rs"]
 mod argument_test;
+
+#[path = "server_test.rs"]
+mod server_test;
+fn check(raw: &str, expected: &[&str], excluded: &[&str]) {
+    for piece in expected {
+        assert!(raw.contains(piece), "missing {piece} in {raw}");
+    }
+    for piece in excluded {
+        assert!(!raw.contains(piece), "unexpected {piece} in {raw}");
+    }
+}
