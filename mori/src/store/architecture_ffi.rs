@@ -364,3 +364,7 @@ unsafe extern "C" fn cbm_leiden_free(rows: *mut Community) {
     // SAFETY: This is the original CBM_MEM_CLASS_OTHER buffer from cbm_leiden.
     unsafe { cbm_free(0, rows.cast()) }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "arch_test.rs"]
+mod store_arch;
