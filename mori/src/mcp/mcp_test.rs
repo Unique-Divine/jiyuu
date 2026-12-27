@@ -155,6 +155,12 @@ fn read_adr(store: Handle, project: &str) -> Option<String> {
 }
 #[derive(Default)]
 struct Probe {
+    observe: Option<std::path::PathBuf>,
+    present: Vec<bool>,
+    replacement: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    replaced: Option<bool>,
+    steps: Vec<String>,
+    fail_at: usize,
     begin: Vec<String>,
     tries: Vec<String>,
     end: Vec<String>,
@@ -175,9 +181,21 @@ unsafe fn record(ctx: Handle, project: Text, kind: Event) -> bool {
             .to_string_lossy()
             .into_owned()
     };
+    if let Some(file) = &p.observe {
+        let exists = file.exists();
+        p.present.push(exists);
+    }
     match kind {
         Event::Begin => {
             p.begin.push(name);
+            if let Some((replacement, live)) = p.replacement.take() {
+                // SAFETY: the callback exclusively owns both private database paths.
+                let removed = unsafe {
+                    corrupt_test::cbm_remove_db_sidecars(path(&live).as_ptr())
+                } == 0;
+                p.replaced =
+                    Some(removed && fs::rename(replacement, live).is_ok());
+            }
             if p.cancel == p.begin.len() {
                 // SAFETY: the guard callback runs inside a request on this live server.
                 p.cancelled = Some(unsafe {
@@ -307,3 +325,6 @@ mod mutation_test;
 
 #[path = "cross_test.rs"]
 mod cross_test;
+
+#[path = "corrupt_test.rs"]
+mod corrupt_test;

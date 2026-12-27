@@ -196,13 +196,13 @@ fn deny_local_worker() {
         assert_eq!(count(), before);
     });
 }
-fn update(s: &Server, p: &str, text: &str) -> String {
+pub(super) fn update(s: &Server, p: &str, text: &str) -> String {
     s.call(
         "manage_adr",
         json!({"project":p,"mode":"update","content":text}),
     )
 }
-fn read(s: &Server, p: &str) -> String {
+pub(super) fn read(s: &Server, p: &str) -> String {
     s.call("manage_adr", json!({"project":p,"mode":"get"}))
 }
 #[test]

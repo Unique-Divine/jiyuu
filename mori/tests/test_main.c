@@ -1452,7 +1452,6 @@ extern void suite_graph_mem(void);
 extern void suite_store_search(void);
 extern void suite_cypher(void);
 extern void suite_mcp(void);
-extern void suite_mcp_mutation_guard(void);
 extern void suite_daemon_fingerprint(void);
 extern void suite_language(void);
 extern void suite_userconfig(void);
@@ -2089,7 +2088,6 @@ int main(int argc, char **argv) {
 
     /* MCP Server (M9) */
     RUN_SELECTED_SUITE(mcp);
-    RUN_SELECTED_SUITE(mcp_mutation_guard);
 
     /* Shared MCP daemon coordination + private framing */
     RUN_SELECTED_SUITE(daemon_fingerprint);
