@@ -40,7 +40,7 @@ impl Application {
         // SAFETY: the application lives through the query.
         unsafe { cbm_daemon_application_active_jobs(self.handle) }
     }
-    fn session(&self, id: u64, root: &CStr) -> Session<'_> {
+    pub(super) fn session(&self, id: u64, root: &CStr) -> Session<'_> {
         let session = self.open(id);
         session.send(&context(root, Some(root)), OK);
         session
