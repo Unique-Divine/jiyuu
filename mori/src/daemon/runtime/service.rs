@@ -791,7 +791,7 @@ unsafe extern "C" fn cbm_daemon_runtime_service_touch_listener(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_runtime_service_reconcile_lifetime(
+pub(super) unsafe extern "C" fn cbm_daemon_runtime_service_reconcile_lifetime(
     handle: *const Handle,
 ) {
     // SAFETY: The handle is null or live.

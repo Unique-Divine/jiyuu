@@ -474,3 +474,168 @@ fn future_protocol() {
     drop(owner);
     rt.exited();
 }
+
+#[test]
+fn shared_endpoint() {
+    let rt = Runtime::new();
+    let other = Fixture::new(&rt.dir);
+    assert_eq!(rt.ep.address(), other.address());
+    let (first, a) = rt.connect();
+    let (second, b) = connect(&other, &rt.id);
+    assert_ne!(a.client_id, b.client_id);
+    assert_eq!(rt.clients(), 2);
+    drop(first);
+    // SAFETY: the runtime owns the service while the other client is connected.
+    assert!(unsafe {
+        cbm_daemon_runtime_service_wait_for_clients(rt.service, 1, TIMEOUT)
+    });
+    drop(second);
+    rt.exited();
+}
+
+fn message(result: &ConnectResult) -> &str {
+    CStr::from_bytes_until_nul(&result.message)
+        .unwrap()
+        .to_str()
+        .unwrap()
+}
+
+#[test]
+fn cache_match() {
+    let rt = Runtime::start(5000, true);
+    let other = Identity {
+        cache_fingerprint: A.as_ptr(),
+        ..identity(c"2.5.0", B)
+    };
+    let (shared, result) = connect(&rt.ep, &other);
+    let (refused, conflict) = attempt(
+        &rt.ep,
+        &Identity {
+            cache_fingerprint: B.as_ptr(),
+            ..rt.id
+        },
+    );
+    assert!(shared.answers());
+    assert_eq!(message(&result), "");
+    assert!(refused.is_none());
+    assert_eq!(conflict.status, CONNECT_CONFLICT);
+    assert_eq!(conflict.hello_status, HELLO_CACHE_CONFLICT);
+    assert!(message(&conflict).contains("different cache directory"));
+}
+
+fn protocol_conflict(rt: &Runtime, version: &'static CStr) -> ConnectResult {
+    let (refused, result) = attempt(
+        &rt.ep,
+        &Identity {
+            protocol_abi: 4,
+            ..identity(version, B)
+        },
+    );
+    assert!(refused.is_none());
+    assert_eq!(result.status, CONNECT_CONFLICT);
+    assert_eq!(result.hello_status, HELLO_PROTOCOL_CONFLICT);
+    result
+}
+
+#[test]
+fn protocol_log() {
+    let rt = Runtime::new();
+    let (owner, _) = rt.connect();
+    let result = protocol_conflict(&rt, c"2.5.0");
+    assert_eq!(
+        message(&result),
+        "this client (Mori 2.5.0, daemon protocol 4) cannot use the running daemon (Mori 2.4.0, daemon protocol 3). Run `mori daemon stop`, then retry."
+    );
+    assert_eq!(rt.clients(), 1);
+    let log =
+        std::fs::read_to_string(rt.dir.0.join("conflicts.ndjson")).unwrap();
+    for expected in [
+        "daemon.version_conflict",
+        "\"reason\":\"protocol_abi\"",
+        rt.build(),
+        B.to_str().unwrap(),
+    ] {
+        assert!(log.contains(expected));
+    }
+    drop(owner);
+    rt.exited();
+}
+
+#[test]
+fn fallback_log() {
+    if std::env::var_os("MORI_OBSTRUCT").is_none() {
+        let out = subprocess(&std::env::current_exe().unwrap())
+            .env("MORI_OBSTRUCT", "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            out.status.success()
+                && log.contains("daemon.conflict_log_append_failed"),
+            "{log}"
+        );
+        return;
+    }
+    use std::os::unix::fs::DirBuilderExt;
+    let rt = Runtime::new();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(rt.dir.0.join("conflicts.ndjson"))
+        .unwrap();
+    let (owner, _) = rt.connect();
+    protocol_conflict(&rt, c"2.4.0");
+    drop(owner);
+    rt.exited();
+}
+
+#[test]
+fn last_disconnect() {
+    let rt = Runtime::new();
+    drop(rt.connect());
+    assert!(matches!(rt.phase(), 3 | 4));
+    rt.exited();
+}
+
+fn pending_hello(linger: u32) {
+    super::super::seams::LINGER_MS
+        .store(linger, std::sync::atomic::Ordering::SeqCst);
+    let rt = Runtime::new();
+    let (client, _) = rt.connect();
+    let pending = rt.raw();
+    // SAFETY: the service stays live until the pending socket closes.
+    assert!(unsafe {
+        cbm_daemon_runtime_service_wait_for_connections(rt.service, 2, TIMEOUT)
+    });
+    drop(client);
+    if linger == 0 {
+        rt.exited();
+    } else {
+        assert_eq!(rt.phase(), 2);
+        // SAFETY: the runtime still owns the service.
+        unsafe { cbm_daemon_runtime_service_reconcile_lifetime(rt.service) };
+        assert_eq!(rt.phase(), 2);
+    }
+    pending.close();
+}
+
+#[test]
+fn mid_hello() {
+    pending_hello(600000)
+}
+
+#[test]
+fn linger_expires() {
+    pending_hello(0)
+}
+
+#[test]
+fn idle_client() {
+    let rt = Runtime::start(20, false);
+    let (owner, _) = rt.connect();
+    // The idle interval itself is the input, three times the lease.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert_eq!(rt.clients(), 1);
+    assert!(owner.answers());
+    drop(owner);
+    rt.exited();
+}
