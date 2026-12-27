@@ -56,7 +56,7 @@ pub(super) fn can_prefilter(file_pattern: &[u8]) -> bool {
     })
 }
 
-#[cfg(any(windows, test, feature = "native-engine-test-seams"))]
+#[cfg(any(windows, test))]
 /// Whether a path has the suffix of a pattern that `can_prefilter` accepts.
 pub(super) fn matches_suffix(path: &[u8], file_pattern: &[u8]) -> bool {
     let suffix = &file_pattern[1..];
@@ -139,7 +139,7 @@ pub(super) fn write_list(
     written
 }
 
-#[cfg(any(windows, test, feature = "native-engine-test-seams"))]
+#[cfg(any(windows, test))]
 /// The files of a command scan on Windows.
 pub(super) enum Scope<'a> {
     /// A list with one path on each line.
@@ -147,7 +147,7 @@ pub(super) enum Scope<'a> {
     Directory(&'a CStr),
 }
 
-#[cfg(any(windows, test, feature = "native-engine-test-seams"))]
+#[cfg(any(windows, test))]
 /// The PowerShell scan. It prints path, line number and line with tabs between
 /// them. Windows PowerShell 5.1 would write a pipe in the code page of the
 /// console, so the command sets UTF-8 first.

@@ -351,9 +351,6 @@ pub(crate) unsafe extern "C" fn cbm_rust_mcp_search_code(
     }
 }
 
-#[cfg(feature = "native-engine-test-seams")]
-mod test_seams;
-
 #[cfg(test)]
 mod tests {
     use super::*;

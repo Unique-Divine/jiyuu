@@ -608,3 +608,6 @@ impl Drop for TempDir {
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
+
+#[path = "code_filter_test.rs"]
+mod code_filter_test;
