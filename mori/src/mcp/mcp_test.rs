@@ -72,6 +72,10 @@ unsafe fn take(raw: *mut c_char) -> String {
 }
 
 fn isolated(run: impl FnOnce(&Path)) {
+    isolated_with_env(&[], run);
+}
+
+fn isolated_with_env(env: &[(&str, &str)], run: impl FnOnce(&Path)) {
     if let Some(dir) = std::env::var_os("MORI_TOOL_TEST_DIR") {
         run(dir.as_ref());
         return;
@@ -85,6 +89,7 @@ fn isolated(run: impl FnOnce(&Path)) {
         .env("HOME", &home.0)
         .env("CBM_CACHE_DIR", &cache.0)
         .env("MORI_TOOL_TEST_DIR", &cache.0)
+        .envs(env.iter().copied())
         .args([
             "--exact",
             std::thread::current().name().unwrap(),
@@ -523,3 +528,17 @@ mod query_test;
 
 #[path = "architecture_test.rs"]
 mod architecture_test;
+
+#[path = "adr_test.rs"]
+mod adr_test;
+
+fn indexing(env: &[(&str, &str)], run: impl FnOnce(&Path)) {
+    isolated_with_env(env, |cache| {
+        unsafe extern "C" {
+            fn cbm_alloc_init();
+        }
+        // SAFETY: this isolated process has not yet opened a store or started the pipeline.
+        unsafe { cbm_alloc_init() };
+        run(cache);
+    });
+}
