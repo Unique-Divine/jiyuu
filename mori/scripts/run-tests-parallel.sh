@@ -210,13 +210,13 @@ fi
 
 # Deal the known-heavy suites round-robin FIRST so no shard receives a
 # second heavy suite before every shard holds one — shard wall time is
-# bounded by its heaviest member, and naive modulo can stack store_arch and
-# daemon_fingerprint (the two slowest sanitized suites) onto one job.
+# bounded by its heaviest member, and naive modulo can stack incremental and
+# daemon_fingerprint onto one job.
 shard_filter() {
     awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '
         BEGIN {
-            nh = split("store_arch daemon_fingerprint incremental extraction " \
-                       "watcher subprocess httpd py_lsp_stress " \
+            nh = split("daemon_fingerprint incremental extraction " \
+                       "watcher subprocess py_lsp_stress " \
                        "grammar_regression mcp pipeline", h, " ")
         }
         { present[$0] = NR; lines[NR] = $0 }
@@ -246,7 +246,7 @@ shard_filter() {
 # Keep the existing quiet runs on macOS (worker readiness deadlines)
 # and Windows (extraction's scaling ratio fails under contention).
 TAIL_EXCL=""
-TAIL_FLEX="watcher httpd ui"
+TAIL_FLEX="watcher"
 if [ "$(uname -s)" != Linux ]; then
     TAIL_EXCL="mcp daemon_fingerprint extraction"
 elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
@@ -324,8 +324,8 @@ trap 'collect_failed_suite_logs "$LOGDIR" "$RESULTS_FILE" "$SHARD_EXPECT"' EXIT
 
 # Per-suite wall-clock ceilings make a wedged child fail loudly. The
 # `incremental` suite legitimately re-indexes large fixtures (minutes), while
-# process image hashing can be slow under ASan on arm64. Those and
-# `store_arch` receive the wider ceiling. Process ownership and result
+# process image hashing can be slow under ASan on arm64. Both
+# receive the wider ceiling. Process ownership and result
 # accounting live in one Python parent — no exported MSYS bash worker remains
 # between a completed native child and its durable result line.
 run_wave() {
