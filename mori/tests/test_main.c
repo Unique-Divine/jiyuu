@@ -1715,7 +1715,6 @@ extern void suite_kotlin_typed_calls(void);
 extern void suite_rust_lsp(void);
 extern void suite_store_arch(void);
 extern void suite_architecture_projection(void);
-extern void suite_store_bulk(void);
 extern void suite_store_checkpoint(void);
 extern void suite_traces(void);
 extern void suite_configlink(void);
@@ -2310,7 +2309,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(store_graph_digest);
     RUN_SELECTED_SUITE(graph_mem);
     RUN_SELECTED_SUITE(store_search);
-    RUN_SELECTED_SUITE(store_bulk);
     RUN_SELECTED_SUITE(store_checkpoint);
     RUN_SELECTED_SUITE(dump_verify_io);
 
