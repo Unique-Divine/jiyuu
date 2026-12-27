@@ -24,7 +24,10 @@ unsafe extern "C" {
     fn cbm_log(level: i32, msg: Text, ...);
 }
 
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(any(
+    feature = "native-engine-test-seams",
+    all(test, feature = "c-backend")
+))]
 mod seams {
     use std::sync::Mutex;
     type Clock = unsafe extern "C" fn() -> u64;
@@ -37,7 +40,10 @@ mod seams {
     }
 }
 fn now() -> u64 {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(any(
+        feature = "native-engine-test-seams",
+        all(test, feature = "c-backend")
+    ))]
     if let Some(clock) = *seams::CLOCK.lock().unwrap_or_else(|p| p.into_inner())
     {
         // SAFETY: The test retains this callback until resetting the clock.
@@ -288,3 +294,7 @@ unsafe extern "C" fn cbm_graph_mem_hops_free(p: *mut Distance) {
 #[cfg(test)]
 pub(crate) static TEST_CACHE_BYTES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "graph_mem_test.rs"]
+mod graph_mem;
