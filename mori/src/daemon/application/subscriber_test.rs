@@ -183,3 +183,15 @@ fn fresh_generation() {
 
 #[path = "limits_test.rs"]
 mod limits_test;
+fn start<'scope, 'env: 'scope>(
+    scope: &'scope thread::Scope<'scope, 'env>,
+    app: &'scope Application,
+    name: &'scope CStr,
+    root: &'scope CStr,
+) -> thread::ScopedJoinHandle<'scope, c_int> {
+    let index = Index(app);
+    scope.spawn(move || index.run(name, root))
+}
+
+#[path = "mutation_test.rs"]
+mod mutation_test;
