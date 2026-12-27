@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{Read, Write},
-    net::TcpStream,
+    net::{Shutdown, TcpStream},
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -508,9 +508,33 @@ fn ui_server_stop_interrupts_partial_request_within_one_second() {
             assert!(begin.elapsed() < Duration::from_secs(1));
             thread::yield_now();
         }
-        let start = Instant::now();
-        s.stop();
-        assert!(start.elapsed() < Duration::from_secs(1));
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let (elapsed, fired) = thread::scope(|scope| {
+            let socket = &client;
+            let watchdog = scope.spawn(move || {
+                if matches!(
+                    wait.recv_timeout(Duration::from_secs(10)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let _ = socket.shutdown(Shutdown::Both);
+                    return true;
+                }
+                false
+            });
+            let start = Instant::now();
+            s.stop();
+            let elapsed = start.elapsed();
+            drop(done);
+            (elapsed, watchdog.join().unwrap())
+        });
+        let _ = client.shutdown(Shutdown::Both);
+        drop(client);
+        // The worker has joined. Bypass Drop's retries even if the first free fails.
+        let server = std::mem::ManuallyDrop::new(s);
+        // SAFETY: This is the only free of the stopped server.
+        assert!(unsafe { cbm_http_server_free(server.raw) });
+        assert!(!fired, "stop watchdog fired");
+        assert!(elapsed < Duration::from_secs(1));
     })
 }
 #[test]
@@ -899,18 +923,27 @@ fn ui_server_project_health_live_watcher_state() {
             };
             check(false);
             let handle = watcher.raw as usize;
-            let worker = thread::spawn(move || {
-                cbm_watcher_run(handle as *mut c_void, 10)
-            });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !cbm_watcher_project_status(watcher.raw, ptr::null()).running {
-                assert!(Instant::now() < deadline);
-                thread::yield_now();
+            struct StopOnDrop<'a>(&'a Watch);
+            impl Drop for StopOnDrop<'_> {
+                fn drop(&mut self) {
+                    // SAFETY: The scope joins the worker before the watcher can drop.
+                    unsafe { cbm_watcher_stop(self.0.raw) };
+                }
             }
-            check(true);
-            cbm_watcher_stop(watcher.raw);
-            health(&s, "health-watched", "missing", None, true, false);
-            worker.join().unwrap();
+            thread::scope(|scope| {
+                scope.spawn(move || cbm_watcher_run(handle as *mut c_void, 10));
+                let stop = StopOnDrop(&watcher);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !cbm_watcher_project_status(watcher.raw, ptr::null())
+                    .running
+                {
+                    assert!(Instant::now() < deadline);
+                    thread::yield_now();
+                }
+                check(true);
+                drop(stop);
+                health(&s, "health-watched", "missing", None, true, false);
+            });
             cbm_watcher_unwatch(watcher.raw, c"health-watched".as_ptr());
             health(&s, "health-watched", "missing", None, false, false);
         }
@@ -996,6 +1029,20 @@ impl Executor {
         assert_eq!(self.calls.lock().unwrap().len(), 1);
     }
 }
+// Use the same DOS and UNC spelling as the native index API on Windows.
+fn canonical_root(path: &Path) -> Option<PathBuf> {
+    let input = c(path.to_str().unwrap());
+    let mut out = [0u8; ROOT_CAP];
+    // SAFETY: The input lives through the call and the output has ROOT_CAP bytes.
+    let ok = unsafe {
+        cbm_canonical_path(input.as_ptr(), out.as_mut_ptr().cast(), out.len())
+    };
+    (ok != 0).then(|| {
+        PathBuf::from(
+            CStr::from_bytes_until_nul(&out).unwrap().to_str().unwrap(),
+        )
+    })
+}
 fn probe(path: &Path, name: &str, code: i32) -> (String, String) {
     let executor = Executor::default();
     let s = executor.server();
@@ -1008,7 +1055,7 @@ fn probe(path: &Path, name: &str, code: i32) -> (String, String) {
     drop(s);
     let calls = executor.calls.lock().unwrap();
     if code == 202 {
-        let canonical = path.canonicalize().unwrap();
+        let canonical = canonical_root(path).unwrap();
         assert_eq!(
             calls.as_slice(),
             [(canonical.to_str().unwrap().to_owned(), name.to_owned())]
@@ -1052,7 +1099,7 @@ fn ui_server_index_start_refuses_root_outside_allowed() {
         |cmd, root| {
             cmd.env(
                 "CBM_ALLOWED_ROOT",
-                root.canonicalize().unwrap().join("allowed"),
+                canonical_root(root).unwrap().join("allowed"),
             );
         },
         |root| {
@@ -1071,14 +1118,14 @@ fn ui_server_index_start_stores_resolved_root() {
         |cmd, root| {
             cmd.env(
                 "CBM_ALLOWED_ROOT",
-                root.canonicalize().unwrap().join("allowed"),
+                canonical_root(root).unwrap().join("allowed"),
             );
         },
         |root| {
             let inner = root.join("allowed/inner");
             fs::create_dir_all(&inner).unwrap();
             let request = inner.join("..");
-            let resolved = request.canonicalize().unwrap();
+            let resolved = canonical_root(&request).unwrap();
             assert_ne!(request, resolved);
             let (reply, state) = probe(&request, "resolved", 202);
             let escaped = json!(resolved);
@@ -1095,10 +1142,10 @@ fn ui_server_index_start_long_root_not_truncated() {
             path.push("d".repeat(200));
         }
         let created = fs::create_dir_all(&path).is_ok();
-        let resolved = path.canonicalize();
+        let resolved = canonical_root(&path);
         #[cfg(target_os = "linux")]
-        assert!(created && resolved.is_ok());
-        if created && let Ok(full) = resolved {
+        assert!(created && resolved.is_some());
+        if created && let Some(full) = resolved {
             assert!(full.as_os_str().len() > 1023);
             probe(&path, "long", 202);
         } else {
@@ -1113,7 +1160,7 @@ fn ui_server_index_start_reply_escapes_path() {
         fs::create_dir(&path).unwrap();
         let (reply, _) = probe(&path, "quoted", 202);
         let r = doc(&reply);
-        assert_eq!(r["path"], json!(path.canonicalize().unwrap()));
+        assert_eq!(r["path"], json!(canonical_root(&path).unwrap()));
         assert!(r["slot"].as_i64().unwrap() >= 0);
     })
 }
@@ -1196,7 +1243,7 @@ fn job_table(whole: bool) {
                 }
             }
             fs::create_dir_all(&path).unwrap();
-            expected.push(json!(path.canonicalize().unwrap()));
+            expected.push(json!(canonical_root(&path).unwrap()));
             s.post(
                 "/api/index",
                 &json!({"root_path":path,"project_name":format!("p{i}")})
