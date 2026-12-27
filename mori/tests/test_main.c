@@ -14,14 +14,12 @@ int tf_deselected_count = 0;
 #include "test_helpers.h"
 #include "foundation/compat.h"         /* cbm_setenv — #845 supervisor kill switch */
 #include "foundation/compat_fs.h"      /* cbm_fopen — worker response file */
-#include "foundation/constants.h"      /* CBM_SZ_4K — forced stderr buffer */
-#include "foundation/log.h"            /* crash-durable worker log probe */
+#include "foundation/constants.h"      /* CBM_SZ_4K — runner paths */
+#include "foundation/log.h"            /* worker log initialization */
 #include "foundation/mem.h"            /* cbm_mem_init — worker budget */
-#include "foundation/log.h"            /* worker liveness heartbeat probe */
 #include "foundation/platform.h"       /* cbm_file_exists — blocking-git marker */
 #include "foundation/test_selection.h" /* shared executable selection token bound */
 #include "daemon/bootstrap.h"          /* runner rendezvous isolation */
-#include "daemon/runtime.h"            /* bounded worker response probe */
 #include "daemon/ipc.h"                /* endpoints for the runner probes */
 #include "ui/http_server.h"            /* deleted-self executable probe */
 #include "result_spill.h"              /* pinned free disk: spill verdicts ignore the host disk */
@@ -360,127 +358,6 @@ SUITE(runner_isolation) {
 #endif
 }
 
-/* Fast real-process probes for the async index-supervisor contract. They run
- * only in a child admitted by the exact build-bound worker grammar. */
-static void tf_index_worker_probe(const char *args_json, const char *response_out) {
-    if (!args_json || !strstr(args_json, "\"__cbm_test_worker\"")) {
-        return;
-    }
-    if (strstr(args_json, "\"truncated\"")) {
-        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
-        if (!response) {
-            _Exit(1);
-        }
-        (void)fputs("{\"content\":[", response);
-        (void)fclose(response);
-        (void)fprintf(stderr, "truncated worker reply probe\n");
-        _Exit(0);
-    }
-    if (strstr(args_json, "\"clean\"")) {
-        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
-        if (response) {
-            (void)fputs("{\"content\":[{\"type\":\"text\",\"text\":\"clean\"}],\"isError\":false}",
-                        response);
-            (void)fclose(response);
-        }
-        (void)fprintf(stderr, "async worker clean probe\n");
-        fflush(NULL);
-        _Exit(response ? 0 : 1);
-    }
-    if (strstr(args_json, "\"heartbeat\"")) {
-        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
-        if (response) {
-            (void)fputs(
-                "{\"content\":[{\"type\":\"text\",\"text\":\"heartbeat\"}],\"isError\":false}",
-                response);
-            (void)fclose(response);
-        }
-        cbm_log_info("pipeline.discover", "files", "1");
-        (void)fprintf(stderr, "async worker heartbeat probe ready\n");
-        fflush(NULL);
-        _Exit(response ? 0 : 1);
-    }
-    if (strstr(args_json, "\"silent-exit\"")) {
-        /* #1300: reach a phase, then exit 0 without writing the response. The
-         * trailing plain-text line must not be mistaken for a phase. */
-        cbm_log_info("incremental.edge_snapshot", "captured", "3");
-        (void)fprintf(stderr, "async worker silent-exit probe\n");
-        fflush(NULL);
-        _Exit(0);
-    }
-    if (strstr(args_json, "\"crash\"")) {
-        (void)fprintf(stderr, "async worker crash probe\n");
-        fflush(NULL);
-        abort();
-    }
-    if (strstr(args_json, "\"buffered-kill\"")) {
-        /* The 0-byte-worker-log repro. tf_maybe_run_index_worker has already
-         * put stderr into the FULL buffering a redirected stderr gets from the
-         * Windows CRT (see there), so this line only reaches the log if the
-         * production worker-log entry made the stream crash-durable.
-         *
-         * Then die the way the reports die. NOT abort(): Darwin's abort() runs
-         * the stdio cleanup handler, so it flushes the very buffer this probe
-         * exists to strand — under abort the reverted build still produced a
-         * populated log and the repro was silently toothless. SIGKILL cannot be
-         * caught, blocked or handled, so no cleanup of any kind runs. It is
-         * also literally #1070's death (`signal=9`) and how #1130's hung worker
-         * is terminated. */
-        cbm_log_info("index.worker.buffered_kill_probe", "phase", "before_kill");
-#ifdef _WIN32
-        TerminateProcess(GetCurrentProcess(), 9);
-#else
-        (void)raise(SIGKILL);
-#endif
-        _Exit(2); /* unreachable: neither primitive returns */
-    }
-    if (strstr(args_json, "\"oversize\"")) {
-        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
-        bool written = false;
-        if (response) {
-            written =
-                fseek(response, (long)CBM_DAEMON_RUNTIME_APPLICATION_PAYLOAD_MAX, SEEK_SET) == 0 &&
-                fputc('x', response) != EOF;
-            written = fclose(response) == 0 && written;
-        }
-        (void)fprintf(stderr, "async worker oversized response probe\n");
-        fflush(NULL);
-        _Exit(written ? 0 : 1);
-    }
-    if (strstr(args_json, "\"hang-tree\"")) {
-        (void)signal(SIGTERM, SIG_IGN);
-        long descendant = 0;
-#ifndef _WIN32
-        pid_t child = fork();
-        if (child == 0) {
-            for (;;) {
-                cbm_usleep(100000);
-            }
-        }
-        if (child > 0) {
-            descendant = (long)child;
-        }
-#endif
-        const char *marker = getenv("CBM_INDEX_MARKER_FILE");
-        FILE *ready = marker ? cbm_fopen(marker, "wb") : NULL;
-        if (ready) {
-            (void)fprintf(
-                ready,
-                "single=%s\nmarker=%s\nquarantine=%s\nbudget=%zu\ndescendant=%ld\nfence=%s\n",
-                getenv("CBM_INDEX_SINGLE_THREAD") ? getenv("CBM_INDEX_SINGLE_THREAD") : "", marker,
-                getenv("CBM_INDEX_QUARANTINE_FILE") ? getenv("CBM_INDEX_QUARANTINE_FILE") : "",
-                cbm_mem_budget(), descendant,
-                cbm_index_worker_publish_fence() ? cbm_index_worker_publish_fence() : "");
-            (void)fclose(ready);
-        }
-        (void)fprintf(stderr, "async worker hang-tree probe\n");
-        fflush(NULL);
-        for (;;) {
-            cbm_usleep(100000);
-        }
-    }
-}
-
 /* #832 guard support: when the index supervisor spawns THIS binary with the
  * exact build-bound worker grammar produced by cbm_index_worker_start(), act
  * as a faithful in-process index worker instead of re-running the test suites.
@@ -501,18 +378,6 @@ static int tf_maybe_run_index_worker(int argc, char **argv) {
         return 1;
     }
 
-    /* WHY force full buffering: on POSIX stderr is unbuffered by default, so the
-     * 0-byte worker log of #1070/#1130/#1132/#1133/#1145/#1450 is invisible on
-     * two thirds of the ladder — the Windows CRT is what gives a redirected
-     * stderr FULL buffering. Starting the probe from the Windows default makes
-     * the crash-durability contract testable identically on every OS we own,
-     * instead of a Windows-only claim nobody can run locally. Scoped to the one
-     * probe that asserts it, and set before the production entry below, which is
-     * the code under test. */
-    static char tf_worker_forced_buffer[CBM_SZ_4K];
-    if (invocation.args_json && strstr(invocation.args_json, "\"buffered-kill\"")) {
-        (void)setvbuf(stderr, tf_worker_forced_buffer, _IOFBF, sizeof(tf_worker_forced_buffer));
-    }
     /* Mirror the production worker entry (run_cli's caller in main.c): the log
      * header is the first thing a worker records. */
     char *worker_repo_path = cbm_mcp_get_string_arg(invocation.args_json, "repo_path");
@@ -524,7 +389,6 @@ static int tf_maybe_run_index_worker(int argc, char **argv) {
     cbm_index_set_worker_publish_fence(invocation.publish_fence_file);
     cbm_mem_init_with_cap(0.5, invocation.memory_budget_bytes);
     cbm_log_init_for_process(false, true);
-    tf_index_worker_probe(invocation.args_json, invocation.response_out);
     cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
     if (!srv) {
         return 1;
@@ -1589,7 +1453,6 @@ extern void suite_store_search(void);
 extern void suite_cypher(void);
 extern void suite_mcp(void);
 extern void suite_mcp_mutation_guard(void);
-extern void suite_index_supervisor(void);
 extern void suite_daemon_fingerprint(void);
 extern void suite_language(void);
 extern void suite_userconfig(void);
@@ -2227,7 +2090,6 @@ int main(int argc, char **argv) {
     /* MCP Server (M9) */
     RUN_SELECTED_SUITE(mcp);
     RUN_SELECTED_SUITE(mcp_mutation_guard);
-    RUN_SELECTED_SUITE(index_supervisor);
 
     /* Shared MCP daemon coordination + private framing */
     RUN_SELECTED_SUITE(daemon_fingerprint);

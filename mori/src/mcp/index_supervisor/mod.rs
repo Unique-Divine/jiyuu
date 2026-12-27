@@ -237,6 +237,22 @@ impl Worker {
                 argv.extend([key, value]);
             }
         }
+        // libtest owns main in the linked test binary. Pass the original
+        // command intact to its worker probe after the option terminator.
+        #[cfg(all(test, unix, feature = "c-backend"))]
+        if args.to_bytes().starts_with(br#"{"__cbm_test_worker":"#) {
+            argv.splice(
+                0..0,
+                [
+                    bin,
+                    c"--ignored",
+                    c"--exact",
+                    c"--nocapture",
+                    c"index_supervision::worker::role::supervisor_test::probe",
+                    c"--",
+                ],
+            );
+        }
         let argv = argv
             .into_iter()
             .map(c_str)
