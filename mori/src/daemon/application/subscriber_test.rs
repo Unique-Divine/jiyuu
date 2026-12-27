@@ -195,3 +195,65 @@ fn start<'scope, 'env: 'scope>(
 
 #[path = "mutation_test.rs"]
 mod mutation_test;
+#[test]
+fn quarantine() {
+    run_isolated(Some(("CBM_INDEX_MAX_RESTARTS", "3")), |cache| {
+        let root = TempDir::new();
+        let w = Workers {
+            recovery: Some(Recovery::default()),
+            ..Workers::new(cache)
+        };
+        for _ in 0..2 {
+            w.script.lock().unwrap().extend([
+                Outcome::Crash,
+                Outcome::Crash,
+                Outcome::Crash,
+                Outcome::Reply(w.reply.to_owned()),
+            ]);
+        }
+        w.run(config(), |app| {
+            for name in [c"recovery-one", c"recovery-two"] {
+                assert_eq!(app.index(name, &path_text(&root.0)), 0);
+            }
+        });
+        counts(&w, 8, 0);
+        let files = w.recovery.unwrap().files.into_inner().unwrap();
+        assert!(
+            files[0].0.as_os_str().is_empty()
+                && files[0].1.as_os_str().is_empty()
+        );
+        let logs = cache.join("logs");
+        assert!(files[1].0.starts_with(&logs) && files[1].1.starts_with(&logs));
+        assert_eq!(files[1].0, files[2].0);
+        assert_eq!(files[2].0, files[3].0);
+        assert_eq!(files[1].1, files[3].1);
+        assert_ne!(files[1].0, files[1].1);
+        assert_ne!(files[1].0, files[5].0);
+        assert_ne!(files[1].1, files[5].1);
+        for i in [1, 5] {
+            assert!(files[i + 2].2.contains("crashing.c\tcrash\n"));
+            assert!(!files[i].0.exists() && !files[i].1.exists());
+        }
+    });
+}
+
+#[test]
+fn stop_retry() {
+    fixture(false, &[], |w, app, root| {
+        w.complete.store(true, Ordering::Release);
+        w.hold_destroy.store(true, Ordering::Release);
+        w.script.lock().unwrap().push_back(Outcome::Crash);
+        let session = app.session(41, root);
+        let request = index_frame(root);
+        thread::scope(|scope| {
+            let release = Release(w);
+            let job = spawn(scope, &session, 2, &request);
+            wait(|| w.destroys.load(Ordering::Acquire) == 1);
+            session.cancel();
+            drop(release);
+            assert_eq!(job.join().unwrap(), (CANCELLED, None));
+        });
+        assert_eq!(w.count(), 1);
+        assert_eq!(w.destroys.load(Ordering::Acquire), 1);
+    });
+}
