@@ -83,6 +83,8 @@ fn parse(doc: &CStr, want: &[(&CStr, &CStr)]) {
         let mut result = cbm_adr_parse_sections(doc.as_ptr());
         assert_eq!(result.count as usize, want.len());
         for (i, pair) in want.iter().enumerate() {
+            assert!(!result.keys[i].is_null());
+            assert!(!result.values[i].is_null());
             assert_eq!(
                 (
                     CStr::from_ptr(result.keys[i]),

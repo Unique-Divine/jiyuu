@@ -38,33 +38,12 @@ fn at(time: u64) {
     NOW.store(time, Ordering::Relaxed);
 }
 
-// The memory budget and cache clock are process-wide, including under cargo test.
 fn isolated(test: impl FnOnce()) {
-    const CHILD: &str = "MORI_GRAPH_CACHE_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        // SAFETY: Only this test runs in the child. Initialize before using SQLite.
-        unsafe {
-            cbm_alloc_init();
-        }
+    isolated_store_test(|| {
+        // SAFETY: Initialize the cache budget before SQLite starts in this child.
+        unsafe { cbm_alloc_init() };
         test();
-        return;
-    }
-    let dir = TestDir::new("graph-cache");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            std::thread::current().name().unwrap(),
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .env("CBM_CACHE_DIR", dir.path())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "{output:?}"
-    );
+    });
 }
 
 fn node(s: &TestStore, p: &str, i: i32, name: &str) -> i64 {

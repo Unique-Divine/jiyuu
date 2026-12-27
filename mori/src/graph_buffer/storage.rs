@@ -139,13 +139,13 @@ impl<T, const CLASS: i32> Array<T, CLASS> {
         let Some(size) = (cap as usize).checked_mul(size_of::<T>()) else {
             return false;
         };
-        #[cfg(all(test, feature = "c-backend"))]
-        if allocation_failure::fail(CLASS, None) {
-            return false;
-        }
         // SAFETY: the allocation belongs to this array and realloc preserves old slots.
-        let items: *mut T =
-            unsafe { cbm_realloc(CLASS, self.items.cast(), size).cast() };
+        let grow = || unsafe {
+            cbm_realloc(CLASS, self.items.cast(), size).cast::<T>()
+        };
+        #[cfg(all(test, feature = "c-backend"))]
+        let grow = || allocation_failure::inject(CLASS, None, grow);
+        let items = grow();
         if items.is_null() {
             return false;
         }

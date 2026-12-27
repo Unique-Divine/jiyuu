@@ -42,13 +42,13 @@ fn owned(value: Option<String>) -> *mut c_char {
     let Some(s) = value else {
         return ptr::null_mut();
     };
-    #[cfg(all(test, feature = "c-backend"))]
-    if allocation_failure::fail(STRING, Some(s.len() + 1)) {
-        return ptr::null_mut();
-    }
     // SAFETY: allocate room for the complete payload and trailing NUL.
     unsafe {
-        let p = cbm_alloc(STRING, s.len() + 1).cast::<u8>();
+        let allocate = || cbm_alloc(STRING, s.len() + 1).cast::<u8>();
+        #[cfg(all(test, feature = "c-backend"))]
+        let allocate =
+            || allocation_failure::inject(STRING, Some(s.len() + 1), allocate);
+        let p = allocate();
         if !p.is_null() {
             ptr::copy_nonoverlapping(s.as_ptr(), p, s.len());
             *p.add(s.len()) = 0;
@@ -355,6 +355,17 @@ mod allocation_failure {
             true
         } else {
             false
+        }
+    }
+    pub(super) fn inject<T>(
+        class: i32,
+        bytes: Option<usize>,
+        allocate: impl FnOnce() -> *mut T,
+    ) -> *mut T {
+        if fail(class, bytes) {
+            std::ptr::null_mut()
+        } else {
+            allocate()
         }
     }
     pub(super) fn consumed() -> bool {

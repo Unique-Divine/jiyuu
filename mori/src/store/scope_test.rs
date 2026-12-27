@@ -340,9 +340,10 @@ fn store_scope_refuses_existing_transaction_and_busy_statement() {
             let mut stmt =
                 db.prepare("SELECT id FROM main.nodes ORDER BY id").unwrap();
             let mut rows = stmt.query([]).unwrap();
-            assert!(rows.next().unwrap().is_some());
+            let first: i64 = rows.next().unwrap().unwrap().get(0).unwrap();
             open_scope(&s, None, -1);
-            assert!(rows.next().unwrap().is_some());
+            let next: i64 = rows.next().unwrap().unwrap().get(0).unwrap();
+            assert!(next > first, "refusal must not reset the active cursor");
             settings(&s, true, 0, 321);
         });
         line(&s, id.root, 11);

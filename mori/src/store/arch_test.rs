@@ -453,26 +453,28 @@ fn fetch_call_edges_truncated() {
 }
 #[test]
 fn fetch_call_edges_empty_project() {
-    fetch(&Project(TestStore::memory(), c"empty"), 100, 0, false, &[]);
+    fetch(&Project::new(c"empty"), 100, 0, false, &[]);
 }
 #[test]
 fn fetch_call_edges_memory_core_ownership() {
-    let s = Project::new(c"grow");
-    let ids = (0..37)
-        .map(|i| {
-            s.node(
-                c"Function",
-                &format!("f{i}"),
-                &format!("grow.pkg.f{i}"),
-                Some(c"pkg/f.go"),
-                None,
-            )
-        })
-        .collect::<Vec<_>>();
-    for pair in ids.windows(2) {
-        s.calls(pair[0], pair[1]);
-    }
-    fetch(&s, 100, 36, false, &ids);
+    crate::store_fixture::isolated_store_test(|| {
+        let s = Project::new(c"grow");
+        let ids = (0..37)
+            .map(|i| {
+                s.node(
+                    c"Function",
+                    &format!("f{i}"),
+                    &format!("grow.pkg.f{i}"),
+                    Some(c"pkg/f.go"),
+                    None,
+                )
+            })
+            .collect::<Vec<_>>();
+        for pair in ids.windows(2) {
+            s.calls(pair[0], pair[1]);
+        }
+        fetch(&s, 100, 36, false, &ids);
+    });
 }
 fn groups(
     nodes: &[i64],
@@ -489,7 +491,7 @@ fn groups(
     let e = if m == 0 { null() } else { edges.as_ptr() };
     let ids = if n == 0 { null() } else { nodes.as_ptr() };
     let mut out = null_mut();
-    let mut count = 0;
+    let mut count = -1;
     let before = usage(0);
     // SAFETY: All arrays match the supplied lengths. The result is freed after copying.
     unsafe {
@@ -598,12 +600,14 @@ fn louvain_converges() {
 }
 #[test]
 fn leiden_result_memory_core_ownership() {
-    for r in [Some(1.), None] {
-        for edges in [&[][..], &[(1, 2), (2, 3)][..]] {
-            groups(&[1, 2, 3], edges, r, true);
+    crate::store_fixture::isolated_store_test(|| {
+        for r in [Some(1.), None] {
+            for edges in [&[][..], &[(1, 2), (2, 3)][..]] {
+                groups(&[1, 2, 3], edges, r, true);
+            }
         }
-    }
-    groups(&[], &[], Some(1.), true);
+        groups(&[], &[], Some(1.), true);
+    });
 }
 #[test]
 fn leiden_multilevel_collapses_noise() {
@@ -801,6 +805,8 @@ fn case(sensitive: bool, want: i32) {
         assert_eq!(cbm_store_search(s.raw(), &p, &mut out), 0);
         assert_eq!(out.count, want);
         if sensitive {
+            assert!(!out.rows.is_null());
+            assert!(!(*out.rows).node.name.is_null());
             assert_eq!(CStr::from_ptr((*out.rows).node.name), c"foobar");
         }
         cbm_store_search_free(&mut out);
