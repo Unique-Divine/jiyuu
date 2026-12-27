@@ -22,7 +22,7 @@ pub(super) struct Hooks {
     search: Overrides,
     #[cfg(feature = "native-engine-test-seams")]
     snapshot: Provider<Check>,
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     snippet: Provider<Notify>,
     #[cfg(feature = "native-engine-test-seams")]
     scan: Provider<Notify>,
@@ -49,7 +49,7 @@ provider!(cbm_mcp_server_set_quarantine_test_hook, quarantine, Check);
 provider!(cbm_mcp_server_set_command_test_hook, command, Check);
 #[cfg(feature = "native-engine-test-seams")]
 provider!(cbm_mcp_server_set_snapshot_read_test_hook, snapshot, Check);
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 provider!(
     cbm_mcp_server_set_snippet_capture_test_hook,
     snippet,
@@ -148,7 +148,7 @@ unsafe extern "C" fn cbm_mcp_run_snapshot_read_test_hook(
     // SAFETY: The path lives through the test callback.
     callback.is_none_or(|f| unsafe { f(context, path) })
 }
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_mcp_run_snippet_capture_test_hook(
     s: &Server,

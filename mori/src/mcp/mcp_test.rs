@@ -514,3 +514,6 @@ mod semantic_test;
 
 #[path = "snippet_test.rs"]
 mod snippet_test;
+
+#[path = "coverage_test.rs"]
+mod coverage_test;
