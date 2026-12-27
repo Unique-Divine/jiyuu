@@ -427,3 +427,6 @@ mod tests {
         assert!(!valid_search_path(c"unsafe'path"));
     }
 }
+
+#[cfg(test)]
+pub(crate) mod fixtures;
