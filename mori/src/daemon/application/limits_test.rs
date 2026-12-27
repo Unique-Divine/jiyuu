@@ -9,16 +9,6 @@ use crate::store_graph_mem_ffi::TEST_CACHE_BYTES;
 
 const BUDGET: usize = 4099;
 
-fn start<'scope, 'env: 'scope>(
-    scope: &'scope thread::Scope<'scope, 'env>,
-    app: &'scope Application,
-    name: &'scope CStr,
-    root: &'scope CStr,
-) -> thread::ScopedJoinHandle<'scope, c_int> {
-    let index = Index(app);
-    scope.spawn(move || index.run(name, root))
-}
-
 #[test]
 fn rollback() {
     isolated(|cache| {

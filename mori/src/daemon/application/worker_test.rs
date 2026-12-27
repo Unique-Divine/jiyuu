@@ -9,6 +9,10 @@ unsafe extern "C" {
 }
 
 struct Workers {
+    lock_manager: Handle,
+    attempts: AtomicI32,
+    acquired: AtomicI32,
+    fail_busy: bool,
     script: Mutex<std::collections::VecDeque<Outcome>>,
     budgets: Mutex<Vec<usize>>,
     starts: Mutex<Vec<CString>>,
@@ -27,6 +31,10 @@ impl Workers {
         Self {
             script: Mutex::default(),
             budgets: Mutex::default(),
+            lock_manager: ptr::null_mut(),
+            attempts: AtomicI32::new(0),
+            acquired: AtomicI32::new(0),
+            fail_busy: false,
             starts: Mutex::default(),
             destroys: AtomicI32::new(0),
             cancels: AtomicI32::new(0),
@@ -63,6 +71,8 @@ enum Outcome {
 }
 
 struct Worker {
+    project: Option<CString>,
+    lease: Option<Lease>,
     outcome: Option<Outcome>,
     cancelled: bool,
     result: WorkerResult,
@@ -82,6 +92,18 @@ unsafe extern "C" fn start(
     // SAFETY: run lends the context, the job lends args and an output slot.
     unsafe {
         let workers = &*ctx.cast::<Workers>();
+        let key = if workers.lock_manager.is_null() {
+            None
+        } else {
+            let args: serde_json::Value =
+                serde_json::from_slice(CStr::from_ptr(args).to_bytes()).unwrap();
+            let name = args["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| args["repo_path"].as_str())
+                .unwrap();
+            Some(CString::new(project(&CString::new(name).unwrap())).unwrap())
+        };
         workers.budgets.lock().unwrap().push(budget);
         workers
             .starts
@@ -90,6 +112,8 @@ unsafe extern "C" fn start(
             .push(CStr::from_ptr(args).to_owned());
         *out = Box::into_raw(Box::new(Worker {
             cancelled: false,
+            project: key,
+            lease: None,
             outcome: workers.script.lock().unwrap().pop_front(),
             result: WorkerResult::cancelled(),
         }))
@@ -109,6 +133,19 @@ unsafe extern "C" fn poll(
         let worker = &mut *handle.cast::<Worker>();
         *out = null();
         if !worker.cancelled {
+            if let Some(name) = &worker.project
+                && worker.lease.is_none()
+            {
+                workers.attempts.fetch_add(1, Ordering::Release);
+                match Lease::acquire(workers.lock_manager, name, None) {
+                    Ok(lease) => {
+                        worker.lease = Some(lease);
+                        workers.acquired.fetch_add(1, Ordering::Release);
+                    }
+                    Err(LeaseError::Busy) if !workers.fail_busy => return 0,
+                    Err(_) => return -1,
+                }
+            }
             if !workers.complete.load(Ordering::Acquire) {
                 return 0;
             }
@@ -186,7 +223,10 @@ unsafe extern "C" fn destroy(ctx: Handle, handle: Handle) {
         {
             std::thread::yield_now();
         }
-        drop(Box::from_raw(handle.cast::<Worker>()));
+        let worker = Box::from_raw(handle.cast::<Worker>());
+        if let Some(lease) = worker.lease {
+            lease.release();
+        }
     }
 }
 
