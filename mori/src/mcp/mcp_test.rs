@@ -1,0 +1,306 @@
+//! Shared linked fixtures for the MCP tool tests.
+use crate::{
+    daemon_test::TempDir, store_adr_ffi::Adr, store_api, store_rows::Node,
+};
+use rusqlite::ffi;
+use serde_json::{Value, json};
+use std::{
+    ffi::{CStr, CString, c_char, c_void},
+    fs,
+    path::Path,
+    ptr::{null, null_mut},
+    sync::{Mutex, MutexGuard},
+};
+
+type Handle = *mut c_void;
+type Text = *const c_char;
+type Begin = unsafe extern "C" fn(Handle, Text) -> bool;
+type End = unsafe extern "C" fn(Handle, Text);
+
+// The linked services also declare these handles with their opaque types.
+#[allow(clashing_extern_declarations)]
+unsafe extern "C" {
+    fn cbm_mcp_server_new(path: Text) -> Handle;
+    fn cbm_mcp_server_free(s: Handle);
+    fn cbm_mcp_server_store(s: Handle) -> Handle;
+    fn cbm_mcp_server_set_project(s: Handle, p: Text);
+    fn cbm_mcp_handle_tool(s: Handle, tool: Text, args: Text) -> *mut c_char;
+    fn cbm_mcp_server_set_project_mutation_guard(
+        s: Handle,
+        begin: Option<Begin>,
+        end: Option<End>,
+        ctx: Handle,
+    );
+    fn cbm_mcp_server_set_project_mutation_try_guard(
+        s: Handle,
+        begin: Option<Begin>,
+    );
+    fn cbm_mcp_server_cancel_active(s: Handle) -> bool;
+    fn cbm_mcp_server_request_scope_begin(s: Handle) -> bool;
+    fn cbm_mcp_server_request_scope_end(s: Handle);
+    fn cbm_store_upsert_project(store: Handle, name: Text, root: Text) -> i32;
+    fn cbm_store_upsert_node(store: Handle, node: *const Node) -> i64;
+    fn cbm_store_observed_lookup(
+        store: Handle,
+        project: Text,
+        from: Text,
+        to: Text,
+        count: *mut i64,
+        label: *mut c_char,
+        cap: usize,
+        last: *mut c_char,
+        n: usize,
+    ) -> i32;
+    fn cbm_index_supervisor_spawn_count() -> i32;
+    fn cbm_project_name_from_path(root: Text) -> *mut c_char;
+}
+
+fn c(text: &str) -> CString {
+    CString::new(text).unwrap()
+}
+fn path(p: &Path) -> CString {
+    c(p.to_str().unwrap())
+}
+unsafe fn take(raw: *mut c_char) -> String {
+    assert!(!raw.is_null());
+    // SAFETY: the caller transfers one owned, terminated native allocation.
+    unsafe {
+        let bytes = CStr::from_ptr(raw).to_bytes().to_owned();
+        libc::free(raw.cast());
+        String::from_utf8(bytes).unwrap()
+    }
+}
+
+fn isolated(run: impl FnOnce(&Path)) {
+    if let Some(dir) = std::env::var_os("MORI_TOOL_TEST_DIR") {
+        run(dir.as_ref());
+        return;
+    }
+    let cache = TempDir::new();
+    let home = TempDir::new();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &home.0)
+        .env("CBM_CACHE_DIR", &cache.0)
+        .env("MORI_TOOL_TEST_DIR", &cache.0)
+        .args([
+            "--exact",
+            std::thread::current().name().unwrap(),
+            "--nocapture",
+        ]);
+    assert!(child.status().unwrap().success());
+}
+
+struct Db(Handle);
+impl Drop for Db {
+    fn drop(&mut self) {
+        // SAFETY: each opened path has exactly one owner.
+        unsafe {
+            store_api::close(self.0);
+        }
+    }
+}
+impl Db {
+    fn open(file: &Path) -> Self {
+        // SAFETY: the store copies the terminated path before returning.
+        let db = unsafe { store_api::open_path(path(file).as_ptr()) };
+        assert!(!db.is_null());
+        Self(db)
+    }
+    fn seed(cache: &Path, project: &str, root: &Path) -> Self {
+        let db = Self::open(&cache.join(format!("{project}.db")));
+        upsert(db.0, project, root);
+        db
+    }
+}
+fn upsert(store: Handle, project: &str, root: &Path) {
+    // SAFETY: the fixture owns the store and lends both strings through upsert.
+    assert_eq!(
+        unsafe {
+            cbm_store_upsert_project(
+                store,
+                c(project).as_ptr(),
+                path(root).as_ptr(),
+            )
+        },
+        0
+    );
+}
+fn write_adr(store: Handle, project: &str, text: &str) {
+    // SAFETY: the fixture retains the store and both strings for this call.
+    assert_eq!(
+        unsafe {
+            store_api::adr_store(store, c(project).as_ptr(), c(text).as_ptr())
+        },
+        0
+    );
+}
+fn read_adr(store: Handle, project: &str) -> Option<String> {
+    let mut out = Adr::default();
+    // SAFETY: get fills the row and free releases it after copying content.
+    unsafe {
+        let status = store_api::adr_get(store, c(project).as_ptr(), &mut out);
+        let content = match status {
+            0 => {
+                Some(CStr::from_ptr(out.fields[1]).to_str().unwrap().to_owned())
+            }
+            -2 => None,
+            _ => panic!("ADR read failed {status}"),
+        };
+        store_api::adr_free(&mut out);
+        content
+    }
+}
+#[derive(Default)]
+struct Probe {
+    begin: Vec<String>,
+    tries: Vec<String>,
+    end: Vec<String>,
+    deny: usize,
+    deny_try: usize,
+    cancel: usize,
+    cancelled: Option<bool>,
+    server: usize,
+}
+unsafe fn record(ctx: Handle, project: Text, kind: Event) -> bool {
+    // SAFETY: the server retains this fixture's boxed probe through every callback.
+    let mut p = unsafe { &*ctx.cast::<Mutex<Probe>>() }.lock().unwrap();
+    // SAFETY: the callback lends a nullable, terminated name for this call.
+    let name = if project.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(project) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    match kind {
+        Event::Begin => {
+            p.begin.push(name);
+            if p.cancel == p.begin.len() {
+                // SAFETY: the guard callback runs inside a request on this live server.
+                p.cancelled = Some(unsafe {
+                    cbm_mcp_server_cancel_active(p.server as Handle)
+                });
+            }
+            p.deny != p.begin.len()
+        }
+        Event::Try => {
+            p.tries.push(name);
+            p.deny_try != p.tries.len()
+        }
+        Event::End => {
+            p.end.push(name);
+            true
+        }
+    }
+}
+enum Event {
+    Begin,
+    Try,
+    End,
+}
+unsafe extern "C" fn begin(ctx: Handle, project: Text) -> bool {
+    // SAFETY: the server supplies the registered probe and borrowed project.
+    unsafe { record(ctx, project, Event::Begin) }
+}
+unsafe extern "C" fn try_begin(ctx: Handle, project: Text) -> bool {
+    // SAFETY: the server supplies the registered probe and borrowed project.
+    unsafe { record(ctx, project, Event::Try) }
+}
+unsafe extern "C" fn end(ctx: Handle, project: Text) {
+    // SAFETY: the server supplies the registered probe and borrowed project.
+    unsafe {
+        record(ctx, project, Event::End);
+    }
+}
+struct Server(Handle, Box<Mutex<Probe>>);
+impl Drop for Server {
+    fn drop(&mut self) {
+        // SAFETY: the probe outlives the owned server.
+        unsafe {
+            cbm_mcp_server_free(self.0);
+        }
+    }
+}
+impl Server {
+    fn new() -> Self {
+        // SAFETY: null selects the embedded server.
+        let server = unsafe { cbm_mcp_server_new(null()) };
+        assert!(!server.is_null());
+        Self(
+            server,
+            Box::new(Mutex::new(Probe {
+                server: server as usize,
+                ..Probe::default()
+            })),
+        )
+    }
+    fn store(&self) -> Handle {
+        // SAFETY: the server owns the returned store.
+        let store = unsafe { cbm_mcp_server_store(self.0) };
+        assert!(!store.is_null());
+        store
+    }
+    fn embedded(project: &str, root: &Path) -> Self {
+        let server = Self::new();
+        upsert(server.store(), project, root);
+        // SAFETY: the server copies the project name.
+        unsafe {
+            cbm_mcp_server_set_project(server.0, c(project).as_ptr());
+        }
+        server
+    }
+    fn guard(&self, nonblocking: bool) {
+        // SAFETY: the boxed mutex stays at a stable address until server shutdown.
+        unsafe {
+            cbm_mcp_server_set_project_mutation_guard(
+                self.0,
+                Some(begin),
+                Some(end),
+                std::ptr::from_ref(&*self.1).cast_mut().cast(),
+            );
+            if nonblocking {
+                cbm_mcp_server_set_project_mutation_try_guard(
+                    self.0,
+                    Some(try_begin),
+                );
+            }
+        }
+    }
+    fn probe(&self) -> MutexGuard<'_, Probe> {
+        self.1.lock().unwrap()
+    }
+    fn events(&self, begin: &[&str], end: &[&str]) {
+        let p = self.probe();
+        assert_eq!(p.begin, begin);
+        assert_eq!(p.end, end);
+    }
+    fn call(&self, tool: &str, args: Value) -> String {
+        // SAFETY: both strings live through dispatch, which returns an owned reply.
+        unsafe {
+            take(cbm_mcp_handle_tool(
+                self.0,
+                c(tool).as_ptr(),
+                c(&args.to_string()).as_ptr(),
+            ))
+        }
+    }
+}
+fn success(reply: &str) {
+    assert!(!reply.contains(r#""isError":true"#), "{reply}");
+}
+fn error(reply: &str, reason: &str) {
+    assert!(
+        reply.contains(r#""isError":true"#) && reply.contains(reason),
+        "{reply}"
+    );
+}
+fn inner(reply: &str) -> Value {
+    let envelope: Value = serde_json::from_str(reply).unwrap();
+    serde_json::from_str(envelope["content"][0]["text"].as_str().unwrap())
+        .unwrap()
+}
+#[path = "mutation_test.rs"]
+mod mutation_test;
