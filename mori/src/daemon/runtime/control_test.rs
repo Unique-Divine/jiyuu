@@ -18,7 +18,7 @@ impl Runtime {
             result
         }
     }
-    fn wait_clients(&self, n: usize) {
+    pub(super) fn wait_clients(&self, n: usize) {
         // SAFETY: the fixture keeps the service live.
         assert!(unsafe {
             cbm_daemon_runtime_service_wait_for_clients(self.service, n, TIMEOUT)
