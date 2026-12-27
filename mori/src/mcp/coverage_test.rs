@@ -32,7 +32,7 @@ fn hash(s: &Server, p: &str, file: &str, value: &str, time: i64, size: i64) {
     assert_eq!(rc, 0);
 }
 unsafe extern "C" {
-    fn cbm_store_coverage_replace_ex(
+    pub(super) fn cbm_store_coverage_replace_ex(
         s: Handle,
         p: Text,
         rows: *const Row,
@@ -248,7 +248,7 @@ fn scope_labels() {
     });
 }
 
-fn indexed(s: &Server) -> CString {
+pub(super) fn indexed(s: &Server) -> CString {
     let mut out = crate::store_projects_ffi::Project::default();
     // SAFETY: copy the generation before releasing the project fields.
     unsafe {
