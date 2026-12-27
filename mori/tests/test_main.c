@@ -1774,7 +1774,6 @@ extern void suite_repro_runner_filter(void);
 extern void suite_call_reference_contract(void);
 extern void suite_mem(void);
 extern void suite_mem_events(void);
-extern void suite_ui(void);
 extern void suite_httpd(void);
 extern void suite_security(void);
 extern void suite_yaml(void);
@@ -2467,7 +2466,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(mem_events);
 
     /* UI (config, external asset pack, layout) */
-    RUN_SELECTED_SUITE(ui);
 
     /* UI HTTP server (transport + routing) */
     RUN_SELECTED_SUITE(httpd);

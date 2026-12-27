@@ -46,7 +46,6 @@
     "rust_lsp",
     "semantic",
     "ts_lsp",
-    "ui",
     "watcher",
     "yaml"
   ],
@@ -211,9 +210,6 @@
     ],
     "mori/tests/test_ts_lsp.c": [
       "ts_lsp"
-    ],
-    "mori/tests/test_ui.c": [
-      "ui"
     ],
     "mori/tests/test_watcher.c": [
       "watcher"

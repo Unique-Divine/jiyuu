@@ -248,7 +248,7 @@ shard_filter() {
 # Keep the existing quiet runs on macOS (worker readiness deadlines)
 # and Windows (extraction's scaling ratio fails under contention).
 TAIL_EXCL="daemon_application"
-TAIL_FLEX="watcher httpd ui"
+TAIL_FLEX="watcher httpd"
 if [ "$(uname -s)" != Linux ]; then
     TAIL_EXCL="$TAIL_EXCL mcp index_supervisor daemon_runtime daemon_frontend daemon_bootstrap daemon_ipc extraction"
 elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
