@@ -158,7 +158,6 @@ void cbm_mcp_index_request_facts_record(cbm_mcp_index_request_facts_t *facts,
 char *cbm_mcp_index_worker_resource_response(const char *args,
                                              const cbm_index_worker_result_t *worker_result,
                                              const cbm_mcp_index_request_facts_t *facts);
-const char *cbm_mcp_edge_strategy_class(const char *strategy);
 bool cbm_mcp_auto_index_within_file_limit(const char *root_path, int file_limit,
                                           int *file_count_out);
 bool cbm_detect_node_in_hunks(const cbm_node_t *node, const cbm_changed_hunk_t *hunks,

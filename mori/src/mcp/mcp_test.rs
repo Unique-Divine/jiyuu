@@ -502,3 +502,6 @@ mod override_test;
 
 #[path = "paging_test.rs"]
 mod paging_test;
+
+#[path = "evidence_test.rs"]
+mod evidence_test;
