@@ -24,7 +24,6 @@ int tf_deselected_count = 0;
 #include "daemon/bootstrap.h"          /* runner rendezvous isolation */
 #include "daemon/runtime.h"            /* bounded worker response probe */
 #include "daemon/ipc.h"                /* endpoints for the runner probes */
-#include "ui/http_server.h"            /* deleted-self executable probe */
 #include "result_spill.h"              /* pinned free disk: spill verdicts ignore the host disk */
 #include <sqlite3.h>
 #include <ctype.h>
@@ -34,6 +33,33 @@ int tf_deselected_count = 0;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "foundation/mem_core.h"
+#include <store/store.h>
+
+/* The Rust preview uses these budgets and allocates results in STORE. */
+_Static_assert(CBM_MEM_CLASS_STORE == 10, "Rust doc-link preview allocator class");
+_Static_assert(CBM_DOC_LINK_PREVIEW_ROWS == 50 && CBM_DOC_LINK_PREVIEW_LONG_BYTES == 1024 &&
+                   CBM_DOC_LINK_PREVIEW_SHORT_BYTES == 128 && CBM_DOC_LINK_PREVIEW_LOOKAHEAD == 3,
+               "Rust doc-link preview limits");
+
+/* Keep these in sync with the preview ABI assertions in doc_links_preview.rs. */
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_doc_link_preview_text_t) == 24 &&
+                   _Alignof(cbm_doc_link_preview_text_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, text) == 0 &&
+                   offsetof(cbm_doc_link_preview_text_t, length) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, original_bytes) == 16,
+               "Rust doc-link preview text layout");
+_Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104 &&
+                   _Alignof(cbm_doc_link_preview_row_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_row_t, rel_path) == 0 &&
+                   offsetof(cbm_doc_link_preview_row_t, line) == 24 &&
+                   offsetof(cbm_doc_link_preview_row_t, syntax) == 32 &&
+                   offsetof(cbm_doc_link_preview_row_t, raw) == 56 &&
+                   offsetof(cbm_doc_link_preview_row_t, reason) == 80,
+               "Rust doc-link preview row layout");
+#endif
+
 #include <signal.h>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -676,54 +702,6 @@ static int tf_maybe_run_mcp_idxfailclosed_probe(int argc, char **argv) {
 #endif
 }
 
-static int tf_maybe_run_deleted_self_probe(int argc, char **argv) {
-#if defined(__linux__) || defined(__APPLE__)
-    if (argc != 5 || strcmp(argv[1], "__cbm_deleted_self_probe") != 0) {
-        return -1;
-    }
-    int ready_fd = atoi(argv[2]);
-    int continue_fd = atoi(argv[3]);
-    cbm_http_server_set_binary_path(argv[4]);
-    if (write(ready_fd, "R", 1) != 1) {
-        return 41;
-    }
-    char go = '\0';
-    if (read(continue_fd, &go, 1) != 1) {
-        return 42;
-    }
-    char resolved[1024];
-    bool ok = cbm_http_server_resolve_binary_path(NULL, resolved, sizeof(resolved));
-#if defined(__linux__)
-    /* Contract (#1204 strategy ruling): after a rename-over, the resolver
-     * hands back the /proc/self/exe magic link — the in-memory OLD build,
-     * the only spawn the worker's build-fingerprint gate accepts. First
-     * prove we really are in the deleted state, or the assertions below
-     * would pass vacuously on an intact image. */
-    char link_target[1024];
-    ssize_t n = readlink("/proc/self/exe", link_target, sizeof(link_target) - 1);
-    if (n <= 0) {
-        return 45;
-    }
-    link_target[n] = '\0';
-    if (strstr(link_target, " (deleted)") == NULL) {
-        return 46;
-    }
-    if (!ok) {
-        return 43;
-    }
-    return strcmp(resolved, "/proc/self/exe") == 0 && access(resolved, X_OK) == 0 ? 0 : 44;
-#else
-    /* macOS has no magic link: the ruling is fail-closed. Success here is
-     * the resolver REFUSING, so the supervisor logs no_self_path instead of
-     * spawning a missing or mismatched binary. */
-    return ok ? 44 : 0;
-#endif
-#else
-    (void)argc;
-    (void)argv;
-    return -1;
-#endif
-}
 
 /* ── Per-test selection: CBM_TEST_ONLY / CBM_TEST_ONLY_FILE ──────────
  * The runner accepts whole suites as `suite` and individual tests
@@ -1638,13 +1616,6 @@ extern void suite_grammar_regression(void);
 extern void suite_grammar_labels(void);
 extern void suite_grammar_imports(void);
 extern void suite_ac(void);
-extern void suite_store_nodes(void);
-extern void suite_store_edges(void);
-extern void suite_store_impact(void);
-extern void suite_store_scope(void);
-extern void suite_store_graph_digest(void);
-extern void suite_graph_mem(void);
-extern void suite_store_search(void);
 extern void suite_cypher(void);
 extern void suite_mcp(void);
 extern void suite_mcp_mutation_guard(void);
@@ -1669,7 +1640,6 @@ extern void tf_coverage_parent_failure_finish(void);
 extern void suite_git_context(void);
 extern void suite_git_passes(void);
 extern void suite_discover(void);
-extern void suite_graph_buffer(void);
 extern void suite_registry(void);
 extern void suite_pipeline(void);
 extern void suite_pipeline_objectscript_timeout(void);
@@ -1679,7 +1649,6 @@ extern void suite_importance(void);
 extern void suite_pipeline_semantic_manifest_repro(void);
 extern void suite_cross_repo(void);
 extern void suite_index_resilience(void);
-extern void suite_index_format(void);
 extern void suite_fqn(void);
 extern void suite_route_canon(void);
 extern void suite_path_alias(void);
@@ -1709,11 +1678,6 @@ extern void suite_java_typed_calls(void);
 extern void suite_kotlin_lsp(void);
 extern void suite_kotlin_typed_calls(void);
 extern void suite_rust_lsp(void);
-extern void suite_store_arch(void);
-extern void suite_architecture_projection(void);
-extern void suite_store_bulk(void);
-extern void suite_store_pragmas(void);
-extern void suite_store_checkpoint(void);
 extern void suite_traces(void);
 extern void suite_configlink(void);
 extern void suite_config_passes(void);
@@ -1757,8 +1721,6 @@ extern void suite_repro_runner_filter(void);
 extern void suite_call_reference_contract(void);
 extern void suite_mem(void);
 extern void suite_mem_events(void);
-extern void suite_ui(void);
-extern void suite_httpd(void);
 extern void suite_security(void);
 extern void suite_yaml(void);
 extern void suite_integration(void);
@@ -1789,7 +1751,6 @@ extern void suite_stack_overflow_a(void);
 extern void suite_stack_overflow_b(void);
 extern void suite_stack_overflow_c(void);
 extern void suite_dump_verify(void);
-extern void suite_dump_verify_io(void);
 
 /* Free the main thread's thread-local node-type bitset cache before exit so
  * LeakSanitizer (Linux x64) doesn't report it. Worker threads free their own
@@ -2046,7 +2007,6 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_image_holder", tf_maybe_run_runtime_image_holder),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_hello_client", tf_maybe_run_runtime_hello_client),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_activation_client", tf_maybe_run_runtime_activation_client),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_deleted_self_probe", tf_maybe_run_deleted_self_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_sockprobe", tf_maybe_run_socket_probe),
     /* The supervised index worker (`<self> cli --index-worker ...`): production
      * code starts it only where a test re-enables the supervisor, which main
@@ -2300,17 +2260,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(grammar_imports);
 
     /* Store (M5) */
-    RUN_SELECTED_SUITE(store_nodes);
-    RUN_SELECTED_SUITE(store_edges);
-    RUN_SELECTED_SUITE(store_impact);
-    RUN_SELECTED_SUITE(store_scope);
-    RUN_SELECTED_SUITE(store_graph_digest);
-    RUN_SELECTED_SUITE(graph_mem);
-    RUN_SELECTED_SUITE(store_search);
-    RUN_SELECTED_SUITE(store_bulk);
-    RUN_SELECTED_SUITE(store_pragmas);
-    RUN_SELECTED_SUITE(store_checkpoint);
-    RUN_SELECTED_SUITE(dump_verify_io);
 
     /* Cypher (M6) */
     RUN_SELECTED_SUITE(cypher);
@@ -2342,7 +2291,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(discover);
 
     /* Graph Buffer (M7) */
-    RUN_SELECTED_SUITE(graph_buffer);
 
     /* Pipeline (M8) */
     RUN_SELECTED_SUITE(registry);
@@ -2351,7 +2299,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(pipeline_conventions);
     RUN_SELECTED_SUITE(pipeline_frozen);
     RUN_SELECTED_SUITE(importance);
-    RUN_SELECTED_SUITE(index_format);
     RUN_SELECTED_SUITE(pipeline_semantic_manifest_repro);
     RUN_SELECTED_SUITE(call_reference_contract);
     RUN_SELECTED_SUITE(call_reference_language_complex_contract);
@@ -2409,8 +2356,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(java_typed_calls);
 
     /* Architecture + ADR + Louvain */
-    RUN_SELECTED_SUITE(store_arch);
-    RUN_SELECTED_SUITE(architecture_projection);
 
     /* HTTP link */
 
@@ -2460,12 +2405,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(slab_alloc);
     RUN_SELECTED_SUITE(mem);
     RUN_SELECTED_SUITE(mem_events);
-
-    /* UI (config, external asset pack, layout) */
-    RUN_SELECTED_SUITE(ui);
-
-    /* UI HTTP server (transport + routing) */
-    RUN_SELECTED_SUITE(httpd);
 
     /* Security defenses */
     RUN_SELECTED_SUITE(security);

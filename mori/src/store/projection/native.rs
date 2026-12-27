@@ -330,3 +330,7 @@ pub(crate) unsafe extern "C" fn cbm_store_architecture_projection(
     }
     0
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "architecture_projection_test.rs"]
+mod architecture_projection;
