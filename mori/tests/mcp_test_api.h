@@ -140,10 +140,6 @@ void cbm_mcp_doc_links_test_fail_sample_alloc_after(int successful_copies);
 bool cbm_mcp_doc_links_test_sample_alloc_failed(void);
 void cbm_mcp_server_set_command_test_hook(cbm_mcp_server_t *srv, cbm_mcp_command_test_hook_fn hook,
                                           void *context);
-void cbm_mcp_server_set_search_scan_command_for_test(cbm_mcp_server_t *srv, const char *command);
-int cbm_mcp_search_scan_for_test(cbm_mcp_server_t *srv, const char *filelist_path,
-                                 const char *pattern, bool use_regex, const char *out_path,
-                                 size_t output_limit, uint64_t deadline_ms);
 typedef struct {
     bool serving_index_existed;
     bool publication_committed;
