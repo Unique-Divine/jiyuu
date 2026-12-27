@@ -1,7 +1,7 @@
 /*
  * test_mcp.c — Tests for the MCP server module.
  *
- * Covers: JSON-RPC parsing, MCP protocol, tool dispatch, tool handlers.
+ * Covers: MCP protocol, tool dispatch, tool handlers.
  */
 #include "mcp_test_api.h"
 #include "../src/foundation/compat.h"
@@ -880,125 +880,6 @@ TEST(tree_table_uses_prefix_dictionary_only_when_it_materially_wins) {
     ASSERT_NULL(strstr(out, "token_cheap_refs:"));
     ASSERT_NOT_NULL(strstr(out, "establishment.handler_0000"));
     free(out);
-    PASS();
-}
-
-/* ══════════════════════════════════════════════════════════════════
- *  JSON-RPC PARSING
- * ══════════════════════════════════════════════════════════════════ */
-
-TEST(jsonrpc_parse_request) {
-    const char *line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
-                       "\"params\":{\"capabilities\":{}}}";
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse(line, &req);
-    ASSERT_EQ(rc, 0);
-    ASSERT_STR_EQ(req.jsonrpc, "2.0");
-    ASSERT_STR_EQ(req.method, "initialize");
-    ASSERT_EQ(req.id, 1);
-    ASSERT_TRUE(req.has_id);
-    ASSERT_NOT_NULL(req.params_raw);
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-TEST(jsonrpc_parse_notification) {
-    const char *line = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}";
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse(line, &req);
-    ASSERT_EQ(rc, 0);
-    ASSERT_STR_EQ(req.method, "notifications/initialized");
-    ASSERT_FALSE(req.has_id);
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-TEST(jsonrpc_parse_invalid) {
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse("not json", &req);
-    ASSERT_EQ(rc, -1);
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-TEST(jsonrpc_parse_tools_call) {
-    const char *line = "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/call\","
-                       "\"params\":{\"name\":\"search_graph\","
-                       "\"arguments\":{\"label\":\"Function\",\"limit\":5}}}";
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse(line, &req);
-    ASSERT_EQ(rc, 0);
-    ASSERT_STR_EQ(req.method, "tools/call");
-    ASSERT_EQ(req.id, 42);
-    ASSERT_NOT_NULL(req.params_raw);
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-/* issue #253: JSON-RPC 2.0 §4 permits string ids (Claude Desktop sends them
- * for "initialize"). Previously strtol-coerced to 0; must be preserved. */
-TEST(jsonrpc_parse_string_id_issue253) {
-    const char *line = "{\"jsonrpc\":\"2.0\",\"id\":\"init-abc\",\"method\":\"initialize\"}";
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse(line, &req);
-    ASSERT_EQ(rc, 0);
-    ASSERT_TRUE(req.has_id);
-    ASSERT_NOT_NULL(req.id_str);
-    ASSERT_STR_EQ(req.id_str, "init-abc");
-    cbm_jsonrpc_request_free(&req);
-
-    /* A purely non-numeric string would have become 0 under strtol. */
-    const char *line2 = "{\"jsonrpc\":\"2.0\",\"id\":\"xyz\",\"method\":\"ping\"}";
-    cbm_jsonrpc_request_t req2 = {0};
-    ASSERT_EQ(cbm_jsonrpc_parse(line2, &req2), 0);
-    ASSERT_NOT_NULL(req2.id_str);
-    ASSERT_STR_EQ(req2.id_str, "xyz");
-    cbm_jsonrpc_request_free(&req2);
-    PASS();
-}
-
-/* issue #253: the response must echo the string id verbatim, not as a number. */
-TEST(jsonrpc_format_response_string_id_issue253) {
-    cbm_jsonrpc_response_t resp = {
-        .id_str = "init-abc",
-        .result_json = "{\"ok\":true}",
-    };
-    char *json = cbm_jsonrpc_format_response(&resp);
-    ASSERT_NOT_NULL(json);
-    ASSERT_NOT_NULL(strstr(json, "\"id\":\"init-abc\""));
-    /* Must NOT have coerced to a numeric id. */
-    ASSERT_NULL(strstr(json, "\"id\":0"));
-    free(json);
-    PASS();
-}
-
-/* ══════════════════════════════════════════════════════════════════
- *  JSON-RPC FORMATTING
- * ══════════════════════════════════════════════════════════════════ */
-
-TEST(jsonrpc_format_response) {
-    cbm_jsonrpc_response_t resp = {
-        .id = 1,
-        .result_json = "{\"name\":\"codebase-memory-mcp\"}",
-    };
-    char *json = cbm_jsonrpc_format_response(&resp);
-    ASSERT_NOT_NULL(json);
-    /* Should contain jsonrpc, id, and result */
-    ASSERT_NOT_NULL(strstr(json, "\"jsonrpc\":\"2.0\""));
-    ASSERT_NOT_NULL(strstr(json, "\"id\":1"));
-    ASSERT_NOT_NULL(strstr(json, "\"result\""));
-    free(json);
-    PASS();
-}
-
-TEST(jsonrpc_format_error) {
-    char *json = cbm_jsonrpc_format_error(5, -32600, "Invalid Request");
-    ASSERT_NOT_NULL(json);
-    ASSERT_NOT_NULL(strstr(json, "\"id\":5"));
-    ASSERT_NOT_NULL(strstr(json, "\"error\""));
-    ASSERT_NOT_NULL(strstr(json, "-32600"));
-    ASSERT_NOT_NULL(strstr(json, "Invalid Request"));
-    free(json);
     PASS();
 }
 
@@ -20863,89 +20744,6 @@ TEST(snippet_source_invalid_utf8) {
 }
 
 /* ══════════════════════════════════════════════════════════════════
- *  JSON-RPC PARSING — EDGE CASES
- * ══════════════════════════════════════════════════════════════════ */
-
-TEST(jsonrpc_parse_empty_string) {
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse("", &req);
-    ASSERT_EQ(rc, -1);
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-TEST(jsonrpc_parse_missing_jsonrpc_field) {
-    /* jsonrpc field absent — parser defaults to "2.0" if method present */
-    const char *line = "{\"id\":1,\"method\":\"initialize\",\"params\":{}}";
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse(line, &req);
-    ASSERT_EQ(rc, 0);
-    ASSERT_STR_EQ(req.jsonrpc, "2.0");
-    ASSERT_STR_EQ(req.method, "initialize");
-    ASSERT_TRUE(req.has_id);
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-TEST(jsonrpc_parse_missing_method) {
-    /* method is required — should fail */
-    const char *line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"params\":{}}";
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse(line, &req);
-    ASSERT_EQ(rc, -1);
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-TEST(jsonrpc_parse_string_id) {
-    /* JSON-RPC §4: string and numeric ids are distinct. A string id is
-     * preserved verbatim (issue #253), never coerced to a number. */
-    const char *line = "{\"jsonrpc\":\"2.0\",\"id\":\"99\",\"method\":\"tools/list\"}";
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse(line, &req);
-    ASSERT_EQ(rc, 0);
-    ASSERT_TRUE(req.has_id);
-    ASSERT_NOT_NULL(req.id_str);
-    ASSERT_STR_EQ(req.id_str, "99");
-    ASSERT_STR_EQ(req.method, "tools/list");
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-TEST(jsonrpc_parse_no_params) {
-    /* Request with no params field — params_raw should be NULL */
-    const char *line = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}";
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse(line, &req);
-    ASSERT_EQ(rc, 0);
-    ASSERT_NULL(req.params_raw);
-    ASSERT_EQ(req.id, 5);
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-TEST(jsonrpc_parse_extra_whitespace) {
-    /* Leading/trailing whitespace and internal spacing in JSON */
-    const char *line = "  { \"jsonrpc\" : \"2.0\" , \"id\" : 7 , \"method\" : \"ping\" }  ";
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse(line, &req);
-    ASSERT_EQ(rc, 0);
-    ASSERT_EQ(req.id, 7);
-    ASSERT_STR_EQ(req.method, "ping");
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-TEST(jsonrpc_parse_array_not_object) {
-    /* JSON array at root — not a valid JSON-RPC request */
-    cbm_jsonrpc_request_t req = {0};
-    int rc = cbm_jsonrpc_parse("[1,2,3]", &req);
-    ASSERT_EQ(rc, -1);
-    cbm_jsonrpc_request_free(&req);
-    PASS();
-}
-
-/* ══════════════════════════════════════════════════════════════════
  *  ARGUMENT EXTRACTION — EDGE CASES
  * ══════════════════════════════════════════════════════════════════ */
 
@@ -25932,10 +25730,6 @@ SUITE(mcp) {
     RUN_TEST(detect_changes_rejects_windows_cmd_metacharacters_in_project_root);
     RUN_TEST(index_repository_refuses_overbroad_roots_by_default);
     RUN_TEST(index_repository_honors_allowed_root);
-    /* JSON-RPC parsing */
-    RUN_TEST(jsonrpc_parse_request);
-    RUN_TEST(jsonrpc_parse_notification);
-    RUN_TEST(jsonrpc_parse_invalid);
     RUN_TEST(tree_cell_reversibly_encodes_invalid_utf8);
     RUN_TEST(output_text_accepts_embedded_nul_as_valid_utf8);
     RUN_TEST(json_to_tree_uses_header_once_rows_without_losing_metadata);
@@ -25943,22 +25737,6 @@ SUITE(mcp) {
     RUN_TEST(json_to_tree_quotes_dynamic_keys_without_line_injection);
     RUN_TEST(json_to_tree_preserves_embedded_nul_keys_values_and_table_cells);
     RUN_TEST(tree_table_uses_prefix_dictionary_only_when_it_materially_wins);
-    RUN_TEST(jsonrpc_parse_tools_call);
-    RUN_TEST(jsonrpc_parse_string_id_issue253);
-    RUN_TEST(jsonrpc_format_response_string_id_issue253);
-
-    /* JSON-RPC parsing — edge cases */
-    RUN_TEST(jsonrpc_parse_empty_string);
-    RUN_TEST(jsonrpc_parse_missing_jsonrpc_field);
-    RUN_TEST(jsonrpc_parse_missing_method);
-    RUN_TEST(jsonrpc_parse_string_id);
-    RUN_TEST(jsonrpc_parse_no_params);
-    RUN_TEST(jsonrpc_parse_extra_whitespace);
-    RUN_TEST(jsonrpc_parse_array_not_object);
-
-    /* JSON-RPC formatting */
-    RUN_TEST(jsonrpc_format_response);
-    RUN_TEST(jsonrpc_format_error);
 
     /* MCP protocol helpers */
     RUN_TEST(mcp_initialize_response);

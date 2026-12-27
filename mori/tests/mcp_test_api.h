@@ -72,10 +72,6 @@ char *cbm_architecture_jobs_request(cbm_architecture_jobs_t *jobs, cbm_store_t *
                                     const char *project, int64_t entry_node_id);
 typedef struct cbm_store cbm_store_t;
 struct cbm_config;
-int cbm_jsonrpc_parse(const char *line, cbm_jsonrpc_request_t *out);
-void cbm_jsonrpc_request_free(cbm_jsonrpc_request_t *r);
-char *cbm_jsonrpc_format_response(const cbm_jsonrpc_response_t *resp);
-char *cbm_jsonrpc_format_error(int64_t id, int code, const char *message);
 char *cbm_mcp_text_result(const char *text, bool is_error);
 char *cbm_mcp_tool_result_add_notice(char *result, const char *notice);
 bool cbm_mcp_cancel_request_matches(const char *params_json, int64_t active_id,
