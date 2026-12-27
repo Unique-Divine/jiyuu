@@ -542,3 +542,6 @@ fn indexing(env: &[(&str, &str)], run: impl FnOnce(&Path)) {
         run(cache);
     });
 }
+
+#[path = "status_test.rs"]
+mod status_test;
