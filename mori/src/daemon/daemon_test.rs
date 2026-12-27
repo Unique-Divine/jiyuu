@@ -4,7 +4,13 @@ pub(crate) struct TempDir(pub PathBuf);
 
 impl TempDir {
     pub fn new() -> Self {
-        let path = std::env::temp_dir().join("mori-daemon.XXXXXX");
+        // The per-user macOS temporary path can exceed sockaddr_un::sun_path
+        // once the daemon appends its runtime directory and socket name.
+        #[cfg(target_os = "macos")]
+        let parent = PathBuf::from("/private/tmp");
+        #[cfg(not(target_os = "macos"))]
+        let parent = std::env::temp_dir();
+        let path = parent.join("mori-daemon.XXXXXX");
         let mut bytes = CString::new(path.as_os_str().as_bytes())
             .unwrap()
             .into_bytes_with_nul();

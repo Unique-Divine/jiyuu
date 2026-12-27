@@ -49,7 +49,7 @@ pub(super) fn publication_stage(stage: Stage) {
 static RECORD_WRITE_ERRNO: AtomicI32 = AtomicI32::new(0);
 
 #[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_ipc_posix_record_write_failure_set_for_test(
+pub(crate) extern "C" fn cbm_daemon_ipc_posix_record_write_failure_set_for_test(
     errno: c_int,
 ) {
     RECORD_WRITE_ERRNO.store(errno, Ordering::Release);
@@ -199,7 +199,7 @@ pub(super) fn wsl_drvfs_forced() -> bool {
 /// Takes every startup guard itself, then listens. Daemon hosts use
 /// `cbm_daemon_ipc_listen_reserved`.
 #[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_ipc_listen(
+pub(super) extern "C" fn cbm_daemon_ipc_listen(
     endpoint: Option<&Endpoint>,
 ) -> Option<Box<Listener>> {
     let endpoint = endpoint?;

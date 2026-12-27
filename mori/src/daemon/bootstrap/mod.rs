@@ -245,7 +245,9 @@ fn requires_client(role: c_int) -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_process_role_requires_client(role: c_int) -> bool {
+pub(crate) extern "C" fn cbm_daemon_process_role_requires_client(
+    role: c_int,
+) -> bool {
     requires_client(role)
 }
 
@@ -819,3 +821,7 @@ unsafe extern "C" fn cbm_daemon_bootstrap_classify_failed_connect(
     unsafe { connect.as_ref() }
         .map_or(PROBE_ERROR, |it| classify_failed_connect(it, lifetime))
 }
+
+#[cfg(all(unix, test, feature = "c-backend"))]
+#[path = "start_test.rs"]
+mod start_test;

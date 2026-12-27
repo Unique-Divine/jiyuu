@@ -409,3 +409,7 @@ unsafe extern "C" fn cbm_daemon_bootstrap_start_failure_format(
         );
     }
 }
+
+#[cfg(all(unix, test, feature = "c-backend"))]
+#[path = "failure_test.rs"]
+mod failure_test;
