@@ -27,14 +27,7 @@ const CANCELLED: &str = concat!(
     async_hint!()
 );
 
-static BUSY_QUEUE_WAITS: AtomicI32 = AtomicI32::new(0);
-
-/// How often a synchronous index waited for a job slot. A test waits for this
-/// to change to know that a request is queued.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_busy_queue_waits_for_test() -> c_int {
-    BUSY_QUEUE_WAITS.load(Ordering::Acquire)
-}
+pub(super) static BUSY_QUEUE_WAITS: AtomicI32 = AtomicI32::new(0);
 
 fn refuse(message: &str) -> Option<CText> {
     tool_result(&c_string(message), true)

@@ -10,6 +10,7 @@ unsafe extern "C" {
 
 struct Workers {
     script: Mutex<std::collections::VecDeque<Outcome>>,
+    budgets: Mutex<Vec<usize>>,
     starts: Mutex<Vec<CString>>,
     destroys: AtomicI32,
     cancels: AtomicI32,
@@ -25,6 +26,7 @@ impl Workers {
         let reply = cr#"{"content":[{"type":"text","text":"{\"status\":\"indexed\"}"}]}"#;
         Self {
             script: Mutex::default(),
+            budgets: Mutex::default(),
             starts: Mutex::default(),
             destroys: AtomicI32::new(0),
             cancels: AtomicI32::new(0),
@@ -71,7 +73,7 @@ struct Worker {
 unsafe extern "C" fn start(
     ctx: Handle,
     args: *const c_char,
-    _budget: usize,
+    budget: usize,
     _marker: *const c_char,
     _quarantine: *const c_char,
     _origin: u64,
@@ -80,6 +82,7 @@ unsafe extern "C" fn start(
     // SAFETY: run lends the context, the job lends args and an output slot.
     unsafe {
         let workers = &*ctx.cast::<Workers>();
+        workers.budgets.lock().unwrap().push(budget);
         workers
             .starts
             .lock()

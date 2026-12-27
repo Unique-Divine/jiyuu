@@ -29,22 +29,14 @@ unsafe extern "C" {
     all(test, feature = "c-backend")
 ))]
 mod seams {
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::Mutex;
     type Clock = unsafe extern "C" fn() -> u64;
     pub static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
-    pub static BYTES: AtomicUsize = AtomicUsize::new(0);
     #[unsafe(no_mangle)]
     unsafe extern "C" fn cbm_graph_mem_set_clock_for_testing(
         clock: Option<Clock>,
     ) {
         *CLOCK.lock().unwrap_or_else(|p| p.into_inner()) = clock;
-    }
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_graph_mem_set_cached_bytes_for_testing(bytes: usize) {
-        BYTES.store(bytes, Ordering::Relaxed)
     }
 }
 fn now() -> u64 {
@@ -123,11 +115,11 @@ extern "C" fn cbm_graph_mem_build_count() -> u64 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn cbm_graph_mem_cached_bytes() -> usize {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     {
-        let n = seams::BYTES.load(std::sync::atomic::Ordering::Relaxed);
-        if n != 0 {
-            return n;
+        let bytes = TEST_CACHE_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        if bytes != 0 {
+            return bytes;
         }
     }
     cache().bytes()
@@ -298,6 +290,10 @@ unsafe extern "C" fn cbm_graph_mem_hops_free(p: *mut Distance) {
     // SAFETY: Null or the unique allocation returned from cbm_graph_mem_bfs.
     unsafe { cbm_free(GRAPH_CACHE, p.cast()) }
 }
+
+#[cfg(test)]
+pub(crate) static TEST_CACHE_BYTES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(all(test, feature = "c-backend"))]
 #[path = "graph_mem_test.rs"]

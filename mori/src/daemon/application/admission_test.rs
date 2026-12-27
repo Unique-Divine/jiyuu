@@ -163,16 +163,6 @@ fn non_git() {
     assert_eq!(within(&dir.0, 1), (true, 1));
 }
 
-// The index callback accepts a concurrent programmatic request. The
-// scoped thread must finish before the application can shut down.
-struct Index<'a>(&'a Application);
-unsafe impl Send for Index<'_> {}
-impl Index<'_> {
-    fn run(self, root: &CStr) -> c_int {
-        self.0.index(c"auto-busy-first", root)
-    }
-}
-
 #[test]
 fn deferred_admission() {
     isolated(|cache| {
@@ -184,11 +174,16 @@ fn deferred_admission() {
         );
         let w = Workers::new(cache);
         w.complete.store(false, Ordering::Release);
-        w.run(AppConfig{config:settings.0,physical_job_limit:1,..config()},|app|{
+        let cfg = AppConfig {
+            config: settings.0,
+            physical_job_limit: 1,
+            ..config()
+        };
+        w.run(cfg,|app|{
             thread::scope(|scope|{
                 let first=Index(app);
                 let root=path_text(&occupied.0);
-                let job=scope.spawn(move||first.run(&root));
+                let job=scope.spawn(move||first.run(c"auto-busy-first",&root));
                 let release=Release(&w);
                 wait(||w.count()==1);
                 let session=app.session(4191,&path_text(&automatic.0));

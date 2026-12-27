@@ -5,16 +5,9 @@
 #define CBM_DAEMON_APPLICATION_INTERNAL_H
 
 #include "daemon/application.h"
-#include "daemon/mcp_types.h" /* cbm_jsonrpc_request_t */
 
 #include <stdbool.h>
 #include <stddef.h>
-
-/* Fail exactly one physical index supervisor-thread admission before any
- * worker starts. This keeps the otherwise OS-dependent thread-create failure
- * path deterministic and verifies that its linked job reservation is rolled
- * back rather than retained as terminal background state. */
-void cbm_daemon_application_fail_next_job_thread_start_for_test(void);
 
 /* Park every new job thread before its first pre-start cancel check while
  * held. This makes the cancel-wins-before-worker-start interleaving — which
@@ -26,10 +19,5 @@ void cbm_daemon_application_hold_job_before_start_for_test(bool hold);
 /* Completed background-initialize passes (auto-index admission tail).
  * Waiting for a delta here replaces sleep-then-assert negatives. */
 int cbm_daemon_application_background_initializes_for_test(void);
-
-/* Iterations of the explicit-index busy-queue wait (request parked behind
- * the physical job limit). Waiting for a delta here is the positive signal
- * that a request QUEUED rather than erroring or starting. */
-int cbm_daemon_application_busy_queue_waits_for_test(void);
 
 #endif /* CBM_DAEMON_APPLICATION_INTERNAL_H */
