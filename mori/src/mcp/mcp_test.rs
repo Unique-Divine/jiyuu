@@ -566,3 +566,6 @@ mod code_scope_test;
 
 #[path = "code_pages_test.rs"]
 mod code_pages_test;
+
+#[path = "code_raw_test.rs"]
+mod code_raw_test;

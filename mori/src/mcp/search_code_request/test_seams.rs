@@ -3,54 +3,8 @@
 use std::ffi::{CStr, c_char};
 use std::ptr;
 
-use super::gather::{Gathered, RawMatch};
 use super::operands::{self, Scope};
-use super::{Request, Response};
-use crate::ffi_output::c_str;
 use crate::request::optional;
-
-fn render(data: &Gathered, json: bool) -> *mut c_char {
-    let mut request = Request::parse(b"{}");
-    request.json = json;
-    request.results.limit = data.results.len();
-    request.raw.limit = data.raw.len();
-    Response::new(&request, data, c"")
-        .render_fixture()
-        // SAFETY: C copies the text for the test, which frees it.
-        .map_or(ptr::null_mut(), |text| unsafe {
-            cbm_mcp_heap_strdup(c_str(&text))
-        })
-}
-
-/// # Safety
-/// `content` is NULL or a terminated string.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_render_raw_preview_for_testing(
-    content: *const c_char,
-    offset_set: bool,
-    offset: usize,
-    json: bool,
-) -> *mut c_char {
-    // SAFETY: The test lends the string.
-    let Some(content) = (unsafe { optional(content) }) else {
-        return ptr::null_mut();
-    };
-    let row = RawMatch::new(
-        c"fixture.raw".to_owned(),
-        7,
-        content.to_bytes(),
-        offset_set.then_some(offset),
-        None,
-    );
-    let data = Gathered {
-        raw_count: 1,
-        raw_content_truncated: usize::from(row.truncated()),
-        raw: vec![row],
-        grep_count: 1,
-        ..Gathered::default()
-    };
-    render(&data, json)
-}
 
 /// # Safety
 /// `file_pattern` is NULL or a terminated string.
@@ -111,8 +65,4 @@ unsafe extern "C" fn cbm_search_code_build_grep_cmd(
         ptr::copy_nonoverlapping(text.as_ptr().cast(), command, text.len());
         crate::ffi_output::written(command, text.len());
     }
-}
-
-unsafe extern "C" {
-    fn cbm_mcp_heap_strdup(text: *const c_char) -> *mut c_char;
 }

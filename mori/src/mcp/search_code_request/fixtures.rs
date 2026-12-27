@@ -35,3 +35,25 @@ pub(crate) fn rows(
     };
     render(&data, json)
 }
+
+pub(crate) fn preview(
+    bytes: &[u8],
+    offset: Option<usize>,
+    json: bool,
+) -> String {
+    let row = super::gather::RawMatch::new(
+        c"fixture.raw".to_owned(),
+        7,
+        bytes,
+        offset,
+        None,
+    );
+    let data = Gathered {
+        raw_count: 1,
+        raw_content_truncated: usize::from(row.truncated()),
+        raw: vec![row],
+        grep_count: 1,
+        ..Gathered::default()
+    };
+    render(&data, json)
+}
