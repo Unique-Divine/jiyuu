@@ -21,7 +21,7 @@ unsafe extern "C" {
 }
 
 impl Session<'_> {
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         let cb = &self.app.callbacks;
         // SAFETY: this session remains open through the callback.
         unsafe {
@@ -48,7 +48,11 @@ impl Session<'_> {
 
 fn seeded(cache: &Path, root: &CStr) -> String {
     let project = project(root);
-    let name = CString::new(project.as_str()).unwrap();
+    seed_project(cache, root, &project);
+    project
+}
+pub(super) fn seed_project(cache: &Path, root: &CStr, project: &str) {
+    let name = CString::new(project).unwrap();
     let db = path_text(&cache.join(format!("{project}.db")));
     // SAFETY: the store copies both strings before it closes.
     unsafe {
@@ -59,7 +63,6 @@ fn seeded(cache: &Path, root: &CStr) -> String {
         cbm_store_close(store);
         assert_eq!(result, 0);
     }
-    project
 }
 
 fn empty(cache: &Path, root: &CStr) -> PathBuf {
