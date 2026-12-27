@@ -6,7 +6,6 @@
     "cross_repo",
     "cs_lsp",
     "daemon_application",
-    "daemon_bootstrap",
     "daemon_frontend",
     "daemon_ipc",
     "daemon_runtime",
@@ -83,9 +82,6 @@
     ],
     "mori/tests/test_daemon_application.c": [
       "daemon_application"
-    ],
-    "mori/tests/test_daemon_bootstrap.c": [
-      "daemon_bootstrap"
     ],
     "mori/tests/test_daemon_frontend.c": [
       "daemon_frontend"

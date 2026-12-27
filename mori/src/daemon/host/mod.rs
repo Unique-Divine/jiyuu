@@ -1312,3 +1312,21 @@ unsafe extern "C" fn cbm_daemon_host_run(config: *const HostConfig) -> c_int {
         -1
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+pub(crate) unsafe fn run_for_test(
+    endpoint: Native,
+    identity: BuildIdentity,
+    executable: &CStr,
+) -> c_int {
+    let stop = AtomicI32::new(0);
+    let config = HostConfig {
+        endpoint,
+        identity,
+        executable_path: executable.as_ptr(),
+        stop_requested: &stop,
+        permanent: false,
+    };
+    // SAFETY: the test owns the endpoint and identity and all fields stay live through shutdown.
+    unsafe { cbm_daemon_host_run(&config) }
+}

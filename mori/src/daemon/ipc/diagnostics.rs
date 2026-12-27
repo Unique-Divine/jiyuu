@@ -131,7 +131,10 @@ fn network_filesystem(magic: u64) -> Option<&'static CStr> {
 }
 
 fn filesystem_magic(path: &CStr) -> Option<u64> {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(any(
+        feature = "native-engine-test-seams",
+        all(test, feature = "c-backend")
+    ))]
     if let Some(magic) = super::seams::filesystem_magic() {
         return Some(magic);
     }

@@ -37,9 +37,15 @@ pub(super) enum Stage {
 
 /// Lets a test stop the process at an exact publication step.
 fn reached(stage: Stage) {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(any(
+        feature = "native-engine-test-seams",
+        all(test, feature = "c-backend")
+    ))]
     super::seams::publication_stage(stage);
-    #[cfg(not(feature = "native-engine-test-seams"))]
+    #[cfg(not(any(
+        feature = "native-engine-test-seams",
+        all(test, feature = "c-backend")
+    )))]
     let _ = stage;
 }
 
@@ -307,7 +313,10 @@ fn publish_failure(errno: libc::c_int, name: &CStr) -> PublishFailure {
 }
 
 fn write_record(fd: &OwnedFd, bytes: &[u8]) -> bool {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(any(
+        feature = "native-engine-test-seams",
+        all(test, feature = "c-backend")
+    ))]
     if super::seams::record_write_fails() {
         return false;
     }
