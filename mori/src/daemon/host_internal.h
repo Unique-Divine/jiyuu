@@ -65,10 +65,6 @@ bool cbm_daemon_host_http_reconcile_sequence_for_test(
 bool cbm_daemon_host_http_reconcile_free_refusal_for_test(
     cbm_daemon_host_http_free_refusal_test_result_t *result_out);
 
-/* Exercise the production HTTP schedule/create/cancel adapter with an injected
- * create failure. The callback verifies free is refused while SCHEDULED; after
- * the failure, the adapter must cancel so the final free succeeds. */
-bool cbm_daemon_host_http_thread_create_failure_lifecycle_for_test(void);
 
 /* Run the production lifetime loop over caller-held coordination handles with
  * no HTTP host state and no stop request. The generation is ephemeral, so a
