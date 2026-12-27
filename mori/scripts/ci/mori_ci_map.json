@@ -30,7 +30,6 @@
     "git_passes",
     "go_lsp",
     "grammar_imports",
-    "graph_buffer",
     "httpd",
     "importance",
     "java_lsp",
@@ -164,9 +163,6 @@
     ],
     "mori/tests/test_grammar_regression.c": [
       "lang_contract"
-    ],
-    "mori/tests/test_graph_buffer.c": [
-      "graph_buffer"
     ],
     "mori/tests/test_httpd.c": [
       "httpd"

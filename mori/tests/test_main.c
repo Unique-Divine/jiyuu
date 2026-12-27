@@ -1694,7 +1694,6 @@ extern void tf_coverage_parent_failure_finish(void);
 extern void suite_git_context(void);
 extern void suite_git_passes(void);
 extern void suite_discover(void);
-extern void suite_graph_buffer(void);
 extern void suite_registry(void);
 extern void suite_pipeline(void);
 extern void suite_pipeline_objectscript_timeout(void);
@@ -2359,7 +2358,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(discover);
 
     /* Graph Buffer (M7) */
-    RUN_SELECTED_SUITE(graph_buffer);
 
     /* Pipeline (M8) */
     RUN_SELECTED_SUITE(registry);

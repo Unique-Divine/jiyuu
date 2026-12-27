@@ -42,6 +42,10 @@ fn owned(value: Option<String>) -> *mut c_char {
     let Some(s) = value else {
         return ptr::null_mut();
     };
+    #[cfg(all(test, feature = "c-backend"))]
+    if allocation_failure::fail(STRING, Some(s.len() + 1)) {
+        return ptr::null_mut();
+    }
     // SAFETY: allocate room for the complete payload and trailing NUL.
     unsafe {
         let p = cbm_alloc(STRING, s.len() + 1).cast::<u8>();
@@ -333,4 +337,27 @@ pub(crate) struct Dump {
     pub(crate) vector_count: i32,
     pub(crate) tokens: *const DumpTokenVector,
     pub(crate) token_count: i32,
+}
+
+// Linked library tests do not link the native runner's allocator controls.
+#[cfg(all(test, feature = "c-backend"))]
+mod allocation_failure {
+    use std::cell::Cell;
+    thread_local! {
+        static NEXT: Cell<Option<(i32,Option<usize>)>> = const { Cell::new(None) };
+    }
+    pub(super) fn arm(class: i32, bytes: Option<usize>) {
+        NEXT.set(Some((class, bytes)));
+    }
+    pub(super) fn fail(class: i32, bytes: Option<usize>) -> bool {
+        if NEXT.get() == Some((class, bytes)) {
+            NEXT.set(None);
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn consumed() -> bool {
+        NEXT.take().is_none()
+    }
 }

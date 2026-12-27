@@ -1,7 +1,7 @@
 # Match the native candidate suites run by pull request CI.
 default_suites := (
     "extraction_imports edge_imports grammar_imports" +
-    " edge_types_probe lang_contract cross_repo extraction graph_buffer pipeline yaml language" +
+    " edge_types_probe lang_contract cross_repo extraction pipeline yaml language" +
     " doclinks doc_links_pdf watcher" +
     " daemon daemon_application daemon_runtime daemon_frontend daemon_bootstrap" +
     " mcp mcp_mutation_guard index_supervisor index_policy" +
@@ -117,7 +117,7 @@ test-graphql-rust BUILD_DIR="build/c-graphql-rust": grammars
     set -euo pipefail
     selection="$(mktemp)"
     trap 'rm -f "$selection"' EXIT
-    suites=(edge_types_probe cross_repo extraction graph_buffer pipeline)
+    suites=(edge_types_probe cross_repo extraction pipeline)
     for suite in "${suites[@]}"; do
         sed -n "s/^TEST(\([A-Za-z0-9_]*graphql[A-Za-z0-9_]*\)).*/$suite:\1/p" \
             "tests/test_$suite.c" >>"$selection"
