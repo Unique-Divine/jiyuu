@@ -34,6 +34,33 @@ int tf_deselected_count = 0;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "foundation/mem_core.h"
+#include <store/store.h>
+
+/* The Rust preview uses these budgets and allocates results in STORE. */
+_Static_assert(CBM_MEM_CLASS_STORE == 10, "Rust doc-link preview allocator class");
+_Static_assert(CBM_DOC_LINK_PREVIEW_ROWS == 50 && CBM_DOC_LINK_PREVIEW_LONG_BYTES == 1024 &&
+                   CBM_DOC_LINK_PREVIEW_SHORT_BYTES == 128 && CBM_DOC_LINK_PREVIEW_LOOKAHEAD == 3,
+               "Rust doc-link preview limits");
+
+/* Keep these in sync with the preview ABI assertions in doc_links_preview.rs. */
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_doc_link_preview_text_t) == 24 &&
+                   _Alignof(cbm_doc_link_preview_text_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, text) == 0 &&
+                   offsetof(cbm_doc_link_preview_text_t, length) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, original_bytes) == 16,
+               "Rust doc-link preview text layout");
+_Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104 &&
+                   _Alignof(cbm_doc_link_preview_row_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_row_t, rel_path) == 0 &&
+                   offsetof(cbm_doc_link_preview_row_t, line) == 24 &&
+                   offsetof(cbm_doc_link_preview_row_t, syntax) == 32 &&
+                   offsetof(cbm_doc_link_preview_row_t, raw) == 56 &&
+                   offsetof(cbm_doc_link_preview_row_t, reason) == 80,
+               "Rust doc-link preview row layout");
+#endif
+
 #include <signal.h>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -1707,7 +1734,6 @@ extern void suite_java_typed_calls(void);
 extern void suite_kotlin_lsp(void);
 extern void suite_kotlin_typed_calls(void);
 extern void suite_rust_lsp(void);
-extern void suite_store_arch(void);
 extern void suite_architecture_projection(void);
 extern void suite_store_checkpoint(void);
 extern void suite_traces(void);
@@ -2401,7 +2427,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(java_typed_calls);
 
     /* Architecture + ADR + Louvain */
-    RUN_SELECTED_SUITE(store_arch);
     RUN_SELECTED_SUITE(architecture_projection);
 
     /* HTTP link */

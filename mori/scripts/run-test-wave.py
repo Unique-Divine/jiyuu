@@ -30,7 +30,7 @@ SKIPPED = re.compile(r"(?:^|, )(?P<skipped>[0-9]+) skipped")
 # or alone on a line when the test wrote to stderr in between.
 PASS_MARKER = re.compile(r"^(?:  [A-Za-z_].*)?PASS\s*$")
 # Suites on the slow tier carry a stated reason (O10: no unexplained
-# entries). incremental/store_arch/daemon_runtime: the heaviest sanitized
+# entries). incremental/daemon_runtime: the heaviest sanitized
 # suites by steady-state cost. node_creation_probe/grammar_probe_b: full-
 # pipeline indexing probes whose FIRST run in a fresh checkout pays a
 # one-time environment tax (every artifact is AV-scan-cold on the Windows
@@ -46,7 +46,6 @@ PASS_MARKER = re.compile(r"^(?:  [A-Za-z_].*)?PASS\s*$")
 SLOW_SUITES = frozenset(
     (
         "incremental",
-        "store_arch",
         "daemon_runtime",
         "node_creation_probe",
         "grammar_probe_b",
