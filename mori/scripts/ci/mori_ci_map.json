@@ -46,7 +46,6 @@
     "ruby_lsp",
     "rust_lsp",
     "semantic",
-    "store_graph_digest",
     "ts_lsp",
     "ui",
     "watcher",
@@ -213,9 +212,6 @@
     ],
     "mori/tests/test_semantic.c": [
       "semantic"
-    ],
-    "mori/tests/test_store_graph_digest.c": [
-      "store_graph_digest"
     ],
     "mori/tests/test_ts_lsp.c": [
       "ts_lsp"
