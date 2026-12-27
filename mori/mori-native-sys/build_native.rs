@@ -72,6 +72,10 @@ fn build_and_link() -> Result<(), String> {
     }
     run_make(&mori_dir, &build_dir_arg, &jobs, &target_os, with_ui)?;
 
+    // Test and ordinary builds can share a build directory. Keep their
+    // archives distinct even when Cargo reuses the other profile's output.
+    #[cfg(feature = "linked-test-hooks")]
+    let build_dir = build_dir.join("linked-tests");
     let archive = build_dir.join("libmori-c.a");
     if !archive.is_file() {
         return Err(format!("make did not produce {}", archive.display()));
@@ -165,6 +169,10 @@ fn run_make(
         .args(["-f", "Makefile.cbm"])
         .arg(format!("-j{jobs}"))
         .arg("libmori-c")
+        .arg(format!(
+            "LINKED_TEST_HOOKS={}",
+            u8::from(cfg!(feature = "linked-test-hooks"))
+        ))
         .arg(format!("BUILD_DIR={build_dir_arg}"))
         .arg(format!("CC={cc}"))
         .arg(format!("CXX={cxx}"))
