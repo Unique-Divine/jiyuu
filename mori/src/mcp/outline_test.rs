@@ -1,7 +1,7 @@
 use super::*;
 use crate::store_doc_candidates_ffi::Row;
 unsafe extern "C" {
-    fn cbm_store_doc_candidates_replace(
+    pub(super) fn cbm_store_doc_candidates_replace(
         s: Handle,
         project: Text,
         rows: *const Row,

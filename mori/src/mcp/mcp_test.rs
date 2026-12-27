@@ -511,3 +511,6 @@ mod bm25_test;
 
 #[path = "semantic_test.rs"]
 mod semantic_test;
+
+#[path = "snippet_test.rs"]
+mod snippet_test;
