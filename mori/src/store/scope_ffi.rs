@@ -230,3 +230,7 @@ unsafe extern "C" fn cbm_store_read_scope_close(p: *mut Scope) -> i32 {
     // SAFETY: Close consumes the unique pointer returned from open.
     unsafe { Box::from_raw(p) }.cleanup()
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "scope_test.rs"]
+mod store_scope;
