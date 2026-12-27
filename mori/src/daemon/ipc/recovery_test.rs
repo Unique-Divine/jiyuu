@@ -457,12 +457,10 @@ fn network_cache() {
             .filter(|line| line.contains("daemon.cache_root_network_fs"))
             .collect();
         assert_eq!(warnings.len(), 6, "{log}");
-        for (_, name) in fixtures {
-            assert!(warnings.iter().any(|line| {
-                line.contains(&format!("fs={name}"))
-                    && line.contains("CBM_CACHE_DIR")
-                    && line.contains("path=/shared/fs/me/.cache/cbm")
-            }));
+        for ((_, name), line) in fixtures.into_iter().zip(warnings) {
+            assert!(line.contains(&format!("fs={name}")), "{line}");
+            assert!(line.contains("CBM_CACHE_DIR"), "{line}");
+            assert!(line.contains("path=/shared/fs/me/.cache/cbm"), "{line}");
         }
         return;
     }
