@@ -24,7 +24,6 @@ int tf_deselected_count = 0;
 #include "daemon/bootstrap.h"          /* runner rendezvous isolation */
 #include "daemon/runtime.h"            /* bounded worker response probe */
 #include "daemon/ipc.h"                /* endpoints for the runner probes */
-#include "ui/http_server.h"            /* deleted-self executable probe */
 #include "result_spill.h"              /* pinned free disk: spill verdicts ignore the host disk */
 #include <sqlite3.h>
 #include <ctype.h>
@@ -703,54 +702,6 @@ static int tf_maybe_run_mcp_idxfailclosed_probe(int argc, char **argv) {
 #endif
 }
 
-static int tf_maybe_run_deleted_self_probe(int argc, char **argv) {
-#if defined(__linux__) || defined(__APPLE__)
-    if (argc != 5 || strcmp(argv[1], "__cbm_deleted_self_probe") != 0) {
-        return -1;
-    }
-    int ready_fd = atoi(argv[2]);
-    int continue_fd = atoi(argv[3]);
-    cbm_http_server_set_binary_path(argv[4]);
-    if (write(ready_fd, "R", 1) != 1) {
-        return 41;
-    }
-    char go = '\0';
-    if (read(continue_fd, &go, 1) != 1) {
-        return 42;
-    }
-    char resolved[1024];
-    bool ok = cbm_http_server_resolve_binary_path(NULL, resolved, sizeof(resolved));
-#if defined(__linux__)
-    /* Contract (#1204 strategy ruling): after a rename-over, the resolver
-     * hands back the /proc/self/exe magic link — the in-memory OLD build,
-     * the only spawn the worker's build-fingerprint gate accepts. First
-     * prove we really are in the deleted state, or the assertions below
-     * would pass vacuously on an intact image. */
-    char link_target[1024];
-    ssize_t n = readlink("/proc/self/exe", link_target, sizeof(link_target) - 1);
-    if (n <= 0) {
-        return 45;
-    }
-    link_target[n] = '\0';
-    if (strstr(link_target, " (deleted)") == NULL) {
-        return 46;
-    }
-    if (!ok) {
-        return 43;
-    }
-    return strcmp(resolved, "/proc/self/exe") == 0 && access(resolved, X_OK) == 0 ? 0 : 44;
-#else
-    /* macOS has no magic link: the ruling is fail-closed. Success here is
-     * the resolver REFUSING, so the supervisor logs no_self_path instead of
-     * spawning a missing or mismatched binary. */
-    return ok ? 44 : 0;
-#endif
-#else
-    (void)argc;
-    (void)argv;
-    return -1;
-#endif
-}
 
 /* ── Per-test selection: CBM_TEST_ONLY / CBM_TEST_ONLY_FILE ──────────
  * The runner accepts whole suites as `suite` and individual tests
@@ -1774,7 +1725,6 @@ extern void suite_repro_runner_filter(void);
 extern void suite_call_reference_contract(void);
 extern void suite_mem(void);
 extern void suite_mem_events(void);
-extern void suite_httpd(void);
 extern void suite_security(void);
 extern void suite_yaml(void);
 extern void suite_integration(void);
@@ -2061,7 +2011,6 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_image_holder", tf_maybe_run_runtime_image_holder),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_hello_client", tf_maybe_run_runtime_hello_client),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_activation_client", tf_maybe_run_runtime_activation_client),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_deleted_self_probe", tf_maybe_run_deleted_self_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_sockprobe", tf_maybe_run_socket_probe),
     /* The supervised index worker (`<self> cli --index-worker ...`): production
      * code starts it only where a test re-enables the supervisor, which main
@@ -2464,11 +2413,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(slab_alloc);
     RUN_SELECTED_SUITE(mem);
     RUN_SELECTED_SUITE(mem_events);
-
-    /* UI (config, external asset pack, layout) */
-
-    /* UI HTTP server (transport + routing) */
-    RUN_SELECTED_SUITE(httpd);
 
     /* Security defenses */
     RUN_SELECTED_SUITE(security);
