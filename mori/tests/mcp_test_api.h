@@ -171,10 +171,6 @@ typedef bool (*cbm_mcp_snapshot_read_test_hook_fn)(void *context, const char *ab
 void cbm_mcp_server_set_snapshot_read_test_hook(cbm_mcp_server_t *srv,
                                                 cbm_mcp_snapshot_read_test_hook_fn hook,
                                                 void *context);
-typedef void (*cbm_mcp_project_scan_test_hook_fn)(void *context, const char *db_file);
-void cbm_mcp_server_set_project_scan_test_hook(cbm_mcp_server_t *srv,
-                                               cbm_mcp_project_scan_test_hook_fn hook,
-                                               void *context);
 char *cbm_mcp_render_search_rows_for_testing(const char *const *qualified_names,
                                              const char *const *file_paths, int row_count,
                                              bool json_format);
