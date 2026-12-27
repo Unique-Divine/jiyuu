@@ -175,7 +175,6 @@ fn windows_roots() {
     });
 }
 
-#[cfg(windows)]
 #[derive(Default)]
 pub(super) struct Commands {
     pub(super) reject: bool,
@@ -183,7 +182,6 @@ pub(super) struct Commands {
     pub(super) diff: usize,
 }
 
-#[cfg(windows)]
 impl Commands {
     pub(super) fn install(&mut self, s: &Server) {
         unsafe extern "C" fn probe(ctx: Handle, command: Text) -> bool {
@@ -202,7 +200,7 @@ impl Commands {
         // SAFETY: this server is live and the caller keeps the probe in place.
         unsafe {
             crate::mcp_server::hooks::cbm_mcp_server_set_command_test_hook(
-                s.0.cast().as_mut(),
+                s.0.cast::<crate::mcp_server::Server>().as_mut(),
                 Some(probe),
                 std::ptr::from_mut(self).cast(),
             )
@@ -211,9 +209,20 @@ impl Commands {
 }
 
 pub(super) fn git(repo: &Path, args: &[&str]) {
+    git_with_config(repo, args, None)
+}
+pub(super) fn git_with_config(
+    repo: &Path,
+    args: &[&str],
+    global: Option<&Path>,
+) {
+    let mut git = std::process::Command::new("git");
+    if let Some(config) = global {
+        git.env("GIT_CONFIG_GLOBAL", config);
+    }
     let empty = repo.join(".cbm-empty-gitconfig");
     fs::write(&empty, []).unwrap();
-    let result = std::process::Command::new("git")
+    let result = git
         .current_dir(repo)
         .env("GIT_CONFIG_GLOBAL", &empty)
         .env("GIT_CONFIG_SYSTEM", &empty)

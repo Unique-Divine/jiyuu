@@ -135,11 +135,8 @@ typedef struct {
     bool has_shared_terms;
     bool has_name_tokens;
 } cbm_mcp_snippet_candidate_t;
-typedef bool (*cbm_mcp_command_test_hook_fn)(void *context, const char *command);
 void cbm_mcp_doc_links_test_fail_sample_alloc_after(int successful_copies);
 bool cbm_mcp_doc_links_test_sample_alloc_failed(void);
-void cbm_mcp_server_set_command_test_hook(cbm_mcp_server_t *srv, cbm_mcp_command_test_hook_fn hook,
-                                          void *context);
 typedef struct {
     bool serving_index_existed;
     bool publication_committed;
