@@ -24,6 +24,7 @@ fn run_isolated(
         return;
     }
     let cache = TempDir::new();
+    let home = TempDir::new();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.env_clear();
     if let Some((key, value)) = setting {
@@ -38,7 +39,7 @@ fn run_isolated(
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("MORI_APPLICATION_CHILD", &cache.0)
         .env("CBM_CACHE_DIR", &cache.0)
-        .env("HOME", &cache.0)
+        .env("HOME", &home.0)
         .status()
         .unwrap();
     assert!(result.success());

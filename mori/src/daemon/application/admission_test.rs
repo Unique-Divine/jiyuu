@@ -2,7 +2,6 @@ use super::*;
 use std::fs;
 
 unsafe extern "C" {
-    fn cbm_daemon_application_background_initializes_for_test() -> c_int;
     fn cbm_log_set_level(level: c_int);
     fn cbm_log_set_format(format: c_int);
     fn cbm_log_set_sink_ex(
@@ -25,10 +24,11 @@ unsafe extern "C" fn skipped(line: *const c_char) {
     }
 }
 
-fn initialize(session: &Session<'_>) {
-    // SAFETY: this reads an atomic counter maintained by the application.
-    let count =
-        || unsafe { cbm_daemon_application_background_initializes_for_test() };
+pub(super) fn initialize(session: &Session<'_>) {
+    let count = || {
+        crate::daemon_application::jobs::BACKGROUND_INITIALIZES
+            .load(Ordering::Acquire)
+    };
     let baseline = count();
     let reply = session.text(
         wire::MCP,
