@@ -9,6 +9,9 @@ unsafe extern "C" {
 }
 
 struct Race<'a> {
+    cache: &'a std::path::Path,
+    db: &'a std::path::Path,
+    settings: Option<&'a Settings>,
     app: &'a Application,
     workers: &'a Workers,
     watch: &'a Watch,
@@ -20,7 +23,7 @@ fn race(id: u64, auto: Option<bool>, run: impl FnOnce(&Race<'_>, Session<'_>)) {
     isolated(|cache| {
         let dir = TempDir::new();
         let root = path_text(&dir.0);
-        watch_test::empty(cache, &root);
+        let db = watch_test::empty(cache, &root);
         let settings = auto.map(|enabled| {
             Settings::new(
                 cache,
@@ -41,6 +44,9 @@ fn race(id: u64, auto: Option<bool>, run: impl FnOnce(&Race<'_>, Session<'_>)) {
             session.register(&root, if auto.is_some() { 19 } else { 17 });
             assert_eq!(watch.count(), i32::from(auto.unwrap_or(true)));
             let fixture = Race {
+                cache,
+                db: &db,
+                settings: settings.as_ref(),
                 app,
                 workers: &workers,
                 watch: &watch,
@@ -236,3 +242,6 @@ fn exact_owners() {
         });
     });
 }
+
+#[path = "ownership_test.rs"]
+mod ownership_test;
