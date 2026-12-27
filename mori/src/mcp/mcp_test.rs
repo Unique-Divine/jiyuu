@@ -328,3 +328,6 @@ mod cross_test;
 
 #[path = "corrupt_test.rs"]
 mod corrupt_test;
+
+#[path = "rpc_test.rs"]
+mod rpc_test;
