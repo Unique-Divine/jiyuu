@@ -520,3 +520,6 @@ mod coverage_test;
 
 #[path = "query_test.rs"]
 mod query_test;
+
+#[path = "architecture_test.rs"]
+mod architecture_test;
