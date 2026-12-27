@@ -545,3 +545,6 @@ fn indexing(env: &[(&str, &str)], run: impl FnOnce(&Path)) {
 
 #[path = "status_test.rs"]
 mod status_test;
+
+#[path = "output_test.rs"]
+mod output_test;
