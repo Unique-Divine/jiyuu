@@ -260,3 +260,6 @@ fn stop_retry() {
 
 #[path = "profile_test.rs"]
 mod profile_test;
+
+#[path = "race_test.rs"]
+mod race_test;

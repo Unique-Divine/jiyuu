@@ -373,17 +373,12 @@ fn ambiguous_root() {
     });
 }
 
-unsafe extern "C" {
-    fn cbm_daemon_application_hold_job_before_start_for_test(hold: bool);
-}
+use crate::daemon_application::jobs::HOLD_BEFORE_START;
 
 struct Held;
 impl Drop for Held {
     fn drop(&mut self) {
-        // SAFETY: only this process's job can be held.
-        unsafe {
-            cbm_daemon_application_hold_job_before_start_for_test(false);
-        }
+        HOLD_BEFORE_START.store(false, Ordering::Release);
     }
 }
 
@@ -427,10 +422,7 @@ fn exact_replies() {
                 "no index job or index is known for project '{name}'; start one with index_repository(repo_path=..., async: true)"
             ),
         );
-        // SAFETY: this isolated application has no other active jobs.
-        unsafe {
-            cbm_daemon_application_hold_job_before_start_for_test(true);
-        }
+        HOLD_BEFORE_START.store(true, Ordering::Release);
         let held = Held;
         let time = "dddd-dd-ddTdd:dd:ddZ";
         exact(

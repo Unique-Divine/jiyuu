@@ -28,7 +28,7 @@ impl Session<'_> {
             cb.session_cancel.unwrap()(cb.context, self.handle);
         }
     }
-    fn register(&self, root: &CStr, id: u32) {
+    pub(super) fn register(&self, root: &CStr, id: u32) {
         self.send(&context(root, Some(root)), OK);
         let ping = CString::new(format!(
             r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#

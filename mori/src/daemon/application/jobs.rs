@@ -42,15 +42,8 @@ pub(super) use async_hint;
 static TEMPORARY_FILES: Mutex<()> = Mutex::new(());
 
 pub(super) static FAIL_NEXT_THREAD: AtomicBool = AtomicBool::new(false);
-static HOLD_BEFORE_START: AtomicBool = AtomicBool::new(false);
+pub(super) static HOLD_BEFORE_START: AtomicBool = AtomicBool::new(false);
 pub(super) static BACKGROUND_INITIALIZES: AtomicI32 = AtomicI32::new(0);
-
-/// Park new job threads before their first check for cancellation, so a test
-/// can cancel a job before its worker starts.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_hold_job_before_start_for_test(hold: bool) {
-    HOLD_BEFORE_START.store(hold, Ordering::Release);
-}
 
 /// Why a request got no job.
 #[derive(Clone, Copy, PartialEq, Eq)]
