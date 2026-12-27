@@ -1,9 +1,6 @@
 //! Test time limits and synchronization points.
 //! Release builds use the constants and compile the rest to nothing.
 
-#[cfg(feature = "native-engine-test-seams")]
-pub use testing::*;
-
 /// How long a disconnecting worker waits for its request to notice
 /// cancellation. session_cancel has already run, so this only has to cover a
 /// handler that polls between long pipeline stages. Without a limit, one stuck
@@ -23,66 +20,6 @@ pub enum HelloPoint {
     ClientSent = 1,
     DaemonRejecting = 2,
     DaemonRejected = 3,
-}
-
-#[cfg(not(feature = "native-engine-test-seams"))]
-mod release {
-    use std::ffi::CStr;
-
-    pub fn abandoned_request_join_timeout_ms() -> u32 {
-        super::ABANDONED_REQUEST_JOIN_TIMEOUT_MS
-    }
-
-    pub fn containment_hook(_component: &CStr) -> bool {
-        false
-    }
-}
-#[cfg(not(feature = "native-engine-test-seams"))]
-pub use release::*;
-
-#[cfg(feature = "native-engine-test-seams")]
-mod testing {
-    use std::ffi::{CStr, c_char};
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
-
-    use super::super::native::lock;
-
-    type ContainmentHook = unsafe extern "C" fn(*const c_char);
-
-    static CONTAINMENT_HOOK: Mutex<Option<ContainmentHook>> = Mutex::new(None);
-    /// Zero keeps the release limit.
-    static JOIN_TIMEOUT_MS: AtomicU32 = AtomicU32::new(0);
-    pub fn abandoned_request_join_timeout_ms() -> u32 {
-        match JOIN_TIMEOUT_MS.load(SeqCst) {
-            0 => super::ABANDONED_REQUEST_JOIN_TIMEOUT_MS,
-            timeout_ms => timeout_ms,
-        }
-    }
-
-    /// Reports a stuck request to the test instead of ending the process.
-    pub fn containment_hook(component: &CStr) -> bool {
-        let hook = *lock(&CONTAINMENT_HOOK);
-        if let Some(hook) = hook {
-            // SAFETY: The test keeps the hook alive for the call.
-            unsafe { hook(component.as_ptr()) };
-        }
-        hook.is_some()
-    }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_set_containment_hook_for_testing(
-        hook: Option<ContainmentHook>,
-    ) {
-        *lock(&CONTAINMENT_HOOK) = hook;
-    }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_set_abandoned_request_join_timeout_for_testing(
-        timeout_ms: u32,
-    ) {
-        JOIN_TIMEOUT_MS.store(timeout_ms, SeqCst);
-    }
 }
 
 #[cfg(test)]
@@ -127,4 +64,31 @@ pub fn first_frame_timeout_ms(request_timeout_ms: u32) -> u32 {
 }
 pub fn reject_drain_timeout_ms() -> u32 {
     peer_timeout(REJECT_DRAIN_TIMEOUT_MS)
+}
+
+#[cfg(test)]
+pub(super) static JOIN_TIMEOUT_MS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(ABANDONED_REQUEST_JOIN_TIMEOUT_MS);
+#[cfg(test)]
+pub(super) static CONTAINMENT_HOOK: std::sync::OnceLock<fn(&std::ffi::CStr)> =
+    std::sync::OnceLock::new();
+
+pub fn abandoned_request_join_timeout_ms() -> u32 {
+    #[cfg(test)]
+    {
+        JOIN_TIMEOUT_MS.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    #[cfg(not(test))]
+    {
+        ABANDONED_REQUEST_JOIN_TIMEOUT_MS
+    }
+}
+
+pub fn containment_hook(_component: &std::ffi::CStr) -> bool {
+    #[cfg(test)]
+    if let Some(hook) = CONTAINMENT_HOOK.get() {
+        hook(_component);
+        return true;
+    }
+    false
 }

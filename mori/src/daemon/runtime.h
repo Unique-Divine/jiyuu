@@ -423,15 +423,6 @@ bool cbm_daemon_runtime_client_close_finish(cbm_daemon_runtime_client_t *client,
 bool cbm_daemon_runtime_client_close(cbm_daemon_runtime_client_t *client, uint32_t timeout_ms);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-/* Abandoned-request containment seams (2026-08-29 zombie incident). The
- * timeout override shrinks the join ceiling to test scale; zero restores the
- * production constant. The hook replaces the terminal containment stop with a
- * recordable callback so an in-process harness survives the trigger; NULL
- * restores process termination. */
-typedef void (*cbm_daemon_runtime_containment_hook_t)(const char *component);
-void cbm_daemon_runtime_set_abandoned_request_join_timeout_for_testing(uint32_t timeout_ms);
-void cbm_daemon_runtime_set_containment_hook_for_testing(
-    cbm_daemon_runtime_containment_hook_t hook);
 /* Executable-image fingerprint-cache seams. reset empties the cache, zeroes
  * the hash counter and disarms the stub; a test that arms the stub must reset
  * before its first assertion, because an armed stub replaces every later

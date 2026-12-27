@@ -13,6 +13,9 @@ struct App {
     closed: AtomicUsize,
     block_first: bool,
     started: AtomicBool,
+    block_open: bool,
+    ignore_cancel: bool,
+    release: AtomicBool,
 }
 
 struct Session {
@@ -21,7 +24,10 @@ struct Session {
 }
 
 fn until(predicate: impl Fn() -> bool) -> bool {
-    let end = Instant::now() + Duration::from_millis(TIMEOUT.into());
+    within(TIMEOUT, predicate)
+}
+fn within(ms: u32, predicate: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_millis(ms.into());
     while !predicate() {
         if Instant::now() >= end {
             return false;
@@ -37,7 +43,12 @@ unsafe extern "C" fn open(ctx: Ptr, id: u64, pid: u64) -> Ptr {
     }
     // SAFETY: the test keeps App live until every worker has stopped.
     let app = unsafe { &*ctx.cast::<App>() };
-    app.opened.fetch_add(1, SeqCst);
+    if app.opened.fetch_add(1, SeqCst) == 1 && app.block_open {
+        app.started.store(true, SeqCst);
+        if !within(10000, || app.release.load(SeqCst)) {
+            return null_mut();
+        }
+    }
     Box::into_raw(Box::new(Session {
         app: ctx,
         cancelled: AtomicBool::new(false),
@@ -71,7 +82,13 @@ unsafe extern "C" fn request(
     }
     if app.requests.fetch_add(1, SeqCst) == 0 && app.block_first {
         app.started.store(true, SeqCst);
-        if !until(|| session.cancelled.load(SeqCst)) {
+        if !within(10000, || {
+            if app.ignore_cancel {
+                app.release.load(SeqCst)
+            } else {
+                session.cancelled.load(SeqCst)
+            }
+        }) {
             return application::HANDLER_ERROR;
         }
         return application::CANCELLED;
@@ -120,6 +137,9 @@ fn serve(block_first: bool, run: impl FnOnce(&Runtime, &App)) {
         block_first,
         ..Default::default()
     };
+    serve_app(app, run);
+}
+fn serve_app(app: App, run: impl FnOnce(&Runtime, &App)) {
     let callbacks = RawCallbacks {
         context: std::ptr::from_ref(&app).cast_mut().cast(),
         session_open: Some(open),
@@ -136,9 +156,12 @@ fn serve(block_first: bool, run: impl FnOnce(&Runtime, &App)) {
 
 impl App {
     fn counts(&self, sessions: usize, requests: usize, cancels: usize) {
+        self.session_counts(sessions, requests);
+        assert_eq!(self.request_cancels.load(SeqCst), cancels);
+    }
+    fn session_counts(&self, sessions: usize, requests: usize) {
         assert_eq!(self.opened.load(SeqCst), sessions);
         assert_eq!(self.requests.load(SeqCst), requests);
-        assert_eq!(self.request_cancels.load(SeqCst), cancels);
         assert_eq!(self.cancelled.load(SeqCst), sessions);
         assert_eq!(self.closed.load(SeqCst), sessions);
     }
@@ -445,4 +468,149 @@ fn malformed_cancel() {
         rt.exited();
         app.counts(3, 1, 0);
     });
+}
+
+struct ReleaseOnDrop<'a>(&'a AtomicBool);
+impl Drop for ReleaseOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, SeqCst);
+    }
+}
+
+#[test]
+fn provisional_session() {
+    serve_app(
+        App {
+            block_open: true,
+            ..Default::default()
+        },
+        |rt, app| {
+            let (owner, _) = rt.connect();
+            std::thread::scope(|scope| {
+                let parent = &rt.dir;
+                let release = ReleaseOnDrop(&app.release);
+                let contender = scope.spawn(move || {
+                    let ep = Fixture::new(parent);
+                    let build = current_build();
+                    let mut id = identity(c"2.4.0", A);
+                    id.build_fingerprint = build.as_ptr();
+                    let (peer, result) = attempt(&ep, &id);
+                    peer.is_some() || result.status == CONNECT_ACCEPTED
+                });
+                assert!(until(|| app.started.load(SeqCst)));
+                assert!(owner.close());
+                assert_eq!(rt.phase(), 3);
+                drop(release);
+                assert!(!contender.join().unwrap());
+            });
+            rt.exited();
+            app.counts(2, 0, 0);
+        },
+    );
+}
+
+fn interrupt(check_admission: bool) {
+    serve(true, |rt, app| {
+        let (owner, _) = rt.connect();
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| owner.exchange(None, b"block"));
+            assert!(until(|| app.started.load(SeqCst)));
+            assert!(owner.begin());
+            if check_admission {
+                rt.wait_clients(0);
+            }
+            let (status, bytes, _) = task.join().unwrap();
+            assert!(matches!(
+                status,
+                application::CANCELLED | application::TRANSPORT_ERROR
+            ));
+            assert!(bytes.is_empty());
+        });
+        let ack = owner.finish();
+        if !check_admission {
+            assert!(!ack);
+        }
+        rt.exited();
+        app.session_counts(1, 1);
+    });
+}
+
+#[test]
+fn disconnect_blocked() {
+    interrupt(false)
+}
+
+#[test]
+fn release_admission() {
+    interrupt(true)
+}
+
+fn uncooperative(
+    body: &'static [u8],
+    observe: impl FnOnce(&Runtime),
+    check_ack: bool,
+) {
+    serve_app(
+        App {
+            block_first: true,
+            ignore_cancel: true,
+            ..Default::default()
+        },
+        |rt, app| {
+            let (owner, _) = rt.connect();
+            std::thread::scope(|scope| {
+                let task = scope.spawn(|| owner.exchange(None, body));
+                let release = ReleaseOnDrop(&app.release);
+                assert!(until(|| app.started.load(SeqCst)));
+                assert!(owner.begin());
+                observe(rt);
+                drop(release);
+                task.join().unwrap();
+            });
+            let ack = owner.finish();
+            if check_ack {
+                assert!(!ack);
+            }
+            rt.exited();
+            app.session_counts(1, 1);
+        },
+    );
+}
+
+#[test]
+fn bounded_stop() {
+    uncooperative(
+        b"ignore",
+        |rt| {
+            let start = Instant::now();
+            // SAFETY: the runtime still owns its live service and all callbacks.
+            assert!(!unsafe { cbm_daemon_runtime_service_stop(rt.service, 50) });
+            assert!(start.elapsed() <= Duration::from_secs(5));
+            assert_ne!(rt.phase(), 4);
+        },
+        true,
+    );
+}
+
+#[test]
+fn abandoned_join() {
+    use crate::daemon_runtime::seams::{CONTAINMENT_HOOK, JOIN_TIMEOUT_MS};
+    static FIRED: AtomicUsize = AtomicUsize::new(0);
+    static EXACT: AtomicBool = AtomicBool::new(false);
+    JOIN_TIMEOUT_MS.store(150, SeqCst);
+    CONTAINMENT_HOOK
+        .set(|component| {
+            EXACT.store(component == c"application_request_join", SeqCst);
+            FIRED.fetch_add(1, SeqCst);
+        })
+        .unwrap();
+    uncooperative(
+        b"wedge",
+        |_| {
+            assert!(within(5000, || FIRED.load(SeqCst) != 0));
+        },
+        false,
+    );
+    assert_eq!(FIRED.load(SeqCst), 1);
+    assert!(EXACT.load(SeqCst));
 }
