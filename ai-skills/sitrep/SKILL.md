@@ -15,6 +15,11 @@ and issues, posting a handoff, cleaning up resources and settling the thread
 where supported. Follow repository rules and narrower user instructions.
 Never merge a PR, close a teammate's PR or publish private context.
 
+Read the whole request first. Honor instructions such as “keep this open”
+or “finish this other task first.” DONE and DROP normally close the chat
+and discard any text still in the input box. A submitted follow-up counts
+as work to evaluate.
+
 “Sitrep, report only”, “where were we?” and ordinary status questions
 request a read-only assessment. Discussing the skill doesn't invoke it.
 
@@ -27,8 +32,8 @@ request a read-only assessment. Discussing the skill doesn't invoke it.
    Keep the thread open.
 3. For **DONE** or **DROP**, [retire the work](workflows/retire.md)
    automatically. Finish with [chat closure](workflows/close-chat.md). In
-   Herdr, use the bundled helper to exit Codex or Claude, wait for the
-   original shell, then exit the shell and verify pane removal.
+   Herdr, use the bundled helper to save the handoff, close the verified
+   Codex, Claude or AGY pane and confirm removal.
 4. In report-only mode skip all changes, including chat closure.
 
 ## Give a Short Report

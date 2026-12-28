@@ -25,36 +25,38 @@ conversation. A resume cannot restore text that was never sent.
 
 `ai-skills/sitrep/scripts/close_chat.py::retire` waits for the original turn
 to finish. It checks the server, terminal, session, foreground process and
-process start times. `ai-skills/sitrep/scripts/close_chat.py::check_composer`
-looks for the dim Codex placeholder or the empty Claude prompt between rules.
-A narrow terminal can clip the placeholder. Colors and footer text can vary.
+process start times. A submitted follow-up changes the turn. Unsent text
+can be discarded once the agent has considered the full user request and
+decided to retire the chat. Explicit requests to keep the chat open win.
 
-Codex receives one Ctrl+D with Herdr's terminal, session and revision guards.
-Claude receives `/exit` and Enter after a second screen check. Only an empty,
-stable shell prompt with no other jobs permits shell exit. The helper records
-success after both processes and the pane disappear.
+The worker checks for unrelated jobs and protects the last workspace pane.
+It calls `herdr pane close` for the verified pane. This removes the need to
+recognize a composer, type an exit command or parse the shell prompt.
+`ai-skills/sitrep/scripts/close_chat.py::verify_closed` records success only
+after both original processes and the pane disappear. A hold preserves the
+reason. `ai-skills/sitrep/scripts/close_chat.py::retry` rechecks the original
+target and turn.
 
-A hold preserves the reason. A person can explicitly discard a draft on a
-held, idle session. `ai-skills/sitrep/scripts/close_chat.py::retry` rechecks
-the original turn and target. Force skips the composer check and closes one
-pane. It cannot override a changed target, a busy agent or another shell job.
+`ai-skills/sitrep/scripts/history.py::resume` checks the provider's saved
+session and launch directory. If Herdr omits a resumed Codex ID, an open
+transcript can confirm recovery. Automated Codex retirement still requires
+Herdr's native ID.
 
-`ai-skills/sitrep/scripts/history.py::resume` checks the native transcript
-metadata and launch directory. When Herdr omits a resumed Codex ID, the
-original transcript open in the launched process can confirm recovery.
-That evidence alone never authorizes automated terminal input.
+AGY 1.6.4 can omit the ID even on a fresh chat. It closes idle databases
+while keeping a presence lock open. `ai-skills/sitrep/scripts/history.py::agy_ids`
+checks which lock the foreground process actually holds. The helper requires
+one UUID, agreement with any Herdr ID and a matching `cascade_id` in the
+saved database. Recovery uses `agy --conversation UUID`.
 
 ## Consequences
 
-Keep the receipts and provider transcripts on the originating machine.
-Missing transcripts leave a readable handoff. Treat the latest recorded
-state as historical evidence. The user may have closed or reopened the chat
-elsewhere. Claude input, shell exit and forced pane removal have a small
-race between checking the target and acting because those operations lack
-an atomic revision guard.
+A handoff cannot restore unsent text. Keep receipts and provider data on
+the originating machine. The recorded state describes the last attempt.
+Herdr lacks an atomic check-and-close operation, so a turn could start
+between the final identity check and pane removal.
 
 After a harness upgrade, run `uvx pytest -q` in `ai-skills/sitrep/scripts`.
-Use disposable Herdr panes for both providers. Record a finished task with a
-draft, confirm the hold, clear the test draft, then retry. Check that the
-sibling pane remains, the receipt shows both exits, and resume restores the
-same UUID. Repeat with a narrow pane and a custom status line.
+Use disposable Herdr panes for Codex, Claude and AGY. Leave test text unsent
+and retire a completed task. Check that the sibling pane remains, the receipt
+shows closure and resume restores the same UUID. Verify a submitted follow-up
+blocks an old retirement request.

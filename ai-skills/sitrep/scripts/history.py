@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -51,10 +52,40 @@ def private_dir() -> Path:
     return folder
 
 
+def agy_home() -> Path:
+    return Path.home() / ".gemini/antigravity-cli"
+
+
+def agy_ids(pid: int) -> set[str]:
+    # AGY closes idle databases but keeps the conversation's presence lock.
+    return {
+        path.stem
+        for fd in Path(f"/proc/{pid}/fd").glob("*")
+        if (path := fd.resolve()).parent == agy_home() / "presence"
+        and path.suffix == ".lock"
+    }
+
+
 def locate(chat: str) -> tuple[Path | None, str]:
     provider, _, uid = chat.partition(":")
-    if provider not in ("claude", "codex") or str(UUID(uid)) != uid:
+    if provider not in ("claude", "codex", "agy") or str(UUID(uid)) != uid:
         raise ValueError("invalid session identity")
+    if provider == "agy":
+        path = agy_home() / "conversations" / f"{uid}.db"
+        if not path.is_file() or path.is_symlink():
+            return None, ""
+        try:
+            db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)
+            try:
+                if db.execute(
+                    "SELECT 1 FROM trajectory_meta WHERE cascade_id=? LIMIT 1", (uid,)
+                ).fetchone():
+                    return path, ""
+            finally:
+                db.close()
+        except sqlite3.Error:
+            pass
+        return None, ""
     if provider == "codex":
         base = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
         files = [
@@ -113,11 +144,11 @@ def describe(path: Path) -> Record:
         "resume unverified": "unverified",
         "progress": "open",
     }.get(last, "held" if last.startswith("held:") else "pending")
-    args = (
-        ["codex", "--no-daemon", "resume", uid]
-        if provider == "codex"
-        else ["claude", "--resume", uid]
-    )
+    args = {
+        "codex": ["codex", "--no-daemon", "resume", uid],
+        "claude": ["claude", "--resume", uid],
+        "agy": ["agy", "--conversation", uid],
+    }[provider]
     evidence = head.get("evidence", [])
     if not isinstance(evidence, list) or not all(isinstance(e, str) for e in evidence):
         raise ValueError("invalid evidence")
@@ -148,7 +179,10 @@ def describe(path: Path) -> Record:
 
 
 def index(path: Path) -> None:
-    if shutil.which("ud"):
+    # Standalone installs can have an unrelated executable named ud.
+    boku = Path(os.getenv("BOKU") or Path.home() / "boku")
+    helper = boku / "priv-skills/sitrep/scripts/history.py"
+    if helper.resolve() == Path(__file__).resolve() and shutil.which("ud"):
         subprocess.run(
             ["ud", "boku", "sitrep", "import", str(path)],
             check=True,
@@ -180,6 +214,8 @@ def append(path: Path, step: str, **details: Any) -> None:
 
 
 def transcript_open(pid: int, transcript: str) -> bool:
+    if transcript and Path(transcript).parent == agy_home() / "conversations":
+        return agy_ids(pid) == {Path(transcript).stem}
     return bool(transcript) and any(
         fd.resolve() == Path(transcript) for fd in Path(f"/proc/{pid}/fd").glob("*")
     )
@@ -293,7 +329,6 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("action", choices=["scan", "resume", "close", "verify"])
     ap.add_argument("path", type=Path, nargs="?")
-    ap.add_argument("--force", action="store_true")
     ap.add_argument("--pane")
     ap.add_argument("--terminal")
     ap.add_argument("--pid", type=int)
@@ -338,7 +373,7 @@ def main() -> None:
     else:
         from close_chat import retry
 
-        retry(doc, json.loads(args.path.read_text().splitlines()[0]), args.force)
+        retry(doc, json.loads(args.path.read_text().splitlines()[0]))
 
 
 if __name__ == "__main__":

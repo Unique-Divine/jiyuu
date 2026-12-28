@@ -23,8 +23,6 @@ class Session:
         self.keys: list[str] = []
         self.terminal = "original"
         self.chat = "abc"
-        self.busy = False
-        self.draft = ""
         self.launch_pending = False
         self.sibling = {"pane_id": "other", "terminal_id": "keep"}
 
@@ -40,6 +38,7 @@ class Session:
         pane = {
             "pane_id": "p",
             "tab_id": "tab",
+            "revision": 5,
             "workspace_id": "w",
             "terminal_id": self.terminal,
         }
@@ -73,41 +72,17 @@ class Session:
                     else [{"pid": 10, "name": "bash"}],
                 }
             }
-        if action == "read":
-            if not live:
-                text = "❯ " + self.draft
-            elif self.provider == "claude":
-                text = "────\n❯ " + self.draft + "\n────\nINSERT"
-            else:
-                text = (
-                    "› "
-                    + (self.draft or "\x1b[2mAsk Codex to do anything\x1b[0m")
-                    + "\n\nContext 2% used\n? for shortcuts INSERT"
-                )
-            return {"read": {"text": text, "revision": 5}}
-        assert action == "send-keys" and rest[0] == "p"
-        if kind == "agent" and self.provider == "codex":
-            assert rest[-6:] == [
-                "--guard-terminal",
-                "original",
-                "--guard-chat",
-                "codex:abc",
-                "--guard-revision",
-                "5",
-            ]
-            rest = rest[:-6]
-        keys = "".join(rest[1:])
-        self.keys.append(keys)
-        if keys == "ctrl+c":
-            self.state = "done"
-            self.seq += 1
-        elif keys == "exitenter":
-            assert self.state == "shell"
+        if action == "close":
+            assert args == ("pane", "close", "p") and self.state == "done"
             self.state = "gone"
-        else:
-            assert self.state == "done"
-            self.state = "shell"
-            self.draft = ""
+            return {}
+        assert args[:4] == ("agent", "send-keys", "p", "ctrl+c")
+        assert self.state == "working"
+        assert "--guard-terminal" in args and "--guard-revision" in args
+        assert "--guard-chat" in args
+        self.keys.append("ctrl+c")
+        self.state = "done"
+        self.seq += 1
         return {"type": "ok"}
 
 
@@ -123,7 +98,7 @@ def fixture(
     monkeypatch.setattr(close, "herdr", sim.cli)
     monkeypatch.setattr(close, "process", sim.process)
     monkeypatch.setattr(close, "socket_id", lambda: 42)
-    monkeypatch.setattr(close, "shell_alone", lambda _: not sim.busy)
+    monkeypatch.setattr(close.Path, "glob", lambda *args: [])
     monkeypatch.setattr(close.time, "monotonic", lambda: sim.time)
     monkeypatch.setattr(
         close.time, "sleep", lambda seconds: setattr(sim, "time", sim.time + seconds)
@@ -137,14 +112,13 @@ def fixture(
 def test_exit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str) -> None:
     sim, data = fixture(monkeypatch, tmp_path, provider)
     close.retire(data)
-    assert sim.keys == ["ctrl+d" if provider == "codex" else "/exitenter", "exitenter"]
+    assert sim.state == "gone" and not sim.keys
     assert '"closed"' in (tmp_path / "receipt").read_text()
 
 
 @pytest.mark.parametrize(
     ("attr", "value"),
     [
-        ("draft", "unfinished"),
         ("terminal", "new"),
         ("chat", "new"),
         ("seq", 4),
@@ -169,38 +143,39 @@ def test_interrupt(
     sim, data = fixture(monkeypatch, tmp_path, state="working", interrupt=interrupt)
     if interrupt:
         close.retire(data)
-        assert sim.keys == ["ctrl+c", "ctrl+d", "exitenter"]
+        assert sim.keys == ["ctrl+c"]
     else:
         with pytest.raises(close.Hold, match="still running"):
             close.retire(data)
         assert not sim.keys
 
 
-def test_interrupt_preserves_draft(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    sim, data = fixture(monkeypatch, tmp_path, state="working", interrupt=True)
-    sim.draft = "unsent"
-    with pytest.raises(close.Hold, match="draft"):
-        close.retire(data)
-    assert not sim.keys
-
-
-def test_shell_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_last_workspace_pane(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sim, data = fixture(monkeypatch, tmp_path)
-    sim.busy = True
-    with pytest.raises(close.Hold, match="another process"):
+
+    def cli(*args: str) -> close.Record:
+        if args[:2] == ("pane", "list"):
+            return {"panes": [{"pane_id": "p"}]}
+        return sim.cli(*args)
+
+    monkeypatch.setattr(close, "herdr", cli)
+    with pytest.raises(close.Hold, match="last workspace pane"):
         close.retire(data)
-    assert sim.keys == ["ctrl+d"]
+    assert sim.state == "done"
 
 
-def test_shell_draft(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_unconfirmed_removal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sim, data = fixture(monkeypatch, tmp_path)
-    sim.state = "shell"
-    sim.draft = "draft"
-    with pytest.raises(close.Hold, match="empty shell"):
-        close.exit_shell(data)
-    assert not sim.keys
+
+    def cli(*args: str) -> close.Record:
+        if args[:2] == ("pane", "close"):
+            return {}
+        return sim.cli(*args)
+
+    monkeypatch.setattr(close, "herdr", cli)
+    with pytest.raises(close.Hold, match="unconfirmed"):
+        close.retire(data)
+    assert '"closed"' not in (tmp_path / "receipt").read_text()
 
 
 @pytest.mark.parametrize("verdict", ["report-only"])
@@ -233,56 +208,6 @@ def test_stale_caller(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert not close.launched_by(21)
 
 
-@pytest.mark.parametrize("draft", ["", "unsent"])
-def test_redraw_rechecks_prompt(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, draft: str
-) -> None:
-    sim, data = fixture(monkeypatch, tmp_path)
-    redraw = True
-
-    def cli(*args: str) -> close.Record:
-        nonlocal redraw
-        if redraw and args[:2] == ("agent", "send-keys"):
-            redraw = False
-            sim.draft = draft
-            raise close.GuardMismatch("changed")
-        return sim.cli(*args)
-
-    monkeypatch.setattr(close, "herdr", cli)
-    if draft:
-        with pytest.raises(close.Hold, match="draft"):
-            close.retire(data)
-        assert not sim.keys
-    else:
-        close.retire(data)
-        assert sim.keys == ["ctrl+d", "exitenter"]
-
-
-@pytest.mark.parametrize(
-    "footer",
-    [[], ["Context 7% used"], ["🤖 model  🧠 99%", "INSERT"], ["arbitrary", "more"]],
-)
-def test_footer_independent(footer: list[str]) -> None:
-    close.check_composer(["› \x1b[2mAsk Codex t\x1b[0m", "", *footer], True)
-    close.check_composer(["────", "❯ ", "────", *footer], False)
-
-
-@pytest.mark.parametrize(
-    ("lines", "codex"),
-    [
-        (["› Ask Codex to do anything", ""], True),
-        (["› \x1b[2mAsk Codex t\x1b[0m", "", "› draft"], True),
-        (["› \x1b[2mAsk Codex t\x1b[0m", "more draft"], True),
-        (["────", "❯", "draft", "────"], False),
-        (["❯"], False),
-        (["Context 2% used"], True),
-    ],
-)
-def test_uncertain_input(lines: list[str], codex: bool) -> None:
-    with pytest.raises(close.Hold):
-        close.check_composer(lines, codex)
-
-
 def test_progress(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("BOKU_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(close.history, "index", lambda path: None)
@@ -296,49 +221,15 @@ def test_progress(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert path.stat().st_mode & 0o077 == 0
 
 
-def test_force_changed_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    sim, data = fixture(monkeypatch, tmp_path)
-    sim.seq += 1
-    with pytest.raises(close.Hold, match="turn changed"):
-        close.force_close(data)
-    assert not sim.keys
-
-
-def test_force_other_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_other_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sim, data = fixture(monkeypatch, tmp_path)
     monkeypatch.setattr(close.Path, "glob", lambda *a: [tmp_path / "30/stat"])
     monkeypatch.setattr(
         close, "process", lambda pid: (10, 10, 123) if pid == 30 else sim.process(pid)
     )
     with pytest.raises(close.Hold, match="another shell job"):
-        close.force_close(data)
+        close.retire(data)
     assert not sim.keys
-
-
-def test_truecolor_prompt() -> None:
-    close.check_composer(
-        [
-            "› \x1b[2m\x1b[38;2;16;15;15m\x1b[48;2;244;241;230mAsk Codex to do anything\x1b[0m",
-            "",
-        ],
-        True,
-    )
-
-
-def test_force_one_pane(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    sim, data = fixture(monkeypatch, tmp_path)
-    sim.draft = "discard only this"
-
-    def cli(*args: str) -> close.Record:
-        if args == ("pane", "close", "p"):
-            sim.state = "gone"
-            return {}
-        return sim.cli(*args)
-
-    monkeypatch.setattr(close, "herdr", cli)
-    close.force_close(data)
-    assert not sim.keys
-    assert "force closed" in (tmp_path / "receipt").read_text()
 
 
 def test_retry_bound_to_held_turn(
@@ -367,11 +258,11 @@ def test_retry_bound_to_held_turn(
     )
     launches = []
     monkeypatch.setattr(close, "launch", launches.append)
-    close.retry(doc, data, False)
-    assert not launches[0]["force"]
+    close.retry(doc, data)
+    assert launches[0]["seq"] == sim.seq
     sim.seq += 1
     with pytest.raises(close.Hold, match="target or turn changed"):
-        close.retry(doc, data, True)
+        close.retry(doc, data)
     assert len(launches) == 1
 
 
@@ -418,3 +309,63 @@ def test_legacy_scan(
     assert doc["state"] == "closed" and doc["verdict"] == "UNKNOWN"
     assert not doc["transcript"]
     assert original.read_text() == contents
+
+
+def test_agy_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sim, data = fixture(monkeypatch, tmp_path)
+    sim.provider = "agy"
+    ids = {"abc"}
+    monkeypatch.setattr(close.history, "agy_ids", lambda pid: ids.copy())
+
+    def cli(*args: str) -> close.Record:
+        result = sim.cli(*args)
+        if args[:2] == ("agent", "get"):
+            result["agent"].pop("agent_session", None)
+        return result
+
+    monkeypatch.setattr(close, "herdr", cli)
+    data.update(close.capture("p", "agy:abc", False))
+    for locks in (set(), {"abc", "other"}, {"other"}):
+        ids = locks
+        with pytest.raises(close.Hold):
+            close.retire(data)
+        assert sim.state == "done"
+    ids = {"abc"}
+    with pytest.raises(close.Hold, match="mismatch"):
+        close.native(
+            {
+                "agent": "agy",
+                "agent_session": {"kind": "id", "agent": "agy", "value": "other"},
+            },
+            20,
+        )
+    close.retire(data)
+    assert sim.state == "gone"
+
+
+def test_agy_history(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import os
+    import sqlite3
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("BOKU_HOME", str(tmp_path / ".boku"))
+    uid = "00000000-0000-0000-0000-000000000001"
+    chat = "agy:" + uid
+    base = close.history.agy_home()
+    db = base / "conversations" / f"{uid}.db"
+    db.parent.mkdir(parents=True)
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE trajectory_meta(cascade_id TEXT)")
+    assert close.history.locate(chat) == (None, "")
+    conn.execute("INSERT INTO trajectory_meta VALUES(?)", (uid,))
+    conn.commit()
+    conn.close()
+    lock = base / "presence" / f"{uid}.lock"
+    lock.parent.mkdir()
+    with lock.open("w"):
+        assert close.history.transcript_open(os.getpid(), str(db))
+    assert not close.history.transcript_open(os.getpid(), str(db))
+    receipt = close.history.write({"chat": chat, "cwd": str(tmp_path)})
+    doc = close.history.describe(receipt)
+    assert doc["resume"] == "agy --conversation " + uid
+    assert doc["transcript"] == str(db)

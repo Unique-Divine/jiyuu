@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import socket
 import subprocess
 import sys
@@ -23,10 +22,6 @@ class Hold(RuntimeError):
     """Leave the pane alone when the next input would be uncertain."""
 
 
-class GuardMismatch(Hold):
-    """Herdr rejected the guarded input before writing any keys."""
-
-
 def require(condition: bool, reason: str) -> None:
     if not condition:
         raise Hold(reason)
@@ -36,20 +31,28 @@ def herdr(*args: str) -> Record:
     result = subprocess.run(
         ["herdr", *args], capture_output=True, timeout=4, check=False
     )
-    # Never include screen text, process arguments or drafts in the receipt.
-    if result.returncode and args[:2] == ("agent", "send-keys"):
-        error = json.loads(result.stderr).get("error", {})
-        if error.get("code") == "agent_prompt_guard_mismatch":
-            raise GuardMismatch("agent input changed")
     require(result.returncode == 0, f"Herdr {args[0]} {args[1]} failed")
-    if args[:2] in (("pane", "send-keys"), ("pane", "close")):
+    if args[:2] == ("pane", "close"):
         # This CLI returns an exit status only. Always verify disappearance.
         return {}
     return json.loads(result.stdout)["result"]
 
 
-def native(agent: Record) -> str:
+def native(agent: Record, pid: int) -> str:
     session = agent.get("agent_session") or {}
+    if agent.get("agent") == "agy":
+        # AGY 1.6 can omit the Herdr ID. Ignore stale locks on disk.
+        ids = history.agy_ids(pid)
+        require(len(ids) == 1, "ambiguous AGY conversation")
+        uid = ids.pop()
+        if session:
+            require(
+                session.get("kind") == "id"
+                and session.get("agent") == "agy"
+                and session.get("value") == uid,
+                "AGY session mismatch",
+            )
+        return "agy:" + uid
     require(
         session.get("kind") == "id"
         and session.get("agent") == agent.get("agent")
@@ -67,14 +70,6 @@ def process(pid: int) -> tuple[int, int, int] | None:
         return None
     # Parent, session, start time. A recycled PID is a different process.
     return int(fields[1]), int(fields[3]), int(fields[19])
-
-
-def shell_alone(shell: int) -> bool:
-    return not any(
-        info[0] == shell or info[1] == shell
-        for path in Path("/proc").glob("[0-9]*/stat")
-        if (pid := int(path.parent.name)) != shell and (info := process(pid))
-    )
 
 
 def launched_by(provider: int) -> bool:
@@ -97,12 +92,12 @@ def socket_id() -> int:
 def capture(pane: str, chat: str | None, interrupt: bool) -> Record:
     server = socket_id()
     agent = herdr("agent", "get", pane)["agent"]
-    identity = native(agent)
+    info = herdr("pane", "process-info", "--pane", pane)["process_info"]
+    shell, provider = info["shell_pid"], info["foreground_process_group_id"]
+    identity = native(agent, provider)
     require(
         agent["pane_id"] == pane and (chat is None or chat == identity), "wrong chat"
     )
-    info = herdr("pane", "process-info", "--pane", pane)["process_info"]
-    shell, provider = info["shell_pid"], info["foreground_process_group_id"]
     require(
         any(
             p["pid"] == provider and p["name"] == agent["agent"]
@@ -130,56 +125,7 @@ def capture(pane: str, chat: str | None, interrupt: bool) -> Record:
     }
 
 
-def screen(pane: str) -> tuple[list[str], str]:
-    read = herdr(
-        "pane", "read", pane, "--source", "visible", "--format", "ansi", "--json"
-    )["read"]
-    return read["text"].splitlines(), str(read["revision"])
-
-
-def plain(line: str) -> str:
-    return re.sub(r"\x1b\[[0-9;:]*m", "", line).strip()
-
-
-def check_composer(lines: list[str], codex: bool) -> None:
-    """Recognize input, never the contents of a configurable status line."""
-    marker = "›" if codex else "❯"
-    for i in range(len(lines) - 1, max(-1, len(lines) - 10), -1):
-        row = plain(lines[i])
-        if not row.startswith(marker):
-            continue
-        if codex:
-            # A narrow terminal clips the dim placeholder. User text with
-            # identical words has no dim styling. Require a separate input row.
-            text = row.removeprefix("› ").rstrip()
-            require(
-                text.startswith("Ask Codex")
-                and "Ask Codex to do anything".startswith(text)
-                and re.search(
-                    r"\x1b\[2m(?:\x1b\[[34]8;[0-9;]+m)*"
-                    + re.escape(text)
-                    + r" *\x1b\[",
-                    lines[i],
-                )
-                is not None,
-                "draft in Codex composer",
-            )
-            require(
-                i + 1 == len(lines) or not plain(lines[i + 1]),
-                "unknown Codex input layout",
-            )
-        else:
-            require(row == "❯", "draft in Claude composer")
-            require(
-                0 < i < len(lines) - 1
-                and all(plain(lines[k]).startswith("────") for k in (i - 1, i + 1)),
-                "unknown Claude input layout",
-            )
-        return
-    raise Hold("unknown prompt")
-
-
-def check(target: Record, *, shell: bool = False) -> Record:
+def check(target: Record) -> Record:
     pane = target["pane"]
     require(socket_id() == target["server"], "server changed")
     view = herdr("pane", "get", pane)["pane"]
@@ -198,19 +144,6 @@ def check(target: Record, *, shell: bool = False) -> Record:
         and sh_info[1:] == (sh, target["shell_start"]),
         "shell changed",
     )
-    if shell:
-        require(
-            not view.get("agent")
-            and not view.get("agent_session")
-            and process(app) is None
-            and info["foreground_process_group_id"] == sh
-            and [p["pid"] for p in info["foreground_processes"]] == [sh]
-            and info["foreground_processes"][0]["name"].lstrip("-")
-            in {"bash", "zsh", "fish"}
-            and shell_alone(sh),
-            "shell has another process or agent",
-        )
-        return view
     require(
         process(app) == (sh, sh, target["provider_start"])
         and info["foreground_process_group_id"] == app,
@@ -218,7 +151,7 @@ def check(target: Record, *, shell: bool = False) -> Record:
     )
     agent = herdr("agent", "get", pane)["agent"]
     require(
-        native(agent) == target["chat"]
+        native(agent, app) == target["chat"]
         and agent["terminal_id"] == target["terminal"]
         and agent["pane_id"] == pane,
         "chat changed",
@@ -226,53 +159,34 @@ def check(target: Record, *, shell: bool = False) -> Record:
     return agent
 
 
-def send(target: Record, *keys: str) -> None:
-    # A spinner can change the revision. Only retry a confirmed non-write.
-    for attempt in range(5):
-        try:
-            send_once(target, *keys)
-            return
-        except GuardMismatch:
-            if attempt == 4:
-                raise
-
-
-def send_once(target: Record, *keys) -> None:
+def interrupt_turn(target: Record) -> None:
+    # Only for an explicitly authorized interruption of another chat.
     pane = target["pane"]
-    codex = target["chat"].startswith("codex:")
-    lines, revision = screen(pane)
+    revision = herdr("pane", "get", pane)["pane"]["revision"]
     agent = check(target)
-    require(not agent.get("launch_pending"), "launch pending")
-    if keys == ("ctrl+c",):
-        require(
-            target["interrupt"]
-            and agent["state_change_seq"] == target["seq"]
-            and agent["agent_status"] == "working",
-            "turn changed",
-        )
-    else:
-        # Herdr only sets interactive_ready for managed launches. A shell
-        # launch has the same foreground process and visible composer.
-        require(agent["state_change_seq"] == target["seq"], "new turn")
-        require(agent["agent_status"] in READY, "chat busy")
-    check_composer(lines, codex)
-    guards = (
-        [
+    require(
+        agent["state_change_seq"] == target["seq"]
+        and agent["agent_status"] == "working"
+        and not agent.get("launch_pending"),
+        "turn changed",
+    )
+    guards = []
+    if target["chat"].startswith("codex:"):
+        guards = [
             "--guard-terminal",
             target["terminal"],
+            "--guard-revision",
+            str(revision),
             "--guard-chat",
             target["chat"],
-            "--guard-revision",
-            revision,
         ]
-        if codex
-        else []
-    )
-    if not codex:
-        require(screen(pane) == (lines, revision), "Claude input changed")
+    else:
+        require(
+            herdr("pane", "get", pane)["pane"]["revision"] == revision, "turn changed"
+        )
     require(
-        herdr("agent", "send-keys", pane, *keys, *guards)["type"] == "ok",
-        "agent input unconfirmed",
+        herdr("agent", "send-keys", pane, "ctrl+c", *guards)["type"] == "ok",
+        "interrupt unconfirmed",
     )
 
 
@@ -298,69 +212,13 @@ def retire(target: Record) -> None:
         elapsed = time.monotonic() - start
         require(elapsed < 90, "turn still running")
         if target["interrupt"] and elapsed > 10:
-            send(target, "ctrl+c")
+            interrupt_turn(target)
             record(target, "Ctrl+C sent")
             target["interrupt"] = False
         time.sleep(0.5)
 
     time.sleep(1)
-    if target["chat"].startswith("codex:"):
-        send(target, "ctrl+d")
-        record(target, "Ctrl+D sent")
-    else:
-        send(target, *"/exit", "enter")
-        record(target, "/exit sent")
-    start = time.monotonic()
-    while process(target["provider"]) is not None:
-        require(time.monotonic() - start < 25, "provider did not exit")
-        time.sleep(0.3)
-
-    exit_shell(target)
-
-
-def exit_shell(target: Record) -> None:
-    pane = target["pane"]
-    record(target, "provider exited")
-    # Only the known empty local shell prompt authorizes a literal command.
-    start = time.monotonic()
-    while True:
-        require(time.monotonic() - start < 10, "no verified empty shell prompt")
-        time.sleep(0.4)
-        lines, rev = screen(pane)
-        if lines and plain(lines[-1]) == "❯":
-            check(target, shell=True)
-            time.sleep(0.35)
-            if screen(pane) == (lines, rev):
-                break
-    check(target, shell=True)
-    require(screen(pane) == (lines, rev), "shell input changed")
-    herdr("pane", "send-keys", pane, *"exit", "enter")
-    record(target, "exit sent")
-    verify_closed(target, "closed")
-
-
-def verify_closed(target: Record, step: str) -> None:
-    pane = target["pane"]
-    for _ in range(20):
-        time.sleep(0.3)
-        require(socket_id() == target["server"], "server changed")
-        panes = herdr("pane", "list", "--workspace", target["workspace"])["panes"]
-        if (
-            process(target["shell"]) is None
-            and process(target["provider"]) is None
-            and all(
-                p["terminal_id"] != target["terminal"] and p["pane_id"] != pane
-                for p in panes
-            )
-        ):
-            record(target, step)
-            return
-    raise Hold("pane removal unconfirmed")
-
-
-def force_close(target: Record) -> None:
-    # Control only the original idle session. Never close an entire workspace.
-    require(target["state"] in READY and not target["interrupt"], "not idle")
+    # An unrelated job in the shell session would also lose its terminal.
     panes = herdr("pane", "list", "--workspace", target["workspace"])["panes"]
     require(len(panes) > 1, "last workspace pane")
     for path in Path("/proc").glob("[0-9]*/stat"):
@@ -385,7 +243,27 @@ def force_close(target: Record) -> None:
         "turn changed",
     )
     herdr("pane", "close", target["pane"])
-    verify_closed(target, "force closed")
+    record(target, "pane close requested")
+    verify_closed(target)
+
+
+def verify_closed(target: Record) -> None:
+    pane = target["pane"]
+    for _ in range(20):
+        time.sleep(0.3)
+        require(socket_id() == target["server"], "server changed")
+        panes = herdr("pane", "list", "--workspace", target["workspace"])["panes"]
+        if (
+            process(target["shell"]) is None
+            and process(target["provider"]) is None
+            and all(
+                p["terminal_id"] != target["terminal"] and p["pane_id"] != pane
+                for p in panes
+            )
+        ):
+            record(target, "closed")
+            return
+    raise Hold("pane removal unconfirmed")
 
 
 def launch(target: Record) -> None:
@@ -432,7 +310,7 @@ def launch(target: Record) -> None:
         raise
 
 
-def retry(doc: Record, previous: Record, force: bool) -> None:
+def retry(doc: Record, previous: Record) -> None:
     require(
         os.getenv("HERDR_ENV") == "1"
         and previous.get("pane") != os.environ["HERDR_PANE_ID"],
@@ -443,11 +321,7 @@ def retry(doc: Record, previous: Record, force: bool) -> None:
         "only held retirements can be retried",
     )
     require(
-        bool(
-            previous.get("summary")
-            and previous.get("title")
-            and not previous.get("force")
-        ),
+        bool(previous.get("summary") and previous.get("title")),
         "fresh handoff required",
     )
     require(
@@ -481,7 +355,6 @@ def retry(doc: Record, previous: Record, force: bool) -> None:
         "cwd",
     ):
         target[key] = previous[key]
-    target["force"] = force
     launch(target)
 
 
@@ -521,10 +394,7 @@ def main() -> None:
             "invalid worker request",
         )
         try:
-            if target.get("force"):
-                force_close(target)
-            else:
-                retire(target)
+            retire(target)
         except (
             Hold,
             OSError,
@@ -558,6 +428,8 @@ def main() -> None:
         not args.interrupt or args.verdict != "CONTINUE", "cannot interrupt progress"
     )
     transcript, cwd = history.locate(target["chat"])
+    if target["chat"].startswith("agy:"):
+        cwd = str(Path(f"/proc/{target['provider']}/cwd").resolve(strict=True))
     require(bool(transcript and cwd), "no verified native transcript")
     repo = (args.repo or Path(cwd)).resolve()
 
