@@ -38,6 +38,18 @@ investigation. Environment setup, configuration errors, and checker failures
 fail in both modes. Label validation and privileged issue/label
 automation have separate workflows.
 
+### Bun in CI
+
+Composite action `.github/actions/setup-bun` installs Bun with mise from
+`.github/mise/mise.toml`. File `.github/mise/mise.lock` holds the GitHub
+release URL and checksum for each platform, and the install runs with
+`--locked`. To change the version, edit `mise.toml`, run
+`mise lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64 bun` in
+that directory and commit both files. The release workflows
+(`mori-release.yml`, `mori-package-target.yml`, `encrypt-secrets-release.yml`)
+check out other commits and run on macOS and Windows; they still use
+`oven-sh/setup-bun` with their own version.
+
 ### Mori CI and Stack Landings
 
 A ready PR runs the affected Mori C and linked Rust checks. Five linked
@@ -93,7 +105,9 @@ its parts need separate review or can be understood more easily as separate PRs.
 
 4. Record the full run URL and verify that it succeeded on the exact tip.
    For each selected architecture, require successful jobs and steps in
-   the latest attempt for Mori C and all five linked shards. The parity
+   the latest attempt for the four Mori C jobs and all five linked shards.
+   A full run splits the Mori C suites over jobs 1 to 3 and builds and
+   smoke-tests the standalone binary in a fourth. The parity
    job must pass CLI parity and smoke and report the smoke result. The
    replay job must verify the pinned C reference harness, build the
    candidate, check home migration and pass public graph and tool replay.
@@ -119,7 +133,10 @@ gh run view "$run" --repo Unique-Divine/jiyuu \
       and .headSha == $tip and .status == "completed" and .conclusion == "success") |
     select(all($arches[]; . as $arch |
       all(
-        {job: "Mori C", steps: ["Run candidate grammar and extraction suites"]},
+        {job: "Mori C 1", steps: ["Run candidate grammar and extraction suites"]},
+        {job: "Mori C 2", steps: ["Run candidate grammar and extraction suites"]},
+        {job: "Mori C 3", steps: ["Run candidate grammar and extraction suites"]},
+        {job: "Mori C standalone", steps: ["Smoke-test the candidate standalone executable"]},
         {job: "jiyuu-mori linked", steps: ["Check linked"]},
         {job: "jiyuu-mori linked lint", steps: ["Lint linked"]},
         {job: "jiyuu-mori linked GraphQL", steps: ["Check linked GraphQL"]},

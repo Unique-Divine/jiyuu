@@ -66,6 +66,9 @@ jobs:
              (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))) &&
             '["arm64","x64"]' ||
             (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.MORI_PR_RUNNER != '') && '["x64"]' || '["arm64"]' }}
+      # Pull requests keep one Mori C job. Other runs spread the native suites
+      # over three runners and build the standalone binary on a fourth.
+      mori_c_shards: ${{ github.event_name == 'pull_request' && '["all"]' || '["1","2","3","standalone"]' }}
       # Pull requests from this repository run the heavy Mori jobs on the x64
       # runner profile named in vars.MORI_PR_RUNNER. Clear the variable to
       # return them to GitHub's arm64 runners. Forks always use GitHub's.
@@ -109,6 +112,8 @@ jobs:
             - tsconfig.json
             - bunfig.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             tg_sai:
             - ts-pkg/tg-sai/**
@@ -118,13 +123,19 @@ jobs:
             - tsconfig.json
             - bunfig.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             ts_jiyuu:
             - ts-pkg/jiyuu/**
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             ts_bash:
             - ts-pkg/bash/**
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             mdtoc:
             - mdtoc/**
             - package.json
@@ -133,14 +144,20 @@ jobs:
             - tsconfig.json
             - bunfig.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             ctxcat:
             - ctxcat/**
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             gocovmerge:
             - gocovmerge/**
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             tmux_watch:
             - tmux-agent-watch/**
@@ -149,6 +166,8 @@ jobs:
             - .cargo/**
             - rustfmt.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             evolve_sqlite:
             - evolve-sqlite/**
@@ -157,12 +176,16 @@ jobs:
             - .cargo/**
             - rustfmt.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             herdr_jiyuu:
             - herdr-jiyuu/**
             - rustfmt.toml
             - scripts/herdr-jiyuu-release.test.ts
             - .github/workflows/herdr-jiyuu-{package,release}.yml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             jiyuu_abi:
             - jiyuu-abi/**
             - Cargo.toml
@@ -170,6 +193,8 @@ jobs:
             - .cargo/**
             - rustfmt.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             gh_rev:
             - gh-rev/**
             - Cargo.toml
@@ -177,6 +202,8 @@ jobs:
             - .cargo/**
             - rustfmt.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             discord:
             - mcp/discord/**
@@ -185,6 +212,8 @@ jobs:
             - mcp/scripts/encrypt-secrets-helper.ts
             - mcp/scripts/sync-encrypt-secrets.py
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             slack:
             - mcp/slack/**
@@ -193,6 +222,8 @@ jobs:
             - mcp/scripts/encrypt-secrets-helper.ts
             - mcp/scripts/sync-encrypt-secrets.py
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             telegram:
             - mcp/telegram/**
@@ -201,24 +232,34 @@ jobs:
             - mcp/scripts/encrypt-secrets-helper.ts
             - mcp/scripts/sync-encrypt-secrets.py
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             python_mcp:
             - mcp/telegram/**
             - scripts/python/**
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             python_tg:
             - ts-pkg/tg-sai/**
             - scripts/python/**
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             mcp_manifest:
             - mcp/**
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             mori:
             - mori/**/!(*.md)
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             mori_scripts:
             - mori/scripts/**
@@ -233,12 +274,16 @@ jobs:
             - tsconfig.json
             - bunfig.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             mori_makefile:
             - mori/Makefile.cbm
             graph_ui:
             - mori/graph-ui/**
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             jiyuu_mori:
             - mori/jiyuu-mori/**
             - mori/src/**/*.rs
@@ -249,6 +294,8 @@ jobs:
             - .cargo/**
             - rustfmt.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
             mori_linked:
             - mori/**/!(*.md)
@@ -257,6 +304,8 @@ jobs:
             - .cargo/**
             - rustfmt.toml
             - .github/workflows/ci-test.yaml
+            - .github/actions/setup-bun/**
+            - .github/mise/**
             - justfile
   test:
     if: github.event_name != 'schedule'
@@ -270,9 +319,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.typescript == 'true'
       - name: Install TypeScript project dependencies
         run: |
@@ -315,9 +362,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.graph_ui == 'true'
       - name: Install graph UI dependencies
         working-directory: mori/graph-ui
@@ -343,9 +388,7 @@ jobs:
           persist-credentials: false
       - if: needs.changes.outputs.mdtoc == 'true'
         name: Install bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       - if: needs.changes.outputs.mdtoc == 'true'
         run: |
           bun install
@@ -518,9 +561,7 @@ jobs:
           workspaces: herdr-jiyuu
           cache-bin: false
       - uses: extractions/setup-just@v3
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
+      - uses: ./.github/actions/setup-bun
       - name: Lint
         run: just lint
       - name: Test
@@ -593,9 +634,7 @@ jobs:
         if: needs.changes.outputs.discord == 'true'
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
+      - uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.discord == 'true'
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -627,9 +666,7 @@ jobs:
         if: needs.changes.outputs.slack == 'true'
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
+      - uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.slack == 'true'
       - name: Install locked dependencies
         run: |
@@ -705,9 +742,7 @@ jobs:
         if: needs.changes.outputs.mcp_manifest == 'true'
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
+      - uses: ./.github/actions/setup-bun
         if: needs.changes.outputs.mcp_manifest == 'true'
       - uses: astral-sh/setup-uv@v6
         if: needs.changes.outputs.mcp_manifest == 'true'
@@ -788,7 +823,7 @@ jobs:
   # gcc with CCACHE_COMPILERCHECK=content.
   mori-c:
     if: needs.changes.outputs.mori_heavy == 'true' && needs.changes.outputs.mori == 'true'
-    name: Mori C / ${{ matrix.arch }}
+    name: Mori C${{ matrix.shard != 'all' && format(' {0}', matrix.shard) || '' }} / ${{ matrix.arch }}
     # Namespace commits whole volumes. Linked shards can otherwise publish
     # a snapshot missing the native test objects and Rust compiler cache.
     runs-on: >-
@@ -801,7 +836,9 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(needs.changes.outputs.mori_arches) }}
+        shard: ${{ fromJSON(needs.changes.outputs.mori_c_shards) }}
     env:
+      MORI_C_SHARD: ${{ matrix.shard }}
       CBM_TEST_FULL_CHAINS: ${{ github.event_name != 'pull_request' }}
       NAMESPACE_CACHE: ${{ startsWith(needs.changes.outputs.mori_pr_runner, 'namespace-') && matrix.arch == 'x64' }}
       CCACHE_MAXSIZE: 1G
@@ -838,9 +875,7 @@ jobs:
           if [[ -n "$(ls -A ~/.cache/ccache 2>/dev/null)" ]]; then state=warm; fi
           echo "Namespace cache volume: $state" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       - name: Install just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b
       - name: Install build dependencies
@@ -931,11 +966,11 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
+          key: ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ matrix.shard == 'standalone' && 'cs' || 'c' }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-${{ steps.keys.outputs.toolchain }}-${{ steps.keys.outputs.source }}
           restore-keys: |
-            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
-            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-${{ steps.keys.outputs.grammars }}-
-            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-c-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ matrix.shard == 'standalone' && 'cs' || 'c' }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ matrix.shard == 'standalone' && 'cs' || 'c' }}-${{ steps.keys.outputs.grammars }}-
+            ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ matrix.shard == 'standalone' && 'cs' || 'c' }}-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
             ${{ env.MORI_CACHE_NAMESPACE }}mori-ccache-${{ steps.keys.outputs.cc }}-
@@ -953,7 +988,7 @@ jobs:
           ccache --show-stats
           ccache --zero-stats
       - name: Verify warm standalone C object reuse
-        if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && matrix.arch == 'arm64' && needs.changes.outputs.mori_makefile == 'true'
+        if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && matrix.arch == 'arm64' && needs.changes.outputs.mori_makefile == 'true' && (matrix.shard == 'all' || matrix.shard == 'standalone')
         working-directory: mori
         run: |
           set -euo pipefail
@@ -985,6 +1020,7 @@ jobs:
           test "$misses" -eq 1
           test "$((hits + misses))" -eq "$objects"
       - name: Check native contracts and the parity harness
+        if: matrix.shard == 'all' || matrix.shard == '1'
         working-directory: mori
         run: |
           bash tests/test_language_count_contract.sh
@@ -992,12 +1028,21 @@ jobs:
           just parity-test
       - name: Run candidate grammar and extraction suites
         id: mori-native-baseline
+        if: matrix.shard != 'standalone'
         working-directory: mori
         env:
           CBM_TEST_PARALLEL_SUITES: '1'
         run: |
-          set -o pipefail
-          just test-native 2>&1 | tee "$RUNNER_TEMP/mori-native-baseline.log"
+          set -euo pipefail
+          suites="$(just --evaluate default_suites)"
+          # Shard N of 3 takes every third suite of the list.
+          if [[ "$MORI_C_SHARD" != all ]]; then
+            # shellcheck disable=SC2086 # split the suite list into words
+            suites="$(printf '%s\n' $suites | awk -v shard="$MORI_C_SHARD" 'NR % 3 == shard % 3' | paste -sd' ')"
+          fi
+          test -n "$suites"
+          echo "suites=$suites" >> "$GITHUB_OUTPUT"
+          just test-native "$suites" 2>&1 | tee "$RUNNER_TEMP/mori-native-baseline.log"
       - name: Report shadow native suite selection
         if: >-
           always() && (steps.mori-native-baseline.outcome == 'success' ||
@@ -1008,37 +1053,38 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           MORI_ARCH: ${{ matrix.arch }}
           BASELINE_OUTCOME: ${{ steps.mori-native-baseline.outcome }}
+          BASELINE_SUITES: ${{ steps.mori-native-baseline.outputs.suites }}
         run: >-
           python3 mori/scripts/ci/mori_ci_shadow.py
           --base "$PR_BASE" --head "$PR_HEAD" --tested "$GITHUB_SHA"
           --arch "$MORI_ARCH" --outcome "$BASELINE_OUTCOME"
-          --baseline-suites "$(just --justfile mori/justfile --evaluate default_suites)"
+          --baseline-suites "$BASELINE_SUITES"
           --log "$RUNNER_TEMP/mori-native-baseline.log"
       - name: Upload native suite timings
-        if: always()
+        if: always() && matrix.shard != 'standalone'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: mori-native-timings-${{ matrix.arch }}
+          name: mori-native-timings-${{ matrix.arch }}${{ matrix.shard != 'all' && format('-{0}', matrix.shard) || '' }}
           path: mori/build/c/test-logs/results.txt
           if-no-files-found: warn
       - name: Upload failed candidate suite logs
         if: failure() && steps.mori-native-baseline.outcome == 'failure'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: mori-native-failures-${{ matrix.arch }}
+          name: mori-native-failures-${{ matrix.arch }}${{ matrix.shard != 'all' && format('-{0}', matrix.shard) || '' }}
           path: mori/build/c/test-logs/failed
           if-no-files-found: ignore
       # Mori PRs run the same gate against the linked candidate below.
       - name: Smoke-test the candidate standalone executable
         id: standalone-smoke
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && (matrix.shard == 'all' || matrix.shard == 'standalone')
         working-directory: mori
         run: |
           set -euo pipefail
           just build BUILD_DIR=build/candidate-standalone
           scripts/smoke-built-binary.sh "$PWD/build/candidate-standalone/codebase-memory-mcp"
       - name: Report standalone smoke result
-        if: always() && github.event_name != 'pull_request'
+        if: always() && github.event_name != 'pull_request' && (matrix.shard == 'all' || matrix.shard == 'standalone')
         env:
           ARCH: ${{ matrix.arch }}
           SMOKE_RESULT: ${{ steps.standalone-smoke.outcome }}
@@ -1046,6 +1092,7 @@ jobs:
           printf 'Standalone smoke for %s (fixture index, Rust FTS symbol, no test hooks): **%s**\n' \
             "$ARCH" "$SMOKE_RESULT" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify native fixtures exercised Rust GraphQL callbacks
+        if: matrix.shard == 'all' || matrix.shard == '1'
         run: just --justfile mori/justfile test-graphql-rust build/c
       - name: Compiler cache statistics
         if: always()
@@ -1053,7 +1100,7 @@ jobs:
       # Dispatches can reuse caches on the same branch for warm measurements.
       # Main runs populate caches visible to unrelated PRs.
       - name: Save updated compiler cache
-        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.compiler-cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.compiler-cache.outputs.cache-hit != 'true' && matrix.shard != '2' && matrix.shard != '3'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
@@ -1142,9 +1189,7 @@ jobs:
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
           echo /usr/lib/ccache >> "$GITHUB_PATH"
       - name: Install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -1399,9 +1444,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -1461,9 +1504,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -1526,9 +1567,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -1647,9 +1686,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -1709,9 +1746,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: 1.4.3
+        uses: ./.github/actions/setup-bun
       # Trusted publishing needs Node 22.14+ and npm 11.5.1+ (npm 12.2.0 below).
       - name: Install Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
