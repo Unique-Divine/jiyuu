@@ -40,6 +40,7 @@ not nest a public skill under a jiyuu package directory.
 
 Current skills cover workflows such as:
 
+- [simplifying code across a system](ai-skills/simplify-reduce-complexity/SKILL.md)
 - writing commit messages and PR summaries
 - routing work across related repos
 - querying Nibiru via `nibiru` or EVM RPC
