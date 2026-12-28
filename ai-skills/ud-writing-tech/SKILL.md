@@ -1,11 +1,25 @@
 ---
 name: ud-writing-tech
-description: Improving writing with for specs, implementation, notes, retrospectives, and docs using Unique's principles on language specifity and general engineering writing. This skill is for prose akin to what we'd see in a well-written graduate phsyics textbook. Great for agent skills
+description: >-
+  Improving writing with for specs, implementation, notes, retrospectives, and
+  docs using Unique's principles on language specifity and general engineering
+  writing. This skill is for prose akin to what we'd see in a well-written
+  graduate phsyics textbook. Great for agent skills
 ---
 
 # UD writing tech
 
 Use this skill to write and edit clear technical prose. Bias yourself toward clear and rigorous wording that makes communication clear, even when it departs from general style rules.
+
+<!-- toc -->
+- [General guidance](#general-guidance)
+- [Qualify code symbols with entity type](#qualify-code-symbols-with-entity-type)
+- [How strict to be](#how-strict-to-be)
+- [Formatting conventions](#formatting-conventions)
+- [Prose conventions](#prose-conventions)
+- [Editing checklist](#editing-checklist)
+- [References](#references)
+<!-- tocstop -->
 
 ## General guidance
 
