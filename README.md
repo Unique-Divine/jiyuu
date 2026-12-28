@@ -29,6 +29,7 @@
 - [ADR 01: Shared Slack MCP Daemon](docs/01-slack-mcp-daemon.md)
 - [ADR 02: Shared Discord MCP Daemon](docs/02-discord-mcp-daemon.md)
 - [ADR 03: Release herdr-jiyuu When Its Version Changes on Main](docs/03-version-driven-crate-releases.md)
+- [ADR 04: Save the Sitrep Handoff Before Closing a Chat](docs/04-sitrep-retirement.md)
 
 ## `ai-skills`
 
@@ -40,6 +41,7 @@ not nest a public skill under a jiyuu package directory.
 
 Current skills cover workflows such as:
 
+- [simplifying code across a system](ai-skills/simplify-reduce-complexity/SKILL.md)
 - writing commit messages and PR summaries
 - routing work across related repos
 - querying Nibiru via `nibiru` or EVM RPC
