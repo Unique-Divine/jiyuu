@@ -25,7 +25,6 @@ class Session:
         self.chat = "abc"
         self.busy = False
         self.draft = ""
-        self.pending = False
         self.launch_pending = False
         self.sibling = {"pane_id": "other", "terminal_id": "keep"}
 
@@ -83,7 +82,7 @@ class Session:
                 text = (
                     "› "
                     + (self.draft or "\x1b[2mAsk Codex to do anything\x1b[0m")
-                    + "\nContext 2% used\n? for shortcuts INSERT"
+                    + "\n\nContext 2% used\n? for shortcuts INSERT"
                 )
             return {"read": {"text": text, "revision": 5}}
         assert action == "send-keys" and rest[0] == "p"
@@ -102,8 +101,6 @@ class Session:
         if keys == "ctrl+c":
             self.state = "done"
             self.seq += 1
-        elif keys == "/exitenter" and self.pending:
-            self.draft = "/exit"
         elif keys == "exitenter":
             assert self.state == "shell"
             self.state = "gone"
@@ -139,11 +136,8 @@ def fixture(
 @pytest.mark.parametrize("provider", ["claude", "codex"])
 def test_exit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str) -> None:
     sim, data = fixture(monkeypatch, tmp_path, provider)
-    sim.pending = provider == "codex"
     close.retire(data)
-    assert sim.keys == ["/exitenter"] + (["enter"] if sim.pending else []) + [
-        "exitenter"
-    ]
+    assert sim.keys == ["ctrl+d" if provider == "codex" else "/exitenter", "exitenter"]
     assert '"closed"' in (tmp_path / "receipt").read_text()
 
 
@@ -175,7 +169,7 @@ def test_interrupt(
     sim, data = fixture(monkeypatch, tmp_path, state="working", interrupt=interrupt)
     if interrupt:
         close.retire(data)
-        assert sim.keys == ["ctrl+c", "/exitenter", "exitenter"]
+        assert sim.keys == ["ctrl+c", "ctrl+d", "exitenter"]
     else:
         with pytest.raises(close.Hold, match="still running"):
             close.retire(data)
@@ -197,7 +191,7 @@ def test_shell_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sim.busy = True
     with pytest.raises(close.Hold, match="another process"):
         close.retire(data)
-    assert sim.keys == ["/exitenter"]
+    assert sim.keys == ["ctrl+d"]
 
 
 def test_shell_draft(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -209,7 +203,7 @@ def test_shell_draft(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert not sim.keys
 
 
-@pytest.mark.parametrize("verdict", ["CONTINUE", "report-only"])
+@pytest.mark.parametrize("verdict", ["report-only"])
 def test_no_launch(monkeypatch: pytest.MonkeyPatch, verdict: str) -> None:
     monkeypatch.setattr(sys, "argv", ["close_chat.py", verdict])
     with pytest.raises(SystemExit) as err:
@@ -261,4 +255,166 @@ def test_redraw_rechecks_prompt(
         assert not sim.keys
     else:
         close.retire(data)
-        assert sim.keys == ["/exitenter", "exitenter"]
+        assert sim.keys == ["ctrl+d", "exitenter"]
+
+
+@pytest.mark.parametrize(
+    "footer",
+    [[], ["Context 7% used"], ["🤖 model  🧠 99%", "INSERT"], ["arbitrary", "more"]],
+)
+def test_footer_independent(footer: list[str]) -> None:
+    close.check_composer(["› \x1b[2mAsk Codex t\x1b[0m", "", *footer], True)
+    close.check_composer(["────", "❯ ", "────", *footer], False)
+
+
+@pytest.mark.parametrize(
+    ("lines", "codex"),
+    [
+        (["› Ask Codex to do anything", ""], True),
+        (["› \x1b[2mAsk Codex t\x1b[0m", "", "› draft"], True),
+        (["› \x1b[2mAsk Codex t\x1b[0m", "more draft"], True),
+        (["────", "❯", "draft", "────"], False),
+        (["❯"], False),
+        (["Context 2% used"], True),
+    ],
+)
+def test_uncertain_input(lines: list[str], codex: bool) -> None:
+    with pytest.raises(close.Hold):
+        close.check_composer(lines, codex)
+
+
+def test_progress(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("BOKU_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(close.history, "index", lambda path: None)
+    monkeypatch.setattr(
+        close.subprocess, "run", lambda *a, **kw: pytest.fail("worker launched")
+    )
+    data = {"verdict": "CONTINUE", "chat": "codex:00000000-0000-0000-0000-000000000001"}
+    close.launch(data)
+    path = close.history.private_dir().joinpath(data["receipt"])
+    assert close.history.describe(path)["state"] == "open"
+    assert path.stat().st_mode & 0o077 == 0
+
+
+def test_force_changed_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sim, data = fixture(monkeypatch, tmp_path)
+    sim.seq += 1
+    with pytest.raises(close.Hold, match="turn changed"):
+        close.force_close(data)
+    assert not sim.keys
+
+
+def test_force_other_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sim, data = fixture(monkeypatch, tmp_path)
+    monkeypatch.setattr(close.Path, "glob", lambda *a: [tmp_path / "30/stat"])
+    monkeypatch.setattr(
+        close, "process", lambda pid: (10, 10, 123) if pid == 30 else sim.process(pid)
+    )
+    with pytest.raises(close.Hold, match="another shell job"):
+        close.force_close(data)
+    assert not sim.keys
+
+
+def test_truecolor_prompt() -> None:
+    close.check_composer(
+        [
+            "› \x1b[2m\x1b[38;2;16;15;15m\x1b[48;2;244;241;230mAsk Codex to do anything\x1b[0m",
+            "",
+        ],
+        True,
+    )
+
+
+def test_force_one_pane(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sim, data = fixture(monkeypatch, tmp_path)
+    sim.draft = "discard only this"
+
+    def cli(*args: str) -> close.Record:
+        if args == ("pane", "close", "p"):
+            sim.state = "gone"
+            return {}
+        return sim.cli(*args)
+
+    monkeypatch.setattr(close, "herdr", cli)
+    close.force_close(data)
+    assert not sim.keys
+    assert "force closed" in (tmp_path / "receipt").read_text()
+
+
+def test_retry_bound_to_held_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sim, data = fixture(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_PANE_ID", "other")
+    doc = {
+        "state": "held",
+        "verdict": "DONE",
+        "machine": close.socket.gethostname(),
+        "transcript": "verified",
+        "events": [{"seq": sim.seq}],
+    }
+    data.update(
+        title="test",
+        summary="tested",
+        verdict="DONE",
+        repo="repo",
+        branch="main",
+        cwd="/",
+        evidence=[],
+        remaining="",
+        seq=1,
+    )
+    launches = []
+    monkeypatch.setattr(close, "launch", launches.append)
+    close.retry(doc, data, False)
+    assert not launches[0]["force"]
+    sim.seq += 1
+    with pytest.raises(close.Hold, match="target or turn changed"):
+        close.retry(doc, data, True)
+    assert len(launches) == 1
+
+
+def test_metadata_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    uid = "00000000-0000-0000-0000-000000000001"
+    folder = tmp_path / "sessions/2026/12/28"
+    folder.mkdir(parents=True)
+    path = folder / f"rollout-{uid}.jsonl"
+    path.write_text(
+        close.json.dumps(
+            {"type": "session_meta", "payload": {"id": uid, "cwd": "/test"}}
+        )
+        + "\ninvalid body"
+    )
+    assert close.history.locate("codex:" + uid) == (path, "/test")
+    alias = folder / f"alias-{uid}.jsonl"
+    alias.symlink_to(path)
+    assert close.history.locate("codex:" + uid) == (path, "/test")
+    alias.unlink()
+    alias.write_text(path.read_text())
+    assert close.history.locate("codex:" + uid) == (None, "")
+
+
+def test_legacy_scan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("BOKU_HOME", str(tmp_path / ".boku"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
+    folder = close.history.legacy()
+    folder.mkdir(parents=True)
+    original = folder / "old.jsonl"
+    contents = (
+        '{"chat":"codex:00000000-0000-0000-0000-000000000001"}\n{"step":"closed"}\n'
+    )
+    original.write_text(contents)
+    (folder / "bad.jsonl").write_text("invalid")
+    monkeypatch.setattr(sys, "argv", ["history.py", "scan"])
+    close.history.main()
+    captured = capsys.readouterr()
+    assert "bad.jsonl" in captured.err
+    (doc,) = close.json.loads(captured.out)
+    assert doc["state"] == "closed" and doc["verdict"] == "UNKNOWN"
+    assert not doc["transcript"]
+    assert original.read_text() == contents

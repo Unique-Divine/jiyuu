@@ -21,5 +21,5 @@
    `python3 watch.py cancel ID` for a pending watch or deferred wakeup.
    Verify the result with `python3 watch.py show ID`. In T3 Code use
    `unwatch_pull_request` for watched PRs.
-5. Leave a durable receipt with the verdict, evidence and cleanup results.
+5. Include the verdict, evidence and cleanup results in the handoff.
    Follow [Close this chat](close-chat.md) as the final step.

@@ -6,18 +6,20 @@ import argparse
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+import history
 
 Record = dict[str, Any]
 READY = {"idle", "done"}
 
 
-class Hold(Exception):
+class Hold(RuntimeError):
     """Leave the pane alone when the next input would be uncertain."""
 
 
@@ -40,7 +42,7 @@ def herdr(*args: str) -> Record:
         if error.get("code") == "agent_prompt_guard_mismatch":
             raise GuardMismatch("agent input changed")
     require(result.returncode == 0, f"Herdr {args[0]} {args[1]} failed")
-    if args[:2] == ("pane", "send-keys"):
+    if args[:2] in (("pane", "send-keys"), ("pane", "close")):
         # This CLI returns an exit status only. Always verify disappearance.
         return {}
     return json.loads(result.stdout)["result"]
@@ -139,24 +141,42 @@ def plain(line: str) -> str:
     return re.sub(r"\x1b\[[0-9;:]*m", "", line).strip()
 
 
-def composer(lines: list[str], codex: bool, pending: bool = False) -> bool:
-    visible = [s for s in lines if plain(s)]
-    if codex:
-        if len(visible) < 3 or "Context " not in plain(visible[-2]):
-            return False
-        draft = visible[-3]
-        if pending:
-            return plain(draft) == "› /exit" and "INSERT" in plain(visible[-1])
-        return (
-            "for shortcuts" in plain(visible[-1])
-            and plain(draft) == "› Ask Codex to do anything"
-            and "\x1b[2mAsk Codex to do anything\x1b[" in draft
-        )
-    # Claude draws rules above and below the input. A second line is a draft.
-    for i in range(len(visible) - 2, max(len(visible) - 7, 0), -1):
-        if plain(visible[i + 1]).startswith("────"):
-            return plain(visible[i]) == "❯" and plain(visible[i - 1]).startswith("────")
-    return False
+def check_composer(lines: list[str], codex: bool) -> None:
+    """Recognize input, never the contents of a configurable status line."""
+    marker = "›" if codex else "❯"
+    for i in range(len(lines) - 1, max(-1, len(lines) - 10), -1):
+        row = plain(lines[i])
+        if not row.startswith(marker):
+            continue
+        if codex:
+            # A narrow terminal clips the dim placeholder. User text with
+            # identical words has no dim styling. Require a separate input row.
+            text = row.removeprefix("› ").rstrip()
+            require(
+                text.startswith("Ask Codex")
+                and "Ask Codex to do anything".startswith(text)
+                and re.search(
+                    r"\x1b\[2m(?:\x1b\[[34]8;[0-9;]+m)*"
+                    + re.escape(text)
+                    + r" *\x1b\[",
+                    lines[i],
+                )
+                is not None,
+                "draft in Codex composer",
+            )
+            require(
+                i + 1 == len(lines) or not plain(lines[i + 1]),
+                "unknown Codex input layout",
+            )
+        else:
+            require(row == "❯", "draft in Claude composer")
+            require(
+                0 < i < len(lines) - 1
+                and all(plain(lines[k]).startswith("────") for k in (i - 1, i + 1)),
+                "unknown Claude input layout",
+            )
+        return
+    raise Hold("unknown prompt")
 
 
 def check(target: Record, *, shell: bool = False) -> Record:
@@ -206,18 +226,18 @@ def check(target: Record, *, shell: bool = False) -> Record:
     return agent
 
 
-def send(target: Record, *keys: str, pending: bool = False) -> None:
+def send(target: Record, *keys: str) -> None:
     # A spinner can change the revision. Only retry a confirmed non-write.
     for attempt in range(5):
         try:
-            send_once(target, *keys, pending=pending)
+            send_once(target, *keys)
             return
         except GuardMismatch:
             if attempt == 4:
                 raise
 
 
-def send_once(target: Record, *keys: str, pending: bool) -> None:
+def send_once(target: Record, *keys) -> None:
     pane = target["pane"]
     codex = target["chat"].startswith("codex:")
     lines, revision = screen(pane)
@@ -235,7 +255,7 @@ def send_once(target: Record, *keys: str, pending: bool) -> None:
         # launch has the same foreground process and visible composer.
         require(agent["state_change_seq"] == target["seq"], "new turn")
         require(agent["agent_status"] in READY, "chat busy")
-    require(composer(lines, codex, pending), "draft or unknown prompt")
+    check_composer(lines, codex)
     guards = (
         [
             "--guard-terminal",
@@ -257,15 +277,10 @@ def send_once(target: Record, *keys: str, pending: bool) -> None:
 
 
 def record(target: Record, step: str) -> None:
-    with Path(target["receipt"]).open("a") as out:
-        print(
-            json.dumps({"utc": time.strftime("%FT%TZ", time.gmtime()), "step": step}),
-            file=out,
-        )
+    history.append(Path(target["receipt"]), step, seq=target["seq"])
 
 
 def retire(target: Record) -> None:
-    pane = target["pane"]
     require(target["state"] in READY | {"working"}, "initial chat state unverified")
     start = time.monotonic()
     while True:
@@ -289,22 +304,15 @@ def retire(target: Record) -> None:
         time.sleep(0.5)
 
     time.sleep(1)
-    send(target, *"/exit", "enter")
-    record(target, "/exit sent")
+    if target["chat"].startswith("codex:"):
+        send(target, "ctrl+d")
+        record(target, "Ctrl+D sent")
+    else:
+        send(target, *"/exit", "enter")
+        record(target, "/exit sent")
     start = time.monotonic()
-    retried = False
     while process(target["provider"]) is not None:
-        elapsed = time.monotonic() - start
-        require(elapsed < 25, "provider did not exit")
-        if (
-            not retried
-            and elapsed > 2
-            and target["chat"].startswith("codex:")
-            and composer(screen(pane)[0], True, True)
-        ):
-            send(target, "enter", pending=True)
-            record(target, "submitted pending /exit")
-            retried = True
+        require(time.monotonic() - start < 25, "provider did not exit")
         time.sleep(0.3)
 
     exit_shell(target)
@@ -328,22 +336,167 @@ def exit_shell(target: Record) -> None:
     require(screen(pane) == (lines, rev), "shell input changed")
     herdr("pane", "send-keys", pane, *"exit", "enter")
     record(target, "exit sent")
+    verify_closed(target, "closed")
+
+
+def verify_closed(target: Record, step: str) -> None:
+    pane = target["pane"]
     for _ in range(20):
         time.sleep(0.3)
         require(socket_id() == target["server"], "server changed")
         panes = herdr("pane", "list", "--workspace", target["workspace"])["panes"]
-        if process(target["shell"]) is None and all(
-            p["terminal_id"] != target["terminal"] and p["pane_id"] != pane
-            for p in panes
+        if (
+            process(target["shell"]) is None
+            and process(target["provider"]) is None
+            and all(
+                p["terminal_id"] != target["terminal"] and p["pane_id"] != pane
+                for p in panes
+            )
         ):
-            record(target, "closed")
+            record(target, step)
             return
     raise Hold("pane removal unconfirmed")
 
 
+def force_close(target: Record) -> None:
+    # Control only the original idle session. Never close an entire workspace.
+    require(target["state"] in READY and not target["interrupt"], "not idle")
+    panes = herdr("pane", "list", "--workspace", target["workspace"])["panes"]
+    require(len(panes) > 1, "last workspace pane")
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        pid = int(path.parent.name)
+        info = process(pid)
+        if (
+            not info
+            or pid == target["shell"]
+            or (info[1] != target["shell"] and info[0] != target["shell"])
+        ):
+            continue
+        while pid != target["provider"]:
+            if not info or info[0] in (1, target["shell"]):
+                raise Hold("another shell job")
+            pid = info[0]
+            info = process(pid)
+    agent = check(target)
+    require(
+        agent["agent_status"] in READY
+        and agent["state_change_seq"] == target["seq"]
+        and not agent.get("launch_pending"),
+        "turn changed",
+    )
+    herdr("pane", "close", target["pane"])
+    verify_closed(target, "force closed")
+
+
+def launch(target: Record) -> None:
+    path = history.write(target)
+    print(path, flush=True)
+    if target["verdict"] == "CONTINUE":
+        history.append(path, "progress")
+        history.index(path)
+        return
+    try:
+        subprocess.run(
+            [
+                "systemd-run",
+                "--user",
+                "--quiet",
+                "--collect",
+                "--unit=sitrep-" + target["terminal"],
+                "--property=RuntimeMaxSec=180",
+                *[
+                    "--setenv=" + k
+                    for k in (
+                        "HERDR_ENV",
+                        "HERDR_SOCKET_PATH",
+                        "PATH",
+                        "BOKU_HOME",
+                        "BOKU",
+                        "CODEX_HOME",
+                        "CLAUDE_CONFIG_DIR",
+                    )
+                    if os.getenv(k)
+                ],
+                sys.executable,
+                str(Path(__file__).resolve()),
+                target["verdict"],
+                "--worker",
+                str(path),
+            ],
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        record(target, "held: worker launch failed")
+        history.index(path)
+        raise
+
+
+def retry(doc: Record, previous: Record, force: bool) -> None:
+    require(
+        os.getenv("HERDR_ENV") == "1"
+        and previous.get("pane") != os.environ["HERDR_PANE_ID"],
+        "requires a different local pane",
+    )
+    require(
+        doc["state"] == "held" and doc["verdict"] in ("DONE", "DROP"),
+        "only held retirements can be retried",
+    )
+    require(
+        bool(
+            previous.get("summary")
+            and previous.get("title")
+            and not previous.get("force")
+        ),
+        "fresh handoff required",
+    )
+    require(
+        doc["transcript"] and doc["machine"] == socket.gethostname(),
+        "resume identity unavailable",
+    )
+    require(bool(previous.get("pane")), "no original pane")
+    previous["seq"] = doc["events"][-1].get("seq", previous["seq"])
+    target = capture(previous["pane"], previous["chat"], False)
+    for key in (
+        "server",
+        "workspace",
+        "tab",
+        "terminal",
+        "provider",
+        "provider_start",
+        "shell",
+        "shell_start",
+        "seq",
+    ):
+        require(previous[key] == target[key], "target or turn changed")
+    require(target["state"] in READY, "chat busy")
+    for key in (
+        "verdict",
+        "title",
+        "summary",
+        "evidence",
+        "remaining",
+        "repo",
+        "branch",
+        "cwd",
+    ):
+        target[key] = previous[key]
+    target["force"] = force
+    launch(target)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("verdict", choices=("DONE", "DROP"))
+    parser.add_argument("verdict", choices=("DONE", "DROP", "CONTINUE"))
+    parser.add_argument("--title", help="short conversation title")
+    parser.add_argument(
+        "--summary", help="public-safe handoff, without prompts or secrets"
+    )
+    parser.add_argument("--remaining", default="")
+    parser.add_argument("--evidence", action="append", default=[])
+    parser.add_argument(
+        "--repo", type=Path, help="task repository, defaults to the launch directory"
+    )
     parser.add_argument("--pane", help="explicitly authorized other pane")
     parser.add_argument("--chat", help="expected provider:UUID")
     parser.add_argument(
@@ -355,9 +508,23 @@ def main() -> None:
     args = parser.parse_args()
     require(os.getenv("HERDR_ENV") == "1", "Herdr required")
     if args.worker:
-        target = json.loads(args.worker)
+        path = Path(args.worker)
+        require(
+            path.parent == history.private_dir() and not path.is_symlink(),
+            "invalid receipt path",
+        )
+        lines = path.read_text().splitlines()
+        require(len(lines) == 1, "worker already attempted")
+        target = json.loads(lines[0])
+        require(
+            target["receipt"] == str(path) and target["verdict"] in ("DONE", "DROP"),
+            "invalid worker request",
+        )
         try:
-            retire(target)
+            if target.get("force"):
+                force_close(target)
+            else:
+                retire(target)
         except (
             Hold,
             OSError,
@@ -371,6 +538,8 @@ def main() -> None:
                 "held: " + (str(exc) if isinstance(exc, Hold) else type(exc).__name__),
             )
             raise SystemExit(1) from None
+        finally:
+            history.index(path)
         return
     own = os.environ["HERDR_PANE_ID"]
     if args.pane:
@@ -384,35 +553,34 @@ def main() -> None:
     target = capture(args.pane or own, args.chat, args.interrupt)
     if not args.pane:
         require(launched_by(target["provider"]), "provider is not the caller")
-    target["verdict"] = args.verdict
-    root = Path.home() / ".local/state/sitrep"
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", dir=root, suffix=".jsonl", delete=False
-    ) as out:
-        target["receipt"] = out.name
-        print(json.dumps(target), file=out)
-    print(target["receipt"], flush=True)
-    subprocess.run(
-        [
-            "systemd-run",
-            "--user",
-            "--quiet",
-            "--collect",
-            "--unit=sitrep-" + target["terminal"],
-            "--property=RuntimeMaxSec=180",
-            "--setenv=HERDR_ENV",
-            "--setenv=HERDR_SOCKET_PATH",
-            "--setenv=PATH",
-            sys.executable,
-            str(Path(__file__).resolve()),
-            args.verdict,
-            "--worker",
-            json.dumps(target),
-        ],
-        check=True,
-        timeout=10,
+    require(bool(args.title and args.summary), "provide --title and --summary")
+    require(
+        not args.interrupt or args.verdict != "CONTINUE", "cannot interrupt progress"
     )
+    transcript, cwd = history.locate(target["chat"])
+    require(bool(transcript and cwd), "no verified native transcript")
+    repo = (args.repo or Path(cwd)).resolve()
+
+    def git(*parts: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), *parts],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=5,
+        ).stdout.strip()
+
+    target.update(
+        verdict=args.verdict,
+        title=args.title,
+        summary=args.summary,
+        remaining=args.remaining,
+        evidence=args.evidence,
+        cwd=cwd,
+        repo=Path(git("rev-parse", "--show-toplevel") or repo).name,
+        branch=git("branch", "--show-current"),
+    )
+    launch(target)
 
 
 if __name__ == "__main__":

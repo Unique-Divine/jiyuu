@@ -23,6 +23,7 @@ request a read-only assessment. Discussing the skill doesn't invoke it.
 1. Always [verify the outcome](workflows/verify.md). Show the state of each
    relevant PR and give one verdict for the requested goal.
 2. For **CONTINUE**, [refresh the work](workflows/refresh.md) automatically.
+   In local Herdr, [save a progress handoff](workflows/close-chat.md).
    Keep the thread open.
 3. For **DONE** or **DROP**, [retire the work](workflows/retire.md)
    automatically. Finish with [chat closure](workflows/close-chat.md). In

@@ -11,63 +11,52 @@ verified receipt establishes that it finished.
 
 ## Herdr With Codex or Claude
 
-Use the bundled [shutdown helper](../scripts/close_chat.py) as the last
-tool call. It exits the agent and the shell, preserving the conversation
-for resume. Archiving changes the conversation list separately. Codex can
-reject self-archival even when graceful exit works.
+Check `HERDR_ENV=1` and match the provider and native UUID in
+`herdr agent get "$HERDR_PANE_ID"` to this conversation. Use the caller's
+pane even when another tab has focus. Stay open if identity is uncertain.
 
-1. Check that `HERDR_ENV=1`. Read `herdr agent get "$HERDR_PANE_ID"` and
-   match the native session to this chat. Use the caller's pane even if
-   another tab has focus. If the ID is missing or ambiguous, stay open.
-2. Set `skill` to the absolute directory containing this skill's `SKILL.md`.
-   Run one command with the actual verdict. On this workstation:
+Set `skill` to the absolute directory containing this skill's `SKILL.md`.
+Run the [helper](../scripts/close_chat.py) as the last tool call. Replace
+the example fields with the actual outcome. Supply a short title and a
+summary including cleanup. Add `--remaining` for unfinished work and repeat
+`--evidence` for links or commit IDs. Omit secrets, prompts and draft text.
 
-   ```bash
-   skill="$HOME/boku/priv-skills/sitrep"
-   python3 "$skill/scripts/close_chat.py" DONE
-   ```
+```bash
+python3 "$skill/scripts/close_chat.py" DONE --repo "$repo" \
+  --title "Parallel Bun tests" --summary "Verified coverage and removed the test pane." \
+  --evidence "$commit"
+```
 
-   For obsolete work replace `DONE` with `DROP`. The command prints a local
-   receipt path under `~/.local/state/sitrep/` and starts a detached user
-   service. It needs Linux, Python 3.10+, Herdr, and a user systemd manager.
-3. Finish the turn immediately. Waiting for your own pane to disappear
-   keeps the agent busy. If launch failed, report the error and stay open.
+Use DROP for obsolete work. CONTINUE writes progress and leaves the chat
+open. Report-only requests skip the helper entirely.
 
-### What the Helper Does
+The helper prints a private receipt path under `~/.boku/sitrep/receipts/`
+or `$BOKU_HOME/sitrep/receipts/`. Linux, Python 3.10+, Herdr and a user
+systemd service manager support shutdown. Without the optional Boku CLI,
+read the JSONL receipt directly. A launch proves only that closure started.
 
-1. Save the native resume ID, Herdr server, workspace, tab, pane, terminal,
-   and original agent and shell process identities. Wait for the turn to
-   finish and verify the empty input box.
-   Herdr omits `interactive_ready` for shell launches. Verify the foreground
-   process and the visible prompt even when that field is absent.
-2. Send `/exit` and Enter to the agent. If Codex still displays exactly
-   `/exit` in its input box, verify the same recipient and send one more
-   Enter. Wait for the original agent process to exit.
-3. Check that the original shell alone is in the foreground, no other
-   jobs remain in its session, and the empty shell prompt is stable.
-   Send `exit` and Enter to the shell. Verify both shell exit and pane
-   disappearance. A tab disappears when its last pane closes.
-4. Record `closed` or a hold reason. A changed target, draft, unsupported
-   prompt, or timeout leaves the remaining session alone. Check the receipt
-   and current pane before retrying. Never paste both commands together,
-   kill the process, or close a whole tab to bypass a hold.
+### Check What Happened
+
+The detached worker waits for the original turn and checks the input box.
+It sends Ctrl+D to Codex or `/exit` and Enter to Claude. It waits for the
+provider to exit and checks the original shell for jobs and unsent input.
+Only then can it exit the shell and verify that the pane disappeared.
+
+On a hold, inspect the receipt. Leave drafts and uncertain prompts alone.
+Never close a tab, kill a process or retry blindly. With Boku installed,
+use `ud boku sitrep list --held` and `ud boku sitrep show ID`. After the user
+clears a draft, retry with `ud boku sitrep close ID` from a different pane.
+Use `--force` only when the user explicitly authorizes discarding input in
+that specific held chat. Resume restores saved conversation history only.
 
 ### Another Chat
 
-Only when explicitly authorized to close a specific finished chat, match
-its current pane and exact provider ID using `herdr agent get`. Pass both
-to the helper. Use the same local Herdr server.
-
-```bash
-python3 "$skill/scripts/close_chat.py" DONE --pane "$pane" --chat "$provider:$uuid"
-```
-
-Add `--interrupt` only with permission to interrupt that specific turn.
-After ten seconds, the helper sends Ctrl+C once if the original turn is
-still running and the input box is empty. It waits for the turn to stop
-before sending `/exit`. A changed turn or draft stops closure. Never
-interrupt yourself.
-Read the printed receipt after the target exits and check sibling panes.
+Only with explicit permission for a specific finished chat, verify the
+target using `herdr agent get`. Add `--pane "$pane" --chat "$provider:$uuid"`
+to the same command. Add `--interrupt` only with permission for that exact
+turn. After ten seconds the helper can send one Ctrl+C if the original turn
+is still working with an empty prompt. Never interrupt yourself. Check the
+receipt and sibling panes after exit.
 
 ## Other Clients
 
