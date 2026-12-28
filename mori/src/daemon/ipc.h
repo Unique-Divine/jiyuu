@@ -53,12 +53,6 @@ cbm_private_file_lock_status_t cbm_daemon_ipc_private_lock_directory_new(
 
 /* Listener and connection handles are non-inheritable. */
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Test fixture: takes every startup guard itself, then listens. Production
- * hosts use cbm_daemon_ipc_listen_reserved. */
-cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen(const cbm_daemon_ipc_endpoint_t *endpoint);
-#endif
-
 /* A daemon host may reserve endpoint ownership before constructing any
  * stateful subsystem, then transfer that exact reservation into its listener.
  * POSIX listener publication binds a private generation anchor, durably
@@ -114,11 +108,6 @@ const char *cbm_daemon_ipc_validation_detail(void);
  * `daemon.cache_root_network_fs` warning per process pointing at local
  * storage. Returns true only when this call emitted that warning. */
 bool cbm_daemon_ipc_warn_if_network_cache_root(const char *cache_root);
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Report `magic` as the cache root's statfs f_type on every platform (active),
- * or restore real detection; either way re-arm the once-per-process warning. */
-void cbm_daemon_ipc_set_fs_magic_for_test(bool active, unsigned long magic);
-#endif
 
 /* This process's most recent listener-publication failure: the stage that
  * refused, the errno the failing step reported (0 when the step reported
@@ -138,35 +127,6 @@ typedef struct {
     char path[CBM_DAEMON_IPC_LISTEN_FAILURE_PATH_CAP];
 } cbm_daemon_ipc_listen_failure_t;
 bool cbm_daemon_ipc_listen_failure_detail(cbm_daemon_ipc_listen_failure_t *out);
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* #1537: seed the detail so a test can prove the CLI refusal surfaces it. */
-void cbm_daemon_ipc_set_validation_detail_for_testing(const char *detail);
-/* #1830 seams (POSIX). Override the single-uid user-namespace overflow uid that
- * ancestors may be owned by (active=false restores the real /proc-derived
- * value); and expose the pure uid_map-parse and ancestor accept/refuse decision
- * so they can be tested without a chown-able overflow-owned directory. */
-void cbm_daemon_ipc_posix_set_ancestor_overflow_uid_for_test(bool active,
-                                                             unsigned long overflow_uid);
-/* #1717 seam (POSIX): report the directory at directory_path (matched by
- * dev/ino) as owned by foreign_uid during the ancestor walk. False when the
- * path is not a directory. Clear restores real ownership. */
-bool cbm_daemon_ipc_posix_set_foreign_owned_dir_for_test(const char *directory_path,
-                                                         unsigned long foreign_uid);
-void cbm_daemon_ipc_posix_clear_foreign_owned_dir_for_test(void);
-bool cbm_daemon_ipc_posix_uid_map_is_single_uid_for_test(const char *uid_map, unsigned long euid);
-bool cbm_daemon_ipc_posix_ancestor_stat_ok_for_test(unsigned long owner, unsigned int mode,
-                                                    unsigned long euid, bool overflow_active,
-                                                    unsigned long overflow_uid);
-/* #1687: treat every directory as on a WSL DrvFs mount so the remedy text in
- * the private-directory refusal is testable off WSL. Diagnostic only. */
-void cbm_daemon_ipc_posix_force_wsl_drvfs_for_test(bool force);
-#if defined(__linux__)
-/* Number of REAL overflow-uid derivations so far. The value is meaningless on
- * its own; the point is that it must rise on every ancestor check, proving no
- * cache has crept back in. */
-unsigned cbm_daemon_ipc_posix_overflow_compute_count_for_test(void);
-#endif
-#endif
 
 /* Create/validate an owner-only directory and securely open one regular
  * owner-only append log within it. User-controlled path components may not be

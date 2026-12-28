@@ -1,5 +1,9 @@
 //! Rust implementations and registration for the C graph engine.
 
+// Link the native archive prepared by its build script, including hooks in tests.
+#[cfg(any(feature = "c-backend", test))]
+use mori_native_sys as _;
+
 #[cfg(unix)]
 #[path = "daemon/ipc/mod.rs"]
 pub mod ipc;
@@ -1555,6 +1559,9 @@ mod store_file_records;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/file_records_ffi.rs"]
 mod store_file_records_ffi;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "store/test_fixture.rs"]
+mod store_fixture;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/generation.rs"]
 mod store_generation;
@@ -1816,6 +1823,10 @@ mod child_process;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/server/mod.rs"]
 mod mcp_server;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "mcp/mcp_test.rs"]
+mod mcp_test;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/protocol/mod.rs"]
 mod protocol;
@@ -1823,3 +1834,7 @@ mod protocol;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/projects/mod.rs"]
 mod projects;
+
+#[cfg(all(unix, test, feature = "c-backend"))]
+#[path = "daemon/daemon_test.rs"]
+mod daemon_test;

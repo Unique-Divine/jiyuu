@@ -1038,3 +1038,11 @@ mod tests {
         assert_eq!(load(&unterminated), (false, 0, String::new()));
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "remedy_test.rs"]
+mod remedy_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "connection_test.rs"]
+mod connection_test;

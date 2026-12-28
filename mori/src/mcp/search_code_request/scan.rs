@@ -319,9 +319,8 @@ unsafe extern "C" fn cbm_mcp_search_scan_in_process(
 ///
 /// # Safety
 /// As for `cbm_mcp_search_scan_in_process`, with a terminated `out_path`.
-#[cfg(feature = "native-engine-test-seams")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_mcp_search_scan_for_test(
+#[cfg(test)]
+pub(crate) unsafe fn scan_for_test(
     server: *mut c_void,
     filelist: *const c_char,
     pattern: *const c_char,

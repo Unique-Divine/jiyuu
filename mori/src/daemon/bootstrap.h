@@ -208,17 +208,6 @@ cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute(
 
 /* Test seam for the same state machine. All callbacks are synchronous and
  * borrowed for the duration of the call. */
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Replace ONLY the production spawn while every other production operation
- * (probe, startup lock, handoff) stays real. A test forks a real
- * daemon host in place of exec'ing the product binary, so the complete
- * client/daemon rendezvous runs in one deterministic process tree (#1828). */
-typedef bool (*cbm_daemon_bootstrap_spawn_fn)(void *context,
-                                              const cbm_daemon_bootstrap_launch_spec_t *spec);
-void cbm_daemon_bootstrap_spawn_override_set_for_test(cbm_daemon_bootstrap_spawn_fn spawn,
-                                                      void *context);
-#endif
-
 cbm_daemon_bootstrap_status_t cbm_daemon_bootstrap_execute_with_ops(
     const cbm_daemon_bootstrap_config_t *config, const cbm_daemon_bootstrap_ops_t *ops,
     cbm_daemon_bootstrap_result_t *result_out);

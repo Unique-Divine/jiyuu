@@ -271,3 +271,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(unix, test, feature = "c-backend"))]
+#[path = "bootstrap_role_test.rs"]
+mod bootstrap_role_test;

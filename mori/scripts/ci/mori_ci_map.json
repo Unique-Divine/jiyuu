@@ -5,13 +5,7 @@
     "configlink",
     "cross_repo",
     "cs_lsp",
-    "daemon",
-    "daemon_application",
-    "daemon_bootstrap",
-    "daemon_frontend",
-    "daemon_ipc",
-    "daemon_runtime",
-    "daemon_version",
+    "daemon_fingerprint",
     "diagrams",
     "doc_links_md",
     "doc_links_pdf",
@@ -30,8 +24,6 @@
     "git_passes",
     "go_lsp",
     "grammar_imports",
-    "graph_buffer",
-    "httpd",
     "importance",
     "java_lsp",
     "kotlin_lsp",
@@ -41,14 +33,11 @@
     "php_lsp",
     "pipeline",
     "pipeline_frozen",
-    "project_lock",
     "py_lsp",
     "ruby_lsp",
     "rust_lsp",
     "semantic",
-    "store_graph_digest",
     "ts_lsp",
-    "ui",
     "watcher",
     "yaml"
   ],
@@ -84,26 +73,8 @@
     "mori/tests/test_cs_lsp.c": [
       "cs_lsp"
     ],
-    "mori/tests/test_daemon.c": [
-      "daemon"
-    ],
-    "mori/tests/test_daemon_application.c": [
-      "daemon_application"
-    ],
-    "mori/tests/test_daemon_bootstrap.c": [
-      "daemon_bootstrap"
-    ],
-    "mori/tests/test_daemon_frontend.c": [
-      "daemon_frontend"
-    ],
-    "mori/tests/test_daemon_ipc.c": [
-      "daemon_ipc"
-    ],
-    "mori/tests/test_daemon_runtime.c": [
-      "daemon_runtime"
-    ],
-    "mori/tests/test_daemon_version.c": [
-      "daemon_version"
+    "mori/tests/test_daemon_fingerprint.c": [
+      "daemon_fingerprint"
     ],
     "mori/tests/test_diagrams.c": [
       "diagrams"
@@ -166,12 +137,6 @@
     "mori/tests/test_grammar_regression.c": [
       "lang_contract"
     ],
-    "mori/tests/test_graph_buffer.c": [
-      "graph_buffer"
-    ],
-    "mori/tests/test_httpd.c": [
-      "httpd"
-    ],
     "mori/tests/test_importance.c": [
       "importance"
     ],
@@ -199,9 +164,6 @@
     "mori/tests/test_pipeline_frozen.c": [
       "pipeline_frozen"
     ],
-    "mori/tests/test_project_lock.c": [
-      "project_lock"
-    ],
     "mori/tests/test_py_lsp.c": [
       "py_lsp"
     ],
@@ -214,14 +176,8 @@
     "mori/tests/test_semantic.c": [
       "semantic"
     ],
-    "mori/tests/test_store_graph_digest.c": [
-      "store_graph_digest"
-    ],
     "mori/tests/test_ts_lsp.c": [
       "ts_lsp"
-    ],
-    "mori/tests/test_ui.c": [
-      "ui"
     ],
     "mori/tests/test_watcher.c": [
       "watcher"

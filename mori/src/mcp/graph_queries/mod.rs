@@ -9,6 +9,8 @@ mod output;
 mod query;
 mod schema;
 mod search;
+#[cfg(test)]
+pub(crate) use search::semantic_paging_for_test;
 
 pub(crate) use output::lines;
 

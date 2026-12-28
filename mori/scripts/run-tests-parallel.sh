@@ -210,14 +210,14 @@ fi
 
 # Deal the known-heavy suites round-robin FIRST so no shard receives a
 # second heavy suite before every shard holds one — shard wall time is
-# bounded by its heaviest member, and naive modulo can stack store_arch and
-# daemon_runtime (the two slowest sanitized suites) onto one job.
+# bounded by its heaviest member, and naive modulo can stack incremental and
+# daemon_fingerprint onto one job.
 shard_filter() {
     awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '
         BEGIN {
-            nh = split("store_arch daemon_runtime incremental extraction " \
-                       "watcher daemon_ipc subprocess httpd py_lsp_stress " \
-                       "grammar_regression mcp daemon_frontend pipeline", h, " ")
+            nh = split("daemon_fingerprint incremental extraction " \
+                       "watcher subprocess py_lsp_stress " \
+                       "grammar_regression pipeline", h, " ")
         }
         { present[$0] = NR; lines[NR] = $0 }
         END {
@@ -243,14 +243,12 @@ shard_filter() {
 # when co-STARTED with a large wave on Apple Silicon (2s staggered vs ~230s
 # simultaneous — a local scheduler/zone quirk, not contention: job count
 # does not change it). Staggered in the tail they cost seconds.
-# Each runner has a private home and daemon runtime. On Linux only
-# daemon_application failed its reverse probes under parallel load.
 # Keep the existing quiet runs on macOS (worker readiness deadlines)
 # and Windows (extraction's scaling ratio fails under contention).
-TAIL_EXCL="daemon_application"
-TAIL_FLEX="watcher httpd ui"
+TAIL_EXCL=""
+TAIL_FLEX="watcher"
 if [ "$(uname -s)" != Linux ]; then
-    TAIL_EXCL="$TAIL_EXCL mcp index_supervisor daemon_runtime daemon_frontend daemon_bootstrap daemon_ipc extraction"
+    TAIL_EXCL="daemon_fingerprint extraction"
 elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
     # Use available Linux candidate workers for the flexible suites.
     # Keep the cross-machine shard manifest and the full harness unchanged.
@@ -326,8 +324,8 @@ trap 'collect_failed_suite_logs "$LOGDIR" "$RESULTS_FILE" "$SHARD_EXPECT"' EXIT
 
 # Per-suite wall-clock ceilings make a wedged child fail loudly. The
 # `incremental` suite legitimately re-indexes large fixtures (minutes), while
-# `daemon_runtime` measures ~610s solo on arm64 under ASan; those and
-# `store_arch` receive the wider ceiling. Process ownership and result
+# process image hashing can be slow under ASan on arm64. Both
+# receive the wider ceiling. Process ownership and result
 # accounting live in one Python parent — no exported MSYS bash worker remains
 # between a completed native child and its durable result line.
 run_wave() {

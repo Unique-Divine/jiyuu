@@ -205,7 +205,6 @@ type Evaluate = unsafe extern "C" fn(
     *const Sink,
 ) -> c_int;
 
-// Keep in sync with the graph query ABI assertions in tests/test_mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{offset_of, size_of};

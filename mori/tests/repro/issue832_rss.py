@@ -22,7 +22,7 @@ path (default) is the fix: each child returns 100% of its RSS on exit, so the
 long-lived parent stays ~FLAT. The auto-index (mcp.c) and watcher re-index
 (main.c) paths now route through that same supervised subprocess, so they inherit
 this flat profile; the deterministic routing proof is the GATING guard
-tests/test_mcp.c::index_bg_paths_route_through_supervisor_issue832.
+mcp_test::index_host_test::background.
 
 Inherently noisy (allocator/OS dependent) -> thresholds are generous and this is
 NOT wired into `make test` / `ci-ok`. Run manually:

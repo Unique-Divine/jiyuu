@@ -1,8 +1,5 @@
-//! Time limits that the C tests can change, and points where they can pause.
+//! Test time limits and synchronization points.
 //! Release builds use the constants and compile the rest to nothing.
-
-#[cfg(feature = "native-engine-test-seams")]
-pub use testing::*;
 
 /// How long a disconnecting worker waits for its request to notice
 /// cancellation. session_cancel has already run, so this only has to cover a
@@ -25,135 +22,73 @@ pub enum HelloPoint {
     DaemonRejected = 3,
 }
 
-#[cfg(not(feature = "native-engine-test-seams"))]
-mod release {
-    use std::ffi::CStr;
+#[cfg(test)]
+pub(super) static LINGER_MS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(EPHEMERAL_LINGER_MS);
 
-    use super::HelloPoint;
-
-    pub fn hello_point(_point: HelloPoint) {}
-
-    pub fn abandoned_request_join_timeout_ms() -> u32 {
-        super::ABANDONED_REQUEST_JOIN_TIMEOUT_MS
+pub fn ephemeral_linger_ms() -> u32 {
+    #[cfg(test)]
+    {
+        LINGER_MS.load(std::sync::atomic::Ordering::SeqCst)
     }
-
-    pub fn ephemeral_linger_ms() -> u32 {
-        super::EPHEMERAL_LINGER_MS
-    }
-
-    pub fn first_frame_timeout_ms(request_timeout_ms: u32) -> u32 {
-        request_timeout_ms
-    }
-
-    pub fn reject_drain_timeout_ms() -> u32 {
-        super::REJECT_DRAIN_TIMEOUT_MS
-    }
-
-    pub fn containment_hook(_component: &CStr) -> bool {
-        false
+    #[cfg(not(test))]
+    {
+        EPHEMERAL_LINGER_MS
     }
 }
-#[cfg(not(feature = "native-engine-test-seams"))]
-pub use release::*;
 
-#[cfg(feature = "native-engine-test-seams")]
-mod testing {
-    use std::ffi::{CStr, c_char};
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+#[cfg(test)]
+pub(super) static HELLO_HOOK: std::sync::OnceLock<fn(HelloPoint)> =
+    std::sync::OnceLock::new();
+#[cfg(test)]
+pub(super) static HOLD_PEERS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
-    use super::super::native::{WAIT_FOREVER, lock};
-    use super::HelloPoint;
-
-    type HelloHook = unsafe extern "C" fn(u32);
-    type ContainmentHook = unsafe extern "C" fn(*const c_char);
-
-    static HELLO_HOOK: Mutex<Option<HelloHook>> = Mutex::new(None);
-    static CONTAINMENT_HOOK: Mutex<Option<ContainmentHook>> = Mutex::new(None);
-    /// Zero keeps the release limit.
-    static JOIN_TIMEOUT_MS: AtomicU32 = AtomicU32::new(0);
-    /// u32::MAX keeps the release limit, and zero expires at once.
-    static LINGER_MS: AtomicU32 = AtomicU32::new(u32::MAX);
-    static HOLD_PEER_WAITS: AtomicBool = AtomicBool::new(false);
-
-    pub fn hello_point(point: HelloPoint) {
-        let hook = *lock(&HELLO_HOOK);
-        if let Some(hook) = hook {
-            // SAFETY: The test keeps the hook valid until it removes it.
-            unsafe { hook(point as u32) };
-        }
+pub fn hello_point(_point: HelloPoint) {
+    #[cfg(test)]
+    if let Some(hook) = HELLO_HOOK.get() {
+        hook(_point);
     }
+}
 
-    pub fn abandoned_request_join_timeout_ms() -> u32 {
-        match JOIN_TIMEOUT_MS.load(SeqCst) {
-            0 => super::ABANDONED_REQUEST_JOIN_TIMEOUT_MS,
-            timeout_ms => timeout_ms,
-        }
+fn peer_timeout(ms: u32) -> u32 {
+    #[cfg(test)]
+    if HOLD_PEERS.load(std::sync::atomic::Ordering::SeqCst) {
+        return super::native::WAIT_FOREVER;
     }
+    ms
+}
 
-    pub fn ephemeral_linger_ms() -> u32 {
-        match LINGER_MS.load(SeqCst) {
-            u32::MAX => super::EPHEMERAL_LINGER_MS,
-            timeout_ms => timeout_ms,
-        }
-    }
+pub fn first_frame_timeout_ms(request_timeout_ms: u32) -> u32 {
+    peer_timeout(request_timeout_ms)
+}
+pub fn reject_drain_timeout_ms() -> u32 {
+    peer_timeout(REJECT_DRAIN_TIMEOUT_MS)
+}
 
-    pub fn first_frame_timeout_ms(request_timeout_ms: u32) -> u32 {
-        if HOLD_PEER_WAITS.load(SeqCst) {
-            WAIT_FOREVER
-        } else {
-            request_timeout_ms
-        }
-    }
+#[cfg(test)]
+pub(super) static JOIN_TIMEOUT_MS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(ABANDONED_REQUEST_JOIN_TIMEOUT_MS);
+#[cfg(test)]
+pub(super) static CONTAINMENT_HOOK: std::sync::OnceLock<fn(&std::ffi::CStr)> =
+    std::sync::OnceLock::new();
 
-    pub fn reject_drain_timeout_ms() -> u32 {
-        if HOLD_PEER_WAITS.load(SeqCst) {
-            WAIT_FOREVER
-        } else {
-            super::REJECT_DRAIN_TIMEOUT_MS
-        }
+pub fn abandoned_request_join_timeout_ms() -> u32 {
+    #[cfg(test)]
+    {
+        JOIN_TIMEOUT_MS.load(std::sync::atomic::Ordering::SeqCst)
     }
+    #[cfg(not(test))]
+    {
+        ABANDONED_REQUEST_JOIN_TIMEOUT_MS
+    }
+}
 
-    /// Reports a stuck request to the test instead of ending the process.
-    pub fn containment_hook(component: &CStr) -> bool {
-        let hook = *lock(&CONTAINMENT_HOOK);
-        if let Some(hook) = hook {
-            // SAFETY: As in hello_point().
-            unsafe { hook(component.as_ptr()) };
-        }
-        hook.is_some()
+pub fn containment_hook(_component: &std::ffi::CStr) -> bool {
+    #[cfg(test)]
+    if let Some(hook) = CONTAINMENT_HOOK.get() {
+        hook(_component);
+        return true;
     }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_set_hello_hook_for_testing(
-        hook: Option<HelloHook>,
-    ) {
-        *lock(&HELLO_HOOK) = hook;
-    }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_set_containment_hook_for_testing(
-        hook: Option<ContainmentHook>,
-    ) {
-        *lock(&CONTAINMENT_HOOK) = hook;
-    }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_set_abandoned_request_join_timeout_for_testing(
-        timeout_ms: u32,
-    ) {
-        JOIN_TIMEOUT_MS.store(timeout_ms, SeqCst);
-    }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_service_set_ephemeral_linger_timeout_for_testing(
-        timeout_ms: u32,
-    ) {
-        LINGER_MS.store(timeout_ms, SeqCst);
-    }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_runtime_hold_peer_waits_for_testing(hold: bool) {
-        HOLD_PEER_WAITS.store(hold, SeqCst);
-    }
+    false
 }

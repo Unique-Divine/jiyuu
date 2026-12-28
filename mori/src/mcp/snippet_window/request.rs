@@ -74,12 +74,12 @@ impl Capture {
                 &mut read,
             ))
         };
-        #[cfg(feature = "native-engine-test-seams")]
+        #[cfg(test)]
         // SAFETY: The server is live, and the hook borrows the path.
         unsafe {
             cbm_mcp_run_snippet_capture_test_hook(request.server(), c_str(path));
         }
-        #[cfg(not(feature = "native-engine-test-seams"))]
+        #[cfg(not(test))]
         let _ = request;
         let current = matches!(freshness, Some(f) if f == c"metadata_match" || f == c"content_match");
         Self {
@@ -335,7 +335,7 @@ unsafe extern "C" {
         captured: *mut TreeBuffer,
         captured_ok: *mut bool,
     ) -> *const c_char;
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     fn cbm_mcp_run_snippet_capture_test_hook(
         server: *mut c_void,
         path: *const c_char,

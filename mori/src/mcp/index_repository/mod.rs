@@ -11,6 +11,8 @@ pub(crate) mod native;
 mod owner;
 mod report;
 mod supervise;
+#[cfg(test)]
+pub(crate) use supervise::{no_response, restart_cap};
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 

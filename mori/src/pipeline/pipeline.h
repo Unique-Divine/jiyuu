@@ -96,11 +96,6 @@ int cbm_pipeline_worker_count(const cbm_pipeline_t *p);
  * automatic refresh keeps the parallel route. */
 int cbm_pipeline_background_worker_width(int foreground, int headroom);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-void cbm_pipeline_worker_count_test_reset(void);
-int cbm_pipeline_worker_count_test_last(void);
-#endif
-
 /* Snapshot of the artifact export failure of the last cbm_pipeline_run, or ""
  * when the run succeeded / did not reach post-publish export. Used to
  * truthfully attribute a failed run to the persistence export (#1665) instead

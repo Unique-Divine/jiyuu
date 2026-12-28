@@ -233,7 +233,7 @@ unsafe extern "C" {
         output_path: *mut c_char,
         result: *mut ProcessResult,
     ) -> c_int;
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     fn cbm_mcp_run_snapshot_read_test_hook(
         server: *mut c_void,
         path: Text,
@@ -297,31 +297,12 @@ unsafe extern "C" fn cbm_detect_seed_is_test(node: *const Node) -> bool {
     is_test(unsafe { &*node })
 }
 
-pub(super) fn in_hunks(node: &Node, hunks: &[ChangedHunk], file: &CStr) -> bool {
+pub(crate) fn in_hunks(node: &Node, hunks: &[ChangedHunk], file: &CStr) -> bool {
     hunks.iter().any(|hunk| {
         node.start_line <= hunk.end_line
             && node.end_line >= hunk.start_line
             && CStr::from_bytes_until_nul(&hunk.path) == Ok(file)
     })
-}
-
-// Existing native tests call the same predicate as production.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_detect_node_in_hunks(
-    node: *const Node,
-    hunks: *const ChangedHunk,
-    hunk_count: c_int,
-    file: Text,
-) -> bool {
-    if hunk_count <= 0 {
-        return false;
-    }
-    // SAFETY: C passes a live node, hunk array and terminated path.
-    in_hunks(
-        unsafe { &*node },
-        unsafe { view(hunks, hunk_count as usize) },
-        unsafe { CStr::from_ptr(file) },
-    )
 }
 
 /// The generation of the graph, or `None` when its metadata is damaged.
@@ -524,13 +505,13 @@ pub(super) fn metadata(path: &CStr) -> Metadata {
 }
 
 /// Tests can refuse to open a changed file.
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 pub(super) fn may_read(request: &Request<'_>, path: &CStr) -> bool {
     // SAFETY: C passes the terminated path to the server's hook.
     unsafe { cbm_mcp_run_snapshot_read_test_hook(request.server(), c_str(path)) }
 }
 
-#[cfg(not(feature = "native-engine-test-seams"))]
+#[cfg(not(test))]
 pub(super) fn may_read(_: &Request<'_>, _: &CStr) -> bool {
     true
 }

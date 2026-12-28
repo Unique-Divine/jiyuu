@@ -41,29 +41,9 @@ pub(super) use async_hint;
 /// Temporary files and worker starts are one at a time.
 static TEMPORARY_FILES: Mutex<()> = Mutex::new(());
 
-static FAIL_NEXT_THREAD: AtomicBool = AtomicBool::new(false);
-static HOLD_BEFORE_START: AtomicBool = AtomicBool::new(false);
-static BACKGROUND_INITIALIZES: AtomicI32 = AtomicI32::new(0);
-
-/// Make the next job thread fail to start, for tests.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_fail_next_job_thread_start_for_test() {
-    FAIL_NEXT_THREAD.store(true, Ordering::Release);
-}
-
-/// Park new job threads before their first check for cancellation, so a test
-/// can cancel a job before its worker starts.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_hold_job_before_start_for_test(hold: bool) {
-    HOLD_BEFORE_START.store(hold, Ordering::Release);
-}
-
-/// Completed background initializations. A client can read its `initialize`
-/// reply before that work ends, so a test waits for this count to change.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_background_initializes_for_test() -> c_int {
-    BACKGROUND_INITIALIZES.load(Ordering::Acquire)
-}
+pub(super) static FAIL_NEXT_THREAD: AtomicBool = AtomicBool::new(false);
+pub(super) static HOLD_BEFORE_START: AtomicBool = AtomicBool::new(false);
+pub(super) static BACKGROUND_INITIALIZES: AtomicI32 = AtomicI32::new(0);
 
 /// Why a request got no job.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -365,19 +345,6 @@ fn same_args(left: &CStr, right: &CStr) -> bool {
     same_index_request(left.to_bytes(), right.to_bytes(), |path| {
         normalize_separators(path.as_bytes())
     })
-}
-
-/// The job registry's equality of index arguments, for tests.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_application_index_args_equal_for_test(
-    left: *const std::ffi::c_char,
-    right: *const std::ffi::c_char,
-) -> bool {
-    // SAFETY: the test lends null or live strings.
-    match unsafe { (borrow(left), borrow(right)) } {
-        (Some(left), Some(right)) => same_args(left, right),
-        _ => false,
-    }
 }
 
 unsafe extern "C" fn job_thread(start: *mut c_void) -> *mut c_void {
@@ -1086,3 +1053,7 @@ impl job_recovery::Recovery for Recovery<'_, '_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "args_test.rs"]
+mod args_test;

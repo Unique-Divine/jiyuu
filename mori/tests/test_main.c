@@ -9,22 +9,15 @@ int tf_fail_count = 0;
 int tf_skip_count = 0;
 int tf_deselected_count = 0;
 
-#include "mcp_test_api.h"
 #include "test_framework.h"
 #include "test_helpers.h"
-#include "test_daemon_runtime_contract.h"
 #include "foundation/compat.h"         /* cbm_setenv — #845 supervisor kill switch */
-#include "foundation/compat_fs.h"      /* cbm_fopen — worker response file */
-#include "foundation/constants.h"      /* CBM_SZ_4K — forced stderr buffer */
-#include "foundation/log.h"            /* crash-durable worker log probe */
-#include "foundation/mem.h"            /* cbm_mem_init — worker budget */
-#include "foundation/log.h"            /* worker liveness heartbeat probe */
+#include "foundation/compat_fs.h"      /* cbm_fopen — runner files */
+#include "foundation/constants.h"      /* CBM_SZ_4K — runner paths */
 #include "foundation/platform.h"       /* cbm_file_exists — blocking-git marker */
 #include "foundation/test_selection.h" /* shared executable selection token bound */
 #include "daemon/bootstrap.h"          /* runner rendezvous isolation */
-#include "daemon/runtime.h"            /* bounded worker response probe */
 #include "daemon/ipc.h"                /* endpoints for the runner probes */
-#include "ui/http_server.h"            /* deleted-self executable probe */
 #include "result_spill.h"              /* pinned free disk: spill verdicts ignore the host disk */
 #include <sqlite3.h>
 #include <ctype.h>
@@ -34,6 +27,33 @@ int tf_deselected_count = 0;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "foundation/mem_core.h"
+#include <store/store.h>
+
+/* The Rust preview uses these budgets and allocates results in STORE. */
+_Static_assert(CBM_MEM_CLASS_STORE == 10, "Rust doc-link preview allocator class");
+_Static_assert(CBM_DOC_LINK_PREVIEW_ROWS == 50 && CBM_DOC_LINK_PREVIEW_LONG_BYTES == 1024 &&
+                   CBM_DOC_LINK_PREVIEW_SHORT_BYTES == 128 && CBM_DOC_LINK_PREVIEW_LOOKAHEAD == 3,
+               "Rust doc-link preview limits");
+
+/* Keep these in sync with the preview ABI assertions in doc_links_preview.rs. */
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(cbm_doc_link_preview_text_t) == 24 &&
+                   _Alignof(cbm_doc_link_preview_text_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, text) == 0 &&
+                   offsetof(cbm_doc_link_preview_text_t, length) == 8 &&
+                   offsetof(cbm_doc_link_preview_text_t, original_bytes) == 16,
+               "Rust doc-link preview text layout");
+_Static_assert(sizeof(cbm_doc_link_preview_row_t) == 104 &&
+                   _Alignof(cbm_doc_link_preview_row_t) == 8 &&
+                   offsetof(cbm_doc_link_preview_row_t, rel_path) == 0 &&
+                   offsetof(cbm_doc_link_preview_row_t, line) == 24 &&
+                   offsetof(cbm_doc_link_preview_row_t, syntax) == 32 &&
+                   offsetof(cbm_doc_link_preview_row_t, raw) == 56 &&
+                   offsetof(cbm_doc_link_preview_row_t, reason) == 80,
+               "Rust doc-link preview row layout");
+#endif
+
 #include <signal.h>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -58,7 +78,7 @@ int tf_deselected_count = 0;
 #endif
 #endif
 
-/* daemon_runtime places an exact copy of this runner at a private PATH entry
+/* test_watcher places an exact copy of this runner at a private PATH entry
  * named git/git.exe. Only that copied basename plus this private marker opt in
  * to the probe, so an inherited environment value cannot turn the ordinary
  * test runner into a blocking process. The first invocation publishes its PID
@@ -361,199 +381,6 @@ SUITE(runner_isolation) {
 #endif
 }
 
-/* Fast real-process probes for the async index-supervisor contract. They run
- * only in a child admitted by the exact build-bound worker grammar. */
-static void tf_index_worker_probe(const char *args_json, const char *response_out) {
-    if (!args_json || !strstr(args_json, "\"__cbm_test_worker\"")) {
-        return;
-    }
-    if (strstr(args_json, "\"truncated\"")) {
-        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
-        if (!response) {
-            _Exit(1);
-        }
-        (void)fputs("{\"content\":[", response);
-        (void)fclose(response);
-        (void)fprintf(stderr, "truncated worker reply probe\n");
-        _Exit(0);
-    }
-    if (strstr(args_json, "\"clean\"")) {
-        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
-        if (response) {
-            (void)fputs("{\"content\":[{\"type\":\"text\",\"text\":\"clean\"}],\"isError\":false}",
-                        response);
-            (void)fclose(response);
-        }
-        (void)fprintf(stderr, "async worker clean probe\n");
-        fflush(NULL);
-        _Exit(response ? 0 : 1);
-    }
-    if (strstr(args_json, "\"heartbeat\"")) {
-        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
-        if (response) {
-            (void)fputs(
-                "{\"content\":[{\"type\":\"text\",\"text\":\"heartbeat\"}],\"isError\":false}",
-                response);
-            (void)fclose(response);
-        }
-        cbm_log_info("pipeline.discover", "files", "1");
-        (void)fprintf(stderr, "async worker heartbeat probe ready\n");
-        fflush(NULL);
-        _Exit(response ? 0 : 1);
-    }
-    if (strstr(args_json, "\"silent-exit\"")) {
-        /* #1300: reach a phase, then exit 0 without writing the response. The
-         * trailing plain-text line must not be mistaken for a phase. */
-        cbm_log_info("incremental.edge_snapshot", "captured", "3");
-        (void)fprintf(stderr, "async worker silent-exit probe\n");
-        fflush(NULL);
-        _Exit(0);
-    }
-    if (strstr(args_json, "\"crash\"")) {
-        (void)fprintf(stderr, "async worker crash probe\n");
-        fflush(NULL);
-        abort();
-    }
-    if (strstr(args_json, "\"buffered-kill\"")) {
-        /* The 0-byte-worker-log repro. tf_maybe_run_index_worker has already
-         * put stderr into the FULL buffering a redirected stderr gets from the
-         * Windows CRT (see there), so this line only reaches the log if the
-         * production worker-log entry made the stream crash-durable.
-         *
-         * Then die the way the reports die. NOT abort(): Darwin's abort() runs
-         * the stdio cleanup handler, so it flushes the very buffer this probe
-         * exists to strand — under abort the reverted build still produced a
-         * populated log and the repro was silently toothless. SIGKILL cannot be
-         * caught, blocked or handled, so no cleanup of any kind runs. It is
-         * also literally #1070's death (`signal=9`) and how #1130's hung worker
-         * is terminated. */
-        cbm_log_info("index.worker.buffered_kill_probe", "phase", "before_kill");
-#ifdef _WIN32
-        TerminateProcess(GetCurrentProcess(), 9);
-#else
-        (void)raise(SIGKILL);
-#endif
-        _Exit(2); /* unreachable: neither primitive returns */
-    }
-    if (strstr(args_json, "\"oversize\"")) {
-        FILE *response = response_out ? cbm_fopen(response_out, "wb") : NULL;
-        bool written = false;
-        if (response) {
-            written =
-                fseek(response, (long)CBM_DAEMON_RUNTIME_APPLICATION_PAYLOAD_MAX, SEEK_SET) == 0 &&
-                fputc('x', response) != EOF;
-            written = fclose(response) == 0 && written;
-        }
-        (void)fprintf(stderr, "async worker oversized response probe\n");
-        fflush(NULL);
-        _Exit(written ? 0 : 1);
-    }
-    if (strstr(args_json, "\"hang-tree\"")) {
-        (void)signal(SIGTERM, SIG_IGN);
-        long descendant = 0;
-#ifndef _WIN32
-        pid_t child = fork();
-        if (child == 0) {
-            for (;;) {
-                cbm_usleep(100000);
-            }
-        }
-        if (child > 0) {
-            descendant = (long)child;
-        }
-#endif
-        const char *marker = getenv("CBM_INDEX_MARKER_FILE");
-        FILE *ready = marker ? cbm_fopen(marker, "wb") : NULL;
-        if (ready) {
-            (void)fprintf(
-                ready,
-                "single=%s\nmarker=%s\nquarantine=%s\nbudget=%zu\ndescendant=%ld\nfence=%s\n",
-                getenv("CBM_INDEX_SINGLE_THREAD") ? getenv("CBM_INDEX_SINGLE_THREAD") : "", marker,
-                getenv("CBM_INDEX_QUARANTINE_FILE") ? getenv("CBM_INDEX_QUARANTINE_FILE") : "",
-                cbm_mem_budget(), descendant,
-                cbm_index_worker_publish_fence() ? cbm_index_worker_publish_fence() : "");
-            (void)fclose(ready);
-        }
-        (void)fprintf(stderr, "async worker hang-tree probe\n");
-        fflush(NULL);
-        for (;;) {
-            cbm_usleep(100000);
-        }
-    }
-}
-
-/* #832 guard support: when the index supervisor spawns THIS binary with the
- * exact build-bound worker grammar produced by cbm_index_worker_start(), act
- * as a faithful in-process index worker instead of re-running the test suites.
- * This lets the deterministic
- * gating guard (test_mcp.c) spawn a REAL worker child that indexes the fixture and
- * writes its response back, using only public APIs — no production test seam.
- * Returns an exit code (>=0) when it handled a worker invocation, else -1. */
-static int tf_maybe_run_index_worker(int argc, char **argv) {
-    cbm_index_worker_invocation_t invocation;
-    cbm_index_worker_argv_status_t status =
-        cbm_index_worker_parse_process_argv(argc, argv, &invocation);
-    if (status == CBM_INDEX_WORKER_ARGV_NOT_WORKER) {
-        return -1;
-    }
-    if (status != CBM_INDEX_WORKER_ARGV_VALID) {
-        (void)fprintf(stderr, "CBM test index worker could not start: %s\n",
-                      cbm_index_worker_argv_status_message(status));
-        return 1;
-    }
-
-    /* WHY force full buffering: on POSIX stderr is unbuffered by default, so the
-     * 0-byte worker log of #1070/#1130/#1132/#1133/#1145/#1450 is invisible on
-     * two thirds of the ladder — the Windows CRT is what gives a redirected
-     * stderr FULL buffering. Starting the probe from the Windows default makes
-     * the crash-durability contract testable identically on every OS we own,
-     * instead of a Windows-only claim nobody can run locally. Scoped to the one
-     * probe that asserts it, and set before the production entry below, which is
-     * the code under test. */
-    static char tf_worker_forced_buffer[CBM_SZ_4K];
-    if (invocation.args_json && strstr(invocation.args_json, "\"buffered-kill\"")) {
-        (void)setvbuf(stderr, tf_worker_forced_buffer, _IOFBF, sizeof(tf_worker_forced_buffer));
-    }
-    /* Mirror the production worker entry (run_cli's caller in main.c): the log
-     * header is the first thing a worker records. */
-    char *worker_repo_path = cbm_mcp_get_string_arg(invocation.args_json, "repo_path");
-    cbm_index_worker_log_begin(invocation.args_json, worker_repo_path);
-    free(worker_repo_path);
-    cbm_index_set_worker_role_options(true, invocation.response_out, invocation.single_thread,
-                                      invocation.marker_file, invocation.quarantine_file,
-                                      invocation.memory_budget_bytes);
-    cbm_index_set_worker_publish_fence(invocation.publish_fence_file);
-    cbm_mem_init_with_cap(0.5, invocation.memory_budget_bytes);
-    cbm_log_init_for_process(false, true);
-    tf_index_worker_probe(invocation.args_json, invocation.response_out);
-    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
-    if (!srv) {
-        return 1;
-    }
-    char *result = cbm_mcp_handle_tool(srv, "index_repository", invocation.args_json);
-    if (result) {
-        const char *ro = cbm_index_worker_response_out();
-        if (ro) {
-            FILE *rf = cbm_fopen(ro, "wb");
-            if (rf) {
-                (void)fputs(result, rf);
-                (void)fclose(rf);
-            }
-        }
-    }
-    /* Faithful worker exit: mirror run_cli's supervised-worker fast path.
-     * The worker-role pipeline deliberately skips its teardown (the OS
-     * reclaims everything wholesale on process death), so a normal return
-     * through main() lets LeakSanitizer run at exit, report the
-     * intentionally-unfreed pipeline, and force exit code 1 — the
-     * supervisor then reads a HEALTHY index as worker_failed (the
-     * Linux-only IDX832 red: LSan is active in Linux gcc ASan builds,
-     * absent on macOS/Windows). _Exit skips atexit/LSan by design,
-     * exactly like the production worker in run_cli. */
-    fflush(NULL);
-    _Exit(result ? 0 : 1);
-}
-
 /* #798 follow-up: socket-isolation probe. The parent test
  * (popen_isolates_listening_socket, test_security.c) spawns THIS binary through
  * cbm_popen — the same cmd.exe-grandchild path git takes — passing the numeric
@@ -602,128 +429,6 @@ static int tf_maybe_run_runtime_image_holder(int argc, char **argv) {
     return count == 0 ? 0 : 25;
 }
 
-/* Real copied-image HELLO probe used by daemon_runtime. Keeping this in the
- * test runner avoids any production-only test hook: the daemon authenticates
- * and fingerprints an ordinary, separately executed process image. */
-static int tf_maybe_run_runtime_hello_client(int argc, char **argv) {
-    if (argc != 6 || strcmp(argv[1], "__cbm_runtime_hello_client") != 0) {
-        return -1;
-    }
-    cbm_daemon_ipc_endpoint_t *endpoint = cbm_daemon_ipc_endpoint_new(argv[3], argv[2]);
-    cbm_daemon_build_identity_t identity = {
-        .semantic_version = argv[4],
-        .build_fingerprint = argv[5],
-        .protocol_abi = 3, /* the daemon_runtime fixtures' */
-    };
-    cbm_daemon_runtime_connect_result_t result;
-    memset(&result, 0, sizeof(result));
-    cbm_daemon_runtime_client_t *client =
-        endpoint ? cbm_daemon_runtime_client_connect(endpoint, &identity,
-                                                     TF_RUNTIME_IMAGE_EXCHANGE_TIMEOUT_MS, &result)
-                 : NULL;
-    bool accepted = client && result.status == CBM_DAEMON_RUNTIME_CONNECT_ACCEPTED &&
-                    result.hello_status == CBM_DAEMON_HELLO_COMPATIBLE;
-    bool closed =
-        !client || cbm_daemon_runtime_client_close(client, TF_RUNTIME_IMAGE_EXCHANGE_TIMEOUT_MS);
-    cbm_daemon_ipc_endpoint_free(endpoint);
-    if (!accepted) {
-        return 26;
-    }
-    return closed ? 0 : 27;
-}
-
-/* Real copied-image activation probe. The daemon must accept it although
- * the executing copy is another build. */
-static int tf_maybe_run_runtime_activation_client(int argc, char **argv) {
-    if (argc != 7 || strcmp(argv[1], "__cbm_runtime_activation_client") != 0) {
-        return -1;
-    }
-    char *action_end = NULL;
-    unsigned long action_value = strtoul(argv[6], &action_end, 10);
-    bool action_valid = action_end != argv[6] && *action_end == '\0' &&
-                        action_value >= (unsigned long)CBM_DAEMON_RUNTIME_ACTIVATION_INSTALL &&
-                        action_value <= (unsigned long)CBM_DAEMON_RUNTIME_ACTIVATION_UNINSTALL;
-    cbm_daemon_ipc_endpoint_t *endpoint =
-        action_valid ? cbm_daemon_ipc_endpoint_new(argv[3], argv[2]) : NULL;
-    cbm_daemon_build_identity_t identity = {
-        .semantic_version = argv[4],
-        .build_fingerprint = argv[5],
-        .protocol_abi = 3, /* the daemon_runtime fixtures' */
-    };
-    cbm_daemon_runtime_activation_result_t result;
-    memset(&result, 0, sizeof(result));
-    bool exchanged =
-        endpoint && cbm_daemon_runtime_request_activation_shutdown(
-                        endpoint, &identity, (cbm_daemon_runtime_activation_action_t)action_value,
-                        TF_RUNTIME_IMAGE_EXCHANGE_TIMEOUT_MS, &result);
-    cbm_daemon_ipc_endpoint_free(endpoint);
-    return exchanged && result.accepted ? 0 : 29;
-}
-
-static int tf_maybe_run_mcp_idxfailclosed_probe(int argc, char **argv) {
-#ifndef _WIN32
-    if (argc != 4 || strcmp(argv[1], "__cbm_mcp_idxfailclosed_probe") != 0) {
-        return -1;
-    }
-    extern int mcp_test_idxfailclosed_supervisor_start_check(const char *repo_dir,
-                                                             const char *cache_dir);
-    alarm(20);
-    return mcp_test_idxfailclosed_supervisor_start_check(argv[2], argv[3]);
-#else
-    (void)argc;
-    (void)argv;
-    return -1;
-#endif
-}
-
-static int tf_maybe_run_deleted_self_probe(int argc, char **argv) {
-#if defined(__linux__) || defined(__APPLE__)
-    if (argc != 5 || strcmp(argv[1], "__cbm_deleted_self_probe") != 0) {
-        return -1;
-    }
-    int ready_fd = atoi(argv[2]);
-    int continue_fd = atoi(argv[3]);
-    cbm_http_server_set_binary_path(argv[4]);
-    if (write(ready_fd, "R", 1) != 1) {
-        return 41;
-    }
-    char go = '\0';
-    if (read(continue_fd, &go, 1) != 1) {
-        return 42;
-    }
-    char resolved[1024];
-    bool ok = cbm_http_server_resolve_binary_path(NULL, resolved, sizeof(resolved));
-#if defined(__linux__)
-    /* Contract (#1204 strategy ruling): after a rename-over, the resolver
-     * hands back the /proc/self/exe magic link — the in-memory OLD build,
-     * the only spawn the worker's build-fingerprint gate accepts. First
-     * prove we really are in the deleted state, or the assertions below
-     * would pass vacuously on an intact image. */
-    char link_target[1024];
-    ssize_t n = readlink("/proc/self/exe", link_target, sizeof(link_target) - 1);
-    if (n <= 0) {
-        return 45;
-    }
-    link_target[n] = '\0';
-    if (strstr(link_target, " (deleted)") == NULL) {
-        return 46;
-    }
-    if (!ok) {
-        return 43;
-    }
-    return strcmp(resolved, "/proc/self/exe") == 0 && access(resolved, X_OK) == 0 ? 0 : 44;
-#else
-    /* macOS has no magic link: the ruling is fail-closed. Success here is
-     * the resolver REFUSING, so the supervisor logs no_self_path instead of
-     * spawning a missing or mismatched binary. */
-    return ok ? 44 : 0;
-#endif
-#else
-    (void)argc;
-    (void)argv;
-    return -1;
-#endif
-}
 
 /* ── Per-test selection: CBM_TEST_ONLY / CBM_TEST_ONLY_FILE ──────────
  * The runner accepts whole suites as `suite` and individual tests
@@ -1638,25 +1343,8 @@ extern void suite_grammar_regression(void);
 extern void suite_grammar_labels(void);
 extern void suite_grammar_imports(void);
 extern void suite_ac(void);
-extern void suite_store_nodes(void);
-extern void suite_store_edges(void);
-extern void suite_store_impact(void);
-extern void suite_store_scope(void);
-extern void suite_store_graph_digest(void);
-extern void suite_graph_mem(void);
-extern void suite_store_search(void);
 extern void suite_cypher(void);
-extern void suite_mcp(void);
-extern void suite_mcp_mutation_guard(void);
-extern void suite_index_supervisor(void);
-extern void suite_daemon(void);
-extern void suite_project_lock(void);
-extern void suite_daemon_version(void);
-extern void suite_daemon_runtime(void);
-extern void suite_daemon_application(void);
-extern void suite_daemon_frontend(void);
-extern void suite_daemon_bootstrap(void);
-extern void suite_daemon_ipc(void);
+extern void suite_daemon_fingerprint(void);
 extern void suite_language(void);
 extern void suite_userconfig(void);
 extern void suite_gitignore(void);
@@ -1673,7 +1361,6 @@ extern void tf_coverage_parent_failure_finish(void);
 extern void suite_git_context(void);
 extern void suite_git_passes(void);
 extern void suite_discover(void);
-extern void suite_graph_buffer(void);
 extern void suite_registry(void);
 extern void suite_pipeline(void);
 extern void suite_pipeline_objectscript_timeout(void);
@@ -1683,7 +1370,6 @@ extern void suite_importance(void);
 extern void suite_pipeline_semantic_manifest_repro(void);
 extern void suite_cross_repo(void);
 extern void suite_index_resilience(void);
-extern void suite_index_format(void);
 extern void suite_fqn(void);
 extern void suite_route_canon(void);
 extern void suite_path_alias(void);
@@ -1713,11 +1399,6 @@ extern void suite_java_typed_calls(void);
 extern void suite_kotlin_lsp(void);
 extern void suite_kotlin_typed_calls(void);
 extern void suite_rust_lsp(void);
-extern void suite_store_arch(void);
-extern void suite_architecture_projection(void);
-extern void suite_store_bulk(void);
-extern void suite_store_pragmas(void);
-extern void suite_store_checkpoint(void);
 extern void suite_traces(void);
 extern void suite_configlink(void);
 extern void suite_config_passes(void);
@@ -1761,8 +1442,6 @@ extern void suite_repro_runner_filter(void);
 extern void suite_call_reference_contract(void);
 extern void suite_mem(void);
 extern void suite_mem_events(void);
-extern void suite_ui(void);
-extern void suite_httpd(void);
 extern void suite_security(void);
 extern void suite_yaml(void);
 extern void suite_integration(void);
@@ -1793,7 +1472,6 @@ extern void suite_stack_overflow_a(void);
 extern void suite_stack_overflow_b(void);
 extern void suite_stack_overflow_c(void);
 extern void suite_dump_verify(void);
-extern void suite_dump_verify_io(void);
 
 /* Free the main thread's thread-local node-type bitset cache before exit so
  * LeakSanitizer (Linux x64) doesn't report it. Worker threads free their own
@@ -1986,32 +1664,6 @@ static int tf_role_build_config(int argc, char **argv) {
     return 0;
 }
 
-/* #1830 userns smoke probe -- see the test that spawns it.
- *
- * The ancestor overflow uid is derived ONCE per process (pthread_once in
- * src/daemon/ipc/private_dir.rs) from /proc/self/uid_map. That file is not immutable:
- * unshare(CLONE_NEWUSER) is exactly what changes it, and pthread_once state
- * survives fork(). A forked child therefore keeps the HOST answer and never
- * re-derives inside its new namespace, so a fork-only smoke test refuses and
- * cannot pass once anything earlier in the suite has primed the cache --
- * seven call sites do. Re-exec into this probe so the decision is made by a
- * process that STARTED inside the namespace, which is the production shape
- * the test means to cover. */
-static int tf_role_userns_secure_probe(int argc, char **argv) {
-#if defined(__linux__) && defined(CBM_ENABLE_TEST_SEAMS)
-    if (argc == 3) {
-        /* _exit, not return: this process exists to answer ONE boolean. A
-         * return runs the atexit chain, and the runner is built with
-         * -fsanitize=address, so a future leak anywhere in the prologue would
-         * exit 23 and read as a security verdict on a test that has none. */
-        _exit(cbm_daemon_ipc_private_directory_secure(argv[2]) ? 0 : 1);
-    }
-#endif
-    (void)argc;
-    (void)argv;
-    return -1;
-}
-
 /* The runner's subprocess roles: a test spawns this binary with argv[1] = the
  * literal, and main hands over to the handler at the entry's phase. A handler
  * returns the process's exit code, or -1 to let main continue.
@@ -2022,7 +1674,6 @@ typedef enum {
     TF_PHASE_GIT_CLEAN, /* after the caller's git environment is cleared */
     TF_PHASE_INSTALL,   /* installation-candidate answers */
     TF_PHASE_SEAMED,    /* after the spill and build-fingerprint pins */
-    TF_PHASE_WORKER,    /* after the fingerprint capture; the literal anywhere in argv */
     TF_PHASE_SPAWNER,   /* never dispatched: one more literal a spawner names */
 } tf_phase_t;
 
@@ -2045,37 +1696,13 @@ static const tf_role_t tf_roles[] = {
     TF_ROLE(TF_PHASE_GIT_CLEAN, "__cbm_windows_memory_limit_probe", tf_maybe_run_windows_memory_limit_probe),
     TF_ROLE(TF_PHASE_INSTALL, "--version", tf_role_version),
     TF_ROLE(TF_PHASE_INSTALL, "--build-config", tf_role_build_config),
-    TF_ROLE(TF_PHASE_SEAMED, "--userns-secure-probe", tf_role_userns_secure_probe),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_mcp_idxfailclosed_probe", tf_maybe_run_mcp_idxfailclosed_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_image_holder", tf_maybe_run_runtime_image_holder),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_hello_client", tf_maybe_run_runtime_hello_client),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_runtime_activation_client", tf_maybe_run_runtime_activation_client),
-    TF_ROLE(TF_PHASE_SEAMED, "__cbm_deleted_self_probe", tf_maybe_run_deleted_self_probe),
     TF_ROLE(TF_PHASE_SEAMED, "__cbm_sockprobe", tf_maybe_run_socket_probe),
-    /* The supervised index worker (`<self> cli --index-worker ...`): production
-     * code starts it only where a test re-enables the supervisor, which main
-     * pins off for every test process, so a spawner names one of the two. */
-    TF_ROLE(TF_PHASE_WORKER, "--index-worker", tf_maybe_run_index_worker),
-    TF_ROLE(TF_PHASE_SPAWNER, "CBM_INDEX_SUPERVISOR", tf_maybe_run_index_worker),
     /* The blocking-git probe: argv[0] (this runner copied as git) enters it, so
      * main calls it directly; a spawner sets the marker it writes. */
     TF_ROLE(TF_PHASE_SPAWNER, "CBM_TEST_RUNTIME_BLOCKING_GIT_PID_FILE", tf_maybe_run_blocking_git_probe),
 };
 // clang-format on
-
-/* Whether argv enters the role: argv[1] is its literal, or, for the index
- * worker, any argument is (its own parser refuses a misplaced flag loudly). */
-static bool tf_role_named(tf_phase_t phase, int argc, char **argv, const char *literal) {
-    if (phase != TF_PHASE_WORKER) {
-        return strcmp(argv[1], literal) == 0;
-    }
-    for (int i = 1; i < argc; i++) {
-        if (argv[i] && strcmp(argv[i], literal) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
 
 /* Hands over to the role argv names, if this phase has it: its exit code, or
  * -1 (no role here, or its handler let main continue). */
@@ -2084,7 +1711,7 @@ static int tf_role_dispatch(tf_phase_t phase, int argc, char **argv) {
         return -1;
     }
     for (size_t i = 0; i < sizeof(tf_roles) / sizeof(tf_roles[0]); i++) {
-        if (tf_roles[i].phase != phase || !tf_role_named(phase, argc, argv, tf_roles[i].literal)) {
+        if (tf_roles[i].phase != phase || strcmp(argv[1], tf_roles[i].literal) != 0) {
             continue;
         }
         int rc = tf_roles[i].run(argc, argv);
@@ -2202,23 +1829,7 @@ int main(int argc, char **argv) {
         return role_rc;
     }
 
-    /* Capture once so the parent tests and any re-exec'd worker bind to this
-     * executable image. A worker with an unavailable/mismatched identity is
-     * rejected by the exact parser below before any suite or MCP state exists. */
-    (void)cbm_index_supervisor_capture_build_fingerprint();
-
-    /* #832: if spawned as a supervised index worker, do the real work and exit
-     * before any suite runs (see tf_maybe_run_index_worker). */
-    role_rc = tf_role_dispatch(TF_PHASE_WORKER, argc, argv);
-    if (role_rc >= 0) {
-        return role_rc;
-    }
-
-    /* #845 belt-and-suspenders: this binary EMBEDS cbm_mcp_handle_tool. The
-     * supervisor gate already ignores unmarked hosts, but pin the kill switch
-     * too so even a future supervisor-marked test host can never resolve THIS
-     * binary as `<self> cli --index-worker …` and recursively re-run suites.
-     * A test that exercises the supervisor must explicitly re-enable it. */
+    /* Embedded MCP calls in index_policy must stay in process. */
     cbm_setenv("CBM_INDEX_SUPERVISOR", "0", 1);
     if (!tf_setup_cache_sentinel()) {
         fprintf(stderr, "failed to create isolated test cache and daemon runtime\n");
@@ -2304,35 +1915,14 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(grammar_imports);
 
     /* Store (M5) */
-    RUN_SELECTED_SUITE(store_nodes);
-    RUN_SELECTED_SUITE(store_edges);
-    RUN_SELECTED_SUITE(store_impact);
-    RUN_SELECTED_SUITE(store_scope);
-    RUN_SELECTED_SUITE(store_graph_digest);
-    RUN_SELECTED_SUITE(graph_mem);
-    RUN_SELECTED_SUITE(store_search);
-    RUN_SELECTED_SUITE(store_bulk);
-    RUN_SELECTED_SUITE(store_pragmas);
-    RUN_SELECTED_SUITE(store_checkpoint);
-    RUN_SELECTED_SUITE(dump_verify_io);
 
     /* Cypher (M6) */
     RUN_SELECTED_SUITE(cypher);
 
     /* MCP Server (M9) */
-    RUN_SELECTED_SUITE(mcp);
-    RUN_SELECTED_SUITE(mcp_mutation_guard);
-    RUN_SELECTED_SUITE(index_supervisor);
 
     /* Shared MCP daemon coordination + private framing */
-    RUN_SELECTED_SUITE(daemon);
-    RUN_SELECTED_SUITE(project_lock);
-    RUN_SELECTED_SUITE(daemon_version);
-    RUN_SELECTED_SUITE(daemon_runtime);
-    RUN_SELECTED_SUITE(daemon_application);
-    RUN_SELECTED_SUITE(daemon_frontend);
-    RUN_SELECTED_SUITE(daemon_bootstrap);
-    RUN_SELECTED_SUITE(daemon_ipc);
+    RUN_SELECTED_SUITE(daemon_fingerprint);
 
     /* Discover (M2) */
     RUN_SELECTED_SUITE(language);
@@ -2350,7 +1940,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(discover);
 
     /* Graph Buffer (M7) */
-    RUN_SELECTED_SUITE(graph_buffer);
 
     /* Pipeline (M8) */
     RUN_SELECTED_SUITE(registry);
@@ -2359,7 +1948,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(pipeline_conventions);
     RUN_SELECTED_SUITE(pipeline_frozen);
     RUN_SELECTED_SUITE(importance);
-    RUN_SELECTED_SUITE(index_format);
     RUN_SELECTED_SUITE(pipeline_semantic_manifest_repro);
     RUN_SELECTED_SUITE(call_reference_contract);
     RUN_SELECTED_SUITE(call_reference_language_complex_contract);
@@ -2417,8 +2005,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(java_typed_calls);
 
     /* Architecture + ADR + Louvain */
-    RUN_SELECTED_SUITE(store_arch);
-    RUN_SELECTED_SUITE(architecture_projection);
 
     /* HTTP link */
 
@@ -2468,12 +2054,6 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(slab_alloc);
     RUN_SELECTED_SUITE(mem);
     RUN_SELECTED_SUITE(mem_events);
-
-    /* UI (config, external asset pack, layout) */
-    RUN_SELECTED_SUITE(ui);
-
-    /* UI HTTP server (transport + routing) */
-    RUN_SELECTED_SUITE(httpd);
 
     /* Security defenses */
     RUN_SELECTED_SUITE(security);

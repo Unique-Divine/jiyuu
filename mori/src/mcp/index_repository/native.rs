@@ -1236,3 +1236,13 @@ unsafe extern "C" {
     ) -> CrossRepo;
     fn cbm_cross_repo_result_free(result: *mut CrossRepo);
 }
+
+#[cfg(all(test, target_pointer_width = "64"))]
+const _: () = {
+    assert!(size_of::<Policy>() == 64);
+    assert!(size_of::<CrossRepo>() == 64);
+    assert!(std::mem::offset_of!(CrossRepo, skipped) == 48);
+    assert!(size_of::<NativeSkip>() == 16);
+    assert!(size_of::<Ignored>() == 16);
+    assert!(size_of::<FileError>() == 24);
+};

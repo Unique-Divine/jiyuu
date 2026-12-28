@@ -252,7 +252,7 @@ impl<'a> Response<'a> {
         }
     }
 
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     pub fn render_fixture(mut self) -> Option<CString> {
         self.gather_directories();
         self.render(self.selection())

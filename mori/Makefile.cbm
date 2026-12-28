@@ -744,37 +744,11 @@ TEST_EXTRACTION_SRCS = \
     tests/test_grammar_imports.c \
     tests/test_ac.c
 
-TEST_STORE_SRCS = \
-    tests/test_store_nodes.c \
-    tests/test_store_edges.c \
-    tests/test_store_impact.c \
-    tests/test_store_scope.c \
-    tests/test_store_graph_digest.c \
-    tests/test_graph_mem.c \
-    tests/test_store_search.c \
-    tests/test_store_arch.c \
-    tests/test_architecture_projection.c \
-    tests/test_store_bulk.c \
-    tests/test_store_pragmas.c \
-    tests/test_store_checkpoint.c \
-    tests/test_dump_verify_io.c
-
 TEST_CYPHER_SRCS = \
     tests/test_cypher.c
 
-TEST_MCP_SRCS = \
-    tests/test_mcp.c \
-    tests/test_index_supervisor.c
-
 TEST_DAEMON_SRCS = \
-    tests/test_daemon.c \
-    tests/test_project_lock.c \
-    tests/test_daemon_version.c \
-    tests/test_daemon_runtime.c \
-    tests/test_daemon_application.c \
-    tests/test_daemon_frontend.c \
-    tests/test_daemon_bootstrap.c \
-    tests/test_daemon_ipc.c
+    tests/test_daemon_fingerprint.c
 
 TEST_DISCOVER_SRCS = \
     tests/test_language.c \
@@ -786,9 +760,7 @@ TEST_DISCOVER_SRCS = \
     tests/test_git_passes.c \
     tests/test_discover.c
 
-TEST_GRAPH_BUFFER_SRCS = tests/test_graph_buffer.c
-
-TEST_PIPELINE_SRCS = tests/test_registry.c tests/test_pipeline.c tests/test_pipeline_conventions.c tests/test_pipeline_frozen.c tests/test_importance.c tests/test_cross_repo.c tests/test_fqn.c tests/test_route_canon.c tests/test_path_alias.c tests/test_configlink.c tests/test_config_passes.c tests/test_doclinks.c tests/test_doc_mentions.c tests/test_doc_links_md.c tests/test_doc_links_pdf.c tests/test_doc_links_rst.c tests/test_doc_links_adoc.c tests/test_doc_mentions_go.c tests/test_doc_mentions_jvm.c tests/test_doc_mentions_rs.c tests/test_doc_mentions_perl.c tests/test_doc_mentions_ts.c tests/test_doc_mentions_php.c tests/test_doc_mentions_c.c tests/test_diagrams.c tests/test_enrichment.c tests/test_openapi.c tests/test_infrascan.c tests/test_worker_pool.c tests/test_parallel.c tests/test_index_resilience.c tests/test_index_format.c tests/test_call_reference_contract.c tests/repro/repro_call_scope_usages.c tests/repro/repro_call_argument_usages.c tests/repro/repro_reference_precision.c tests/repro/repro_lexical_binding_precision.c tests/repro/repro_call_argument_matrix_a.c tests/repro/repro_call_argument_matrix_b.c tests/repro/repro_call_node_behaviors.c tests/repro/repro_language_registry.c tests/repro/repro_call_node_manifest.c tests/repro/repro_lsp_ordered_signatures.c tests/repro/repro_lsp_ordered_local.c tests/repro/repro_ts_overload_return_chains.c tests/repro/repro_harness_cleanup.c tests/repro/repro_runner_filter.c
+TEST_PIPELINE_SRCS = tests/test_registry.c tests/test_pipeline.c tests/test_pipeline_conventions.c tests/test_pipeline_frozen.c tests/test_importance.c tests/test_cross_repo.c tests/test_fqn.c tests/test_route_canon.c tests/test_path_alias.c tests/test_configlink.c tests/test_config_passes.c tests/test_doclinks.c tests/test_doc_mentions.c tests/test_doc_links_md.c tests/test_doc_links_pdf.c tests/test_doc_links_rst.c tests/test_doc_links_adoc.c tests/test_doc_mentions_go.c tests/test_doc_mentions_jvm.c tests/test_doc_mentions_rs.c tests/test_doc_mentions_perl.c tests/test_doc_mentions_ts.c tests/test_doc_mentions_php.c tests/test_doc_mentions_c.c tests/test_diagrams.c tests/test_enrichment.c tests/test_openapi.c tests/test_infrascan.c tests/test_worker_pool.c tests/test_parallel.c tests/test_index_resilience.c tests/test_call_reference_contract.c tests/repro/repro_call_scope_usages.c tests/repro/repro_call_argument_usages.c tests/repro/repro_reference_precision.c tests/repro/repro_lexical_binding_precision.c tests/repro/repro_call_argument_matrix_a.c tests/repro/repro_call_argument_matrix_b.c tests/repro/repro_call_node_behaviors.c tests/repro/repro_language_registry.c tests/repro/repro_call_node_manifest.c tests/repro/repro_lsp_ordered_signatures.c tests/repro/repro_lsp_ordered_local.c tests/repro/repro_ts_overload_return_chains.c tests/repro/repro_harness_cleanup.c tests/repro/repro_runner_filter.c
 
 TEST_WATCHER_SRCS = tests/test_watcher.c tests/test_svn_state.c
 
@@ -836,8 +808,6 @@ TEST_TRACES_SRCS = tests/test_traces.c
 
 TEST_MEM_SRCS = tests/test_mem.c tests/test_mem_events.c
 
-TEST_UI_SRCS = tests/test_ui.c
-TEST_HTTPD_SRCS = tests/test_httpd.c
 
 TEST_SECURITY_SRCS = tests/test_security.c
 
@@ -927,7 +897,7 @@ TEST_REPRO_SRCS = \
     tests/repro/repro_lsp_java_cs.c \
     tests/repro/repro_lsp_kt_php_rust.c
 
-ALL_TEST_SRCS =$(TEST_FOUNDATION_SRCS) $(TEST_EXTRACTION_SRCS) $(TEST_STORE_SRCS) $(TEST_CYPHER_SRCS) $(TEST_MCP_SRCS) $(TEST_DAEMON_SRCS) $(TEST_DISCOVER_SRCS) $(TEST_GRAPH_BUFFER_SRCS) $(TEST_PIPELINE_SRCS) $(TEST_WATCHER_SRCS) $(TEST_LZ4_SRCS) $(TEST_ZSTD_SRCS) $(TEST_ARTIFACT_SRCS) $(TEST_SQLITE_WRITER_SRCS) $(TEST_GO_LSP_SRCS) $(TEST_C_LSP_SRCS) $(TEST_PHP_LSP_SRCS) $(TEST_CS_LSP_SRCS) $(TEST_CS_LSP_BENCH_SRCS) $(TEST_PERL_LSP_SRCS) $(TEST_RUBY_LSP_SRCS) $(TEST_SCOPE_SRCS) $(TEST_TYPE_REP_SRCS) $(TEST_PY_LSP_SRCS) $(TEST_PY_LSP_BENCH_SRCS) $(TEST_PY_LSP_STRESS_SRCS) $(TEST_PY_LSP_SCALE_SRCS) $(TEST_TS_LSP_SRCS) $(TEST_JAVA_LSP_SRCS) $(TEST_KOTLIN_LSP_SRCS) $(TEST_RUST_LSP_SRCS) $(TEST_TRACES_SRCS) $(TEST_MEM_SRCS) $(TEST_UI_SRCS) $(TEST_HTTPD_SRCS) $(TEST_SECURITY_SRCS) $(TEST_YAML_SRCS) $(TEST_SEMANTIC_SRCS) $(TEST_AST_PROFILE_SRCS) $(TEST_SLAB_ALLOC_SRCS) $(TEST_SIMHASH_SRCS) $(TEST_STACK_OVERFLOW_SRCS) $(TEST_INTEGRATION_SRCS)
+ALL_TEST_SRCS =$(TEST_FOUNDATION_SRCS) $(TEST_EXTRACTION_SRCS) $(TEST_CYPHER_SRCS) $(TEST_DAEMON_SRCS) $(TEST_DISCOVER_SRCS) $(TEST_PIPELINE_SRCS) $(TEST_WATCHER_SRCS) $(TEST_LZ4_SRCS) $(TEST_ZSTD_SRCS) $(TEST_ARTIFACT_SRCS) $(TEST_SQLITE_WRITER_SRCS) $(TEST_GO_LSP_SRCS) $(TEST_C_LSP_SRCS) $(TEST_PHP_LSP_SRCS) $(TEST_CS_LSP_SRCS) $(TEST_CS_LSP_BENCH_SRCS) $(TEST_PERL_LSP_SRCS) $(TEST_RUBY_LSP_SRCS) $(TEST_SCOPE_SRCS) $(TEST_TYPE_REP_SRCS) $(TEST_PY_LSP_SRCS) $(TEST_PY_LSP_BENCH_SRCS) $(TEST_PY_LSP_STRESS_SRCS) $(TEST_PY_LSP_SCALE_SRCS) $(TEST_TS_LSP_SRCS) $(TEST_JAVA_LSP_SRCS) $(TEST_KOTLIN_LSP_SRCS) $(TEST_RUST_LSP_SRCS) $(TEST_TRACES_SRCS) $(TEST_MEM_SRCS) $(TEST_SECURITY_SRCS) $(TEST_YAML_SRCS) $(TEST_SEMANTIC_SRCS) $(TEST_AST_PROFILE_SRCS) $(TEST_SLAB_ALLOC_SRCS) $(TEST_SIMHASH_SRCS) $(TEST_STACK_OVERFLOW_SRCS) $(TEST_INTEGRATION_SRCS)
 
 
 # ── Build directories ────────────────────────────────────────────
@@ -1286,35 +1256,20 @@ test-repro: $(BUILD_DIR)/test-repro-runner
 # Every threaded production surface that runs clean AND stable under TSan:
 # allocator concurrency (mem, slab_alloc), the parallel extraction worker pool
 # (parallel, worker_pool, pipeline), the filesystem watcher (watcher), the
-# embedded HTTP server (httpd), diagnostics sampling (diagnostics), the MCP
-# server + mutation guard (mcp, mcp_mutation_guard), subprocess supervision
-# (subprocess), and the runnable daemon-coordination paths (daemon,
-# daemon_application). Was `mem slab_alloc parallel` — a keyhole that ran TSan
-# over no real threaded production code.
-#
-# NO EXCLUSIONS. A sanitizer covers the complete surface or it is asserting
-# coverage it does not have. The three suites once excluded here
-# (daemon_runtime, daemon_ipc, daemon_frontend) are back:
-#   daemon_ipc, daemon_frontend — the documented test-harness race and thread
-#     leaks no longer reproduce; both run clean under TSan.
-#   daemon_runtime — did NOT deadlock as documented. It reported a REAL
-#     production data race on the log sink (plain global function pointer,
-#     written by the configuring thread, read AND CALLED by connection
-#     workers), now fixed with atomics in log.c. Excluding the suite is what
-#     had hidden it.
-TEST_TSAN_SUITES ?= mem slab_alloc parallel worker_pool watcher httpd pipeline \
-                    diagnostics mcp mcp_mutation_guard subprocess daemon daemon_application \
-                    daemon_runtime daemon_ipc daemon_frontend
+# diagnostics sampling (diagnostics),
+# subprocess supervision
+# (subprocess), process fingerprints. The other daemon
+# suites now run under nextest.
+TEST_TSAN_SUITES ?= mem slab_alloc parallel worker_pool watcher pipeline \
+                    diagnostics subprocess \
+                    daemon_fingerprint
 # halt_on_error: a race is a bug, stop at the first one.
 #
 # report_thread_leaks=0: this disables TSan's thread-HYGIENE check only —
 # RACE detection, the reason the lane exists, is completely unaffected. Some
 # daemon fixtures fork after the process has gone multi-threaded, and in the
 # forked child TSan sees the parent's finished threads as never-joined even
-# though the fixture joins them (test_daemon_frontend.c:726 joins the thread
-# reported at :698). It fires on macOS and not Linux, i.e. it tracks fork
-# semantics rather than anything about our code. The alternative was dropping
-# whole suites from the lane, which costs real race coverage; this costs none.
+# though the fixture joins them. Keep race detection enabled.
 TSAN_OPTIONS ?= halt_on_error=1:report_thread_leaks=0
 # A fixed concurrent envelope keeps TSan deterministic across developer hosts
 # and GitHub runners. Four workers still exercise real races without turning
@@ -1486,6 +1441,16 @@ LIBMORI_OBJS = $(patsubst %.c,$(LIBMORI_DIR)/%.o,$(LIBMORI_SRCS))
 LIBMORI_MAIN_OBJ = $(LIBMORI_DIR)/cbm_c_main.o
 LIBMORI_A = $(BUILD_DIR)/libmori-c.a
 
+# Recompile only the objects that own linked test hooks. Never replace a
+# production object or archive with one containing the hooks.
+ifeq ($(LINKED_TEST_HOOKS),1)
+LIBMORI_A = $(BUILD_DIR)/linked-tests/libmori-c.a
+LINKED_TEST_OBJS = $(LIBMORI_DIR)/internal/cbm/cbm.o $(LIBMORI_DIR)/src/pipeline/pipeline.o
+LIBMORI_OBJS := $(foreach o,$(LIBMORI_OBJS),$(if $(filter $(o),$(LINKED_TEST_OBJS)),$(o:.o=.test.o),$(o)))
+$(LIBMORI_DIR)/%.test.o: %.c $(BUILD_DIR)/.build-config | $(BUILD_DIR)
+	$(call prod-compile,$(CFLAGS_PROD) -DCBM_LINKED_TEST_HOOKS=1)
+endif
+
 # Publish the object last so an interrupted write cannot leave an old object
 # paired with a new include graph.
 define prod-compile
@@ -1528,6 +1493,7 @@ $(LIBMORI_DIR)/src/ui/embedded_assets.o: $(EMBED_TABLE) $(BUILD_DIR)/.build-conf
 # Invalidate warm archives when the source list drops a member. Asset names
 # carry content hashes, so a changed bundle also changes the table.
 $(LIBMORI_A): $(LIBMORI_MAIN_OBJ) $(LIBMORI_OBJS) $(OBJS_VENDORED_PROD) $(LIBMORI_EMBED_OBJS) Makefile.cbm
+	@mkdir -p $(dir $@)
 	rm -f $@ $@.tmp
 	$(AR) qc $@.tmp $(LIBMORI_MAIN_OBJ) $(LIBMORI_OBJS) $(OBJS_VENDORED_PROD) \
 		$(LIBMORI_EMBED_OBJS)

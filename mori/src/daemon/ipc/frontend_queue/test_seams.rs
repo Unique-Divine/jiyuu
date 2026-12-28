@@ -1,4 +1,4 @@
-//! Counters for the C suite. Production builds have none.
+//! Observe recovery and cancellation in isolated frontend tests.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
@@ -13,12 +13,10 @@ pub(super) fn note_replay(timeout_ms: u32) {
     REPLAY_TIMEOUT_MS.store(timeout_ms, SeqCst);
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_frontend_test_routed_cancellations() -> u64 {
+pub(super) fn routed_cancellations() -> u64 {
     ROUTED_CANCELLATIONS.load(SeqCst)
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_frontend_test_replay_timeout_ms() -> u32 {
+pub(super) fn replay_timeout_ms() -> u32 {
     REPLAY_TIMEOUT_MS.load(SeqCst)
 }

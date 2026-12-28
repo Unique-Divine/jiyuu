@@ -11,6 +11,8 @@ links = "mori_c"
 [features]
 # Keep workspace-wide checks possible without a C toolchain or grammars.
 link-native = ["dep:serde_json"]
+# Enabled by jiyuu-mori's dev dependency. Alone this does not build C.
+linked-test-hooks = []
 
 [build-dependencies]
 serde_json = { version = "1.0.151", optional = true }

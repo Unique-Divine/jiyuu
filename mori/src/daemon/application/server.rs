@@ -469,3 +469,7 @@ unsafe extern "C" fn cbm_daemon_application_worker_memory_budget_bytes(
         })
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "session_test.rs"]
+mod session_test;

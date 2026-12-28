@@ -20,11 +20,11 @@ pub(super) struct Hooks {
     pub(super) quarantine: Provider<Check>,
     command: Provider<Check>,
     search: Overrides,
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     snapshot: Provider<Check>,
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     snippet: Provider<Notify>,
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     scan: Provider<Notify>,
 }
 macro_rules! provider {
@@ -47,15 +47,15 @@ provider!(cbm_mcp_server_set_index_status_provider, status, Status);
 provider!(cbm_mcp_server_set_index_named_owner, owner, Owner);
 provider!(cbm_mcp_server_set_quarantine_test_hook, quarantine, Check);
 provider!(cbm_mcp_server_set_command_test_hook, command, Check);
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 provider!(cbm_mcp_server_set_snapshot_read_test_hook, snapshot, Check);
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 provider!(
     cbm_mcp_server_set_snippet_capture_test_hook,
     snippet,
     Notify
 );
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 provider!(cbm_mcp_server_set_project_scan_test_hook, scan, Notify);
 
 #[unsafe(no_mangle)]
@@ -129,7 +129,7 @@ pub(crate) unsafe extern "C" fn cbm_mcp_project_scan_should_stop(
     server: Option<&Server>,
     _db: Text,
 ) -> bool {
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     if let Some((Some(f), context)) = server.map(|s| s.hooks.scan) {
         // SAFETY: Test hooks borrow the current file through the call.
         unsafe {
@@ -138,7 +138,7 @@ pub(crate) unsafe extern "C" fn cbm_mcp_project_scan_should_stop(
     }
     cbm_mcp_request_cancelled(server)
 }
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_mcp_run_snapshot_read_test_hook(
     s: &Server,
@@ -148,7 +148,7 @@ unsafe extern "C" fn cbm_mcp_run_snapshot_read_test_hook(
     // SAFETY: The path lives through the test callback.
     callback.is_none_or(|f| unsafe { f(context, path) })
 }
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(test)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_mcp_run_snippet_capture_test_hook(
     s: &Server,

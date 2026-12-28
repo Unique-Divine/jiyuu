@@ -36,7 +36,7 @@ macro_rules! log{
 mod arguments;
 mod files;
 pub(crate) mod native;
-mod resources;
+pub(crate) mod resources;
 pub(crate) mod role;
 use files::{Artifacts, claim};
 use resources::{Limits, now};
@@ -236,6 +236,24 @@ impl Worker {
             if let Some(value) = value.filter(|v| !v.is_empty()) {
                 argv.extend([key, value]);
             }
+        }
+        // libtest owns main in the linked test binary. Pass the original
+        // command intact to its worker probe after the option terminator.
+        #[cfg(all(test, feature = "c-backend"))]
+        if args.to_bytes().starts_with(br#"{"__cbm_test_worker":"#)
+            || std::env::var_os("MORI_TOOL_TEST_DIR").is_some()
+        {
+            argv.splice(
+                0..0,
+                [
+                    bin,
+                    c"--ignored",
+                    c"--exact",
+                    c"--nocapture",
+                    c"index_supervision::worker::role::supervisor_test::probe",
+                    c"--",
+                ],
+            );
         }
         let argv = argv
             .into_iter()
