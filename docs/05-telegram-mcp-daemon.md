@@ -21,6 +21,17 @@ the daemon over a private Unix socket, and starts the daemon if none is running.
 **Login.** The daemon reads encrypted profiles only. If a launcher still passes a
 plaintext login, the first start imports it into the encrypted store. A missing
 or revoked login reaches the agent as an error with the `login` command to run.
+The daemon calls a login revoked only if Telegram says so. If Telegram asks for a
+wait or is unavailable, `serve` exits with status 75, which systemd does not
+restart. File `run/flood-wait` keeps the end of the wait, and a daemon started
+before then exits without contacting Telegram.
+
+**Accounts.** The daemon can load several accounts. A tool call can name one in
+`account`, and it never runs with another. Without `account`, the call uses the
+connection's account. The client states that account, the first in its
+`TELEGRAM_STORED_ACCOUNTS`, in a header of every request, so it stays the same
+when the daemon restarts. If the daemon has not loaded that account, or the
+client states none, the call uses the daemon's first account.
 
 **Starting.** File `mcp-start.lock` lets one client at a time start or upgrade
 the daemon. The daemon holds `mcp-http.lock` until it exits. A client that finds
@@ -47,10 +58,17 @@ twice in a row, which takes about 10 seconds.
 **Reconnecting.** The client keeps the MCP handshake. When the daemon restarts,
 the client opens a session with the new one and repeats the handshake. It sends a
 request again only if the daemon refused it before running it. For a tool call
-that may have run, the agent gets an error that says the outcome is unknown. The
-client remembers the daemon's accounts. It starts a replacement with the same
-ones, and sends nothing to a daemon that serves others, because an agent that
-chose a chat in one account must not continue in another.
+that may have run, the agent gets an error that says the outcome is unknown.
+
+**Replacing a daemon that can't answer.** At startup, the daemon writes what
+`/health` reports to the private file `run/daemon.json`: its version, PID,
+accounts, and the names of its connection settings, never their values. After a
+crash or a hang, clients and `restart` read the file, so that the replacement
+keeps the accounts and does not connect without the proxy. Command `stop` deletes
+it. Both commands hold `mcp-start.lock`, so a waiting agent cannot start the old
+accounts again in between. They signal the PID that the kernel reports for the
+socket. If the socket's queue is full, they use the PID in the file after
+checking that this process has the daemon's lock file open.
 
 **Waiting for messages.** Each agent session has its own inbox. An agent that
 reads a new message does not take it from another agent. Chats are kept per
@@ -71,12 +89,11 @@ container to a process ID that is not valid there.
 ## Consequences
 
 The accounts, proxy, and device settings belong to the daemon. They come from
-the client that starts it or from the systemd unit. A client that asks for other
-accounts gets an error.
+the client that starts it or from the systemd unit. A client that names other
+accounts does not change them. Command `restart` does.
 
 A daemon from before 3.2.0 has no `/health`. Clients use it and ask the user to
-restart it once. Its accounts are unknown, so agents that were connected to it
-must reconnect after that.
+restart it once.
 
 An agent does not receive the messages that arrive while the daemon restarts.
 

@@ -5,6 +5,7 @@ own inbox. One agent consuming a message must not hide it from another.
 """
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -28,14 +29,17 @@ class Inbox:
     def __init__(self) -> None:
         # Two accounts can share a chat ID, so the account label is in the key.
         self.chats: dict[tuple[str, int], Burst] = {}
-        self.received = 0
-        self.reported = 0
-        """The value of ``received`` when this session last heard about new messages."""
+        self.received: Counter[str] = Counter()
+        self.reported: Counter[str] = Counter()
+        """``received`` for each account when this session last heard about new messages."""
         self._changed = asyncio.Event()
 
     @property
     def stopping(self) -> bool:
         return _stopping
+
+    def chats_of(self, account: str) -> dict[int, Burst]:
+        return {chat: burst for (label, chat), burst in self.chats.items() if label == account}
 
     async def wait(self, timeout: float) -> None:
         """Return on the next message, after ``timeout``, or when the daemon is stopping."""
@@ -72,7 +76,7 @@ def record(account: str, chat_id: int, message_id: int, name: str, username: str
             burst.last_ts = now
             burst.last_id = message_id
             burst.count += 1
-        inbox.received += 1
+        inbox.received[account] += 1
         inbox._changed.set()
 
 

@@ -60,7 +60,9 @@ def _chat_fields(account: str, chat_id: int) -> dict[str, str | int]:
         title="Wait For New Message", openWorldHint=True, readOnlyHint=True
     )
 )
-async def wait_for_new_message(ctx: Context, timeout: float = 50.0) -> str:
+async def wait_for_new_message(
+    ctx: Context, timeout: float = 50.0, account: Account = None
+) -> str:
     """
     Block until a new incoming private message from a non-bot user arrives, then
     return immediately with the list of chats that currently have pending
@@ -75,23 +77,24 @@ async def wait_for_new_message(ctx: Context, timeout: float = 50.0) -> str:
     """
     try:
         inbox: Inbox = ctx.request_context.lifespan_context
-        reported = inbox.reported
+        label = account_label(account)
+        reported = inbox.reported[label]
         deadline = time.time() + timeout
-        while inbox.received == reported or not inbox.chats:
+        while inbox.received[label] == reported or not (pending := inbox.chats_of(label)):
             remaining = deadline - time.time()
             if inbox.stopping or remaining <= 0:
                 return json.dumps({"event": False, "reason": "timeout"}, ensure_ascii=False)
             await inbox.wait(remaining)
-        inbox.reported = inbox.received
+        inbox.reported[label] = inbox.received[label]
         chats = [
             {
-                **_chat_fields(account, chat_id),
+                **_chat_fields(label, chat_id),
                 "name": burst.name,
                 "username": burst.username,
                 "count": burst.count,
                 "last_message_id": burst.last_id,
             }
-            for (account, chat_id), burst in inbox.chats.items()
+            for chat_id, burst in pending.items()
         ]
         return json.dumps({"event": True, "pending_chats": chats}, ensure_ascii=False)
     except Exception as e:
@@ -104,7 +107,7 @@ async def wait_for_new_message(ctx: Context, timeout: float = 50.0) -> str:
     )
 )
 async def wait_for_settled_message(
-    ctx: Context, settle_ms: int = 6000, max_wait_ms: int = 50000
+    ctx: Context, settle_ms: int = 6000, max_wait_ms: int = 50000, account: Account = None
 ) -> str:
     """
     Event-driven, DEBOUNCED wait. Blocks until some private user chat has received
@@ -125,17 +128,19 @@ async def wait_for_settled_message(
     """
     try:
         inbox: Inbox = ctx.request_context.lifespan_context
+        label = account_label(account)
         settle = settle_ms / 1000.0
         deadline = time.time() + max_wait_ms / 1000.0
         while True:
             now = time.time()
-            for (account, chat_id), burst in inbox.chats.items():
+            pending = inbox.chats_of(label)
+            for chat_id, burst in pending.items():
                 if now - burst.last_ts >= settle:
-                    del inbox.chats[account, chat_id]
+                    del inbox.chats[label, chat_id]
                     return json.dumps(
                         {
                             "event": True,
-                            **_chat_fields(account, chat_id),
+                            **_chat_fields(label, chat_id),
                             "name": burst.name,
                             "username": burst.username,
                             "message_count": burst.count,
@@ -148,7 +153,7 @@ async def wait_for_settled_message(
             if inbox.stopping or now >= deadline:
                 return json.dumps({"event": False, "reason": "timeout"}, ensure_ascii=False)
             # Wake when the next chat would settle, or sooner for a new message.
-            settles = (burst.last_ts + settle for burst in inbox.chats.values())
+            settles = (burst.last_ts + settle for burst in pending.values())
             await inbox.wait(min([deadline, *settles]) - now)
     except Exception as e:
         return log_and_format_error("wait_for_settled_message", e)

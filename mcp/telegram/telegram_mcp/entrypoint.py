@@ -2,20 +2,24 @@
 
 import argparse
 import asyncio
+import math
 import os
 import sys
+import time
 
 from .install_guard import UnsafeInstallationError, assert_safe_distribution
 from .migrate import inherited_settings, migrate_inherited
 from .migration_sources import SESSION_KEY, STORED
 from .session_store import (
     LOGIN_REQUIRED_EXIT,
+    RETRY_LATER_EXIT,
     AuthorizationInUse,
     LoginRequired,
     ProfileMissing,
     State,
     StoreError,
     container_command,
+    TelegramUnavailable,
     lock_authorization,
     lock_file,
     login_required,
@@ -71,6 +75,17 @@ async def doctor() -> int:
     return 0
 
 
+def _respect_flood_wait(state: State) -> None:
+    """Do not ask Telegram again too early, however often something starts the daemon."""
+    try:
+        left = float(state.flood_wait.read_text()) - time.time()
+    except (OSError, ValueError):
+        return
+    if left > 0:
+        raise TelegramUnavailable("FloodWaitError", math.ceil(left))
+    state.flood_wait.unlink(missing_ok=True)
+
+
 def serve(argv: list[str]) -> None:
     from .daemon import listener_pid
 
@@ -82,11 +97,14 @@ def serve(argv: list[str]) -> None:
             raise StoreError(conflict)
         state.start_error.unlink(missing_ok=True)
         try:
+            _respect_flood_wait(state)
             labels = asyncio.run(migrate_inherited(state))
             from .runner import main as run
 
             run(argv, state, labels)
         except StoreError as error:
+            if isinstance(error, TelegramUnavailable) and error.seconds:
+                state.flood_wait.write_text(str(time.time() + error.seconds))
             state.start_error.write_text(str(error))
             raise
 
@@ -102,6 +120,16 @@ async def login(argv: list[str]) -> None:
     if running is not None and (running.accounts is None or label in running.accounts):
         print("Restarting the Telegram MCP daemon with this login...")
         await daemon.restart(state)
+    elif running is not None and container_command():
+        print(
+            "The running daemon does not use this account yet. Add it to "
+            f"{STORED} in .env, and then run: docker compose up -d"
+        )
+    elif running is not None:
+        print(
+            "The running Telegram MCP daemon does not use this account yet. To add it, see "
+            "https://github.com/Unique-Divine/jiyuu/tree/main/mcp/telegram#choose-accounts"
+        )
     elif container_command():
         print(
             "The container's daemon uses this login when it starts. "
@@ -157,6 +185,9 @@ def main() -> None:
     except LoginRequired as error:
         print(error, file=sys.stderr)
         raise SystemExit(LOGIN_REQUIRED_EXIT) from None
+    except TelegramUnavailable as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(RETRY_LATER_EXIT) from None
     except (StoreError, UnsafeInstallationError) as error:
         raise SystemExit(str(error)) from None
     except OSError as error:

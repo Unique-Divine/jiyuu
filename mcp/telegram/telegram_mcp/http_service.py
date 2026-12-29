@@ -92,6 +92,17 @@ async def serve_mcp(
     own_signals = stop is None
     stopping = stop if stop is not None else asyncio.Event()
     calls = Calls()
+    # Names of settings only, because their values can hold a proxy password.
+    identity = {
+        "version": server_info.current_identity().version,
+        "pid": os.getpid(),
+        "accounts": list(accounts),
+        # A terminal can run under systemd itself and pass its ID on.
+        "invocationId": None if os.isatty(0) else os.environ.get("INVOCATION_ID"),
+        "connectionSettings": sorted(
+            name for name in os.environ if name.startswith(CONNECTION_SETTINGS)
+        ),
+    }
 
     # The client sends `Host: localhost`. Newer MCP SDKs reject a Host
     # without a port by default, so allow exactly that host. The 0600
@@ -122,18 +133,7 @@ async def serve_mcp(
             if not calls.busy:
                 calls.drain()
                 stopping.set()
-        return JSONResponse(
-            {
-                "version": server_info.current_identity().version,
-                "pid": os.getpid(),
-                "draining": calls.draining,
-                "accounts": list(accounts),
-                "invocationId": os.environ.get("INVOCATION_ID"),
-                "connectionSettings": sorted(
-                    name for name in os.environ if name.startswith(CONNECTION_SETTINGS)
-                ),
-            }
-        )
+        return JSONResponse({**identity, "draining": calls.draining})
 
     async def endpoint(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -175,6 +175,8 @@ async def serve_mcp(
         if not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != os.getuid():
             raise StoreError("Telegram MCP socket path is not safe")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        state.last_daemon.touch(mode=0o600)
+        state.last_daemon.write_text(json.dumps(identity))
         # Clients refuse a socket that isn't private, so make it private before
         # it appears at its path. The rename also replaces a stale socket.
         unready = path.with_name("mcp.new")

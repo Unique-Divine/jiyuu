@@ -101,21 +101,18 @@ async def test_burst_settles_after_its_last_message():
 
 
 @pytest.mark.asyncio
-async def test_accounts_with_the_same_chat_stay_separate(monkeypatch):
+async def test_waits_report_only_the_selected_account(monkeypatch):
     monkeypatch.setattr(runtime, "clients", {"work": object(), "home": object()})
     async with session() as wait:
-        await arrive(1, account="work")
         await arrive(9, account="home")
-        chats = (await wait("new", timeout=1))["pending_chats"]
-        assert [(chat["account"], chat["last_message_id"]) for chat in chats] == [
-            ("work", 1),
-            ("home", 9),
-        ]
-        settled = [await wait("settled", settle_ms=0) for _ in range(2)]
-        assert [(event["account"], event["message_count"]) for event in settled] == [
-            ("work", 1),
-            ("home", 1),
-        ]
+        assert await wait("new", timeout=0.05) == TIMEOUT
+        assert await wait("settled", settle_ms=0, max_wait_ms=50) == TIMEOUT
+        await arrive(1, account="work")
+        for selected, label, message in (({}, "work", 1), ({"account": "home"}, "home", 9)):
+            (chat,) = (await wait("new", timeout=1, **selected))["pending_chats"]
+            assert (chat["account"], chat["last_message_id"]) == (label, message)
+            event = await wait("settled", settle_ms=0, **selected)
+            assert (event["account"], event["last_message_id"]) == (label, message)
 
 
 @pytest.mark.asyncio

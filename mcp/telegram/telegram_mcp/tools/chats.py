@@ -168,8 +168,7 @@ class CreateForumTopicRequest(TLRequest):
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Get Chats", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
-async def get_chats(account: str | None = None, page: int = 1, page_size: int = 20) -> str:
+async def get_chats(account: Account = None, page: int = 1, page_size: int = 20) -> str:
     """
     Get a paginated list of chats, including their latest message ID and date.
     Args:
@@ -232,9 +231,8 @@ async def get_chats(account: str | None = None, page: int = 1, page_size: int = 
         idempotentHint=True,
     )
 )
-@with_account(readonly=False)
 @validate_id("channel")
-async def subscribe_public_channel(channel: Union[int, str], account: str | None = None) -> str:
+async def subscribe_public_channel(channel: Union[int, str], account: Account = None) -> str:
     """
     Subscribe (join) to a public channel or supergroup by username or ID.
 
@@ -260,13 +258,12 @@ async def subscribe_public_channel(channel: Union[int, str], account: str | None
 
 
 @mcp.tool(annotations=ToolAnnotations(title="List Topics", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
 async def list_topics(
     chat_id: int,
     limit: int = 200,
     offset_topic: int = 0,
     search_query: str | None = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Retrieve forum topics from a supergroup with the forum feature enabled.
@@ -354,10 +351,9 @@ async def list_topics(
         title="Enable Forum Topics", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def enable_forum_topics(
-    chat_id: Union[int, str], tabs: bool = True, account: str | None = None
+    chat_id: Union[int, str], tabs: bool = True, account: Account = None
 ) -> str:
     """
     Enable Telegram forum topics for a supergroup.
@@ -401,14 +397,13 @@ async def enable_forum_topics(
         title="Create Forum Topic", openWorldHint=True, destructiveHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def create_forum_topic(
     chat_id: Union[int, str],
     title: str,
     icon_color: int | None = None,
     icon_emoji_id: int | None = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Create a Telegram forum topic in a forum-enabled supergroup.
@@ -487,7 +482,6 @@ def _extract_created_topic_id(result) -> Optional[int]:
 
 
 @mcp.tool(annotations=ToolAnnotations(title="List Chats", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
 async def list_chats(
     chat_type: str | None = None,
     limit: int = 20,
@@ -495,7 +489,7 @@ async def list_chats(
     unmuted_only: bool = False,
     archived: bool | None = None,
     with_about: bool = False,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     List available chats with metadata.
@@ -638,9 +632,8 @@ async def list_chats(
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Get Chat", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
 @validate_id("chat_id")
-async def get_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def get_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Get detailed information about a specific chat.
 
@@ -718,8 +711,7 @@ async def get_chat(chat_id: Union[int, str], account: str | None = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Search Public Chats", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def search_public_chats(query: str, limit: int = 20, account: str | None = None) -> str:
+async def search_public_chats(query: str, limit: int = 20, account: Account = None) -> str:
     """
     Search for public chats, channels, or bots by username or title.
     """
@@ -736,8 +728,7 @@ async def search_public_chats(query: str, limit: int = 20, account: str | None =
 @mcp.tool(
     annotations=ToolAnnotations(title="Resolve Username", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def resolve_username(username: str, account: str | None = None) -> str:
+async def resolve_username(username: str, account: Account = None) -> str:
     """
     Resolve a username to a user or chat ID.
     """
@@ -753,8 +744,7 @@ async def resolve_username(username: str, account: str | None = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Full Chat", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def get_full_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def get_full_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Get full info of a channel or group including description/about text.
 
@@ -805,9 +795,8 @@ async def get_full_chat(chat_id: Union[int, str], account: str | None = None) ->
         title="Mute Chat", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def mute_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def mute_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """Mute notifications for a chat."""
     try:
         cl = get_client(account)
@@ -830,9 +819,8 @@ async def mute_chat(chat_id: Union[int, str], account: str | None = None) -> str
         title="Unmute Chat", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def unmute_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def unmute_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """Unmute notifications for a chat."""
     try:
         cl = get_client(account)
@@ -855,9 +843,8 @@ async def unmute_chat(chat_id: Union[int, str], account: str | None = None) -> s
         title="Archive Chat", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def archive_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def archive_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Archive a chat.
     """
@@ -880,9 +867,8 @@ async def archive_chat(chat_id: Union[int, str], account: str | None = None) -> 
         title="Unarchive Chat", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def unarchive_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def unarchive_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Unarchive a chat.
     """
@@ -903,10 +889,9 @@ async def unarchive_chat(chat_id: Union[int, str], account: str | None = None) -
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Common Chats", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("user_id")
 async def get_common_chats(
-    user_id: Union[int, str], limit: int = 100, max_id: int = 0, account: str | None = None
+    user_id: Union[int, str], limit: int = 100, max_id: int = 0, account: Account = None
 ) -> str:
     """
     List chats shared with a specific user.
@@ -960,10 +945,9 @@ async def get_common_chats(
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Message Read By", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def get_message_read_by(
-    chat_id: Union[int, str], message_id: int, account: str | None = None
+    chat_id: Union[int, str], message_id: int, account: Account = None
 ) -> str:
     """
     List user IDs who have read a specific message.
@@ -1051,10 +1035,9 @@ async def get_message_read_by(
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Message Link", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def get_message_link(
-    chat_id: Union[int, str], message_id: int, thread: bool = False, account: str | None = None
+    chat_id: Union[int, str], message_id: int, thread: bool = False, account: Account = None
 ) -> str:
     """
     Export a t.me/... link for a specific message.

@@ -22,3 +22,13 @@ def test_message_inputs_keep_required_identifiers_and_pagination_defaults():
     assert properties["page"]["default"] == 1
     assert properties["page_size"]["default"] == 20
     assert properties["account"]["default"] is None
+
+
+def test_every_account_parameter_explains_the_choice():
+    described = 0
+    for tool in runtime.mcp._tool_manager.list_tools():
+        if account := tool.parameters.get("properties", {}).get("account"):
+            assert "Omit it to use this connection's account" in account["description"], tool.name
+            assert "list_accounts" in account["description"]
+            described += 1
+    assert described > 90

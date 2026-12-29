@@ -46,7 +46,7 @@ from pathlib import Path
 import sys
 import time
 
-from telethon import TelegramClient
+from telethon import TelegramClient, errors, functions
 from telethon.crypto.authkey import AuthKey
 from telethon.sessions import StringSession
 from telethon.tl.types import User
@@ -61,9 +61,9 @@ def linger():
 # Runs last, so the daemon process outlives its locks and its socket.
 atexit.register(linger)
 
-def note(name):
+def note(name, text=None):
     with (home / name).open("a") as log:
-        print(os.getpid(), file=log)
+        print(os.getpid() if text is None else text, file=log)
 
 async def connect(self):
     note("connects")
@@ -72,8 +72,22 @@ async def connect(self):
     if (home / "offline").exists():
         raise ConnectionError("fake outage")
 
-async def authorized(self):
-    return not (home / "revoked").exists()
+async def request(self, request, *args, **kwargs):
+    if isinstance(request, functions.updates.GetStateRequest):
+        note("logins")
+        if (home / "revoked").exists():
+            raise errors.AuthKeyUnregisteredError(request)
+        if (home / "flood").exists():
+            raise errors.FloodWaitError(request, capture=int((home / "flood").read_text()))
+        if (home / "outage").exists():
+            raise errors.ServerError(request, "RPC_CALL_FAIL", 500)
+
+async def get_entity(self, entity):
+    return User(id=int(entity), first_name="Peer")
+
+async def send_message(self, entity, message, **kwargs):
+    await asyncio.sleep(0.05)
+    note("sends", f"{self.api_id}:{message}")
 
 async def get_me(self):
     if (home / "slow").exists():
@@ -89,12 +103,13 @@ async def get_dialogs(self):
     return []
 
 TelegramClient.connect = connect
-TelegramClient.is_user_authorized = authorized
+TelegramClient.get_entity = get_entity
+TelegramClient.send_message = send_message
 TelegramClient.get_me = get_me
 TelegramClient.disconnect = nothing
 TelegramClient.get_dialogs = get_dialogs
 TelegramClient.is_connected = lambda self: True
-TelegramClient.__call__ = nothing
+TelegramClient.__call__ = request
 
 def read_profile(state, name):
     try:
@@ -196,9 +211,15 @@ class Machine:
             timeout=30,
         )
 
-    def serve(self, *args: str, wait: bool = True, **env: str) -> subprocess.Popen:
+    def serve(
+        self, *args: str, wait: bool = True, stdin: int = subprocess.DEVNULL, **env: str
+    ) -> subprocess.Popen:
         process = subprocess.Popen(
-            [self.console(), *args], env={**self.env, **env}, cwd=self.home, text=True
+            [self.console(), *args],
+            env={**self.env, **env},
+            cwd=self.home,
+            stdin=stdin,
+            text=True,
         )
         self.processes.append(process)
         deadline = time.monotonic() + 15
