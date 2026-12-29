@@ -302,8 +302,8 @@ sai update
   registrations can keep using that launcher path.
 - On Unix systems (Linux and macOS), 0.4.1 or later also replaces a binary
   that the person downloaded or built. It must be the `sai` on their `PATH`,
-  under their home directory, and they must own the file and its directory. Sai keeps the old file and
-  goes back to it if the new version doesn't start.
+  under their home directory, and they must own the file and its directory.
+  Sai keeps the old file and goes back to it if the new version doesn't start.
 - On Windows, `sai update` works for installs made by the installer. Replace
   an extracted `sai.exe` by hand with the one from the new ZIP.
 - Exit code 3 means Sai refused and changed nothing. Show the person the
@@ -319,8 +319,8 @@ sai update
 - Always restart or reconnect the MCP client after an update. The running
   server keeps the old code until then. `mcp_info` reports `restartNeeded` as
   true when the installed version number differs, so replacing a build of the
-  same version leaves it false. If an update or
-  doctor reports a stale registration, follow the [MCP repair instructions](mcp.md#register-the-server).
+  same version leaves it false. If an update or doctor reports a stale
+  registration, follow the [MCP repair instructions](mcp.md#register-the-server).
 
 ## This Skill
 
