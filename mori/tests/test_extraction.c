@@ -5906,7 +5906,7 @@ TEST(graphql_escaped_brace_keeps_later_fields) {
     CBMArena arena;
     cbm_arena_init(&arena);
     int len = (int)strlen(source);
-    const char *masked = mori_graphql_mask_string_escapes(&arena, source, len);
+    const char *masked = mori_graphql_mask_string_escapes(&arena, source, len, NULL);
     bool matches = masked != source && strlen(expected) == (size_t)len &&
                    memcmp(masked, expected, (size_t)len + 1) == 0;
     cbm_arena_destroy(&arena);

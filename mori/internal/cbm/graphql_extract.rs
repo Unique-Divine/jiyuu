@@ -133,7 +133,34 @@ enum State {
     Block,
 }
 
-fn mask_string_escapes(source: &mut [u8]) {
+/// Length of the GraphQL string escape after its backslash, if it is legal.
+fn escape_len(rest: &[u8]) -> Option<usize> {
+    fn hex(digits: &[u8]) -> Option<u32> {
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    }
+    match rest {
+        [b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't', ..] => Some(1),
+        [b'u', b'{', digits @ ..] => {
+            let end = digits.iter().position(|&byte| byte == b'}')?;
+            char::from_u32(hex(&digits[..end])?).map(|_| end + 3)
+        }
+        [b'u', digits @ ..] => match hex(digits.get(..4)?)? {
+            0xD800..=0xDBFF => {
+                let trail = digits[4..].strip_prefix(b"\\u")?.get(..4)?;
+                matches!(hex(trail)?, 0xDC00..=0xDFFF).then_some(11)
+            }
+            unit => char::from_u32(unit).map(|_| 5),
+        },
+        _ => None,
+    }
+}
+
+/// Mask in place and report whether every quoted-string escape is legal.
+fn mask_string_escapes(source: &mut [u8]) -> bool {
+    let mut valid = true;
     let mut state = State::Code;
     let mut index = 0;
     while index < source.len() {
@@ -147,6 +174,12 @@ fn mask_string_escapes(source: &mut [u8]) {
             State::Code if byte == b'"' => state = State::String,
             State::Comment if byte == b'\n' => state = State::Code,
             State::String if byte == b'\\' => {
+                if let Some(len) = escape_len(&source[index + 1..]) {
+                    source[index..=index + len].fill(b' ');
+                    index += len + 1;
+                    continue;
+                }
+                valid = false;
                 if let Some(next) = source.get_mut(index + 1)
                     && *next != b'\n'
                 {
@@ -158,6 +191,7 @@ fn mask_string_escapes(source: &mut [u8]) {
             State::String if byte == b'"' || byte == b'\n' => {
                 state = State::Code
             }
+            State::String | State::Block if byte == b'#' => source[index] = b' ',
             State::Block if byte == b'\\' => {
                 source[index] = b' ';
                 if source[index + 1..].starts_with(b"\"\"\"") {
@@ -173,39 +207,53 @@ fn mask_string_escapes(source: &mut [u8]) {
         }
         index += 1;
     }
+    valid
 }
 
-/// Blank string escapes in a same-length copy of GraphQL input before parsing.
-/// The vendored grammar treats an escaped quote as a closing quote. Blanking
+/// Mask string escapes and hashes in a same-length copy of GraphQL input.
+/// The vendored grammar can mistake them for quotes and comments. Blanking
 /// keeps node offsets on the original source, which extraction still reads.
 ///
 /// # Safety
 /// A non-null source of positive length must be readable for that length.
 /// The arena must be live and exclusive; any returned copy borrows it.
+/// `valid` must be null or writable. It receives whether every quoted-string
+/// escape is legal GraphQL.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn mori_graphql_mask_string_escapes(
     arena: *mut Arena,
     source: *const c_char,
     len: c_int,
+    valid: *mut bool,
 ) -> *const c_char {
+    // SAFETY: The caller lends either null or a writable bool.
+    let valid = unsafe { valid.as_mut() };
+    let report = |ok| {
+        if let Some(valid) = valid {
+            *valid = ok;
+        }
+    };
     if source.is_null() || len <= 0 {
+        report(true);
         return source;
     }
     let len = len as usize;
     // SAFETY: The input remains readable for len bytes, even without a trailing NUL.
     let input = unsafe { std::slice::from_raw_parts(source.cast::<u8>(), len) };
-    if !input.contains(&b'\\') {
+    if !input.iter().any(|byte| matches!(byte, b'\\' | b'#')) {
+        report(true);
         return source;
     }
     // SAFETY: The live arena returns a disjoint NUL-terminated copy or null.
     let masked = unsafe { cbm_arena_strndup(arena, source, len) };
     if masked.is_null() {
+        report(false);
         return source;
     }
     // SAFETY: The copied len bytes are writable. Leave the terminating NUL untouched.
-    mask_string_escapes(unsafe {
+    report(mask_string_escapes(unsafe {
         std::slice::from_raw_parts_mut(masked.cast::<u8>(), len)
-    });
+    }));
     masked
 }
 
@@ -229,11 +277,35 @@ mod tests {
         let mut source = br##"# quote "\" stays
 "One \"two\"" """Block \""" stays""" "\u00e9""##
             .to_vec();
-        mask_string_escapes(&mut source);
+        assert!(mask_string_escapes(&mut source));
         assert_eq!(
             source,
             br##"# quote "\" stays
-"One   two  " """Block      stays""" "  00e9""##
+"One   two  " """Block      stays""" "      ""##
         );
+    }
+
+    #[test]
+    fn reports_illegal_string_escapes() {
+        for legal in [
+            r#""\" \\ \/ \b \f \n \r \t \u00e9 \u{1F600} \uD83D\uDE00""#,
+            r#""""raw \q \u12""" # comment \q"#,
+        ] {
+            assert!(mask_string_escapes(&mut legal.as_bytes().to_vec()));
+        }
+        for illegal in [
+            r#""\q""#,
+            r#""\u12G4""#,
+            r#""\u{}""#,
+            r#""\u{110000}""#,
+            r#""\uD83D""#,
+            r#""\uDE00""#,
+            r#""\"#,
+        ] {
+            assert!(
+                !mask_string_escapes(&mut illegal.as_bytes().to_vec()),
+                "{illegal}"
+            );
+        }
     }
 }
