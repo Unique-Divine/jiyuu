@@ -43,6 +43,9 @@ class LoginRequired(StoreError):
 
 def shell_command(*args: str) -> str:
     """The terminal command for a subcommand, which works without an install."""
+    # A container is reached through `docker exec`, not a uvx run on the host.
+    if command := os.environ.get("TELEGRAM_MCP_COMMAND"):
+        return f"{command} {shlex.join(args)}"
     home = os.environ.get("BOKU_HOME")
     prefix = f"BOKU_HOME={shlex.quote(home)} " if home else ""
     return f"{prefix}uvx uniquedivine-telegram-mcp@latest {shlex.join(args)}"
