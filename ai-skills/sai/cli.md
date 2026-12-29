@@ -36,7 +36,7 @@ sai watch price 3
 ```
 
 - `market list` returns Keeper's borrowing markets in `perp.borrowings`. The `market prices` command
-  and MCP tool `market_prices` return indexed prices. The
+  and MCP tool `market_read` with `view=prices` return indexed prices. The
   `lastUpdatedBlock.block_ts` field is `string | null`. A `null` timestamp means
   the block time is unknown. The `lastUpdatedBlock.block` field still reports
   the height.

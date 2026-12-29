@@ -82,28 +82,47 @@ Check `logs.enabled` before looking for events in `logs.dir`. If the log
 queue fills, Sai can drop events. Use `sai logs tail --surface mcp` to read
 the retained events. See [Logs](cli.md#logs).
 
-| Tool | Use |
-| --- | --- |
-| `mcp_info` | Version, endpoint origins, and the active account's session readiness |
-| `auth_status`, `auth_list` | The active account, and every connected account |
-| `auth_use` | Switch the active account. Also switches it for the CLI. |
-| `market_list`, `market_prices` | Markets and current indexed prices |
-| `account_overview` | Sai funds, position risk, pending and queued orders, local trade blockers, and session expiry |
-| `account_positions`, `account_balances`, `account_history` | Reads for one account |
-| `intent_local`, `intent_status` | Locally recorded intents, and Keeper's record of them |
-| `intent_wait` | Wait for an existing intent key and return its receipt |
-| `logs_intent` | Read local events for one intent and optionally query Keeper |
-| `preview_open`, `preview_close`, `preview_partial_close`, `preview_tpsl`, `preview_leverage`, `preview_margin` | What a trade would do. Submits nothing. |
-| `trade_open`, `trade_close`, `trade_partial_close`, `trade_tpsl`, `trade_leverage`, `trade_margin` | Submit the previewed trade |
-| `paper_*` | Simulate trades on Keeper prices. Follow the [paper MCP workflow](workflows/paper-trading.md#mcp). |
+The server has 16 tools. A tool with an `action` or `view` argument accepts
+only the arguments for that choice, and refuses any other argument.
+
+- `mcp_info`: Version, endpoint origins, and the active account's session
+  readiness.
+- `auth_list`: Every connected account, and which one is active.
+- `auth_use`: Switch the active account. Also switches it for the CLI.
+- `market_read`: `view=markets` (the default) or `view=prices`.
+- `account_read`: `view=overview` (the default), `positions`, `balances`, or
+  `history`.
+- `intent_status`: `view=status` (the default) asks Keeper about one `key`, or
+  lists recent intents without a key. `view=local` lists the intents this
+  machine recorded. `view=log` reads one intent's local events and Keeper's
+  record of it.
+- `intent_wait`: Wait for an existing intent key and return its receipt.
+- `preview`: What a live trade would do. Submits nothing. `action` is `open`,
+  `close`, `cancel`, `tpsl`, `leverage`, or `margin`.
+- `trade_open`: Submit a previewed `open`.
+- `trade_close`: Submit a previewed `close`. Pass `percent` to the preview and
+  the trade to close part of the position.
+- `trade_cancel`: Submit a previewed `cancel` of an order that hasn't filled.
+- `trade_adjust`: Submit a previewed `tpsl`, `leverage`, or `margin` change,
+  with the same `action`.
+- `paper_trade`, `paper_read`, `paper_run`, `paper_intent_wait`: Simulate
+  trades on Keeper prices. Follow the
+  [paper MCP workflow](workflows/paper-trading.md#mcp).
+
+A call to a name from an older version runs nothing. It returns the code
+`TOOL_RENAMED`, with the tool and `action` or `view` to call in `replacement`.
+
+Clients can ask for approval before `intent_status` and `intent_wait`. They
+aren't marked read-only, because checking a key updates this machine's record
+of the intent and can lift the block on new trades.
 
 Account reads take an optional `addr`. Pass a public address to read that
 account without a session. With no address, the tools use the active account
 and report `addrSource` as `session`.
 
-Use `account_overview` for a portfolio check. Report any failed section
-that matters to the user's question. Check `sourceAgeSeconds` even when
-`fetchedAt` is recent.
+Use `account_read` with `view=overview` for a portfolio check. Report any
+failed section that matters to the user's question. Check `sourceAgeSeconds`
+even when `fetchedAt` is recent.
 
 ## Sign-In
 
@@ -140,7 +159,9 @@ for account selection, confirmation, and recovery. It includes a
 Trade tools use snake_case for inputs and camelCase for outputs. Pass the
 preview's `previewDigest` as `preview_digest`. For market opens, also pass
 `referencePrice` as `reference_price`. The `market_id` argument accepts a
-numeric ID from `market_list` or an unambiguous symbol such as `"BTC"`.
+numeric ID from `market_read` or an unambiguous symbol such as `"BTC"`.
+Pass money, prices, leverage, and slippage as decimal strings, such as
+`"100"`. Live tools refuse a JSON number for them. Paper tools accept either.
 
 Use tool `intent_wait` with the intent's `key` and the same `addr`. Its
 `timeout` argument defaults to 10 seconds and caps at 55 seconds.

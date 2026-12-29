@@ -16,8 +16,8 @@ confirmation steps when the person decides to trade live.
    network. Pinning an account leaves the active account in place. Use
    `sai auth use` or tool `auth_use` only when the person asks to change it.
 2. **Preview the exact trade.** Run the CLI trade command with `--dry-run`
-   or call the matching `preview_*` tool. Check that the preview names
-   the intended account. If `estimates.execution.status` is
+   or call tool `preview` with the matching `action`. Check that the preview
+   names the intended account. If `estimates.execution.status` is
    `would_be_rejected`, say the preview predicts rejection, show the reason,
    and stop. An accountless preview can be informational and
    return `recovery.action: "connect_and_preview"`. Have the person
@@ -42,9 +42,9 @@ confirmation steps when the person decides to trade live.
    stays valid.
 4. **Submit the approved preview.** Keep the same account, endpoint, and
    arguments. Replace `--dry-run` with `--preview-digest DIGEST` in the CLI,
-   or pass the digest as `preview_digest` to the MCP trade tool. For a
-   market open, pass the preview's `referencePrice` as CLI flag `--price`
-   or MCP argument `reference_price`. For a limit or stop open, keep the
+   or pass the digest as `preview_digest` to the matching
+   [MCP trade tool](mcp.md#tools). For a market open, pass the preview's
+   `referencePrice` as CLI flag `--price` or MCP argument `reference_price`. For a limit or stop open, keep the
    original trigger. If the preview changes, get a new confirmation.
 5. **Follow the same intent key.** An `accepted` result means Keeper
    admitted the request. Use `sai intent wait ADDR --key KEY` against the
@@ -75,16 +75,16 @@ sai --endpoint KEEPER_URL --as ADDR trade open --market BTC --side long \
 
 ### MCP Example
 
-Pass these arguments to `preview_open`, replacing `ADDR` with the
+Pass these arguments to tool `preview`, replacing `ADDR` with the
 selected account.
 
 ```json
-{"addr":"ADDR","market_id":"BTC","side":"long","order_type":"market","amount":"2","leverage":"2","slippage":"1"}
+{"action":"open","addr":"ADDR","market_id":"BTC","side":"long","order_type":"market","amount":"2","leverage":"2","slippage":"1"}
 ```
 
-After confirmation, call `trade_open` with the same arguments plus
-`preview_digest` and `reference_price` from the preview. Then call
-`intent_wait` with its returned intent key and the same account.
+After confirmation, call `trade_open` with the same arguments except
+`action`, plus `preview_digest` and `reference_price` from the preview. Then
+call `intent_wait` with its returned intent key and the same account.
 
 ### Recover From a Changed Preview
 
@@ -170,10 +170,11 @@ decision, refresh the preview and confirm the updated figures.
 Use each command's `--help` for its arguments. Preview position changes
 for the account and trade ID you will submit.
 
-- **Partial close.** `trade partial-close ID --percent PERCENT` reads the
-  live Perp position. The quote values USDC at $1. When effective leverage
-  is unavailable, Sai uses stored leverage for the estimate and omits the
-  digest. Keeper sends the collateral delta to Perp. The executed notional
+- **Partial close.** CLI command `trade partial-close ID --percent PERCENT`
+  and tool `preview` with `action=close` and `percent` read the live Perp
+  position. Pass the same `percent` to tool `trade_close`. The quote values
+  USDC at $1. When effective leverage is unavailable, Sai uses stored leverage
+  for the estimate and omits the digest. Keeper sends the collateral delta to Perp. The executed notional
   can differ as position state and price change. The after-hours guard can
   reduce the position before the requested slice settles.
 - **Margin and leverage.** `trade margin ID --direction add|remove --amount USDC`
@@ -182,10 +183,12 @@ for the account and trade ID you will submit.
   add, `--max-collateral-usd` caps the quoted total collateral by reducing
   the quoted add as needed. Keep the same cap on submission. Use
   `trade leverage ID --leverage VALUE` to choose the target leverage directly.
-- **Close and cancel.** Use CLI command `trade cancel ID` or pass
-  `cancel_order: true` to both MCP tools `preview_close` and `trade_close`.
-  Sai checks that the order is pending. If the order fills after that
-  check, Perp can close the filled position at market.
+- **Cancel an order.** Use CLI command `trade cancel ID`. In MCP, call tool
+  `preview` with `action=cancel`, get confirmation, then call tool
+  `trade_cancel`. Sai checks that the order is pending. If the order fills
+  after that check, Perp can close the filled position at market. Say so
+  before the person confirms. Tool `trade_close` closes open positions only
+  and refuses `cancel_order: true`.
 
 ### Direct CLI Submission Reference
 
@@ -199,8 +202,8 @@ confirmed-digest workflow above for live submissions.
 
 Sai records an intent's identity before sending it. If the request times
 out or the connection fails, look up a missing key with `sai intent local ADDR`
-or tool `intent_local`. On `OUTCOME_UNKNOWN`, keep checking the same key and
-account against the original Keeper endpoint.
+or tool `intent_status` with `view=local`. On `OUTCOME_UNKNOWN`, keep checking
+the same key and account against the original Keeper endpoint.
 
 - A local unknown intent can block new trades on the account. An intent
   marked `not_sent` failed before the request left the machine and does

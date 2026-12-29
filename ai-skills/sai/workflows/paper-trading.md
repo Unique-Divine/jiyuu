@@ -120,8 +120,9 @@ sai paper compare RUN_A RUN_B
   (average, median, and a distribution), `feesUsd`, `liquidations`, and
   `fillSlippageUsd`, the signed cost of the relay delay on market fills. A
   favorable fill can offset an adverse one.
-- `stats`, `pnl`, `equity`, `compare`, `export`, and `verify` take `--since`
-  and `--until`, as an RFC 3339 time or a UTC date, to report a window.
+- `fills`, `stats`, `pnl`, `equity`, `compare`, `export`, and `verify` take
+  `--since` and `--until`, as an RFC 3339 time or a UTC date, to report a
+  window. Before 0.5.0, `fills` takes only `--since`, as an RFC 3339 time.
 - `compare` takes two or more run IDs from `sai paper runs`.
 
 ## Audit the Journal
@@ -269,8 +270,9 @@ sai --as local paper engine stop
 
 ## MCP
 
-The native server advertises 24 `paper_*` tools. It shares the CLI journal
-when both use the same `SAI_HOME` profile.
+The native server has four paper tools: `paper_run`, `paper_trade`,
+`paper_read`, and `paper_intent_wait`. They share the CLI journal when both use
+the same `SAI_HOME` profile.
 
 1. Call `mcp_info`. Field `paper.available` tells you whether the server
    can read the paper context for its resolved account. The `paper` object
@@ -278,11 +280,16 @@ when both use the same `SAI_HOME` profile.
    If the implicit account cannot resolve, pass `addr: "local"` to the
    paper tools for a standalone run. If the tools are missing, check the
    client's Sai version or use the CLI workflow.
-2. Call `paper_init` before trading if there is no run for that account.
-   Keep the same `addr` on subsequent paper calls.
-3. Call a `paper_trade_*` tool. Use the paper order or position ID as
-   `trade_id` for changes. Read the receipt for the outcome. If it is pending,
-   pass the returned `intentKey` as `key` to tool `paper_intent_wait` or
-   `paper_intent_status`. A wait defaults to 10 seconds and caps at 55 seconds.
-4. Use `paper_account_overview`, `paper_orders`, or `paper_fills` to inspect
-   the run, and `paper_verify` to check the ledger.
+2. Call `paper_run` with `action=init` before trading if there is no run for
+   that account. Keep the same `addr` on subsequent paper calls.
+3. Call `paper_trade` with an `action`: `open`, `close`, `cancel`, `tpsl`,
+   `leverage`, or `margin`. Use the paper order or position ID as `trade_id`
+   for every action except `open`. Read the receipt for the outcome. If it is
+   pending, pass the returned `intentKey` as `key` to tool `paper_intent_wait`,
+   or to `paper_read` with `view=intents`. A wait defaults to 10 seconds and
+   caps at 55 seconds.
+4. Call `paper_read` to inspect the run. `view=overview` is the default. Use
+   `view=orders` or `view=fills` for one part, `view=pnl` or `view=stats` for
+   results, and `view=verify` to check the ledger.
+5. Call `paper_run` with `action=reset` only when the person asks. It ends the
+   run, which can't be resumed.

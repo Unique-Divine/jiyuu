@@ -65,8 +65,10 @@ session, even when the person asks for one quick order.
 
 ## Rules for Every Task
 
-- If Sai MCP tools such as `mcp_info` and `market_prices` are available,
-  prefer them over shell commands.
+- If Sai MCP tools such as `mcp_info` and `market_read` are available,
+  prefer them over shell commands. The tool names in this skill are for sai
+  0.5.0 or later. Tool `mcp_info` shows the running version. For an older
+  server, use the names in its own tool list.
 - Use `sai --help` and each command's `--help` for options. Data commands
   such as `sai market list` print JSON by default. Use `sai --text market list`
   for a table. Live watches stream JSON lines. See the [native CLI output guide](https://github.com/SaiDotFun/open-sai/blob/main/docs/cli-output.md)
@@ -85,10 +87,10 @@ fills paper orders using public Keeper prices and a simulated USD balance.
 Paper tools require no sign-in, preview, or preview digest.
 
 Before submitting a paper trade, start a run with `sai paper init` or tool
-`paper_init`. For a standalone simulation, pass `--as local` to the CLI or
-`addr: "local"` to the MCP tools. Automatic selection falls back to `local`
-only when the account store is empty. If the store has accounts and none is
-active, select an account explicitly.
+`paper_run` with `action=init`. For a standalone simulation, pass `--as local`
+to the CLI or `addr: "local"` to the MCP tools. Automatic selection falls back
+to `local` only when the account store is empty. If the store has accounts and
+none is active, select an account explicitly.
 
 Inspect the trade receipt. Changes to TP/SL, leverage, or margin and order
 cancellations can complete immediately. For a pending outcome, wait on the
