@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -34,6 +35,30 @@ class StoreError(Exception):
 
 class ProfileMissing(StoreError):
     """The helper confirmed that there is no entry for this label."""
+
+
+class LoginRequired(StoreError):
+    """The user has to sign in to Telegram again."""
+
+
+def shell_command(*args: str) -> str:
+    """The terminal command for a subcommand, which works without an install."""
+    home = os.environ.get("BOKU_HOME")
+    prefix = f"BOKU_HOME={shlex.quote(home)} " if home else ""
+    return f"{prefix}uvx uniquedivine-telegram-mcp@latest {shlex.join(args)}"
+
+
+def login_required(
+    label: str | None, problem: str = "was revoked or has expired"
+) -> LoginRequired:
+    account = "for one of the accounts" if label is None else f"for account '{label}'"
+    if label is None:
+        login = shell_command("login", "--profile", "LABEL").replace("LABEL", "<account>")
+    else:
+        login = shell_command("login", *(() if label == "default" else ("--profile", label)))
+    return LoginRequired(
+        f"The Telegram login {account} {problem}. Ask the user to run this in a terminal: {login}"
+    )
 
 
 def valid_name(name: str) -> str:
@@ -86,6 +111,11 @@ class State:
     @property
     def mcp_socket(self) -> Path:
         return self.tool / "run" / "mcp.sock"
+
+    @property
+    def start_error(self) -> Path:
+        """Why the daemon last failed to start, for the client that is waiting."""
+        return self.tool / "run" / "start-error"
 
 
 @dataclass(frozen=True, repr=False)
