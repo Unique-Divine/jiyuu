@@ -1,0 +1,529 @@
+"""Find, start, stop, upgrade, or install the Telegram MCP daemon.
+
+There is one daemon per ``BOKU_HOME``. ``mcp-start.lock`` lets one client at a
+time start or upgrade it. The daemon holds ``mcp-http.lock`` until it exits.
+"""
+
+import asyncio
+from contextlib import ExitStack
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+import time
+
+import httpx
+
+from .client_identity import CONNECTION_SETTINGS
+from .migrate import inherited_settings, migrate_inherited
+from .migration_sources import STORED
+from .server_info import current_identity
+from .session_store import State, StoreError, lock_file, shell_command, valid_name
+from .update_check import is_newer
+
+UNIT = "telegram-mcp.service"
+START_TIMEOUT = 45.0
+STOP_TIMEOUT = 60.0
+POLL = 0.05
+
+# A detached daemon serves every agent, so it takes only these settings from
+# the client that starts it. PATH finds encrypt-secrets. The proxy and
+# certificate settings let it fetch that helper and check PyPI.
+DAEMON_ENVIRONMENT = {
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "BOKU_HOME",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "JIYUU_MCP_NO_UPDATE_CHECK",
+}
+
+
+@dataclass(frozen=True)
+class Status:
+    pid: int
+    draining: bool = False
+    # The rest is unknown for a release before 3.2.0, which has no /health.
+    version: str | None = None
+    accounts: tuple[str, ...] | None = None
+    invocation: str | None = None
+    connection_settings: tuple[str, ...] = ()
+
+    @property
+    def outdated(self) -> bool:
+        return self.version is None or is_newer(current_identity().version, self.version)
+
+
+@dataclass(frozen=True)
+class Unit:
+    """The installed systemd user unit."""
+
+    state: str
+    invocation: str
+
+    def runs(self, daemon: Status) -> bool:
+        if daemon.version is None:
+            return self.state == "active"
+        return daemon.invocation is not None and daemon.invocation == self.invocation
+
+
+def http_client(path: Path) -> httpx.AsyncClient:
+    # A reused connection can close just as a request goes out, which would
+    # leave the outcome of a tool call unknown. Open one per request instead.
+    limits = httpx.Limits(max_connections=None, max_keepalive_connections=0)
+    return httpx.AsyncClient(
+        transport=httpx.AsyncHTTPTransport(uds=os.fspath(path), limits=limits),
+        base_url="http://localhost",
+        trust_env=False,
+        timeout=5,
+    )
+
+
+def check_socket(path: Path) -> bool:
+    """Report whether a private socket owned by this user is at ``path``."""
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (
+        not stat.S_ISSOCK(metadata.st_mode)
+        or metadata.st_uid != os.getuid()
+        or stat.S_IMODE(metadata.st_mode) != 0o600
+    ):
+        raise StoreError("Telegram MCP socket must be private and owned by this user")
+    return True
+
+
+def listener_pid(path: Path) -> int | None:
+    """The process that listens on the socket, or None when nothing does."""
+    if not check_socket(path):
+        return None
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(1)
+        try:
+            client.connect(os.fspath(path))
+        except (FileNotFoundError, ConnectionRefusedError):
+            return None
+        except TimeoutError:
+            raise StoreError("The Telegram MCP daemon is not accepting connections") from None
+        if sys.platform == "darwin":
+            # SOL_LOCAL and LOCAL_PEERPID, which the socket module doesn't name.
+            return struct.unpack("i", client.getsockopt(0, 2, 4))[0]
+        return struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+
+
+async def status(state: State, deadline: float | None = None) -> Status | None:
+    """Ask the daemon about itself. None means that nothing is listening."""
+    if deadline is None:
+        deadline = time.monotonic() + 5
+    while check_socket(state.mcp_socket):
+        try:
+            async with http_client(state.mcp_socket) as client:
+                response = await client.get("/health")
+        except httpx.TimeoutException:
+            if time.monotonic() >= deadline:
+                raise StoreError(
+                    f"The Telegram MCP daemon is not responding. "
+                    f"Ask the user to run: {shell_command('restart')}"
+                ) from None
+            continue
+        except httpx.TransportError:
+            # Refused, or closed while it was stopping.
+            return None
+        if response.status_code == 404:
+            pid = listener_pid(state.mcp_socket)
+            return None if pid is None else Status(pid=pid)
+        try:
+            body = response.raise_for_status().json()
+            return Status(
+                pid=body["pid"],
+                draining=body["draining"],
+                version=body["version"],
+                accounts=tuple(body["accounts"]),
+                invocation=body["invocationId"],
+                connection_settings=tuple(body["connectionSettings"]),
+            )
+        except (httpx.HTTPStatusError, ValueError, KeyError, TypeError):
+            raise StoreError("The Telegram MCP socket gave an unexpected answer") from None
+    return None
+
+
+def _unit_path() -> Path:
+    config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(config) / "systemd" / "user" / UNIT
+
+
+def _systemctl(
+    *args: str, timeout: float = 15, capture: bool = False
+) -> subprocess.CompletedProcess[str]:
+    # MCP clients often pass a minimal environment without the user bus.
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={runtime}/bus"
+    return subprocess.run(
+        ["systemctl", "--user", *args],
+        env={**os.environ, "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": bus},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def find_unit(state: State) -> Unit | None:
+    """Read the installed user unit. None if there is none for this ``BOKU_HOME``."""
+    if sys.platform != "linux":
+        return None
+    properties: dict[str, str] = {}
+    try:
+        shown = _systemctl(
+            "show",
+            "--property=LoadState,ActiveState,InvocationID,Environment",
+            UNIT,
+            timeout=5,
+            capture=True,
+        )
+        for line in shown.stdout.splitlines():
+            key, _, value = line.partition("=")
+            properties[key] = value
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not properties.get("LoadState"):
+        if _unit_path().exists():
+            raise StoreError(
+                f"The {UNIT} user unit is installed, but systemd did not answer. "
+                f"Ask the user to run: systemctl --user status {UNIT}"
+            )
+        return None
+    if properties["LoadState"] == "not-found":
+        return None
+    # systemd prints the unit's own variables, quoted like a shell would.
+    try:
+        variables = shlex.split(properties.get("Environment", ""))
+    except ValueError:
+        variables = []
+    environment = dict(item.partition("=")[::2] for item in variables)
+    home = Path(environment.get("BOKU_HOME") or Path.home() / ".boku")
+    if home.resolve() != state.tool.parent.resolve():
+        return None
+    return Unit(properties.get("ActiveState", ""), properties.get("InvocationID", ""))
+
+
+def _run_unit(action: str) -> None:
+    try:
+        result = _systemctl(action, UNIT, timeout=STOP_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    if result is None or result.returncode != 0:
+        raise StoreError(f"Could not {action} {UNIT}. See journalctl --user -u {UNIT}")
+
+
+def _start_detached(state: State, accounts: tuple[str, ...]) -> subprocess.Popen:
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in DAEMON_ENVIRONMENT or key.startswith(CONNECTION_SETTINGS)
+    }
+    environment[STORED] = ",".join(accounts)
+    fd = os.open(
+        state.tool / "logs" / "service.log",
+        os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+        0o600,
+    )
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise StoreError("Telegram MCP daemon log must be private")
+        # -I keeps the working directory and PYTHONPATH off sys.path, so a
+        # json.py in an agent's folder can't run in the process that holds the
+        # login. The fixed directory keeps relative PATH entries out too.
+        return subprocess.Popen(
+            [sys.executable, "-I", "-m", "telegram_mcp.entrypoint", "serve"],
+            cwd=state.tool / "run",
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=fd,
+            stderr=fd,
+            start_new_session=True,
+        )
+    finally:
+        os.close(fd)
+
+
+def _log_hint(state: State, unit: Unit | None) -> str:
+    log = state.tool / "logs" / "service.log"
+    return f"See journalctl --user -u {UNIT}" if unit else f"See {log}"
+
+
+def _is_stopped(state: State) -> bool:
+    """Whether no daemon is starting, running, or shutting down."""
+    try:
+        with lock_file(state, "mcp-http.lock", "busy"):
+            return True
+    except StoreError:
+        return False
+
+
+async def _hold_start_lock(held: ExitStack, state: State, deadline: float) -> None:
+    conflict = "Timed out waiting for another client to start the Telegram MCP daemon"
+    while True:
+        try:
+            held.enter_context(lock_file(state, "mcp-start.lock", conflict))
+            return
+        except StoreError:
+            if time.monotonic() >= deadline:
+                raise
+        await asyncio.sleep(POLL)
+
+
+def _check_accounts(daemon: Status) -> None:
+    requested, _ = inherited_settings()
+    if requested and daemon.accounts is not None and set(requested) != set(daemon.accounts):
+        raise StoreError(
+            f"This client asks for Telegram accounts {', '.join(sorted(requested))}, but the "
+            f"running daemon serves {', '.join(sorted(daemon.accounts))}. All agents share the "
+            f"daemon's accounts. Ask the user to remove {STORED} and any TELEGRAM_SESSION_* "
+            "settings from this client's configuration, or to change the daemon's accounts: "
+            f"{shell_command('stop')}, then start it with the accounts it should serve."
+        )
+
+
+def _outdated_notice(daemon: Status, unit: Unit | None) -> str:
+    upgrade = f" Upgrade the package that {UNIT} runs first." if unit and unit.runs(daemon) else ""
+    return (
+        f"The running Telegram MCP daemon ({daemon.version or 'before 3.2.0'}) is older than "
+        f"this client ({current_identity().version}).{upgrade} Ask the user to run this once "
+        f"in a terminal: {shell_command('restart')}"
+    )
+
+
+async def connect_or_start(state: State, deadline: float) -> tuple[Status, str | None]:
+    """Return a daemon this client can use, starting or upgrading it if needed.
+
+    The second value tells the user how to replace an older daemon that the
+    client may not upgrade by itself.
+    """
+    running = await status(state, deadline)
+    if running is not None and not running.draining and not running.outdated:
+        _check_accounts(running)
+        return running, None
+
+    with ExitStack() as held:
+        await _hold_start_lock(held, state, deadline)
+        # systemd can bring back the same old package. Remember that process,
+        # so that each new client doesn't restart it again.
+        kept = state.tool / "run" / "unit-kept-pid"
+        drained: Status | None = None
+        process: subprocess.Popen | None = None
+        unit: Unit | None = None
+        started: float | None = None
+        while time.monotonic() < deadline:
+            running = await status(state, deadline)
+            if running is not None:
+                _check_accounts(running)
+                if running.draining:
+                    await asyncio.sleep(POLL)
+                    continue
+                if not running.outdated:
+                    return running, None
+                unit = find_unit(state)
+                managed = unit is not None and unit.runs(running)
+                if managed and drained is not None and drained.pid != running.pid:
+                    kept.write_text(str(running.pid))
+                if (
+                    running.version is None
+                    or drained is not None
+                    # Another supervisor owns it.
+                    or (running.invocation is not None and not managed)
+                    or (kept.exists() and kept.read_text() == str(running.pid))
+                ):
+                    return running, _outdated_notice(running, unit)
+                await _drain(state)
+                drained = running
+            elif _is_stopped(state):
+                if started is None:
+                    unit = find_unit(state)
+                    state.start_error.unlink(missing_ok=True)
+                    if unit is not None:
+                        _run_unit("start")
+                    else:
+                        fallback = (drained.accounts if drained else None) or ()
+                        accounts = await migrate_inherited(state, fallback)
+                        process = _start_detached(state, accounts)
+                    started = time.monotonic()
+                elif state.start_error.exists():
+                    raise StoreError(state.start_error.read_text())
+                elif process is not None and process.poll() is not None:
+                    raise StoreError(
+                        "The Telegram MCP daemon exited before it opened its socket. "
+                        + _log_hint(state, None)
+                    )
+                elif unit is not None and time.monotonic() - started > 1:
+                    unit = find_unit(state) or unit
+                    if unit.state in ("failed", "inactive"):
+                        raise StoreError(
+                            f"{UNIT} stopped while starting. {_log_hint(state, unit)}"
+                        )
+                    started = time.monotonic()
+            await asyncio.sleep(POLL)
+        raise StoreError(
+            "Timed out waiting for the Telegram MCP daemon. It may still be connecting to "
+            f"Telegram. {_log_hint(state, unit)}"
+        )
+
+
+async def _drain(state: State) -> None:
+    """Ask the daemon to finish its calls and exit."""
+    try:
+        async with http_client(state.mcp_socket) as client:
+            (await client.post("/drain")).raise_for_status()
+    except httpx.HTTPStatusError:
+        raise StoreError("The older Telegram MCP daemon refused to stop for an upgrade") from None
+    except httpx.TransportError:
+        # It stopped or is busy. The next status check tells which.
+        pass
+
+
+def _describe(running: Status) -> str:
+    accounts = "" if running.accounts is None else f", accounts {', '.join(running.accounts)}"
+    version = running.version or "(before 3.2.0)"
+    return f"Telegram MCP daemon {version} is running (PID {running.pid}{accounts})."
+
+
+async def show(state: State) -> int:
+    running = await status(state)
+    if running is None:
+        print("The Telegram MCP daemon is not running. It starts when an MCP client connects.")
+        if state.start_error.exists():
+            print(f"Its last start failed: {state.start_error.read_text()}")
+        return 1
+    unit = find_unit(state)
+    if unit is not None and not unit.runs(running):
+        unit = None
+    print(_describe(running))
+    print(f"Started by {UNIT}." if unit else "Started by an MCP client or a terminal.")
+    print(f"Socket: {state.mcp_socket}")
+    print(f"Log: {_log_hint(state, unit).removeprefix('See ')}")
+    if running.outdated:
+        print(_outdated_notice(running, unit))
+    return 0
+
+
+async def _inspect(state: State) -> Status | None:
+    """Like status(), but a daemon that no longer answers still has a PID."""
+    try:
+        return await status(state)
+    except StoreError:
+        pid = listener_pid(state.mcp_socket)
+        return None if pid is None else Status(pid)
+
+
+async def stop(state: State) -> int:
+    running = await _inspect(state)
+    if running is None:
+        print("The Telegram MCP daemon is not running.")
+        return 0
+    unit = find_unit(state)
+    if unit is not None and unit.runs(running):
+        _run_unit("stop")
+    else:
+        # The daemon finishes its running calls before it exits.
+        os.kill(running.pid, signal.SIGTERM)
+    deadline = time.monotonic() + STOP_TIMEOUT
+    while not _is_stopped(state):
+        if time.monotonic() >= deadline:
+            raise StoreError(f"The Telegram MCP daemon (PID {running.pid}) did not stop")
+        await asyncio.sleep(POLL)
+    print("Stopped the Telegram MCP daemon.")
+    return 0
+
+
+async def restart(state: State) -> int:
+    running = await _inspect(state)
+    unit = find_unit(state)
+    if unit is not None and (running is None or unit.runs(running)):
+        state.start_error.unlink(missing_ok=True)
+        _run_unit("restart")
+    elif running is not None:
+        await stop(state)
+        missing = [name for name in running.connection_settings if name not in os.environ]
+        if missing:
+            # Starting it from here would connect without the user's proxy.
+            print(
+                f"It used {', '.join(missing)} from an MCP client's configuration, "
+                "so the next client to connect starts it."
+            )
+            return 0
+        if running.accounts:
+            os.environ[STORED] = ",".join(running.accounts)
+    running, notice = await connect_or_start(state, time.monotonic() + START_TIMEOUT)
+    print(notice or _describe(running))
+    return 0
+
+
+def _unit_quote(value: str) -> str:
+    if not value.isprintable():
+        raise StoreError("Telegram MCP unit paths must contain printable characters")
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{escaped}"'
+
+
+def install_service(accounts: str) -> None:
+    labels = [valid_name(name.strip()) for name in accounts.split(",")]
+    if len(labels) != len(set(labels)):
+        raise StoreError("Stored profile names must be distinct")
+    executable = Path(sys.executable).with_name("telegram-mcp")
+    if not executable.is_file():
+        raise StoreError("Install the telegram-mcp console script before installing the user unit")
+    if shutil.which("systemctl") is None:
+        raise StoreError("systemctl is required to install the Telegram MCP user unit")
+    # The ':' exec prefix disables systemd's environment variable expansion.
+    unit = f"""[Unit]
+Description=Telegram MCP daemon
+
+[Service]
+ExecStart=:{_unit_quote(str(executable))} serve
+Environment={_unit_quote(f"BOKU_HOME={State.base_dir()}")}
+Environment=TELEGRAM_STORED_ACCOUNTS={",".join(labels)}
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+"""
+    path = _unit_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(unit)
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    for args in (["daemon-reload"], ["enable", UNIT]):
+        try:
+            _systemctl(*args).check_returncode()
+        except (OSError, subprocess.SubprocessError):
+            raise StoreError(
+                f"Telegram MCP unit written to {path}, but systemctl {args[0]} failed"
+            ) from None
+    print(f"Enabled {UNIT} at {path}")
