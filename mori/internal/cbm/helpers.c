@@ -2578,7 +2578,7 @@ char *cbm_rust_graphql_macro_text(CBMArena *a, TSNode args, const char *source, 
     return doc;
 }
 
-const char *cbm_rust_graphql_document_sig(CBMArena *a, const char *document) {
+const char *cbm_rust_graphql_document_sig(CBMArena *a, const char *document, bool require_keyword) {
     if (!document || !*document) {
         return NULL;
     }
@@ -2595,14 +2595,18 @@ const char *cbm_rust_graphql_document_sig(CBMArena *a, const char *document) {
     TSTree *tree = NULL;
     const TSLanguage *language = cbm_ts_language(CBM_LANG_GRAPHQL);
     if (language && ts_parser_set_language(parser, language)) {
-        const char *input = mori_graphql_mask_string_escapes(a, document, (int)len);
-        tree = ts_parser_parse_string(parser, NULL, input, (uint32_t)len);
+        bool escapes_valid = false;
+        const char *input = mori_graphql_mask_string_escapes(a, document, (int)len, &escapes_valid);
+        if (escapes_valid) {
+            tree = ts_parser_parse_string(parser, NULL, input, (uint32_t)len);
+        }
     }
     bool valid = tree && !ts_node_has_error(ts_tree_root_node(tree));
     ts_tree_delete(tree);
     ts_parser_delete(parser);
     bool shorthand = false;
-    return valid ? gql_document_sig(a, document, &shorthand) : NULL;
+    const char *sig = valid ? gql_document_sig(a, document, &shorthand) : NULL;
+    return require_keyword && shorthand ? NULL : sig;
 }
 
 const char *cbm_graphql_literal_sig(CBMArena *a, TSNode node, const char *source,

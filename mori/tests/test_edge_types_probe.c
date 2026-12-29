@@ -2228,6 +2228,70 @@ static int et_gql_rust_macro_case(bool parallel) {
     return et_gql_expect(dump, want, NULL) && count == (int)(sizeof(want) / sizeof(want[0])) - 1;
 }
 
+/* A macro value links only when the source settles which document is sent. */
+static int et_gql_rust_macro_context_case(bool parallel) {
+    static const EtFile files[] = {
+        {"src/client.rs",
+         "use serde_json::json;\n"
+         "fn channel(tx: Sender<String>) { tx.send(format!(\"{{ ready }}\")); }\n"
+         "fn channel_concat(tx: Sender<String>) { tx.send(concat!(\"{ ready }\")); }\n"
+         "fn typed_last() { json!({\"query\": \"{ typedLast }\",\n"
+         "  \"variables\": HashMap::<String, Value>::new()}); }\n"
+         "fn typed_first() { json!({\"variables\": HashMap::<String, Value>::new(),\n"
+         "  \"query\": \"{ typedFirst }\"}); }\n"
+         "fn typed_nested() { json!({\"variables\": <Map<A, Vec<B>> as Make<C, D>>::make(),\n"
+         "  \"query\": \"{ typedNested }\",}); }\n"
+         "fn comparison() { json!({\"less\": a < b, \"query\": \"{ comparison }\", \"more\": c > d}); "
+         "}\n"
+         "fn typed_query() { json!({\"query\": \"{ stale }\", \"query\": pick::<A, B>()}); }\n"
+         "fn grouped_name() { json!({\"operationName\": \"Chosen\",\n"
+         "  (\"operationName\"): \"Discarded\", \"query\": \"query Chosen { account }\"}); }\n"
+         "fn grouped_query() { json!({\"query\": \"{ stale }\", ((\"query\")): \"{ groupedKey }\"}); "
+         "}\n"
+         "fn concat_key() { json!({\"query\": \"{ stale }\", concat!(\"qu\", \"ery\"): \"{ concatKey "
+         "}\"}); }\n"
+         "fn unknown_key(key: &str) { json!({\"query\": \"{ stale }\", key: \"{ other }\"}); }\n"
+         "fn unknown_call_key() { json!({\"query\": \"{ stale }\", (key()): 1}); }\n"
+         "fn unknown_name_key(key: &str) { json!({key: \"Other\", \"query\": \"query Q { stale "
+         "}\"}); }\n"
+         "fn settled_key(key: &str) { json!({key: 1, \"operationName\": \"Settled\",\n"
+         "  \"query\": \"query Settled { settled }\"}); }\n"
+         "fn bad_escape() { json!({\"query\": r#\"{ search(text: \"bad\\q\") { hits } }\"#}); }\n"
+         "fn bad_unicode() { json!({\"query\": r#\"{ search(text: \"\\u12G4\") { hits } }\"#}); }\n"
+         "fn lone_surrogate() { json!({\"query\": r#\"{ search(text: \"\\uD83D\") { hits } }\"#}); "
+         "}\n"
+         "fn good_escape() { json!({\"query\":\n"
+         "  r#\"{ escapes(text: \"\\\" \\\\ \\n \\u0041 \\u{1F600} \\uD83D\\uDE00\") }\"#}); }\n"
+         "fn block_string() { json!({\"query\": r#\"{ block(text: \"\"\"raw \\q\"\"\") }\"#}); }\n"},
+    };
+    char dump[CBM_SZ_4K];
+    int count = et_gql_edges(files, 1, parallel, dump, sizeof(dump), NULL, NULL, NULL, 0);
+    static const char *const want[] = {
+        "typed_last>__graphql__Query.typedLast",
+        "typed_first>__graphql__Query.typedFirst",
+        "typed_nested>__graphql__Query.typedNested",
+        "comparison>__graphql__Query.comparison",
+        "grouped_query>__graphql__Query.groupedKey",
+        "concat_key>__graphql__Query.concatKey",
+        "settled_key>__graphql__Settled",
+        "settled_key>__graphql__Query.settled",
+        "good_escape>__graphql__Query.escapes",
+        "block_string>__graphql__Query.block",
+        NULL,
+    };
+    return et_gql_expect(dump, want, NULL) && count == (int)(sizeof(want) / sizeof(want[0])) - 1;
+}
+
+TEST(graphql_rust_macro_context_sequential) {
+    ASSERT_TRUE(et_gql_rust_macro_context_case(false));
+    PASS();
+}
+
+TEST(graphql_rust_macro_context_parallel) {
+    ASSERT_TRUE(et_gql_rust_macro_context_case(true));
+    PASS();
+}
+
 TEST(graphql_rust_macro_literals_sequential) {
     ASSERT_TRUE(et_gql_rust_macro_case(false));
     PASS();
@@ -5276,6 +5340,8 @@ SUITE(edge_types_probe) {
     RUN_TEST(graphql_field_paths_external_client_shorthand_parallel);
     RUN_TEST(graphql_rust_macro_literals_sequential);
     RUN_TEST(graphql_rust_macro_literals_parallel);
+    RUN_TEST(graphql_rust_macro_context_sequential);
+    RUN_TEST(graphql_rust_macro_context_parallel);
     RUN_TEST(graphql_field_paths_every_operation_and_operation_name);
     RUN_TEST(handles_flask_python);
     RUN_TEST(handles_fastapi_python);
