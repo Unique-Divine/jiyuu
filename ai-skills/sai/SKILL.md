@@ -28,16 +28,19 @@ pages to read protocol data directly from contracts and APIs.
 ## Install
 
 Install the native `sai` CLI using the [open-sai installation instructions](https://github.com/SaiDotFun/open-sai#install-or-update).
-Check that `sai --version` reports 0.4.0 or later, then try a public market read.
+Check that `sai --version` reports 0.4.1 or later, then try a public market read.
 
 ```bash
 sai --version
 sai market prices
 ```
 
-For a managed native install, run `sai update`. If you installed from a
-release archive, download and verify the new archive, then replace the
-executable. If you built from source, rebuild and replace the executable.
+To update, run `sai update`. On Unix systems (Linux and macOS), 0.4.1 or
+later also replaces a binary that the person downloaded or built, and keeps
+the old file. If they extracted 0.4.0 or earlier, run the
+[installer](https://github.com/SaiDotFun/open-sai#install-or-update) once. On
+Windows, replace an extracted `sai.exe` with the one from the new ZIP. See
+[Update](cli.md#update).
 
 ## Which Page to Read
 

@@ -32,6 +32,11 @@ sai mcp uninstall codex
   For example, `sai mcp install --client
   claude --scope user --repair-existing sai` edits the existing user entry
   in place. Keep the name and scope from the report.
+- Doctor can warn that Sai uses a pinned launcher from a different install
+  when the client starts Sai through a wrapper script. Before changing the
+  registration, restart the client and call `mcp_info`. If `version` matches
+  `installedVersion` and `provenance.path` is the expected install, leave the
+  registration alone.
 - To register a checkout build, give its absolute binary path and server
   command after `--`.
   `sai mcp install claude -- /path/to/open-sai/target/debug/sai mcp serve`
