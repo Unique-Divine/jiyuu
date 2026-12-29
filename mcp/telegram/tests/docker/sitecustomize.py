@@ -7,7 +7,7 @@ import asyncio
 import os
 from pathlib import Path
 
-from telethon import TelegramClient
+from telethon import TelegramClient, errors, functions
 from telethon.crypto.authkey import AuthKey
 from telethon.tl.types import User
 
@@ -24,8 +24,17 @@ async def connect(self):
         self.session.auth_key = AuthKey(os.urandom(256))
 
 
+async def request(self, request, *args, **kwargs):
+    if isinstance(request, functions.updates.GetStateRequest):
+        if Path("/tmp/revoked").exists():
+            raise errors.AuthKeyUnregisteredError(request)
+        if Path("/tmp/flood").exists():
+            seconds = int(Path("/tmp/flood").read_text())
+            raise errors.FloodWaitError(request, capture=seconds)
+
+
 async def authorized(self):
-    return not Path("/tmp/revoked").exists()
+    return True
 
 
 async def get_me(self):
@@ -52,6 +61,6 @@ for name, fake in {
     "disconnect": nothing,
     "get_dialogs": get_dialogs,
     "is_connected": lambda self: True,
-    "__call__": nothing,
+    "__call__": request,
 }.items():
     setattr(TelegramClient, name, fake)

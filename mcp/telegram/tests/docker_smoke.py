@@ -167,6 +167,21 @@ def test_container(project):
     assert project.inspect("State.Running") == "true"
     project.stop()
 
+    # A flood wait ends neither the container nor the login, and is not cut short.
+    project.compose("start")
+    project.exec("sh", "-c", "rm /tmp/connects /tmp/revoked; echo 600 >/tmp/flood")
+    project.compose("restart")
+    project.wait_for_log("Trying again in 60 seconds")
+    project.compose("restart")
+    project.wait_for_log("Trying again in 60 seconds", 2)
+    assert "Telegram asks for a wait of" in refused_client(project)
+    assert project.exec("cat", "/tmp/connects") == "x"
+    assert project.inspect("RestartCount") == "0"
+    project.exec(
+        "sh", "-c", "rm /tmp/flood; touch /tmp/revoked; rm .boku/telegram-mcp/run/flood-wait"
+    )
+    project.stop()
+
     # Stop at several points of a start, before and after the login is refused.
     for delay in (0.4, 0.7, 1.0):
         project.compose("start")
