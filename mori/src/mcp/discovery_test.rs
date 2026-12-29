@@ -150,6 +150,24 @@ fn latest_metadata() {
     }
 }
 #[test]
+fn enums_list_the_values_handlers_accept() {
+    assert_eq!(
+        schema("detect_changes")["properties"]["scope"]["enum"],
+        json!(["files", "symbols", "impact"])
+    );
+    assert_eq!(
+        schema("manage_adr")["properties"]["mode"]["enum"],
+        json!([
+            "outline",
+            "get",
+            "update",
+            "store",
+            "set_sections",
+            "sections"
+        ])
+    );
+}
+#[test]
 fn search_defaults() {
     let search = schema("search_graph");
     assert_eq!(search["properties"]["format"]["default"], "tree");

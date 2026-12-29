@@ -1012,12 +1012,18 @@ fn session_whose_binary_is_gone_fails_at_once() {
     assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
 }
 
-// The frozen registry predates the test impact pause.
-fn current_scopes(reference: &str) -> String {
-    reference.replace(
-        r#""enum":["files","impact","tests"]"#,
-        r#""enum":["files","impact"]"#,
-    )
+// The frozen registry predates the test impact pause and omits two values its
+// handlers accept: scope `symbols` and mode `store`.
+fn current_enums(reference: &str) -> String {
+    reference
+        .replace(
+            r#""enum":["files","impact","tests"]"#,
+            r#""enum":["files","symbols","impact"]"#,
+        )
+        .replace(
+            r#""enum":["outline","get","update","set_sections","sections"]"#,
+            r#""enum":["outline","get","update","store","set_sections","sections"]"#,
+        )
 }
 
 #[test]
@@ -1112,7 +1118,7 @@ fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
 
     let reference = forwarded(&c_binary(), "c", false);
     let reference =
-        current_scopes(std::str::from_utf8(&reference).unwrap()).into_bytes();
+        current_enums(std::str::from_utf8(&reference).unwrap()).into_bytes();
     let linked = forwarded(Path::new(MORI), "rs", true);
     assert_eq!(linked, reference);
     let replies: Vec<serde_json::Value> = std::str::from_utf8(&linked)
@@ -1437,7 +1443,7 @@ fn tools_list_profiles_and_cursor_pages_match_c() {
     ] {
         let reference = run_stdio(&c_binary(), "c", args, input);
         let linked = run_stdio(Path::new(MORI), "rs", args, input);
-        assert_eq!(linked, current_scopes(&reference));
+        assert_eq!(linked, current_enums(&reference));
         let replies: Vec<serde_json::Value> = linked
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())

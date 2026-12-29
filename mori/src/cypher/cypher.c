@@ -440,35 +440,15 @@ void cbm_lex_free(cbm_lex_result_t *r) {
  *  PARSER
  * ══════════════════════════════════════════════════════════════════ */
 
-/* The WHERE grammar descends once per nested '(' and once per NOT, so parse
- * depth follows the query text rather than anything bounded. A few tens of KB of
- * either exhausts the stack before any semantic limit applies. 256 is far past
- * any hand-written or generated query while leaving the stack untouched. */
+/* Count parentheses and NOTs together, as in cypher_linear/predicates.rs. */
 enum { CYPHER_MAX_PARSE_DEPTH = 256 };
 
 typedef struct {
     const cbm_token_t *tokens;
     int count;
     int pos;
-    int depth; /* current recursive-descent depth; see CYPHER_MAX_PARSE_DEPTH */
     char error[CBM_SZ_512];
 } parser_t;
-
-/* Enter one level of recursive descent. Returns false when the cap is hit, in
- * which case the caller must return NULL without recursing. */
-static bool parse_depth_enter(parser_t *p) {
-    if (p->depth >= CYPHER_MAX_PARSE_DEPTH) {
-        snprintf(p->error, sizeof(p->error), "expression nested deeper than %d levels",
-                 CYPHER_MAX_PARSE_DEPTH);
-        return false;
-    }
-    p->depth++;
-    return true;
-}
-
-static void parse_depth_leave(parser_t *p) {
-    p->depth--;
-}
 
 static const cbm_token_t *peek(parser_t *p) {
     if (p->pos >= p->count) {
@@ -878,10 +858,8 @@ static const char *unsupported_clause_error(cbm_token_type_t type) {
     }
 }
 
-/* ── Recursive descent WHERE parser (Phase 2) ──────────────────── */
+/* WHERE expressions */
 
-/* Forward declarations for recursive descent */
-static cbm_expr_t *parse_or_expr(parser_t *p);
 /* Multi-arg scalar function support, shared with the RETURN-item parser (#874) */
 static bool is_multiarg_func_call(parser_t *p);
 static int parse_multiarg_func_item(parser_t *p, cbm_return_item_t *item);
@@ -1049,7 +1027,7 @@ static void free_one_rel_pattern(cbm_rel_pattern_t *r) {
  * single-hop, edge-type-specific existence check anchored on a bound variable
  * (e.g. WHERE NOT EXISTS { (f)<-[:CALLS]-() } finds functions with no callers).
  * Multi-hop / nested-WHERE EXISTS is intentionally unsupported. */
-static cbm_expr_t *parse_exists_predicate(parser_t *p, bool negated) {
+static cbm_expr_t *parse_exists_predicate(parser_t *p) {
     advance(p); /* EXISTS */
     if (!match(p, TOK_LBRACE)) {
         snprintf(p->error, sizeof(p->error), "expected '{' after EXISTS at pos %d", peek(p)->pos);
@@ -1070,7 +1048,6 @@ static cbm_expr_t *parse_exists_predicate(parser_t *p, bool negated) {
     expect(p, TOK_RBRACE);
 
     cbm_condition_t c = {0};
-    c.negated = negated;
     c.op = heap_strdup("EXISTS");
     c.variable = heap_strdup(anchor.variable ? anchor.variable : "");
     c.value = (rel.type_count > 0 && rel.types[0]) ? heap_strdup(rel.types[0]) : NULL;
@@ -1247,16 +1224,12 @@ static int parse_condition_lhs(parser_t *p, cbm_condition_t *c) {
 }
 
 static cbm_expr_t *parse_condition_expr(parser_t *p) {
-    /* Check for NOT prefix at condition level (e.g. NOT n.name CONTAINS "x") */
-    bool negated = match(p, TOK_NOT);
-
     /* EXISTS { pattern } predicate (anchored single-hop existence). */
     if (check(p, TOK_EXISTS)) {
-        return parse_exists_predicate(p, negated);
+        return parse_exists_predicate(p);
     }
 
     cbm_condition_t c = {0};
-    c.negated = negated;
 
     int lhs_rc = parse_condition_lhs(p, &c);
     if (lhs_rc < 0) {
@@ -1270,106 +1243,88 @@ static cbm_expr_t *parse_condition_expr(parser_t *p) {
     return parse_condition_op(p, &c);
 }
 
-/* Atom: ( expr ) | condition */
-static cbm_expr_t *parse_atom_expr(parser_t *p) { // NOLINT(misc-no-recursion)
-    if (match(p, TOK_LPAREN)) {
-        if (!parse_depth_enter(p)) {
-            return NULL;
-        }
-        cbm_expr_t *e = parse_or_expr(p);
-        parse_depth_leave(p);
-        expect(p, TOK_RPAREN);
-        return e;
-    }
-    return parse_condition_expr(p);
-}
-
-/* NOT: NOT atom | atom */
-static cbm_expr_t *parse_not_expr(parser_t *p) { // NOLINT(misc-no-recursion)
-    if (match(p, TOK_NOT)) {
-        if (!parse_depth_enter(p)) {
-            return NULL;
-        }
-        cbm_expr_t *child = parse_not_expr(p);
-        parse_depth_leave(p);
-        return child ? expr_not(child) : NULL;
-    }
-    return parse_atom_expr(p);
-}
-
 /* A chain `a OP b OP c ...` of one associative operator is linked along the
  * RIGHT child: OP(a, OP(b, OP(c, ...))). The chain's length is bounded only by
  * the message size, so a left-deep fold would hand every walker (evaluate,
  * seed-selectivity, free) a tree as deep as the chain is long; linked this
  * way each walker follows the chain in a loop and only recurses into the
  * operands, whose nesting the parse-depth cap bounds. Operand order and the
- * left-to-right short-circuit are the same as in the nested form. `next` is
- * the operand just parsed; `more` says whether another OP follows it. */
-static void expr_chain_link(cbm_expr_t **tail, cbm_expr_type_t type, cbm_expr_t *next, bool more) {
-    if (more) {
-        cbm_expr_t *node = expr_binary(type, next, NULL);
-        (*tail)->right = node;
-        *tail = node;
-    } else {
-        (*tail)->right = next;
-    }
-}
+ * left-to-right short-circuit are the same as in the nested form. */
+typedef struct {
+    cbm_expr_t *head;
+    cbm_expr_t *tail;
+} expr_chain_t;
 
-/* AND: not (AND not)* */
-static cbm_expr_t *parse_and_expr(parser_t *p) { // NOLINT(misc-no-recursion)
-    cbm_expr_t *first = parse_not_expr(p);
-    if (!first || !check(p, TOK_AND)) {
-        return first;
-    }
-    cbm_expr_t *head = expr_binary(EXPR_AND, first, NULL);
-    cbm_expr_t *tail = head;
-    while (match(p, TOK_AND)) {
-        cbm_expr_t *next = parse_not_expr(p);
-        if (!next) {
-            expr_free(head);
-            return NULL;
-        }
-        expr_chain_link(&tail, EXPR_AND, next, check(p, TOK_AND));
-    }
-    return head;
-}
+typedef struct {
+    expr_chain_t chains[3]; /* AND, XOR, OR in descending precedence */
+    bool negated;
+} expr_group_t;
 
-/* XOR: and (XOR and)* */
-static cbm_expr_t *parse_xor_expr(parser_t *p) { // NOLINT(misc-no-recursion)
-    cbm_expr_t *first = parse_and_expr(p);
-    if (!first || !check(p, TOK_XOR)) {
-        return first;
-    }
-    cbm_expr_t *head = expr_binary(EXPR_XOR, first, NULL);
-    cbm_expr_t *tail = head;
-    while (match(p, TOK_XOR)) {
-        cbm_expr_t *next = parse_and_expr(p);
-        if (!next) {
-            expr_free(head);
-            return NULL;
+static cbm_expr_t *parse_or_expr(parser_t *p) {
+    static const cbm_token_type_t tokens[] = {TOK_AND, TOK_XOR, TOK_OR};
+    static const cbm_expr_type_t types[] = {EXPR_AND, EXPR_XOR, EXPR_OR};
+    /* Each open parenthesis saves its pending chains. NOT pops after one operand. */
+    expr_group_t groups[CYPHER_MAX_PARSE_DEPTH + 1];
+    int depth = 0;
+    groups[0] = (expr_group_t){0};
+    for (;;) {
+        while (check(p, TOK_LPAREN) || check(p, TOK_NOT)) {
+            if (depth == CYPHER_MAX_PARSE_DEPTH) {
+                snprintf(p->error, sizeof(p->error), "expression nested deeper than %d levels",
+                         CYPHER_MAX_PARSE_DEPTH);
+                goto fail;
+            }
+            groups[++depth] = (expr_group_t){.negated = advance(p)->type == TOK_NOT};
         }
-        expr_chain_link(&tail, EXPR_XOR, next, check(p, TOK_XOR));
+        cbm_expr_t *expr = parse_condition_expr(p);
+        if (!expr) {
+            goto fail;
+        }
+        for (;;) {
+            while (groups[depth].negated) {
+                expr = expr_not(expr);
+                depth--;
+            }
+            int i = 0;
+            for (; i < 3; i++) {
+                expr_chain_t *chain = &groups[depth].chains[i];
+                if (match(p, tokens[i])) {
+                    cbm_expr_t *node = expr_binary(types[i], expr, NULL);
+                    if (chain->tail) {
+                        chain->tail->right = node;
+                    } else {
+                        chain->head = node;
+                    }
+                    chain->tail = node;
+                    break;
+                }
+                if (chain->tail) {
+                    chain->tail->right = expr;
+                    expr = chain->head;
+                    *chain = (expr_chain_t){0};
+                }
+            }
+            if (i < 3) {
+                break; /* Read the next operand. */
+            }
+            if (depth == 0) {
+                return expr;
+            }
+            if (!expect(p, TOK_RPAREN)) {
+                expr_free(expr);
+                goto fail;
+            }
+            depth--;
+        }
     }
-    return head;
-}
 
-/* OR: xor (OR xor)* */
-static cbm_expr_t *parse_or_expr(parser_t *p) { // NOLINT(misc-no-recursion)
-    cbm_expr_t *first = parse_xor_expr(p);
-    if (!first || !check(p, TOK_OR)) {
-        return first;
-    }
-    cbm_expr_t *head = expr_binary(EXPR_OR, first, NULL);
-    cbm_expr_t *tail = head;
-    while (match(p, TOK_OR)) {
-        cbm_expr_t *next = parse_xor_expr(p);
-        if (!next) {
-            expr_free(head);
-            return NULL;
+fail:
+    for (; depth >= 0; depth--) {
+        for (int i = 0; i < 3; i++) {
+            expr_free(groups[depth].chains[i].head);
         }
-        expr_chain_link(&tail, EXPR_OR, next, check(p, TOK_OR));
     }
-    return head;
+    return NULL;
 }
 
 /* Parse WHERE clause — builds expression tree */
@@ -2155,7 +2110,7 @@ int cbm_parse(const cbm_token_t *tokens, int token_count, cbm_parse_result_t *ou
 
     /* The branches of a UNION are read one after another by this one parser
      * and linked as they come, so the number of branches is a loop count, not
-     * a recursion depth, and one depth counter covers the whole query. */
+     * a recursion depth. */
     cbm_query_t *q = NULL;
     cbm_query_t *tail = NULL;
     for (;;) {
