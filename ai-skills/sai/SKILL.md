@@ -37,7 +37,8 @@ sai market prices
 
 To update, run `sai update`. On Unix systems (Linux and macOS), 0.4.1 or
 later also replaces a binary that the person downloaded or built, and keeps
-the old file. If they extracted 0.4.0 or earlier, run the
+the old file. If they extracted 0.4.0 or earlier, put `~/.local/bin` first on
+`PATH` and run the
 [installer](https://github.com/SaiDotFun/open-sai#install-or-update) once. On
 Windows, replace an extracted `sai.exe` with the one from the new ZIP. See
 [Update](cli.md#update).
