@@ -359,6 +359,11 @@ the unit. Start an MCP client to start the unit on demand. Use
 `journalctl --user -u telegram-mcp.service` for its logs. On Linux hosts where
 the service needs to run after logout, enable lingering for the service user.
 
+After upgrading the package, restart the supervised `telegram-mcp` service
+before reconnecting clients. Restarting only the clients leaves the old
+service running. A service older than 3.0.2 on MCP SDK 1.23.0 or later rejects
+every bridge request with HTTP 421.
+
 ## Share an account with tg-sai
 
 The local broker lets Telegram MCP and a managed fill worker use the same

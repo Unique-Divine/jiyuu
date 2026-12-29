@@ -1,13 +1,13 @@
 /**
  * Write Log
  *
- * One structured stderr line per edit or delete attempt, so changes to Slack
+ * One structured stderr line per upload, edit, or delete attempt, so changes to Slack
  * messages leave a local record beyond the agent's chat. The line carries
  * only identifiers and outcome codes: never tokens, cookies, or message text.
  *
  * channel_id and timestamp come from the agent, so their shape proves
  * nothing: "C0NF1DENT1AL" looks like a channel ID. The log writes the channel
- * only after Slack answered conversations.history for it, and the timestamp
+ * only after a message lookup or successful file share, and the timestamp
  * only after Slack returned that message. Otherwise both are null, and so is
  * age_hours, since it comes from the timestamp.
  *
@@ -18,19 +18,22 @@
 import { SLACK_CONVERSATION_ID_PATTERN } from "./message-ownership.ts";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { isSlackObject } from "./slack-api-types.ts";
+import { isSlackObject, SLACK_FILE_ID_PATTERN } from "./slack-api-types.ts";
 
 export type VerifiedTarget = { channel: boolean; timestamp: boolean };
 export interface WriteRecorder {
   verify(verified?: VerifiedTarget): void;
+  recordUpload(bytes: number, fileId?: string): void;
 }
 
+type UploadLog = { bytes: number | null; file_id: string | null };
 type LogEntry = {
   tool: string;
   args?: Record<string, unknown>;
   status?: unknown;
   code?: unknown;
   verified?: VerifiedTarget | null;
+  upload?: UploadLog;
   now?: number;
 };
 
@@ -93,14 +96,15 @@ function outcomeOf(result: CallToolResult) {
 /**
  * Build the log line for one attempt. Pure, for tests.
  */
-export function formatWriteLogLine({ tool, args, status, code, verified, now = Date.now() }: LogEntry) {
+export function formatWriteLogLine({ tool, args, status, code, verified, upload, now = Date.now() }: LogEntry) {
   const entry = {
     tool: safeCode(tool),
     channel: verified?.channel ? safeChannel(args?.channel_id) : null,
     timestamp: verified?.timestamp ? safeTimestamp(args?.timestamp) : null,
     status: safeCode(status),
     code: safeCode(code),
-    age_hours: verified?.timestamp ? ageHours(args?.timestamp, now) : null
+    age_hours: verified?.timestamp ? ageHours(args?.timestamp, now) : null,
+    ...upload
   };
   return `${LOG_PREFIX} ${JSON.stringify(entry)}`;
 }
@@ -111,10 +115,14 @@ export function formatWriteLogLine({ tool, args, status, code, verified, now = D
  * `recorder.verify(ownership.verified)` with what Slack confirmed.
  */
 export async function withWriteLog<T extends CallToolResult>(tool: string, args: Record<string, unknown> | undefined, run: (recorder: WriteRecorder) => Promise<T>) {
+  let upload: UploadLog | undefined = tool === "slack_upload_file" ? { bytes: null, file_id: null } : undefined;
   const recorder = {
     verified: null as VerifiedTarget | null,
     verify(verified?: VerifiedTarget) {
       if (verified) recorder.verified = verified;
+    },
+    recordUpload(bytes: number, fileId?: string) {
+      upload = { bytes, file_id: fileId && SLACK_FILE_ID_PATTERN.test(fileId) ? fileId : null };
     }
   };
   let result;
@@ -122,10 +130,10 @@ export async function withWriteLog<T extends CallToolResult>(tool: string, args:
     result = await run(recorder);
   } catch (error) {
     // A thrown Slack error's message is its code, such as invalid_auth.
-    logSafely({ tool, args, status: "thrown", code: error instanceof Error ? error.message : undefined, verified: recorder.verified });
+    logSafely({ tool, args, status: "thrown", code: error instanceof Error ? error.message : undefined, verified: recorder.verified, upload });
     throw error;
   }
-  logSafely({ tool, args, ...outcomeOf(result), verified: recorder.verified });
+  logSafely({ tool, args, ...outcomeOf(result), verified: recorder.verified, upload });
   return result;
 }
 

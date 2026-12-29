@@ -392,13 +392,13 @@ describe("browser generation worker", () => {
     })
     fake.tokenizerLoad.mockImplementationOnce(async () => {
       // Exercise the installed v4 metadata implementation, not a duplicate URL builder.
-      // @ts-expect-error Upstream exposes declarations only through its package entry point.
       const { env: upstreamEnv } = await import(
+        // @ts-expect-error Upstream exposes declarations only through its package entry point.
         "../../node_modules/@huggingface/transformers/src/env.js"
       )
       Object.assign(upstreamEnv, fake.env)
-      // @ts-expect-error Upstream exposes declarations only through its package entry point.
       const { get_tokenizer_files } = await import(
+        // @ts-expect-error Upstream exposes declarations only through its package entry point.
         "../../node_modules/@huggingface/transformers/src/utils/model_registry/get_tokenizer_files.js"
       )
       const files = await get_tokenizer_files(selected.id) // This API has no revision argument.

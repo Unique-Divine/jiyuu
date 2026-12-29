@@ -1,13 +1,15 @@
 /*
  * config.h — Persistent UI configuration.
  *
- * Stores ui_enabled and ui_port in ~/.cache/codebase-memory-mcp/config.json.
+ * Stores ui_enabled and ui_port in ~/.cache/mori/config.json.
  * Thread-safe: load/save are independent operations on the filesystem.
  */
 #ifndef CBM_UI_CONFIG_H
 #define CBM_UI_CONFIG_H
 
 #include <stdbool.h>
+
+/* Implemented in Rust: src/ui/config.rs. */
 
 /* Default values */
 #define CBM_UI_DEFAULT_PORT 9749
@@ -20,8 +22,6 @@ typedef struct {
 
 /* Load legacy JSON/defaults, then the shared transactional settings override. */
 void cbm_ui_config_load(cbm_ui_config_t *cfg);
-/* Legacy JSON/default baseline, before transactional settings overrides. */
-void cbm_ui_config_load_legacy(cbm_ui_config_t *cfg);
 
 /* Atomically save one complete config generation. Initialized applications use
  * the shared SQLite settings store; legacy embedders retain JSON persistence. */

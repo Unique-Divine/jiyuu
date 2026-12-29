@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # lint-tidy-diff.sh — clang-tidy scoped to the lines this commit changes.
 #
-# `make lint-tidy` (the full sweep) checks the entire LINT_SRCS tree, which
+# `just c lint-tidy` (the full sweep) checks the entire LINT_SRCS tree, which
 # currently surfaces ~5,100 pre-existing findings unrelated to any given
 # commit (see Makefile.cbm's `lint-tidy` target). That is fine for a manual
 # deep audit but makes the pre-commit hook unusable: it blocks every commit,
@@ -13,7 +13,7 @@
 # findings on untouched lines — in the same file or elsewhere — are not
 # reported.
 #
-# Invoked by `make lint-tidy-diff` (scripts/hooks/pre-commit), which supplies
+# Invoked by `just lint-tidy-diff` (scripts/hooks/pre-commit), which supplies
 # the resolved clang-tidy binary, then LINT_SRCS, then `--`, then the
 # compiler flags — the same argv shape as the `lint-tidy` target itself.
 #
@@ -23,7 +23,7 @@
 # whatever path it was #include-d with, which is not reliably the same
 # string as its path in the working tree, so a commit that touches only a
 # header is not covered here even if a .c file including it also changed;
-# run `make lint-tidy` for a full pass in that case.
+# run `just c lint-tidy` for a full pass in that case.
 
 set -euo pipefail
 

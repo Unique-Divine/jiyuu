@@ -216,7 +216,7 @@ static bool sp_index(sp_proj_t *p, const sp_file_t *files, int count, int pad) {
     if (configured && configured[0]) {
         snprintf(cache, sizeof(cache), "%s", configured);
     } else {
-        snprintf(cache, sizeof(cache), "%s/.cache/codebase-memory-mcp", home ? home : "/tmp");
+        snprintf(cache, sizeof(cache), "%s/.cache/mori", home ? home : "/tmp");
     }
     cbm_mkdir_p(cache, 0755);
     snprintf(p->dbpath, sizeof(p->dbpath), "%s/%s.db", cache, p->project);

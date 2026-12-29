@@ -10,6 +10,7 @@ mod native;
 const BASE_INTERVAL_MS: i32 = 5_000;
 const MAX_INTERVAL_MS: i32 = 60_000;
 const MAX_BACKOFF_MS: i64 = 300_000;
+const MAX_FAILURE_WAIT_MS: i64 = 3_600_000;
 const SUSTAINED_FAILURES: i32 = 10;
 const MISSING_POLLS: i32 = 3;
 const NS_PER_MS: i64 = 1_000_000;
@@ -24,6 +25,15 @@ fn index_backoff_ms(interval_ms: i32, failures: i32) -> i32 {
     let interval = i64::from(interval_ms.max(0));
     let delay = interval << failures.clamp(0, 6);
     delay.min(MAX_BACKOFF_MS).max(interval) as i32
+}
+
+/// A failed run can take minutes, so the wait also grows from its length. It
+/// stays finite: the cause can be a full disk or a lock, and then no file
+/// changes when it is gone.
+fn failure_delay_ms(interval_ms: i32, failures: i32, elapsed_ms: i64) -> i32 {
+    let wait = elapsed_ms.clamp(0, MAX_FAILURE_WAIT_MS) << failures.clamp(0, 6);
+    let wait = wait.min(MAX_FAILURE_WAIT_MS) as i32;
+    wait.max(index_backoff_ms(interval_ms, failures))
 }
 
 fn success_delay_ms(interval_ms: i32, elapsed_ms: i64) -> i32 {
@@ -228,6 +238,13 @@ impl PollState {
         self.next_poll_ns.store(0, Relaxed);
     }
 
+    /// A run that the watch did not start ended well.
+    fn indexed(&self) {
+        if self.failures.swap(0, Relaxed) > 0 {
+            self.touch();
+        }
+    }
+
     fn schedule(&self, anchor_ns: i64, delay_ms: i32) {
         let delay_ns = i64::from(delay_ms) * NS_PER_MS;
         self.next_poll_ns
@@ -318,12 +335,17 @@ impl PollState {
         }
         let index_start = watch.now_ns();
         let mut failures = self.failures.load(Relaxed);
-        match watch.index(data.strategy) {
+        // Cleared before the run, because the run can ask for another one.
+        if flags.catch_up {
+            watch.set_catch_up(false);
+        }
+        let result = watch.index(data.strategy);
+        if flags.catch_up && result != Some(0) {
+            watch.set_catch_up(true);
+        }
+        match result {
             Some(0) => {
                 self.failures.store(0, Relaxed);
-                if flags.catch_up {
-                    watch.set_catch_up(false);
-                }
                 // Commit only the observations that preceded the index.
                 // Changes arriving during the callback remain visible.
                 if let Some(head) = observation.head {
@@ -362,6 +384,14 @@ impl PollState {
                 if failures == SUSTAINED_FAILURES {
                     watch.log(Event::SustainedFailure(failures));
                 }
+                let finished = watch.now_ns();
+                let elapsed_ms =
+                    finished.saturating_sub(index_start) / NS_PER_MS;
+                self.schedule(
+                    finished,
+                    failure_delay_ms(data.interval_ms, failures, elapsed_ms),
+                );
+                return false;
             }
             Some(_) => watch.log(Event::IndexRetry),
             None => (),

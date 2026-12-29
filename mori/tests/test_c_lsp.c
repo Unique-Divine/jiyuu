@@ -20560,8 +20560,11 @@ static char *clsp_long_chain_source(bool receiver, int links) {
 
 static int clsp_long_chain_case(bool receiver) {
     int sizes = (int)(sizeof(clsp_long_chain_sizes) / sizeof(clsp_long_chain_sizes[0]));
+    const char *full = getenv("CBM_TEST_FULL_CHAINS");
     for (int i = 0; i < sizes; i++) {
         int links = clsp_long_chain_sizes[i];
+        if (links == 20000 && full && strcmp(full, "false") == 0)
+            continue;
         char *src = clsp_long_chain_source(receiver, links);
         ASSERT_NOT_NULL(src);
         (void)cbm_lsp_work_take();

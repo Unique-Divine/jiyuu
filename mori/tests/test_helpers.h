@@ -16,6 +16,7 @@
 #include "../src/foundation/compat_fs.h"
 #include "../src/foundation/platform.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +69,7 @@ static inline int th_write_file(const char *path, const char *content) {
     fclose(f);
     return 0;
 }
+
 
 /* Append content to a file. */
 static inline int th_append_file(const char *path, const char *content) {
@@ -333,6 +335,55 @@ static inline void th_clear_git_repo_env(void) {
     for (size_t i = 0U; i < sizeof(th_git_repo_env_vars) / sizeof(th_git_repo_env_vars[0]); i++) {
         (void)cbm_unsetenv(th_git_repo_env_vars[i]);
     }
+}
+
+/* Isolate fixture Git commands, including the subprocesses launched by Mori. */
+typedef struct {
+    char *global;
+    char *nosystem;
+    char dir[256];
+} th_git_config_scope_t;
+
+static inline void th_git_config_restore(th_git_config_scope_t *scope) {
+    if (scope->global)
+        cbm_setenv("GIT_CONFIG_GLOBAL", scope->global, 1);
+    else
+        cbm_unsetenv("GIT_CONFIG_GLOBAL");
+    if (scope->nosystem)
+        cbm_setenv("GIT_CONFIG_NOSYSTEM", scope->nosystem, 1);
+    else
+        cbm_unsetenv("GIT_CONFIG_NOSYSTEM");
+    free(scope->global);
+    free(scope->nosystem);
+    th_rmtree(scope->dir);
+}
+
+static inline bool th_git_config_isolate(th_git_config_scope_t *scope) {
+    const char *global = getenv("GIT_CONFIG_GLOBAL");
+    const char *nosystem = getenv("GIT_CONFIG_NOSYSTEM");
+    scope->global = global ? strdup(global) : NULL;
+    scope->nosystem = nosystem ? strdup(nosystem) : NULL;
+    if ((global && !scope->global) || (nosystem && !scope->nosystem)) {
+        free(scope->global);
+        free(scope->nosystem);
+        return false;
+    }
+    /* A private empty config also works with native Windows Git. */
+    const char *dir = th_mktempdir("mori_git_config");
+    if (!dir) {
+        free(scope->global);
+        free(scope->nosystem);
+        return false;
+    }
+    snprintf(scope->dir, sizeof(scope->dir), "%s", dir);
+    char config[512];
+    snprintf(config, sizeof(config), "%s/gitconfig", scope->dir);
+    bool ok = th_write_file(config, "") == 0 &&
+              cbm_setenv("GIT_CONFIG_GLOBAL", config, 1) == 0 &&
+              cbm_setenv("GIT_CONFIG_NOSYSTEM", "1", 1) == 0;
+    if (!ok)
+        th_git_config_restore(scope);
+    return ok;
 }
 
 #endif /* TEST_HELPERS_H */

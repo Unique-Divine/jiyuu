@@ -4,16 +4,14 @@
  * The runtime authenticates a local process and owns connection lifetime. This
  * layer owns everything above that boundary: one isolated MCP session per
  * connection, explicit workspace context, shared watcher subscriptions,
- * daemon-owned index jobs, and one update-check generation. Frontends never
- * construct stores or watchers.
+ * and daemon-owned index jobs. Frontends never construct stores or watchers.
  */
 #ifndef CBM_DAEMON_APPLICATION_H
 #define CBM_DAEMON_APPLICATION_H
 
 #include "daemon/runtime.h"
 #include "daemon/project_lock.h"
-#include "mcp/index_supervisor.h"
-#include "mcp/mcp.h"
+#include "daemon/mcp_types.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -24,7 +22,6 @@ struct cbm_watcher;
 
 typedef struct cbm_daemon_application cbm_daemon_application_t;
 typedef void *cbm_daemon_application_worker_t;
-typedef void *cbm_daemon_application_update_worker_t;
 
 /* Injectable physical-worker boundary. Production uses index_supervisor;
  * tests use this to deterministically hold/release one shared job. */
@@ -40,33 +37,10 @@ typedef struct {
     void (*destroy)(void *context, cbm_daemon_application_worker_t worker);
 } cbm_daemon_application_worker_ops_t;
 
-typedef enum {
-    CBM_DAEMON_APPLICATION_UPDATE_POLL_ERROR = -1,
-    CBM_DAEMON_APPLICATION_UPDATE_POLL_RUNNING = 0,
-    CBM_DAEMON_APPLICATION_UPDATE_POLL_TERMINAL = 1,
-} cbm_daemon_application_update_poll_t;
-
-/* Injectable update-check boundary. Production supervises one curl process;
- * tests provide an offline worker. latest_version_out is borrowed from the
- * worker and is only meaningful for a clean terminal result. RUNNING is the
- * only non-terminal poll result; ERROR is a contained terminal failure. cancel
- * must be safe concurrently with poll, and destroy receives only a terminal
- * worker. */
-typedef struct {
-    void *context;
-    int (*start)(void *context, cbm_daemon_application_update_worker_t *worker_out);
-    cbm_daemon_application_update_poll_t (*poll)(void *context,
-                                                 cbm_daemon_application_update_worker_t worker,
-                                                 const char **latest_version_out);
-    bool (*cancel)(void *context, cbm_daemon_application_update_worker_t worker);
-    void (*destroy)(void *context, cbm_daemon_application_update_worker_t worker);
-} cbm_daemon_application_update_ops_t;
-
 typedef struct {
     struct cbm_watcher *watcher;                           /* borrowed; daemon lifetime */
     struct cbm_config *config;                             /* borrowed; daemon lifetime */
     const cbm_daemon_application_worker_ops_t *worker_ops; /* NULL = production */
-    const cbm_daemon_application_update_ops_t *update_ops; /* NULL = production */
     /* Maximum distinct, non-terminal physical index jobs. Zero selects the
      * conservative daemon default (4). Identical requests still coalesce even
      * while the limit is full. */
@@ -86,6 +60,8 @@ typedef struct {
     size_t ui_readiness_secret_length;
 } cbm_daemon_application_config_t;
 
+/* A new kind, or a change to the payload of one, may need a higher
+ * CBM_DAEMON_PROTOCOL_VERSION (service.h). */
 typedef enum {
     CBM_DAEMON_APPLICATION_REQUEST_SET_CONTEXT = 1,
     CBM_DAEMON_APPLICATION_REQUEST_MCP = 2,
@@ -165,10 +141,6 @@ cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_ui_con
 cbm_daemon_runtime_application_status_t cbm_daemon_application_client_ui_readiness_proof(
     cbm_daemon_runtime_client_t *client, const uint8_t challenge[32], uint8_t proof_out[32],
     uint32_t timeout_ms);
-
-cbm_daemon_runtime_application_status_t cbm_daemon_application_client_mcp(
-    cbm_daemon_runtime_client_t *client, const char *message, uint8_t **response_out,
-    uint32_t *response_length_out, uint32_t timeout_ms);
 
 /* Cancellable frontend variant using a token reserved on the runtime client.
  * request_sent_out preserves the runtime's application-frame delivery fact. */

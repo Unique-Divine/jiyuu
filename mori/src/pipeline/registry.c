@@ -34,6 +34,7 @@ enum { REG_MAX_CANDIDATES = 256 };
 #include "foundation/dyn_array.h"
 #include "foundation/mem_core.h"
 #include "foundation/platform.h"
+#include "helpers.h"      /* cbm_is_test_file */
 #include "callable_sig.h" /* cbm_qn_callable_base_len_named: overloads share the name key */
 #include "yyjson/yyjson.h"
 
@@ -1809,14 +1810,8 @@ bool cbm_registry_qn_is_function_local(const cbm_registry_t *r, const char *qual
 
 /* Record `qualified_name` in the exact map. Returns the registry's owned copy
  * of the QN, or NULL when it is already registered or cannot be recorded. */
-static const char *registry_add_exact(cbm_registry_t *r, const char *qualified_name,
-                                      const char *label) {
-    /* Check for duplicate */
-    if (cbm_ht_get(r->exact, qualified_name)) {
-        return NULL;
-    }
-
-    /* Intern the label (bounded set; linear scan is fine at this size). */
+/* Intern the label (bounded set; linear scan is fine at this size). */
+static const char *registry_intern_label(cbm_registry_t *r, const char *label) {
     const char *interned = NULL;
     for (int i = 0; i < r->label_pool_n; i++) {
         if (strcmp(r->label_pool[i], label) == 0) {
@@ -1829,6 +1824,16 @@ static const char *registry_add_exact(cbm_registry_t *r, const char *qualified_n
         interned = r->label_pool[r->label_pool_n];
         r->label_pool_n++;
     }
+    return interned;
+}
+
+static const char *registry_add_exact(cbm_registry_t *r, const char *qualified_name,
+                                      const char *label) {
+    /* Check for duplicate */
+    if (cbm_ht_get(r->exact, qualified_name)) {
+        return NULL;
+    }
+    const char *interned = registry_intern_label(r, label);
     if (!interned) {
         return NULL; /* pool exhausted (cannot happen with sane label sets) */
     }
@@ -1945,6 +1950,31 @@ void cbm_registry_set_swift_signature(cbm_registry_t *r, const char *qualified_n
  * exact map holds it for the LSP targets and the import/same-module lookups,
  * as it holds a Python function's locals; the by-name index does not, so no
  * unique_name / suffix_match / field_type_hint / fuzzy guess can land on it. */
+/* Two definitions can share a QN: a Rust field and the method of that name, or
+ * two cfg twins. The graph keeps one of them by content (cbm_gbuf_upsert_node),
+ * and a repair seeds its registry from the graph, so the entry follows it. */
+void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CBMLanguage lang) {
+    const char *label = r && node ? cbm_registry_label_of(r, node->qualified_name) : NULL;
+    if (!label || !cbm_label_is_registry_symbol(node->label)) {
+        return;
+    }
+    const char *owned_qn = cbm_ht_get_key(r->exact, node->qualified_name);
+    if (strcmp(label, node->label) != 0) {
+        const char *interned = registry_intern_label(r, node->label);
+        if (interned) {
+            cbm_ht_set(r->exact, owned_qn, (void *)interned);
+        }
+    }
+    qn_array_t *arr = cbm_ht_get(r->by_name, simple_name(owned_qn));
+    for (int i = 0; arr && i < arr->count; i++) {
+        if (arr->items[i] == owned_qn) {
+            arr->is_test[i] = cbm_node_is_test(node) || cbm_is_test_file(node->file_path, lang) ||
+                              cbm_registry_test_double_path(node->file_path);
+            break;
+        }
+    }
+}
+
 void cbm_registry_add_qn_only(cbm_registry_t *r, const char *qualified_name, const char *label) {
     if (!r || !qualified_name || !label) {
         return;
@@ -2035,6 +2065,48 @@ const char *cbm_registry_resolve_python_class_body_base(const cbm_registry_t *r,
         return NULL;
     }
     return owned;
+}
+
+typedef struct {
+    char *qn;
+    uint8_t is_test;
+    uint8_t lang;
+} name_entry_t;
+
+static int name_entry_cmp(const void *a, const void *b) {
+    return strcmp(((const name_entry_t *)a)->qn, ((const name_entry_t *)b)->qn);
+}
+
+static void sort_name(const char *key, void *value, void *userdata) {
+    (void)key;
+    (void)userdata;
+    qn_array_t *arr = value;
+    int i = 1;
+    while (i < arr->count && strcmp(arr->items[i - 1], arr->items[i]) <= 0) {
+        i++;
+    }
+    name_entry_t *entries = i < arr->count ? malloc((size_t)arr->count * sizeof(*entries)) : NULL;
+    if (!entries) {
+        return;
+    }
+    for (i = 0; i < arr->count; i++) {
+        entries[i] = (name_entry_t){arr->items[i], arr->is_test[i], arr->lang[i]};
+    }
+    qsort(entries, (size_t)arr->count, sizeof(*entries), name_entry_cmp);
+    for (i = 0; i < arr->count; i++) {
+        arr->items[i] = entries[i].qn;
+        arr->is_test[i] = entries[i].is_test;
+        arr->lang[i] = entries[i].lang;
+    }
+    free(entries);
+}
+
+/* Several strategies take the first candidate that fits, or look at the first
+ * 256. Files arrive in another order in a repair than in a full build. */
+void cbm_registry_sort_names(cbm_registry_t *r) {
+    if (r) {
+        cbm_ht_foreach(r->by_name, sort_name, NULL);
+    }
 }
 
 int cbm_registry_find_by_name(const cbm_registry_t *r, const char *name, const char ***out,

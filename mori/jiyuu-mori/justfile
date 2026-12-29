@@ -39,16 +39,55 @@ with-c-reference +COMMAND:
   fi
   "$@"
 
-# Install the candidate's grammars first. MORI_MAKE_JOBS defaults to 4.
-# Check the Rust-linked binary against the pinned C reference.
-check-linked:
-  cargo clippy --locked --all-targets --features c-backend -- -D warnings
+# Check the Rust-linked binary against the pinned C reference after installing grammars (MORI_MAKE_JOBS defaults to 4).
+check-linked: lint-linked
   just with-c-reference cargo test --locked --all-targets --features c-backend
+  just check-home
+
+# Migration cases need a private account-wide socket directory.
+check-home:
+  python3 ../scripts/test_home.py "${CARGO_TARGET_DIR:-../../target}/debug/mori" --auto
+
+# Lint every linked target. CI runs this as its own shard.
+lint-linked:
+  cargo clippy --locked --all-targets --features c-backend -- -D warnings
+
+# Run the linked tests and home checks together locally.
+check-linked-rest runner="cargo": (check-linked-tests runner) check-home
+
+# CI runs home checks on the replay runner.
+[positional-arguments]
+check-linked-tests runner="cargo":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  case "$1" in
+    cargo) command=(cargo test) ;;
+    nextest)
+      # Build the watched archive before Cargo timestamps the test build.
+      # Otherwise parity sees a newer archive and rebuilds the CLI.
+      cargo build --locked -p mori-native-sys --features link-native
+      command=(cargo nextest run --config-file nextest.toml --profile mori-ci)
+      ;;
+    *) echo "Expected cargo or nextest" >&2; exit 2 ;;
+  esac
+  tests="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '
+    .packages[] | select(.name == "jiyuu-mori") | .targets[] |
+    select(.kind == ["test"] and .name != "graphql_relink") | .name
+  ')"
+  args=(--lib --bins --examples --benches)
+  while IFS= read -r target; do
+    args+=(--test "$target")
+  done <<< "$tests"
+  just with-c-reference "${command[@]}" --locked --features c-backend "${args[@]}"
+
+# CI shard for the complete GraphQL integration binary.
+check-linked-graphql:
+  just with-c-reference cargo test --locked --features c-backend --test graphql_relink
 
 # Compare the debug mori CLI with the pinned C reference.
 parity:
   cargo build --locked --features c-backend
-  just with-c-reference bash -c 'bun ../scripts/cli-parity.ts --mori ../../target/debug/mori --c "$MORI_C_REFERENCE_BIN"'
+  just with-c-reference bash -c 'bun ../scripts/cli-parity.ts --mori "${CARGO_TARGET_DIR:-../../target}/debug/mori" --c "$MORI_C_REFERENCE_BIN"'
 
 # Build the release mori binary with the C program linked.
 build:

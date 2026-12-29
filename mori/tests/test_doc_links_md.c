@@ -1068,12 +1068,12 @@ TEST(doc_links_md_incremental) {
                                                    "def helper():\n"
                                                    "    return 2\n");
     ASSERT_EQ(dm_step(repo, db, full_db, "lines moved", CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR), 0);
-    /* the name a row calls missing is added: the run goes FULL and the row
-     * becomes an edge, exactly as a full index has it */
+    /* the name a row calls missing is added: the repair finds the document and
+     * the row becomes an edge, exactly as a full index has it */
     th_write_file(TH_PATH(repo, "app/nope.py"), "def Nope():\n"
                                                 "    return None\n");
-    ASSERT_EQ(dm_step(repo, db, full_db, "missing name added", CBM_INCREMENTAL_ROUTE_FORCED_FULL),
-              0);
+    ASSERT_EQ(
+        dm_step(repo, db, full_db, "missing name added", CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR), 0);
     th_cleanup(tmp);
     PASS();
 }
@@ -1182,7 +1182,8 @@ TEST(doc_links_md_moved_directory_issue2588) {
     th_write_file(TH_PATH(repo, "src/helpers/rounding.py"), "def clamp(x, lo, hi):\n"
                                                             "    return max(lo, min(hi, x))\n");
     ASSERT_EQ(th_rmtree(TH_PATH(repo, "src/util")), 0);
-    ASSERT_EQ(dm_step(repo, db, full_db, "directory moved", CBM_INCREMENTAL_ROUTE_FORCED_FULL), 0);
+    ASSERT_EQ(dm_step(repo, db, full_db, "directory moved", CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR),
+              0);
     ASSERT_EQ(md_edge(db, "Notes", "rounding.clamp", props, sizeof(props)), 0);
     dm_row(db, "docs/notes.md", "src/util/rounding.py::clamp", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
@@ -1339,7 +1340,7 @@ TEST(doc_links_md_adr) {
     th_write_file(TH_PATH(tmp, "docs/adr/0004-later.md"), "# Later\n\n## Status\n\nAccepted\n\n"
                                                           "Supersedes ADR-3.\n\n## Decision\n\n"
                                                           "Later.\n");
-    ASSERT_EQ(dm_step(tmp, db, full_db, "ADR added", CBM_INCREMENTAL_ROUTE_FORCED_FULL), 0);
+    ASSERT_EQ(dm_step(tmp, db, full_db, "ADR added", CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR), 0);
     snprintf(q, sizeof(q), sup, "docs/adr/0004-later.md", "docs/adr/0003-cache.md");
     ASSERT_EQ(dm_count(db, q), 1);
     th_cleanup(tmp);

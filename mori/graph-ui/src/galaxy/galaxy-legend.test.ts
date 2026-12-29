@@ -221,7 +221,7 @@ describe("galaxyLegendEntries", () => {
     const color = entries.find((entry) => entry.key === "node-color")
     const size = entries.find((entry) => entry.key === "node-size")
     expect(color?.detail).toContain("stellar_color")
-    expect(color?.detail).toContain("layout3d.c")
+    expect(color?.detail).toContain("layout.rs")
     expect(size?.detail).toContain("computed by the server")
   })
 

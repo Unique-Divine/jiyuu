@@ -67,12 +67,12 @@ claude-cbm-vm -f ~/.claude/cbm-vm/id_ed25519`; include the public half beside
 ```
 vm/win.sh update            # sync VM repo to the pushed current branch + rebuild
 vm/win.sh sync              # mirror the uncommitted worktree and rebuild before local gates
-vm/win.sh test cli daemon_ipc         # run suites natively, seconds
+vm/win.sh test daemon daemon_ipc      # run suites natively, seconds
 vm/win.sh guards                      # the Windows guard scripts
 vm/win.sh smoke-install               # managed-install E2E, stderr VISIBLE
 vm/win.sh soak 10                     # native daemon endurance gate
 vm/win.sh sh "cd /c/jiyuu/mori && gdb ..."   # anything, interactively
-vm/win.sh push-file src/cli/cli.c /c/jiyuu/mori/src/cli/cli.c   # WIP iteration
+vm/win.sh push-file src/main.c /c/jiyuu/mori/src/main.c   # WIP iteration
 ```
 
 `sync` requires the VM to already have the exact pushed base commit (`update`

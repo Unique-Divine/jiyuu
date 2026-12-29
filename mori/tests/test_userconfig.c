@@ -80,7 +80,14 @@ TEST(userconfig_global_via_env) {
 #else
     cbm_setenv("XDG_CONFIG_HOME", cfg_dir, 1);
 #endif
-    cbm_userconfig_t *cfg = cbm_userconfig_load(NULL); /* no project dir */
+    cbm_userconfig_t *cfg = cbm_userconfig_load(NULL); /* legacy fallback */
+    snprintf(app_dir, sizeof(app_dir), "%s/mori", cfg_dir);
+    cbm_mkdir_p(app_dir, 0755);
+    char mori_path[768];
+    snprintf(mori_path, sizeof(mori_path), "%s/config.json", app_dir);
+    ASSERT_EQ(write_json(mori_path, "{\"extra_extensions\":{\".twig\":\"python\"}}"), 0);
+    cbm_userconfig_t *preferred = cbm_userconfig_load(NULL);
+    remove(mori_path);
 #ifdef _WIN32
     if (old_appdata[0]) {
         cbm_setenv("APPDATA", old_appdata, 1);
@@ -93,6 +100,9 @@ TEST(userconfig_global_via_env) {
 
     ASSERT_NOT_NULL(cfg);
     ASSERT_EQ(cbm_userconfig_lookup(cfg, ".twig"), CBM_LANG_HTML);
+    ASSERT_NOT_NULL(preferred);
+    ASSERT_EQ(cbm_userconfig_lookup(preferred, ".twig"), CBM_LANG_PYTHON);
+    cbm_userconfig_free(preferred);
 
     cbm_userconfig_free(cfg);
     remove(global_path);

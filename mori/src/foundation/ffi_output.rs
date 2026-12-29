@@ -28,7 +28,7 @@ pub(crate) unsafe fn written<T>(address: *const T, count: usize) {
 }
 
 /// Publish the initialized part of a Rust-written table to instrumented C.
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 pub(crate) fn rows<T>(rows: &[T]) {
     // SAFETY: The slice contains exactly the initialized table rows.
     unsafe { written(rows.as_ptr(), rows.len()) };
@@ -38,6 +38,7 @@ pub(crate) fn rows<T>(rows: &[T]) {
 ///
 /// # Safety
 /// `output` must be valid and properly aligned for a write of `T`.
+#[cfg(any(feature = "native-engine-abi", not(test)))]
 pub(crate) unsafe fn write<T: Copy>(output: *mut T, value: T) {
     // SAFETY: the caller supplies the writable out parameter.
     unsafe {
@@ -56,7 +57,21 @@ pub(crate) fn c_str(value: &CStr) -> *const c_char {
 }
 
 /// Mark initialized Rust bytes before calling code that may use a C interceptor.
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 pub(crate) fn bytes(value: &[u8]) {
     rows(value);
+}
+
+/// Lend one initialized value to instrumented C.
+#[cfg(feature = "native-engine-abi")]
+pub(crate) fn lend<T>(value: &T) -> *const T {
+    rows(std::slice::from_ref(value));
+    value
+}
+
+/// Lend one initialized value that instrumented C reads and changes.
+#[cfg(feature = "native-engine-abi")]
+pub(crate) fn lend_mut<T>(value: &mut T) -> *mut T {
+    rows(std::slice::from_ref(value));
+    value
 }

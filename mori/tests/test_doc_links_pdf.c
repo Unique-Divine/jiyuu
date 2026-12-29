@@ -1346,8 +1346,8 @@ TEST(pdf_links_incremental) {
     th_write_file(TH_PATH(repo, "pkg/server/gone.go"), "package server\n"
                                                        "\n"
                                                        "func Gone() {}\n");
-    ASSERT_EQ(dm_step(repo, db, full_db, "missing file added", CBM_INCREMENTAL_ROUTE_FORCED_FULL),
-              0);
+    ASSERT_EQ(
+        dm_step(repo, db, full_db, "missing file added", CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR), 0);
     th_cleanup(tmp);
     PASS();
 }

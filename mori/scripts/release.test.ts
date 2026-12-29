@@ -122,6 +122,7 @@ describe("workflow modes", () => {
 
   test.each([
     ["preview", { ref: "refs/heads/feature" }, false, previewTargets],
+    ["preview-full", { ref: "refs/heads/feature", fullPreview: true }, false, allTargets],
     ["prewarm", { prewarm: true }, false, previewTargets],
     ["daily", { event: "schedule", dryRun: false }, false, allTargets],
     ["daily", { dailyCheck: true }, false, allTargets],
@@ -133,6 +134,44 @@ describe("workflow modes", () => {
     expect(result.mode).toBe(mode)
     expect(result.publish).toBe(publish)
     expect(result.matrix.include.map(({ target }) => target)).toEqual(targets)
+  })
+
+  test("full preview is only available for manual branch dry runs", () => {
+    for (const overrides of [
+      { ref: tag },
+      { dryRun: false },
+      { prewarm: true },
+      { dailyCheck: true },
+      { event: "schedule" },
+      { event: "push", ref: tag },
+    ]) {
+      expect(() =>
+        releasePlan(
+          { ...mainDispatch, fullPreview: true, ...overrides },
+          "0.13.0",
+        ),
+      ).toThrow("full_preview requires")
+    }
+  })
+
+  test("plan CLI opts into all four platforms and defaults to three", async () => {
+    await withDir(async (dir) => {
+      await writeFile(join(dir, "VERSION"), "0.13.0\n")
+      const args = [
+        "plan", "workflow_dispatch", "refs/heads/feature", mainDispatch.repo,
+        "true", "false", "false",
+      ]
+      const standard = JSON.parse(await main(args, dir))
+      const full = JSON.parse(await main([...args, "true"], dir))
+      expect(standard.matrix.include.map(({ target }: { target: Target }) => target)).toEqual(
+        previewTargets,
+      )
+      expect(full.mode).toBe("preview-full")
+      expect(full.publish).toBe(false)
+      expect(full.matrix.include.map(({ target }: { target: Target }) => target)).toEqual(
+        allTargets,
+      )
+    })
   })
 
   test("keeps the daily package suite on canonical main", () => {
@@ -268,7 +307,7 @@ describe("prepare", () => {
     })
   })
 
-  test("prepares a branch preview with exactly the three preview archives", async () => {
+  test("prepares three- and four-platform branch previews", async () => {
     await withDir(async (dir) => {
       const targets = ["linux-x64", "linux-arm64", "darwin-arm64"]
       for (const target of targets) {
@@ -286,6 +325,11 @@ describe("prepare", () => {
       await expect(
         main(["prepare-preview", "0.13.0", dir, "--commit", COMMIT], "/"),
       ).rejects.toThrow("Unexpected package archives")
+      await main(["prepare", "0.13.0", dir, "--commit", COMMIT], "/")
+      const full = JSON.parse(
+        await readFile(join(dir, "release-metadata.json"), "utf8"),
+      )
+      expect(full.targets).toEqual([...targets, "darwin-x64"])
     })
   })
 })

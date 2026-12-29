@@ -22,7 +22,7 @@ path (default) is the fix: each child returns 100% of its RSS on exit, so the
 long-lived parent stays ~FLAT. The auto-index (mcp.c) and watcher re-index
 (main.c) paths now route through that same supervised subprocess, so they inherit
 this flat profile; the deterministic routing proof is the GATING guard
-tests/test_mcp.c::index_bg_paths_route_through_supervisor_issue832.
+mcp_test::index_host_test::background.
 
 Inherently noisy (allocator/OS dependent) -> thresholds are generous and this is
 NOT wired into `make test` / `ci-ok`. Run manually:
@@ -58,7 +58,9 @@ def make_fixture(d):
 
 def run_series(repo, cache, supervised):
     env = dict(os.environ)
+    os.makedirs(cache, mode=0o700, exist_ok=True)
     env["CBM_CACHE_DIR"] = cache
+    env["CBM_RUNTIME_DIR"] = cache
     if supervised:
         env.pop("CBM_INDEX_SUPERVISOR", None)
     else:

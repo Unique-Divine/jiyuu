@@ -16,6 +16,10 @@
 - [Use Case Recipes](USE_CASE_RECIPES.md)
 - [Support Boundaries](SUPPORT-BOUNDARIES.md)
 
+## Decisions
+
+- [ADR 01: Shared Slack MCP Daemon](../../../docs/01-slack-mcp-daemon.md)
+
 ## Issue Templates
 
 - [Bug Report](../.github/ISSUE_TEMPLATE/bug_report.md)

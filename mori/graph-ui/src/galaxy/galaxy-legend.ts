@@ -10,7 +10,7 @@
  * Drei Regeln, an die sich jeder Eintrag haelt:
  *
  * 1. **Nur, was der Server wirklich rechnet.** Knotenfarbe und -groesse kommen
- *    aus cbm/src/ui/layout3d.c: die Farbe ist `stellar_color(degree)`, eine
+ *    aus cbm/src/ui/layout.rs: die Farbe ist `stellar_color(degree)`, eine
  *    Spektralklassen-Skala ueber den Knotengrad, die Groesse ist eine Basis je
  *    Label plus ein Zuschlag aus dem Grad. Diese Oberflaeche faerbt keinen
  *    Knoten selbst; sie malt, was im Layout steht.
@@ -234,7 +234,7 @@ export function galaxyLegendEntries(
       key: "node-color",
       title: "node colour",
       detail:
-        "the server maps a symbol degree to a stellar spectral colour (layout3d.c, stellar_color): " +
+        "the server maps a symbol degree to a stellar spectral colour (layout.rs, stellar_color): " +
         "few edges give a red dwarf, many a blue giant. This panel paints what the layout sent.",
       swatches: [],
     },
@@ -350,7 +350,7 @@ export function hierarchyLegendEntries(
       title: "node colour",
       detail:
         "taken from the loaded galaxy layout, where the server maps a symbol degree to a " +
-        "stellar spectral colour (layout3d.c, stellar_color). A symbol the layout does not " +
+        "stellar spectral colour (layout.rs, stellar_color). A symbol the layout does not " +
         `carry stays neutral grey (${HIERARCHY_DEFAULT_COLOR}): nothing here knows its degree.`,
       swatches: [{ label: "no layout entry", color: HIERARCHY_DEFAULT_COLOR }],
     },

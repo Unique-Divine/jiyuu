@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sitrep"
+  short_description: "Verify outcomes and refresh or retire thread work"
+  default_prompt: "Use $sitrep to verify this work and automatically refresh or retire it."

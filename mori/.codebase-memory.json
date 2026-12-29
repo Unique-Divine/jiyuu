@@ -35,7 +35,7 @@
           "scripts/clean.sh",
           "scripts/suite-failure-report.sh",
           "scripts/ci/verify-shard-union.sh",
-          "scripts/embed-frontend.sh",
+          "scripts/graph-ui.ts",
           "/.gitattributes"
         ],
         "action": "run_all"
@@ -86,9 +86,7 @@
         "tests/test_framework.h",
         "tests/test_main.c",
         "tests/test_helpers.h",
-        "Makefile.cbm",
-        "scripts/test-impact/coverage-map.py",
-        "scripts/test-impact/coverage-merge.py"
+        "Makefile.cbm"
       ]
     }
   }

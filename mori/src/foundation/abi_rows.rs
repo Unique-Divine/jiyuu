@@ -4,6 +4,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 unsafe extern "C" {
+    pub(crate) fn cbm_mem_strdup(class: c_int, s: *const c_char) -> *mut c_char;
     fn cbm_result_realloc(block: *mut c_void, bytes: usize) -> *mut c_void;
     fn cbm_result_strdup(text: *const c_char) -> *mut c_char;
     fn cbm_result_free(block: *mut c_void);

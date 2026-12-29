@@ -128,11 +128,6 @@ repositories with `CROSS_*` edges; see
 traces you collect separately, next to the static graph. A static call path
 alone does not show what ran.
 
-**Test selection (experimental).** Mori can choose which C and C++ tests a
-change reaches from static reachability plus per-test coverage, falling back
-to running everything when evidence is missing. See
-[docs/SMART_CI.md](docs/SMART_CI.md).
-
 A graph answer is a lead, not proof. Before treating a missing result as
 "nothing uses this", call `check_index_coverage` for the paths involved: a
 clean result means no recorded gap, not a complete index.
@@ -401,7 +396,7 @@ mori cli list_projects
 
 Each project gets a name derived from its path; pass that `name` as
 `project` in later queries. Indexes live in
-`${CBM_CACHE_DIR:-~/.cache/codebase-memory-mcp}` and persist across restarts
+`${CBM_CACHE_DIR:-~/.cache/mori}` and persist across restarts
 (SQLite in WAL mode). Delete one with `delete_project`, or remove the cache
 directory to reset everything.
 
@@ -450,12 +445,27 @@ successful `index_repository` call from that session. A watch lasts while at
 least one owning session is connected; under a daemon started with
 `mori daemon start`, it lasts until that daemon stops. CLI indexing and
 failed indexes register no watch. `index_status` reports the watch in its
-`watch` object.
+`watch` object. After failed automatic runs, `watch.index_failures` counts
+them, and the watcher waits longer each time, up to one hour. A successful
+`index_repository` call clears the count.
+
+When a file or a commit changes while a project is being indexed, the run is
+still published. The reply has `changed_during_run`, and the watch runs once
+more.
+
+The reply names the route of the run: `unchanged`, `repair` when only the
+affected files were read again, or `full`. For a full build, `route_reason`
+names the cause, such as `no_existing_db` or `python_namespace_changed`. The
+daemon log has the same for every run, also those of the watcher: `route=` in
+the `daemon.index.result` line.
 
 After a successful cross-repo link run, the watcher reuses the project's
-target selection when it reindexes. The caller's `index_status` reports
-`cross_repo.status` as `stale` when a provider changes or disappears, or
-when the stored link run predates provider generation tracking. Run
+target selection when it reindexes. It publishes the new index with the
+links of the previous one, then links again. A provider that cannot be
+matched does not hold back the index. The caller's `index_status` reports
+`cross_repo.status` as `stale` until that link run finishes, when a provider
+changes or disappears, or when the stored link run predates provider
+generation tracking. Run
 cross-repo linking again to refresh those links. The field
 `cross_repo.reverse_pending` indicates that the daemon still needs to
 update the target graphs' references to this caller.
@@ -520,15 +530,12 @@ C comparison build retains its own retry loop.
 
 The linked daemon uses Rust to reconcile named watch snapshots. It validates
 the full snapshot before applying it and rolls back additions if registration
-fails. Set `MORI_IMPL_NAMED_WATCH=c` at startup to use the C reconciler.
-The debug log event `daemon.named_watch.reconcile` identifies the backend.
+fails.
 
 ### Provider Repair Recovery
 
 On a permanent daemon, `MORI_PROVIDER_REPAIR=1` enables automatic provider
-repair. The linked daemon schedules recovery in Rust. Set
-`MORI_IMPL_REPAIR_RECOVERY=c` at startup to use the C scheduler.
-The log event `cross_repo.recovery_driver` identifies the backend.
+repair. The daemon schedules recovery in Rust.
 
 ### GraphQL SDL Extraction
 
@@ -581,17 +588,19 @@ what changed.
 
 ### The Shared Daemon
 
-Every Mori session on an account shares one coordination daemon: MCP
-servers, hooks, and one-shot CLI commands all connect to it, and the first
-one starts it. The daemon owns watchers, shared indexing jobs, and the graph
-UI. A daemon started by a session stops after the last session closes; one
-started with `mori daemon start` keeps running until `mori daemon stop`.
+By default, the CLI, MCP server, and hooks use `~/.cache/mori` and share
+one daemon at `/tmp/cbm-daemon-<uid>`. The first session starts it.
+The daemon owns watchers, shared indexing jobs, and the graph UI.
+A session daemon stops after the last session closes. A daemon started
+with `mori daemon start` keeps running until `mori daemon stop`.
 `mori daemon status` shows its state.
 
-All running Mori processes must be the same build and use the same cache
-directory. A conflicting process fails before doing any work and records
-the conflict in `${CBM_CACHE_DIR}/logs/daemon-conflicts.ndjson`. After an
-upgrade, stop the daemon and restart open agent sessions.
+Sessions and hooks must speak the daemon's protocol version and use its cache
+directory. Different Mori versions share a daemon as long as the protocol
+version is the same. A conflicting session fails before doing any work, names
+both versions, and records the conflict in
+`${CBM_CACHE_DIR}/logs/daemon-conflicts.ndjson`. After an upgrade, run
+`mori daemon stop` so the next session starts the new version.
 
 The daemon logs to `${CBM_CACHE_DIR}/logs/cbm-daemon.log`. Environment that
 the daemon uses, such as `CBM_DIAGNOSTICS` and logging and resource
@@ -653,8 +662,52 @@ mori config list            # settings; see Configuration
 mori daemon start           # keep a daemon warm; also serves the graph UI
 mori daemon status
 mori daemon stop
+mori install --dry-run      # list the Claude Code and Codex registrations
+mori uninstall --dry-run    # list what older installs wrote
+mori update                 # upgrade within the configured mise pin
+mori update --dry-run       # check ownership, print the upgrade commands
 mori --version
+mori help daemon            # the same as `mori daemon --help`
 ```
+
+`--help` or `-h` prints the help of the command it follows and exits 0.
+`mori --help` lists the commands and the MCP tools. A usage error, such as
+an unknown option or a misspelled command, prints the problem on stderr and
+exits 2. `mori instal` suggests `install` and does not start the server.
+
+Without a command, `mori` runs the MCP server on stdio. It takes `--ui`,
+`--port` and `--tool-profile`, each with its value after `=` or a space. An
+option the server does not know, and a value that follows it, gets a
+one-line warning on stderr, and the server still starts. An unknown option
+before a command is a usage error.
+
+When mise manages the running binary, `mori update` runs
+`mise upgrade --no-prune github:Unique-Divine/jiyuu` and leaves the mise
+config alone. Mise updates its lockfile when enabled. `--no-prune` keeps the
+old version on disk, because Mori stops the daemon through the old
+executable once the version changes. The next call starts a daemon from the
+new binary.
+
+A daemon with committed clients refuses to stop. The upgrade is still
+complete, so the command prints the `daemon stop` command with the old
+executable's path and exits 1. Close those sessions and run that command.
+Running `mori update` again does not finish the stop, because it finds
+nothing left to upgrade. If the old executable is gone, the command says so.
+`mori daemon stop` from the new version then stops the old daemon once no
+session uses it.
+
+If the pin holds the version, the command prints the config line to edit
+and exits 0. Any failed step names itself and its exit status, and the
+command exits 1. If mise cannot report the selected version after a
+successful upgrade, the command says the version is unverified and prints
+the stop command to run if it changed. A binary that mise does not manage
+gets the manual upgrade steps and exit 1.
+
+`mori update` takes `--dry-run` after the command name. Any other argument
+is a usage error: it starts no upgrade and exits 2. That includes an option
+before `update`, except the global `--profile`.
+`--dry-run` runs the read-only `mise where` to make the same ownership
+check, then prints the commands an upgrade would run.
 
 ## Graph UI
 
@@ -676,18 +729,17 @@ up after the command exits; stop it with `mori daemon stop`. An MCP session
 started with `--ui=true --port=9749` serves the same UI.
 
 To try UI changes from a Jiyuu checkout, build a binary with the UI
-embedded (needs Node.js 22 or later):
+embedded (needs Bun and Node.js 22 or later):
 
 ```sh
 cd mori
-just grammars
-scripts/build.sh --with-ui
-build/c/codebase-memory-mcp daemon start --open --port=9749
+just build-ui
+dev_home=$(mktemp -d)
+build/c/codebase-memory-mcp --home "$dev_home" daemon start --open --port=9750
 ```
 
-All clients of one daemon must run the same build, so stop the release
-daemon first, or give the dev build its own `CBM_CACHE_DIR` and
-`CBM_RUNTIME_DIR`.
+Stop the development daemon with
+`build/c/codebase-memory-mcp --home "$dev_home" daemon stop`.
 
 To open a repository, choose **Add project index** in the project menu
 (`Alt+P`), pick a local folder, and name the index. Files stay in place.
@@ -776,8 +828,9 @@ echo '{"repo_path":"/path/to/client-repo","mode":"cross-repo-intelligence","targ
   project's earlier links, so a client that calls two servers lists both in
   `target_projects`.
 - **Name the target** when two servers share field or route names.
-  `["*"]` works when names are unique across projects; it skips indexes too
-  old to link and lists them under `skipped_projects`.
+  `["*"]` works when names are unique across projects; it skips indexes that
+  are too old to link or whose folder is gone, and lists them under
+  `skipped_projects`.
 - **Check the result.** `index_status` reports `cross_repo.status` as
   `never_run` before the first link run and `ran` after a link run. It also
   reports the targets, outcome, and edge count. A client reindex recomputes
@@ -872,12 +925,26 @@ or writes and how settings take precedence.
 
 ### Environment Variables
 
-The variable names and default paths come from the imported code and keep
-its `CBM_` prefix and `codebase-memory-mcp` directory names.
+Use `mori --home DIR` to run a separate daemon with indexes in `DIR` and
+service files under `DIR/runtime`. The flag overrides both directory
+variables. Use the same directory for every command that should share
+that daemon, including `mori --home DIR daemon stop`.
+
+If only `~/.cache/codebase-memory-mcp` exists, Mori renames it to
+`~/.cache/mori` on the next idle start. A running daemon or a failed
+rename leaves the old cache in use for that command. Hooks use the same
+cache silently and never move it. If both directories exist, Mori uses
+`~/.cache/mori` and warns when it has no projects.
+
+Setting only `CBM_RUNTIME_DIR` still allows the move. On macOS, stop any
+daemon with a separate runtime directory before upgrading. To go back to
+0.15.1 after the move, stop the daemon and move the folder back.
+See [Choose a Home](docs/CONFIGURATION.md#choose-a-home).
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `CBM_CACHE_DIR` | `~/.cache/codebase-memory-mcp` | Where indexes, `_config.db`, logs, and UI settings live. One account uses one cache directory at a time; close running sessions before switching. |
+| `CBM_CACHE_DIR` | `~/.cache/mori` | Where indexes, `_config.db`, logs, and UI settings live. Each daemon serves one cache. |
+| `CBM_RUNTIME_DIR` | `/tmp` | Parent of the daemon's `cbm-daemon-<uid>` directory. |
 | `CBM_ALLOWED_ROOT` | unset | Refuse to index any path that resolves outside this directory, through MCP or the UI. Useful when an untrusted caller drives the server. |
 | `CBM_DIAGNOSTICS` | `false` | Set to `1` to have the daemon write `snapshot.json` and a retained `trajectory.ndjson` of memory counters every 5 seconds to a private directory under the system temp directory. The `diagnostics.start` event in the daemon log names it. |
 | `CBM_LOG_LEVEL` | `warn` for frontends, `info` for the daemon | `debug`, `info`, `warn`, `error`, or `none`. |
@@ -885,9 +952,8 @@ its `CBM_` prefix and `codebase-memory-mcp` directory names.
 | `CBM_MEM_BUDGET_MB` | detected | In-memory graph budget in MiB, clamped to total RAM. |
 | `CBM_DUMP_VERIFY_MIN_RATIO` | `0.5` | After indexing, report `status: "degraded"` when the persisted node count falls below this fraction of the in-memory count. `0` disables the check. |
 
-When running a development build against real repositories, point
-`CBM_CACHE_DIR` and `CBM_RUNTIME_DIR` at scratch directories to keep its
-indexes apart from your release install.
+Use a throwaway directory for a development build, for example
+`target/debug/mori --home "$(mktemp -d)" cli list_projects`.
 
 ### Ignoring Files
 
@@ -915,7 +981,7 @@ Project config overrides global config for the same extension.
 ```
 
 ```json
-// ~/.config/codebase-memory-mcp/config.json (or $XDG_CONFIG_HOME/codebase-memory-mcp/config.json)
+// ~/.config/mori/config.json (or $XDG_CONFIG_HOME/mori/config.json)
 {"extra_extensions": {".twig": "html", ".graphqls": "graphql"}}
 ```
 
@@ -1220,14 +1286,17 @@ event of `${CBM_CACHE_DIR}/logs/cbm-daemon.log`.
 
 Rust and C share the subsystem directories under `src/` and
 `internal/cbm/`. The `jiyuu-mori` crate points to `src/lib.rs` and
-`src/main.rs`.
+`src/main.rs`. Rust starts the process and picks its role in `src/entry/`.
+In the C build, function `main` in `src/main.c` calls Rust function
+`cbm_rust_entry_main`.
 
 ```text
 src/
-  main.c, main.rs     Process entry points
+  main.rs, main.c     Entry points of the Rust and C builds
+  entry/              Process start-up and role dispatch
   daemon/             Per-account session coordination, IPC, shared jobs and watchers
   mcp/                MCP server: tools, JSON-RPC 2.0, auto-index
-  cli/                CLI commands and agent installer code from the import
+  cli/                `mori cli`, settings, client registration, hooks, install
   store/              SQLite graph storage: nodes, edges, traversal, search, Louvain
   pipeline/           Multi-pass indexing: structure, definitions, calls, links, config, tests
   cypher/             Cypher lexer, parser, planner, executor
@@ -1327,6 +1396,27 @@ tag.
 
 ## Test
 
+For the linked Rust tests, run `just grammars` in `mori/` first. From
+`mori/jiyuu-mori/`, choose either command for the non-GraphQL tests.
+
+```bash
+just check-linked-rest             # Cargo, no extra test runner required
+just check-linked-rest nextest     # Same selection and eight workers as CI
+```
+
+For the second command, install [cargo-nextest](https://nextest.rs/docs/installation/)
+0.9.154 or run `cargo install cargo-nextest --locked --version 0.9.154`.
+Neither command runs Clippy; run `just lint-linked` for that. Both build a
+temporary C reference unless
+`MORI_C_REFERENCE_BIN` names an existing executable by absolute path.
+Run `just check-linked-graphql` separately for the GraphQL integration tests.
+
+CI publishes `nextest.log` and `junit.xml` in the linked job artifact for
+each architecture. Local nextest runs write the XML report under
+`target/nextest/mori-ci/` at the workspace root.
+[ADR 01](docs/01-parallel-rust-tests.md) explains the worker count and
+how to repeat the comparison.
+
 ```bash
 just mori-test       # grammar and extraction suites, language-count and
                      # vendored-checksum checks
@@ -1337,8 +1427,8 @@ Inside `mori/`, `just test "<suites>"` runs other suites and
 `just scripts-test` runs the grammar script tests.
 
 `scripts/test.sh` with no arguments runs the full leg: the static contract
-checks (Step 0), a clean sanitizer build, every suite (194, over an hour),
-and the production-binary checks. `scripts/test.sh --contracts-only` runs
+checks (Step 0), a clean sanitizer build, every C suite (over an hour), and
+the production-binary checks. `scripts/test.sh --contracts-only` runs
 Step 0 alone in a few minutes. Both need the grammars installed first
 (`just grammars`).
 
@@ -1374,7 +1464,7 @@ git push origin mori/v0.14.0
 
 The workflow fails unless the tag equals `mori/v` plus `VERSION`. It builds
 four targets, each on a native runner, with the graph UI embedded (as
-`scripts/build.sh --with-ui` does; needs npm). On each it smoke-tests
+`scripts/build.sh --with-ui` does; needs bun). On each it smoke-tests
 `--version`, a tiny index and the UI index page from `mori daemon start
 --port=N`, runs the CLI parity check
 ([scripts/cli-parity.ts](scripts/cli-parity.ts)) against

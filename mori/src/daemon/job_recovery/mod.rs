@@ -1,69 +1,54 @@
 //! Retry contained index worker failures without releasing the daemon's job reservation.
 
-mod provider_repair;
+pub(crate) mod provider_repair;
 
-use std::ffi::c_int;
-
-const CANCELLED: u8 = 1;
-const RETRY: u8 = 2;
-
-#[repr(C)]
-struct JobRecovery {
-    _opaque: [u8; 0],
+/// What one supervised attempt leaves for the recovery to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Attempt {
+    Stop,
+    Cancelled,
+    Retry,
 }
 
-#[repr(C)]
-struct Summary {
-    has_response: bool,
-    unsafe_terminal: bool,
-    quarantined: bool,
+#[derive(Clone, Copy)]
+pub(crate) struct Summary {
+    pub(crate) has_response: bool,
+    pub(crate) unsafe_terminal: bool,
+    pub(crate) quarantined: bool,
 }
 
-#[repr(C)]
-struct RecoveryOps {
-    cancel_requested: unsafe extern "C" fn(*mut JobRecovery) -> bool,
-    mark_cancelled: unsafe extern "C" fn(*mut JobRecovery),
-    clear_marker: unsafe extern "C" fn(*mut JobRecovery) -> bool,
-    attempt: unsafe extern "C" fn(*mut JobRecovery) -> u8,
-    record_suspects: unsafe extern "C" fn(*mut JobRecovery, c_int) -> bool,
-    finish_attempts: unsafe extern "C" fn(*mut JobRecovery) -> Summary,
-    try_partial: unsafe extern "C" fn(*mut JobRecovery),
+/// The job being recovered. It owns the worker, its files and cancellation.
+pub(crate) trait Recovery {
+    fn cancel_requested(&mut self) -> bool;
+    fn mark_cancelled(&mut self);
+    fn clear_marker(&mut self) -> bool;
+    fn attempt(&mut self) -> Attempt;
+    fn record_suspects(&mut self, index: u32) -> bool;
+    fn finish_attempts(&mut self) -> Summary;
+    fn try_partial(&mut self);
 }
 
-#[unsafe(export_name = "mori_daemon_job_recover")]
-unsafe extern "C" fn recover(
-    run: *mut JobRecovery,
-    ops: *const RecoveryOps,
-    max_attempts: c_int,
-) {
-    // SAFETY: C lends the live job context and the matching operations on
-    // its supervisor thread. C owns the worker, files, and cancellation.
-    unsafe {
-        let ops = &*ops;
-        for index in 0..max_attempts {
-            if (ops.cancel_requested)(run) {
-                (ops.mark_cancelled)(run);
+pub(crate) fn recover(run: &mut impl Recovery, max_attempts: u32) {
+    for index in 0..max_attempts {
+        if run.cancel_requested() {
+            run.mark_cancelled();
+            break;
+        }
+        if !run.clear_marker() {
+            break;
+        }
+        match run.attempt() {
+            Attempt::Retry if run.record_suspects(index) => {}
+            Attempt::Cancelled => {
+                run.mark_cancelled();
                 break;
             }
-            if !(ops.clear_marker)(run) {
-                break;
-            }
-            match (ops.attempt)(run) {
-                RETRY if (ops.record_suspects)(run, index) => {}
-                CANCELLED => {
-                    (ops.mark_cancelled)(run);
-                    break;
-                }
-                _ => break,
-            }
+            _ => break,
         }
-        let summary = (ops.finish_attempts)(run);
-        if !summary.has_response
-            && !summary.unsafe_terminal
-            && summary.quarantined
-        {
-            (ops.try_partial)(run);
-        }
+    }
+    let summary = run.finish_attempts();
+    if !summary.has_response && !summary.unsafe_terminal && summary.quarantined {
+        run.try_partial();
     }
 }
 
@@ -77,7 +62,7 @@ mod tests {
         CheckCancellation,
         ClearMarker,
         Attempt,
-        Record(c_int),
+        Record(u32),
         MarkCancelled,
         FinishAttempts,
         Partial,
@@ -93,66 +78,52 @@ mod tests {
     struct Harness {
         fault: Option<Fault>,
         checks: usize,
-        attempts: VecDeque<u8>,
+        attempts: VecDeque<Attempt>,
         summary: Summary,
         calls: Vec<Call>,
     }
 
-    unsafe extern "C" fn cancel_requested(run: *mut JobRecovery) -> bool {
-        // SAFETY: The test lends a live Harness to every operation.
-        let harness = unsafe { &mut *run.cast::<Harness>() };
-        harness.calls.push(Call::CheckCancellation);
-        let check = harness.checks;
-        harness.checks += 1;
-        harness.fault == Some(Fault::CancelBeforeAttempt(check))
-    }
+    impl Recovery for Harness {
+        fn cancel_requested(&mut self) -> bool {
+            self.calls.push(Call::CheckCancellation);
+            let check = self.checks;
+            self.checks += 1;
+            self.fault == Some(Fault::CancelBeforeAttempt(check))
+        }
 
-    unsafe extern "C" fn mark_cancelled(run: *mut JobRecovery) {
-        // SAFETY: The test lends a live Harness to every operation.
-        let harness = unsafe { &mut *run.cast::<Harness>() };
-        harness.calls.push(Call::MarkCancelled);
-        harness.summary.unsafe_terminal = true;
-    }
+        fn mark_cancelled(&mut self) {
+            self.calls.push(Call::MarkCancelled);
+            self.summary.unsafe_terminal = true;
+        }
 
-    unsafe extern "C" fn clear_marker(run: *mut JobRecovery) -> bool {
-        // SAFETY: The test lends a live Harness to every operation.
-        let harness = unsafe { &mut *run.cast::<Harness>() };
-        harness.calls.push(Call::ClearMarker);
-        harness.fault != Some(Fault::ClearMarker)
-    }
+        fn clear_marker(&mut self) -> bool {
+            self.calls.push(Call::ClearMarker);
+            self.fault != Some(Fault::ClearMarker)
+        }
 
-    unsafe extern "C" fn attempt(run: *mut JobRecovery) -> u8 {
-        // SAFETY: The test lends a live Harness to every operation.
-        let harness = unsafe { &mut *run.cast::<Harness>() };
-        harness.calls.push(Call::Attempt);
-        harness.attempts.pop_front().unwrap_or(0)
-    }
+        fn attempt(&mut self) -> Attempt {
+            self.calls.push(Call::Attempt);
+            self.attempts.pop_front().unwrap_or(Attempt::Stop)
+        }
 
-    unsafe extern "C" fn record_suspects(
-        run: *mut JobRecovery,
-        index: c_int,
-    ) -> bool {
-        // SAFETY: The test lends a live Harness to every operation.
-        let harness = unsafe { &mut *run.cast::<Harness>() };
-        harness.calls.push(Call::Record(index));
-        harness.fault != Some(Fault::RecordSuspects)
-    }
+        fn record_suspects(&mut self, index: u32) -> bool {
+            self.calls.push(Call::Record(index));
+            self.fault != Some(Fault::RecordSuspects)
+        }
 
-    unsafe extern "C" fn finish_attempts(run: *mut JobRecovery) -> Summary {
-        // SAFETY: The test lends a live Harness to every operation.
-        let harness = unsafe { &mut *run.cast::<Harness>() };
-        harness.calls.push(Call::FinishAttempts);
-        Summary { ..harness.summary }
-    }
+        fn finish_attempts(&mut self) -> Summary {
+            self.calls.push(Call::FinishAttempts);
+            self.summary
+        }
 
-    unsafe extern "C" fn try_partial(run: *mut JobRecovery) {
-        // SAFETY: The test lends a live Harness to every operation.
-        unsafe { (*run.cast::<Harness>()).calls.push(Call::Partial) };
+        fn try_partial(&mut self) {
+            self.calls.push(Call::Partial);
+        }
     }
 
     fn run(
-        attempts: impl Into<VecDeque<u8>>,
-        cap: c_int,
+        attempts: impl Into<VecDeque<Attempt>>,
+        cap: u32,
         summary: Summary,
         fault: Option<Fault>,
     ) -> Vec<Call> {
@@ -163,24 +134,14 @@ mod tests {
             summary,
             calls: Vec::new(),
         };
-        let ops = RecoveryOps {
-            cancel_requested,
-            mark_cancelled,
-            clear_marker,
-            attempt,
-            record_suspects,
-            finish_attempts,
-            try_partial,
-        };
-        // SAFETY: All mock operations receive a valid Harness for this call.
-        unsafe { recover((&mut harness as *mut Harness).cast(), &ops, cap) };
+        recover(&mut harness, cap);
         harness.calls
     }
 
     #[test]
     fn retry_budget_finishes_attempts_before_partial_index() {
         let calls = run(
-            [RETRY, RETRY],
+            [Attempt::Retry, Attempt::Retry],
             1,
             Summary {
                 has_response: false,
@@ -205,7 +166,7 @@ mod tests {
     #[test]
     fn cancelled_worker_cannot_publish_a_partial_index() {
         let calls = run(
-            [CANCELLED, RETRY],
+            [Attempt::Cancelled, Attempt::Retry],
             2,
             Summary {
                 has_response: false,
@@ -229,7 +190,7 @@ mod tests {
     #[test]
     fn cancellation_between_attempts_prevents_another_spawn() {
         let calls = run(
-            [RETRY, RETRY],
+            [Attempt::Retry, Attempt::Retry],
             2,
             Summary {
                 has_response: false,
@@ -255,7 +216,7 @@ mod tests {
     #[test]
     fn marker_failure_prevents_worker_spawn() {
         let calls = run(
-            [RETRY],
+            [Attempt::Retry],
             2,
             Summary {
                 has_response: false,
@@ -277,7 +238,7 @@ mod tests {
     #[test]
     fn retries_stop_when_the_worker_yields_no_more_suspects() {
         let calls = run(
-            [RETRY, RETRY],
+            [Attempt::Retry, Attempt::Retry],
             2,
             Summary {
                 has_response: false,
@@ -303,7 +264,7 @@ mod tests {
     fn terminal_worker_results_bypass_retries_and_partial_indexing() {
         for (has_response, unsafe_terminal) in [(true, false), (false, true)] {
             let calls = run(
-                [0, RETRY],
+                [Attempt::Stop, Attempt::Retry],
                 2,
                 Summary {
                     has_response,

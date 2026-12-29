@@ -16,7 +16,7 @@
  *    Feld selbst und im Kopf von EdgeLines.tsx.
  */
 
-/* Graph data types matching the C layout3d.c JSON output */
+/* Graph data types matching the layout.rs JSON output */
 
 export interface GraphNode {
   id: number
@@ -31,7 +31,7 @@ export interface GraphNode {
   end_line?: number
   size: number
   color: string
-  /* Dead-code classification from the backend layout (layout3d.c). */
+  /* Dead-code classification from the backend layout (layout.rs). */
   status?: NodeStatus
   in_calls?: number
   out_calls?: number

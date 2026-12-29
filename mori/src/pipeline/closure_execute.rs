@@ -198,6 +198,8 @@ struct PatchOps {
     prune_process: PatchStep,
     prune_image: PatchStep,
     prune_route: PatchStep,
+    refresh_git: PatchStep,
+    relatedness: PatchStep,
     complexity: PatchStep,
     importance: PatchStep,
 }
@@ -218,6 +220,8 @@ unsafe extern "C" fn mori_closure_patch(
             && (ops.prune_process)(run) >= 0
             && (ops.prune_image)(run) >= 0
             && (ops.prune_route)(run) >= 0
+            && (ops.refresh_git)(run) == 0
+            && (ops.relatedness)(run) == 0
             && (ops.complexity)(run) == 0
             && (ops.importance)(run) == 0
     }

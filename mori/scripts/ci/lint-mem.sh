@@ -7,7 +7,7 @@
 # it argues about, so it expires when that function changes. See
 # scripts/lint-mem-gate.py.
 #
-# Locally: make -f Makefile.cbm lint-mem-ci   (or `lint-mem` for the
+# Locally: just lint-mem --ci   (or `just lint-mem` for the
 # non-gating triage view over the same checks).
 #
 # Usage: scripts/ci/lint-mem.sh [CLANG_TIDY_BINARY]

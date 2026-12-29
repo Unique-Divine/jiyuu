@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 
 
-SUITE_NAME = re.compile(r"^[a-z0-9_]+$")
+SUITE_NAME = re.compile(r"^[a-z0-9_]+(?:@[1-9][0-9]*/[1-9][0-9]*)?$")
 SUMMARY = re.compile(r"^  (?P<passed>[0-9]+) passed")
 FAILED = re.compile(r"(?:^|, )(?P<failed>[0-9]+) failed")
 SKIPPED = re.compile(r"(?:^|, )(?P<skipped>[0-9]+) skipped")
@@ -30,7 +30,7 @@ SKIPPED = re.compile(r"(?:^|, )(?P<skipped>[0-9]+) skipped")
 # or alone on a line when the test wrote to stderr in between.
 PASS_MARKER = re.compile(r"^(?:  [A-Za-z_].*)?PASS\s*$")
 # Suites on the slow tier carry a stated reason (O10: no unexplained
-# entries). incremental/store_arch/daemon_runtime: the heaviest sanitized
+# entries). incremental/daemon_fingerprint: the heaviest sanitized
 # suites by steady-state cost. node_creation_probe/grammar_probe_b: full-
 # pipeline indexing probes whose FIRST run in a fresh checkout pays a
 # one-time environment tax (every artifact is AV-scan-cold on the Windows
@@ -43,20 +43,10 @@ PASS_MARKER = re.compile(r"^(?:  [A-Za-z_].*)?PASS\s*$")
 # get --slow-timeout instead. This is a statement about SIZE, never about
 # flakiness: every suite here is deterministic and simply long, and a racy suite
 # must be made deterministic rather than given more clock.
-#
-# `cli` joined the list because the classification had gone stale, not because
-# anything regressed. It spends 497s of the 900s default on macos-14 -- the
-# FASTEST macOS runner -- while the macos-15-intel runner in the same matrix is
-# 2.4-3.6x slower on comparable suites (daemon_runtime 842s vs 349s,
-# stack_overflow_b 277s vs 76s). 497s at that ratio cannot fit, so the suite was
-# killed at 900s and reported as hung. daemon_runtime, at 842s on that same
-# runner, survives only because it was already listed here.
 SLOW_SUITES = frozenset(
     (
         "incremental",
-        "store_arch",
-        "daemon_runtime",
-        "cli",
+        "daemon_fingerprint",
         "node_creation_probe",
         "grammar_probe_b",
     )
@@ -181,7 +171,9 @@ def start_suite(
     log_dir: pathlib.Path,
     timeout: int,
 ) -> ActiveSuite | None:
-    log_path = log_dir / f"{suite}.log"
+    # The result key is also the filename stem used by failure collection.
+    key = suite.replace("/", "-")
+    log_path = log_dir / f"{key}.log"
     log_file = log_path.open("wb")
     popen_args: dict[str, object] = {
         "stdout": log_file,
@@ -198,7 +190,7 @@ def start_suite(
         append_log(log_path, f"  FAIL: could not start suite {suite!r}: {exc}")
         return None
     return ActiveSuite(
-        name=suite,
+        name=key,
         process=process,
         log_path=log_path,
         log_file=log_file,
@@ -476,6 +468,7 @@ def record_start_failure(
     log_dir: pathlib.Path,
     results_file: pathlib.Path,
 ) -> None:
+    suite = suite.replace("/", "-")
     result = f"{suite} rc=98 pass=0 fail=0 skip=0 secs=0"
     with results_file.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(result)
@@ -491,13 +484,27 @@ def run_wave(args: argparse.Namespace) -> None:
     args.results_file.parent.mkdir(parents=True, exist_ok=True)
     args.results_file.touch(exist_ok=True)
     pending = list(suites)
+    if os.environ.get("CBM_TEST_SELECTION_FILE") and os.environ.get("CBM_TEST_PARALLEL_SUITES") == "1":
+        # PR 1732 x64 timings. Only PRs omit the 20,000-link chains.
+        seconds = {
+            "pipeline@4/4": 59, "pipeline@3/4": 40, "doc_mentions": 23,
+            "pipeline@1/4": 20, "pipeline@2/4": 19, "edge_types_probe": 19,
+            "extraction": 14,
+            "doc_mentions_jvm": 12, "watcher": 12,
+            "py_lsp": 8, "lang_contract": 6, "doc_mentions_msbuild": 5,
+            "doc_mentions_rs": 5, "edge_imports": 5,
+            "c_lsp@1/2": 4, "c_lsp@2/2": 3, "edge_structural": 2,
+        }
+        if os.environ.get("CBM_TEST_FULL_CHAINS") != "false":
+            seconds.update({"c_lsp@1/2": 53, "c_lsp@2/2": 28})
+        pending.sort(key=lambda name: seconds.get(name, 0), reverse=True)
     active: dict[str, ActiveSuite] = {}
     try:
         while pending or active:
             while pending and len(active) < args.jobs:
                 suite = pending.pop(0)
                 timeout = (
-                    args.slow_timeout if suite in SLOW_SUITES else args.timeout
+                    args.slow_timeout if suite.partition("@")[0] in SLOW_SUITES else args.timeout
                 )
                 started = start_suite(
                     suite,
@@ -526,7 +533,7 @@ def run_wave(args: argparse.Namespace) -> None:
                     returncode = running.process.returncode
                 wait_for_test_post_exit_barrier(
                     args.test_post_exit_barrier_dir,
-                    suite,
+                    running.name,
                 )
                 record_result(
                     running,

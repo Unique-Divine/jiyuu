@@ -165,7 +165,7 @@ export function licenseBuildInventory(root: string): {
         JSON.stringify(
           {
             version: 1,
-            lock_sha256: hash(join(root, "package-lock.json")),
+            lock_sha256: hash(join(root, "bun.lock")),
             inputs: Object.fromEntries(Object.entries(inputs).sort()),
             modules: [...modules].sort(),
             externals: [...externals].sort(),
