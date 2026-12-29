@@ -18,13 +18,21 @@ from traceback import extract_tb
 
 from mcp.server.fastmcp import FastMCP
 import nest_asyncio
+from telethon.errors import RPCError
 
 from telegram_mcp import call_history, manual_invites, runtime, server_info
 from telegram_mcp.bot_identity import BotIdentity, for_broker
 from telegram_mcp.broker import Broker, listen
 from telegram_mcp.fill import PoolTransport
 from telegram_mcp.http_service import serve_mcp
-from telegram_mcp.runtime import LOGIN_ERRORS, clients, mcp, warm_dialogs
+from telegram_mcp.runtime import (
+    LOGIN_ERRORS,
+    check_login,
+    clients,
+    mcp,
+    telegram_unavailable,
+    warm_dialogs,
+)
 from telegram_mcp.session_store import (
     Profile,
     State,
@@ -40,16 +48,16 @@ from telegram_mcp.tools.events import register_incoming_handlers
 async def _connect_authorized_client(label, client) -> None:
     try:
         await client.connect()
-        authorized = await client.is_user_authorized()
+        await check_login(client, label)
     except LOGIN_ERRORS:
-        authorized = False
+        raise login_required(label) from None
+    except (RPCError, ValueError) as error:
+        raise telegram_unavailable(error) from None
     except OSError as error:
         raise StoreError(
             f"Telegram MCP could not reach Telegram ({type(error).__name__}). "
             "Check the network and any TELEGRAM_PROXY_* settings, then retry."
         ) from None
-    if not authorized:
-        raise login_required(label)
 
 
 async def _main(state: State, profiles: dict[str, Profile]) -> None:
@@ -106,6 +114,10 @@ async def _main(state: State, profiles: dict[str, Profile]) -> None:
             await serve_mcp(state, mcp, accounts=tuple(clients))
     except StoreError:
         raise
+    except LOGIN_ERRORS:
+        raise login_required(None) from None
+    except RPCError as error:
+        raise telegram_unavailable(error) from None
     except Exception as error:
         frame = extract_tb(error.__traceback__)[-1]
         raise StoreError(

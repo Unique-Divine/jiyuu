@@ -30,7 +30,14 @@ from .client_identity import CONNECTION_SETTINGS
 from .migrate import inherited_settings, migrate_inherited
 from .migration_sources import STORED
 from .server_info import current_identity
-from .session_store import State, StoreError, lock_file, shell_command, valid_name
+from .session_store import (
+    RETRY_LATER_EXIT,
+    State,
+    StoreError,
+    lock_file,
+    shell_command,
+    valid_name,
+)
 from .update_check import is_newer
 
 UNIT = "telegram-mcp.service"
@@ -371,52 +378,6 @@ def _run_elsewhere(state: State, daemon: Status, unit: Unit | None) -> bool:
     return daemon.invocation is not None or listener_pid(state.socket) == daemon.pid
 
 
-def _check_accounts(state: State, daemon: Status, before: Status | None) -> None:
-    """Raise if ``daemon`` serves other accounts than this client uses.
-
-    ``before`` is the daemon the client used until now. An agent that picked a
-    chat in one account must not continue in another.
-    """
-    if before is None:
-        requested, _ = inherited_settings()
-        if not requested or daemon.accounts is None or set(requested) == set(daemon.accounts):
-            return
-        unit = find_unit(state)
-        if unit is not None and unit.runs(daemon):
-            folder = shlex.quote(f"{_unit_path()}.d")
-            change = (
-                f"to run: mkdir -p {folder} && printf "
-                f"'[Service]\\nEnvironment={STORED}={','.join(requested)}\\n' "
-                f"> {folder}/accounts.conf && systemctl --user daemon-reload && "
-                f"{shell_command('restart')}"
-            )
-        elif _run_elsewhere(state, daemon, unit):
-            change = f"to set {STORED} in the service manager that runs the daemon"
-        else:
-            change = f"to run: {STORED}={','.join(requested)} {shell_command('restart')}"
-        raise StoreError(
-            f"This client asks for Telegram accounts {_names(requested)}, but the running "
-            f"daemon serves {_names(daemon.accounts)}. All agents share the daemon's accounts. "
-            f"Ask the user to remove {STORED} and any TELEGRAM_SESSION_* settings from this "
-            f"client's configuration, or {change}. After a change, agents that are already "
-            "connected must reconnect."
-        )
-    if daemon.pid == before.pid != 0:
-        return
-    if (
-        before.accounts is None
-        or daemon.accounts is None
-        or set(before.accounts) != set(daemon.accounts)
-    ):
-        served = "unknown accounts" if before.accounts is None else _names(before.accounts)
-        serves = "unknown accounts" if daemon.accounts is None else _names(daemon.accounts)
-        raise StoreError(
-            f"The Telegram MCP daemon was replaced. It served {served} when this agent "
-            f"connected and serves {serves} after the change. This request was not sent. "
-            "Ask the user to reconnect this MCP server to use the daemon's accounts."
-        )
-
-
 def _outdated_notice(state: State, daemon: Status, unit: Unit | None) -> str:
     notice = (
         f"The running Telegram MCP daemon ({daemon.version or 'before 3.2.0'}) is older than "
@@ -455,7 +416,6 @@ async def connect_or_start(
     """
     running = await status(state, deadline)
     if running is not None and not running.draining and not running.outdated:
-        _check_accounts(state, running, before)
         return running, None
 
     with ExitStack() as held:
@@ -471,7 +431,6 @@ async def connect_or_start(
         while time.monotonic() < deadline:
             running = await status(state, deadline)
             if running is not None:
-                _check_accounts(state, running, before)
                 if running.draining:
                     await asyncio.sleep(POLL)
                     continue
@@ -718,10 +677,8 @@ async def restart(state: State) -> int:
     if running is not None:
         _refuse_elsewhere(state, running, unit)
     if unit is not None and (running is None or unit.runs(running)):
-        if running is not None:
-            _check_accounts(state, running, None)
-            if not running.answers:
-                await _terminate(state, running)
+        if running is not None and not running.answers:
+            await _terminate(state, running)
         state.start_error.unlink(missing_ok=True)
         _run_unit("restart")
     elif running is not None:
@@ -733,8 +690,12 @@ async def restart(state: State) -> int:
                 "configuration. Connect that client to start it again."
             )
             return 0
+    requested, _ = inherited_settings()
+    old = running or _last_daemon(state)
+    if old is not None and requested:
+        old = replace(old, accounts=requested)
     running, notice = await connect_or_start(
-        state, time.monotonic() + START_TIMEOUT, stopped=running, locked=True
+        state, time.monotonic() + START_TIMEOUT, stopped=old, locked=True
     )
     print(notice or _describe(running))
     return 0
@@ -766,6 +727,7 @@ Environment={_unit_quote(f"BOKU_HOME={State.base_dir()}")}
 Environment=TELEGRAM_STORED_ACCOUNTS={",".join(labels)}
 UMask=0077
 Restart=on-failure
+RestartPreventExitStatus={RETRY_LATER_EXIT}
 
 [Install]
 WantedBy=default.target

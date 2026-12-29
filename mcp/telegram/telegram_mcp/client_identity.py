@@ -19,6 +19,9 @@ _DEVICE_ENV = {
 CONNECTION_SETTINGS = ("TELEGRAM_PROXY_", *_DEVICE_ENV.values())
 """Prefixes of the settings that decide how the daemon connects to Telegram."""
 
+ACCOUNT_HEADER = "x-telegram-account"
+"""The client sends the account of its MCP connection to the daemon in this HTTP header."""
+
 
 def client_identity_kwargs() -> dict:
     """Return TelegramClient device kwargs derived from the environment.

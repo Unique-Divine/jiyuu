@@ -22,7 +22,7 @@ import pytest
 from telegram_mcp import daemon
 from telegram_mcp.http_service import serve_mcp
 from telegram_mcp.server_info import current_identity
-from telegram_mcp.session_store import State, StoreError
+from telegram_mcp.session_store import RETRY_LATER_EXIT, State, StoreError
 
 
 class Client(ClientSession):
@@ -70,14 +70,6 @@ async def refusal(machine, **env):
 async def kill_daemon(machine, client):
     os.kill((await info(client))["servicePid"], signal.SIGKILL)
     await until(lambda: not listening(machine))
-
-
-def run_advice(machine, error):
-    """Run the command from an accounts error, with this checkout instead of uvx."""
-    command = error.partition("to run: ")[2].partition("latest restart")[0] + "latest restart"
-    command = command.replace("uvx uniquedivine-telegram-mcp@latest", machine.console())
-    path = f"{machine.env['PATH']}:/usr/bin:/bin"
-    return subprocess.run(["sh", "-c", command], env={**machine.env, "PATH": path}, timeout=30)
 
 
 async def until(condition, timeout=10):
@@ -206,42 +198,81 @@ async def test_agent_keeps_its_accounts_when_the_daemon_is_replaced(machine):
 
 
 @pytest.mark.asyncio
-async def test_agent_gets_an_error_when_the_accounts_change(machine):
+async def test_each_connection_sends_from_its_own_account(machine):
     machine.add_profile("work", 7)
-    async with connect(machine) as client:
-        assert '"id": 123' in await call(client, "get_me")
-        # Follow the advice in the error, with the console script for uvx.
-        error = await refusal(machine, TELEGRAM_STORED_ACCOUNTS="work")
-        assert run_advice(machine, error).returncode == 0
-        (machine.home / "slow").write_text("0")
-        for _ in range(2):
-            with pytest.raises(McpError, match="served default .* serves work .* was not sent"):
-                await call(client, "get_me")
-        assert not machine.pids("calls")
-        async with connect(machine, TELEGRAM_STORED_ACCOUNTS="work") as other:
-            assert '"id": 7' in await call(other, "get_me")
+    machine.serve("serve", TELEGRAM_STORED_ACCOUNTS="default,work")
+    sends = machine.home / "sends"
+
+    async def send(session, message, **arguments):
+        return await call(session, "send_message", chat_id=5, message=message, **arguments)
+
+    async with (
+        connect(machine, TELEGRAM_STORED_ACCOUNTS="work,default") as work,
+        connect(machine, TELEGRAM_STORED_ACCOUNTS="default") as default,
+        connect(machine) as unset,
+    ):
+        await asyncio.gather(
+            *(send(work, f"w{i}") for i in range(10)),
+            *(send(default, f"d{i}") for i in range(10)),
+            *(send(unset, f"u{i}") for i in range(10)),
+        )
+        expected = {f"{7 if kind == 'w' else 123}:{kind}{i}" for kind in "wdu" for i in range(10)}
+        assert set(sends.read_text().split()) == expected
+        assert "work (current)" in await call(work, "list_accounts")
+
+        sends.unlink()
+        await send(work, "named", account="default")
+        assert sends.read_text() == "123:named\n"
+        error = await send(work, "unknown", account="home")
+        assert "Unknown account 'home'. Available accounts: default, work" in error
+        assert sends.read_text() == "123:named\n"
+
+        await kill_daemon(machine, work)
+        await send(work, "after")
+        assert sends.read_text().endswith("7:after\n")
+        await kill_daemon(machine, work)
+        machine.serve("serve", TELEGRAM_STORED_ACCOUNTS="default")
+        # Without its own account, the connection goes on with the first one.
+        await send(work, "fallback")
+        assert sends.read_text().endswith("123:fallback\n")
+        assert "Unknown account 'work'" in await send(work, "strict", account="work")
+        assert "strict" not in sends.read_text()
 
 
 @pytest.mark.asyncio
-async def test_accounts_advice_for_a_unit_writes_a_drop_in(machine):
-    machine.install_unit()
-    async with connect(machine) as client:
-        await info(client)
-        error = await refusal(machine, TELEGRAM_STORED_ACCOUNTS="work")
-        run_advice(machine, error)
-        drop_in = machine.home / ".config/systemd/user/telegram-mcp.service.d/accounts.conf"
-        assert drop_in.read_text() == "[Service]\nEnvironment=TELEGRAM_STORED_ACCOUNTS=work\n"
-        actions = [args[0] for args in machine.systemctl_calls() if args[0] != "show"]
-        assert actions == ["start", "daemon-reload", "restart"]
+async def test_instructions_name_the_accounts(machine):
+    machine.add_profile("work", 7)
+    machine.serve("serve", TELEGRAM_STORED_ACCOUNTS="default,work")
+    for env, current in (("work", "work"), ("home", "default")):
+        async with connect(machine, TELEGRAM_STORED_ACCOUNTS=env) as client:
+            instructions = client.greeting.instructions
+            assert "Loaded Telegram accounts: default, work." in instructions
+            assert f"This connection uses {current} unless" in instructions
 
 
-@pytest.mark.parametrize("known", ["before", "after", "neither"])
-def test_unknown_accounts_of_an_older_daemon_are_not_assumed_equal(known, tmp_path):
-    before = daemon.Status(1, accounts=("work",) if known == "before" else None)
-    after = daemon.Status(2, accounts=("work",) if known == "after" else None)
-    with pytest.raises(StoreError, match="unknown accounts"):
-        daemon._check_accounts(State(tmp_path), after, before)
-    daemon._check_accounts(State(tmp_path), before, before)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manager", ["detached", "systemd"])
+async def test_a_flood_wait_at_start_is_not_a_lost_login_and_is_waited_out(machine, manager):
+    if manager == "systemd":
+        machine.install_unit()
+    (machine.home / "flood").write_text("4")
+    for _ in range(3):
+        error = await refusal(machine)
+        assert "Telegram asks for a wait of" in error
+        assert "revoked" not in error
+        assert machine.command("serve").returncode == RETRY_LATER_EXIT
+    assert len(machine.pids("logins")) == 1
+    (machine.home / "flood").unlink()
+    await asyncio.sleep(4)
+    assert (await one_info(machine))["servicePid"]
+
+
+@pytest.mark.asyncio
+async def test_an_outage_at_start_is_not_a_lost_login(machine):
+    (machine.home / "outage").touch()
+    error = await refusal(machine)
+    assert "Telegram is unavailable (ServerError)" in error
+    assert "revoked" not in error
 
 
 @pytest.mark.asyncio
@@ -675,19 +706,6 @@ async def test_client_waits_for_a_daemon_that_is_starting_or_stopping(machine, b
     else:
         await asyncio.wait_for(one_info(machine), 15)
         assert holder.poll() == 0
-
-
-@pytest.mark.asyncio
-async def test_client_that_wants_other_accounts_gets_an_error(machine):
-    machine.add_profile("work", 7)
-    process = machine.serve("serve")
-    error = await refusal(machine, TELEGRAM_STORED_ACCOUNTS="work")
-    assert "asks for Telegram accounts work, but the running daemon serves default" in error
-    # A leftover plaintext login names an account too.
-    error = await refusal(machine, TELEGRAM_SESSION_STRING_WORK="legacy")
-    assert "asks for Telegram accounts work" in error
-    assert process.poll() is None
-    assert (await one_info(machine, TELEGRAM_STORED_ACCOUNTS="default"))["servicePid"]
 
 
 @pytest.mark.asyncio

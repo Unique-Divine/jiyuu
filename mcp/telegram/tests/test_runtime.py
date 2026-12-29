@@ -11,13 +11,20 @@ from typing import Any
 import pytest
 from mcp.shared.exceptions import McpError
 from mcp.types import ErrorData
+from telethon import errors, functions
 from telethon.crypto.authkey import AuthKey
 from telethon.sessions import StringSession
 from telethon.tl.types import Channel, Chat, PeerUser, User
 
 import main
 from telegram_mcp import runtime
-from telegram_mcp.session_store import LoginRequired, Profile, State, StoreError
+from telegram_mcp.session_store import (
+    LoginRequired,
+    Profile,
+    State,
+    StoreError,
+    TelegramUnavailable,
+)
 
 
 class _FakeTelegramClient:
@@ -245,96 +252,45 @@ def test_get_client_single_and_multi_account_paths(monkeypatch):
     monkeypatch.setattr(runtime, "clients", {"work": work, "personal": personal})
     assert runtime.is_multi_mode() is True
     assert runtime.get_client("WORK") is work
-    with pytest.raises(ValueError, match="Account is required"):
-        runtime.get_client()
+    # Outside an MCP request, and for a client that states no account.
+    assert runtime.get_client() is work
     with pytest.raises(ValueError, match="Unknown account"):
         runtime.get_client("missing")
 
 
 @pytest.mark.asyncio
-async def test_with_account_routes_single_multi_and_readonly(monkeypatch):
-    async def tool(account=None):
-        return account or "single"
-
-    monkeypatch.setattr(runtime, "clients", {"default": object()})
-    assert await runtime.with_account(readonly=False)(tool)() == "single"
-
-    monkeypatch.setattr(runtime, "clients", {"work": object(), "personal": object()})
-    assert await runtime.with_account(readonly=False)(tool)() == (
-        "Error: 'account' is required. Available accounts: work, personal"
-    )
-    assert await runtime.with_account(readonly=False)(tool)(account="work") == "work"
-    assert (
-        await runtime.with_account(readonly=True)(tool)() == "[work]\nwork\n\n[personal]\npersonal"
-    )
-
-
-TWO_ACCOUNTS = {"work": object(), "personal": object()}
-
-
-@pytest.mark.asyncio
-async def test_opted_in_fan_out_wraps_all_successes(monkeypatch):
-    async def tool(account=None):
-        return json.dumps({"results": [{"id": 1, "name": f"{account}\n[other]"}]})
-
-    monkeypatch.setattr(runtime, "clients", TWO_ACCOUNTS)
-    output = await runtime.with_account(readonly=True, json_results=True)(tool)()
-
-    assert json.loads(output) == {
-        "accounts": [
-            {"account": "work", "result": {"results": [{"id": 1, "name": "work\n[other]"}]}},
-            {
-                "account": "personal",
-                "result": {"results": [{"id": 1, "name": "personal\n[other]"}]},
-            },
-        ]
-    }
-
-
-@pytest.mark.asyncio
-async def test_opted_in_fan_out_puts_each_error_in_its_entry(monkeypatch):
-    limit = {"error": {"type": "flood_wait", "wait_seconds": 30}}
-    replies = {
-        "work": '{"results": []}',
-        "personal": "An error occurred (code: GROUP-ERR-001). Check mcp_errors.log for details.",
-        "spare": json.dumps(limit),
-    }
-
-    async def tool(account=None):
-        return replies[account or "work"]
-
-    monkeypatch.setattr(runtime, "clients", {label: object() for label in replies})
-    output = await runtime.with_account(readonly=True, json_results=True)(tool)()
-
-    assert json.loads(output) == {
-        "accounts": [
-            {"account": "work", "result": {"results": []}},
-            {"account": "personal", "error": replies["personal"]},
-            {"account": "spare", "error": limit["error"]},
-        ]
-    }
-
-
-@pytest.mark.asyncio
-async def test_fan_out_without_opt_in_keeps_the_text_format(monkeypatch):
-    async def tool(account=None):
-        return json.dumps({"id": 1, "account": account})
-
-    monkeypatch.setattr(runtime, "clients", TWO_ACCOUNTS)
-
-    # The format on main: [label] headers joined by blank lines, even for JSON.
-    assert await runtime.with_account(readonly=True)(tool)() == (
-        '[work]\n{"id": 1, "account": "work"}\n\n[personal]\n{"id": 1, "account": "personal"}'
-    )
+@pytest.mark.parametrize(
+    ("error", "raised", "message"),
+    [
+        (errors.FloodWaitError(None, capture=90), None, ""),
+        (errors.ServerError(None, "RPC_CALL_FAIL", 500), TelegramUnavailable, "unavailable"),
+    ],
+)
+async def test_reconnect_does_not_call_a_login_revoked_for_other_errors(
+    monkeypatch, error, raised, message
+):
+    client = _ConnectivityClient(connected=False, login_error=error)
+    monkeypatch.setattr(runtime, "_last_conn_verified", {})
+    if raised is None:
+        await runtime.ensure_connected(client)
+        assert runtime._last_conn_verified[id(client)] > 0
+    else:
+        with pytest.raises(raised, match=message) as failure:
+            await runtime.ensure_connected(client)
+        # The agent sees this text instead of an error code.
+        assert runtime.log_and_format_error("get_me", failure.value) == str(failure.value)
+    client.login_error = None
+    await runtime.ensure_connected(client)
+    assert client.calls.count("connect") == 1
 
 
 class _ConnectivityClient:
     in_flight = 0
     last_reply = 0.0
 
-    def __init__(self, *, connected=True, authorized=True, ping_error=None):
+    def __init__(self, *, connected=True, login_error=None, ping_error=None):
         self.connected = connected
-        self.authorized = authorized
+        self.login_error = login_error
         self.ping_error = ping_error
         self.calls = []
 
@@ -349,15 +305,15 @@ class _ConnectivityClient:
         self.calls.append("connect")
         self.connected = True
 
-    async def is_user_authorized(self):
-        self.calls.append("is_user_authorized")
-        return self.authorized
-
     async def start(self):
         self.calls.append("start")
-        self.authorized = True
 
-    async def __call__(self, _request):
+    async def __call__(self, request):
+        if isinstance(request, functions.updates.GetStateRequest):
+            self.calls.append("check_login")
+            if self.login_error:
+                raise self.login_error
+            return
         self.calls.append("ping")
         if self.ping_error:
             raise self.ping_error
@@ -366,7 +322,7 @@ class _ConnectivityClient:
 
 @pytest.mark.asyncio
 async def test_ensure_connected_reconnects_disconnected_client(monkeypatch):
-    client = _ConnectivityClient(connected=False, authorized=True)
+    client = _ConnectivityClient(connected=False)
     monkeypatch.setattr(runtime, "_last_conn_verified", {})
 
     await runtime.ensure_connected(client)
@@ -374,7 +330,7 @@ async def test_ensure_connected_reconnects_disconnected_client(monkeypatch):
     assert [call for call in client.calls if call != "is_connected"] == [
         "disconnect",
         "connect",
-        "is_user_authorized",
+        "check_login",
     ]
     assert runtime._last_conn_verified[id(client)] > 0
 
@@ -408,7 +364,9 @@ async def test_slow_check_does_not_cut_off_a_running_upload(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_reconnect_never_prompts_for_interactive_login(monkeypatch):
-    client = _ConnectivityClient(connected=False, authorized=False)
+    client = _ConnectivityClient(
+        connected=False, login_error=errors.AuthKeyUnregisteredError(None)
+    )
     monkeypatch.setattr(runtime, "_last_conn_verified", {})
 
     with pytest.raises(LoginRequired, match="telegram-mcp@latest login"):
@@ -457,13 +415,13 @@ async def test_profile_lookup_times_out_after_one_read_only_retry(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ensure_connected_pings_and_reconnects_on_failed_ping(monkeypatch):
-    client = _ConnectivityClient(connected=True, authorized=True, ping_error=ConnectionError())
+    client = _ConnectivityClient(connected=True, ping_error=ConnectionError())
     monkeypatch.setattr(runtime, "_last_conn_verified", {})
 
     await runtime.ensure_connected(client)
 
     assert "ping" in client.calls
-    assert client.calls[-3:] == ["disconnect", "connect", "is_user_authorized"]
+    assert client.calls[-3:] == ["disconnect", "connect", "check_login"]
 
 
 @pytest.mark.asyncio

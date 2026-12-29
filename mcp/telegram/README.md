@@ -102,7 +102,7 @@ To upgrade from a version before 3.2.0:
    process on this machine".
 2. If an older shared daemon is running, run
    `uvx uniquedivine-telegram-mcp@latest restart` once. Then reconnect Telegram
-   MCP in the agents that were connected to it.
+   MCP in the agents that still run an older version.
 
 A client also does not replace these daemons. It uses them and tells the user
 what to do:
@@ -187,22 +187,32 @@ uvx uniquedivine-telegram-mcp@latest login --profile work
 ```
 
 Then set `TELEGRAM_STORED_ACCOUNTS=work,personal` for the daemon. The daemon
-takes it from the client that starts it, or from the systemd unit. If that
-client does not set it, the daemon uses the accounts of the previous daemon.
-After command `stop`, or if there was none, it uses account `default`. A client that asks for other accounts than
-the running daemon serves gets an error with the command that changes them.
+takes it from the client that starts it, or from the systemd unit. A new daemon
+keeps the accounts of the previous one. After command `stop`, or if there was
+none, the default is account `default`.
 
-An agent keeps the accounts it connected with. If the daemon is replaced by one
-with other accounts, the agent's requests fail until you reconnect Telegram MCP
-in that agent.
+To change the accounts of a running daemon, restart it with the new list:
+
+```sh
+TELEGRAM_STORED_ACCOUNTS=work,personal uvx uniquedivine-telegram-mcp@latest restart
+```
+
+For the systemd unit, run `telegram-mcp service install --accounts work,personal`
+again, then `telegram-mcp restart`.
+
+Each MCP connection has a current account: the first one in the client's own
+`TELEGRAM_STORED_ACCOUNTS`, or the daemon's first account if the client sets none
+or names one that is not loaded. A tool call uses the current account. To use
+another one, pass `account: "personal"`. A call that names an account that is not
+loaded fails and lists the loaded ones. Tool `list_accounts` marks the current
+account.
 
 Setting `TELEGRAM_SESSION_STRING` or `TELEGRAM_SESSION_NAME` in a client is
 ignored once the account has an encrypted login. The client says so, and you can
 remove it. Also remove `TELEGRAM_MCP_SHARED=1` from a client's configuration. It
 starts the daemon itself instead of a client.
 
-With several accounts, pass `account: "work"` to a tool. A profile name from
-another Telegram CLI is not automatically a label here.
+A profile name from another Telegram CLI is not automatically a label here.
 
 ### Daemon Settings
 
@@ -257,19 +267,6 @@ this object for a basic group:
  "not_added": [{"user_id": 9, "reason": "not a mutual contact"}],
  "stopped_early": null}
 ```
-
-With several accounts and no `account` argument, a read tool runs once per
-account. The read tools in `groups` then return one object with an entry per
-account. An entry holds `result` on success, or `error` with that account's
-error message:
-
-```json
-{"accounts": [{"account": "work", "result": {"results": []}},
-              {"account": "personal", "error": "An error occurred (code: ...)"}]}
-```
-
-Other read tools still join each account's result as text under a `[label]`
-header.
 
 Errors are not covered yet. Most are plain text, such as `Error: ...` or
 `An error occurred (code: ...)`, and some repeat caller input, such as an
@@ -361,7 +358,8 @@ reference. Sending never retries automatically.
 Profile/account lookups check the connection, retry a stale read once, and
 stop after 30 seconds. Reconnection has bounded disconnect, connect and
 authorization checks. A missing or revoked login fails with the `login` command
-that fixes it.
+that fixes it. If Telegram asks for a wait when the daemon starts, the error says
+how long, and no daemon contacts Telegram before then.
 
 Inspect the daemon's `mcp_errors.log` when a Telegram call fails.
 Send failures can be ambiguous: inspect the chat before retrying a write.

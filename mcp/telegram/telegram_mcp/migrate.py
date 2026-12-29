@@ -295,13 +295,13 @@ def ignored_logins() -> str | None:
     )
 
 
-async def migrate_inherited(state: State, fallback: tuple[str, ...] = ()) -> tuple[str, ...]:
+async def migrate_inherited(state: State, accounts: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Return the accounts to serve, importing legacy logins that have no profile yet.
 
-    ``fallback`` applies when the environment names no account.
+    ``accounts`` replaces the ones that the environment names.
     """
     requested, settings = inherited_settings()
-    labels = requested or fallback or ("default",)
+    labels = accounts or requested or ("default",)
     missing = set()
     for label in labels:
         try:

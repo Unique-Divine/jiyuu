@@ -21,9 +21,10 @@ from typing import Any
 import httpx
 from httpx_sse import EventSource
 
-from .daemon import START_TIMEOUT, Status, check_socket, connect_or_start, http_client, status
+from .client_identity import ACCOUNT_HEADER
+from .daemon import START_TIMEOUT, Status, check_socket, connect_or_start, http_client
 from .install_guard import UnsafeInstallationError, assert_safe_distribution
-from .migrate import ignored_logins
+from .migrate import ignored_logins, inherited_settings
 from .session_store import State, StoreError, shell_command
 
 CLOSE_TIMEOUT = 0.6
@@ -81,8 +82,10 @@ class Relay:
         self.initialize: Json | None = None
         self.initialized: Json | None = None
         self.daemon: Status | None = None
-        """The daemon of the latest session, which any replacement must match."""
+        """The daemon of the latest session. A replacement keeps its accounts and proxy."""
         self.notice: str | None = None
+        self.account = ""
+        """The account that this client's configuration names first."""
         self.connecting: asyncio.Task[Session] | None = None
         self.sessions: set[Session] = set()
         self.current: Session | None = None
@@ -166,6 +169,13 @@ class Relay:
         notices = [text for text in (self.notice, ignored_logins()) if text]
         for text in notices:
             print(text, file=sys.stderr)
+        accounts = self.daemon.accounts if self.daemon else None
+        if accounts:
+            current = self.account if self.account in accounts else accounts[0]
+            notices.append(
+                f"Loaded Telegram accounts: {', '.join(accounts)}. This connection uses {current} "
+                "unless a call names another one in `account`."
+            )
         result["instructions"] = "\n\n".join(
             text for text in (result.get("instructions"), *notices) if text
         )
@@ -294,6 +304,7 @@ class Relay:
     async def _connect(self, initialize: Json) -> Session:
         # Here rather than at startup, so that the agent sees what is wrong.
         state = State.discover()
+        self.account = next(iter(inherited_settings()[0]), "")
         deadline = time.monotonic() + START_TIMEOUT
         while True:
             daemon, self.notice = await connect_or_start(state, deadline, self.daemon)
@@ -302,13 +313,6 @@ class Relay:
             self.sessions.add(session)
             try:
                 await self._open(session, initialize)
-                # Another daemon can take over between the check and the session.
-                opened = await status(state, deadline)
-                if opened is None or (opened.pid, opened.accounts) != (
-                    daemon.pid,
-                    daemon.accounts,
-                ):
-                    raise Refused
                 break
             except (Refused, ReplyLost):
                 await self._close(session)
@@ -331,6 +335,7 @@ class Relay:
         session.headers = {
             "accept": "application/json, text/event-stream",
             "content-type": "application/json",
+            ACCOUNT_HEADER: self.account,
         }
         try:
             async with session.http.stream(
