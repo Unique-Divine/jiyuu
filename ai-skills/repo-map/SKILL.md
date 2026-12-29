@@ -64,7 +64,7 @@ frontend and API integrations. This uses the "sai-keeper" GraphQL interface.
   shipping progress; export PRs carry a label and merge automatically after
   CI. Second, it hosts code developed natively in public: the Python trader
   CLI under `cli/` and the planned trader MCP. Design lives in boku epics
-  `epics/26-10-13-open-sai/` (exporter) and `epics/26-11-13-Sai-AI/` (CLI,
+  `epics/26-10-13-open-sai/` (exporter) and `epics/26-11-13-sai-ai/` (CLI,
   MCP, profiles).
 
 ### Nibiru public site, docs, and wallet app
