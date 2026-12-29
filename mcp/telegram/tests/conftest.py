@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import signal
 import site
+import socket
 import subprocess
 import sys
 import time
@@ -67,8 +68,8 @@ def note(name, text=None):
 
 async def connect(self):
     note("connects")
-    if (home / "slowstart").exists():
-        await asyncio.sleep(float((home / "slowstart").read_text()))
+    while (home / "hold-start").exists():
+        await asyncio.sleep(0.02)
     if (home / "offline").exists():
         raise ConnectionError("fake outage")
 
@@ -90,9 +91,10 @@ async def send_message(self, entity, message, **kwargs):
     note("sends", f"{self.api_id}:{message}")
 
 async def get_me(self):
-    if (home / "slow").exists():
+    if (home / "hold").exists():
         note("calls")
-        await asyncio.sleep(float((home / "slow").read_text()))
+        while (home / "hold").exists():
+            await asyncio.sleep(0.02)
         note("finished")
     return User(id=self.api_id, first_name="Fake")
 
@@ -122,6 +124,21 @@ def read_profile(state, name):
     return session_store.Profile(user_id, "a" * 32, session.save(), user_id)
 
 session_store.read_profile = read_profile
+# A frozen daemon never answers, so its tests need not spend 5 seconds on each check.
+if (home / "frozen").exists() and sys.orig_argv[-1] in ("stop", "restart", "status"):
+    from telegram_mcp import daemon
+
+    real_client, real_status = daemon.http_client, daemon.status
+
+    def http_client(path):
+        client = real_client(path)
+        client.timeout = 1
+        return client
+
+    async def status(state, deadline=None):
+        return await real_status(state, deadline or time.monotonic() + 1)
+
+    daemon.http_client, daemon.status = http_client, status
 if version := os.environ.get("FIXTURE_VERSION"):
     server_info._identity = server_info.PackageIdentity("fixture", version, "installed")
 """
@@ -222,11 +239,16 @@ class Machine:
             text=True,
         )
         self.processes.append(process)
-        deadline = time.monotonic() + 15
-        while wait and not self.socket.is_socket():
+        deadline = time.monotonic() + 30
+        while wait and not self.listening():
             assert process.poll() is None and time.monotonic() < deadline
             time.sleep(0.05)
         return process
+
+    def listening(self) -> bool:
+        # A killed daemon leaves its socket file behind.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            return client.connect_ex(str(self.socket)) == 0
 
     def pids(self, name: str) -> list[str]:
         path = self.home / name
@@ -236,6 +258,11 @@ class Machine:
         path = self.home / "systemctl-calls"
         lines = path.read_text().splitlines() if path.exists() else []
         return [json.loads(line) for line in lines]
+
+    def freeze(self, pid: int) -> None:
+        """Stop the daemon from answering. Commands then give up on it sooner."""
+        os.kill(pid, signal.SIGSTOP)
+        (self.home / "frozen").touch()
 
     def install_unit(self, *, runs: subprocess.Popen | None = None, **env: str) -> None:
         """Install the user unit, which already runs ``runs`` as fixture-unit-0."""
@@ -263,14 +290,14 @@ def machine(tmp_path_factory):
     (packages / "sitecustomize.py").write_text(FAKE_TELEGRAM)
     python = venv / "bin" / "python"
 
-    def script(path: Path, code: str) -> None:
-        path.write_text(f"#!{python}\n{code}")
+    def script(path: Path, code: str, options: str = "") -> None:
+        path.write_text(f"#!{python}{options}\n{code}")
         path.chmod(0o700)
 
     for name, module in (("telegram-mcp", "entrypoint"), ("telegram-mcp-bridge", "client")):
         script(venv / "bin" / name, f"from telegram_mcp.{module} import main\nmain()\n")
     (home / "bin").mkdir()
-    script(home / "bin" / "systemctl", FAKE_SYSTEMCTL)
+    script(home / "bin" / "systemctl", FAKE_SYSTEMCTL, " -S")  # It needs no packages.
     result = Machine(
         home,
         {

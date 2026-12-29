@@ -4,7 +4,7 @@ install:
 
 # Run isolated regression tests without a Telegram connection.
 test:
-    uv run --frozen pytest -q
+    uv run --frozen pytest -q -n auto --dist worksteal
 
 # Check all Python sources, tests, and shared reporting helpers; keep ty's failure status.
 typecheck:

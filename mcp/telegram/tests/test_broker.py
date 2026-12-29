@@ -1,5 +1,4 @@
 import json
-import os
 
 import pytest
 
@@ -8,10 +7,7 @@ from telegram_mcp.session_store import State, StoreError
 
 
 @pytest.mark.asyncio
-async def test_private_socket_routes_only_explicit_account_and_redacts_errors(
-    monkeypatch, tmp_path
-):
-    monkeypatch.setenv("BOKU_HOME", os.fspath(tmp_path / "boku"))
+async def test_private_socket_routes_only_explicit_account_and_redacts_errors():
     state = State.discover()
 
     async def fixture_snapshot():
