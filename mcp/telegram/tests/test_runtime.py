@@ -1,8 +1,12 @@
+import asyncio
+
 # Modified by Unique Divine in 2026: connection recovery and participant pagination fixes.
+import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from mcp.shared.exceptions import McpError
@@ -918,3 +922,16 @@ async def test_profile_lookup_rejects_missing_authorized_user(monkeypatch):
     with pytest.raises(runtime.ValidationError, match="no authorized user"):
         await runtime.read_account_profile(client)
     assert "connect" not in client.calls
+
+
+@pytest.mark.asyncio
+async def test_roots_request_to_a_killed_client_ends(monkeypatch):
+    class KilledClient:
+        async def list_roots(self):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime, "ROOTS_TIMEOUT", 0.05, raising=False)
+    monkeypatch.setattr(runtime, "SERVER_ALLOWED_ROOTS", [])
+    context: Any = SimpleNamespace(session=KilledClient())
+    request = runtime._get_effective_allowed_roots_with_status(context)
+    assert await asyncio.wait_for(request, 5) == ([], runtime.ROOTS_STATUS_ERROR)

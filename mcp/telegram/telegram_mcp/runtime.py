@@ -1150,6 +1150,9 @@ def _server_roots_fallback_enabled(value: Optional[str] = None) -> bool:
     return _parse_bool_env(raw_value, False)
 
 
+ROOTS_TIMEOUT = 10.0
+
+
 async def _get_effective_allowed_roots_with_status(
     ctx: Optional[Context],
 ) -> tuple[List[Path], str]:
@@ -1160,7 +1163,8 @@ async def _get_effective_allowed_roots_with_status(
         return [], ROOTS_STATUS_NOT_CONFIGURED
 
     try:
-        list_roots_result = await ctx.session.list_roots()
+        # A client that was killed never answers.
+        list_roots_result = await asyncio.wait_for(ctx.session.list_roots(), ROOTS_TIMEOUT)
     except Exception as error:
         if _is_roots_unsupported_error(error):
             if fallback_roots:
