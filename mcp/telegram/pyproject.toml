@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uniquedivine-telegram-mcp"
-version = "3.0.1"
+version = "3.0.2"
 description = "Telegram MCP server maintained in Jiyuu. Reads and manages chats, messages, contacts, folders, and media through your Telegram user account."
 readme = "README.md"
 authors = [
@@ -27,7 +27,7 @@ requires-python = ">=3.10"
 dependencies = [
     "dotenv>=0.9.9,<1",
     "httpx>=0.28.1,<1",
-    "mcp[cli]>=1.8.0,<2",
+    "mcp[cli]>=1.22.0,<2",
     "nest-asyncio>=1.6.0,<2",
     "packaging>=25.0,<26",
     "python-dotenv>=1.1.0,<2",

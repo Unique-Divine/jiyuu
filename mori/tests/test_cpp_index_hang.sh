@@ -48,8 +48,11 @@ if [ ! -x "$BIN" ]; then
 fi
 [ -x "$BIN" ] || { echo "[hang] FAIL — binary not found at $BIN"; exit 1; }
 
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"; rm -f "$HOME/.cache/codebase-memory-mcp/$PROJ.db"* 2>/dev/null' EXIT
+source "$ROOT/scripts/test-runtime.sh" || exit 1
+cbm_test_runtime_init || exit 1
+trap 'cbm_test_runtime_cleanup "$BIN"' EXIT
+WORK="$CBM_TEST_RUNTIME_ROOT/repo"
+mkdir "$WORK" || exit 1
 
 HDR="$WORK/model.hpp"
 SRC="$WORK/main.cpp"
@@ -79,9 +82,6 @@ echo "[hang] generating synthetic TU: $CLASSES classes/methods ..."
     done
     echo '} // namespace model'
 } > "$SRC"
-
-PROJ="$(printf '%s' "$WORK" | sed 's#^/##; s#[^A-Za-z0-9._-]#-#g')"
-rm -f "$HOME/.cache/codebase-memory-mcp/$PROJ.db"* 2>/dev/null
 
 echo "[hang] indexing with ${TIMEOUT}s wall-clock budget ..."
 START=$(date +%s)

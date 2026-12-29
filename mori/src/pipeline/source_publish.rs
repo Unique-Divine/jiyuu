@@ -52,12 +52,13 @@ struct Ops {
     persist_failed: c_int,
     cancelled: Check,
     finish_noop: Action,
-    relink: Check,
+    carry_links: Check,
     seal: Check,
     before_publish: unsafe extern "C" fn(*mut Publish),
     source_matches: Check,
     claim_lease: Check,
     commit: Action,
+    link: unsafe extern "C" fn(*mut Publish),
 }
 
 #[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
@@ -79,9 +80,9 @@ unsafe extern "C" fn cbm_rust_source_publish(
             return ops.abort_preserve_db;
         }
         if live_noop {
-            return (ops.finish_noop)(run);
+            return publish_then_link(run, ops, ops.finish_noop);
         }
-        if final_existed && !(ops.relink)(run) {
+        if final_existed && !(ops.carry_links)(run) {
             return if (ops.cancelled)(run) {
                 ops.abort_preserve_db
             } else {
@@ -101,7 +102,24 @@ unsafe extern "C" fn cbm_rust_source_publish(
         if !(ops.source_matches)(run) || !(ops.claim_lease)(run) {
             return ops.abort_preserve_db;
         }
-        (ops.commit)(run)
+        publish_then_link(run, ops, ops.commit)
+    }
+}
+
+/// Links to other repositories depend on their indexes, so they are made
+/// only once this one is published. They cannot fail the run.
+unsafe fn publish_then_link(
+    run: *mut Publish,
+    ops: &Ops,
+    publish: Action,
+) -> c_int {
+    // SAFETY: the caller lends the context and matching operations.
+    unsafe {
+        let rc = publish(run);
+        if rc == 0 {
+            (ops.link)(run);
+        }
+        rc
     }
 }
 

@@ -97,7 +97,6 @@ cbm_test_runtime_init() {
     _CBM_TEST_RUNTIME_CREATED_ROOT="$root"
     _CBM_TEST_RUNTIME_PRODUCT_RUNTIME="$product_runtime"
     _CBM_TEST_RUNTIME_PRODUCT_CACHE="$product_cache"
-    unset MORI_RUNTIME_DIR MORI_CACHE_DIR
     export CBM_RUNTIME_DIR="$product_runtime" CBM_CACHE_DIR="$product_cache"
 }
 
@@ -110,7 +109,7 @@ _cbm_test_runtime_daemon() {
 # worker in argv; a worker that finds no complete policy refuses to start rather
 # than index unbounded. A shell test that spawns `cli --index-worker` itself
 # stands in for the supervisor and owes the worker the same object. Mirrors
-# cbm_mcp_index_policy_add_to_args: every key in cbm_index_policy_key_at, and
+# mcp/index_repository: every key in cbm_index_policy_key_at, and
 # nothing else.
 cbm_test_index_worker_policy_json() {
     printf '%s' '"_cbm_index_policy":{"index_max_files":"off","index_max_source_mb":"off"'

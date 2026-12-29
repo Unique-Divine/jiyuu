@@ -3,18 +3,18 @@
 ## Install From a Release
 
 Mori ships as `mori/v*` releases of https://github.com/Unique-Divine/jiyuu.
-Install Mori 0.14.4 with mise's `github:` backend. Keep the MCP server key
+Install Mori 0.15.2 with mise's `github:` backend. Keep the MCP server key
 `mori-graph`.
 
 ```toml
 # ~/.config/mise/config.toml
 [tools]
-"github:Unique-Divine/jiyuu" = { version = "0.14.4", version_prefix = "mori/v" }
+"github:Unique-Divine/jiyuu" = { version = "0.15.2", version_prefix = "mori/v" }
 ```
 
 ```sh
 mise install
-mori --version  # mori 0.14.4
+mori --version  # mori 0.15.2
 ```
 
 For a published release with a `mori-<version>-<target>.tar.gz` archive,
@@ -36,16 +36,24 @@ session starts the daemon for the selected version:
 mori daemon stop
 ```
 
+Starting with Mori 0.15.2, leave the cache and runtime variables unset for
+the CLI, MCP server, and hooks. They share `~/.cache/mori`. Mori moves
+`~/.cache/codebase-memory-mcp` there if the destination is missing. If
+both exist, Mori leaves the old directory alone. If the move fails, Mori
+keeps using the old folder and retries on a later start. Hooks never move it.
+On macOS, stop a daemon with its own runtime directory before upgrading.
+To return to 0.15.1 after migration, stop all sessions and daemons and
+rename `~/.cache/mori` back to `~/.cache/codebase-memory-mcp` if that
+path is free.
+
 ### Migrate an Existing Install
 
-For a one-time upgrade from C 0.13.1, run `codebase-memory-mcp daemon stop`
-with the old executable's runtime environment before switching the mise pin.
-Historical releases carry their own rollback executable. Keep the previous
-pin and, if you roll back, point its cache override at the migrated cache.
-For Claude Code, update the hook command and use the
-`Read|mcp__.*mori-graph__.*` matcher in `PostToolUse`.
+When upgrading from C 0.13.1, stop its daemon with `codebase-memory-mcp`.
+Keep its mise pin and paths for rollback. After installing the new release,
+update the MCP command and hooks as described below.
 
-Remove hand-built executables earlier on `PATH` if they shadow the mise shim.
+Remove any hand-built `mori` or `codebase-memory-mcp` earlier on `PATH`
+(for example in `~/.local/bin`), or it keeps shadowing the release.
 
 Without mise, download the archive from the release page, check it against
 `checksums.txt`, and unpack `mori` onto `PATH`. On macOS, a browser download
@@ -70,21 +78,26 @@ list tools. Claude Code hooks that run `mori hook-augment` work through the
 same binary path; [Hooks and Tool Profiles](https://github.com/Unique-Divine/jiyuu/blob/main/mori/README.md#hooks-and-tool-profiles)
 in Mori's README lists the hook entries and the `--tool-profile` option.
 
+The installer and updater built into 0.13.1 still contact the upstream
+project's releases. Use the registration commands above and install through
+mise or the Jiyuu release archive.
+
 When switching an existing `mori-graph` entry, change its command path
 and keep its arguments and environment. The `mori` shim stays the same
 across Mori upgrades. If the shim is unavailable, register the executable
-from `mise which mori` and update its path on upgrades.
+from `mise which mori` and update its path on upgrades. On rollback across
+the rename, restore the previous `codebase-memory-mcp` command and hook paths.
 
-Run `mori install` to register detected Claude Code and Codex clients and
-install the `mori-graph`, `mori-graph-scout`, and `mori-graph-auditor` agent
-profiles. Mori removes an old profile only if its contents match a released
-template.
+In Claude Code, update the graph-tool `PostToolUse` matcher to
+`Read|mcp__.*(mori-graph|codebase-memory-mcp)__.*` with the Mori hook.
+Otherwise the legacy matcher misses `mori-graph` calls that reset the
+search reminder. Keep the original matcher for rollback.
 
 ## Build From Source
 
 Fetch the pinned grammars and build the linked `mori` in a Jiyuu checkout.
-Run `target/release/mori` with a separate cache and runtime. See
-[Mori source workflow](../work-on-mori.md) for the commands.
+Use `target/release/mori --home DIR` for a separate cache and daemon. See
+the [Mori source workflow](../work-on-mori.md) for the commands.
 
 ## Index a Repo
 

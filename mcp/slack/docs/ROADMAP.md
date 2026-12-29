@@ -4,8 +4,10 @@ Candidate features for `@uniquedivine/mcp-slack`. Open an issue in
 [Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu/issues) to
 propose one.
 
-## Shipped in 4.5
+## Shipped
 
+- [x] Tool `slack_upload_file` uploads a local file over stdio.
+  The send and edit tools accept the uploaded file IDs.
 - [x] `slack_delete_message` and `slack_delete_message_unsafe`, which wrap
   `chat.delete` for your own messages
   ([jiyuu#128](https://github.com/Unique-Divine/jiyuu/issues/128)).
@@ -19,7 +21,6 @@ propose one.
 |---|---|---|
 | Cursor passthrough for `conversations_history`, `replies`, `search`, and `unreads` | S | The tools take no cursor, so these reads return one page. Only `slack_get_full_conversation` pages through history. |
 | `slack_schedule_message` | S to M | Wraps `chat.scheduleMessage`, so an agent can queue a message for later. |
-| `slack_upload_file` | M | Wraps `files.getUploadURLExternal` and `files.completeUploadExternal`. The legacy `files.upload` method is deprecated. |
 
 ## Deferred
 

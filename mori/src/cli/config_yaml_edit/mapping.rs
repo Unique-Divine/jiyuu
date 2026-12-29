@@ -260,7 +260,7 @@ fn transform(
     Ok(Change::Replace(out))
 }
 
-fn edit_entry(
+pub(super) fn edit_entry(
     path: &CStr,
     section_key: &[u8],
     key: &[u8],
@@ -276,80 +276,5 @@ fn edit_entry(
 
     apply(path, |data| {
         transform(data, section_key, key, block, owned, remove)
-    })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_upsert_mapping_entry(
-    path: *const c_char,
-    section: *const c_char,
-    key: *const c_char,
-    block: *const c_char,
-) -> c_int {
-    edit(path, false, |path| unsafe {
-        edit_entry(
-            path,
-            argument(section, KEY_MAX)?,
-            argument(key, KEY_MAX)?,
-            Some(argument(block, BLOCK_MAX)?),
-            false,
-            false,
-        )
-    })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_remove_mapping_entry(
-    path: *const c_char,
-    section: *const c_char,
-    key: *const c_char,
-) -> c_int {
-    edit(path, true, |path| unsafe {
-        edit_entry(
-            path,
-            argument(section, KEY_MAX)?,
-            argument(key, KEY_MAX)?,
-            None,
-            false,
-            true,
-        )
-    })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_upsert_owned_mapping_entry(
-    path: *const c_char,
-    section: *const c_char,
-    key: *const c_char,
-    block: *const c_char,
-) -> c_int {
-    edit(path, false, |path| unsafe {
-        edit_entry(
-            path,
-            argument(section, KEY_MAX)?,
-            argument(key, KEY_MAX)?,
-            Some(argument(block, BLOCK_MAX)?),
-            true,
-            false,
-        )
-    })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_remove_owned_mapping_entry(
-    path: *const c_char,
-    section: *const c_char,
-    key: *const c_char,
-    block: *const c_char,
-) -> c_int {
-    edit(path, true, |path| unsafe {
-        edit_entry(
-            path,
-            argument(section, KEY_MAX)?,
-            argument(key, KEY_MAX)?,
-            Some(argument(block, BLOCK_MAX)?),
-            true,
-            true,
-        )
     })
 }

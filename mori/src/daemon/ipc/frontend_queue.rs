@@ -159,7 +159,10 @@ unsafe extern "C" fn mori_frontend_queue_cancel(
     CancellationRoute::Stale as c_int
 }
 
+mod message;
 mod session;
+#[cfg(all(test, feature = "c-backend"))]
+mod test_seams;
 
 #[cfg(test)]
 mod tests;

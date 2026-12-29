@@ -26,6 +26,9 @@ BENCH="${CBM_BENCH_DIR:-$HOME/cbm-bench-validate}"
 PY="${PYTHON:-python3.9}"
 FAILURES=0
 RAN=0
+source "$ROOT/scripts/test-runtime.sh" || exit 1
+cbm_test_runtime_init || exit 1
+trap 'cbm_test_runtime_cleanup "$BIN"' EXIT
 
 # ── repo map (lang -> bench subdir) ──────────────────────────────
 repo_for() {
@@ -61,7 +64,6 @@ assert_lang() {
     RAN=$((RAN + 1))
     local proj
     proj="$(project_name "$repo")"
-    rm -f "$HOME/.cache/codebase-memory-mcp/$proj.db"*
 
     echo "[scale] $lang — indexing $repo ..."
     "$BIN" cli index_repository "{\"repo_path\":\"$repo\"}" >/dev/null 2>&1

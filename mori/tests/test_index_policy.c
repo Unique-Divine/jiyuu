@@ -1,11 +1,11 @@
+#include "mcp_test_api.h"
 #include "test_framework.h"
 #include "test_helpers.h"
 
+#include "cbm.h"
 #include "cli/cli.h"
 #include "foundation/compat.h"
 #include "foundation/index_policy.h"
-#include "mcp/index_supervisor.h"
-#include "mcp/mcp.h"
 #include "store/store.h"
 
 #include <sqlite3.h>
@@ -354,6 +354,8 @@ TEST(index_policy_worker_rejects_missing_parent_policy) {
 }
 
 TEST(index_policy_mcp_rejects_forged_override_and_preserves_serving_index) {
+    // Fast indexing turns off macro extraction for the process. Later suites inherit it.
+    int saved_macros = cbm_macro_extraction_enabled();
     char *repo = th_mktempdir("cbm_index_policy_mcp_repo");
     char *cache = th_mktempdir("cbm_index_policy_mcp_cache");
     ASSERT_NOT_NULL(repo);
@@ -430,6 +432,7 @@ TEST(index_policy_mcp_rejects_forged_override_and_preserves_serving_index) {
     free(cross_response);
 
     cbm_mcp_server_free(server);
+    cbm_set_macro_extraction(saved_macros);
     cbm_config_close(config);
     (void)cbm_unlink(db_path);
     char sidecar[2100];

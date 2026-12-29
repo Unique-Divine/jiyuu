@@ -382,7 +382,10 @@ async function showHelp() {
   print("Full Slack access for Claude via MCP.");
   print();
   print(`${colors.bold}Usage:${colors.reset}`);
-  print("  bunx @uniquedivine/mcp-slack             Start MCP server (stdio)");
+  print("  bunx @uniquedivine/mcp-slack             Connect stdio to the shared Slack service");
+  print("  slack-mcp --standalone                  Start a per-client stdio server");
+  print("  slack-mcp serve                         Run the shared Unix-socket service");
+  print("  slack-mcp service install               Enable the systemd user unit");
   print("  bunx @uniquedivine/mcp-slack --setup     Interactive token setup wizard");
   print("  bunx @uniquedivine/mcp-slack --status    Check token health");
   print("  bunx @uniquedivine/mcp-slack --doctor    Run runtime and auth diagnostics");

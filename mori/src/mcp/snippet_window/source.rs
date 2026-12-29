@@ -1,11 +1,10 @@
 //! Prepare a snippet from the byte buffer that supplied its freshness verdict.
 
 use super::Window;
-use std::alloc::{Layout, alloc, dealloc};
-#[cfg(test)]
+#[cfg(feature = "native-engine-abi")]
+use std::ffi::c_char;
+#[cfg(any(feature = "native-engine-abi", test))]
 use std::ffi::c_int;
-use std::ffi::{CStr, c_char};
-use std::{ptr, slice};
 
 pub(super) fn physical_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     bytes.split_inclusive(|&byte| byte == b'\n')
@@ -54,108 +53,88 @@ fn for_each_utf8_fragment(
     }
 }
 
-fn copy_source_text(bytes: &[u8], normalize_crlf: bool) -> *mut c_char {
-    let mut length = Some(1_usize); // Include the terminating NUL.
+fn repair(bytes: &[u8], normalize_crlf: bool) -> Vec<u8> {
+    let mut text = Vec::with_capacity(bytes.len());
     for_each_utf8_fragment(bytes, normalize_crlf, |part| {
-        length = length.and_then(|length| length.checked_add(part.len()));
+        text.extend_from_slice(part);
     });
-    let Some(layout) =
-        length.and_then(|length| Layout::array::<u8>(length).ok())
-    else {
-        return ptr::null_mut();
+    text
+}
+
+/// The source of the window in a captured file. `None` when the file has no
+/// such line.
+#[cfg(any(feature = "native-engine-abi", test))]
+pub(super) fn captured(window: &Window, file: &[u8]) -> Option<Vec<u8>> {
+    captured_window(file, window).map(|source| repair(source, cfg!(windows)))
+}
+
+/// Repair UTF-8 in source that is already selected, such as PDF text.
+#[cfg(any(feature = "native-engine-abi", test))]
+pub(super) fn text(bytes: &[u8]) -> Vec<u8> {
+    repair(bytes, false)
+}
+
+/// The length of the UTF-8 character at `text`, or 0 when it is invalid.
+///
+/// # Safety
+/// `text` must be before `end` in one readable allocation.
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_mcp_utf8_sequence_len(
+    text: *const u8,
+    end: *const u8,
+) -> usize {
+    // SAFETY: The caller supplies the readable range.
+    let bytes = unsafe {
+        let rest = end.offset_from(text) as usize;
+        std::slice::from_raw_parts(text, rest.min(4))
     };
-    // SAFETY: The layout contains at least the NUL byte. Unlike String or
-    // CString allocation, alloc returns null on failure.
-    let output = unsafe { alloc(layout) };
-    if output.is_null() {
-        return ptr::null_mut();
-    }
-    let mut cursor = output;
-    for_each_utf8_fragment(bytes, normalize_crlf, |part| {
-        // SAFETY: The same traversal measured this allocation. Input slices
-        // cannot overlap the newly allocated output.
-        unsafe {
-            ptr::copy_nonoverlapping(part.as_ptr(), cursor, part.len());
-            cursor = cursor.add(part.len());
-        }
-    });
-    // SAFETY: The last byte was reserved for the NUL.
-    unsafe { cursor.write(0) };
-    #[cfg(feature = "native-engine-abi")]
-    // SAFETY: The entire result, including its terminator, is initialized.
+    bytes
+        .utf8_chunks()
+        .next()
+        .and_then(|chunk| chunk.valid().chars().next())
+        .map_or(0, char::len_utf8)
+}
+
+/// A copy of `text` with U+FFFD for each invalid byte. C releases it with
+/// `free`. NULL when `text` is NULL or memory runs out.
+///
+/// # Safety
+/// A non-null `text` must be a live terminated string.
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_mcp_sanitize_utf8_lossy(
+    text: *const c_char,
+) -> *mut c_char {
+    // SAFETY: The caller lends the string for this call.
+    let Some(source) = (unsafe { crate::request::optional(text) }) else {
+        return std::ptr::null_mut();
+    };
+    let clean = self::text(source.to_bytes());
+    // SAFETY: The block holds the text and its terminator.
     unsafe {
-        crate::ffi_output::written(output, layout.size());
-    }
-    output.cast()
-}
-
-/// Extract source from a captured file, without opening a path. A null result
-/// means the window has no source, including when content drift is confirmed.
-///
-/// # Safety
-/// The caller must provide an initialized window from the planner. If length
-/// is nonzero, bytes must point to that many readable bytes in one allocation
-/// (at most isize::MAX bytes) for the duration of the call.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_snippet_captured_source(
-    window: *const Window,
-    source_drift: bool,
-    bytes: *const u8,
-    len: usize,
-) -> *mut c_char {
-    // SAFETY: The caller borrows an initialized window for this call.
-    let window = unsafe { &*window };
-    if source_drift || window.outline || len == 0 {
-        return ptr::null_mut();
-    }
-    // SAFETY: A nonempty input remains readable for the duration of the call.
-    let bytes = unsafe { slice::from_raw_parts(bytes, len) };
-    let Some(source) = captured_window(bytes, window) else {
-        return ptr::null_mut();
-    };
-    copy_source_text(source, cfg!(windows))
-}
-
-/// Repair UTF-8 in already-selected source, such as PDF text or a window
-/// read without a captured file.
-///
-/// # Safety
-/// A non-null source must be a readable C string for this call.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_snippet_source_text(
-    source: *const c_char,
-) -> *mut c_char {
-    if source.is_null() {
-        return ptr::null_mut();
-    }
-    // SAFETY: The caller borrows a terminated string for this call.
-    let source = unsafe { CStr::from_ptr(source) };
-    copy_source_text(source.to_bytes(), false)
-}
-
-/// # Safety
-/// A non-null source must come from one of the two snippet source functions.
-/// Release it once, without modifying its terminating NUL or adding a NUL.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_snippet_free_source(source: *mut c_char) {
-    if !source.is_null() {
-        // SAFETY: The original allocation is still live and the location of
-        // its terminator is unchanged, so its byte slice recovers the layout.
-        unsafe {
-            let layout =
-                Layout::for_value(CStr::from_ptr(source).to_bytes_with_nul());
-            dealloc(source.cast(), layout);
+        let copy = cbm_alloc(0, clean.len() + 1).cast::<u8>();
+        if !copy.is_null() {
+            copy.copy_from_nonoverlapping(clean.as_ptr(), clean.len());
+            copy.add(clean.len()).write(0);
+            crate::ffi_output::written(copy, clean.len() + 1);
         }
+        copy.cast()
     }
+}
+
+#[cfg(feature = "native-engine-abi")]
+unsafe extern "C" {
+    fn cbm_alloc(class: c_int, size: usize) -> *mut std::ffi::c_void;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Request, plan};
+    use super::super::{WindowRequest, plan};
     use super::*;
 
     fn window(start: c_int, lines: c_int) -> Window {
-        plan(&Request {
+        plan(&WindowRequest {
             node_start: 1,
             node_end: 4,
             requested_start: start,
@@ -167,30 +146,8 @@ mod tests {
         })
     }
 
-    fn take_source(source: *mut c_char) -> Option<String> {
-        if source.is_null() {
-            return None;
-        }
-        // SAFETY: The source functions return a live UTF-8 C string.
-        let text = unsafe { CStr::from_ptr(source) }
-            .to_str()
-            .unwrap()
-            .to_owned();
-        // SAFETY: The original pointer has not been released or modified.
-        unsafe { mori_snippet_free_source(source) };
-        Some(text)
-    }
-
-    fn capture(window: &Window, drift: bool, bytes: &[u8]) -> Option<String> {
-        // SAFETY: The window comes from the planner and the slice is readable.
-        take_source(unsafe {
-            mori_snippet_captured_source(
-                window,
-                drift,
-                bytes.as_ptr(),
-                bytes.len(),
-            )
-        })
+    fn capture(window: &Window, bytes: &[u8]) -> Option<String> {
+        captured(window, bytes).map(|text| String::from_utf8(text).unwrap())
     }
 
     #[test]
@@ -198,7 +155,7 @@ mod tests {
         let bytes = b"first\r\n\xe2\x82\r\n\xf0\x9f\x98\x80\nlast";
         let page = window(1, 2);
         assert!(page.clipped);
-        let source = capture(&page, false, bytes).unwrap();
+        let source = capture(&page, bytes).unwrap();
         let expected = if cfg!(windows) {
             "first\n\u{fffd}\u{fffd}\n"
         } else {
@@ -206,39 +163,25 @@ mod tests {
         };
         assert_eq!(source, expected);
         assert_eq!(
-            capture(&window(page.end + 1, 2), false, bytes).as_deref(),
+            capture(&window(page.end + 1, 2), bytes).as_deref(),
             Some("😀\nlast"),
         );
     }
 
     #[test]
-    fn verified_capture_and_drift_are_distinct() {
-        // Model the old capture surviving a write between freshness and slicing.
-        let verified = b"before\nfn indexed() {}\nafter\n".to_vec();
-        let rewritten = b"before\nfn intruder() {}\nafter\n";
-        let window = window(2, 1);
-        assert_eq!(
-            capture(&window, false, &verified).as_deref(),
-            Some("fn indexed() {}\n"),
-        );
-        assert!(capture(&window, true, rewritten).is_none());
-    }
-
-    #[test]
     fn empty_window_and_window_beginning_with_nul_are_distinct() {
-        assert!(capture(&window(2, 1), false, b"one\n").is_none());
-        assert!(capture(&window(1, 1), false, b"").is_none());
+        assert!(capture(&window(2, 1), b"one\n").is_none());
+        assert!(capture(&window(1, 1), b"").is_none());
         assert_eq!(
-            capture(&window(2, 1), false, b"one\n\0tail\n").as_deref(),
+            capture(&window(2, 1), b"one\n\0tail\n").as_deref(),
             Some(""),
         );
     }
 
     #[test]
     fn output_budget_prefixes_keep_complete_lines() {
-        let safe =
-            take_source(copy_source_text(b"\xe2\x82\nlast", false)).unwrap();
-        let mut lines = physical_lines(safe.as_bytes());
+        let safe = text(b"\xe2\x82\nlast");
+        let mut lines = physical_lines(&safe);
         assert_eq!(lines.next(), Some("\u{fffd}\u{fffd}\n".as_bytes()));
         assert_eq!(lines.next(), Some(b"last".as_slice()));
         assert_eq!(lines.next(), None);
@@ -250,12 +193,36 @@ mod tests {
     fn source_copy_normalizes_only_crlf_pairs_when_requested() {
         let bytes = b"one\r\n\xfftwo\r\nthree\r\xff\n";
         assert_eq!(
-            take_source(copy_source_text(bytes, true)).as_deref(),
-            Some("one\n\u{fffd}two\nthree\r\u{fffd}\n")
+            repair(bytes, true),
+            "one\n\u{fffd}two\nthree\r\u{fffd}\n".as_bytes()
         );
         assert_eq!(
-            take_source(copy_source_text(bytes, false)).as_deref(),
-            Some("one\r\n\u{fffd}two\r\nthree\r\u{fffd}\n")
+            repair(bytes, false),
+            "one\r\n\u{fffd}two\r\nthree\r\u{fffd}\n".as_bytes()
         );
+    }
+
+    #[cfg(feature = "native-engine-abi")]
+    #[test]
+    fn sequence_length_matches_the_utf8_table() {
+        let length = |bytes: &[u8]| {
+            let range = bytes.as_ptr_range();
+            // SAFETY: Both pointers bound the same live slice.
+            unsafe { cbm_mcp_utf8_sequence_len(range.start, range.end) }
+        };
+        for (bytes, expected) in [
+            (b"a\xff".as_slice(), 1),
+            (b"\0", 1),
+            ("é".as_bytes(), 2),
+            ("€x".as_bytes(), 3),
+            ("😀".as_bytes(), 4),
+            (b"\xc3", 0),
+            (b"\xc0\x80", 0),
+            (b"\xed\xa0\x80", 0),
+            (b"\xf4\x90\x80\x80", 0),
+            (b"\xf0\x9f\x98", 0),
+        ] {
+            assert_eq!(length(bytes), expected, "{bytes:?}");
+        }
     }
 }

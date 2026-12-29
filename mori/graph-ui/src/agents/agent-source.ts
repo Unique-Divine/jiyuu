@@ -13,7 +13,7 @@ export const DEFAULT_BRIDGE_PORT = 9749
 export const RECONNECT_MS = 3000
 export const POLL_MS = 1000
 export function bridgeCommand(_port: number): string {
-  return "mori --ui"
+  return "codebase-memory-mcp --ui"
 }
 
 /** Die Lage der Quelle. */

@@ -34,9 +34,6 @@ cbm_private_file_lock_status_t cbm_project_lock_try_acquire(cbm_project_lock_man
 
 cbm_private_file_lock_status_t cbm_project_lock_lease_release(cbm_project_lock_lease_t **lease_io);
 
-cbm_private_file_lock_status_t cbm_project_lock_request_cancel(cbm_project_lock_manager_t *manager,
-                                                               cbm_lock_cancel_token_t *token);
-
 /* Refuses teardown while any lease/cleanup state remains. */
 cbm_private_file_lock_status_t cbm_project_lock_manager_free(
     cbm_project_lock_manager_t **manager_io);

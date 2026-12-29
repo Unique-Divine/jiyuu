@@ -18,6 +18,7 @@ pub fn build() {
     println!("cargo:rerun-if-env-changed=MORI_C_BUILD_DIR");
     println!("cargo:rerun-if-env-changed=MORI_MAKE_JOBS");
     println!("cargo:rerun-if-env-changed=MORI_WITH_UI");
+    println!("cargo:rerun-if-env-changed=MORI_REUSE_UI");
     if let Err(message) = build_and_link() {
         panic!("mori-native-sys build.rs: {message}");
     }
@@ -55,7 +56,12 @@ fn build_and_link() -> Result<(), String> {
             "graph-ui/src",
             "graph-ui/index.html",
             "graph-ui/package.json",
-            "graph-ui/package-lock.json",
+            "graph-ui/bun.lock",
+            "graph-ui/tools/license-build-inventory.ts",
+            "graph-ui/stubs",
+            "graph-ui/vendor",
+            "scripts/graph-ui.ts",
+            "scripts/ui_browser_licenses.py",
             "graph-ui/vite.config.ts",
             "graph-ui/tsconfig.json",
             "graph-ui/tsconfig.node.json",
@@ -66,6 +72,10 @@ fn build_and_link() -> Result<(), String> {
     }
     run_make(&mori_dir, &build_dir_arg, &jobs, &target_os, with_ui)?;
 
+    // Test and ordinary builds can share a build directory. Keep their
+    // archives distinct even when Cargo reuses the other profile's output.
+    #[cfg(feature = "linked-test-hooks")]
+    let build_dir = build_dir.join("linked-tests");
     let archive = build_dir.join("libmori-c.a");
     if !archive.is_file() {
         return Err(format!("make did not produce {}", archive.display()));
@@ -159,6 +169,10 @@ fn run_make(
         .args(["-f", "Makefile.cbm"])
         .arg(format!("-j{jobs}"))
         .arg("libmori-c")
+        .arg(format!(
+            "LINKED_TEST_HOOKS={}",
+            u8::from(cfg!(feature = "linked-test-hooks"))
+        ))
         .arg(format!("BUILD_DIR={build_dir_arg}"))
         .arg(format!("CC={cc}"))
         .arg(format!("CXX={cxx}"))
@@ -180,6 +194,22 @@ fn run_make(
         .map_err(|e| format!("could not open {}: {e}", lock_path.display()))?;
     lock.lock()
         .map_err(|e| format!("could not lock {}: {e}", lock_path.display()))?;
+    if with_ui {
+        // Make links the embedded assets but no longer builds them.
+        let status = Command::new("bun")
+            .current_dir(mori_dir)
+            .args(["scripts/graph-ui.ts", "embed", build_dir_arg])
+            .env("CC", &cc)
+            // Cargo owns stdout; show the UI build with make's output.
+            .stdout(std::io::stderr())
+            .status()
+            .map_err(|e| format!("could not run bun in mori/: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "`bun scripts/graph-ui.ts embed {build_dir_arg}` failed ({status}); see the output above"
+            ));
+        }
+    }
     let output = cmd
         .output()
         .map_err(|e| format!("could not run make in mori/: {e}"))?;

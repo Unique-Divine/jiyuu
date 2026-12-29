@@ -4,7 +4,7 @@
  *
  * Reads extra_extensions from:
  *   Global:  $XDG_CONFIG_HOME/mori/config.json
- *            (falls back to ~/.config/mori/config.json)
+ *            (default base ~/.config, legacy subdirectory codebase-memory-mcp)
  *   Project: {repo_root}/.codebase-memory.json
  *
  * Project config wins over global. Unknown language values warn and are
@@ -414,7 +414,14 @@ static cbm_userconfig_t *userconfig_load(const char *repo_path, bool retain_sour
 
     /* ── Step 1: Load global config ── */
     enum { PATH_BUF_SZ = 1280 };
-    const char *global_path = cbm_resolve_global_config_path();
+    const char *cfg_base = cbm_app_config_dir();
+    const char *cfg_fallback = cfg_base ? cfg_base : "/tmp";
+    char global_path[PATH_BUF_SZ];
+    snprintf(global_path, sizeof(global_path), "%s/mori/config.json", cfg_fallback);
+    cbm_path_info_t info = {0};
+    if (cbm_path_info_utf8(global_path, &info) == CBM_PATH_INFO_ABSENT) {
+        snprintf(global_path, sizeof(global_path), "%s/codebase-memory-mcp/config.json", cfg_fallback);
+    }
 
     if (load_config_file(global_path, &entries, &count, cfg->global_source_sha256) != 0) {
         for (int i = 0; i < count; i++) {

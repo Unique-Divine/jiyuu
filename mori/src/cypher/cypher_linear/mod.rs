@@ -29,7 +29,7 @@ mod ordered_count;
 mod paths;
 #[cfg(test)]
 #[path = "scalar_tests.rs"]
-mod scalar_tests;
+pub(crate) mod scalar_tests;
 
 use ordered_count::OrderedCount;
 use predicates::{Bindings, Expr};

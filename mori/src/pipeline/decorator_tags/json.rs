@@ -2,7 +2,7 @@
 //! on: objects keep member order and duplicate keys, numbers keep yyjson's
 //! integer and real kinds, and the output is yyjson's compact form.
 
-enum Value {
+pub(crate) enum Value {
     Null,
     Bool(bool),
     Unsigned(u64),
@@ -11,6 +11,36 @@ enum Value {
     Str(String),
     Array(Vec<Value>),
     Object(Vec<(String, Value)>),
+}
+
+#[cfg(feature = "native-engine-abi")]
+impl Value {
+    /// The first member named `key`. `None` for anything but an object.
+    pub(crate) fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Self::Object(members) => members
+                .iter()
+                .find_map(|(name, value)| (name == key).then_some(value)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The integer as `yyjson_get_sint` returns it: the same 64 bits for a
+    /// value above `i64::MAX`.
+    pub(crate) fn integer(&self) -> Option<i64> {
+        match *self {
+            Self::Signed(value) => Some(value),
+            Self::Unsigned(value) => Some(value as i64),
+            _ => None,
+        }
+    }
 }
 
 // Nesting past this depth reads as invalid instead of risking the stack.
@@ -221,7 +251,7 @@ impl Reader<'_> {
     }
 }
 
-fn parse(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn parse(bytes: &[u8]) -> Option<Value> {
     let mut reader = Reader { bytes, pos: 0 };
     let value = reader.value(0)?;
     reader.skip_space();
@@ -232,10 +262,15 @@ fn parse(bytes: &[u8]) -> Option<Value> {
 /// as the C string copy did, or `None` when the member is missing, not an
 /// array, or holds no strings.
 pub(super) fn decorators(props: &[u8]) -> Option<Vec<Vec<u8>>> {
+    strings(props, "decorators")
+}
+
+/// The same for the array member `name`.
+pub(super) fn strings(props: &[u8], name: &str) -> Option<Vec<Vec<u8>>> {
     let Value::Object(members) = parse(props)? else {
         return None;
     };
-    let (_, value) = members.iter().find(|(key, _)| key == "decorators")?;
+    let (_, value) = members.iter().find(|(key, _)| key == name)?;
     let Value::Array(items) = value else {
         return None;
     };
@@ -253,7 +288,7 @@ pub(super) fn decorators(props: &[u8]) -> Option<Vec<Vec<u8>>> {
     (!strings.is_empty()).then_some(strings)
 }
 
-/// `props` without its `decorator_tags` members and with `tags` appended,
+/// `props` without its `decorator_tags` members and with `tags`, if any, appended,
 /// or `None` where yyjson refused to write: a tag that is not UTF-8.
 pub(super) fn with_tags(props: &[u8], tags: &[Vec<u8>]) -> Option<Vec<u8>> {
     let members = match parse(props) {
@@ -268,6 +303,13 @@ pub(super) fn with_tags(props: &[u8], tags: &[Vec<u8>]) -> Option<Vec<u8>> {
         write_value(&mut out, value);
         out.push(b',');
     }
+    if tags.is_empty() {
+        if out.len() > 1 {
+            out.pop();
+        }
+        out.push(b'}');
+        return Some(out);
+    }
     write_str(&mut out, b"decorator_tags");
     out.extend_from_slice(b":[");
     for (i, tag) in tags.iter().enumerate() {
@@ -281,7 +323,7 @@ pub(super) fn with_tags(props: &[u8], tags: &[Vec<u8>]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn write_value(out: &mut Vec<u8>, value: &Value) {
+pub(crate) fn write_value(out: &mut Vec<u8>, value: &Value) {
     match value {
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(true) => out.extend_from_slice(b"true"),
@@ -317,7 +359,7 @@ fn write_value(out: &mut Vec<u8>, value: &Value) {
 
 // yyjson's default escapes: short forms where JSON has them, uppercase hex
 // for the other control bytes, everything else (`/`, DEL, UTF-8) as is.
-fn write_str(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn write_str(out: &mut Vec<u8>, bytes: &[u8]) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     out.push(b'"');
     for &byte in bytes {
@@ -346,7 +388,7 @@ fn write_str(out: &mut Vec<u8>, bytes: &[u8]) {
 /// A finite real the way yyjson writes it: the shortest digits that read
 /// back to the same value, laid out like ECMAScript's Number#toString, with
 /// the sign of -0.0, a `.0` on whole numbers, and no `+` in exponents.
-fn write_real(out: &mut Vec<u8>, x: f64) {
+pub(crate) fn write_real(out: &mut Vec<u8>, x: f64) {
     if x.is_sign_negative() {
         out.push(b'-');
     }
@@ -356,7 +398,11 @@ fn write_real(out: &mut Vec<u8>, x: f64) {
         return;
     }
     // `{:e}` gives the shortest round-trip digits as d.ddd and an exponent.
-    let sci = format!("{x:e}");
+    let shortest = format!("{x:e}");
+    // Explicit precision rounds halfway cases to even, like yyjson.
+    // Shortest formatting alone rounds them up.
+    let precision = shortest.find('e').expect("finite real").saturating_sub(2);
+    let sci = format!("{x:.precision$e}");
     let (mantissa, exponent) = sci.split_once('e').expect("{:e} has an e");
     let digits: Vec<u8> = mantissa.bytes().filter(|&b| b != b'.').collect();
     let exponent: i32 = exponent.parse().expect("{:e} exponent is an integer");

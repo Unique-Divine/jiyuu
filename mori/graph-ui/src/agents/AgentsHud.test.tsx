@@ -305,7 +305,7 @@ describe("die Quelle", () => {
     })
     expect(textOf("atlas-agents-reading")).toContain("no daemon is answering")
     expect(one("atlas-agents-command")?.getAttribute("data-command")).toBe(
-      "mori --ui",
+      "codebase-memory-mcp --ui",
     )
   })
 

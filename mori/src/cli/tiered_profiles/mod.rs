@@ -6,11 +6,11 @@ use std::ffi::CStr;
 #[path = "native.rs"]
 mod native;
 
-const PATH_CAPACITY: usize = 1024; // CLI_BUF_1K
+pub(crate) const PATH_CAPACITY: usize = 1024; // CLI_BUF_1K
 
 // Keep the vendor suffix and directory bytes. Both slash styles are accepted
 // even on POSIX, as in the installer.
-fn sibling_path<'a>(
+pub(crate) fn sibling_path<'a>(
     verify: &[u8],
     slug: &[u8],
     buffer: &'a mut [u8; PATH_CAPACITY],
@@ -19,7 +19,7 @@ fn sibling_path<'a>(
         .iter()
         .rposition(|&byte| matches!(byte, b'/' | b'\\'))
         .map_or(0, |separator| separator + 1);
-    let suffix = verify[start..].strip_prefix(b"mori-graph")?;
+    let suffix = verify[start..].strip_prefix(b"codebase-memory")?;
     if !suffix.starts_with(b".") {
         return None;
     }
@@ -39,17 +39,17 @@ mod tests {
     #[test]
     fn siblings_preserve_path_bytes_and_vendor_suffixes() {
         let mut buffer = [0; PATH_CAPACITY];
-        let slug = b"mori-graph-scout";
+        let slug = b"codebase-memory-scout";
         for (input, expected) in [
             (
-                b"/home/\xff/agents/mori-graph.agent.md".as_slice(),
-                b"/home/\xff/agents/mori-graph-scout.agent.md".as_slice(),
+                b"/home/\xff/agents/codebase-memory.agent.md".as_slice(),
+                b"/home/\xff/agents/codebase-memory-scout.agent.md".as_slice(),
             ),
             (
-                b"C:\\users\\mori-graph.toml",
-                b"C:\\users\\mori-graph-scout.toml",
+                b"C:\\users\\codebase-memory.toml",
+                b"C:\\users\\codebase-memory-scout.toml",
             ),
-            (b"mori-graph.json", b"mori-graph-scout.json"),
+            (b"codebase-memory.json", b"codebase-memory-scout.json"),
         ] {
             assert_eq!(
                 sibling_path(input, slug, &mut buffer).unwrap().to_bytes(),
@@ -58,9 +58,9 @@ mod tests {
         }
         for input in [
             b"".as_slice(),
-            b"mori-graph",
-            b"mori-graph-scout.toml",
-            b"mori-graph.toml/other",
+            b"codebase-memory",
+            b"codebase-memory-scout.toml",
+            b"codebase-memory.toml/other",
         ] {
             assert!(sibling_path(input, slug, &mut buffer).is_none());
         }
@@ -69,10 +69,10 @@ mod tests {
     #[test]
     fn sibling_capacity_includes_terminator() {
         let mut buffer = [0; PATH_CAPACITY];
-        let mut path = b"mori-graph.".to_vec();
+        let mut path = b"codebase-memory.".to_vec();
         path.resize(PATH_CAPACITY - 1, b'x');
-        assert!(sibling_path(&path, b"mori-graph", &mut buffer).is_some());
+        assert!(sibling_path(&path, b"codebase-memory", &mut buffer).is_some());
         path.push(b'x');
-        assert!(sibling_path(&path, b"mori-graph", &mut buffer).is_none());
+        assert!(sibling_path(&path, b"codebase-memory", &mut buffer).is_none());
     }
 }

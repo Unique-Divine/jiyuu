@@ -13,6 +13,7 @@ struct FakeWatch {
     index_result: Cell<Option<i32>>,
     index_time_ms: Cell<i64>,
     dirty_during_index: Cell<Option<u64>>,
+    moved_during_index: Cell<bool>,
     detach_on_publish: Cell<bool>,
     scans: RefCell<Vec<(Strategy, i32, bool)>>,
     events: RefCell<Vec<Event>>,
@@ -40,6 +41,7 @@ impl FakeWatch {
             index_result: Cell::new(Some(0)),
             index_time_ms: Cell::new(0),
             dirty_during_index: Cell::new(None),
+            moved_during_index: Cell::new(false),
             detach_on_publish: Cell::new(false),
             scans: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
@@ -131,6 +133,9 @@ impl Watch for FakeWatch {
             .set(self.now_ns() + self.index_time_ms.get() * NS_PER_MS);
         if let Some(dirty) = self.dirty_during_index.take() {
             self.dirty.set(Probe::Observed(dirty));
+        }
+        if self.moved_during_index.take() {
+            self.set_catch_up(true);
         }
         self.index_result.get()
     }
@@ -374,4 +379,54 @@ fn sustained_failure_emits_once_until_the_streak_resets() {
         state.next_poll_ns.load(Relaxed) - watch.now_ns(),
         300_000 * NS_PER_MS
     );
+}
+
+#[test]
+fn a_long_failing_run_waits_longer_each_time() {
+    const MINUTE: i64 = 60_000;
+    let watch = FakeWatch::new(true, false, false);
+    let state = PollState::new();
+    assert!(!watch.poll_at_ms(&state, 0));
+    watch.dirty.set(Probe::Observed(1));
+    watch.index_result.set(Some(-1));
+    watch.index_time_ms.set(15 * MINUTE);
+    for expected in [30, 60, 60] {
+        assert!(!watch.poll_when_due(&state));
+        // Counted from the end of the failed run, not from its start.
+        assert_eq!(
+            state.next_poll_ns.load(Relaxed) - watch.now_ns(),
+            expected * MINUTE * NS_PER_MS
+        );
+    }
+    watch.index_result.set(Some(0));
+    assert!(watch.poll_when_due(&state));
+    assert_eq!(state.failures.load(Relaxed), 0);
+}
+
+#[test]
+fn a_run_whose_inputs_moved_is_followed_by_one_more() {
+    let watch = FakeWatch::new(true, false, false);
+    let state = PollState::new();
+    assert!(!watch.poll_at_ms(&state, 0));
+    // The first index was not started by the watch, and a commit landed in it.
+    watch.set_catch_up(true);
+    watch.moved_during_index.set(true);
+    assert!(watch.poll_when_due(&state));
+    assert!(watch.poll_when_due(&state));
+    assert!(!watch.poll_when_due(&state));
+    assert_eq!(watch.indexes.get(), 2);
+}
+
+#[test]
+fn a_good_run_from_elsewhere_ends_the_wait_after_failures() {
+    let watch = FakeWatch::new(true, false, false);
+    let state = PollState::new();
+    assert!(!watch.poll_at_ms(&state, 0));
+    watch.dirty.set(Probe::Observed(1));
+    watch.index_result.set(Some(-1));
+    watch.index_time_ms.set(60_000);
+    assert!(!watch.poll_when_due(&state));
+    state.indexed();
+    assert_eq!(state.failures.load(Relaxed), 0);
+    assert_eq!(state.next_poll_ns.load(Relaxed), 0);
 }

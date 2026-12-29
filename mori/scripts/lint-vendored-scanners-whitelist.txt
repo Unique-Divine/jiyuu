@@ -1,6 +1,6 @@
 # lint-vendored-scanners: file-scope variables that are not shared parse state
 #
-# The gate (make -f Makefile.cbm lint-vendored-scanners) rejects every
+# The gate (just lint-vendored-scanners) rejects every
 # non-const file-scope variable in a vendored scanner, because such a variable
 # is one object shared by every parser in the process (one per indexing
 # thread). An entry here argues that one specific variable is never written

@@ -9,64 +9,7 @@ use std::ffi::{CStr, OsStr, c_char, c_int, c_void};
 use std::io::Write;
 use std::ptr::NonNull;
 
-#[repr(C)]
-struct DumpNode {
-    id: i64,
-    project: *const c_char,
-    label: *const c_char,
-    name: *const c_char,
-    qualified_name: *const c_char,
-    file_path: *const c_char,
-    start_line: c_int,
-    end_line: c_int,
-    properties: *const c_char,
-}
-
-#[repr(C)]
-struct DumpEdge {
-    id: i64,
-    project: *const c_char,
-    source_id: i64,
-    target_id: i64,
-    kind: *const c_char,
-    properties: *const c_char,
-    url_path: *const c_char,
-    local_name: *const c_char,
-}
-
-#[repr(C)]
-struct DumpVector {
-    node_id: i64,
-    project: *const c_char,
-    vector: *const u8,
-    vector_len: c_int,
-}
-
-#[repr(C)]
-struct DumpTokenVector {
-    id: i64,
-    project: *const c_char,
-    token: *const c_char,
-    vector: *const u8,
-    vector_len: c_int,
-    idf: f32,
-}
-
-#[repr(C)]
-struct Dump {
-    path: *const c_char,
-    project: *const c_char,
-    indexed_at: *const c_char,
-    root_path: *const c_char,
-    nodes: *const DumpNode,
-    node_count: c_int,
-    edges: *const DumpEdge,
-    edge_count: c_int,
-    vectors: *const DumpVector,
-    vector_count: c_int,
-    tokens: *const DumpTokenVector,
-    token_count: c_int,
-}
+use crate::graph_buffer::Dump;
 
 unsafe extern "C" {
     fn cbm_gbuf_set_staged_writer(

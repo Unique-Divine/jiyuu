@@ -27,7 +27,7 @@ const EXTERNAL_INPUTS = [
     items: [
       [
         "$XDG_CONFIG_HOME/mori/config.json",
-        "extra_extensions; falls back to ~/.config/mori/config.json on Unix, or %APPDATA%/mori/config.json on Windows.",
+        "Read extra_extensions under ~/.config on Unix or %APPDATA% on Windows by default. If the Mori file is missing, read codebase-memory-mcp/config.json under the same root.",
       ],
     ],
   },
@@ -38,8 +38,8 @@ const EXTERNAL_INPUTS = [
       "Process locations and access grants cannot be safely changed from the configuration they locate or protect.",
     items: [
       [
-        "MORI_CACHE_DIR · MORI_RUNTIME_DIR",
-        "Choose the index/configuration store and daemon coordination directory before starting Mori.",
+        "--home DIR · CBM_CACHE_DIR · CBM_RUNTIME_DIR",
+        "Mori defaults to ~/.cache/mori. The --home flag overrides both variables and puts daemon files under DIR/runtime.",
       ],
       [
         "--tool-profile=analysis|scout",
@@ -55,7 +55,7 @@ const EXTERNAL_INPUTS = [
       ],
       [
         "--profile",
-        "Explicit profiling for one process; the persisted MORI_PROFILE setting controls its default.",
+        "Explicit profiling for one process; the persisted CBM_PROFILE setting controls its default.",
       ],
     ],
   },
@@ -63,11 +63,11 @@ const EXTERNAL_INPUTS = [
     title: "Installation & wrappers",
     timing: "Installation",
     description:
-      "Mori reads the client locations when it registers the MCP server and profiles.",
+      "These select where CBM or integrations are installed. They are not forwarded from the browser to an executable.",
     items: [
       [
-        "mori install · mori install --dry-run",
-        "Register the MCP server and write profiles for detected clients.",
+        "install --dir · --clients · --skip-config · --skip-binary",
+        "Installation destination and integration selection. Force, reset-indexes, plan, and dry-run are operations.",
       ],
       [
         "CLAUDE_CONFIG_DIR · CODEX_HOME · KIRO_HOME · HERMES_HOME · QWEN_HOME · CLINE_DATA_DIR",

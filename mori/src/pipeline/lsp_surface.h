@@ -68,6 +68,9 @@ int cbm_lsp_surface_python_namespace_from_json(CBMArena *arena, const char *json
  */
 int cbm_lsp_surface_python_change(const char *old_json, const char *new_json);
 
+/* The namespace or package that the file declares, in `arena`, or NULL. */
+const char *cbm_lsp_surface_package(CBMArena *arena, const char *json);
+
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Bracket each file callback, including skipped/error rows. Install only with
  * no surface build running; clear after the observed build returns. */

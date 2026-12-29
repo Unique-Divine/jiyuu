@@ -204,6 +204,11 @@ unsafe extern "C" fn cbm_rust_watcher_touch(state: *const c_void) {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_watcher_indexed(state: *const c_void) {
+    unsafe { &*state.cast::<PollState>() }.indexed();
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_watcher_failures(state: *const c_void) -> i32 {
     unsafe { &*state.cast::<PollState>() }
         .failures

@@ -1067,7 +1067,7 @@ export const messages = {
     listLoading: "asking the server ...",
     listEmpty:
       "nothing is indexed yet. Index a repository below, or on the command line: " +
-      "mori cli index_repository",
+      "codebase-memory-mcp cli index_repository",
     listError: (detail: string): string => `the list did not arrive: ${detail}`,
     refresh: "refresh",
     openNow: "open now",
@@ -1162,9 +1162,9 @@ export const messages = {
       `serving this page: pid ${pid}, ${mb} MB resident`,
     processesOthers: (count: number): string =>
       count === 1
-        ? "one other Mori process"
-        : `${count} other Mori processes`,
-    processesNone: "no other Mori process is running",
+        ? "one other mori process"
+        : `${count} other mori processes`,
+    processesNone: "no other mori process is running",
     processRow: (
       pid: number,
       cpu: string,

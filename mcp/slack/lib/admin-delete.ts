@@ -91,6 +91,7 @@ export function handleAdminDeleteMessage(args: Record<string, unknown> = {}) {
           ["thread_not_found", "message_not_found"].includes(error.message)) return undefined;
       throw error;
     });
+    const verifiedAt = performance.now();
     recorder.verify({ channel: true, timestamp: Boolean(message) });
     if (!message || message.subtype === "tombstone") {
       return messageWriteError("message_not_found", details);
@@ -117,7 +118,7 @@ export function handleAdminDeleteMessage(args: Record<string, unknown> = {}) {
     if (!apply) return result("preview", { ...details, author: expected_author, content, sha256 });
 
     try {
-      await slackAPI("chat.delete", { channel, ts: timestamp }, options);
+      await slackAPI("chat.delete", { channel, ts: timestamp }, { ...options, verifiedAt });
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       const refusal = code !== "message_not_found" && slackWriteErrorResult(error, details);

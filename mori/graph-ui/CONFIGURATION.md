@@ -50,7 +50,7 @@ remain repository-owned and take effect on subsequent indexing.
 
 `GET /api/config` returns `{ revision, settings }`. Each setting declares its type,
 validation bounds or enum choices, lifecycle, provenance, and editability.
-The registry lives in `src/cli/runtime_settings.c`; consumer locations are included
+The registry lives in `src/cli/settings/runtime.rs`; consumer locations are included
 in its metadata. Browser response validation lives in `src/settings/config-model.ts`.
 
 `POST /api/config` accepts JSON with the revision just read and a nonempty changes

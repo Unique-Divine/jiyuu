@@ -15,6 +15,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, BinaryIO, Optional
@@ -409,4 +410,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if os.environ.get("CBM_CACHE_DIR") and os.environ.get("CBM_RUNTIME_DIR"):
+        raise SystemExit(main())
+    with tempfile.TemporaryDirectory(prefix="mcp-") as root:
+        os.environ.update(HOME=root, CBM_CACHE_DIR=os.path.join(root, "cache"), CBM_RUNTIME_DIR=root)
+        raise SystemExit(main())

@@ -1,14 +1,16 @@
 /*
  * ipc.h — Authenticated local transport for the CBM daemon.
  *
- * Unix builds use owner-only Unix-domain sockets and advisory file locks.
- * Windows builds use generation-random current-user named pipes plus
- * handle-anchored private lock files in an owner-only runtime directory. All
- * implementation details stay opaque so callers cannot accidentally bypass
- * the transport checks.
+ * The daemon is Unix only: owner-only Unix-domain sockets and advisory file
+ * locks. All implementation details stay opaque so callers cannot accidentally
+ * bypass the transport checks.
  */
 #ifndef CBM_DAEMON_IPC_H
 #define CBM_DAEMON_IPC_H
+
+#ifdef _WIN32
+#error "Mori's daemon is not supported on Windows"
+#endif
 
 #include "daemon/daemon.h"
 #include "foundation/private_file_lock.h"
@@ -35,9 +37,8 @@ typedef struct cbm_daemon_ipc_lifetime_reservation cbm_daemon_ipc_lifetime_reser
 #define CBM_DAEMON_IPC_WAIT_FOREVER UINT32_MAX
 
 /* Create one endpoint namespace for an exact 16-lowercase-hex instance key.
- * POSIX addresses are deterministic; Windows resolves the current daemon
- * generation through an owner-only nonce record. runtime_parent may be NULL
- * to use the platform's secure local default. The returned runtime directory
+ * Addresses are deterministic. runtime_parent may be NULL to use the
+ * platform's secure local default. The returned runtime directory
  * is an owner-only child of that parent. */
 cbm_daemon_ipc_endpoint_t *cbm_daemon_ipc_endpoint_new(const char *instance_key,
                                                        const char *runtime_parent);
@@ -51,7 +52,6 @@ cbm_private_file_lock_status_t cbm_daemon_ipc_private_lock_directory_new(
     const cbm_daemon_ipc_endpoint_t *endpoint, cbm_private_lock_directory_t **directory_out);
 
 /* Listener and connection handles are non-inheritable. */
-cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen(const cbm_daemon_ipc_endpoint_t *endpoint);
 
 /* A daemon host may reserve endpoint ownership before constructing any
  * stateful subsystem, then transfer that exact reservation into its listener.
@@ -92,10 +92,8 @@ int cbm_daemon_ipc_listener_touch(cbm_daemon_ipc_listener_t *listener,
 /* Create or validate one private current-user directory at an already
  * canonical local path. Ancestors are handle-validated without mutation:
  * POSIX permits only root/current-user owners and no group/other write (apart
- * from a root-owned sticky parent selecting a trusted-owned child); Windows
- * permits current user/SYSTEM/Administrators/TrustedInstaller and rejects
- * untrusted mutation ACEs. The final directory is hardened to owner-only
- * access. Symlink, reparse-point, foreign-owner, and unsafe filesystem states
+ * from a root-owned sticky parent selecting a trusted-owned child). The final
+ * directory is hardened to owner-only access. Symlink, foreign-owner, and unsafe filesystem states
  * fail closed. This is the common trust boundary for the canonical account
  * cache root as well as daemon-private artifacts. */
 bool cbm_daemon_ipc_private_directory_secure(const char *directory_path);
@@ -110,11 +108,6 @@ const char *cbm_daemon_ipc_validation_detail(void);
  * `daemon.cache_root_network_fs` warning per process pointing at local
  * storage. Returns true only when this call emitted that warning. */
 bool cbm_daemon_ipc_warn_if_network_cache_root(const char *cache_root);
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Report `magic` as the cache root's statfs f_type on every platform (active),
- * or restore real detection; either way re-arm the once-per-process warning. */
-void cbm_daemon_ipc_set_fs_magic_for_test(bool active, unsigned long magic);
-#endif
 
 /* This process's most recent listener-publication failure: the stage that
  * refused, the errno the failing step reported (0 when the step reported
@@ -134,44 +127,6 @@ typedef struct {
     char path[CBM_DAEMON_IPC_LISTEN_FAILURE_PATH_CAP];
 } cbm_daemon_ipc_listen_failure_t;
 bool cbm_daemon_ipc_listen_failure_detail(cbm_daemon_ipc_listen_failure_t *out);
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* #1537: seed the detail so a test can prove the CLI refusal surfaces it. */
-void cbm_daemon_ipc_set_validation_detail_for_testing(const char *detail);
-#ifdef _WIN32
-/* #1705: run the daemon's directory-owner/ACE trust predicate against an
- * arbitrary SID, so a test can assert THIS machine's built-in Administrator
- * (RID-500) is trusted while a foreign S-1-5-21-*-500 is not. Returns false on
- * any setup failure. Windows only. */
-bool cbm_daemon_ipc_win_sid_trusted_for_testing(void *sid);
-#endif
-#ifndef _WIN32
-/* #1830 seams (POSIX). Override the single-uid user-namespace overflow uid that
- * ancestors may be owned by (active=false restores the real /proc-derived
- * value); and expose the pure uid_map-parse and ancestor accept/refuse decision
- * so they can be tested without a chown-able overflow-owned directory. */
-void cbm_daemon_ipc_posix_set_ancestor_overflow_uid_for_test(bool active,
-                                                             unsigned long overflow_uid);
-/* #1717 seam (POSIX): report the directory at directory_path (matched by
- * dev/ino) as owned by foreign_uid during the ancestor walk. False when the
- * path is not a directory. Clear restores real ownership. */
-bool cbm_daemon_ipc_posix_set_foreign_owned_dir_for_test(const char *directory_path,
-                                                         unsigned long foreign_uid);
-void cbm_daemon_ipc_posix_clear_foreign_owned_dir_for_test(void);
-bool cbm_daemon_ipc_posix_uid_map_is_single_uid_for_test(const char *uid_map, unsigned long euid);
-bool cbm_daemon_ipc_posix_ancestor_stat_ok_for_test(unsigned long owner, unsigned int mode,
-                                                    unsigned long euid, bool overflow_active,
-                                                    unsigned long overflow_uid);
-/* #1687: treat every directory as on a WSL DrvFs mount so the remedy text in
- * the private-directory refusal is testable off WSL. Diagnostic only. */
-void cbm_daemon_ipc_posix_force_wsl_drvfs_for_test(bool force);
-#if defined(__linux__)
-/* Number of REAL overflow-uid derivations so far. The value is meaningless on
- * its own; the point is that it must rise on every ancestor check, proving no
- * cache has crept back in. */
-unsigned cbm_daemon_ipc_posix_overflow_compute_count_for_test(void);
-#endif
-#endif
-#endif
 
 /* Create/validate an owner-only directory and securely open one regular
  * owner-only append log within it. User-controlled path components may not be
@@ -187,15 +142,6 @@ FILE *cbm_daemon_ipc_private_log_open(const char *directory_path, const char *ba
 int cbm_daemon_ipc_accept(cbm_daemon_ipc_listener_t *listener, uint32_t timeout_ms,
                           cbm_daemon_ipc_connection_t **connection_out);
 
-/* No-spawn endpoint liveness probe for binary activation safety. Returns
- * 1 when a secure daemon endpoint is connected, pending, or busy; 0 only when
- * it is absent; -1 when endpoint ownership or safety cannot be proven. A
- * secure but refused Unix socket also fails closed as active because BSD may
- * use ECONNREFUSED for a full listen queue.
- * It never sends a protocol frame, so exact and conflicting builds are both
- * reported as active. */
-int cbm_daemon_ipc_endpoint_probe(const cbm_daemon_ipc_endpoint_t *endpoint, uint32_t timeout_ms);
-
 /* Observe the daemon-generation lifetime reservation without spawning a
  * daemon or retaining the reservation. Returns 1 while a host is constructing,
  * listening, or closing the stable endpoint, 0 when the reservation is free,
@@ -204,7 +150,6 @@ int cbm_daemon_ipc_endpoint_probe(const cbm_daemon_ipc_endpoint_t *endpoint, uin
  * then transfers a lifetime reservation through listener teardown. */
 int cbm_daemon_ipc_lifetime_reservation_probe(const cbm_daemon_ipc_endpoint_t *endpoint);
 
-#ifndef _WIN32
 /* Remove only a provably current-generation stale Unix socket identity. The
  * caller must first observe an absent lifetime reservation and retain the
  * matching startup lock for the complete call; the implementation rechecks
@@ -220,10 +165,9 @@ int cbm_daemon_ipc_lifetime_reservation_probe(const cbm_daemon_ipc_endpoint_t *e
  * unsafe/I/O state. This operation never connects to the endpoint. */
 int cbm_daemon_ipc_stale_generation_cleanup(const cbm_daemon_ipc_endpoint_t *endpoint,
                                             const cbm_daemon_ipc_startup_lock_t *startup_lock);
-#endif
 
 /* Migration-only observation of transport/startup primitives used by builds
- * that predate version-cohort coordination. This never connects to the old
+ * older than the startup-v2 and participant locks. This never connects to the old
  * endpoint and never claims a legacy primitive as ownership authority.
  * Returns 1 when a legacy generation is present or starting, 0 when absent,
  * and -1 when ownership/safety cannot be proven. */
@@ -233,14 +177,9 @@ cbm_daemon_ipc_connection_t *cbm_daemon_ipc_connect(const cbm_daemon_ipc_endpoin
                                                     uint32_t timeout_ms);
 void cbm_daemon_ipc_connection_close(cbm_daemon_ipc_connection_t *connection);
 
-/* Bounded wait for the peer to consume everything already sent, by reading
- * (and discarding) until peer EOF or the timeout. On POSIX this is a no-op:
- * closing a stream socket leaves buffered data deliverable, so the final
- * response survives an immediate close. On Windows named pipes, closing the
- * server handle discards data the client has not yet read; a server that
- * sends a final response and closes immediately races the client's decode.
- * Peer EOF is proof of consumption because clients close only after reading
- * their pending response. Callers close the connection afterwards. */
+/* A no-op kept for its callers' close sequence: closing a stream socket leaves
+ * buffered data deliverable, so the final response survives an immediate
+ * close. */
 void cbm_daemon_ipc_connection_drain(cbm_daemon_ipc_connection_t *connection, uint32_t timeout_ms);
 
 /* Interrupt pending I/O without freeing the connection object. This is
@@ -264,9 +203,7 @@ int cbm_daemon_ipc_receive_frame(cbm_daemon_ipc_connection_t *connection, uint32
 
 /* Nonblocking single-winner current-generation startup serialization. POSIX
  * retains startup-v2 EX plus a SH claim on the frozen legacy startup file.
- * Windows retains startup-v2 EX plus the validated frozen legacy mutex, but
- * does not publish a generation or sentinel until prepare_handoff. This makes
- * activation/install probes non-mutating. Returns 1 when acquired, 0 on a
+ * This makes activation/install probes non-mutating. Returns 1 when acquired, 0 on a
  * competing transition/legacy owner, and -1 on an unsafe or I/O state. */
 int cbm_daemon_ipc_startup_lock_try_acquire(const cbm_daemon_ipc_endpoint_t *endpoint,
                                             cbm_daemon_ipc_startup_lock_t **lock_out);
@@ -282,10 +219,8 @@ int cbm_daemon_ipc_generation_probe_under_startup_lock(
     const cbm_daemon_ipc_endpoint_t *endpoint, const cbm_daemon_ipc_startup_lock_t *startup_lock);
 /* Prepare a serialized daemon handoff. POSIX validates/removes only a
  * provably current-generation stale socket identity while retaining both
- * startup-v2 EX and frozen-legacy SH. Windows creates/joins the authenticated
- * current-participant group, publishes the generation, then releases only the
- * legacy mutex. Both platforms retain startup-v2 and a temporary participant
- * claim through child readiness. */
+ * startup-v2 EX and frozen-legacy SH. Startup-v2 and a temporary participant
+ * claim are retained through child readiness. */
 bool cbm_daemon_ipc_startup_lock_prepare_handoff(cbm_daemon_ipc_startup_lock_t *lock);
 /* Retry-safe teardown. Success consumes and clears *lock_io. A native cleanup
  * failure returns false and retains every unreleased claim in *lock_io; the
@@ -310,12 +245,11 @@ int cbm_daemon_ipc_participant_guard_touch(const cbm_daemon_ipc_endpoint_t *endp
 
 /* Standalone CLI work joins the legacy-compatible current participant group
  * without becoming a daemon client. Acquisition retains startup-v2 only for
- * the seal/presence decision. Sealing also retains a participant claim:
- * frozen-legacy SH on POSIX, or group-v1 SH plus one non-serving deterministic
- * legacy-pipe sentinel on Windows. After the transition-aware presence check,
- * begin_work commits the decision by releasing startup-v2 while keeping the
+ * the seal decision. Sealing also retains a participant claim:
+ * frozen-legacy SH. After sealing, begin_work
+ * commits the decision by releasing startup-v2 while keeping the
  * participant claim through local work. Multiple local participants and a
- * same-build modern daemon may then overlap, while a pre-cohort startup stays
+ * current daemon may then overlap, while a legacy startup stays
  * excluded. POSIX sealing also removes only a provably current-generation
  * crash-left socket identity. Tri-state operations return 1 on success, 0
  * when another transition or legacy/unknown generation won, and -1 on an
@@ -323,19 +257,11 @@ int cbm_daemon_ipc_participant_guard_touch(const cbm_daemon_ipc_endpoint_t *endp
 int cbm_daemon_ipc_local_transition_try_acquire(const cbm_daemon_ipc_endpoint_t *endpoint,
                                                 cbm_daemon_ipc_local_transition_t **transition_out);
 int cbm_daemon_ipc_local_transition_seal_legacy(cbm_daemon_ipc_local_transition_t *transition);
-/* Observe daemon lifetime only through a successfully sealed, matching,
- * retained transition. Returns 1 while a daemon lifetime is active, 0 when
- * its absence is authoritative under the transition, and -1 when the guard,
- * endpoint, or underlying primitive cannot be verified. */
-int cbm_daemon_ipc_local_transition_lifetime_probe(
-    const cbm_daemon_ipc_endpoint_t *endpoint, const cbm_daemon_ipc_local_transition_t *transition);
 /* Commit the classified transition and begin standalone work. This releases
  * startup-v2 but retains the participant claim. It is valid exactly once after
- * sealing/presence classification. */
+ * sealing. */
 bool cbm_daemon_ipc_local_transition_begin_work(cbm_daemon_ipc_local_transition_t *transition);
-/* Release ends protection after the caller has stopped all local work. On
- * Windows teardown reacquires startup-v2 and the legacy mutex, releases group
- * SH, closes this participant's sentinel last, then releases mutex and v2.
+/* Release ends protection after the caller has stopped all local work.
  * Success consumes and clears *transition_io; a retryable native cleanup
  * failure or startup-gate contention returns false and retains it. */
 bool cbm_daemon_ipc_local_transition_release(cbm_daemon_ipc_local_transition_t **transition_io);

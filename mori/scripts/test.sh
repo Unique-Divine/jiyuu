@@ -21,7 +21,7 @@ Modes:
   (default)      The venue leg. Clean build (scripts/clean.sh) + all suites +
                  all contract steps. This is the shape every gate runs.
   --suites LIST  ITERATION mode: comma- or space-separated suite names, e.g.
-                 --suites daemon,daemon_ipc. Rebuilds the test-runner
+                 --suites lock_registry,watcher. Rebuilds the test-runner
                  INCREMENTALLY (make dependency tracking, no clean) and runs
                  only those suites — seconds, not minutes. Skips the contract
                  steps and prod-binary guards; the full default run remains
@@ -51,6 +51,8 @@ Make passthrough (VAR=VAL, forwarded verbatim):
 
 Environment:
   CBM_TEST_SEQUENTIAL=1   Single-process runner instead of the parallel harness.
+  CBM_TEST_PARALLEL_SUITES=1  Run the explicit --suites list through the parallel
+                             harness. Used by candidate CI only.
   CBM_RUN_HANG_TEST=1     Opt-in C++ index-hang regression (#410, needs prod).
   CBM_NO_CCACHE=1         Disable the content-verified compiler cache.
   CBM_TEST_SHARD/_LEG     Set by CI's sharded legs; leave unset locally.
@@ -62,9 +64,9 @@ Environment:
 
 Examples:
   scripts/test.sh                          # the full venue leg (what CI runs)
-  scripts/test.sh --suites daemon_ipc      # one suite, incremental, seconds
+  scripts/test.sh --suites lock_registry      # one suite, incremental, seconds
   scripts/test.sh --suites "arena hash_table" CC=clang CXX=clang++
-  scripts/test.sh SANITIZE= --suites daemon_ipc # plain build for trap debugging
+  scripts/test.sh SANITIZE= --suites lock_registry # plain build for trap debugging
 EOF
 }
 
@@ -263,6 +265,19 @@ if [ -n "$SUITES" ]; then
     echo "=== test.sh: ITERATION mode — suites: $SUITES (incremental build) ==="
     make -j"$NPROC" -f Makefile.cbm "$BUILD_DIR/test-runner" ${MAKE_ARGS[@]+"${MAKE_ARGS[@]}"}
     assert_test_runner_build_config "$BUILD_DIR/test-runner" "$EXPECTED_SANITIZED"
+    if [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ]; then
+        # Candidate CI must run the whole explicit list without inherited filters.
+        if [[ -n "${CBM_TEST_ONLY:-}${CBM_TEST_ONLY_FILE:-}${CBM_TEST_SELECTION_DIR:-}${CBM_TEST_SELECTION_OPTIONAL:-}${CBM_TEST_SHARD:-}${MORI_GRAPHQL_FIXTURE_WITNESS:-}" ]]; then
+            echo "FAIL: parallel --suites cannot be combined with test filters, sharding or the GraphQL witness" >&2
+            exit 1
+        fi
+        selection=$(mktemp)
+        trap 'rm -f "$selection"' EXIT
+        # shellcheck disable=SC2086 # split the explicit suite list into selection tokens
+        printf '%s\n' $SUITES > "$selection"
+        CBM_TEST_SELECTION_FILE="$selection" bash scripts/run-tests-parallel.sh "$BUILD_DIR/test-runner"
+        exit "$?"
+    fi
     # shellcheck disable=SC2086  # suite list is deliberately word-split
     "$BUILD_DIR/test-runner" $SUITES
     exit "$?"
@@ -368,23 +383,6 @@ echo "=== Step 0z2: lane selector history replay ==="
 bash "$ROOT/scripts/test-impact/replay-selector.sh"
 echo "=== Step 0z3: lane-aware aggregate gates (ci-ok, shard union) ==="
 bash "$ROOT/tests/test_lane_gate_contract.sh"
-echo "=== Step 0z5: test-impact shadow prediction contract ==="
-bash "$ROOT/tests/test_test_impact_predict.sh"
-# Step 0z6: the per-test coverage map must never report a test as executing
-# less than it did: every case where the builder cannot know (a killed forked
-# child, an unreadable profile, a failed suite) has to come out `incomplete`.
-echo "=== Step 0z6: per-test coverage map builder contract ==="
-bash "$ROOT/tests/test_coverage_map.sh"
-# Step 0z7: a push's incremental coverage map carries the suites it did not
-# re-run onto the new image's function table; a wrong remap would hand the PR
-# selection a map that claims tests ran functions they never touched.
-echo "=== Step 0z7: incremental coverage map merge contract ==="
-bash "$ROOT/tests/test_coverage_merge.sh"
-# Step 0z8: the one place a test-impact answer becomes what PR CI runs. Only a
-# well-formed, self-consistent selection may narrow; everything else runs all.
-echo "=== Step 0z8: test selection (answer -> runner filter) contract ==="
-bash "$ROOT/tests/test_test_impact_selection.sh"
-
 if [ "$CONTRACTS_ONLY" -eq 1 ]; then
     echo "=== test.sh: contracts-only — every contract step passed ==="
     exit 0
@@ -502,18 +500,9 @@ CBM_TEST_BINARY="$WATCHDOG_BINARY" bash "$ROOT/tests/test_worker_watchdog.sh"
 echo "=== Step 5c: worker error-response transport regression ==="
 CBM_TEST_BINARY="$WATCHDOG_BINARY" bash "$ROOT/tests/test_worker_error_response.sh"
 
-# Step 5d (#1388) is DELIBERATELY NOT GATING HERE — see
-# tests/test_hook_conflict_notice.sh for the full what-was-tried record.
-# Summary: the test forces a client/daemon build mismatch via the
-# CBM_TEST_HOOK_CLIENT_BUILD seam and asserts the stdout systemMessage. It is
-# reliably green locally against a seam-bearing binary, but on every CI leg the
-# forced mismatch raises no cohort conflict at all: the seam is present (the
-# test asserts that up front), the forced fingerprint is well-formed (64 hex),
-# and `daemon status` reports an active daemon on a DIFFERENT build - yet the
-# client joins silently. Until that local-vs-CI divergence in the cohort
-# admission path is understood, gating on it would make an unexplained red, and
-# skipping it silently would hide the gap. Run it by hand:
-#   make -f Makefile.cbm cbm TEST_SEAMS=1 && bash tests/test_hook_conflict_notice.sh
+# Step 5d (#1388): a hook client the daemon refuses says so on stdout.
+echo "=== Step 5d: hook conflict notice regression (#1388) ==="
+CBM_TEST_BINARY="$WATCHDOG_BINARY" bash "$ROOT/tests/test_hook_conflict_notice.sh"
 
 # Step 5e: watcher_enabled kill-switch process regression (#335). Reuses the
 # prod binary built in Step 5; drives a real daemon against an isolated cache

@@ -1,6 +1,6 @@
 ---
 name: mori-graph
-description: Code graph for cross-repo context. Use Mori, a local code graph and code memory served as MCP server mori-graph (Tree-sitter parsing, LSP-style call resolution), for structural and cross-repo questions; install it from Mori releases with mise, index repos, and link GraphQL clients to gqlgen resolvers across repos. Triggers on who calls this, what does X call, trace a call chain, impact analysis, which client uses this API field or resolver, unused or deprecated API fields, cross-repo links, dead code, graph query syntax, Cypher examples, index a repo, .cbmignore, reindex, cross-repo intelligence, installing or upgrading Mori, and working on the Mori source in jiyuu/mori.
+description: Code graph for cross-repo context. Use Mori, a local code graph and code memory served as MCP server mori-graph (Tree-sitter parsing, LSP-style call resolution), for structural and cross-repo questions; install it from Mori releases with mise, index repos and architecture decision records (ADRs), and link GraphQL clients to gqlgen resolvers across repos. Triggers on who calls this, what does X call, trace a call chain, impact analysis, which client uses this API field or resolver, unused or deprecated API fields, cross-repo links, dead code, graph query syntax, Cypher examples, index a repo, .cbmignore, reindex, cross-repo intelligence, installing or upgrading Mori, and working on the Mori source in jiyuu/mori.
 ---
 
 # Mori Graph
@@ -17,7 +17,8 @@ Mori lives in `mori/` of https://github.com/Unique-Divine/jiyuu and ships as
 `mori/v*` releases. It carries GraphQL cross-repo linking (a GraphQL client
 operation links to the gqlgen resolver that answers it). The MCP server key
 is `mori-graph`, so the tools are `mcp__mori-graph__search_graph` and so on.
-Use the `mori` executable from the published archive.
+Use the `mori` executable from the published archive. Mori 0.13.1 uses
+`codebase-memory-mcp` for rollback.
 
 ## Which Page to Read
 
@@ -31,6 +32,8 @@ Use the `mori` executable from the published archive.
   fields. See [GraphQL Query Examples](graphql-examples.md).
 - Query HTTP calls, GraphQL calls, or route handlers. See
   [Cypher Examples](cypher-examples.md).
+- Write, update, or verify an architecture decision record with Mori. Follow
+  [Architecture Decision Records](workflows/adrs.md).
 - Follow the [Mori source workflow](work-on-mori.md). See
   [Where GraphQL Support Lives](references/tool-source.md#where-graphql-support-lives)
   for the source file map.

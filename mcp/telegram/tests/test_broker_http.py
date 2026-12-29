@@ -122,6 +122,50 @@ async def test_two_stdio_bridges_share_one_private_service(monkeypatch, tmp_path
         await asyncio.wait_for(service, 5)
 
 
+@pytest.mark.asyncio
+async def test_shared_service_rejects_foreign_host_and_origin(monkeypatch, tmp_path):
+    """The socket accepts the bridge's exact Host and keeps rebinding protection."""
+    monkeypatch.setenv("BOKU_HOME", os.fspath(tmp_path / "boku"))
+    state = State.discover()
+    path = state.tool / "run" / "mcp.sock"
+    app = FastMCP("fixture", json_response=True)
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "fixture", "version": "1"},
+        },
+    }
+
+    stop = asyncio.Event()
+    service = asyncio.create_task(serve_mcp(state, app, stop=stop))
+    try:
+        for _ in range(100):
+            if path.is_socket():
+                break
+            await asyncio.sleep(0.01)
+        async with httpx.AsyncClient(
+            transport=httpx.AsyncHTTPTransport(uds=os.fspath(path)),
+            base_url="http://localhost",
+            headers={"accept": "application/json, text/event-stream"},
+        ) as client:
+
+            async def status(headers: dict[str, str]) -> int:
+                response = await client.post("/mcp", json=initialize, headers=headers)
+                return response.status_code
+
+            assert await status({}) == 200
+            assert await status({"host": "localhost:80"}) == 421
+            assert await status({"host": "evil.example"}) == 421
+            assert await status({"origin": "http://evil.example"}) == 403
+    finally:
+        stop.set()
+        await asyncio.wait_for(service, 5)
+
+
 @pytest.mark.parametrize(
     "stored_mode",
     [{"TELEGRAM_REQUIRE_STORED_ACCOUNTS": "1"}, {"TELEGRAM_STORED_ACCOUNTS": "default"}],

@@ -1,5 +1,10 @@
 //! Rust implementations and registration for the C graph engine.
 
+// Link the native archive prepared by its build script, including hooks in tests.
+#[cfg(any(feature = "c-backend", test))]
+use mori_native_sys as _;
+
+#[cfg(unix)]
 #[path = "daemon/ipc/mod.rs"]
 pub mod ipc;
 
@@ -21,6 +26,9 @@ mod ansible;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/architecture_projection.rs"]
 mod architecture_projection;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/closure_names.rs"]
+mod closure_names;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_plan.rs"]
 mod closure_plan;
@@ -88,8 +96,8 @@ mod git_diff;
 #[path = "pipeline/git_history.rs"]
 mod git_history;
 #[cfg(feature = "native-engine-abi")]
-#[path = "graph_buffer/graph_buffer_merge.rs"]
-mod graph_buffer_merge;
+#[path = "graph_buffer/mod.rs"]
+mod graph_buffer;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/importance.rs"]
 mod importance;
@@ -209,21 +217,21 @@ mod terraform;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/test_edges.rs"]
 mod test_edges;
-#[cfg(feature = "native-engine-abi")]
-#[path = "cli/test_impact_cli.rs"]
-mod test_impact_cli;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/trace_page.rs"]
 mod trace_page;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "mcp/trace_predecessor.rs"]
+mod trace_predecessor;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/trace_tools/mod.rs"]
+mod trace_tools;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "mcp/trace_tools_recorded_test.rs"]
+mod trace_tools_recorded_test;
 
 #[cfg(all(feature = "c-backend", not(test)))]
 pub use search::register_search_readers;
-#[cfg(feature = "native-engine-abi")]
-#[path = "mcp/test_impact_engine_reach/mod.rs"]
-mod test_impact_engine_reach;
-#[cfg(feature = "native-engine-abi")]
-#[path = "mcp/test_impact_git.rs"]
-mod test_impact_git;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_cli/mod.rs"]
@@ -244,20 +252,110 @@ mod project_listing;
 #[path = "mcp/project_response/mod.rs"]
 mod project_response;
 
-#[cfg(feature = "c-backend")]
-pub use project_response::register_index_status_renderer;
-
 #[cfg(feature = "native-engine-abi")]
+#[path = "mcp/delete_project.rs"]
+mod delete_project;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/index_coverage.rs"]
+mod index_coverage;
+#[cfg(feature = "native-engine-abi")]
+#[path = "traces/ingest_trace.rs"]
+mod ingest_trace;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/manage_adr.rs"]
+mod manage_adr;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "discover/path_verdict.rs"]
+mod path_verdict;
+
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/args/mod.rs"]
+pub mod args;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/startup.rs"]
 pub mod startup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/activity.rs"]
+mod ui_activity;
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/activity_ffi.rs"]
+mod ui_activity_ffi;
+#[cfg(all(feature = "c-backend", test, target_os = "linux"))]
+#[path = "ui/activity_replies_test.rs"]
+mod ui_activity_replies_test;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/config.rs"]
+mod ui_config;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas/mod.rs"]
+mod ui_atlas_graph;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas.rs"]
+mod ui_atlas;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_handout.rs"]
+mod ui_atlas_handout;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_impact.rs"]
+mod ui_atlas_impact;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_metrics.rs"]
+mod ui_atlas_metrics;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/atlas_why.rs"]
+mod ui_atlas_why;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/handler.rs"]
+mod ui_handler;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/http_host.rs"]
 mod ui_http_host;
 
+#[cfg(all(feature = "c-backend", test, target_os = "linux"))]
+#[path = "ui/http_server_test.rs"]
+mod ui_http_server_test;
+
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/http_transport.rs"]
 mod ui_http_transport;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout.rs"]
+mod ui_layout;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_ffi.rs"]
+mod ui_layout_ffi;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_handler.rs"]
+mod ui_layout_handler;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/layout_regions.rs"]
+mod ui_layout_regions;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/logs.rs"]
+mod ui_logs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/source_routes.rs"]
+mod ui_source_routes;
+
+#[cfg(all(feature = "c-backend", test, unix))]
+#[path = "ui/source_routes_test.rs"]
+mod ui_source_routes_test;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "ui/xrepo.rs"]
@@ -279,15 +377,42 @@ mod link;
 #[path = "pipeline/route_writer.rs"]
 mod route_writer;
 
-#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/coordinator.rs"]
+mod coordinator;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/application/mod.rs"]
+mod daemon_application;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/bootstrap/mod.rs"]
+mod daemon_bootstrap;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/host/mod.rs"]
+mod daemon_host;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/host/named_watch.rs"]
+mod daemon_host_named_watch;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/service/mod.rs"]
+mod daemon_service;
+#[cfg(any(feature = "native-engine-abi", all(unix, test)))]
 #[path = "daemon/index_supervision/mod.rs"]
 mod index_supervision;
-#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
 #[path = "daemon/job_recovery/mod.rs"]
 mod job_recovery;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "watcher/named_watch.rs"]
+mod named_watch;
+#[cfg(all(unix, feature = "native-engine-abi"))]
+#[path = "daemon/native_thread.rs"]
+mod native_thread;
+#[cfg(all(unix, feature = "native-engine-abi"))]
 #[path = "daemon/project_lock.rs"]
 mod project_lock;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "watcher/repair_recovery.rs"]
+mod repair_recovery;
 #[cfg(any(feature = "native-engine-abi", test))]
 mod watcher;
 
@@ -1274,33 +1399,271 @@ mod r_imports;
 #[path = "../internal/cbm/ruby_imports.rs"]
 mod ruby_imports;
 
-#[cfg(feature = "native-engine-abi")]
+// Its callers need the C program. The pure test build runs its tests alone.
+#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
 #[path = "cli/activation_transaction/mod.rs"]
 mod activation_transaction;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/client_config/mod.rs"]
+mod client_config;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/clients/mod.rs"]
+pub mod clients;
+#[cfg(feature = "native-engine-test-seams")]
+#[path = "cli/config_fuzz_abi.rs"]
+mod config_fuzz_abi;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_json_like/mod.rs"]
 mod config_json_like;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_text_edit/mod.rs"]
 mod config_text_edit;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_toml_edit/mod.rs"]
 mod config_toml_edit;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "cli/config_yaml_edit/mod.rs"]
 mod config_yaml_edit;
+// The standalone C test runner links the test-seam archive without main.c,
+// which the entry modules call.
+#[cfg(any(
+    test,
+    all(
+        feature = "native-engine-abi",
+        any(feature = "c-backend", not(feature = "native-engine-test-seams"))
+    )
+))]
+#[path = "entry/mod.rs"]
+mod entry;
+#[cfg(feature = "c-backend")]
+pub use entry::process::invocation;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/architecture/mod.rs"]
+mod architecture;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/compare_graphs.rs"]
+mod compare_graphs;
+#[cfg(all(unix, any(feature = "native-engine-abi", test)))]
+#[path = "daemon/runtime/mod.rs"]
+mod daemon_runtime;
+#[cfg(all(feature = "c-backend", target_os = "linux", test))]
+#[path = "mcp/detect_changes_recorded_test.rs"]
+mod detect_changes_recorded_test;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/file_outline/mod.rs"]
 mod file_outline;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/fts_writer.rs"]
 mod fts_writer;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/graph_queries/mod.rs"]
+mod graph_queries;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "mcp/graph_queries_recorded_test.rs"]
+mod graph_queries_recorded_test;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "mcp/graph_tools_recorded_test.rs"]
+mod graph_tools_recorded_test;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/hooks/mod.rs"]
+mod hooks;
+#[cfg(all(feature = "c-backend", target_os = "linux", test))]
+#[path = "mcp/index_repository_recorded_test.rs"]
+mod index_repository_recorded_test;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/install/mod.rs"]
+mod install;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "store/leiden.rs"]
 mod leiden;
+#[cfg(all(feature = "c-backend", test, unix))]
+#[path = "mcp/project_tools_recorded_test.rs"]
+mod project_tools_recorded_test;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/request.rs"]
+mod request;
+#[cfg(all(feature = "c-backend", unix, test))]
+#[path = "mcp/search_code_recorded_test.rs"]
+mod search_code_recorded_test;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/settings/mod.rs"]
+mod settings;
+// After the modules that declare the same C functions with opaque types.
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/index_repository/mod.rs"]
+mod index_repository;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "store/rows_recorded_test.rs"]
+mod rows_recorded_test;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/adr.rs"]
+mod store_adr;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/adr_ffi.rs"]
+mod store_adr_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/adr_store.rs"]
+mod store_adr_store;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/api.rs"]
+mod store_api;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/architecture.rs"]
+mod store_architecture;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/architecture_ffi.rs"]
+mod store_architecture_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/bfs.rs"]
+mod store_bfs;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/bfs_ffi.rs"]
+mod store_bfs_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/compare.rs"]
+mod store_compare;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/compare_ffi.rs"]
+mod store_compare_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/coverage.rs"]
+mod store_coverage;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/coverage_ffi.rs"]
+mod store_coverage_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/doc_candidates.rs"]
+mod store_doc_candidates;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/doc_candidates_ffi.rs"]
+mod store_doc_candidates_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/doc_links.rs"]
+mod store_doc_links;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/doc_links_ffi.rs"]
+mod store_doc_links_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/edges.rs"]
+mod store_edges;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/edges_ffi.rs"]
+mod store_edges_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/file_records.rs"]
+mod store_file_records;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/file_records_ffi.rs"]
+mod store_file_records_ffi;
+#[cfg(all(feature = "c-backend", test))]
+#[path = "store/test_fixture.rs"]
+mod store_fixture;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/generation.rs"]
+mod store_generation;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/generation_ffi.rs"]
+mod store_generation_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/graph_cache.rs"]
+mod store_graph_cache;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/graph_mem.rs"]
+mod store_graph_mem;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/graph_mem_ffi.rs"]
+mod store_graph_mem_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/handle.rs"]
+mod store_handle;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/handle_ffi.rs"]
+mod store_handle_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/impact.rs"]
+mod store_impact;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/impact_ffi.rs"]
+mod store_impact_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/node_reads.rs"]
+mod store_node_reads;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/node_reads_ffi.rs"]
+mod store_node_reads_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/nodes.rs"]
+mod store_nodes;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/nodes_ffi.rs"]
+mod store_nodes_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/observed.rs"]
+mod store_observed;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/observed_ffi.rs"]
+mod store_observed_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/outline_ffi.rs"]
+mod store_outline_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/param.rs"]
+mod store_param;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/paths.rs"]
+mod store_paths;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/paths_ffi.rs"]
+mod store_paths_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/pattern.rs"]
+mod store_pattern;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/pattern_ffi.rs"]
+mod store_pattern_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/projects.rs"]
+mod store_projects;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/projects_ffi.rs"]
+mod store_projects_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/publication.rs"]
+mod store_publication;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/publication_ffi.rs"]
+mod store_publication_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/rows.rs"]
+mod store_rows;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/scalar_ffi.rs"]
+mod store_scalar_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/schema.rs"]
+mod store_schema;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/schema_ffi.rs"]
+mod store_schema_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/scope.rs"]
+mod store_scope;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/scope_ffi.rs"]
+mod store_scope_ffi;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/statement_cache.rs"]
+mod store_statement_cache;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/vector.rs"]
+mod store_vector;
+#[cfg(feature = "native-engine-abi")]
+#[path = "store/vector_ffi.rs"]
+mod store_vector_ffi;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_coverage.rs"]
@@ -1430,3 +1793,48 @@ mod python_imports;
 ))]
 #[path = "cli/hook_augment/mod.rs"]
 mod hook_augment;
+
+// After the modules with their own types for the MCP server, because rustc
+// reports the later of two differing declarations.
+#[cfg(feature = "native-engine-abi")]
+#[path = "ui/http_server.rs"]
+mod ui_http_server;
+
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "cli/tool_cli/mod.rs"]
+mod tool_cli;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "discover/find_git.rs"]
+mod find_git;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/compact/mod.rs"]
+mod compact;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/architecture_jobs/mod.rs"]
+mod architecture_jobs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/child_process/mod.rs"]
+mod child_process;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/server/mod.rs"]
+mod mcp_server;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "mcp/mcp_test.rs"]
+mod mcp_test;
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/protocol/mod.rs"]
+mod protocol;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "mcp/projects/mod.rs"]
+mod projects;
+
+#[cfg(all(unix, test, feature = "c-backend"))]
+#[path = "daemon/daemon_test.rs"]
+mod daemon_test;

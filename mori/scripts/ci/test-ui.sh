@@ -4,7 +4,7 @@
 # CI's `test-ui` job calls exactly this, and so does anyone checking the
 # frontend locally, so a green here means the same thing in both places:
 #
-#   1. npm ci with the same browser-download skip the product build uses
+#   1. bun install with the same browser-download skip the product build uses
 #      (the dev dependencies include playwright for the frontend's local
 #      browser proofs; nothing in this leg launches a browser);
 #   2. the frontend's vitest suite (render tests under jsdom);
@@ -13,7 +13,8 @@
 #      frozen check except the two release-binding files, which tie the
 #      recorded release report to the commits of the frontend's original
 #      repository and cannot pass anywhere else);
-#   5. a production build, the one the product embeds.
+#   5. a type check, which the production build does not run;
+#   6. a production build, the one the product embeds.
 #
 # Usage: scripts/ci/test-ui.sh          (from the repository root or anywhere)
 
@@ -23,21 +24,25 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT/graph-ui"
 
 echo "=== test-ui: install (no browser download) ==="
-PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 ONNXRUNTIME_NODE_INSTALL=skip bun install --frozen-lockfile
 
 echo "=== test-ui: unit tests (vitest) ==="
-npm run test:unit
+bun run test:unit
 
 echo "=== test-ui: style gate ==="
-npm run check:style
+bun run check:style
 
 echo "=== test-ui: promise scan ==="
-npm run check:promises
+bun run check:promises
 
 echo "=== test-ui: frozen acceptance checks (portable set) ==="
-npm run test:acceptance
+bun run test:acceptance
+
+echo "=== test-ui: type check ==="
+bun check
+bun check -p tsconfig.node.json
 
 echo "=== test-ui: production build ==="
-npm run build
+bun run build
 
 echo "=== test-ui: green ==="

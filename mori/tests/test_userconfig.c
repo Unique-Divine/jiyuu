@@ -61,8 +61,7 @@ TEST(userconfig_global_via_env) {
     /* Point config dir to a temp dir via the platform-appropriate env var:
      * XDG_CONFIG_HOME on Linux/macOS, APPDATA on Windows. */
     char cfg_dir[256];
-    snprintf(cfg_dir, sizeof(cfg_dir), "%s/uctest_global_xdg_XXXXXX", cbm_tmpdir());
-    ASSERT_NOT_NULL(cbm_mkdtemp(cfg_dir));
+    snprintf(cfg_dir, sizeof(cfg_dir), "%s/uctest_global_xdg", cbm_tmpdir());
 
     char app_dir[512];
     snprintf(app_dir, sizeof(app_dir), "%s/codebase-memory-mcp", cfg_dir);
@@ -81,10 +80,14 @@ TEST(userconfig_global_via_env) {
 #else
     cbm_setenv("XDG_CONFIG_HOME", cfg_dir, 1);
 #endif
-    cbm_userconfig_t *cfg = cbm_userconfig_load(NULL); /* no project dir */
-    char current_path[768];
-    snprintf(current_path, sizeof(current_path), "%s/mori/config.json", cfg_dir);
-    bool migrated = cbm_file_exists(current_path) && !cbm_file_exists(global_path);
+    cbm_userconfig_t *cfg = cbm_userconfig_load(NULL); /* legacy fallback */
+    snprintf(app_dir, sizeof(app_dir), "%s/mori", cfg_dir);
+    cbm_mkdir_p(app_dir, 0755);
+    char mori_path[768];
+    snprintf(mori_path, sizeof(mori_path), "%s/config.json", app_dir);
+    ASSERT_EQ(write_json(mori_path, "{\"extra_extensions\":{\".twig\":\"python\"}}"), 0);
+    cbm_userconfig_t *preferred = cbm_userconfig_load(NULL);
+    remove(mori_path);
 #ifdef _WIN32
     if (old_appdata[0]) {
         cbm_setenv("APPDATA", old_appdata, 1);
@@ -97,10 +100,12 @@ TEST(userconfig_global_via_env) {
 
     ASSERT_NOT_NULL(cfg);
     ASSERT_EQ(cbm_userconfig_lookup(cfg, ".twig"), CBM_LANG_HTML);
-    ASSERT_TRUE(migrated);
+    ASSERT_NOT_NULL(preferred);
+    ASSERT_EQ(cbm_userconfig_lookup(preferred, ".twig"), CBM_LANG_PYTHON);
+    cbm_userconfig_free(preferred);
 
     cbm_userconfig_free(cfg);
-    remove(current_path);
+    remove(global_path);
     PASS();
 }
 
@@ -112,7 +117,7 @@ TEST(userconfig_project_wins_over_global) {
     snprintf(xdg_dir, sizeof(xdg_dir), "%s/uctest_priority_xdg", cbm_tmpdir());
 
     char app_dir[512];
-    snprintf(app_dir, sizeof(app_dir), "%s/mori", xdg_dir);
+    snprintf(app_dir, sizeof(app_dir), "%s/codebase-memory-mcp", xdg_dir);
     cbm_mkdir_p(app_dir, 0755);
 
     char global_path[768];

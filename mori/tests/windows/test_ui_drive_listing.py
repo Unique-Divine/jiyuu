@@ -1,8 +1,8 @@
 r"""GREEN regression guard — the UI directory picker enumerates all logical drives.
 
-Guards the fix for issue #548 (landed on main). `handle_browse`
-(src/ui/http_server.c) appends a `"roots"` array to every `/api/browse`
-response; on Windows `append_roots_json` fills it from `GetLogicalDrives()` as
+Guards the fix for issue #548 (landed on main). `browse`
+(src/ui/server_handlers.rs) appends a `"roots"` array to every `/api/browse`
+response; on Windows `roots` lists the drives that can be browsed, as
 `"C:/"`, `"D:/"`, … so the directory picker can reach every drive (POSIX emits
 a single `"/"`). This test asserts that user-level invariant against the running
 embedded HTTP UI.
@@ -13,7 +13,7 @@ unreachable. The original red test asserted drives appeared in `dirs`; the fix
 intentionally exposes them via the separate `roots` field, so this guard checks
 `roots` (and that each advertised drive is actually browsable).
 
-Requires a UI build (`make -f Makefile.cbm cbm-with-ui`) because the HTTP server
+Requires a UI build (`just build-ui`) because the HTTP server
 only starts when the frontend is embedded. Runs green with a single drive (C:/
 must be advertised and browsable); a machine with D:/E: exercises the multi-drive
 reach more fully.
@@ -118,7 +118,7 @@ def main():
     try:
         if not wait_for_server(port, timeout=25):
             print("PRECONDITION: HTTP server did not start on port %d. Is this a "
-                  "UI build (make -f Makefile.cbm cbm-with-ui)?" % port)
+                  "UI build (just build-ui)?" % port)
             return 2
 
         # Control: browsing an explicit existing directory must return a payload

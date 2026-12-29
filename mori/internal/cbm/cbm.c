@@ -1284,8 +1284,7 @@ bool cbm_index_is_quarantined(const char *rel_path) {
     }
     int state = atomic_load(&g_quarantine_state);
     if (state != CBM_QSET_INITED) {
-        /* First caller wins the CAS and loads; racers spin until INITED.
-         * Same once-init pattern as cbm_ui_log_init (http_server.c). */
+        /* First caller wins the CAS and loads; racers spin until INITED. */
         state = CBM_QSET_UNINIT;
         if (atomic_compare_exchange_strong(&g_quarantine_state, &state, CBM_QSET_INITING)) {
             cbm_quarantine_load();
@@ -1308,6 +1307,14 @@ const char *cbm_index_quarantine_phase(const char *rel_path) {
     }
     return (const char *)cbm_ht_get(g_quarantine_set, rel_path);
 }
+
+#ifdef CBM_LINKED_TEST_HOOKS
+/* Installed once in an isolated worker, before extraction threads start. */
+static void (*extraction_test_hook)(const char *);
+void cbm_set_extraction_test_hook(void (*hook)(const char *)) {
+    extraction_test_hook = hook;
+}
+#endif
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Deterministic supervisor fault injection belongs only in explicitly
@@ -4132,6 +4139,11 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     }
 
     cbm_index_mark_start(rel_path);
+#ifdef CBM_LINKED_TEST_HOOKS
+    if (extraction_test_hook) {
+        extraction_test_hook(rel_path);
+    }
+#endif
 #ifdef CBM_ENABLE_TEST_SEAMS
     cbm_test_fault_inject(rel_path);
 #endif
@@ -5232,6 +5244,15 @@ void cbm_result_release_owned(CBMFileResult *result) {
     free(result->owned_results);
     result->owned_results = NULL;
     result->owned_result_count = 0;
+}
+
+TSNode cbm_ffi_result_node_at_row(const CBMFileResult *result, uint32_t row) {
+    if (!result->cached_tree) {
+        return (TSNode){0};
+    }
+    TSPoint start = {row, 0};
+    TSPoint end = {row, UINT32_MAX};
+    return ts_node_descendant_for_point_range(ts_tree_root_node(result->cached_tree), start, end);
 }
 
 void cbm_free_result(CBMFileResult *result) {

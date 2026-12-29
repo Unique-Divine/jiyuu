@@ -671,7 +671,8 @@ static int64_t create_svc_route_node(cbm_pipeline_ctx_t *ctx, const char *url, c
     char cpath[CBM_SZ_256];
     const char *qpath = url;
     if (svc == CBM_SVC_HTTP) {
-        prefix = method ? method : "ANY";
+        method = method ? method : "ANY";
+        prefix = method;
         qpath = cbm_route_canon_path(url, cpath, sizeof(cpath));
     } else {
         prefix = broker ? broker : "async";
