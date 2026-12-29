@@ -12,7 +12,7 @@ import time
 import pytest
 
 from telegram_mcp.session_store import LOGIN_REQUIRED_EXIT, RETRY_LATER_EXIT
-from test_daemon import one_info, refusal, until
+from test_daemon import call, connect, one_info, refusal, until
 
 SERVE = Path(__file__).parents[1] / "docker" / "serve.py"
 COMMAND = "docker exec -it telegram-mcp telegram-mcp"
@@ -139,6 +139,39 @@ runpy.run_path({str(SERVE)!r}, run_name="__main__")
     process = subprocess.Popen([python, "-c", code], env=container.env, cwd=container.home)
     container.processes.append(process)
     assert process.wait(10) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "TELEGRAM_SESSION_NAME",
+        "TELEGRAM_SESSION_STRING",
+        "TELEGRAM_SESSION_STRING_WORK",
+        "TELEGRAM_SESSION_NAME_not valid",
+    ],
+)
+async def test_login_settings_of_the_old_image_are_ignored(container, setting):
+    profile = container.home / "profiles" / "default"
+    profile.unlink()
+    container.env[setting] = "old-value"
+    container.env.update(TELEGRAM_API_ID="1", TELEGRAM_API_HASH="a" * 32)
+    process = container.start()
+    assert process.stderr.readline().startswith(f"Ignoring {setting}. ")
+    await asyncio.to_thread(read_until, process, "Waiting for a new login")
+    # A client inherits the setting from the container.
+    assert (await refusal(container)).endswith(f"run this in a terminal: {COMMAND} login")
+    assert not container.pids("connects")
+
+    container.add_profile("default", 123)
+    (container.run.parent / "secrets" / "saved").touch()
+    await until(container.socket.is_socket, 15)
+    async with connect(container) as client:
+        assert '"id": 123' in await call(client, "get_me")
+        assert "This connection uses default" in client.greeting.instructions
+    process.send_signal(signal.SIGTERM)
+    _, log = await asyncio.to_thread(process.communicate, timeout=10)
+    assert "Ignoring" not in log and "old-value" not in log
 
 
 @pytest.mark.asyncio

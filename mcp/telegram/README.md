@@ -178,7 +178,8 @@ To give a client another current account, attach it with
 `docker exec -i -e TELEGRAM_STORED_ACCOUNTS=work telegram-mcp telegram-mcp`.
 
 **Settings.** Copy file `.env.example` to `.env` for accounts, a proxy, or a
-device name. Put a value that contains `$` in single quotes, such as
+device name. The container ignores `TELEGRAM_SESSION_*` settings from an older
+version, so log in again and remove them. Put a value that contains `$` in single quotes, such as
 `TELEGRAM_PROXY_PASSWORD='ab$cd'`, or Compose replaces part of it. Then run
 `docker compose up -d`.
 

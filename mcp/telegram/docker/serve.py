@@ -15,7 +15,12 @@ import subprocess
 import sys
 import time
 
-from telegram_mcp.session_store import LOGIN_REQUIRED_EXIT, RETRY_LATER_EXIT, State
+from telegram_mcp.session_store import (
+    LOGIN_REQUIRED_EXIT,
+    RETRY_LATER_EXIT,
+    State,
+    drop_old_logins,
+)
 
 RETRY_SECONDS = 60
 
@@ -33,6 +38,12 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    if ignored := drop_old_logins():
+        print(
+            f"Ignoring {', '.join(ignored)}. The container uses only saved logins. "
+            "Remove the setting from .env.",
+            file=sys.stderr,
+        )
     while not stopping:
         saved = (state.tool / "secrets").stat().st_mtime_ns
         # Clients report this file. It can be left from the container's last run.

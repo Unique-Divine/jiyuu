@@ -72,6 +72,12 @@ def container_command() -> str | None:
     return os.environ.get("TELEGRAM_MCP_COMMAND")
 
 
+def drop_old_logins() -> list[str]:
+    """Remove the login settings of the old image, and name the ones that had a value."""
+    names = sorted(name for name in os.environ if name.startswith("TELEGRAM_SESSION_"))
+    return [name for name in names if os.environ.pop(name)]
+
+
 def shell_command(*args: str) -> str:
     """The terminal command for a subcommand, which works without an install."""
     if command := container_command():

@@ -19,6 +19,7 @@ from .session_store import (
     State,
     StoreError,
     container_command,
+    drop_old_logins,
     TelegramUnavailable,
     lock_authorization,
     lock_file,
@@ -147,6 +148,9 @@ def main() -> None:
         if command != "login":
             print(USAGE)
             return
+    if container_command():
+        # `docker exec` passes on what .env sets. docker/serve.py reports it.
+        drop_old_logins()
     try:
         assert_safe_distribution()
         if os.name != "posix":
