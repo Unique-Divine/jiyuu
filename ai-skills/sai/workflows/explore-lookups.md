@@ -27,13 +27,16 @@ URL-encode `VALUE` when it is itself a URL.
   hash (64 hex characters without `0x`). The page shows what the
   transaction did, such as the trade it opened, and its block.
 - **A Teller transfer.** A transfer ID or CCTP message hash, which look
-  like a transaction hash, or a CCTP nonce, which is a plain number. A
-  number opens the Teller page with that transfer.
-- **A link that contains one of these.** Paste the whole URL as the value.
-  Sai Explore reads the address or hash out of it and never requests the
-  URL.
+  like a transaction hash, or a CCTP nonce, which is a positive whole
+  number. A number searches Teller transfers and may find no match.
+- **A link from a block explorer.** Sai Explore reads the value that follows
+  a path segment such as `/tx/`, `/address/`, `/account/`, or `/contract/`,
+  or a query key such as `hash`, `address`, or `id`. It never requests the
+  URL. For any other link, such as `/token/ADDRESS`, take the address or hash
+  out and look that up.
 
-Letter case does not matter for addresses or hashes.
+Letter case does not matter for `0x` addresses or for hashes. Keep a `nibi1`
+address in one case, as copied. Mixed case is not a valid address.
 
 ## Link Straight to a Page
 
@@ -45,8 +48,8 @@ https://sai.fun/explore/tx/HASH
 https://sai.fun/explore/block/HEIGHT
 ```
 
-A block opens only through its direct path. In `q`, a plain number is a
-Teller transfer, not a block height.
+A block opens only through its direct path. In `q`, a plain number searches
+Teller transfers, not block heights.
 
 ## Examples
 
@@ -69,13 +72,14 @@ account by its Nibiru address, and the third a block.
   page.
 - **A page loading does not mean the record exists.** A hash that is not
   on mainnet shows "Waiting for this transaction", and an address with no
-  Sai activity shows "No Sai activity yet". Read the page, or query the
-  data with [GraphQL](../references/graphql.md), before telling a user that
-  a transaction or account exists.
+  Sai activity shows "No Sai activity yet". Read the transaction page before
+  telling a user that a hash exists. For an account's trades, you can also
+  query [GraphQL](../references/graphql.md).
 
 ## Related Pages
 
-- [references/graphql.md](../references/graphql.md): the indexed trades and
-  transfers behind these pages.
+- [references/graphql.md](../references/graphql.md): the indexed trades behind
+  these pages. Teller transfers come from Keeper's `teller.search(query:)`
+  field, which that page does not cover.
 - [references/contracts.md](../references/contracts.md): live contract
   state for an address.
