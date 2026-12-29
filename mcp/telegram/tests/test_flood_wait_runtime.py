@@ -11,6 +11,7 @@ from telethon.sessions import StringSession
 from telethon.tl.types import PeerChannel
 
 from telegram_mcp import request_policy, runtime
+from telegram_mcp.session_store import Profile
 from telegram_mcp.tools import chats, groups, messages
 
 
@@ -28,7 +29,7 @@ def test_clients_absorb_short_waits_by_default(monkeypatch):
     monkeypatch.setattr(runtime, "PolicyTelegramClient", fake_client)
     monkeypatch.setattr(runtime, "_build_proxy_for_label", lambda label: (None, None))
 
-    runtime._build_client("session", "default")
+    runtime._build_client(Profile(1, "a" * 32, StringSession().save(), 1), "default")
 
     assert created[0]["flood_sleep_threshold"] == request_policy.CLIENT_FLOOD_SLEEP_THRESHOLD
     assert 0 < request_policy.CLIENT_FLOOD_SLEEP_THRESHOLD <= 10

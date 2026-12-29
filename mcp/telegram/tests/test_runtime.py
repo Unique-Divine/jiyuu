@@ -5,19 +5,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from mcp.server.fastmcp import FastMCP
 from mcp.shared.exceptions import McpError
-from mcp.types import ErrorData, ToolAnnotations
+from mcp.types import ErrorData
+from telethon.crypto.authkey import AuthKey
+from telethon.sessions import StringSession
 from telethon.tl.types import Channel, Chat, PeerUser, User
 
 import main
 from telegram_mcp import runtime
-
-
-def _clear_session_env(monkeypatch):
-    for key in list(runtime.os.environ):
-        if key.startswith("TELEGRAM_SESSION_STRING") or key.startswith("TELEGRAM_SESSION_NAME"):
-            monkeypatch.delenv(key, raising=False)
+from telegram_mcp.session_store import LoginRequired, Profile, State, StoreError
 
 
 class _FakeTelegramClient:
@@ -26,84 +22,49 @@ class _FakeTelegramClient:
         self.kwargs = kwargs
 
 
-def _tool_names(server):
-    return {tool.name for tool in server._tool_manager.list_tools()}
+def _profile(user_id):
+    session = StringSession()
+    session.set_dc(2, "192.0.2.1", 443)
+    session.auth_key = AuthKey(bytes([user_id]) * 256)
+    return Profile(user_id, "a" * 32, session.save(), user_id)
 
 
-def _synthetic_mcp():
-    server = FastMCP("test")
-
-    @server.tool(annotations=ToolAnnotations(title="Read", readOnlyHint=True))
-    def read_tool():
-        return "read"
-
-    @server.tool(annotations=ToolAnnotations(title="Write", destructiveHint=True))
-    def write_tool():
-        return "write"
-
-    return server
-
-
-def test_get_exposed_tools_mode_defaults_to_all(monkeypatch):
-    monkeypatch.delenv("TELEGRAM_EXPOSED_TOOLS", raising=False)
-
-    assert runtime._get_exposed_tools_mode() == "all"
-
-
-def test_apply_exposed_tools_all_keeps_tools():
-    server = _synthetic_mcp()
-
-    removed = runtime._apply_exposed_tools_mode(server, "all")
-
-    assert removed == []
-    assert _tool_names(server) == {"read_tool", "write_tool"}
-
-
-def test_apply_exposed_tools_read_only_removes_non_read_only_tools():
-    server = _synthetic_mcp()
-
-    removed = runtime._apply_exposed_tools_mode(server, "read-only")
-
-    assert removed == ["write_tool"]
-    assert _tool_names(server) == {"read_tool"}
-
-
-def test_get_exposed_tools_mode_rejects_invalid_value(monkeypatch):
-    monkeypatch.setenv("TELEGRAM_EXPOSED_TOOLS", "send-everything")
-
-    with pytest.raises(SystemExit) as excinfo:
-        runtime._get_exposed_tools_mode()
-
-    message = str(excinfo.value)
-    assert "TELEGRAM_EXPOSED_TOOLS" in message
-    assert "all" in message
-    assert "read-only" in message
-
-
-def test_discover_accounts_supports_suffixed_and_default_sessions(monkeypatch):
-    _clear_session_env(monkeypatch)
-    monkeypatch.setenv("TELEGRAM_SESSION_STRING_WORK", "work-session")
-    monkeypatch.setenv("TELEGRAM_SESSION_NAME_PERSONAL", "personal.session")
-    monkeypatch.setenv("TELEGRAM_SESSION_STRING", "default-session")
+@pytest.fixture
+def load_accounts(monkeypatch, tmp_path):
+    """Load fake encrypted profiles into an empty ``runtime.clients``."""
+    profiles = {"default": _profile(1), "work": _profile(2), "copy": _profile(2)}
     monkeypatch.setattr(runtime, "PolicyTelegramClient", _FakeTelegramClient)
-    monkeypatch.setattr(runtime, "StringSession", lambda value: f"StringSession:{value}")
+    monkeypatch.setattr(runtime, "read_profile", lambda _state, label: profiles[label])
+    monkeypatch.setattr(runtime, "clients", {})
+    _clear_proxy_env(monkeypatch)
+    state = State(tmp_path)
 
-    accounts = runtime._discover_accounts()
+    def load(*labels):
+        runtime.load_accounts(state, labels)
+        return runtime.clients
 
-    assert sorted(accounts) == ["default", "personal", "work"]
-    assert isinstance(accounts["work"], _FakeTelegramClient)
-    assert isinstance(accounts["personal"], _FakeTelegramClient)
-    assert isinstance(accounts["default"], _FakeTelegramClient)
-    assert accounts["work"].args[0] == "StringSession:work-session"
-    assert accounts["personal"].args[0] == "personal.session"
-    assert accounts["default"].args[0] == "StringSession:default-session"
+    return load
 
 
-def test_discover_accounts_exits_when_no_sessions_configured(monkeypatch):
-    _clear_session_env(monkeypatch)
+def test_load_accounts_fills_the_shared_dict_in_place(load_accounts):
+    shared = runtime.clients
 
-    with pytest.raises(SystemExit):
-        runtime._discover_accounts()
+    assert load_accounts("default", "work") is shared
+
+    assert list(shared) == ["default", "work"]
+    assert shared["work"].args[1:] == (2, "a" * 32)
+
+
+def test_load_accounts_rejects_one_telegram_user_under_two_names(load_accounts):
+    with pytest.raises(StoreError, match="distinct accounts"):
+        load_accounts("work", "copy")
+    assert runtime.clients == {}
+
+
+def test_load_accounts_reports_a_bad_proxy(load_accounts, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_PROXY_TYPE", "carrier-pigeon")
+    with pytest.raises(StoreError, match="Invalid TELEGRAM_PROXY_TYPE"):
+        load_accounts("default")
 
 
 def _clear_proxy_env(monkeypatch):
@@ -242,20 +203,13 @@ def test_build_proxy_socks_requires_python_socks(monkeypatch):
         runtime._build_proxy_for_label("default")
 
 
-def test_discover_accounts_passes_proxy_kwargs_to_client(monkeypatch):
-    _clear_session_env(monkeypatch)
-    _clear_proxy_env(monkeypatch)
-    monkeypatch.setenv("TELEGRAM_SESSION_STRING", "default-session")
+def test_load_accounts_passes_proxy_kwargs_to_client(load_accounts, monkeypatch):
     monkeypatch.setenv("TELEGRAM_PROXY_TYPE", "mtproxy")
     monkeypatch.setenv("TELEGRAM_PROXY_HOST", "mtproxy.example")
     monkeypatch.setenv("TELEGRAM_PROXY_PORT", "443")
     monkeypatch.setenv("TELEGRAM_PROXY_SECRET", "ee0123456789abcdef")
-    monkeypatch.setattr(runtime, "PolicyTelegramClient", _FakeTelegramClient)
-    monkeypatch.setattr(runtime, "StringSession", lambda value: f"StringSession:{value}")
 
-    accounts = runtime._discover_accounts()
-
-    client = accounts["default"]
+    client = load_accounts("default")["default"]
     assert isinstance(client, _FakeTelegramClient)
     assert client.kwargs["proxy"] == ("mtproxy.example", 443, "ee0123456789abcdef")
     from telethon.network import ConnectionTcpMTProxyRandomizedIntermediate
@@ -263,20 +217,13 @@ def test_discover_accounts_passes_proxy_kwargs_to_client(monkeypatch):
     assert client.kwargs["connection"] is ConnectionTcpMTProxyRandomizedIntermediate
 
 
-def test_discover_accounts_passes_device_identity_kwargs_to_client(monkeypatch):
-    _clear_session_env(monkeypatch)
-    _clear_proxy_env(monkeypatch)
+def test_load_accounts_passes_device_identity_kwargs_to_client(load_accounts, monkeypatch):
     for key in ("TELEGRAM_DEVICE_MODEL", "TELEGRAM_SYSTEM_VERSION", "TELEGRAM_APP_VERSION"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("TELEGRAM_SESSION_STRING", "default-session")
     monkeypatch.setenv("TELEGRAM_DEVICE_MODEL", "Telegram MCP")
     monkeypatch.setenv("TELEGRAM_APP_VERSION", "3.1")
-    monkeypatch.setattr(runtime, "PolicyTelegramClient", _FakeTelegramClient)
-    monkeypatch.setattr(runtime, "StringSession", lambda value: f"StringSession:{value}")
 
-    accounts = runtime._discover_accounts()
-
-    client = accounts["default"]
+    client = load_accounts("default")["default"]
     assert isinstance(client, _FakeTelegramClient)
     assert client.kwargs["device_model"] == "Telegram MCP"
     assert client.kwargs["app_version"] == "3.1"
@@ -378,6 +325,9 @@ async def test_fan_out_without_opt_in_keeps_the_text_format(monkeypatch):
 
 
 class _ConnectivityClient:
+    in_flight = 0
+    last_reply = 0.0
+
     def __init__(self, *, connected=True, authorized=True, ping_error=None):
         self.connected = connected
         self.authorized = authorized
@@ -417,8 +367,39 @@ async def test_ensure_connected_reconnects_disconnected_client(monkeypatch):
 
     await runtime.ensure_connected(client)
 
-    assert client.calls == ["is_connected", "disconnect", "connect", "is_user_authorized"]
+    assert [call for call in client.calls if call != "is_connected"] == [
+        "disconnect",
+        "connect",
+        "is_user_authorized",
+    ]
     assert runtime._last_conn_verified[id(client)] > 0
+
+
+@pytest.mark.asyncio
+async def test_agents_share_one_reconnect(monkeypatch):
+    client = _ConnectivityClient(connected=False)
+    monkeypatch.setattr(runtime, "_last_conn_verified", {})
+
+    await runtime.asyncio.gather(*(runtime.ensure_connected(client) for _ in range(5)))
+
+    assert client.calls.count("connect") == 1
+
+
+@pytest.mark.asyncio
+async def test_slow_check_does_not_cut_off_a_running_upload(monkeypatch):
+    client = _ConnectivityClient(ping_error=TimeoutError())
+    client.in_flight = 1
+    monkeypatch.setattr(runtime, "_last_conn_verified", {})
+    monkeypatch.setattr(runtime, "_BUSY_GRACE", 5.0)
+
+    checking = runtime.asyncio.create_task(runtime.ensure_connected(client))
+    await runtime.asyncio.sleep(0.1)
+    assert not checking.done()
+    # Telegram acknowledges a part of the upload.
+    client.last_reply = runtime.time.time()
+    await runtime.asyncio.wait_for(checking, 3)
+
+    assert "disconnect" not in client.calls
 
 
 @pytest.mark.asyncio
@@ -426,7 +407,7 @@ async def test_reconnect_never_prompts_for_interactive_login(monkeypatch):
     client = _ConnectivityClient(connected=False, authorized=False)
     monkeypatch.setattr(runtime, "_last_conn_verified", {})
 
-    with pytest.raises(RuntimeError, match="Interactive login is disabled"):
+    with pytest.raises(LoginRequired, match="telegram-mcp@latest login"):
         await runtime.ensure_connected(client)
 
     assert "start" not in client.calls
@@ -863,7 +844,6 @@ def test_configure_allowed_roots_from_cli_updates_runtime_and_main_alias(tmp_pat
 def test_main_compatibility_wrappers_are_exported():
     assert main.send_message is not None
     assert main.validate_id is runtime.validate_id
-    assert main.log_file_path.endswith("mcp_errors.log")
 
 
 class _FakeRootsSession:

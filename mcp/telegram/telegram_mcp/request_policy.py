@@ -94,7 +94,31 @@ class PolicyTelegramClient(TelegramClient):
     Telethon reads ``self.flood_sleep_threshold`` in the task that awaits the
     request, so a context variable scopes the override to that task without
     affecting concurrent tool calls on the same client.
+
+    ``in_flight`` and ``last_reply`` let a connection check see that another
+    request, such as an upload, is still being answered.
     """
+
+    in_flight = 0
+    last_reply = 0.0
+
+    async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
+        self.in_flight += 1
+        try:
+            result = await super()._call(sender, request, ordered, flood_sleep_threshold)
+        except errors.RPCError:
+            self._record_reply(sender)
+            raise
+        finally:
+            self.in_flight -= 1
+        self._record_reply(sender)
+        return result
+
+    def _record_reply(self, sender) -> None:
+        # Media downloads can use a sender for another datacenter, which says
+        # nothing about this one.
+        if sender is self._sender:
+            self.last_reply = time.time()
 
     async def __call__(self, request, ordered=False, flood_sleep_threshold=None):
         history = call_history.current()

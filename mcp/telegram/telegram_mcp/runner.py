@@ -7,83 +7,75 @@ try:
 except UnsafeInstallationError as exc:
     raise SystemExit(str(exc)) from None
 
+import asyncio
+from collections.abc import Collection
 from contextlib import AsyncExitStack
 from importlib.resources import files as resource_files
+import os
 from pathlib import Path
+import sys
 from traceback import extract_tb
 
-from telegram_mcp.broker import Broker, listen
+from mcp.server.fastmcp import FastMCP
+import nest_asyncio
+
+from telegram_mcp import call_history, manual_invites, runtime, server_info
 from telegram_mcp.bot_identity import BotIdentity, for_broker
+from telegram_mcp.broker import Broker, listen
 from telegram_mcp.fill import PoolTransport
 from telegram_mcp.http_service import serve_mcp
-from telegram_mcp.session_store import lock_authorization, validate_identity
-
-from telegram_mcp import runtime as _runtime
-from telegram_mcp import call_history, manual_invites, server_info
-from telegram_mcp.runtime import *
+from telegram_mcp.runtime import LOGIN_ERRORS, clients, mcp, warm_dialogs
+from telegram_mcp.session_store import (
+    Profile,
+    State,
+    StoreError,
+    lock_authorization,
+    login_required,
+    validate_identity,
+)
 import telegram_mcp.tools  # noqa: F401 - registers MCP tools via decorators
+from telegram_mcp.tools.events import register_incoming_handlers
 
 
 async def _connect_authorized_client(label, client) -> None:
-    await client.connect()
-    if await client.is_user_authorized():
-        return
-
-    raise RuntimeError(
-        f"Telegram client '{label}' is not authorized. Interactive phone login "
-        "is disabled for the MCP server because it runs over stdio. Generate a "
-        "session string with `uv run session_string_generator.py`, then set "
-        "TELEGRAM_SESSION_STRING or TELEGRAM_SESSION_STRING_<LABEL> in .env. "
-        "For existing file sessions, run the login outside the MCP server first."
-    )
-
-
-def _lock_saved_authorizations(stack: AsyncExitStack, state: State | None) -> None:
-    if state is not None:
-        for profile in _runtime.STORED_PROFILES.values():
-            stack.enter_context(lock_authorization(state, profile.session()))
-    elif os.name == "posix":
-        sessions = []
-        for client in clients.values():
-            session = client.session
-            if session is not None and session.auth_key is not None and session.auth_key.key:
-                sessions.append(session)
-        if sessions:
-            legacy_state = State.discover()
-            for session in sessions:
-                stack.enter_context(lock_authorization(legacy_state, session))
+    try:
+        await client.connect()
+        authorized = await client.is_user_authorized()
+    except LOGIN_ERRORS:
+        authorized = False
+    except OSError as error:
+        raise StoreError(
+            f"Telegram MCP could not reach Telegram ({type(error).__name__}). "
+            "Check the network and any TELEGRAM_PROXY_* settings, then retry."
+        ) from None
+    if not authorized:
+        raise login_required(label)
 
 
-async def _main(*, shared: bool = False) -> None:
-    state = _runtime.STORED_STATE
+async def _main(state: State, profiles: dict[str, Profile]) -> None:
     broker_enabled = os.environ.get("TELEGRAM_BROKER") == "1"
     try:
-        if shared and state is None:
-            raise StoreError("Shared Telegram MCP requires explicitly selected encrypted profiles")
-        user_ids = {profile.user_id for profile in _runtime.STORED_PROFILES.values()}
-        if shared and len(user_ids) != len(_runtime.STORED_PROFILES):
-            raise StoreError("Shared Telegram MCP profiles must identify distinct accounts")
         bot = BotIdentity()
-        if broker_enabled and state is not None:
-            bot = for_broker(state, user_ids)
+        if broker_enabled:
+            bot = for_broker(state, {profile.user_id for profile in profiles.values()})
         async with AsyncExitStack() as stack:
-            _lock_saved_authorizations(stack, state)
+            for profile in profiles.values():
+                stack.enter_context(lock_authorization(state, profile.session()))
             stack.push_async_callback(_disconnect_clients)
-            labels = ", ".join(clients.keys())
+            labels = ", ".join(clients)
             print(f"Starting {len(clients)} Telegram client(s) ({labels})...", file=sys.stderr)
             await asyncio.gather(
                 *(_connect_authorized_client(label, cl) for label, cl in clients.items())
             )
-            if state is not None:
-                for label, profile in _runtime.STORED_PROFILES.items():
-                    validate_identity(await clients[label].get_me(), profile.user_id)
-            if broker_enabled and state is not None:
+            for label, profile in profiles.items():
+                validate_identity(await clients[label].get_me(), profile.user_id)
+            if broker_enabled:
                 photo = resource_files("telegram_mcp").joinpath("sai-chat-photo.jpg").read_bytes()
                 accounts = {
                     str(profile.user_id): PoolTransport(
                         clients[label], state, str(profile.user_id), photo, bot
                     )
-                    for label, profile in _runtime.STORED_PROFILES.items()
+                    for label, profile in profiles.items()
                 }
                 manual_invites.active.update(
                     (id(owner.client), owner) for owner in accounts.values()
@@ -111,28 +103,15 @@ async def _main(*, shared: bool = False) -> None:
                 warm_task = asyncio.create_task(_warm_caches())
                 stack.push_async_callback(_cancel_cache_warm, warm_task)
             print(f"Telegram client(s) started ({labels}). Running MCP server...", file=sys.stderr)
-            if shared and state is not None:
-                await serve_mcp(state, mcp)
-            else:
-                await mcp.run_stdio_async()
+            await serve_mcp(state, mcp, accounts=tuple(clients))
+    except StoreError:
+        raise
     except Exception as error:
-        if isinstance(error, StoreError):
-            print(str(error), file=sys.stderr)
-        elif state is not None:
-            frame = extract_tb(error.__traceback__)[-1]
-            print(
-                f"Stored Telegram session could not start ({type(error).__name__} at "
-                f"{Path(frame.filename).name}:{frame.lineno})",
-                file=sys.stderr,
-            )
-        else:
-            print(f"Error starting client: {error}", file=sys.stderr)
-            if isinstance(error, sqlite3.OperationalError) and "database is locked" in str(error):
-                print(
-                    "Database lock detected. Please ensure no other instances are running.",
-                    file=sys.stderr,
-                )
-        sys.exit(1)
+        frame = extract_tb(error.__traceback__)[-1]
+        raise StoreError(
+            f"Telegram MCP could not start ({type(error).__name__} at "
+            f"{Path(frame.filename).name}:{frame.lineno})"
+        ) from None
 
 
 async def _disconnect_clients() -> None:
@@ -147,7 +126,7 @@ async def _cancel_cache_warm(task: asyncio.Task) -> None:
 def _configure_broker_tools(server: FastMCP) -> None:
     # These tools create groups, add members, or join chats outside the
     # managed journal. Existing messaging, photo, invite-link, and admin
-    # tools remain available under the user's configured exposure mode.
+    # tools remain available.
     for name in (
         "create_group",
         "create_channel",
@@ -159,28 +138,18 @@ def _configure_broker_tools(server: FastMCP) -> None:
             server._tool_manager.remove_tool(name)
 
 
-def main(argv: list[str] | None = None, *, shared: bool = False) -> None:
-    _configure_allowed_roots_from_cli(argv if argv is not None else sys.argv[1:])
-    if not _runtime.STORED_PROFILES:
-        print(
-            "Telegram MCP is using legacy credentials. Run telegram-mcp-migrate --help "
-            "to move them into encrypted profiles.",
-            file=sys.stderr,
-        )
-    _runtime._apply_exposed_tools_mode()
+def main(argv: list[str], state: State, labels: Collection[str]) -> None:
+    """Run the daemon for ``labels`` until a signal or a drain stops it."""
+    runtime._configure_allowed_roots_from_cli(argv)
+    runtime.log_to_file(state)
+    profiles = runtime.load_accounts(state, labels)
+    register_incoming_handlers()
     if os.environ.get("TELEGRAM_BROKER") == "1":
         _configure_broker_tools(mcp)
     # Read the latest release in the background; the first tool result after
     # it lands carries a one-line notice if this version is behind.
     server_info.update_notifier().start()
-    state = _runtime.STORED_STATE
-    server_info.service_socket = state.mcp_socket if shared and state is not None else None
-    call_history.configure(
-        version=server_info.current_identity().version, transport="http" if shared else "stdio"
-    )
+    server_info.service_socket = state.mcp_socket
+    call_history.configure(version=server_info.current_identity().version, transport="http")
     nest_asyncio.apply()
-    asyncio.run(_main(shared=shared))
-
-
-if __name__ == "__main__":
-    main()
+    asyncio.run(_main(state, profiles))
