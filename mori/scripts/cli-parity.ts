@@ -171,6 +171,20 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+// The frozen registry still offers test impact and omits two values its
+// handlers accept: detect_changes scope "symbols" and manage_adr mode "store".
+export function withCurrentEnums(toolList: string): string {
+  return toolList
+    .replace(
+      '"enum":["files","impact","tests"]',
+      '"enum":["files","symbols","impact"]',
+    )
+    .replace(
+      '"enum":["outline","get","update","set_sections","sections"]',
+      '"enum":["outline","get","update","store","set_sections","sections"]',
+    )
+}
+
 export function normalize(text: string, ctx: NormalizeContext): string {
   let out = text
   // Longest first: the side root sits inside the scratch dir.
@@ -1693,9 +1707,8 @@ async function runMcp(
           break requests
         }
         if (!line.trim()) continue
-        // The frozen registry still offers test impact.
         const reply = req.method === "tools/list" && side.label === "c"
-          ? line.replace('"enum":["files","impact","tests"]', '"enum":["files","impact"]')
+          ? withCurrentEnums(line)
           : line
         const parsed = JSON.parse(reply) as {
           id?: number
