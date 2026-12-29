@@ -135,12 +135,13 @@ claude mcp add telegram -- docker exec -i telegram-mcp telegram-mcp
 
 Other MCP clients use command `docker` with arguments
 `exec -i telegram-mcp telegram-mcp`. Do not attach a client with
-`docker compose run`. That starts another container with a second daemon.
+`docker compose run`. That starts another container, which has no daemon.
 
 If you start the container before you log in, it waits. Its log and any client
 that attaches show the login command, and the daemon starts once the login is
 saved. A revoked login does the same, so the container does not keep retrying
-it against Telegram. After any other failure, Docker restarts the container.
+it against Telegram. To try the same login once more, run
+`docker compose restart`. After any other failure, Docker restarts the container.
 
 | Task | Command |
 | --- | --- |
@@ -153,13 +154,14 @@ it against Telegram. After any other failure, Docker restarts the container.
 
 - A login for an account that the running daemon serves restarts the container,
   which ends the login command with exit code 137. The login is already saved.
-- Commands `telegram-mcp stop` and `telegram-mcp restart` inside the container
-  both end it, and Docker starts it again. Use `docker compose stop` to keep it
-  stopped.
+- Inside the container, `telegram-mcp restart` also restarts the container and
+  ends with exit code 137. It kills a daemon that no longer answers.
+  `telegram-mcp stop` refuses, because Docker would start the daemon again.
+- The container does not check for new releases. `mcp_info` shows its version.
 - A restart ends the attached clients. Reconnect them in your MCP client, such
   as with `/mcp` in Claude Code.
-- `docker compose stop` can take 50 seconds, because the daemon lets running
-  calls finish.
+- `docker compose stop` can take up to 50 seconds, because the daemon lets
+  running calls finish.
 
 **The login.** Volume `telegram-mcp_login` holds the encrypted login together
 with its key. Anyone who can read the volume can use the Telegram account. That
@@ -169,7 +171,9 @@ deletes it. The call history and the logs stay in the container and go away with
 it.
 
 **Settings.** Copy file `.env.example` to `.env` for accounts, a proxy, or a
-device name. Then run `docker compose up -d`.
+device name. Put a value that contains `$` in single quotes, such as
+`TELEGRAM_PROXY_PASSWORD='ab$cd'`, or Compose replaces part of it. Then run
+`docker compose up -d`.
 
 **Files.** The file tools see only the container's files. To share a folder,
 mount it at the same path as on the host, because MCP clients send host paths.

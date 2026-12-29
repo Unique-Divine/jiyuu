@@ -61,9 +61,10 @@ Before it reconnects, the check gives other running requests 15 seconds to show
 that the connection works, so a slow check does not cut off an upload.
 
 **Docker.** One container runs one daemon, and clients attach with `docker exec`.
-The container ends when the daemon does, so a daemon that a client starts there
-cannot outlive it. Without a usable login the container waits for a new one
-instead of restarting, which would retry the old login against Telegram. The
+Only the container's main process, `docker/serve.py`, starts the daemon. Clients
+wait for the socket or report why the daemon did not start. The daemon exits with
+status 77 when it needs a login. The container then waits for a new one instead
+of restarting, which would retry the old login against Telegram. The
 volume holds only the encrypted login. A socket in the volume would lead another
 container to a process ID that is not valid there.
 
