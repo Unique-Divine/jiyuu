@@ -15,6 +15,7 @@ import time
 from telethon import events as _events
 from telethon import utils
 
+from sanitize import sanitize_name
 from telegram_mcp.inbox import Inbox, record
 from telegram_mcp.runtime import *  # mcp, clients, ToolAnnotations, log_and_format_error
 
@@ -33,7 +34,7 @@ async def _on_new_incoming(account: str, event) -> None:
             account,
             event.chat_id,
             event.message.id,
-            utils.get_display_name(sender) or str(event.chat_id),
+            sanitize_name(utils.get_display_name(sender)) or str(event.chat_id),
             getattr(sender, "username", None),
         )
     except Exception:
