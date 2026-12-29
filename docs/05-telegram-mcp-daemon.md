@@ -51,6 +51,13 @@ Telegram account.
 Before it reconnects, the check gives other running requests 15 seconds to show
 that the connection works, so a slow check does not cut off an upload.
 
+**Docker.** One container runs one daemon, and clients attach with `docker exec`.
+The container ends when the daemon does, so a daemon that a client starts there
+cannot outlive it. Without a usable login the container waits for a new one
+instead of restarting, which would retry the old login against Telegram. The
+volume holds only the encrypted login. A socket in the volume would lead another
+container to a process ID that is not valid there.
+
 ## Consequences
 
 The accounts, proxy, and device settings belong to the daemon. They come from
