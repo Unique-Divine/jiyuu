@@ -618,6 +618,103 @@ pub(super) fn signature(
     (!output.is_empty()).then_some(output)
 }
 
+fn rust_unicode_escape(bytes: &[u8], offset: &mut usize) -> Option<u32> {
+    if *bytes.get(*offset)? != b'{' {
+        return None;
+    }
+    *offset += 1;
+    let mut digits = 0;
+    let mut scalar = 0;
+    loop {
+        let byte = *bytes.get(*offset)?;
+        *offset += 1;
+        match byte {
+            b'}' => return (digits != 0).then_some(scalar),
+            b'_' if digits != 0 => {}
+            _ if digits < 6 => {
+                scalar = scalar * 16 + char::from(byte).to_digit(16)?;
+                digits += 1;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn decode_rust_string(bytes: &mut [u8]) -> Option<usize> {
+    let mut input = 0;
+    let mut output = 0;
+    while let Some(&byte) = bytes.get(input) {
+        input += 1;
+        match byte {
+            0 => return None,
+            b'\r' if bytes.get(input) == Some(&b'\n') => continue,
+            b'\\' => {}
+            _ => {
+                bytes[output] = byte;
+                output += 1;
+                continue;
+            }
+        }
+        let escape = *bytes.get(input)?;
+        input += 1;
+        let scalar = match escape {
+            b'n' => u32::from(b'\n'),
+            b'r' => u32::from(b'\r'),
+            b't' => u32::from(b'\t'),
+            b'\\' | b'"' | b'\'' => u32::from(escape),
+            b'x' => {
+                let first = char::from(*bytes.get(input)?).to_digit(16)?;
+                let second = char::from(*bytes.get(input + 1)?).to_digit(16)?;
+                input += 2;
+                let scalar = first * 16 + second;
+                if scalar >= 128 {
+                    return None;
+                }
+                scalar
+            }
+            b'u' => rust_unicode_escape(bytes, &mut input)?,
+            b'\n' | b'\r'
+                if escape == b'\n' || bytes.get(input) == Some(&b'\n') =>
+            {
+                while matches!(
+                    bytes.get(input),
+                    Some(b' ' | b'\t' | b'\n' | b'\r')
+                ) {
+                    input += 1;
+                }
+                continue;
+            }
+            _ => return None,
+        };
+        // A NUL cannot reach the C signature reader without truncating the document.
+        let scalar = char::from_u32(scalar).filter(|&value| value != '\0')?;
+        let mut encoded = [0; 4];
+        let text = scalar.encode_utf8(&mut encoded).as_bytes();
+        bytes[output..output + text.len()].copy_from_slice(text);
+        output += text.len();
+    }
+    Some(output)
+}
+
+/// Decode the contents of a cooked Rust string literal in place for GraphQL.
+///
+/// # Safety
+/// The buffer must be writable and exclusive for `len + 1` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_graphql_decode_rust_string(
+    buffer: *mut std::ffi::c_char,
+    len: usize,
+) -> bool {
+    // SAFETY: C lends an arena allocation including room for the trailing NUL.
+    let bytes =
+        unsafe { std::slice::from_raw_parts_mut(buffer.cast::<u8>(), len + 1) };
+    let Some(end) = decode_rust_string(&mut bytes[..len]) else {
+        return false;
+    };
+    bytes[end] = 0;
+    true
+}
+
 #[cfg(test)]
 #[path = "graphql_document_tests.rs"]
 mod tests;

@@ -17,6 +17,7 @@ import {
   reapDaemons,
   runParity,
   sideEnv,
+  withCurrentEnums,
   withoutJsonWhitespace,
   type Invocation,
 } from "./cli-parity"
@@ -653,6 +654,31 @@ describe("withoutJsonWhitespace", () => {
   test("leaves text that is not JSON alone", () => {
     expect(withoutJsonWhitespace('{ "a" : 1 }\n')).toBe('{"a":1}')
     expect(withoutJsonWhitespace("{ a: 1 }\n")).toBe("{ a: 1 }\n")
+  })
+})
+
+describe("withCurrentEnums", () => {
+  test("updates the scope and mode enums and touches no other enum", () => {
+    const enums = (scope: string[], mode: string[]) =>
+      JSON.stringify([
+        { enum: scope },
+        { enum: mode },
+        { enum: ["files", "impact"] },
+      ])
+    const adr = ["outline", "get", "update"]
+    expect(
+      withCurrentEnums(
+        enums(
+          ["files", "impact", "tests"],
+          [...adr, "set_sections", "sections"],
+        ),
+      ),
+    ).toBe(
+      enums(
+        ["files", "symbols", "impact"],
+        [...adr, "store", "set_sections", "sections"],
+      ),
+    )
   })
 })
 

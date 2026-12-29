@@ -32,7 +32,7 @@ mod paths;
 pub(crate) mod scalar_tests;
 
 use ordered_count::OrderedCount;
-use predicates::{Bindings, Expr};
+use predicates::{Bindings, Expr, MAX_DEPTH};
 use rows::Query;
 use with_clause::{ReturnGroups, WithPlan, WithRows};
 
@@ -96,9 +96,9 @@ impl ParseError {
     pub(crate) fn diagnostic(&self) -> Option<Cow<'static, str>> {
         match self {
             Self::Unsupported => None,
-            Self::Depth => {
-                Some("expression nested deeper than 256 levels".into())
-            }
+            Self::Depth => Some(
+                format!("expression nested deeper than {MAX_DEPTH} levels").into()
+            ),
             Self::UnexpectedOperator(offset) => {
                 Some(format!("unexpected operator at pos {offset}").into())
             }
