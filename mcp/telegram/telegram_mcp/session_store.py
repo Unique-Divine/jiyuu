@@ -26,6 +26,8 @@ from telethon.sessions.abstract import Session
 
 MAX_PROFILE_BYTES = 4096
 CUSTODY_ID = 8274304175
+LOGIN_REQUIRED_EXIT = 77
+"""The exit status when the user has to log in. A restart can't help before that."""
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 
 

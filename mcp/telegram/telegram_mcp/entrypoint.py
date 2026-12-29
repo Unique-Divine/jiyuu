@@ -11,8 +11,10 @@ from .install_guard import UnsafeInstallationError, assert_safe_distribution
 from .migrate import inherited_settings, migrate_inherited
 from .migration_sources import SESSION_KEY, STORED
 from .session_store import (
+    LOGIN_REQUIRED_EXIT,
     RETRY_LATER_EXIT,
     AuthorizationInUse,
+    LoginRequired,
     ProfileMissing,
     State,
     StoreError,
@@ -72,13 +74,17 @@ async def doctor() -> int:
     return 0
 
 
+MAX_FLOOD_WAIT = 7 * 24 * 60 * 60
+
+
 def _respect_flood_wait(state: State) -> None:
     """Do not ask Telegram again too early, however often something starts the daemon."""
     try:
         left = float(state.flood_wait.read_text()) - time.time()
     except (OSError, ValueError):
         return
-    if left > 0:
+    # No real wait is this long, so the clock or the file was wrong.
+    if 0 < left < MAX_FLOOD_WAIT:
         raise TelegramUnavailable("FloodWaitError", math.ceil(left))
     state.flood_wait.unlink(missing_ok=True)
 
@@ -169,6 +175,9 @@ def main() -> None:
             from .client import run_client
 
             run_client()
+    except LoginRequired as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(LOGIN_REQUIRED_EXIT) from None
     except TelegramUnavailable as error:
         print(error, file=sys.stderr)
         raise SystemExit(RETRY_LATER_EXIT) from None

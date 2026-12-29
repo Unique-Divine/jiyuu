@@ -22,7 +22,7 @@ import pytest
 from telegram_mcp import daemon
 from telegram_mcp.http_service import serve_mcp
 from telegram_mcp.server_info import current_identity
-from telegram_mcp.session_store import RETRY_LATER_EXIT, State, StoreError
+from telegram_mcp.session_store import LOGIN_REQUIRED_EXIT, RETRY_LATER_EXIT, State, StoreError
 
 
 class Client(ClientSession):
@@ -268,6 +268,39 @@ async def test_a_flood_wait_at_start_is_not_a_lost_login_and_is_waited_out(machi
 
 
 @pytest.mark.asyncio
+async def test_stop_and_a_wrong_time_end_a_flood_wait(machine):
+    wait = machine.run / "flood-wait"
+    assert machine.command("stop").returncode == 0
+    wait.write_text(str(time.time() + 3600))
+    assert "Telegram asks for a wait" in await refusal(machine)
+    assert machine.command("stop").returncode == 0
+    assert not wait.exists()
+    for wrong in ("inf", str(time.time() + 1e9)):
+        wait.write_text(wrong)
+        assert (await one_info(machine))["servicePid"]
+        assert machine.command("stop").returncode == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["revoked", "missing"])
+async def test_a_unit_without_a_login_stays_down_until_the_login_is_back(machine, problem):
+    assert machine.command("service", "install").returncode == 0
+    unit = (machine.home / ".config/systemd/user/telegram-mcp.service").read_text()
+    assert f"RestartPreventExitStatus={RETRY_LATER_EXIT} {LOGIN_REQUIRED_EXIT}\n" in unit
+    machine.install_unit()
+    profile = machine.home / "profiles" / "default"
+    if problem == "revoked":
+        (machine.home / "revoked").touch()
+    else:
+        profile.unlink()
+    assert "Ask the user to run this in a terminal" in await refusal(machine)
+    assert machine.command("serve").returncode == LOGIN_REQUIRED_EXIT
+    machine.add_profile("default", 123)
+    (machine.home / "revoked").unlink(missing_ok=True)
+    assert (await one_info(machine))["servicePid"]
+
+
+@pytest.mark.asyncio
 async def test_an_outage_at_start_is_not_a_lost_login(machine):
     (machine.home / "outage").touch()
     error = await refusal(machine)
@@ -431,6 +464,41 @@ async def test_another_supervisors_daemon_is_not_replaced(machine, supervisor):
     assert "Started by another service manager" in machine.command("status").stdout
     assert process.poll() is None
     assert machine.pids("connects") == [str(process.pid)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["returns", "handed over"])
+async def test_clients_wait_for_a_service_that_restarts_its_daemon(machine, then):
+    service = {"INVOCATION_ID": "other", "TELEGRAM_BROKER": "1"}
+    process = machine.serve(**service)
+    async with connect(machine) as client:
+        await info(client)
+        process.terminate()
+        await asyncio.to_thread(process.wait)
+        waiting = asyncio.create_task(info(client))
+        await asyncio.sleep(2)
+        assert machine.pids("connects") == [str(process.pid)]
+        if then == "returns":
+            process = machine.serve(**service)
+            assert (await waiting)["servicePid"] == process.pid
+            assert (machine.run / "broker-v1.sock").is_socket()
+        else:
+            stopped = await asyncio.to_thread(machine.command, "stop")
+            assert stopped.returncode == 0, stopped.stderr
+            assert (await waiting)["servicePid"] != process.pid
+            assert "Started by an MCP client" in machine.command("status").stdout
+
+
+@pytest.mark.asyncio
+async def test_a_service_that_does_not_return_is_explained(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOKU_HOME", str(tmp_path / "b"))
+    monkeypatch.setattr(daemon, "find_unit", lambda state: None)
+    monkeypatch.setattr(daemon, "_start_detached", lambda *args: pytest.fail("started a daemon"))
+    state = State.discover()
+    record = {"version": "3.2.0", "pid": 1, "accounts": ["default"], "connectionSettings": []}
+    state.last_daemon.write_text(json.dumps({**record, "invocationId": "other"}))
+    with pytest.raises(StoreError, match="start it there.* run this once in a terminal: .* stop"):
+        await daemon.connect_or_start(state, time.monotonic() + 1)
 
 
 @pytest.mark.asyncio

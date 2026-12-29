@@ -22,9 +22,11 @@ the daemon over a private Unix socket, and starts the daemon if none is running.
 plaintext login, the first start imports it into the encrypted store. A missing
 or revoked login reaches the agent as an error with the `login` command to run.
 The daemon calls a login revoked only if Telegram says so. If Telegram asks for a
-wait or is unavailable, `serve` exits with status 75, which systemd does not
-restart. File `run/flood-wait` keeps the end of the wait, and a daemon started
-before then exits without contacting Telegram.
+wait or is unavailable, `serve` exits with status 75. Without a usable login it
+exits with status 77. The installed unit does not restart after either, and the
+next client starts it. File `run/flood-wait` keeps the end of the wait, and a
+daemon started before then exits without contacting Telegram. Command `stop`
+deletes the file.
 
 **Accounts.** The daemon can load several accounts. A tool call can name one in
 `account`, and it never runs with another. Without `account`, the call uses the
@@ -49,7 +51,9 @@ newer client sends `POST /drain`. An idle daemon refuses new requests and exits.
 A daemon with a running tool call declines, because waiting would hold up every
 other agent. The client then uses it as it is, and a later client asks again.
 Clients never downgrade a daemon. They do not replace one that another service
-manager runs, or one with proxy or device settings that they lack.
+manager runs, or one with proxy or device settings that they lack. While another
+service manager restarts its daemon, clients wait for it instead of starting
+their own. Command `stop` in that time hands the daemon over to the clients.
 
 **Stopping.** On a signal, the daemon waits up to 30 seconds for running calls.
 Commands `stop` and `restart` kill it only after it fails to answer `/health`
