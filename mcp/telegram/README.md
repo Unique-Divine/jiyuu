@@ -187,8 +187,9 @@ uvx uniquedivine-telegram-mcp@latest login --profile work
 ```
 
 Then set `TELEGRAM_STORED_ACCOUNTS=work,personal` for the daemon. The daemon
-takes it from the client that starts it, or from the systemd unit. Without it,
-the daemon uses account `default`. A client that asks for other accounts than
+takes it from the client that starts it, or from the systemd unit. If that
+client does not set it, the daemon uses the accounts of the previous daemon.
+After command `stop`, or if there was none, it uses account `default`. A client that asks for other accounts than
 the running daemon serves gets an error with the command that changes them.
 
 An agent keeps the accounts it connected with. If the daemon is replaced by one
@@ -210,9 +211,10 @@ of the client that starts it. It keeps settings `TELEGRAM_PROXY_*`,
 `TELEGRAM_DEVICE_MODEL`, `TELEGRAM_SYSTEM_VERSION`, `TELEGRAM_APP_VERSION`, the
 standard HTTP proxy and certificate variables, and `JIYUU_MCP_NO_UPDATE_CHECK`.
 Any client can be the first, so give all clients the same settings, or install
-the systemd unit and set them there. A connected client that lacks the proxy or
-device settings of a daemon that stopped reports an error instead of starting
-one without them.
+the systemd unit and set them there. After a daemon with proxy or device
+settings ends, a client that lacks them reports an error instead of starting one
+without them. If you no longer need the settings, run command `stop` and
+reconnect Telegram MCP in the agent.
 
 For file tools, configure MCP roots in the client. To give the daemon fallback
 roots, run it yourself with `telegram-mcp serve /path/to/root`.

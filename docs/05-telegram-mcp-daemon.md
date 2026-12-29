@@ -52,6 +52,16 @@ client remembers the daemon's accounts. It starts a replacement with the same
 ones, and sends nothing to a daemon that serves others, because an agent that
 chose a chat in one account must not continue in another.
 
+**Replacing a daemon that can't answer.** At startup, the daemon writes what
+`/health` reports to the private file `run/daemon.json`: its version, PID,
+accounts, and the names of its connection settings, never their values. After a
+crash or a hang, clients and `restart` read the file, so that the replacement
+keeps the accounts and does not connect without the proxy. Command `stop` deletes
+it. Both commands hold `mcp-start.lock`, so a waiting agent cannot start the old
+accounts again in between. They signal the PID that the kernel reports for the
+socket. If the socket's queue is full, they use the PID in the file after
+checking that this process has the daemon's lock file open.
+
 **Waiting for messages.** Each agent session has its own inbox. An agent that
 reads a new message does not take it from another agent. Chats are kept per
 Telegram account.
