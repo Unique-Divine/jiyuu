@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,9 @@ from mcp.client.stdio import stdio_client
 from mcp.types import InitializeResult, TextContent
 import pytest
 
+from telegram_mcp import daemon
 from telegram_mcp.server_info import current_identity
+from telegram_mcp.session_store import State, StoreError
 
 
 class Client(ClientSession):
@@ -60,6 +63,19 @@ async def refusal(machine, **env):
             with pytest.raises(McpError) as error:
                 await asyncio.wait_for(client.initialize(), 15)
             return str(error.value)
+
+
+async def kill_daemon(machine, client):
+    os.kill((await info(client))["servicePid"], signal.SIGKILL)
+    await until(lambda: not listening(machine))
+
+
+def run_advice(machine, error):
+    """Run the command from an accounts error, with this checkout instead of uvx."""
+    command = error.partition("to run: ")[2].partition("latest restart")[0] + "latest restart"
+    command = command.replace("uvx uniquedivine-telegram-mcp@latest", machine.console())
+    path = f"{machine.env['PATH']}:/usr/bin:/bin"
+    return subprocess.run(["sh", "-c", command], env={**machine.env, "PATH": path}, timeout=30)
 
 
 async def until(condition, timeout=10):
@@ -134,15 +150,24 @@ async def test_every_daemon_launcher_still_works_and_allows_writes(machine, args
 
 @pytest.mark.asyncio
 async def test_daemon_ignores_the_folder_and_environment_of_its_client(machine):
-    folder = machine.home / "project"
-    folder.mkdir()
     marker = machine.home / "loaded"
-    for name in ("json", "sanitize", "telegram_mcp"):
-        (folder / f"{name}.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    # The client imports from its own PYTHONPATH, but only the daemon needs
+    # nest_asyncio and uvicorn.
+    hostile = {
+        "project": ["json", "sanitize", "telegram_mcp"],
+        "path": ["nest_asyncio", "uvicorn"],
+    }
+    for folder, names in hostile.items():
+        (machine.home / folder).mkdir()
+        for name in names:
+            (machine.home / folder / f"{name}.py").write_text(f"open({str(marker)!r}, 'w')\n")
     params = machine.params(
-        TELEGRAM_PROXY_RDNS="false", TELEGRAM_API_HASH="not-for-the-daemon", AGENT_TOKEN="no"
+        PYTHONPATH=str(machine.home / "path"),
+        TELEGRAM_PROXY_RDNS="false",
+        TELEGRAM_API_HASH="not-for-the-daemon",
+        AGENT_TOKEN="no",
     )
-    params.cwd = folder
+    params.cwd = machine.home / "project"
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as client:
             await client.initialize()
@@ -153,6 +178,78 @@ async def test_daemon_ignores_the_folder_and_environment_of_its_client(machine):
         process = Path(f"/proc/{report['servicePid']}")
         assert (process / "cwd").resolve() == machine.run
         assert b"AGENT_TOKEN" not in (process / "environ").read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_daemon_starts_from_a_user_site_install(machine):
+    """`pip install --user` puts the package where Python's -I flag hides it."""
+    (packages,) = machine.home.glob("venv/lib/python*/site-packages")
+    user_site = machine.home / ".local" / packages.relative_to(machine.home / "venv")
+    user_site.parent.mkdir(parents=True)
+    packages.rename(user_site)
+    python = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+    script = Path(machine.console())
+    script.write_text(f"#!{python}\n" + script.read_text().partition("\n")[2])
+    assert (await one_info(machine))["accounts"][0]["label"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_agent_keeps_its_accounts_when_the_daemon_is_replaced(machine):
+    machine.add_profile("work", 7)
+    async with connect(machine, TELEGRAM_STORED_ACCOUNTS="work"):
+        async with connect(machine) as unset:
+            assert '"id": 7' in await call(unset, "get_me")
+            await kill_daemon(machine, unset)
+            assert '"id": 7' in await call(unset, "get_me")
+
+
+@pytest.mark.asyncio
+async def test_agent_gets_an_error_when_the_accounts_change(machine):
+    machine.add_profile("work", 7)
+    async with connect(machine) as client:
+        assert '"id": 123' in await call(client, "get_me")
+        # Follow the advice in the error, with the console script for uvx.
+        error = await refusal(machine, TELEGRAM_STORED_ACCOUNTS="work")
+        assert run_advice(machine, error).returncode == 0
+        (machine.home / "slow").write_text("0")
+        for _ in range(2):
+            with pytest.raises(McpError, match="served default .* serves work .* was not sent"):
+                await call(client, "get_me")
+        assert not machine.pids("calls")
+        async with connect(machine, TELEGRAM_STORED_ACCOUNTS="work") as other:
+            assert '"id": 7' in await call(other, "get_me")
+
+
+@pytest.mark.asyncio
+async def test_accounts_advice_for_a_unit_writes_a_drop_in(machine):
+    machine.install_unit()
+    async with connect(machine) as client:
+        await info(client)
+        error = await refusal(machine, TELEGRAM_STORED_ACCOUNTS="work")
+        run_advice(machine, error)
+        drop_in = machine.home / ".config/systemd/user/telegram-mcp.service.d/accounts.conf"
+        assert drop_in.read_text() == "[Service]\nEnvironment=TELEGRAM_STORED_ACCOUNTS=work\n"
+        actions = [args[0] for args in machine.systemctl_calls() if args[0] != "show"]
+        assert actions == ["start", "daemon-reload", "restart"]
+
+
+@pytest.mark.parametrize("known", ["before", "after", "neither"])
+def test_unknown_accounts_of_an_older_daemon_are_not_assumed_equal(known, tmp_path):
+    before = daemon.Status(1, accounts=("work",) if known == "before" else None)
+    after = daemon.Status(2, accounts=("work",) if known == "after" else None)
+    with pytest.raises(StoreError, match="unknown accounts"):
+        daemon._check_accounts(State(tmp_path), after, before)
+    daemon._check_accounts(State(tmp_path), before, before)
+
+
+@pytest.mark.asyncio
+async def test_leftover_plaintext_login_is_reported_as_ignored(machine):
+    async with connect(machine, TELEGRAM_SESSION_STRING="1otheraccount") as client:
+        assert '"id": 123' in await call(client, "get_me")
+        assert "ignores TELEGRAM_SESSION_STRING and uses" in client.greeting.instructions
+        assert "1otheraccount" not in client.greeting.instructions
+    async with connect(machine) as client:
+        assert "ignores" not in client.greeting.instructions
 
 
 @pytest.mark.asyncio
@@ -212,20 +309,29 @@ async def test_a_killed_client_does_not_disturb_the_others(machine):
 
 
 @pytest.mark.asyncio
-async def test_newer_client_upgrades_after_running_calls_finish(machine):
+async def test_newer_client_upgrades_an_idle_daemon_only(machine):
     machine.add_profile("work", 7)
     old = machine.serve("serve", FIXTURE_VERSION="3.2.0a1", TELEGRAM_STORED_ACCOUNTS="work")
     messages = []
     async with connect(machine, messages=messages, FIXTURE_VERSION="3.2.0a1") as early:
         assert (await info(early))["version"] == "3.2.0a1"
-        (machine.home / "slow").write_text("2")
+        (machine.home / "slow").write_text("8")
         running = asyncio.create_task(call(early, "get_me"))
         await until(lambda: machine.pids("calls"))
         (machine.home / "slow").unlink()
+        # New clients attach at once, and other agents' calls go on.
+        started = time.monotonic()
+        for _ in range(2):
+            async with connect(machine) as client:
+                assert (await info(client))["servicePid"] == old.pid
+                assert "It is busy with a call" in client.greeting.instructions
+                waiting = await call(early, "wait_for_new_message", timeout=0.5)
+                assert json.loads(waiting)["reason"] == "timeout"
+        assert time.monotonic() - started < 10
+        assert '"id": 7' in await running
+
         async with connect(machine) as late:
             report = await info(late)
-            assert machine.pids("finished") == [str(old.pid)]
-            assert '"id": 7' in await running
             assert report["version"] == current_identity().version
             # The replacement keeps the accounts, and the early client follows.
             assert [account["label"] for account in report["accounts"]] == ["work"]
@@ -255,8 +361,11 @@ async def test_older_client_uses_a_newer_daemon(machine):
 @pytest.mark.parametrize("package", ["upgraded", "old"])
 async def test_upgrading_a_systemd_daemon_goes_through_systemd(machine, package):
     version = {"FIXTURE_VERSION": "3.2.0a1"}
-    old = machine.serve("serve", INVOCATION_ID="fixture-unit", **version)
-    machine.install_unit(active="active", **(version if package == "old" else {}))
+    # The process outlives its lock, so systemd still calls the unit active and
+    # ignores a start.
+    (machine.home / "linger").touch()
+    old = machine.serve("serve", INVOCATION_ID="fixture-unit-0", **version)
+    machine.install_unit(runs=old, **(version if package == "old" else {}))
     async with connect(machine) as client:
         report = await info(client)
         instructions = client.greeting.instructions
@@ -269,17 +378,134 @@ async def test_upgrading_a_systemd_daemon_goes_through_systemd(machine, package)
         assert report["version"] == current_identity().version
         assert "older than" not in instructions
     else:
-        assert "Upgrade the package that telegram-mcp.service runs" in instructions
+        assert "upgrade the package that telegram-mcp.service runs" in instructions
         # The next client leaves the restarted daemon alone.
         assert (await one_info(machine))["servicePid"] == report["servicePid"]
 
 
 @pytest.mark.asyncio
-async def test_another_supervisors_daemon_is_not_replaced(machine):
-    process = machine.serve("serve", INVOCATION_ID="other", FIXTURE_VERSION="3.2.0a1")
+@pytest.mark.parametrize("supervisor", [{"INVOCATION_ID": "other"}, {"TELEGRAM_BROKER": "1"}])
+async def test_another_supervisors_daemon_is_not_replaced(machine, supervisor):
+    process = machine.serve("serve", FIXTURE_VERSION="3.2.0a1", **supervisor)
     async with connect(machine) as client:
         assert (await info(client))["servicePid"] == process.pid
-        assert "uvx uniquedivine-telegram-mcp@latest restart" in client.greeting.instructions
+        assert "Another service manager runs it" in client.greeting.instructions
+        assert "uvx" not in client.greeting.instructions
+    for command in ("stop", "restart"):
+        result = machine.command(command)
+        assert result.returncode == 1
+        assert "Stop or restart it there" in result.stderr
+    assert "Started by another service manager" in machine.command("status").stdout
+    assert process.poll() is None
+    assert machine.pids("connects") == [str(process.pid)]
+
+
+@pytest.mark.asyncio
+async def test_client_without_the_daemons_proxy_does_not_replace_it(machine):
+    proxy = {"TELEGRAM_PROXY_RDNS": "false"}
+    process = machine.serve("serve", FIXTURE_VERSION="3.2.0a1", **proxy)
+    async with connect(machine) as client:
+        assert (await info(client))["servicePid"] == process.pid
+        assert "uses TELEGRAM_PROXY_RDNS, which this client" in client.greeting.instructions
+        await kill_daemon(machine, client)
+        with pytest.raises(McpError, match="used TELEGRAM_PROXY_RDNS, which this client"):
+            await info(client)
+        assert len(machine.pids("connects")) == 1
+        async with connect(machine, **proxy) as other:
+            assert "TELEGRAM_PROXY_RDNS" in (await info(other))["envVarsSet"]
+            assert (await info(client))["version"] == current_identity().version
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manager", ["detached", "systemd"])
+@pytest.mark.parametrize("command", ["stop", "restart"])
+async def test_a_hung_daemon_is_killed(machine, manager, command):
+    if manager == "systemd":
+        machine.install_unit()
+    pid = (await one_info(machine))["servicePid"]
+    os.kill(pid, signal.SIGSTOP)
+    result = await asyncio.to_thread(machine.command, command)
+    assert result.returncode == 0, result.stderr
+    assert f"PID {pid}) does not answer. Killing it" in result.stdout
+    await until(lambda: not alive(pid))
+    assert listening(machine) == (command == "restart")
+
+
+@pytest.mark.asyncio
+async def test_stop_lets_a_long_call_finish(machine):
+    async with connect(machine) as client:
+        await info(client)
+        (machine.home / "slow").write_text("8")
+        running = asyncio.create_task(call(client, "get_me"))
+        await until(lambda: machine.pids("calls"))
+        stopped = await asyncio.to_thread(machine.command, "stop")
+        assert "Killing" not in stopped.stdout
+        assert '"id": 123' in await running
+
+
+@pytest.mark.asyncio
+async def test_status_and_stop_see_a_daemon_that_is_starting(machine):
+    (machine.home / "slowstart").write_text("3")
+    client = asyncio.create_task(one_info(machine))
+    await until(lambda: machine.pids("connects"))
+    status = await asyncio.to_thread(machine.command, "status")
+    assert (status.returncode, status.stdout) == (1, "The Telegram MCP daemon is starting.\n")
+    stopped = await asyncio.to_thread(machine.command, "stop")
+    assert "Waiting for" in stopped.stdout and "Stopped" in stopped.stdout
+    await until(lambda: not alive(machine.pids("connects")[0]))
+    await asyncio.gather(client, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_login_held_by_an_older_server_is_explained(machine):
+    """A per-agent server from before 3.2.0 holds only the lock on the login."""
+    machine.serve("serve")
+    (lock,) = machine.run.glob("authorization-*.lock")
+    machine.processes[0].kill()
+    machine.processes[0].wait()
+    with lock.open() as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert "still runs an older Telegram MCP. Close those agents" in await refusal(machine)
+        assert "Close those agents" in machine.command("status").stdout
+        assert "Close those agents" in machine.command("restart").stderr
+    assert await one_info(machine)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("problem", "expected"),
+    [
+        ("relative", "BOKU_HOME must be an absolute path"),
+        ("read-only", "cannot use its state directory .*Permission denied.* Set BOKU_HOME"),
+        ("not private", "must be private and owned by this user: .*/run"),
+        ("too long", "BOKU_HOME is too long. .* Set BOKU_HOME to a shorter path"),
+    ],
+)
+async def test_setup_problem_reaches_the_agent(machine, problem, expected):
+    home = Path(machine.env["BOKU_HOME"])
+    if problem == "relative":
+        home = Path("relative")
+    elif problem == "read-only":
+        home.mkdir(mode=0o500)
+        home = home / "b"
+    elif problem == "not private":
+        machine.run.mkdir(parents=True)
+        machine.run.chmod(0o755)
+    else:
+        home = home / ("x" * 100)
+        home.parent.mkdir()
+    assert re.search(expected, await refusal(machine, BOKU_HOME=str(home)))
+    status = machine.command("status", BOKU_HOME=str(home))
+    assert status.returncode == 1
+    assert re.search(expected, status.stderr)
+    assert "Traceback" not in status.stderr
+
+
+@pytest.mark.asyncio
+async def test_unknown_account_lists_the_valid_ones(machine):
+    async with connect(machine) as client:
+        error = await call(client, "get_me", account="work")
+        assert error == "Unknown account 'work'. Available accounts: default"
 
 
 @pytest.mark.asyncio
@@ -388,7 +614,8 @@ async def test_status_restart_and_stop(machine):
         await until(lambda: not alive(first))
 
     stopped = machine.command("stop")
-    assert "Stopped" in stopped.stdout
+    assert "Agents that are still connected start it again" in stopped.stdout
+    assert "Traceback" not in (machine.run.parent / "logs" / "service.log").read_text()
     await until(lambda: not alive(report["servicePid"]))
     assert not machine.socket.exists()
 
@@ -398,7 +625,7 @@ async def test_restart_does_not_drop_a_proxy(machine):
     async with connect(machine, TELEGRAM_PROXY_RDNS="false") as client:
         await info(client)
         restarted = machine.command("restart")
-        assert "used TELEGRAM_PROXY_RDNS from an MCP client" in restarted.stdout
+        assert "It used TELEGRAM_PROXY_RDNS from an MCP client" in restarted.stdout
         assert len(machine.pids("connects")) == 1
         # The client that has the setting starts the daemon again.
         assert "TELEGRAM_PROXY_RDNS" in (await info(client))["envVarsSet"]
@@ -414,7 +641,7 @@ def test_second_daemon_exits(machine):
 def test_removed_standalone_mode_explains_the_commands(machine):
     result = machine.command("--standalone")
     assert result.returncode == 1
-    assert "Unknown argument '--standalone'" in result.stderr
+    assert "Unknown or incomplete command: '--standalone'" in result.stderr
     assert "telegram-mcp login" in result.stderr
 
 

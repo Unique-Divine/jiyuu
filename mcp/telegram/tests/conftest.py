@@ -40,8 +40,11 @@ def _clear_request_cooldowns():
 # environment on purpose. FIXTURE_VERSION works for a process started directly.
 FAKE_TELEGRAM = """
 import asyncio
+import atexit
 import os
 from pathlib import Path
+import sys
+import time
 
 from telethon import TelegramClient
 from telethon.crypto.authkey import AuthKey
@@ -51,12 +54,21 @@ from telegram_mcp import server_info, session_store
 
 home = Path(os.environ["HOME"])
 
+def linger():
+    if "serve" in sys.argv and (home / "linger").exists():
+        time.sleep(1.5)
+
+# Runs last, so the daemon process outlives its locks and its socket.
+atexit.register(linger)
+
 def note(name):
     with (home / name).open("a") as log:
         print(os.getpid(), file=log)
 
 async def connect(self):
     note("connects")
+    if (home / "slowstart").exists():
+        await asyncio.sleep(float((home / "slowstart").read_text()))
     if (home / "offline").exists():
         raise ConnectionError("fake outage")
 
@@ -99,36 +111,53 @@ if version := os.environ.get("FIXTURE_VERSION"):
     server_info._identity = server_info.PackageIdentity("fixture", version, "installed")
 """
 
+# Like systemd: starting an active unit does nothing, each start gets a new
+# invocation ID, and stopping waits for the process.
 FAKE_SYSTEMCTL = """
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import time
 
 home = Path(os.environ["HOME"])
-args = sys.argv[1:]
+action = sys.argv[2]
 with (home / "systemctl-calls").open("a") as log:
-    print(json.dumps(args), file=log)
-unit = home / "unit.json"
-if args[1] == "show" and unit.exists():
-    settings = json.loads(unit.read_text())
+    print(json.dumps(sys.argv[2:]), file=log)
+path = home / "unit.json"
+if not path.exists():
+    if action == "show":
+        print("LoadState=not-found")
+    raise SystemExit
+unit = json.loads(path.read_text())
+
+def active():
+    try:
+        state = Path(f"/proc/{unit['pid']}/stat").read_text().rpartition(")")[2].split()[0]
+    except FileNotFoundError:
+        return False
+    return state != "Z"
+
+if action == "show":
     print("LoadState=loaded")
-    print(f"ActiveState={settings['active']}")
-    print(f"InvocationID={settings['invocation']}")
-    print("Environment=" + " ".join(f"{k}={v}" for k, v in settings["env"].items()))
-elif args[1] == "show":
-    print("LoadState=not-found")
-elif args[1] == "start":
-    settings = json.loads(unit.read_text())
-    child = subprocess.Popen(
+    print(f"ActiveState={'active' if active() else 'inactive'}")
+    print(f"InvocationID=fixture-unit-{unit['starts']}")
+    print("Environment=" + " ".join(f"{k}={v}" for k, v in unit["env"].items()))
+if action in ("stop", "restart") and active():
+    os.kill(unit["pid"], signal.SIGTERM)
+    while active():
+        time.sleep(0.05)
+if action in ("start", "restart") and not active():
+    unit["starts"] += 1
+    unit["pid"] = subprocess.Popen(
         [sys.executable, "-m", "telegram_mcp.entrypoint", "serve"],
-        env={**os.environ, **settings["env"], "INVOCATION_ID": settings["invocation"]},
+        env={**os.environ, **unit["env"], "INVOCATION_ID": f"fixture-unit-{unit['starts']}"},
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
-    )
-    settings["active"] = "active"
-    unit.write_text(json.dumps(settings))
+    ).pid
+    path.write_text(json.dumps(unit))
 """
 
 
@@ -185,13 +214,13 @@ class Machine:
     def systemctl_calls(self) -> list[list[str]]:
         path = self.home / "systemctl-calls"
         lines = path.read_text().splitlines() if path.exists() else []
-        return [json.loads(line)[1:] for line in lines]
+        return [json.loads(line) for line in lines]
 
-    def install_unit(self, *, active: str = "inactive", **env: str) -> None:
+    def install_unit(self, *, runs: subprocess.Popen | None = None, **env: str) -> None:
+        """Install the user unit, which already runs ``runs`` as fixture-unit-0."""
         env.setdefault("BOKU_HOME", self.env["BOKU_HOME"])
-        (self.home / "unit.json").write_text(
-            json.dumps({"active": active, "invocation": "fixture-unit", "env": env})
-        )
+        pid = 0 if runs is None else runs.pid
+        (self.home / "unit.json").write_text(json.dumps({"pid": pid, "starts": 0, "env": env}))
 
     def add_profile(self, name: str, user_id: int) -> None:
         (self.home / "profiles").mkdir(exist_ok=True)
@@ -203,8 +232,7 @@ def machine(tmp_path_factory):
     # Unix socket paths have a length limit, so keep this directory short.
     home = tmp_path_factory.mktemp("m")
     venv = home / "venv"
-    # The console scripts and the daemon run under sys.executable, and -I
-    # ignores PYTHONPATH, so a virtual environment carries the fake.
+    # The daemon ignores PYTHONPATH, so a virtual environment carries the fake.
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True)
     (packages,) = venv.glob("lib/python*/site-packages")
     parents = site.getsitepackages()

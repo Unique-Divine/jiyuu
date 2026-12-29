@@ -4,11 +4,13 @@ import asyncio
 from collections.abc import Collection, Generator
 from contextlib import contextmanager
 import json
+import logging
 import os
 import signal
 import socket
 import stat
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
 from mcp.types import CallToolRequest
@@ -22,6 +24,8 @@ from telegram_mcp.client_identity import CONNECTION_SETTINGS
 from telegram_mcp.session_store import State, StoreError
 
 DRAIN_TIMEOUT = 30.0
+# These only read what has arrived, so they end early instead of delaying a stop.
+WAIT_TOOLS = {"wait_for_new_message", "wait_for_settled_message"}
 
 
 class SocketServer(uvicorn.Server):
@@ -32,42 +36,48 @@ class SocketServer(uvicorn.Server):
         yield
 
 
+def _not_a_closed_stream(record: logging.LogRecord) -> bool:
+    """The SDK logs a traceback whenever a session with an open event stream ends."""
+    return not (record.exc_info and isinstance(record.exc_info[1], anyio.ClosedResourceError))
+
+
 class Calls:
-    """Count running tool calls, and refuse new requests while draining."""
+    """Count running requests, and refuse new ones while the daemon stops."""
 
     def __init__(self) -> None:
         self.active = 0
+        self.busy = 0
+        """Running tool calls that a stop would have to wait for."""
         self.draining = False
 
     @contextmanager
-    def running(self) -> Generator[None, None, None]:
+    def running(self, tool: str | None) -> Generator[None, None, None]:
+        busy = tool is not None and tool not in WAIT_TOOLS
         self.active += 1
+        self.busy += busy
         try:
             yield
         finally:
             self.active -= 1
+            self.busy -= busy
 
-    async def drain(self, timeout: float) -> bool:
-        """Refuse new requests and report whether the running ones finished in time."""
+    def drain(self) -> None:
         self.draining = True
         inbox.set_stopping(True)
-        deadline = asyncio.get_running_loop().time() + timeout
-        while self.active and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(0.05)
-        return not self.active
-
-    def resume(self) -> None:
-        self.draining = False
-        inbox.set_stopping(False)
 
 
-def _is_request(body: bytes) -> bool:
-    """Whether the body is a JSON-RPC request, not a notification or a reply."""
+def _request_tool(body: bytes) -> tuple[bool, str | None]:
+    """Whether the body is a JSON-RPC request, and the tool it calls."""
     try:
         message = json.loads(body)
     except ValueError:
-        return False
-    return isinstance(message, dict) and "method" in message and "id" in message
+        return False, None
+    if not isinstance(message, dict) or "method" not in message or "id" not in message:
+        return False, None
+    params = message.get("params")
+    if message["method"] != "tools/call" or not isinstance(params, dict):
+        return True, None
+    return True, str(params.get("name"))
 
 
 async def serve_mcp(
@@ -82,7 +92,6 @@ async def serve_mcp(
     own_signals = stop is None
     stopping = stop if stop is not None else asyncio.Event()
     calls = Calls()
-    tasks: set[asyncio.Task[None]] = set()
 
     # The client sends `Host: localhost`. Newer MCP SDKs reject a Host
     # without a port by default, so allow exactly that host. The 0600
@@ -91,6 +100,7 @@ async def serve_mcp(
         enable_dns_rebinding_protection=True, allowed_hosts=["localhost"], allowed_origins=[]
     )
     app.settings.transport_security = security
+    logging.getLogger("mcp.server.streamable_http").addFilter(_not_a_closed_stream)
     mcp_app: ASGIApp = app.streamable_http_app()
 
     # A call keeps running when its client disconnects, so count the handler as
@@ -98,26 +108,20 @@ async def serve_mcp(
     call_tool = app._mcp_server.request_handlers[CallToolRequest]
 
     async def counted_call(request: CallToolRequest):
-        with calls.running():
+        with calls.running(request.params.name):
             return await call_tool(request)
 
     app._mcp_server.request_handlers[CallToolRequest] = counted_call
-
-    async def drain_then_stop() -> None:
-        if await calls.drain(DRAIN_TIMEOUT):
-            stopping.set()
-        elif not stopping.is_set():
-            calls.resume()
 
     async def control(request: Request) -> JSONResponse:
         if request.url.path == "/drain":
             if request.method != "POST":
                 return JSONResponse({"error": "Use POST"}, status_code=405)
-            if not calls.draining:
-                calls.draining = True
-                task = asyncio.create_task(drain_then_stop())
-                tasks.add(task)
-                task.add_done_callback(tasks.discard)
+            # Waiting for a long call would hold up every other agent. The next
+            # newer client asks again.
+            if not calls.busy:
+                calls.drain()
+                stopping.set()
         return JSONResponse(
             {
                 "version": server_info.current_identity().version,
@@ -153,13 +157,14 @@ async def serve_mcp(
         async def replay() -> Message:
             return unread.pop() if unread else await receive()
 
-        if not _is_request(body):
+        is_request, tool = _request_tool(body)
+        if not is_request:
             await mcp_app(scope, replay, send)
         elif calls.draining:
             response = JSONResponse({"error": "Telegram MCP is restarting"}, status_code=503)
             await response(scope, replay, send)
         else:
-            with calls.running():
+            with calls.running(tool):
                 await mcp_app(scope, replay, send)
 
     try:
@@ -169,10 +174,14 @@ async def serve_mcp(
     else:
         if not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != os.getuid():
             raise StoreError("Telegram MCP socket path is not safe")
-        path.unlink()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        listener.bind(os.fspath(path))
-        path.chmod(0o600)
+        # Clients refuse a socket that isn't private, so make it private before
+        # it appears at its path. The rename also replaces a stale socket.
+        unready = path.with_name("mcp.new")
+        unready.unlink(missing_ok=True)
+        listener.bind(os.fspath(unready))
+        unready.chmod(0o600)
+        unready.replace(path)
         server = SocketServer(
             uvicorn.Config(
                 endpoint,
@@ -186,7 +195,10 @@ async def serve_mcp(
 
         async def shutdown() -> None:
             await stopping.wait()
-            await calls.drain(DRAIN_TIMEOUT)
+            calls.drain()
+            deadline = loop.time() + DRAIN_TIMEOUT
+            while calls.active and loop.time() < deadline:
+                await asyncio.sleep(0.05)
             # Each client holds an event stream open, and uvicorn waits for
             # open responses. Ending the sessions ends their streams.
             for transport in list(app.session_manager._server_instances.values()):
@@ -200,10 +212,9 @@ async def serve_mcp(
         try:
             await server.serve(sockets=[listener])
         finally:
-            calls.resume()
-            for task in (shutdown_task, *tasks):
-                task.cancel()
-            await asyncio.gather(shutdown_task, *tasks, return_exceptions=True)
+            inbox.set_stopping(False)
+            shutdown_task.cancel()
+            await asyncio.gather(shutdown_task, return_exceptions=True)
             if own_signals:
                 for signum in (signal.SIGINT, signal.SIGTERM):
                     loop.remove_signal_handler(signum)
