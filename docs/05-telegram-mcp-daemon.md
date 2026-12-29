@@ -29,19 +29,28 @@ stopping. If systemd runs the daemon for this `BOKU_HOME`, clients start it only
 through systemd.
 
 **Isolation.** A detached daemon outlives the agent that started it and serves
-all the others. It starts in its own run directory with Python's `-I` flag and a
-short list of environment variables. A file named `json.py` in an agent's project
-cannot run inside the process that holds the login.
+all the others. It starts in its own private run directory with a short list of
+environment variables, which leaves out `PYTHONPATH`. A file named `json.py` in
+an agent's project cannot run inside the process that holds the login.
 
 **Upgrading.** The daemon answers `GET /health` with its version and accounts. A
-newer client sends `POST /drain`. The daemon refuses new requests, waits up to
-30 seconds for running calls, and exits. If the calls take longer, it resumes,
-and the client uses it as it is. Clients never downgrade a daemon.
+newer client sends `POST /drain`. An idle daemon refuses new requests and exits.
+A daemon with a running tool call declines, because waiting would hold up every
+other agent. The client then uses it as it is, and a later client asks again.
+Clients never downgrade a daemon. They do not replace one that another service
+manager runs, or one with proxy or device settings that they lack.
+
+**Stopping.** On a signal, the daemon waits up to 30 seconds for running calls.
+Commands `stop` and `restart` kill it only after it fails to answer `/health`
+twice in a row, which takes about 10 seconds.
 
 **Reconnecting.** The client keeps the MCP handshake. When the daemon restarts,
 the client opens a session with the new one and repeats the handshake. It sends a
 request again only if the daemon refused it before running it. For a tool call
-that may have run, the agent gets an error that says the outcome is unknown.
+that may have run, the agent gets an error that says the outcome is unknown. The
+client remembers the daemon's accounts. It starts a replacement with the same
+ones, and sends nothing to a daemon that serves others, because an agent that
+chose a chat in one account must not continue in another.
 
 **Waiting for messages.** Each agent session has its own inbox. An agent that
 reads a new message does not take it from another agent. Chats are kept per
@@ -58,7 +67,8 @@ the client that starts it or from the systemd unit. A client that asks for other
 accounts gets an error.
 
 A daemon from before 3.2.0 has no `/health`. Clients use it and ask the user to
-restart it once.
+restart it once. Its accounts are unknown, so agents that were connected to it
+must reconnect after that.
 
 An agent does not receive the messages that arrive while the daemon restarts.
 

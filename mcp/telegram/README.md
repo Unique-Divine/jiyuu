@@ -89,18 +89,30 @@ a project:
 ### Update
 
 With `@latest`, each new client runs the newest release. When a client finds an
-older daemon, it asks the daemon to finish its running calls and exit, then
-starts its own version. An older client uses a newer daemon as it is. Call the
-`mcp_info` tool to see the daemon's version.
+older daemon that is idle, it asks the daemon to exit and starts its own
+version. If a tool call is running, the client uses the older daemon and says
+so, and a later client replaces it. An older client uses a newer daemon as it
+is. Call the `mcp_info` tool to see the daemon's version.
 
-A client does not replace these daemons, and tells the user which command to run
-instead:
+To upgrade from a version before 3.2.0:
 
-- A daemon from before 3.2.0. Run `uvx uniquedivine-telegram-mcp@latest restart`
-  once after the upgrade.
+1. Close the agents that run it, or reconnect Telegram MCP in them. An older
+   version can run one server per agent. That server holds the login, and new
+   clients then fail with "Telegram authorization is already in use by another
+   process on this machine".
+2. If an older shared daemon is running, run
+   `uvx uniquedivine-telegram-mcp@latest restart` once. Then reconnect Telegram
+   MCP in the agents that were connected to it.
+
+A client also does not replace these daemons. It uses them and tells the user
+what to do:
+
 - A daemon that systemd runs from an older package. The client restarts the unit
   once. If the same version comes back, upgrade the package that the unit runs.
-- A daemon whose running calls take longer than 30 seconds to finish.
+- A daemon that another service manager runs. Upgrade and restart it there.
+  Commands `restart` and `stop` refuse to touch it.
+- A daemon with `TELEGRAM_*` proxy or device settings that the client does not
+  have. Add them to the client's configuration.
 
 A configuration copied from an older version of this README names an exact
 version, such as `uniquedivine-telegram-mcp@2.0.3`, and keeps running that
@@ -154,6 +166,10 @@ If the systemd user unit is installed, a client starts the daemon through
 systemd. Otherwise, the client starts a detached process that logs to
 `${BOKU_HOME:-$HOME/.boku}/telegram-mcp/logs/service.log`.
 
+Commands `restart` and `stop` let running calls finish. They kill a daemon only
+if it no longer answers. After `stop`, an agent that is still connected starts
+the daemon again on its next request.
+
 If the daemon stops while a client is connected, the client starts it again on
 the next request. A tool call that was running may or may not have reached
 Telegram. The client reports that its outcome is unknown and does not send it
@@ -173,7 +189,16 @@ uvx uniquedivine-telegram-mcp@latest login --profile work
 Then set `TELEGRAM_STORED_ACCOUNTS=work,personal` for the daemon. The daemon
 takes it from the client that starts it, or from the systemd unit. Without it,
 the daemon uses account `default`. A client that asks for other accounts than
-the running daemon serves gets an error that names both.
+the running daemon serves gets an error with the command that changes them.
+
+An agent keeps the accounts it connected with. If the daemon is replaced by one
+with other accounts, the agent's requests fail until you reconnect Telegram MCP
+in that agent.
+
+Setting `TELEGRAM_SESSION_STRING` or `TELEGRAM_SESSION_NAME` in a client is
+ignored once the account has an encrypted login. The client says so, and you can
+remove it. Also remove `TELEGRAM_MCP_SHARED=1` from a client's configuration. It
+starts the daemon itself instead of a client.
 
 With several accounts, pass `account: "work"` to a tool. A profile name from
 another Telegram CLI is not automatically a label here.
@@ -185,7 +210,9 @@ of the client that starts it. It keeps settings `TELEGRAM_PROXY_*`,
 `TELEGRAM_DEVICE_MODEL`, `TELEGRAM_SYSTEM_VERSION`, `TELEGRAM_APP_VERSION`, the
 standard HTTP proxy and certificate variables, and `JIYUU_MCP_NO_UPDATE_CHECK`.
 Any client can be the first, so give all clients the same settings, or install
-the systemd unit and set them there.
+the systemd unit and set them there. A connected client that lacks the proxy or
+device settings of a daemon that stopped reports an error instead of starting
+one without them.
 
 For file tools, configure MCP roots in the client. To give the daemon fallback
 roots, run it yourself with `telegram-mcp serve /path/to/root`.
