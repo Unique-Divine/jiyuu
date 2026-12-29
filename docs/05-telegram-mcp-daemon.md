@@ -82,7 +82,8 @@ that the connection works, so a slow check does not cut off an upload.
 Only the container's main process, `docker/serve.py`, starts the daemon. Clients
 wait for the socket or report why the daemon did not start. The daemon exits with
 status 77 when it needs a login. The container then waits for a new one instead
-of restarting, which would retry the old login against Telegram. The
+of restarting, which would retry the old login against Telegram. On status 75 it
+starts the daemon again every minute, which respects `run/flood-wait`. The
 volume holds only the encrypted login. A socket in the volume would lead another
 container to a process ID that is not valid there.
 

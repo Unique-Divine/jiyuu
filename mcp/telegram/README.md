@@ -141,7 +141,9 @@ If you start the container before you log in, it waits. Its log and any client
 that attaches show the login command, and the daemon starts once the login is
 saved. A revoked login does the same, so the container does not keep retrying
 it against Telegram. To try the same login once more, run
-`docker compose restart`. After any other failure, Docker restarts the container.
+`docker compose restart`. If Telegram asks for a wait or is unavailable, the
+container tries again every minute, and it does not contact Telegram before the
+wait ends. After any other failure, Docker restarts the container.
 
 | Task | Command |
 | --- | --- |
@@ -169,6 +171,11 @@ includes every user who can run Docker commands on the host. Command
 `docker compose down` keeps the volume, and `docker compose down --volumes`
 deletes it. The call history and the logs stay in the container and go away with
 it.
+
+**Accounts.** After you log in with `--profile work`, set
+`TELEGRAM_STORED_ACCOUNTS=default,work` in `.env` and run `docker compose up -d`.
+To give a client another current account, attach it with
+`docker exec -i -e TELEGRAM_STORED_ACCOUNTS=work telegram-mcp telegram-mcp`.
 
 **Settings.** Copy file `.env.example` to `.env` for accounts, a proxy, or a
 device name. Put a value that contains `$` in single quotes, such as
