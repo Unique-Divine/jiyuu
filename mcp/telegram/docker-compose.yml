@@ -3,14 +3,12 @@ name: telegram-mcp
 services:
   telegram:
     build: .
+    # The image names this container in its messages.
     container_name: telegram-mcp
     # Settings from .env.example. The login does not belong there.
     env_file:
       - path: .env
         required: false
-    environment:
-      # Error messages tell the user to run this command.
-      TELEGRAM_MCP_COMMAND: docker exec -it telegram-mcp telegram-mcp
     # Only the encrypted login is shared. The socket and the locks stay in the
     # container, because a process ID means nothing in another one.
     volumes:

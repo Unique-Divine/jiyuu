@@ -9,10 +9,13 @@ from .install_guard import UnsafeInstallationError, assert_safe_distribution
 from .migrate import inherited_settings, migrate_inherited
 from .migration_sources import SESSION_KEY, STORED
 from .session_store import (
+    LOGIN_REQUIRED_EXIT,
     AuthorizationInUse,
+    LoginRequired,
     ProfileMissing,
     State,
     StoreError,
+    container_command,
     lock_authorization,
     lock_file,
     login_required,
@@ -99,6 +102,11 @@ async def login(argv: list[str]) -> None:
     if running is not None and (running.accounts is None or label in running.accounts):
         print("Restarting the Telegram MCP daemon with this login...")
         await daemon.restart(state)
+    elif container_command():
+        print(
+            "The container's daemon uses this login when it starts. "
+            "If it is already running, run: docker compose restart"
+        )
     else:
         print("The Telegram MCP daemon starts when an MCP client connects.")
 
@@ -146,6 +154,9 @@ def main() -> None:
             from .client import run_client
 
             run_client()
+    except LoginRequired as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(LOGIN_REQUIRED_EXIT) from None
     except (StoreError, UnsafeInstallationError) as error:
         raise SystemExit(str(error)) from None
     except OSError as error:

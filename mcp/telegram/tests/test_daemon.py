@@ -592,15 +592,6 @@ async def test_agent_sees_why_the_daemon_cannot_start(machine, manager, problem,
 
 
 @pytest.mark.asyncio
-async def test_a_container_names_its_own_login_command(machine):
-    (machine.home / "revoked").touch()
-    command = "docker exec -it telegram-mcp telegram-mcp"
-    # The detached daemon writes this error, so the setting must reach it.
-    error = await refusal(machine, TELEGRAM_MCP_COMMAND=command)
-    assert error.endswith(f"run this in a terminal: {command} login")
-
-
-@pytest.mark.asyncio
 async def test_status_restart_and_stop(machine):
     machine.add_profile("work", 7)
     # A leftover setting must not turn a command into a daemon.

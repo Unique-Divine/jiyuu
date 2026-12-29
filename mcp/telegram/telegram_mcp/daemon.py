@@ -27,7 +27,14 @@ from .client_identity import CONNECTION_SETTINGS
 from .migrate import inherited_settings, migrate_inherited
 from .migration_sources import STORED
 from .server_info import current_identity
-from .session_store import State, StoreError, lock_file, shell_command, valid_name
+from .session_store import (
+    State,
+    StoreError,
+    container_command,
+    lock_file,
+    shell_command,
+    valid_name,
+)
 from .update_check import is_newer
 
 UNIT = "telegram-mcp.service"
@@ -58,7 +65,6 @@ DAEMON_ENVIRONMENT = {
     "HTTPS_PROXY",
     "NO_PROXY",
     "JIYUU_MCP_NO_UPDATE_CHECK",
-    "TELEGRAM_MCP_COMMAND",
 }
 
 
@@ -284,6 +290,8 @@ def _start_detached(state: State, accounts: tuple[str, ...]) -> subprocess.Popen
 
 
 def _log_hint(state: State, unit: Unit | None) -> str:
+    if container_command():
+        return "See docker compose logs"
     log = state.tool / "logs" / "service.log"
     return f"See journalctl --user -u {UNIT}" if unit else f"See {log}"
 
@@ -331,6 +339,8 @@ def _run_elsewhere(state: State, daemon: Status, unit: Unit | None) -> bool:
     """Whether a service manager other than ``telegram-mcp.service`` runs the daemon."""
     if unit is not None and unit.runs(daemon):
         return False
+    if container_command():
+        return True
     # A detached daemon never has an invocation ID and never runs the broker.
     return daemon.invocation is not None or listener_pid(state.socket) == daemon.pid
 
@@ -415,6 +425,8 @@ async def connect_or_start(
     if running is not None and not running.draining and not running.outdated:
         _check_accounts(state, running, before)
         return running, None
+    if container_command():
+        return await _wait_for_container(state, deadline, before), None
 
     with ExitStack() as held:
         await _hold_start_lock(held, state, deadline)
@@ -487,6 +499,19 @@ async def connect_or_start(
         )
 
 
+async def _wait_for_container(state: State, deadline: float, before: Status | None) -> Status:
+    """Wait for docker/serve.py to start the daemon, or report why it did not start."""
+    while time.monotonic() < deadline:
+        running = await status(state, deadline)
+        if running is not None and not running.draining:
+            _check_accounts(state, running, before)
+            return running
+        if running is None and _is_stopped(state) and state.start_error.exists():
+            raise StoreError(state.start_error.read_text())
+        await asyncio.sleep(POLL)
+    raise StoreError(f"Timed out waiting for the container's daemon. {_log_hint(state, None)}")
+
+
 async def _replace(state: State, old: Status | None) -> subprocess.Popen:
     """Start a detached daemon with the accounts of the one it replaces."""
     if old is not None and (missing := _missing_settings(old)):
@@ -524,7 +549,8 @@ async def show(state: State) -> int:
         print("The Telegram MCP daemon is starting.")
         return 1
     if running is None:
-        print("The Telegram MCP daemon is not running. It starts when an MCP client connects.")
+        starts = "" if container_command() else " It starts when an MCP client connects."
+        print(f"The Telegram MCP daemon is not running.{starts}")
         if state.start_error.exists():
             print(f"Its last start failed: {state.start_error.read_text()}")
         return 1
@@ -602,6 +628,8 @@ async def _terminate(state: State, running: Status) -> None:
 
 def _refuse_elsewhere(state: State, daemon: Status, unit: Unit | None) -> None:
     if _run_elsewhere(state, daemon, unit):
+        if container_command():
+            raise StoreError("Docker would start it again. On the host, run: docker compose stop")
         raise StoreError(
             f"Another service manager runs the Telegram MCP daemon (PID {daemon.pid}). "
             "Stop or restart it there."
@@ -630,7 +658,10 @@ async def stop(state: State) -> int:
 async def restart(state: State) -> int:
     running = await _find_running(state)
     unit = find_unit(state)
-    if running is not None:
+    if running is not None and container_command():
+        # The container ends with its daemon, and its restart policy starts both.
+        print("Restarting the container. This disconnects its MCP clients.", flush=True)
+    elif running is not None:
         _refuse_elsewhere(state, running, unit)
     if unit is not None and (running is None or unit.runs(running)):
         if running is not None:

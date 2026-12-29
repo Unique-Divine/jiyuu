@@ -19,6 +19,8 @@ import pytest
 
 PACKAGE = Path(__file__).parents[1]
 FAKE = Path(__file__).with_name("docker") / "sitecustomize.py"
+LOGIN = "docker exec -it telegram-mcp telegram-mcp login"
+WAITING = "Waiting for a new login"
 SITE_PACKAGES = "/opt/telegram-mcp/lib/python3.13/site-packages"
 
 
@@ -34,8 +36,6 @@ services:
   telegram:
     container_name: {self.name}
     env_file: !reset []
-    environment:
-      JIYUU_MCP_NO_UPDATE_CHECK: "1"
     volumes:
       - {FAKE}:{SITE_PACKAGES}/sitecustomize.py:ro
 """
@@ -52,6 +52,22 @@ services:
 
     def exec(self, *args: str) -> str:
         return subprocess.check_output(["docker", "exec", self.name, *args], text=True, timeout=30)
+
+    def inspect(self, field: str) -> str:
+        command = ["docker", "inspect", "--format", f"{{{{.{field}}}}}", self.name]
+        return subprocess.check_output(command, text=True).strip()
+
+    def wait_for_log(self, text: str, count: int = 1) -> None:
+        deadline = time.monotonic() + 30
+        while self.compose("logs").count(text) < count:
+            assert time.monotonic() < deadline
+            time.sleep(0.2)
+
+    def stop(self) -> None:
+        started = time.monotonic()
+        self.compose("stop")
+        assert time.monotonic() - started < 5
+        assert self.inspect("State.ExitCode") in ("0", "143")
 
     def login(self) -> None:
         """Answer the prompts of the login command in a terminal."""
@@ -98,7 +114,10 @@ async def attach(project: Project):
 async def daemon_pid(client: ClientSession) -> int:
     result = await client.call_tool("mcp_info", {})
     assert isinstance(result.content[0], TextContent)
-    return json.loads(result.content[0].text)["servicePid"]
+    info = json.loads(result.content[0].text)
+    # The update notice names a uvx command, which would start a daemon on the host.
+    assert "disabled" in info["update"]["notChecked"]
+    return info["servicePid"]
 
 
 async def two_clients(project: Project) -> tuple[int, int]:
@@ -106,12 +125,28 @@ async def two_clients(project: Project) -> tuple[int, int]:
         return await asyncio.gather(daemon_pid(first), daemon_pid(second))
 
 
+def refused_client(project: Project) -> str:
+    initialize = {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "smoke", "version": "1"},
+    }
+    message = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": initialize}
+    with subprocess.Popen(
+        ["docker", "exec", "-i", project.name, "telegram-mcp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as client:
+        assert client.stdin is not None and client.stdout is not None
+        client.stdin.write(json.dumps(message) + "\n")
+        client.stdin.flush()
+        return json.loads(client.stdout.readline())["error"]["message"]
+
+
 def test_container(project):
     project.compose("up", "--build", "--detach")
-    deadline = time.monotonic() + 30
-    while "docker exec -it telegram-mcp telegram-mcp login" not in project.compose("logs"):
-        assert time.monotonic() < deadline
-        time.sleep(0.5)
+    project.wait_for_log(LOGIN)
 
     # The waiting container picks the login up from the volume.
     project.login()
@@ -121,12 +156,24 @@ def test_container(project):
     assert f"PID {first}, accounts default" in project.exec("telegram-mcp", "status")
     assert project.exec("cat", "/tmp/connects") == "x"
 
-    started = time.monotonic()
-    project.compose("stop")
-    assert time.monotonic() - started < 10
-    state = ["docker", "inspect", "--format", "{{.State.ExitCode}}", project.name]
-    assert subprocess.check_output(state, text=True).strip() == "0"
+    # A revoked login is tried once, and neither Docker nor a client tries it again.
+    project.exec("sh", "-c", "rm /tmp/connects; touch /tmp/revoked")
+    project.compose("restart")
+    project.wait_for_log(WAITING, 2)
+    for _ in range(2):
+        assert LOGIN in refused_client(project)
+    assert project.exec("cat", "/tmp/connects") == "x"
+    assert project.inspect("RestartCount") == "0"
+    assert project.inspect("State.Running") == "true"
+    project.stop()
+
+    # Stop at several points of a start, before and after the login is refused.
+    for delay in (0.4, 0.7, 1.0):
+        project.compose("start")
+        time.sleep(delay)
+        project.stop()
 
     # The login outlives the container.
     project.compose("down")
     project.compose("up", "--detach", "--wait", "--wait-timeout", "60")
+    project.stop()

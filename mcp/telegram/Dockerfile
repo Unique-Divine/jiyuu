@@ -21,6 +21,10 @@ COPY --from=build /encrypt-secrets /usr/local/bin/
 COPY --from=build /opt/telegram-mcp /opt/telegram-mcp
 COPY docker/serve.py /usr/local/bin/serve-container
 ENV PATH=/opt/telegram-mcp/bin:$PATH PYTHONUNBUFFERED=1 BOKU_HOME=/home/telegram/.boku
+# Messages tell the user to run this command, and clients leave starting the
+# daemon to serve-container. The update notice names a command for the host.
+ENV TELEGRAM_MCP_COMMAND="docker exec -it telegram-mcp telegram-mcp" \
+    JIYUU_MCP_NO_UPDATE_CHECK=1
 USER telegram
 WORKDIR /home/telegram
 # A new volume copies the owner and mode of the directory it covers, and the
