@@ -3700,6 +3700,264 @@ static const char *graphql_call_owner(CBMExtractCtx *ctx, TSNode node, const cha
     return text ? cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, text) : NULL;
 }
 
+static bool rust_graphql_token_is(TSNode token, const char *kind) {
+    return !ts_node_is_null(token) && strcmp(ts_node_type(token), kind) == 0;
+}
+
+static TSNode rust_graphql_next_token(TSTreeCursor *cursor) {
+    while (ts_tree_cursor_goto_next_sibling(cursor)) {
+        TSNode token = ts_tree_cursor_current_node(cursor);
+        if (!ts_node_is_extra(token)) {
+            return token;
+        }
+    }
+    return (TSNode){0};
+}
+
+static bool rust_graphql_spells(CBMExtractCtx *ctx, TSNode node, const char *text) {
+    return !ts_node_is_null(node) && graphql_node_spells(ctx, node, text, strlen(text));
+}
+
+static const char *rust_graphql_string_macro(CBMExtractCtx *ctx, TSNode name, TSNode args) {
+    if (!rust_graphql_token_is(args, "token_tree")) {
+        return NULL;
+    }
+    if (rust_graphql_spells(ctx, name, "format")) {
+        return cbm_rust_graphql_macro_text(ctx->arena, args, ctx->source, true);
+    }
+    if (rust_graphql_spells(ctx, name, "concat")) {
+        return cbm_rust_graphql_macro_text(ctx->arena, args, ctx->source, false);
+    }
+    return NULL;
+}
+
+/* Read one string expression in a JSON member, including transparent
+ * parentheses. On success the cursor stops at the next token in the object. */
+static const char *rust_graphql_token_value(CBMExtractCtx *ctx, TSTreeCursor *cursor,
+                                            TSNode *next) {
+    TSNode token = ts_tree_cursor_current_node(cursor);
+    uint32_t depth = ts_tree_cursor_current_depth(cursor);
+    while (rust_graphql_token_is(token, "token_tree")) {
+        if (!ts_tree_cursor_goto_first_child(cursor) ||
+            !rust_graphql_token_is(ts_tree_cursor_current_node(cursor), "(")) {
+            return NULL;
+        }
+        token = rust_graphql_next_token(cursor);
+    }
+
+    const char *text;
+    if (rust_graphql_token_is(token, "identifier") || rust_graphql_token_is(token, "::")) {
+        if (rust_graphql_token_is(token, "::")) {
+            token = rust_graphql_next_token(cursor);
+        }
+        TSNode name = token;
+        TSNode bang = rust_graphql_next_token(cursor);
+        if (rust_graphql_token_is(bang, "::") &&
+            (rust_graphql_spells(ctx, name, "std") || rust_graphql_spells(ctx, name, "core") ||
+             rust_graphql_spells(ctx, name, "alloc"))) {
+            name = rust_graphql_next_token(cursor);
+            bang = rust_graphql_next_token(cursor);
+        }
+        if (!rust_graphql_token_is(bang, "!")) {
+            return NULL;
+        }
+        text = rust_graphql_string_macro(ctx, name, rust_graphql_next_token(cursor));
+    } else {
+        text = cbm_rust_graphql_string(ctx->arena, token, ctx->source);
+    }
+    if (!text) {
+        return NULL;
+    }
+    *next = rust_graphql_next_token(cursor);
+    while (ts_tree_cursor_current_depth(cursor) > depth) {
+        if (!rust_graphql_token_is(*next, ")") || !ts_tree_cursor_goto_parent(cursor)) {
+            return NULL;
+        }
+        *next = rust_graphql_next_token(cursor);
+    }
+    return text;
+}
+
+/* The static text of the string expression at the cursor, or NULL. Leaves the
+ * cursor in place and sets *next to the token after the expression. */
+static const char *rust_graphql_peek_text(CBMExtractCtx *ctx, const TSTreeCursor *cursor,
+                                          TSNode *next) {
+    TSTreeCursor peek = ts_tree_cursor_copy(cursor);
+    *next = (TSNode){0};
+    const char *text = rust_graphql_token_value(ctx, &peek, next);
+    ts_tree_cursor_delete(&peek);
+    return text;
+}
+
+static bool rust_graphql_member_end(TSNode token) {
+    return rust_graphql_token_is(token, ",") || rust_graphql_token_is(token, "}");
+}
+
+typedef struct {
+    const char *document;
+    const char *operation_name;
+    bool unresolved_operation;
+} rust_graphql_request_t;
+
+/* json! reads a member key up to its colon, and a repeated key keeps the last
+ * value. A comma starts a member only when a colon follows before the next
+ * comma: the comma in `Map::<String, Value>::new()` belongs to the value.
+ * A key that is not static text may name either tracked member, so it unsets
+ * both until a later member sets them again. */
+static rust_graphql_request_t rust_graphql_request(CBMExtractCtx *ctx, TSNode object) {
+    TSTreeCursor cursor = ts_tree_cursor_new(object);
+    rust_graphql_request_t request = {0};
+    if (ts_tree_cursor_goto_first_child(&cursor) &&
+        rust_graphql_token_is(ts_tree_cursor_current_node(&cursor), "{")) {
+        const char *key = NULL;
+        bool at_start = true;
+        bool in_key = false;
+        for (TSNode token = rust_graphql_next_token(&cursor); !ts_node_is_null(token);
+             token = rust_graphql_next_token(&cursor)) {
+            TSNode next;
+            if (rust_graphql_token_is(token, ",")) {
+                at_start = true;
+                continue;
+            }
+            if (at_start) {
+                key = rust_graphql_peek_text(ctx, &cursor, &next);
+                if (!rust_graphql_token_is(next, ":")) {
+                    key = NULL;
+                }
+                at_start = false;
+                in_key = true;
+                continue;
+            }
+            if (!in_key || !rust_graphql_token_is(token, ":")) {
+                continue;
+            }
+            in_key = false;
+            token = rust_graphql_next_token(&cursor);
+            if (ts_node_is_null(token)) {
+                break;
+            }
+            if (!key) {
+                request = (rust_graphql_request_t){.unresolved_operation = true};
+                continue;
+            }
+            bool is_query = strcmp(key, "query") == 0;
+            if (!is_query && strcmp(key, "operationName") != 0) {
+                continue;
+            }
+            const char *text = rust_graphql_peek_text(ctx, &cursor, &next);
+            if (!rust_graphql_member_end(next)) {
+                text = NULL;
+            }
+            if (is_query) {
+                request.document = text;
+            } else {
+                request.operation_name = text;
+                request.unresolved_operation = !text && !rust_graphql_spells(ctx, token, "null");
+            }
+        }
+    }
+    ts_tree_cursor_delete(&cursor);
+    return request;
+}
+
+static void record_rust_graphql_document(CBMExtractCtx *ctx, const char *owner,
+                                         rust_graphql_request_t request, bool require_keyword) {
+    if (request.unresolved_operation) {
+        return;
+    }
+    const char *document = request.document;
+    const char *sig = cbm_rust_graphql_document_sig(ctx->arena, document, require_keyword);
+    if (!sig) {
+        return;
+    }
+    if (request.operation_name) {
+        char *picked = cbm_service_pattern_graphql_sig_select(sig, request.operation_name);
+        sig = picked ? cbm_arena_strdup(ctx->arena, picked) : NULL;
+        free(picked);
+    } else if (strchr(sig, '\n')) {
+        return; /* A request needs a name to choose among multiple operations. */
+    }
+    if (cbm_service_pattern_graphql_sig_has_paths(sig)) {
+        cbm_stringref_push(
+            &ctx->result->string_refs, ctx->arena,
+            (CBMStringRef){.value = sig, .enclosing_func_qn = owner, .kind = CBM_STRREF_GRAPHQL});
+    }
+}
+
+static void extract_rust_macro_graphql(CBMExtractCtx *ctx, TSNode invocation, const char *owner) {
+    TSNode name = ts_node_child_by_field_name(invocation, TS_FIELD("macro"));
+    if (!owner || (!rust_graphql_spells(ctx, name, "json") &&
+                   !rust_graphql_spells(ctx, name, "serde_json::json") &&
+                   !rust_graphql_spells(ctx, name, "::serde_json::json"))) {
+        return;
+    }
+    TSNode args = cbm_find_child_by_kind(invocation, "token_tree");
+    if (ts_node_is_null(args) || ts_node_has_error(args)) {
+        return;
+    }
+    TSTreeCursor cursor = ts_tree_cursor_new(args);
+    if (ts_tree_cursor_goto_first_child(&cursor)) {
+        TSNode object = rust_graphql_next_token(&cursor);
+        TSNode closing = rust_graphql_next_token(&cursor);
+        if (rust_graphql_token_is(object, "token_tree") && !ts_node_is_null(closing) &&
+            ts_node_is_null(rust_graphql_next_token(&cursor))) {
+            record_rust_graphql_document(ctx, owner, rust_graphql_request(ctx, object), false);
+        }
+    }
+    ts_tree_cursor_delete(&cursor);
+}
+
+static TSNode rust_graphql_first_argument(TSNode args) {
+    for (TSNode arg = ts_node_named_child(args, 0); !ts_node_is_null(arg);
+         arg = ts_node_next_named_sibling(arg)) {
+        if (!ts_node_is_extra(arg)) {
+            return arg;
+        }
+    }
+    return (TSNode){0};
+}
+
+static void extract_rust_sent_graphql(CBMExtractCtx *ctx, TSNode args, const CBMCall *call) {
+    if (!call->enclosing_func_qn || !call->callee_name ||
+        graphql_callee_is_logging(call->callee_name)) {
+        return;
+    }
+    /* These call names accept a request body or an operation as argument one. */
+    const char *leaf = call->callee_name + strlen(call->callee_name);
+    while (leaf > call->callee_name && leaf[-1] != '.' && leaf[-1] != ':') {
+        leaf--;
+    }
+    if (strcmp(leaf, "body") != 0 && strcmp(leaf, "send") != 0 && strcmp(leaf, "query") != 0 &&
+        strcmp(leaf, "graphql") != 0 && strcmp(leaf, "execute_query") != 0) {
+        return;
+    }
+    TSNode arg = rust_graphql_first_argument(args);
+    while (rust_graphql_token_is(arg, "parenthesized_expression") ||
+           rust_graphql_token_is(arg, "reference_expression")) {
+        arg = rust_graphql_token_is(arg, "reference_expression")
+                  ? ts_node_child_by_field_name(arg, TS_FIELD("value"))
+                  : rust_graphql_first_argument(arg);
+    }
+    if (rust_graphql_token_is(arg, "macro_invocation")) {
+        TSNode name = ts_node_child_by_field_name(arg, TS_FIELD("macro"));
+        if (rust_graphql_token_is(name, "scoped_identifier")) {
+            TSNode path = ts_node_child_by_field_name(name, TS_FIELD("path"));
+            if (!rust_graphql_spells(ctx, path, "std") && !rust_graphql_spells(ctx, path, "core") &&
+                !rust_graphql_spells(ctx, path, "alloc")) {
+                return;
+            }
+            name = ts_node_child_by_field_name(name, TS_FIELD("name"));
+        }
+        TSNode macro_args = cbm_find_child_by_kind(arg, "token_tree");
+        rust_graphql_request_t request = {
+            .document = rust_graphql_string_macro(ctx, name, macro_args),
+        };
+        /* A channel's `send` also matches, so `{ ready }` alone is no evidence of
+         * GraphQL. As for literal arguments, require the operation keyword. */
+        record_rust_graphql_document(ctx, call->enclosing_func_qn, request, true);
+    }
+}
+
 // Extract URL/topic from keyword or positional args.
 static const char *extract_url_or_topic_arg(CBMExtractCtx *ctx, TSNode args,
                                             const char *callee_name) {
@@ -5360,6 +5618,9 @@ static TSNode js_receiver_root(TSNode obj) {
 CBMInvocationDescriptor handle_calls(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
                                      WalkState *state) {
     CBMInvocationDescriptor invocation = {0};
+    if (ctx->language == CBM_LANG_RUST && rust_graphql_token_is(node, "macro_invocation")) {
+        extract_rust_macro_graphql(ctx, node, state->enclosing_func_qn);
+    }
     bool callable_reference = is_callable_reference_value(ctx->language, node);
     if (callable_reference) {
         invocation = describe_callable_reference(ctx, node);
@@ -5507,6 +5768,9 @@ CBMInvocationDescriptor handle_calls(CBMExtractCtx *ctx, TSNode node, const CBML
             }
             if (!ts_node_is_null(args)) {
                 call.first_string_arg = extract_url_or_topic_arg(ctx, args, call.callee_name);
+                if (ctx->language == CBM_LANG_RUST) {
+                    extract_rust_sent_graphql(ctx, args, &call);
+                }
                 if (graphql_reader_language(ctx->language)) {
                     graphql_arg_t gql = extract_graphql_arg(ctx, args);
                     call.graphql_sig = gql.sig;

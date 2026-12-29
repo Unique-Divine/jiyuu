@@ -4078,7 +4078,7 @@ uint64_t cbm_raw_parse_finish_ns(void) {
 }
 
 const char *cbm_prepare_graphql_parse_source(CBMArena *arena, const char *source, int len) {
-    const char *masked = mori_graphql_mask_string_escapes(arena, source, len);
+    const char *masked = mori_graphql_mask_string_escapes(arena, source, len, NULL);
     if (masked != source) {
         cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
     }
