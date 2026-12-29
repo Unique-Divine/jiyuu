@@ -304,7 +304,10 @@ class Relay:
                 await self._open(session, initialize)
                 # Another daemon can take over between the check and the session.
                 opened = await status(state, deadline)
-                if opened is None or opened.pid != daemon.pid:
+                if opened is None or (opened.pid, opened.accounts) != (
+                    daemon.pid,
+                    daemon.accounts,
+                ):
                     raise Refused
                 break
             except (Refused, ReplyLost):

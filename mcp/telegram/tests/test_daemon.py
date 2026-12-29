@@ -15,10 +15,12 @@ import time
 
 from mcp import ClientSession, McpError
 from mcp.client.stdio import stdio_client
+from mcp.server.fastmcp import FastMCP
 from mcp.types import InitializeResult, TextContent
 import pytest
 
 from telegram_mcp import daemon
+from telegram_mcp.http_service import serve_mcp
 from telegram_mcp.server_info import current_identity
 from telegram_mcp.session_store import State, StoreError
 
@@ -429,6 +431,130 @@ async def test_a_hung_daemon_is_killed(machine, manager, command):
     assert f"PID {pid}) does not answer. Killing it" in result.stdout
     await until(lambda: not alive(pid))
     assert listening(machine) == (command == "restart")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", [{}, {"TELEGRAM_PROXY_RDNS": "false"}])
+async def test_restarting_a_hung_daemon_keeps_its_accounts_and_proxy(machine, proxy):
+    machine.add_profile("work", 7)
+    async with connect(machine, TELEGRAM_STORED_ACCOUNTS="work", **proxy) as client:
+        os.kill((await info(client))["servicePid"], signal.SIGSTOP)
+    result = await asyncio.to_thread(machine.command, "restart")
+    assert result.returncode == 0, result.stderr
+    if proxy:
+        assert "It used TELEGRAM_PROXY_RDNS from an MCP client" in result.stdout
+        assert not listening(machine)
+    async with connect(machine, **proxy) as client:
+        assert '"id": 7' in await call(client, "get_me")
+        assert ("TELEGRAM_PROXY_RDNS" in (await info(client))["envVarsSet"]) == bool(proxy)
+
+
+@pytest.mark.asyncio
+async def test_new_client_after_a_crash_keeps_accounts_and_proxy_until_stop(machine):
+    machine.add_profile("work", 7)
+    proxy = {"TELEGRAM_PROXY_RDNS": "not-for-disk"}
+    async with connect(machine, TELEGRAM_STORED_ACCOUNTS="work", **proxy) as client:
+        await kill_daemon(machine, client)
+    error = await refusal(machine)
+    assert "used TELEGRAM_PROXY_RDNS, which this client does not have" in error
+    record = machine.run / "daemon.json"
+    assert record.stat().st_mode & 0o777 == 0o600
+    assert "not-for-disk" not in record.read_text()
+    async with connect(machine, **proxy) as client:
+        assert '"id": 7' in await call(client, "get_me")
+        await kill_daemon(machine, client)
+    # The error names this command for a user who dropped the proxy.
+    assert re.search(r"to run: .* stop, and then to reconnect", error)
+    assert machine.command("stop").returncode == 0
+    async with connect(machine) as client:
+        assert '"id": 123' in await call(client, "get_me")
+
+
+@pytest.mark.asyncio
+async def test_restart_changes_accounts_while_an_agent_waits_for_messages(machine):
+    machine.add_profile("work", 7)
+
+    async def poll(client):
+        while True:
+            try:
+                await call(client, "wait_for_new_message", timeout=20)
+            except McpError:
+                await asyncio.sleep(0.05)
+
+    async with connect(machine) as waiting:
+        await info(waiting)
+        polling = [asyncio.create_task(poll(waiting)) for _ in range(3)]
+        await asyncio.sleep(0.5)
+        result = await asyncio.to_thread(
+            machine.command, "restart", TELEGRAM_STORED_ACCOUNTS="work"
+        )
+        for task in polling:
+            task.cancel()
+    assert result.returncode == 0, result.stderr
+    assert "accounts work" in machine.command("status").stdout
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["stop", "restart"])
+async def test_a_hung_daemon_with_a_full_queue_is_killed(machine, command):
+    pid = (await one_info(machine))["servicePid"]
+    os.kill(pid, signal.SIGSTOP)
+    with pytest.raises(BlockingIOError):
+        while True:
+            with socket.socket(socket.AF_UNIX) as queued:
+                queued.setblocking(False)
+                queued.connect(str(machine.socket))
+    assert "not responding" in (await asyncio.to_thread(machine.command, "status")).stderr
+    result = await asyncio.to_thread(machine.command, command)
+    assert result.returncode == 0, result.stderr
+    assert f"PID {pid}) does not answer. Killing it" in result.stdout
+    await until(lambda: not alive(pid))
+    assert listening(machine) == (command == "restart")
+
+
+@pytest.mark.asyncio
+async def test_only_the_pid_from_the_socket_is_signalled(tmp_path, monkeypatch):
+    """A daemon in another PID namespace reports a PID that is wrong here."""
+    monkeypatch.setenv("BOKU_HOME", str(tmp_path / "b"))
+    state = State.discover()
+    bystander = await asyncio.create_subprocess_exec("sleep", "60")
+    try:
+        monkeypatch.setattr("telegram_mcp.http_service.os.getpid", lambda: bystander.pid)
+        stop = asyncio.Event()
+        serving = asyncio.create_task(
+            serve_mcp(state, FastMCP("fixture"), accounts=("a",), stop=stop)
+        )
+        await until(state.mcp_socket.is_socket)
+        monkeypatch.undo()
+        running = await daemon.status(state)
+        assert running is not None and running.pid == os.getpid()
+        assert json.loads(state.last_daemon.read_text())["pid"] == bystander.pid
+        # A stale or foreign PID does not hold the daemon's lock.
+        assert not daemon._holds_daemon_lock(state, bystander.pid)
+        stop.set()
+        await serving
+    finally:
+        bystander.kill()
+        await bystander.wait()
+
+    signals = []
+    monkeypatch.setattr(daemon.os, "kill", lambda *args: signals.append(args))
+    with pytest.raises(StoreError, match="runs in a container"):
+        await daemon._terminate(state, daemon.Status(0))
+    assert not signals
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_in_a_terminal_under_systemd_can_be_stopped(machine):
+    controller, terminal = os.openpty()
+    try:
+        process = machine.serve("serve", stdin=terminal, INVOCATION_ID="terminal-service")
+        result = machine.command("stop")
+        assert result.returncode == 0, result.stderr
+        assert process.wait(5) == 0
+    finally:
+        os.close(terminal)
+        os.close(controller)
 
 
 @pytest.mark.asyncio

@@ -196,9 +196,15 @@ class Machine:
             timeout=30,
         )
 
-    def serve(self, *args: str, wait: bool = True, **env: str) -> subprocess.Popen:
+    def serve(
+        self, *args: str, wait: bool = True, stdin: int = subprocess.DEVNULL, **env: str
+    ) -> subprocess.Popen:
         process = subprocess.Popen(
-            [self.console(), *args], env={**self.env, **env}, cwd=self.home, text=True
+            [self.console(), *args],
+            env={**self.env, **env},
+            cwd=self.home,
+            stdin=stdin,
+            text=True,
         )
         self.processes.append(process)
         deadline = time.monotonic() + 15

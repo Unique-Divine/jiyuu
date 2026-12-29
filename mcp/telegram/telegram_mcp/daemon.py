@@ -5,9 +5,11 @@ time start or upgrade it. The daemon holds ``mcp-http.lock`` until it exits.
 """
 
 import asyncio
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Coroutine
 from contextlib import ExitStack, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import wraps
+import json
 import os
 from pathlib import Path
 import shlex
@@ -20,6 +22,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 import time
+from typing import Any
 
 import httpx
 
@@ -34,6 +37,7 @@ UNIT = "telegram-mcp.service"
 START_TIMEOUT = 45.0
 STOP_TIMEOUT = 60.0
 POLL = 0.05
+WAITING = "Waiting for the Telegram MCP daemon to finish starting..."
 
 # The longest path that fits in a Unix socket address.
 SOCKET_PATH_LIMIT = 103 if sys.platform == "darwin" else 107
@@ -126,6 +130,14 @@ def check_socket(path: Path) -> bool:
     return True
 
 
+def _peer_pid(connection: socket.socket) -> int:
+    """The process at the other end. 0 if it is in a container that hides its PID."""
+    if sys.platform == "darwin":
+        # SOL_LOCAL and LOCAL_PEERPID, which the socket module doesn't name.
+        return struct.unpack("i", connection.getsockopt(0, 2, 4))[0]
+    return struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+
+
 def listener_pid(path: Path) -> int | None:
     """The process that listens on the socket, or None when nothing does."""
     if not check_socket(path):
@@ -136,12 +148,37 @@ def listener_pid(path: Path) -> int | None:
             client.connect(os.fspath(path))
         except (FileNotFoundError, ConnectionRefusedError):
             return None
-        except TimeoutError:
-            raise StoreError("The Telegram MCP daemon is not accepting connections") from None
-        if sys.platform == "darwin":
-            # SOL_LOCAL and LOCAL_PEERPID, which the socket module doesn't name.
-            return struct.unpack("i", client.getsockopt(0, 2, 4))[0]
-        return struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+        except (TimeoutError, BlockingIOError):
+            raise NotAnswering("The Telegram MCP daemon is not accepting connections") from None
+        return _peer_pid(client)
+
+
+def _queue_is_full(path: Path) -> bool:
+    try:
+        listener_pid(path)
+    except NotAnswering:
+        return True
+    return False
+
+
+def _parse_status(body: dict[str, Any], pid: int, draining: bool = False) -> Status:
+    return Status(
+        pid=pid,
+        draining=draining,
+        version=body["version"],
+        accounts=tuple(body["accounts"]),
+        invocation=body["invocationId"],
+        connection_settings=tuple(body["connectionSettings"]),
+    )
+
+
+def _last_daemon(state: State) -> Status | None:
+    """The latest daemon, which may have crashed or hung since. `stop` forgets it."""
+    try:
+        body = json.loads(state.last_daemon.read_text())
+        return _parse_status(body, body["pid"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 async def status(state: State, deadline: float | None = None) -> Status | None:
@@ -150,31 +187,31 @@ async def status(state: State, deadline: float | None = None) -> Status | None:
         deadline = time.monotonic() + 5
     while check_socket(state.mcp_socket):
         try:
-            async with http_client(state.mcp_socket) as client:
-                response = await client.get("/health")
-        except httpx.TimeoutException:
+            async with (
+                http_client(state.mcp_socket) as client,
+                client.stream("GET", "/health") as response,
+            ):
+                # Not the PID in the answer, which can be from another PID namespace.
+                pid = _peer_pid(response.extensions["network_stream"].get_extra_info("socket"))
+                await response.aread()
+        except httpx.TransportError as error:
+            if not isinstance(error, httpx.TimeoutException) and not _queue_is_full(
+                state.mcp_socket
+            ):
+                # Refused, or closed while it was stopping.
+                return None
             if time.monotonic() >= deadline:
                 raise NotAnswering(
                     f"The Telegram MCP daemon is not responding. "
                     f"Ask the user to run: {shell_command('restart')}"
                 ) from None
+            await asyncio.sleep(POLL)
             continue
-        except httpx.TransportError:
-            # Refused, or closed while it was stopping.
-            return None
         if response.status_code == 404:
-            pid = listener_pid(state.mcp_socket)
-            return None if pid is None else Status(pid=pid)
+            return Status(pid=pid)
         try:
             body = response.raise_for_status().json()
-            return Status(
-                pid=body["pid"],
-                draining=body["draining"],
-                version=body["version"],
-                accounts=tuple(body["accounts"]),
-                invocation=body["invocationId"],
-                connection_settings=tuple(body["connectionSettings"]),
-            )
+            return _parse_status(body, pid, body["draining"])
         except (httpx.HTTPStatusError, ValueError, KeyError, TypeError):
             raise StoreError("The Telegram MCP socket gave an unexpected answer") from None
     return None
@@ -364,7 +401,7 @@ def _check_accounts(state: State, daemon: Status, before: Status | None) -> None
             f"client's configuration, or {change}. After a change, agents that are already "
             "connected must reconnect."
         )
-    if daemon.pid == before.pid:
+    if daemon.pid == before.pid != 0:
         return
     if (
         before.accounts is None
@@ -403,11 +440,17 @@ def _outdated_notice(state: State, daemon: Status, unit: Unit | None) -> str:
 
 
 async def connect_or_start(
-    state: State, deadline: float, before: Status | None = None
+    state: State,
+    deadline: float,
+    before: Status | None = None,
+    *,
+    stopped: Status | None = None,
+    locked: bool = False,
 ) -> tuple[Status, str | None]:
     """Return a daemon this client can use, starting or upgrading it if needed.
 
-    ``before`` is the daemon the client used until now. The second value tells
+    ``before`` is the daemon the client used until now. ``stopped`` is the one that
+    `restart` ended, which holds the start lock (``locked``). The second value tells
     the user how to replace an older daemon that the client may not upgrade.
     """
     running = await status(state, deadline)
@@ -416,11 +459,12 @@ async def connect_or_start(
         return running, None
 
     with ExitStack() as held:
-        await _hold_start_lock(held, state, deadline)
+        if not locked:
+            await _hold_start_lock(held, state, deadline)
         # systemd can bring back the same old package. Remember that process,
         # so that each new client doesn't restart it again.
         kept = state.tool / "run" / "unit-kept-pid"
-        drained: Status | None = None
+        drained = stopped
         process: subprocess.Popen | None = None
         unit: Unit | None = None
         started: float | None = None
@@ -463,7 +507,7 @@ async def connect_or_start(
                     if unit is not None:
                         _run_unit("start")
                     else:
-                        process = await _replace(state, before or drained)
+                        process = await _replace(state, drained or _last_daemon(state) or before)
                     started = time.monotonic()
                 elif state.start_error.exists():
                     raise StoreError(state.start_error.read_text())
@@ -492,7 +536,9 @@ async def _replace(state: State, old: Status | None) -> subprocess.Popen:
         raise StoreError(
             f"The Telegram MCP daemon stopped. It used {_names(missing)}, which this client "
             "does not have, so this client did not start it again. Ask the user to add that to "
-            "this client's configuration, or to connect a client that has it."
+            "this client's configuration, or to connect a client that has it. If it is no longer "
+            f"needed, ask them to run: {shell_command('stop')}, and then to reconnect this MCP "
+            "server."
         )
     accounts = (old.accounts if old is not None else None) or ()
     return _start_detached(state, await migrate_inherited(state, accounts))
@@ -544,16 +590,17 @@ async def show(state: State) -> int:
     return 0
 
 
-def _invocation(pid: int) -> str | None:
-    """The systemd invocation that a process belongs to, where /proc shows it."""
+def _holds_daemon_lock(state: State, pid: int) -> bool:
+    """Whether /proc shows that the process has the daemon's lock file open."""
+    lock = state.tool / "run" / "mcp-http.lock"
     try:
-        environment = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        for descriptor in Path(f"/proc/{pid}/fd").iterdir():
+            with suppress(OSError):
+                if descriptor.samefile(lock):
+                    return True
     except OSError:
-        return None
-    prefix = b"INVOCATION_ID="
-    return next(
-        (item[len(prefix) :].decode() for item in environment if item[:14] == prefix), None
-    )
+        pass
+    return False
 
 
 async def _inspect(state: State) -> Status | None:
@@ -561,19 +608,51 @@ async def _inspect(state: State) -> Status | None:
     try:
         return await status(state)
     except NotAnswering:
-        pid = listener_pid(state.mcp_socket)
-        return None if pid is None else Status(pid, invocation=_invocation(pid), answers=False)
+        last = _last_daemon(state)
+        try:
+            pid = listener_pid(state.mcp_socket)
+        except NotAnswering:
+            # Its queue of connections is full, so the socket can't tell the PID.
+            if last is None:
+                raise
+            if not _holds_daemon_lock(state, last.pid):
+                raise StoreError(
+                    "The Telegram MCP daemon does not accept connections. Its PID is probably "
+                    f"{last.pid}. Check that, and then end it with: kill -9 {last.pid}"
+                ) from None
+            pid = last.pid
+        if pid is None:
+            return None
+        if last is None or last.pid != pid:
+            return Status(pid, answers=False)
+        return replace(last, answers=False)
+
+
+def _holding_start_lock(
+    command: Callable[[State], Coroutine[Any, Any, int]],
+) -> Callable[[State], Coroutine[Any, Any, int]]:
+    """Keep clients from starting a daemon while the command replaces it."""
+
+    @wraps(command)
+    async def run(state: State) -> int:
+        with ExitStack() as held:
+            if not _is_free(state, "mcp-start.lock"):
+                print(WAITING, flush=True)
+            await _hold_start_lock(held, state, time.monotonic() + START_TIMEOUT)
+            return await command(state)
+
+    return run
 
 
 async def _find_running(state: State) -> Status | None:
     """The daemon to stop, after waiting for one that is still starting."""
     deadline = time.monotonic() + START_TIMEOUT
     waiting = False
-    while (running := await _inspect(state)) is None and _is_starting(state):
+    while (running := await _inspect(state)) is None and not _is_stopped(state):
         if time.monotonic() >= deadline:
             raise StoreError("Timed out waiting for the Telegram MCP daemon to finish starting")
         if not waiting:
-            print("Waiting for the Telegram MCP daemon to finish starting...", flush=True)
+            print(WAITING, flush=True)
             waiting = True
         await asyncio.sleep(POLL)
     return running
@@ -581,6 +660,9 @@ async def _find_running(state: State) -> Status | None:
 
 async def _terminate(state: State, running: Status) -> None:
     """Stop the process, which first finishes its calls. Kill it only if it hangs."""
+    if running.pid <= 0:
+        # os.kill(0) would signal this process and its group.
+        raise StoreError("The Telegram MCP daemon runs in a container. Stop it from there.")
     with suppress(ProcessLookupError):
         os.kill(running.pid, signal.SIGTERM)
     deadline = time.monotonic() + STOP_TIMEOUT
@@ -590,7 +672,7 @@ async def _terminate(state: State, running: Status) -> None:
         if current is not None and current.pid != running.pid:
             return
         misses = misses + 1 if current is not None and not current.answers else 0
-        if misses == 2 and listener_pid(state.mcp_socket) == running.pid:
+        if misses == 2:
             print(f"The daemon (PID {running.pid}) does not answer. Killing it.", flush=True)
             with suppress(ProcessLookupError):
                 os.kill(running.pid, signal.SIGKILL)
@@ -607,9 +689,11 @@ def _refuse_elsewhere(state: State, daemon: Status, unit: Unit | None) -> None:
         )
 
 
+@_holding_start_lock
 async def stop(state: State) -> int:
     running = await _find_running(state)
     if running is None:
+        state.last_daemon.unlink(missing_ok=True)
         print("The Telegram MCP daemon is not running.")
         return 0
     unit = find_unit(state)
@@ -619,6 +703,7 @@ async def stop(state: State) -> int:
         await _terminate(state, running)
     if managed:
         _run_unit("stop")
+    state.last_daemon.unlink(missing_ok=True)
     print(
         "Stopped the Telegram MCP daemon. "
         "Agents that are still connected start it again on their next request."
@@ -626,6 +711,7 @@ async def stop(state: State) -> int:
     return 0
 
 
+@_holding_start_lock
 async def restart(state: State) -> int:
     running = await _find_running(state)
     unit = find_unit(state)
@@ -647,9 +733,9 @@ async def restart(state: State) -> int:
                 "configuration. Connect that client to start it again."
             )
             return 0
-        if running.accounts and not inherited_settings()[0]:
-            os.environ[STORED] = ",".join(running.accounts)
-    running, notice = await connect_or_start(state, time.monotonic() + START_TIMEOUT)
+    running, notice = await connect_or_start(
+        state, time.monotonic() + START_TIMEOUT, stopped=running, locked=True
+    )
     print(notice or _describe(running))
     return 0
 

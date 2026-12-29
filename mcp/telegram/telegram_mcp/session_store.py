@@ -127,6 +127,11 @@ class State:
         """Why the daemon last failed to start, for the client that is waiting."""
         return self.tool / "run" / "start-error"
 
+    @property
+    def last_daemon(self) -> Path:
+        """What the latest daemon reports in /health, kept until `telegram-mcp stop`."""
+        return self.tool / "run" / "daemon.json"
+
 
 @dataclass(frozen=True, repr=False)
 class Profile:
