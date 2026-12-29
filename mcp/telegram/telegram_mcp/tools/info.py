@@ -11,7 +11,7 @@ async def mcp_info() -> str:
     Call this to learn where the Telegram MCP runs from, which version it is,
     whether a newer release exists, and which accounts it serves. Never read
     MCP client config files for this: they hold secrets. The report holds
-    names, paths and short fingerprints only.
+    names and paths only.
     """
     identity = server_info.current_identity()
     env = dict(os.environ)
@@ -29,7 +29,6 @@ async def mcp_info() -> str:
         git=git,
         clients=clients,
         env=os.environ,
-        stored_accounts=STORED_PROFILES,
     )
     return json.dumps(report, indent=2)
 
