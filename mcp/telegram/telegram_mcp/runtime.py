@@ -329,6 +329,10 @@ def load_accounts(state: State, labels: Collection[str]) -> dict[str, Profile]:
     return profiles
 
 
+class AccountError(ValueError):
+    """The ``account`` argument is missing or unknown. The text lists the valid ones."""
+
+
 def get_client(account: str | None = None) -> TelegramClient:
     """Resolve account label to TelegramClient."""
     if account is None:
@@ -337,11 +341,11 @@ def get_client(account: str | None = None) -> TelegramClient:
             call_history.record_account(getattr(client, "_self_id", None))
             return client
         call_history.record_failure("denied", "account_required")
-        raise ValueError(f"Account is required. Available accounts: {', '.join(clients.keys())}")
+        raise AccountError(f"Account is required. Available accounts: {', '.join(clients.keys())}")
     label = account.lower()
     if label not in clients:
         call_history.record_failure("denied", "unknown_account")
-        raise ValueError(
+        raise AccountError(
             f"Unknown account '{account}'. Available accounts: {', '.join(clients.keys())}"
         )
     client = clients[label]
@@ -674,6 +678,9 @@ def log_and_format_error(
         else:
             logger.warning(f"{function_name}: {limit.message()}")
             return format_request_error(RequestLimited(limit))
+
+    if isinstance(error, AccountError):
+        return str(error)
 
     if isinstance(error, LOGIN_ERRORS):
         call_history.record_failure("denied", "unauthorized")
