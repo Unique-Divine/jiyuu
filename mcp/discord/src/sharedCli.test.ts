@@ -19,7 +19,7 @@ it("keeps runtime login on the stdio entrypoint", async () => {
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
-        args: ["--no-env-file", entry],
+        args: ["--no-env-file", entry, "--standalone"],
         cwd,
         env: { ...credentialFixture(cwd), JIYUU_MCP_NO_UPDATE_CHECK: "1" },
         stderr: "ignore",

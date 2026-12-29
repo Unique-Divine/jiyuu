@@ -176,8 +176,13 @@ static void process_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *def, const
         } else {
             bool is_test = def->is_test || cbm_is_test_file(def_rel, lang) ||
                            cbm_registry_test_double_path(def_rel);
+            bool shared = cbm_registry_label_of(ctx->registry, def->qualified_name) != NULL;
             cbm_registry_add_lang_in_module(ctx->registry, def->name, def->qualified_name,
                                             def->label, lang, module_prefix_len, is_test);
+            const cbm_gbuf_node_t *kept = shared ? cbm_gbuf_find_by_id(ctx->gbuf, node_id) : NULL;
+            if (kept && strcmp(kept->file_path, def_rel) == 0) {
+                cbm_registry_follow_node(ctx->registry, kept, lang);
+            }
         }
         if (def->qn_sig_off) {
             cbm_registry_set_swift_signature(ctx->registry, def->qualified_name,
@@ -844,15 +849,14 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
         /* Build a namespace/package → File-QN map so that namespace imports
          * (C# `using`, Java/Kotlin `import`, PHP `use`) resolve to the file
          * that declares the namespace. */
-        const char **rels = (const char **)calloc((size_t)file_count, sizeof(char *));
-        if (rels) {
-            for (int i = 0; i < file_count; i++) {
-                rels[i] = files[i].rel_path;
-            }
+        const char **namespaces = calloc((size_t)file_count + 1, sizeof(char *));
+        for (int i = 0; namespaces && i < file_count; i++) {
+            namespaces[i] = local_cache[i] ? local_cache[i]->namespace_name : NULL;
         }
         CBMHashTable *namespace_map =
-            cbm_pipeline_namespace_map_build(ctx->project_name, local_cache, rels, file_count);
-        free(rels);
+            namespaces ? cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count)
+                       : NULL;
+        free(namespaces);
         for (int i = 0; i < file_count; i++) {
             if (cbm_pipeline_check_cancel(ctx)) {
                 break;
@@ -881,6 +885,7 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
         }
     }
 
+    cbm_registry_sort_names(ctx->registry);
     cbm_registry_build_swift_owners(ctx->registry, ctx->gbuf, ctx->repo_path, ctx->excluded_dirs,
                                     ctx->excluded_count);
 

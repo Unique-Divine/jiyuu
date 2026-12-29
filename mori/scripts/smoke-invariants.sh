@@ -85,6 +85,8 @@ native_path() {
 }
 
 # Per-run scratch root; everything created lives under here for clean teardown.
+source "$(dirname "$0")/test-runtime.sh" || exit 1
+cbm_test_runtime_init || exit 1
 SCRATCH="$(mktemp -d 2>/dev/null || mktemp -d -t cbmsmoke)"
 cleanup() {
     # Best-effort: kill any lingering server, close fds, remove scratch.
@@ -93,6 +95,7 @@ cleanup() {
     fi
     exec 3>&- 2>/dev/null || true
     exec 4<&- 2>/dev/null || true
+    cbm_test_runtime_cleanup "$BINARY"
     [ -n "${SCRATCH:-}" ] && rm -rf "$SCRATCH" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -521,7 +524,7 @@ inv_mcp_initialize() {
 }
 
 # ── Invariant 4: tools/list returns exactly the expected tools ─────────────
-# Cross-check against the canonical registry (TOOLS[] in src/mcp/mcp.c).
+# Cross-check against the canonical registry (TOOLS in src/mcp/protocol/registry.rs).
 EXPECTED_TOOLS="index_repository search_graph query_graph trace_path get_code_snippet get_file_outline get_graph_schema compare_graphs get_architecture search_code list_projects delete_project index_status check_index_coverage detect_changes manage_adr ingest_traces"
 EXPECTED_TOOL_COUNT="$(printf '%s\n' $EXPECTED_TOOLS | grep -c .)"
 inv_tools_list() {

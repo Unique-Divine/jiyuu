@@ -9,52 +9,54 @@ const RETRY_MAX_MS: u32 = 30_000;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 #[repr(C)]
-struct Config {
-    enabled: bool,
-    port: c_int,
+pub(crate) struct Config {
+    pub(crate) enabled: bool,
+    pub(crate) port: c_int,
 }
 
-#[repr(C)]
-struct Host {
-    server: *mut c_void,
-    started: bool,
-    retiring: bool,
-    config_loaded: bool,
-    assets_available: bool,
-    config: Config,
-    next_config_load_ms: u64,
-    retry_at_ms: u64,
-    retry_delay_ms: u32,
-    largest_scheduled_retry_ms: u32,
+#[derive(Default)]
+pub(crate) struct Host {
+    pub(crate) server: *mut c_void,
+    pub(crate) started: bool,
+    pub(crate) retiring: bool,
+    pub(crate) config_loaded: bool,
+    pub(crate) assets_available: bool,
+    pub(crate) config: Config,
+    pub(crate) next_config_load_ms: u64,
+    pub(crate) retry_at_ms: u64,
+    pub(crate) retry_delay_ms: u32,
+    pub(crate) largest_scheduled_retry_ms: u32,
 }
 
-#[repr(C)]
-struct Ops {
-    context: *mut c_void,
-    config_load: unsafe extern "C" fn(*mut c_void, *mut Config),
-    server_new: unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void,
-    server_configure:
+pub(crate) struct Ops {
+    pub(crate) context: *mut c_void,
+    pub(crate) config_load: unsafe extern "C" fn(*mut c_void, *mut Config),
+    pub(crate) server_new:
+        unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void,
+    pub(crate) server_configure:
         unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
-    server_stop: unsafe extern "C" fn(*mut c_void, *mut c_void),
-    server_free: unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool,
-    thread_start:
+    pub(crate) server_stop: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    pub(crate) server_free:
+        unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool,
+    pub(crate) thread_start:
         unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int,
-    thread_join: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
-    log_retry: unsafe extern "C" fn(*const c_char, u32),
-    log_no_assets: unsafe extern "C" fn(),
+    pub(crate) thread_join:
+        unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
+    pub(crate) log_retry: unsafe extern "C" fn(*const c_char, u32),
+    pub(crate) log_no_assets: unsafe extern "C" fn(),
 }
 
 /// All operations run on the daemon loop. The owner and callback table stay
 /// live for each call. The server thread borrows the server and the daemon's
 /// dependency contexts, so a failed join or free must retain the server.
 impl Host {
-    unsafe fn stop(&self, ops: &Ops) {
+    pub(crate) unsafe fn stop(&self, ops: &Ops) {
         if self.started && !self.server.is_null() {
             unsafe { (ops.server_stop)(ops.context, self.server) };
         }
     }
 
-    unsafe fn join(&mut self, ops: &Ops, owner: *mut c_void) -> bool {
+    pub(crate) unsafe fn join(&mut self, ops: &Ops, owner: *mut c_void) -> bool {
         if self.started {
             if unsafe { (ops.thread_join)(ops.context, owner) } != 0 {
                 return false;
@@ -64,7 +66,11 @@ impl Host {
         true
     }
 
-    unsafe fn dispose(&mut self, ops: &Ops, owner: *mut c_void) -> bool {
+    pub(crate) unsafe fn dispose(
+        &mut self,
+        ops: &Ops,
+        owner: *mut c_void,
+    ) -> bool {
         unsafe { self.stop(ops) };
         if !unsafe { self.join(ops, owner) }
             || !unsafe { (ops.server_free)(ops.context, self.server) }
@@ -92,7 +98,7 @@ impl Host {
         unsafe { (ops.log_retry)(crate::ffi_output::c_str(reason), delay) };
     }
 
-    unsafe fn reconcile(
+    pub(crate) unsafe fn reconcile(
         &mut self,
         ops: &Ops,
         owner: *mut c_void,
@@ -161,41 +167,4 @@ impl Host {
             unsafe { self.schedule_retry(ops, now_ms, c"thread_start") };
         }
     }
-}
-
-// SAFETY for the exported calls: host.c provides an initialized state, an
-// immutable table of live C callbacks, and exclusive access on the daemon
-// thread. The callbacks may use the owner's other fields but never this state.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_http_host_reconcile(
-    state: *mut Host,
-    ops: *const Ops,
-    owner: *mut c_void,
-    now_ms: u64,
-    force_config_load: bool,
-) {
-    unsafe { (*state).reconcile(&*ops, owner, now_ms, force_config_load) };
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_http_host_stop(state: *const Host, ops: *const Ops) {
-    unsafe { (*state).stop(&*ops) };
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_http_host_join(
-    state: *mut Host,
-    ops: *const Ops,
-    owner: *mut c_void,
-) -> bool {
-    unsafe { (*state).join(&*ops, owner) }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_http_host_dispose(
-    state: *mut Host,
-    ops: *const Ops,
-    owner: *mut c_void,
-) -> bool {
-    unsafe { (*state).dispose(&*ops, owner) }
 }

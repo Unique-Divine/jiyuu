@@ -8,6 +8,7 @@ import socket
 import stat
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 import uvicorn
 
 from telegram_mcp.session_store import State, StoreError, lock_file
@@ -38,6 +39,14 @@ async def serve_mcp(state: State, app: FastMCP, *, stop: asyncio.Event | None = 
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(os.fspath(path))
             path.chmod(0o600)
+            # The bridge sends `Host: localhost`. Newer MCP SDKs reject a Host
+            # without a port by default, so allow exactly that host. The 0600
+            # socket, not the Host header, limits who can connect.
+            app.settings.transport_security = TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=["localhost"],
+                allowed_origins=[],
+            )
             server = SocketServer(
                 uvicorn.Config(
                     app.streamable_http_app(),

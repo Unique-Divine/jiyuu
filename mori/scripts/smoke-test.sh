@@ -119,7 +119,7 @@ copy_smoke_binary() {
 # A fixture home that belongs to a Claude Code user. An empty ~/.claude is not
 # evidence of one (#1180: other tools create that directory, and install then
 # configured a client the user never had); the user config Claude Code itself
-# writes is. Same seed as test_mark_claude_code_installed in tests/test_cli.c.
+# writes is. The Rust install tests seed their fixtures the same way.
 mark_claude_code_installed() {
   local home="$1"
   mkdir -p "$home/.claude"
@@ -216,7 +216,7 @@ smoke_dump_worker_log() {
   if [ -z "$log" ] || [ ! -f "$log" ]; then
     # The path is only printed for some failures; fall back to the newest log
     # the run produced.
-    log=$(ls -t "${CBM_CACHE_DIR:-$HOME/.cache/codebase-memory-mcp}"/logs/.worker-log-* 2>/dev/null | head -1)
+    log=$(ls -t "${CBM_CACHE_DIR:-$HOME/.cache/mori}"/logs/.worker-log-* 2>/dev/null | head -1)
   fi
   if [ -n "$log" ] && [ -f "$log" ]; then
     echo "--- worker log: $log ---"
@@ -1037,7 +1037,7 @@ mcp_dump_diagnostics() {
     echo "--- frontend stderr ---"
     cat "${output_file}.err"
   fi
-  local cache="${CBM_CACHE_DIR:-$HOME/.cache/codebase-memory-mcp}"
+  local cache="${CBM_CACHE_DIR:-$HOME/.cache/mori}"
   for log in cbm-daemon.log daemon-conflicts.ndjson; do
     if [ -s "$cache/logs/$log" ]; then
       echo "--- $log (tail) ---"
@@ -1157,7 +1157,7 @@ echo ""
 echo "=== Phase 6: CLI subcommands ==="
 
 DRYRUN_HOME=$(smoke_mktemp_dir)
-DRYRUN_CACHE="$DRYRUN_HOME/.cache/codebase-memory-mcp"
+DRYRUN_CACHE="$DRYRUN_HOME/.cache/mori"
 mkdir -p "$DRYRUN_CACHE" \
   "$DRYRUN_HOME/.local/bin" \
   "$DRYRUN_HOME/.config" \
@@ -3676,22 +3676,6 @@ echo "=== Phase 14: update + uninstall E2E ==="
 
 if [ -n "${SMOKE_DOWNLOAD_URL:-}" ]; then
   # ── 14a-f: Real update command against the local release fixture ──
-  # The release download below uses the loopback HTTP artifact server.
-  # Native update intentionally accepts only HTTPS, plus an explicit file://
-  # CBM_DOWNLOAD_URL test override, so point it directly at the same fixture.
-  UPDATE_DOWNLOAD_URL="$SMOKE_DOWNLOAD_URL"
-  if [ -n "${SMOKE_UPDATE_FIXTURE_DIR:-}" ]; then
-    UPDATE_FIXTURE_DIR="$SMOKE_UPDATE_FIXTURE_DIR"
-    if command -v cygpath &>/dev/null; then
-      UPDATE_FIXTURE_DIR=$(cygpath -m "$UPDATE_FIXTURE_DIR")
-      UPDATE_DOWNLOAD_URL="file:///$UPDATE_FIXTURE_DIR"
-    elif [[ "$UPDATE_FIXTURE_DIR" == /* ]]; then
-      UPDATE_DOWNLOAD_URL="file://$UPDATE_FIXTURE_DIR"
-    else
-      echo "FAIL 14a: SMOKE_UPDATE_FIXTURE_DIR must be absolute"
-      exit 1
-    fi
-  fi
   UPDATE_HOME=$(smoke_mktemp_dir)
   mkdir -p "$UPDATE_HOME/.claude" "$UPDATE_HOME/.local/bin"
   # This phase stages the binary by hand into a fresh HOME — it does NOT go
@@ -3749,7 +3733,7 @@ if [ -n "${SMOKE_DOWNLOAD_URL:-}" ]; then
   # fixture ad-hoc re-signs its copy on macOS, so the two differ before `update`
   # is ever invoked and the assertion fires on a difference the fixture created.
   UPDATE_BIN_SHA_BEFORE=$(smoke_file_sha256 "$UPDATE_DRIVER")
-  HOME="$UPDATE_HOME" CBM_DOWNLOAD_URL="$UPDATE_DOWNLOAD_URL" \
+  HOME="$UPDATE_HOME" \
     "$UPDATE_DRIVER" update -y > "$UPDATE_LOG" 2>&1
   UPDATE_RC=$?
   cat "$UPDATE_LOG"

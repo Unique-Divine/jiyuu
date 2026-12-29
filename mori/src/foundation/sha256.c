@@ -1,5 +1,5 @@
 /* SHA-256 per FIPS 180-4. Straightforward reference implementation; validated
- * against the NIST test vectors in tests/test_cli.c.
+ * against the NIST test vectors in tests/test_platform.c.
  *
  * Block compression runs on the CPU's SHA-256 instructions when it has them
  * (ARMv8 SHA2, x86 SHA-NI), chosen once at runtime; the portable transform

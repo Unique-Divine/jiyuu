@@ -1,4 +1,4 @@
-# Sai SLP Vault queries
+# Sai SLP Vault Queries
 
 Use this reference for read-only Sai SLP Vault diagnostics: health,
 collateralization, share price, deposit caps, rewards, daily risk parameters,
@@ -7,9 +7,9 @@ mention execute messages such as `distribute_reward` only to explain accounting;
 use agent skill `sai-ops` to broadcast messages or follow private operator
 procedures.
 
-## Mainnet SLP Vault reference
+## Mainnet SLP Vault Reference
 
-## Mainnet SLP Vault addresses
+## Mainnet SLP Vault Addresses
 
 | SLP Vault | Address |
 | --- | --- |
@@ -47,14 +47,14 @@ raw_item() {
 }
 ```
 
-## SLP Vault state overview
+## SLP Vault State Overview
 
 This section defines the SLP Vault terms and storage values used in health,
 deposit-cap, reward, and raw-state investigations. Use smart queries for the
 normal operator view, and raw state only when validating exact storage items or
 debugging query surfaces.
 
-### Core terms
+### Core Terms
 
 | Term | Meaning | Where to query |
 | --- | --- | --- |
@@ -67,7 +67,7 @@ debugging query surfaces.
 | Market cap / available assets | Current redeemable/accounting value using total supply and `share_to_assets_price`. These queries currently return the same value. | `{"market_cap":{}}`, `{"available_assets":{}}` |
 | Net profit | Derived operator metric: `total_rewards - total_closed_pnl - total_liability + current_epoch_positive_open_pnl`. Negative values indicate the SLP Vault is underwater by this accounting view. | `{"get_revenue_info":{}}` |
 
-### Health and PnL state
+### Health and PnL State
 
 These variables explain why an SLP Vault is healthy or stressed. They are the
 main raw items to check when `collateralization_p`, `share_price`, or deposit
@@ -109,7 +109,7 @@ do
 done
 ```
 
-### Daily risk parameters
+### Daily Risk Parameters
 
 Use SLP Vault smart query `{"risk_params":{}}` as the main operator view for
 daily payout limits and daily PnL throttle state.
@@ -174,7 +174,7 @@ reset helper, such as SLP Vault settlement function `send_assets` or
 `balance_now`, `total_rewards`, and `acc_rewards_per_token`, but it does not
 refresh `daily_balance_snapshot`.
 
-### Deposit cap state
+### Deposit Cap State
 
 Large SLP deposits can fail even when the user has enough collateral. The cap is
 active when `acc_pnl_per_token_used > 0`. In that state, the SLP Vault limits new
@@ -198,7 +198,7 @@ raw_item "$VAULT_G0_USDC" current_max_supply
 raw_item "$VAULT_G0_USDC" last_max_supply_update
 ```
 
-### Epoch and withdrawal state
+### Epoch and Withdrawal State
 
 Epoch state affects withdrawal request timing and the open/locked window for
 withdrawals. Epoch starts are stored as nanosecond timestamps.
@@ -219,7 +219,7 @@ sai_q "$VAULT_G0_USDC" '{"withdraw_epochs_timelock":{}}'
 sai_q "$VAULT_G0_USDC" '{"config":{}}'
 ```
 
-#### Check epoch and daily reset distance
+#### Check Epoch and Daily Reset Distance
 
 Use this when asking "when is the next SLP reset?" or "how far away is the
 epoch time?". It compares the current machine time from `date` against on-chain
@@ -281,7 +281,7 @@ for label, value, sec in rows:
 PY
 ```
 
-### Reward funding state
+### Reward Funding State
 
 There is no separate pending SLP Vault reward queue. Rewards become SLP Vault
 accounting only when collateral is sent with `{"distribute_reward":{}}`.
@@ -303,7 +303,7 @@ sai_q "$PERP" '{"get_pending_gov_fees":{"index":2}}' # stNIBI
 sai_q "$PERP" '{"get_vault_address":{"group_index":"GroupIndex(0)","collateral_index":"TokenIndex(1)"}}'
 ```
 
-### Configuration and denom state
+### Configuration and Denom State
 
 Use these values to interpret units, risk limits, and which collateral must be
 attached to executes.
@@ -328,7 +328,7 @@ sai_q "$VAULT_G0_USDC" '{"get_collateral_denom":{}}'
 sai_q "$VAULT_G0_USDC" '{"get_vault_share_denom":{}}'
 ```
 
-## Health snapshot
+## Health Snapshot
 
 Start here when diagnosing whether an SLP Vault is healthy or why LP deposits are
 blocked.
@@ -359,7 +359,7 @@ Important fields:
 net_profit = rewards - closed_pnl - liabilities + current_epoch_positive_open_pnl
 ```
 
-## Deposit caps
+## Deposit Caps
 
 Use these when users report that large SLP deposits are failing.
 
@@ -383,7 +383,7 @@ current_max_supply = total_supply * (1 + max_supply_increase_daily_p)
 When `acc_pnl_per_token_used <= 0`, `max_mint` and `max_deposit` return
 `u128::MAX`, meaning this cap is effectively off.
 
-## Rewards and collateralization
+## Rewards and Collateralization
 
 Do not plain-send collateral to the SLP Vault address when trying to improve
 health. A bank transfer can increase the contract's balance, but it will not
@@ -410,7 +410,7 @@ target_reward_amount = target_reward_per_share * total_supply
 
 This formula assumes `acc_pnl_per_token_used` is positive.
 
-## Pending governance fees
+## Pending Governance Fees
 
 Perp-side `pending_gov_fees` are not automatically SLP rewards. They are
 admin-controlled accounting on the perp contract. The admin can claim them to a
@@ -430,7 +430,7 @@ sai_q "$PERP" '{"get_collateral":{"index":2}}'
 Do not use `UpdatePendingGovFees` as a funding mechanism. It is an admin state
 update and does not transfer funds into the SLP Vault.
 
-## Raw SLP Vault state
+## Raw SLP Vault State
 
 SLP Vault `Item` keys are raw ASCII key hex without a namespace length prefix.
 
@@ -472,7 +472,7 @@ Useful raw keys:
 | `acc_pnl_per_token_used` | Policy-applied PnL per share |
 | `share_to_assets_price` | Collateral per share for mint/redeem |
 
-## Raw pending governance fees
+## Raw Pending Governance Fees
 
 `PENDING_GOV_FEES` is a perp contract map:
 
@@ -506,7 +506,7 @@ raw_pending_gov_fees 1 # USDC
 raw_pending_gov_fees 2 # stNIBI
 ```
 
-## Epoch and withdrawal timing
+## Epoch and Withdrawal Timing
 
 ```bash
 sai_q "$VAULT_G0_USDC" '{"current_epoch":{}}'

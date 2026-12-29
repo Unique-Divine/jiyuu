@@ -70,8 +70,7 @@ impl<'a> Candidates<'a> {
     }
 
     fn as_mut_ptr(&mut self) -> *mut c_int {
-        self.heap
-            .map_or_else(|| self.stack.as_mut_ptr(), NonNull::as_ptr)
+        self.heap.map_or(self.stack.as_mut_ptr(), NonNull::as_ptr)
     }
 
     fn push(&mut self, id: c_int) -> bool {

@@ -109,11 +109,11 @@ TEST(git_history_full_and_shallow) {
     ASSERT_NOT_NULL(b);
     ASSERT_STR_EQ(a->file_path, "a.go");
     ASSERT_STR_EQ(b->file_path, "b.c");
-    snprintf(props, sizeof(props),
-             "{\"extension\":\".go\",\"last_modified\":%lld,\"change_count\":3}", last_modified);
+    snprintf(props, sizeof(props), "{\"baseline\":true,\"last_modified\":%lld,\"change_count\":3}",
+             last_modified);
     ASSERT_STR_EQ(a->properties_json, props);
-    snprintf(props, sizeof(props),
-             "{\"extension\":\".c\",\"last_modified\":%lld,\"change_count\":3}", last_modified);
+    snprintf(props, sizeof(props), "{\"baseline\":true,\"last_modified\":%lld,\"change_count\":3}",
+             last_modified);
     ASSERT_STR_EQ(b->properties_json, props);
     char *qn = cbm_pipeline_fqn_compute("fixture", "unmodified.rs", "__file__");
     const cbm_gbuf_node_t *unmodified = cbm_gbuf_find_by_qn(ctx.gbuf, qn);
@@ -485,6 +485,13 @@ TEST(compile_commands_token_and_argument_caps) {
 }
 
 SUITE(git_passes) {
+    th_git_config_scope_t git_config = {0};
+    if (!th_git_config_isolate(&git_config)) {
+        fprintf(stderr, "FAIL: could not isolate fixture Git configuration\n");
+        tf_fail_count++;
+        return;
+    }
+
     RUN_TEST(git_history_full_and_shallow);
     RUN_TEST(git_passes_empty_non_repo_and_missing_git);
     RUN_TEST(git_history_commit_and_temporal_caps);
@@ -492,6 +499,7 @@ SUITE(git_passes) {
     RUN_TEST(git_coupling_duplicates_order_and_bound);
     RUN_TEST(git_diff_real_staged_rename_and_hunks);
     RUN_TEST(git_diff_raw_rows_and_path_caps);
+    th_git_config_restore(&git_config);
     RUN_TEST(compile_commands_rows_flags_and_duplicates);
     RUN_TEST(compile_commands_null_flag_operands);
     RUN_TEST(compile_commands_token_and_argument_caps);

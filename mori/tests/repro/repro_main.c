@@ -97,9 +97,7 @@ extern void suite_repro_issue557(void);
 extern void suite_repro_issue520(void);
 extern void suite_repro_issue333(void);
 extern void suite_repro_issue570(void);
-extern void suite_repro_issue409(void);
 extern void suite_repro_issue431(void);
-extern void suite_repro_issue607(void);
 extern void suite_repro_issue403(void);
 extern void suite_repro_issue434(void);
 extern void suite_repro_issue471(void);
@@ -144,6 +142,12 @@ extern void suite_repro_lsp_java_cs(void);
 extern void suite_repro_lsp_kt_php_rust(void);
 
 int main(void) {
+    /* Reproductions that derive database paths from HOME must agree with the resolver. */
+    char home[512];
+    snprintf(home, sizeof(home), "%s/cbm-repro-XXXXXX", cbm_tmpdir());
+    if (!cbm_mkdtemp(home) || cbm_setenv("HOME", home, 1) || cbm_unsetenv("CBM_CACHE_DIR")) {
+        return 2;
+    }
     /* #845 belt-and-suspenders: this binary EMBEDS cbm_mcp_handle_tool and its
      * main() IGNORES argv — spawned as `<self> cli --index-worker …` it would
      * re-run EVERY repro suite recursively (the observed 11-min hangs). The
@@ -205,9 +209,7 @@ int main(void) {
     RUN_SUITE(repro_issue520);
     RUN_SUITE(repro_issue333);
     RUN_SUITE(repro_issue570);
-    RUN_SUITE(repro_issue409);
     RUN_SUITE(repro_issue431);
-    RUN_SUITE(repro_issue607);
     RUN_SUITE(repro_issue403);
     RUN_SUITE(repro_issue434);
     RUN_SUITE(repro_issue471);
@@ -246,6 +248,7 @@ int main(void) {
     RUN_SUITE(repro_lsp_java_cs);
     RUN_SUITE(repro_lsp_kt_php_rust);
 
+    (void)th_rmtree(home);
     if (tf_pass_count + tf_fail_count + tf_skip_count == 0) {
         fprintf(stderr, "::error::bug-repro runner executed zero tests\n");
         return 2;

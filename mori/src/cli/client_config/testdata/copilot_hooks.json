@@ -1,0 +1,30 @@
+{
+    "version": 1,
+    "hooks": {
+        "sessionStart": [
+            {
+                "type": "command",
+                "bash": "'/opt/it'\\''s here/codebase-memory-mcp' hook-augment --event SessionStart --dialect copilot",
+                "powershell": "& '/opt/it''s here/codebase-memory-mcp' hook-augment --event SessionStart --dialect copilot",
+                "timeoutSec": 5
+            }
+        ],
+        "subagentStart": [
+            {
+                "type": "command",
+                "bash": "'/opt/it'\\''s here/codebase-memory-mcp' hook-augment --event SubagentStart --dialect copilot",
+                "powershell": "& '/opt/it''s here/codebase-memory-mcp' hook-augment --event SubagentStart --dialect copilot",
+                "timeoutSec": 5
+            }
+        ],
+        "PostToolUse": [
+            {
+                "type": "command",
+                "matcher": "Bash|Grep|Glob|bash|powershell|grep|rg|glob",
+                "bash": "'/opt/it'\\''s here/codebase-memory-mcp' hook-augment --event PostToolUse --dialect copilot",
+                "powershell": "& '/opt/it''s here/codebase-memory-mcp' hook-augment --event PostToolUse --dialect copilot",
+                "timeoutSec": 5
+            }
+        ]
+    }
+}

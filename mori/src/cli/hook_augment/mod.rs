@@ -1,14 +1,15 @@
 //! Hook policy for both the native client and the daemon.
 //!
-//! C owns the watchdog, standard streams, platform path calls, the MCP server,
-//! and the yyjson documents. Returned C strings use the engine allocator.
+//! Returned C strings use the C allocator, since the
+//! native callers free them.
 
 mod context;
 mod engine;
 mod json;
 mod matching;
+mod platform;
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int};
 use std::ptr::{self, NonNull};
 use std::slice;
 
@@ -18,16 +19,8 @@ use matching::{Dialect, ToolCall, tool_event};
 const STDIN_CAP: usize = 256 * 1024;
 
 #[repr(C)]
-struct HookServer {
+pub(crate) struct HookServer {
     _opaque: [u8; 0],
-}
-
-unsafe extern "C" {
-    fn mori_hook_alloc(size: usize) -> *mut c_char;
-    fn mori_hook_free(ptr: *mut c_void);
-    fn mori_hook_write(output: *const c_char);
-    fn cbm_hook_augment_arm_deadline();
-    fn cbm_hook_augment_read_stdin() -> *mut c_char;
 }
 
 struct CBytes(NonNull<c_char>);
@@ -45,7 +38,7 @@ impl CBytes {
 
 impl Drop for CBytes {
     fn drop(&mut self) {
-        unsafe { mori_hook_free(self.0.as_ptr().cast()) }
+        unsafe { platform::free(self.0.as_ptr().cast()) }
     }
 }
 
@@ -58,7 +51,7 @@ fn owned_output(bytes: Option<Vec<u8>>) -> *mut c_char {
     let Some(bytes) = bytes else {
         return ptr::null_mut();
     };
-    let output = unsafe { mori_hook_alloc(bytes.len() + 1) };
+    let output = platform::alloc(bytes.len() + 1);
     if !output.is_null() {
         unsafe { copy_to_c(&bytes, output) };
     }
@@ -107,9 +100,10 @@ fn noop(input: &[u8], forced: Option<&[u8]>, dialect: Dialect) -> bool {
 // The native callers uphold the C string, server and output-buffer contracts
 // in cli/cli.h. Keep the raw pointer conversions at these entry points.
 
+/// The POSIX hook deadline: `CBM_HOOK_DEADLINE_MS` within 50 to 10000, or
+/// 2000 when it is unset or unreadable.
 #[cfg(unix)]
-#[unsafe(no_mangle)]
-extern "C" fn mori_hook_deadline_ms() -> c_int {
+fn deadline_ms() -> c_int {
     unsafe extern "C" {
         fn cbm_env_long(
             name: *const c_char,
@@ -215,7 +209,7 @@ unsafe extern "C" fn cbm_cmd_hook_augment(
     argc: c_int,
     argv: *const *const c_char,
 ) -> c_int {
-    unsafe { cbm_hook_augment_arm_deadline() };
+    platform::arm_deadline();
     let args = if argc <= 0 || argv.is_null() {
         &[]
     } else {
@@ -242,7 +236,8 @@ unsafe extern "C" fn cbm_cmd_hook_augment(
     if !dialect.invocation(forced) {
         return 0;
     }
-    let Some(input) = (unsafe { CBytes::new(cbm_hook_augment_read_stdin()) })
+    let Some(input) =
+        (unsafe { CBytes::new(platform::cbm_hook_augment_read_stdin()) })
     else {
         return 0;
     };
@@ -255,7 +250,7 @@ unsafe extern "C" fn cbm_cmd_hook_augment(
             dialect,
         ));
         if let Some(output) = unsafe { CBytes::new(output) } {
-            unsafe { mori_hook_write(output.0.as_ptr()) };
+            unsafe { platform::write(output.0.as_ptr()) };
         }
     }
     0
@@ -272,7 +267,7 @@ extern "C" fn cbm_hook_admission_notice(
     // cbm_hook_admission_t in cli/cli.h.
     match reason {
         0 => c"{\"systemMessage\":\"mori: no CBM daemon is running, so graph augmentation is currently skipped. Run `mori daemon start` (or open an MCP session) to enable it.\"}".as_ptr(),
-        1 => c"{\"systemMessage\":\"mori: graph augmentation is skipped: the active CBM daemon runs a different build than this binary (usually an update was installed while the old daemon kept running). Run `mori daemon stop`, then retry - the next command starts a matching daemon.\"}".as_ptr(),
+        1 => c"{\"systemMessage\":\"mori: graph augmentation is skipped: the active CBM daemon cannot serve this binary (usually an update was installed while the old daemon kept running). Run `mori daemon stop`, then retry - the next command starts a matching daemon.\"}".as_ptr(),
         _ => ptr::null(),
     }
 }
@@ -368,17 +363,6 @@ unsafe extern "C" fn cbm_hook_augment_invocation_supported_for_testing(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_hook_path_contains_for_testing(
-    root: *const c_char,
-    candidate: *const c_char,
-    case_insensitive: bool,
-) -> bool {
-    unsafe { c_bytes(root).zip(c_bytes(candidate)) }.is_some_and(
-        |(root, candidate)| engine::contains(root, candidate, case_insensitive),
-    )
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_hook_no_project_index_guidance_for_testing(
     event: *const c_char,
     ignored: bool,
@@ -411,3 +395,22 @@ unsafe extern "C" fn cbm_hook_augment_parse_bash_pattern_for_testing(
     unsafe { copy_to_c(&pattern[..pattern.len().min(cap - 1)], out) };
     pattern.len() < cap
 }
+
+#[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
+#[path = "contract_test.rs"]
+mod contract_test;
+
+#[cfg(all(test, unix))]
+#[path = "deadline_test.rs"]
+mod deadline_test;
+
+#[cfg(test)]
+#[path = "lifecycle_test.rs"]
+mod lifecycle_test;
+
+#[cfg(test)]
+#[path = "process_test.rs"]
+mod process_test;

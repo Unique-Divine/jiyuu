@@ -2,7 +2,7 @@
  * Woher die Galaxie ihre Punkte bekommt.
  *
  * `/api/layout` ist die einzige Route, die ein fertiges 3D-Layout liefert: die
- * Koordinaten, die Groessen und die Farben rechnet der C-Server (layout3d.c),
+ * Koordinaten, die Groessen und die Farben rechnet der Server (layout.rs),
  * nicht der Browser. Es gibt hier also keine Kraeftesimulation und keinen
  * zweiten Layout-Begriff, und das ist der Grund, warum die uebernommene Szene
  * ueberhaupt so klein sein kann.

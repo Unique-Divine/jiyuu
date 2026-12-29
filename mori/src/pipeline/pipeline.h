@@ -64,7 +64,7 @@ void cbm_pipeline_set_resource_policy(cbm_pipeline_t *p, const cbm_index_resourc
  * aborts the run with CBM_PIPELINE_ABORT_PRESERVE_DB and the previous
  * generation stays exactly as it was. A supervised index worker uses it to
  * claim publication from its supervisor (see the publication fence in
- * mcp/index_supervisor.h). NULL removes the gate. */
+ * mcp/index_supervisor/role.rs). NULL removes the gate. */
 typedef bool (*cbm_pipeline_publish_gate_fn)(void *context);
 void cbm_pipeline_set_publish_gate(cbm_pipeline_t *p, cbm_pipeline_publish_gate_fn gate,
                                    void *context);
@@ -95,11 +95,6 @@ int cbm_pipeline_worker_count(const cbm_pipeline_t *p);
  * headroom, floored at two whenever the foreground width is two or more so an
  * automatic refresh keeps the parallel route. */
 int cbm_pipeline_background_worker_width(int foreground, int headroom);
-
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-void cbm_pipeline_worker_count_test_reset(void);
-int cbm_pipeline_worker_count_test_last(void);
-#endif
 
 /* Snapshot of the artifact export failure of the last cbm_pipeline_run, or ""
  * when the run succeeded / did not reach post-publish export. Used to
@@ -156,6 +151,11 @@ int cbm_pipeline_get_mode(const cbm_pipeline_t *p);
 void cbm_pipeline_get_excluded(const cbm_pipeline_t *p, char ***out, int *count);
 
 bool cbm_pipeline_had_format_migration(const cbm_pipeline_t *p);
+
+/* How the run updated the index: "unchanged", "repair" or "full", and for a
+ * full build the reason. Static strings; NULL when not known. */
+void cbm_pipeline_note_route(cbm_pipeline_t *p, const char *route, const char *reason);
+const char *cbm_pipeline_route(const cbm_pipeline_t *p, const char **reason);
 
 /* Committed node/edge counts captured at dump time (-1 when dump did not run).
  * Nodes are the #334 plausibility-gate axis; edges are informational only. */
@@ -352,6 +352,10 @@ void cbm_registry_add_lang_in_module(cbm_registry_t *r, const char *name,
  * owner may bind it. The three graph registration sites route such a symbol
  * here instead of cbm_registry_add_lang_in_module. */
 void cbm_registry_add_qn_only(cbm_registry_t *r, const char *qualified_name, const char *label);
+
+/* Order the candidates of each name by QN. Call it when all symbols are in and
+ * before the first resolve. */
+void cbm_registry_sort_names(cbm_registry_t *r);
 
 /* True when a definition's extra_props (key, value, ..., NULL) carry the
  * generated-member key (cbm.h CBM_PROP_GENERATED), e.g. a Java record's
@@ -659,7 +663,7 @@ const char *cbm_confidence_band(double score);
 
 /* ── Git diff hunks (git_diff.rs) ─────────────────────────────────
  * Public (unlike the rest of pipeline_internal.h) because detect_changes
- * (src/mcp/mcp.c) scopes seed detection to changed line ranges, not just
+ * (src/mcp/detect_changes/) scopes seed detection to changed line ranges, not just
  * changed files. */
 
 typedef struct {

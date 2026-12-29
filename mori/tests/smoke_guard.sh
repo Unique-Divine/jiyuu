@@ -13,7 +13,10 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BINARY="$PROJECT_ROOT/build/c/codebase-memory-mcp"
 FAKE_PROJECT="nonexistent_smoke_test_xyz"
-CACHE_DIR="${HOME}/.cache/codebase-memory-mcp"
+source "$PROJECT_ROOT/scripts/test-runtime.sh"
+cbm_test_runtime_init
+trap 'cbm_test_runtime_cleanup "$BINARY"' EXIT
+CACHE_DIR="$CBM_TEST_CACHE_DIR_HOST"
 GHOST_FILE="$CACHE_DIR/${FAKE_PROJECT}.db"
 FAILURES=0
 

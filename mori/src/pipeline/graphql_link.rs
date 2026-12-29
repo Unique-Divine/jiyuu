@@ -67,11 +67,14 @@ pub(crate) fn find_handler(
 ) -> Result<(i64, bool)> {
     // Bind SQLite TEXT without validating or rewriting its bytes.
     let qn = ToSqlOutput::Borrowed(ValueRef::Text(route_qn.to_bytes()));
-    let id: Option<i64> = db.query_row(
-        "SELECT id FROM nodes WHERE qualified_name = ?1 AND label = 'Route' LIMIT 1",
-        (&qn,),
-        |row| row.get(0),
-    ).optional()?;
+    let id: Option<i64> = db
+        .query_row(
+            "SELECT id FROM nodes WHERE project IN (SELECT name FROM projects)
+         AND qualified_name = ?1 AND label = 'Route' LIMIT 1",
+            (&qn,),
+            |row| row.get(0),
+        )
+        .optional()?;
     let Some(id) = id.filter(|&id| id != 0) else {
         return Ok((0, false));
     };
@@ -93,7 +96,8 @@ pub(crate) fn find_handler(
     };
     let ambiguous = db.query_row(
         "SELECT CAST(json_extract(properties, '$.ambiguous') AS INTEGER) FROM nodes
-         WHERE qualified_name = ?1 AND label = 'Route' LIMIT 1",
+         WHERE project IN (SELECT name FROM projects)
+         AND qualified_name = ?1 AND label = 'Route' LIMIT 1",
         (&qn,),
         |row| row.get::<_, Option<i64>>(0),
     ).optional()?.flatten();
@@ -168,9 +172,12 @@ mod tests {
     fn lookup_keeps_handler_order_and_raw_name_bytes() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE nodes(id INTEGER PRIMARY KEY, label, qualified_name, name, file_path, properties);
+            "CREATE TABLE projects(name);
+             INSERT INTO projects VALUES ('p');
+             CREATE TABLE nodes(id INTEGER PRIMARY KEY, label, qualified_name, name, file_path, properties,
+                                project DEFAULT 'p');
              CREATE TABLE edges(source_id, target_id, type);
-             INSERT INTO nodes VALUES
+             INSERT INTO nodes(id, label, qualified_name, name, file_path, properties) VALUES
                  (1, 'Route', CAST(x'51ff' AS TEXT), 'route', NULL, '{\"ambiguous\":true}'),
                  (2, 'Field', 'a', 'field', NULL, NULL),
                  (3, 'Function', 'a', 'function', NULL, NULL),

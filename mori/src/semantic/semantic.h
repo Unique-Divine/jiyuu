@@ -112,6 +112,9 @@ float cbm_sem_cosine(const cbm_sem_vec_t *a, const cbm_sem_vec_t *b);
  * Uses xxHash(token) as seed. Output has SEM_SPARSE_NNZE non-zeros. */
 void cbm_sem_random_index(const char *token, cbm_sem_vec_t *out);
 
+/* Add only the sparse fallback, without consulting the pretrained map. */
+void cbm_sem_sparse_random(const char *token, float *out);
+
 /* Eagerly initialize the pretrained token lookup map.
  * Call this BEFORE dispatching parallel work that invokes cbm_sem_random_index,
  * so the lazy init races are avoided entirely on the hot path. */

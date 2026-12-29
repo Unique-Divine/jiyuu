@@ -18,7 +18,7 @@ const PROJECT_KEY_PREFIX: &[u8] = b"cbm-project-v1:";
 const PROJECT_KEY_CAP: usize = 4096;
 
 #[repr(C)]
-struct Endpoint {
+pub(crate) struct Endpoint {
     _opaque: [u8; 0],
 }
 
@@ -48,10 +48,6 @@ unsafe extern "C" {
     fn cbm_private_lock_directory_close(directory: *mut Directory);
     fn cbm_lock_registry_new(directory: *mut Directory) -> *mut Registry;
     fn cbm_lock_registry_free(registry: *mut *mut Registry) -> c_int;
-    fn cbm_lock_registry_request_cancel(
-        registry: *mut Registry,
-        token: *mut CancelToken,
-    ) -> c_int;
     fn cbm_lock_registry_acquire(
         registry: *mut Registry,
         key: *const c_char,
@@ -300,17 +296,6 @@ unsafe extern "C" fn cbm_project_lock_try_acquire(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_project_lock_request_cancel(
-    manager: *mut Manager,
-    token: *mut CancelToken,
-) -> c_int {
-    if manager.is_null() {
-        return IO;
-    }
-    unsafe { cbm_lock_registry_request_cancel((*manager).registry, token) }
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_project_lock_manager_free(
     manager_io: *mut *mut Manager,
 ) -> c_int {
@@ -335,7 +320,7 @@ unsafe extern "C" fn cbm_project_lock_manager_free(
     status
 }
 
-#[cfg(all(test, feature = "c-backend", unix))]
+#[cfg(all(test, feature = "c-backend"))]
 mod tests {
     use super::*;
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
@@ -436,4 +421,85 @@ mod tests {
             std::fs::remove_dir_all(path).unwrap();
         }
     }
+
+    #[test]
+    fn instances_coordinate_aliases_and_wildcards() {
+        const BUSY: c_int = 1;
+        let dir = crate::daemon_test::TempDir::new();
+        // SAFETY: the endpoint outlives both managers and every lease is
+        // released before its manager. The project keys are static.
+        unsafe {
+            let endpoint = cbm_daemon_ipc_endpoint_new(
+                c"0123456789abcdef".as_ptr(),
+                dir.path("").as_ptr(),
+            );
+            assert!(!endpoint.is_null());
+            let mut first = cbm_project_lock_manager_new(endpoint);
+            let mut second = cbm_project_lock_manager_new(endpoint);
+            assert!(!first.is_null() && !second.is_null());
+            let mut foo = ptr::null_mut();
+            let mut alias = ptr::null_mut();
+            let mut bar = ptr::null_mut();
+            assert_eq!(
+                cbm_project_lock_try_acquire(first, c"Foo".as_ptr(), &mut foo),
+                OK
+            );
+            assert!(!foo.is_null());
+            assert_eq!(
+                cbm_project_lock_try_acquire(
+                    second,
+                    c"foo".as_ptr(),
+                    &mut alias
+                ),
+                BUSY
+            );
+            assert!(alias.is_null());
+            assert_eq!(
+                cbm_project_lock_acquire(
+                    second,
+                    c"bar".as_ptr(),
+                    u64::MAX,
+                    ptr::null(),
+                    &mut bar
+                ),
+                OK
+            );
+            assert!(!bar.is_null());
+            assert_eq!(cbm_project_lock_lease_release(&mut bar), OK);
+            assert_eq!(cbm_project_lock_lease_release(&mut foo), OK);
+
+            let mut all = ptr::null_mut();
+            assert_eq!(
+                cbm_project_lock_acquire(
+                    first,
+                    c"*".as_ptr(),
+                    u64::MAX,
+                    ptr::null(),
+                    &mut all
+                ),
+                OK
+            );
+            assert!(!all.is_null());
+            assert_eq!(
+                cbm_project_lock_try_acquire(
+                    second,
+                    c"unrelated".as_ptr(),
+                    &mut bar
+                ),
+                BUSY
+            );
+            assert!(bar.is_null());
+            assert_eq!(cbm_project_lock_lease_release(&mut all), OK);
+            assert_eq!(cbm_project_lock_manager_free(&mut second), OK);
+            assert_eq!(cbm_project_lock_manager_free(&mut first), OK);
+            assert!(first.is_null() && second.is_null());
+            cbm_daemon_ipc_endpoint_free(endpoint);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "c-backend"))]
+pub(crate) unsafe fn close_test_directory(directory: *mut std::ffi::c_void) {
+    // SAFETY: the test transfers the directory from the IPC constructor.
+    unsafe { cbm_private_lock_directory_close(directory.cast()) }
 }

@@ -4,7 +4,7 @@
 //
 // Usage (from mori/):
 //   bun scripts/release.ts validate [mori/vX.Y.Z]
-//   bun scripts/release.ts plan <event> <ref> <repo> <dry-run> <prewarm> <daily-check>
+//   bun scripts/release.ts plan <event> <ref> <repo> <dry-run> <prewarm> <daily-check> [<full-preview>]
 //   bun scripts/release.ts asset-name <version> <target>
 //   bun scripts/release.ts prepare <version> <dir> [--tag T] [--commit SHA]
 //   bun scripts/release.ts prepare-preview <version> <dir> [--commit SHA]
@@ -68,7 +68,7 @@ const PREVIEW_PLATFORMS = PLATFORMS.filter(
   ({ target }) => target !== "darwin-x64",
 )
 const PREVIEW_TARGETS = PREVIEW_PLATFORMS.map(({ target }) => target)
-type ReleaseMode = "daily" | "prewarm" | "preview" | "tag"
+type ReleaseMode = "daily" | "prewarm" | "preview" | "preview-full" | "tag"
 
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/
 
@@ -139,16 +139,29 @@ interface ReleaseRequest {
   dryRun: boolean
   prewarm: boolean
   dailyCheck: boolean
+  fullPreview?: boolean
 }
 
 export function releasePlan(request: ReleaseRequest, version: string) {
-  const { event, ref, repo, dryRun, prewarm, dailyCheck } = request
+  const { event, ref, repo, dryRun, prewarm, dailyCheck, fullPreview } = request
   const tagRef = "refs/tags/"
   const tag = ref.startsWith(tagRef + TAG_PREFIX)
     ? ref.slice(tagRef.length)
     : ""
   const trustedMain =
     repo === "Unique-Divine/jiyuu" && ref === "refs/heads/main"
+  if (
+    fullPreview &&
+    (event !== "workflow_dispatch" ||
+      !dryRun ||
+      !ref.startsWith("refs/heads/") ||
+      prewarm ||
+      dailyCheck)
+  ) {
+    throw new Error(
+      "full_preview requires a manual branch dry run without daily_check or prewarm_oracle",
+    )
+  }
   let mode: ReleaseMode
   if (event === "schedule") {
     if (!trustedMain) {
@@ -177,7 +190,7 @@ export function releasePlan(request: ReleaseRequest, version: string) {
     dryRun &&
     ref.startsWith("refs/heads/")
   ) {
-    mode = "preview"
+    mode = fullPreview ? "preview-full" : "preview"
   } else {
     throw new Error("Expected a Mori tag or a branch dry run")
   }
@@ -413,10 +426,10 @@ export async function main(argv: string[], root: string): Promise<string> {
     return tag ? checkTag(tag, fileVersion) : fileVersion
   }
   if (command === "plan") {
-    const [event, ref, repo, dryRun, prewarm, dailyCheck] = args
-    if (args.length !== 6 || !event || !ref || !repo) {
+    const [event, ref, repo, dryRun, prewarm, dailyCheck, fullPreview] = args
+    if (![6, 7].includes(args.length) || !event || !ref || !repo) {
       throw new Error(
-        "plan <event> <ref> <repo> <dry-run> <prewarm> <daily-check>",
+        "plan <event> <ref> <repo> <dry-run> <prewarm> <daily-check> [<full-preview>]",
       )
     }
     return JSON.stringify(
@@ -428,6 +441,7 @@ export async function main(argv: string[], root: string): Promise<string> {
           dryRun: dryRun === "true",
           prewarm: prewarm === "true",
           dailyCheck: dailyCheck === "true",
+          fullPreview: fullPreview === "true",
         },
         await readVersionFile(root),
       ),

@@ -18,8 +18,8 @@ use self::{
         run_chunks,
     },
     tokens::{
-        PackedTokens, TokenPool, build_function_vectors, collect_signals,
-        quantize,
+        PackedTokens, TokenPool, build_function_terms, build_function_vectors,
+        collect_signals, quantize,
     },
 };
 use crate::ffi_output;
@@ -167,7 +167,7 @@ fn batch_size(count: usize) -> usize {
 
 fn finalize_corpus(graph: &Graph, corpus: &mut Corpus) {
     let start = profile_start();
-    corpus.finalize();
+    corpus.finalize(); // the word vectors
     dump_corpus(corpus);
     let count = corpus.count();
     profile_end(c"3b_corpus_finalize_seq", start, count as usize);
@@ -205,11 +205,19 @@ unsafe extern "C" fn mori_semantic_edges(
     graph: *mut c_void,
     pipeline: *mut c_void,
     doc_only: bool,
+    docs: Option<&docs::Changed>,
     workers: c_int,
-) {
+) -> bool {
     // SAFETY: pipeline is the live pipeline from the entry point's context.
     if doc_only && !unsafe { cbm_pipeline_doc_candidates_enabled(pipeline) } {
-        return;
+        return false;
+    }
+    // SAFETY: native callers lend the path rows for the duration of this pass.
+    let scope = docs.map_or(docs::Scope::All, |docs| unsafe {
+        docs.scope(&Graph(graph))
+    });
+    if scope.is_empty() {
+        return true;
     }
     unsafe {
         let doc_only = if doc_only { c"true" } else { c"false" };
@@ -224,6 +232,9 @@ unsafe extern "C" fn mori_semantic_edges(
         );
     }
     let graph = Graph(graph);
+    // Changed documents are scored by word counts. Their repair stores no
+    // vectors and no code edges, so it needs neither here.
+    let terms_only = matches!(scope, docs::Scope::Files(_));
     // SAFETY: the live pipeline owns its project name for the duration of this pass.
     let project = unsafe { c_string(cbm_pipeline_project_name(pipeline)) };
     let workers = workers.max(1);
@@ -245,27 +256,29 @@ unsafe extern "C" fn mori_semantic_edges(
         Buffer::from_fn(count, |i| Function::new(nodes[i]))
     else {
         log_done(0);
-        return;
+        return matches!(scope, docs::Scope::Files(_));
     };
     profile_end(c"1a_scan_seq", start, count);
 
     // The semantic engine initializes pretrained lookup state before the workers run.
     unsafe { cbm_sem_ensure_ready() };
     let start = profile_start();
-    run_chunks(
-        workers,
-        &mut functions,
-        64,
-        |_| (),
-        |_, _, i, function| {
-            collect_signals(&graph, nodes[i], function);
-        },
-    );
+    if !terms_only {
+        run_chunks(
+            workers,
+            &mut functions,
+            64,
+            |_| (),
+            |_, _, i, function| {
+                collect_signals(&graph, nodes[i], function);
+            },
+        );
+    }
     profile_end(c"1b_decode_build_parallel", start, count);
     log_count(c"pass.semantic.collected", c"functions", count, &[]);
     if count < 2 {
         log_done(0);
-        return;
+        return matches!(scope, docs::Scope::Files(_));
     }
     mem_mark(c"1b_decode_build");
 
@@ -287,7 +300,9 @@ unsafe extern "C" fn mori_semantic_edges(
         }
         profile_end(c"2+3a_tokenize_count_batched", start, count);
         mem_mark(c"3a_corpus_batched");
-        finalize_corpus(&graph, &mut corpus);
+        if !terms_only {
+            finalize_corpus(&graph, &mut corpus);
+        }
         mem_mark(c"3c_export");
         let start = profile_start();
         for (nodes, functions) in
@@ -295,7 +310,13 @@ unsafe extern "C" fn mori_semantic_edges(
         {
             let tokens =
                 PackedTokens::new(&graph, project, nodes, &mut pools, workers);
-            build_function_vectors(&graph, &corpus, functions, &tokens, workers);
+            if terms_only {
+                build_function_terms(&corpus, functions, &tokens, workers);
+            } else {
+                build_function_vectors(
+                    &graph, &corpus, functions, &tokens, workers,
+                );
+            }
             drop(tokens);
             unsafe { cbm_mem_release_to_os() };
         }
@@ -310,28 +331,36 @@ unsafe extern "C" fn mori_semantic_edges(
         hash_tokens(tokens.documents());
         tokens.add_to(&mut corpus);
         profile_end(c"3a_corpus_batch", start, count);
-        finalize_corpus(&graph, &mut corpus);
+        if !terms_only {
+            finalize_corpus(&graph, &mut corpus);
+        }
         mem_mark(c"3_corpus");
         let start = profile_start();
-        build_function_vectors(
-            &graph,
-            &corpus,
-            &mut functions,
-            &tokens,
-            workers,
-        );
+        if terms_only {
+            build_function_terms(&corpus, &mut functions, &tokens, workers);
+        } else {
+            build_function_vectors(
+                &graph,
+                &corpus,
+                &mut functions,
+                &tokens,
+                workers,
+            );
+        }
         profile_end(c"4_build_and_store_vec", start, count);
         all_tokens = Some(tokens);
     }
     mem_mark(c"4_vectors");
     log_count(c"pass.semantic.vectors_stored", c"count", count, &[]);
-    let edges = if doc_only {
+    let edges = if doc_only || terms_only {
         0
     } else {
         score::score(&graph, &functions, &config, workers)
     };
 
-    docs::publish(&graph, pipeline, &functions, &nodes, &corpus, workers);
+    docs::publish(
+        &graph, pipeline, &functions, &nodes, &corpus, &scope, workers,
+    );
     let start = profile_start();
     log_done(edges);
     drop(all_tokens);
@@ -339,4 +368,5 @@ unsafe extern "C" fn mori_semantic_edges(
     drop(pools);
     drop(corpus);
     profile_end(c"7_cleanup", start, 0);
+    matches!(scope, docs::Scope::Files(_))
 }

@@ -1,11 +1,11 @@
-# Sai REST and DexPal queries
+# Sai REST and DexPal Queries
 
 Use this reference for public DexPal REST endpoints—`/dexpal/v1/*`,
 `sai-api.nibiru.fi`, and health checks—when quick aggregate statistics, markets,
 yield, referrals, date-window metrics, or service status are preferable to
 GraphQL.
 
-## REST API guide
+## REST API Guide
 
 This guide covers the **REST API** — DexPal aggregated metrics and feeds (`/dexpal/v1/*`, `/health`, `/`). Use it for quick stats and health checks.
 
@@ -23,7 +23,7 @@ This guide covers the **REST API** — DexPal aggregated metrics and feeds (`/de
   - [GET /health](#get-health)
 - [Hosts](#hosts)
 
-## Selecting the right API
+## Selecting the Right API
 
 Use GraphQL for indexed entity history and subscriptions. Use this REST API for
 the aggregate response that its endpoint owns; neither interface is a
@@ -39,7 +39,7 @@ replacement for live contract state.
 For indexed trades, LP history, Oracle prices, referrals, and subscriptions,
 read [`graphql.md`](graphql.md).
 
-## Available endpoints
+## Available Endpoints
 
 | Path | Description |
 |------|-------------|
@@ -52,7 +52,7 @@ read [`graphql.md`](graphql.md).
 | [/dexpal/v1/metrics](#get-dexpalv1metrics) | DexPal aggregate metrics |
 | [/health](#get-health) | Health check |
 
-### 24-hour time-window semantics
+### 24-Hour Time-Window Semantics
 
 - **`/dexpal/v1/stats`**: live metrics use daily aggregate tables. The Keeper
   query implementation selects recent date buckets (for example,
@@ -63,7 +63,7 @@ read [`graphql.md`](graphql.md).
   compare the two only after checking each endpoint's response for the same
   day.
 
-## Usage examples
+## Usage Examples
 
 Examples use `curl -s`; the `-s` (silent) flag suppresses curl progress output so piping to `jq` works cleanly.
 

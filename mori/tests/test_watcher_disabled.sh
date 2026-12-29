@@ -16,7 +16,7 @@
 # this test fails if the gate is removed.
 #
 # NO ASSERTION IS DECIDED BY A TIMEOUT. The watcher lives in the daemon
-# (src/daemon/host.c), which logs to $CBM_CACHE_DIR/logs/cbm-daemon.log in a
+# (src/daemon/host/mod.rs), which logs to $CBM_CACHE_DIR/logs/cbm-daemon.log in a
 # fixed order: watcher.disabled (host_state_prepare) -> daemon.start -> the
 # watcher thread's own watcher.start -> ... -> watcher thread joined ->
 # daemon.stop. Each run therefore retires its daemon and waits for that CLOSED

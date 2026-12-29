@@ -20,12 +20,10 @@
  * target from tests/fuzz/corpus/<target>/.
  */
 #include "../../internal/cbm/cbm.h"
-#include "../../src/cli/config_json_like.h"
-#include "../../src/cli/config_toml_edit.h"
-#include "../../src/cli/config_yaml_edit.h"
 #include "../../src/cypher/cypher.h"
 #include "../../src/discover/discover.h"
 #include "../../src/foundation/compat_fs.h"
+#include "config_editors.h"
 
 #include <stdint.h>
 #include <stdio.h>

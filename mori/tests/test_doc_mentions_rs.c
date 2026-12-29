@@ -1645,7 +1645,8 @@ TEST(doc_mentions_rs_incremental_equals_full) {
 
     /* deleting a file others point into */
     ASSERT_EQ(unlink(TH_PATH(repo, "src/b.rs")), 0);
-    ASSERT_EQ(dm_step(repo, inc_db, full_db, "delete file", CBM_INCREMENTAL_ROUTE_FORCED_FULL), 0);
+    ASSERT_EQ(dm_step(repo, inc_db, full_db, "delete file", CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR),
+              0);
     ASSERT_TRUE(rs_no_edge(inc_db, "user.User", "b.Other"));
     ASSERT_EQ(dm_mentions_from(inc_db, file), 0);
 

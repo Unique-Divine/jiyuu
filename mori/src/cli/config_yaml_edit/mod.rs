@@ -1,17 +1,19 @@
 //! Byte-oriented port of the managed YAML editor. Only the selected ranges
 //! are rendered. This deliberately accepts the same YAML subset as the C editor.
 
+mod api;
 mod file;
 mod mapping;
 mod sequence;
 mod string_list;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use api::*;
+
+use std::ffi::{CStr, c_int};
 
 use crate::ffi_output;
-
-use std::{
-    ffi::{CStr, c_char, c_int},
-    ptr, slice,
-};
 
 type Result<T> = std::result::Result<T, ()>;
 type Edit = Result<Change>;
@@ -567,39 +569,21 @@ fn quote(out: &mut Vec<u8>, value: &[u8]) -> Result<()> {
     append(out, b"\"")
 }
 
-// Each pointer is borrowed only for the synchronous native call.
-unsafe fn argument<'a>(ptr: *const c_char, limit: usize) -> Result<&'a [u8]> {
-    require(!ptr.is_null())?;
-    for len in 0..=limit {
-        if unsafe { *ptr.add(len) } == 0 {
-            return Ok(unsafe { slice::from_raw_parts(ptr.cast(), len) });
-        }
-    }
-    Err(())
-}
-
-fn edit(
-    path: *const c_char,
+// Run one edit under the config's lock. Removal from an absent file is done.
+fn locked(
+    path: &CStr,
     remove: bool,
     operation: impl FnOnce(&CStr) -> Result<c_int>,
-) -> c_int {
-    fn run(
-        path: &CStr,
-        remove: bool,
-        operation: impl FnOnce(&CStr) -> Result<c_int>,
-    ) -> Result<c_int> {
-        if remove && file::absent(path) {
-            return Ok(0);
-        }
-        require(!path.to_bytes().is_empty())?;
-        let lock = file::Lock::acquire(path)?;
-        let result = operation(path);
-        lock.release()?;
-        result
+) -> Result<c_int> {
+    require(path.to_bytes().len() <= OUTPUT_MAX)?;
+    if remove && file::absent(path) {
+        return Ok(0);
     }
-    unsafe { argument(path, OUTPUT_MAX) }
-        .and_then(|_| run(unsafe { CStr::from_ptr(path) }, remove, operation))
-        .unwrap_or(-1)
+    require(!path.to_bytes().is_empty())?;
+    let lock = file::Lock::acquire(path)?;
+    let result = operation(path);
+    lock.release()?;
+    result
 }
 
 fn apply(path: &CStr, transform: impl FnOnce(&[u8]) -> Edit) -> Result<c_int> {
@@ -616,35 +600,11 @@ fn apply(path: &CStr, transform: impl FnOnce(&[u8]) -> Edit) -> Result<c_int> {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_yaml_encode_double_quoted_scalar(
-    value: *const c_char,
-    out: *mut *mut c_char,
-) -> c_int {
-    if out.is_null() {
-        return -1;
-    }
-    unsafe { ffi_output::write(out, ptr::null_mut()) };
-    let result: Result<c_int> = (|| {
-        let value = unsafe { argument(value, ITEM_MAX) }?;
-        validate_item(value)?;
-        let mut encoded = Vec::new();
-        quote(&mut encoded, value)?;
-        // The C header promises storage released by the caller's free().
-        let allocation =
-            unsafe { libc::malloc(encoded.len() + 1) }.cast::<c_char>();
-        require(!allocation.is_null())?;
-        unsafe {
-            ptr::copy_nonoverlapping(
-                encoded.as_ptr().cast(),
-                allocation,
-                encoded.len(),
-            );
-            *allocation.add(encoded.len()) = 0;
-            ffi_output::written(allocation, encoded.len() + 1);
-            ffi_output::write(out, allocation);
-        }
-        Ok(0)
-    })();
-    result.unwrap_or(-1)
+/// `value` as a double-quoted YAML scalar.
+pub(crate) fn encode_double_quoted_scalar(value: &[u8]) -> Result<Vec<u8>> {
+    require(value.len() <= ITEM_MAX && !value.contains(&0))?;
+    validate_item(value)?;
+    let mut encoded = Vec::new();
+    quote(&mut encoded, value)?;
+    Ok(encoded)
 }

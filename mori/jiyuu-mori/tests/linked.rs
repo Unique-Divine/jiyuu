@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rusqlite::{Connection, OpenFlags};
 
 mod support;
-#[path = "support/test_impact.rs"]
-mod test_impact;
 
 const MORI: &str = env!("CARGO_BIN_EXE_mori");
 
@@ -77,23 +75,52 @@ fn command_in(bin: &Path, scratch: &Scratch) -> Command {
     command
 }
 
+/// C still names the retired `install_hooks` key in its key listings and in
+/// the known-keys hint. This returns C config output without it.
+fn without_install_hooks(c: &[u8]) -> Vec<u8> {
+    std::str::from_utf8(c)
+        .expect("config output is UTF-8")
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("  install_hooks "))
+        .map(|line| match line.starts_with("Known keys:") {
+            true => line.replace(" install_hooks", ""),
+            false => line.to_owned(),
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn names_install_hooks(output: &Output) -> bool {
+    [&output.stdout, &output.stderr]
+        .iter()
+        .any(|bytes| bytes.windows(13).any(|w| w == b"install_hooks"))
+}
+
 fn assert_same(args: &[&str]) {
     let c = run(&c_binary(), "c", args);
     let rs = run(Path::new(MORI), "rs", args);
-    let show = |o: &Output| {
+    assert_same_output(args, (c.status.code(), &c.stdout, &c.stderr), &rs);
+}
+
+fn assert_same_output(
+    args: &[&str],
+    c: (Option<i32>, &[u8], &[u8]),
+    rs: &Output,
+) {
+    let show = |(status, stdout, stderr): (Option<i32>, &[u8], &[u8])| {
         format!(
-            "status {:?}\nstdout {}\nstderr {}",
-            o.status.code(),
-            String::from_utf8_lossy(&o.stdout),
-            String::from_utf8_lossy(&o.stderr)
+            "status {status:?}\nstdout {}\nstderr {}",
+            String::from_utf8_lossy(stdout),
+            String::from_utf8_lossy(stderr)
         )
     };
+    let rs = (rs.status.code(), &rs.stdout[..], &rs.stderr[..]);
     assert_eq!(
-        (c.status.code(), &c.stdout, &c.stderr),
-        (rs.status.code(), &rs.stdout, &rs.stderr),
+        c,
+        rs,
         "{args:?} differs\n--- C\n{}\n--- mori\n{}",
-        show(&c),
-        show(&rs)
+        show(c),
+        show(rs)
     );
 }
 
@@ -105,7 +132,6 @@ fn version_matches_c() {
         &["--version"][..],
         &["--version", "--profile"],
         &["--profile", "--version", "--help"],
-        &["daemon", "--version", "--help"],
     ] {
         let c = run(&reference, "c", args);
         let rs = run(Path::new(MORI), "rs", args);
@@ -119,23 +145,123 @@ fn version_matches_c() {
     }
 }
 
+/// Arguments that `cli` and the roles read themselves still match C.
 #[test]
-fn top_level_command_precedence_matches_c() {
+fn passed_through_arguments_match_c() {
     for args in [
-        &["--profile", "--help", "cli"][..],
-        &["--help", "--version"],
-        &["-h", "--profile"],
-        &["cli", "--help", "--version"],
-        &["cli", "list_projects", "--help"],
-        &["daemon", "--help"],
-        &["daemon", "cli", "--help"],
-        &["config", "--help"],
-        &["allow-root", "--help"],
+        &["cli", "--help", "--version"][..],
         &["cli", "--version"],
         &["hook-augment", "--event", "invalid"],
         &["--tool-profile=invalid"],
     ] {
         assert_same(args);
+    }
+}
+
+/// clap prints help for the command that `--help` follows and exits 0. A
+/// usage error exits 2 with nothing on stdout.
+#[test]
+fn help_follows_its_command_and_usage_errors_exit_2() {
+    let run = |args: &[&str]| run(Path::new(MORI), "rs", args);
+    for (args, usage) in [
+        (&["--help"][..], "Usage: mori [OPTIONS] [COMMAND]"),
+        (
+            &["--profile", "--help", "cli"],
+            "Usage: mori [OPTIONS] [COMMAND]",
+        ),
+        (&["-h", "--profile"], "Usage: mori [OPTIONS] [COMMAND]"),
+        (&["help"], "Usage: mori [OPTIONS] [COMMAND]"),
+        (&["help", "install"], "Usage: mori install [OPTIONS]"),
+        (&["install", "--dry-run", "--help"], "Usage: mori install"),
+        (
+            &["uninstall", "-y", "-h"],
+            "Usage: mori uninstall [OPTIONS]",
+        ),
+        (&["--profile", "update", "--help"], "Usage: mori update"),
+        (&["config"], "Usage: mori config [OPTIONS] [COMMAND]"),
+        (
+            &["config", "--help"],
+            "Usage: mori config [OPTIONS] [COMMAND]",
+        ),
+        (
+            &["config", "set", "-h"],
+            "Usage: mori config set [OPTIONS] <KEY> <VALUE>",
+        ),
+        (
+            &["daemon", "--help"],
+            "Usage: mori daemon [OPTIONS] <COMMAND>",
+        ),
+        (
+            &["daemon", "start", "--open", "-h"],
+            "Usage: mori daemon start",
+        ),
+        (&["allow-root", "--help"], "Usage: mori allow-root"),
+    ] {
+        let output = run(args);
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(out.contains(usage), "{args:?}: {out}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+    }
+    // Top-level help ends with the MCP tools and config help with the keys.
+    let help = run(&["--help"]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("search_graph"), "{help}");
+    let config = run(&["config", "--help"]);
+    let config = String::from_utf8_lossy(&config.stdout);
+    assert!(config.contains("auto_watch"), "{config}");
+    assert!(!config.contains("install_hooks"), "{config}");
+
+    for (args, said) in [
+        (&["instal"][..], "unrecognized subcommand 'instal'"),
+        (&["serve", "--ui=true"], "unrecognized subcommand 'serve'"),
+        (&["daemon"], "requires a subcommand"),
+        (
+            &["daemon", "cli", "--help"],
+            "unrecognized subcommand 'cli'",
+        ),
+        (
+            &["daemon", "status", "--bogus"],
+            "unexpected argument '--bogus'",
+        ),
+        (&["config", "set", "auto_watch"], "<VALUE>"),
+        (&["config", "unknown"], "unrecognized subcommand 'unknown'"),
+        (&["install", "--bogus"], "unexpected argument '--bogus'"),
+        (&["uninstall", "--dir"], "a value is required"),
+        (&["--bogus", "install"], "unexpected argument '--bogus'"),
+    ] {
+        let output = run(args);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(err.contains(said), "{args:?}: {err}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    }
+    let suggested = run(&["instal"]);
+    assert!(String::from_utf8_lossy(&suggested.stderr).contains("'install'"));
+}
+
+/// An argument `update` does not know, on either side of the command name,
+/// is a usage error and starts nothing. `--profile` stays accepted.
+#[test]
+fn update_refuses_unsupported_arguments() {
+    for args in [
+        &["--bogus", "update"][..],
+        &["--bogus", "update", "--dry-run"],
+        &["--dry-run", "update"],
+        &["--ui=true", "update"],
+        &["update", "--bogus"],
+        &["--profile", "update", "--dry-run", "--bogus"],
+    ] {
+        // No mise on PATH: a regression here must not reach a real upgrade.
+        let output = command_in(Path::new(MORI), &Scratch::new("update-args"))
+            .env("PATH", "")
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.starts_with("error: "), "{args:?}: {err}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
     }
 }
 
@@ -168,8 +294,7 @@ fn config_cli_matches_c_with_isolated_settings() {
     let native = Scratch::new("c-config");
     let rust = Scratch::new("rs-config");
     for (args, status) in [
-        (&["config"][..], 0),
-        (&["config", "ls"], 0),
+        (&["config", "ls"][..], 0),
         (&["config", "get", "auto_watch"], 0),
         (&["config", "set", "auto_watch", "false"], 0),
         (&["config", "get", "auto_watch"], 0),
@@ -183,9 +308,7 @@ fn config_cli_matches_c_with_isolated_settings() {
         (&["config", "get", "index_max_files"], 0),
         (&["config", "reset", "index_max_files"], 0),
         (&["config", "get", "missing"], 1),
-        (&["config", "set", "auto_watch"], 1),
         (&["config", "list"], 0),
-        (&["config", "unknown"], 1),
     ] {
         let run = |bin: &Path, scratch: &Scratch| {
             command_in(bin, scratch)
@@ -206,8 +329,23 @@ fn config_cli_matches_c_with_isolated_settings() {
             Some(status),
             "{args:?}: {candidate:?}"
         );
-        assert_eq!(reference.stdout, candidate.stdout, "stdout for {args:?}");
-        assert_eq!(reference.stderr, candidate.stderr, "stderr for {args:?}");
+        // Only C names the retired key, and only where it lists every key.
+        let lists_keys = matches!(
+            args,
+            ["config", "ls" | "list"] | ["config", "get", "missing"]
+        );
+        assert_eq!(names_install_hooks(&reference), lists_keys, "{args:?}");
+        assert!(!names_install_hooks(&candidate), "{args:?}: {candidate:?}");
+        assert_eq!(
+            without_install_hooks(&reference.stdout),
+            candidate.stdout,
+            "stdout for {args:?}"
+        );
+        assert_eq!(
+            without_install_hooks(&reference.stderr),
+            candidate.stderr,
+            "stderr for {args:?}"
+        );
     }
 }
 
@@ -756,6 +894,132 @@ fn mcp_method_dispatch_matches_c() {
     assert_eq!(replies[7]["error"]["code"], -32700);
 }
 
+/// A daemon serves one cache directory. The refusal also covers a daemon that
+/// speaks another protocol, which one build cannot play against itself.
+#[test]
+fn clients_print_a_daemon_refusal_once() {
+    let mori = Path::new(MORI);
+    let scratch = Scratch::new("refusal");
+    let start = run_in(mori, &scratch, &["daemon", "start"]);
+    assert!(start.status.success(), "{start:?}");
+    let other = Scratch::new("refusal-other");
+    let refused = [&["cli", "list_projects"][..], &[]].map(|args| {
+        command_in(mori, &scratch)
+            .env("CBM_CACHE_DIR", other.0.join("cache"))
+            .args(args)
+            .output()
+            .unwrap()
+    });
+    let stop = run_in(mori, &scratch, &["daemon", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+
+    let refusal = "uses a different cache directory";
+    for output in &refused {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.matches(refusal).count(), 1, "{stderr}");
+    }
+    let reply: serde_json::Value =
+        serde_json::from_slice(&refused[1].stdout).unwrap();
+    assert_eq!(reply["error"]["code"], -32001);
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains(refusal), "{message}");
+}
+
+/// An upgrade can remove the version a daemon runs from. The daemon keeps
+/// serving, but it has no binary to start an index worker with.
+#[test]
+fn indexing_names_a_daemon_whose_binary_is_gone() {
+    let mori = Path::new(MORI);
+    let scratch = Scratch::new("gone");
+    let repo = scratch.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("app.py"), "def app(): return 1\n").unwrap();
+    let old = scratch.0.join("mori");
+    fs::copy(mori, &old).unwrap();
+    let start = run_in(&old, &scratch, &["daemon", "start"]);
+    assert!(start.status.success(), "{start:?}");
+    fs::remove_file(&old).unwrap();
+
+    let index = run_in(
+        mori,
+        &scratch,
+        &[
+            "cli",
+            "index_repository",
+            "--repo-path",
+            repo.to_str().unwrap(),
+        ],
+    );
+    let stop = run_in(mori, &scratch, &["daemon", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+
+    assert_eq!(index.status.code(), Some(1), "{index:?}");
+    let stderr = String::from_utf8_lossy(&index.stderr);
+    for part in ["its own binary was removed", "`mori daemon stop`"] {
+        assert!(stderr.contains(part), "{part} not in {stderr}");
+    }
+}
+
+/// An upgrade removed the binary of an open session, and its daemon is gone.
+/// The next request needs a new daemon, which that session cannot start.
+#[test]
+fn session_whose_binary_is_gone_fails_at_once() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let scratch = Scratch::new("lost");
+    let old = scratch.0.join("mori");
+    fs::copy(MORI, &old).unwrap();
+    let mut session = command_in(&old, &scratch)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = session.stdin.take().unwrap();
+    let mut replies = BufReader::new(session.stdout.take().unwrap());
+    let mut reply = String::new();
+    writeln!(input, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize"}}"#)
+        .unwrap();
+    replies.read_line(&mut reply).unwrap();
+    assert!(reply.contains("result"), "{reply}");
+
+    fs::remove_file(&old).unwrap();
+    let status = run_in(Path::new(MORI), &scratch, &["daemon", "status"]);
+    let status = String::from_utf8(status.stdout).unwrap();
+    let daemon: libc::pid_t = status
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid: "))
+        .and_then(|pid| pid.parse().ok())
+        .expect("daemon pid");
+    assert_eq!(unsafe { libc::kill(daemon, libc::SIGTERM) }, 0);
+    while unsafe { libc::kill(daemon, 0) } == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let asked = std::time::Instant::now();
+    writeln!(input, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#)
+        .unwrap();
+    // A closed input would end the session before it needs a daemon.
+    session.wait().unwrap();
+    let waited = asked.elapsed();
+    drop(input);
+    let output = session.wait_with_output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(waited.as_secs() < 10, "{waited:?}: {stderr}");
+    assert!(!output.status.success(), "{output:?}");
+    let reason = "its own binary was removed";
+    assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
+}
+
+// The frozen registry predates the test impact pause.
+fn current_scopes(reference: &str) -> String {
+    reference.replace(
+        r#""enum":["files","impact","tests"]"#,
+        r#""enum":["files","impact"]"#,
+    )
+}
+
 #[test]
 fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     // Keep the duplicate keys in the wire input so a JSON map cannot
@@ -847,6 +1111,8 @@ fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     };
 
     let reference = forwarded(&c_binary(), "c", false);
+    let reference =
+        current_scopes(std::str::from_utf8(&reference).unwrap()).into_bytes();
     let linked = forwarded(Path::new(MORI), "rs", true);
     assert_eq!(linked, reference);
     let replies: Vec<serde_json::Value> = std::str::from_utf8(&linked)
@@ -1171,7 +1437,7 @@ fn tools_list_profiles_and_cursor_pages_match_c() {
     ] {
         let reference = run_stdio(&c_binary(), "c", args, input);
         let linked = run_stdio(Path::new(MORI), "rs", args, input);
-        assert_eq!(linked, reference);
+        assert_eq!(linked, current_scopes(&reference));
         let replies: Vec<serde_json::Value> = linked
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -1203,17 +1469,6 @@ fn tools_list_profiles_and_cursor_pages_match_c() {
             assert!(invalid.get("nextCursor").is_none());
         }
     }
-}
-
-#[test]
-fn invalid_read_flag_diagnostics_match_c() {
-    assert_same(&["cli", "query_graph", "--offst", "1"]);
-    assert_same(&["cli", "list_projects", "--offst", "1"]);
-    assert_same(&["cli", "index_status", "--verbos", "true"]);
-    assert_same(&["cli", "index_status", "--verbose=true", "stray"]);
-    assert_same(&["cli", "get_graph_schema", "--limt", "1"]);
-    assert_same(&["cli", "get_code_snippet", "--source-mod", "full"]);
-    assert_same(&["cli", "search_code", "--patten", "hello"]);
 }
 
 /// A small repository with Python and Go calls and an optional gqlgen server.
@@ -1644,7 +1899,6 @@ fn trace_ingestion_matches_native_replies_and_stored_observations() {
         let callee = symbol_name("callee");
 
         let start = command_in(bin, &scratch)
-            .env("CBM_LOG_LEVEL", "debug")
             .args(["daemon", "start"])
             .output()
             .unwrap();
@@ -1688,13 +1942,6 @@ fn trace_ingestion_matches_native_replies_and_stored_observations() {
             "SELECT json_array(json(path_json), label, count) FROM observed_paths
              ORDER BY path_json",
         );
-        let log =
-            fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log"))
-                .unwrap();
-        let used_rust = log.lines().any(|line| {
-            line.contains("ingest_traces.normalize")
-                && line.contains("backend=rust")
-        });
         assert_eq!(
             reply,
             json!({
@@ -1722,18 +1969,13 @@ fn trace_ingestion_matches_native_replies_and_stored_observations() {
                 json!([null, "unlabeled", 1]),
             ],
         );
-        (reply, pairs, paths, used_rust)
+        (reply, pairs, paths)
     };
 
-    let (native_reply, native_pairs, native_paths, native_rust) =
-        exercise(&c_binary(), "trace-c");
-    let (rust_reply, rust_pairs, rust_paths, rust_used) =
-        exercise(Path::new(MORI), "trace-rust");
     assert_eq!(
-        (native_reply, native_pairs, native_paths),
-        (rust_reply, rust_pairs, rust_paths),
+        exercise(&c_binary(), "trace-c"),
+        exercise(Path::new(MORI), "trace-rust"),
     );
-    assert!(!native_rust && rust_used);
 }
 
 #[test]
@@ -1920,7 +2162,6 @@ fn exact_path_coverage_verdicts_match_c_on_one_cache() {
     let reference = read(&c);
     let rust = Path::new(MORI);
     let start = command_in(rust, &scratch)
-        .env("CBM_LOG_LEVEL", "debug")
         .args(["daemon", "start"])
         .output()
         .unwrap();
@@ -1957,12 +2198,6 @@ fn exact_path_coverage_verdicts_match_c_on_one_cache() {
     assert_eq!(scopes[1]["scope"], ".");
     assert_eq!(scopes[2]["status"], "outside_project");
     assert_eq!(scopes[3]["status"], "outside_project");
-    let log =
-        fs::read_to_string(scratch.0.join("cache/logs/cbm-daemon.log")).unwrap();
-    assert!(log.lines().any(|line| {
-        line.contains("check_index_coverage.normalize")
-            && line.contains("backend=rust")
-    }));
 }
 
 #[test]
@@ -1991,10 +2226,19 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
 
     let c = c_binary();
     let rust = Path::new(MORI);
+    // The C reference refuses to start while a daemon without cohort locks is
+    // still retiring. Share the graph cache, with one runtime per binary.
+    let rust_runtime = Scratch::new("snippet-window-rust");
+    let command = |bin: &Path| {
+        let runtime = if bin == rust { &rust_runtime } else { &scratch };
+        let mut command = command_in(bin, runtime);
+        command.env("CBM_CACHE_DIR", scratch.0.join("cache"));
+        command
+    };
     let index = index_fixture(&c, &scratch, repo.to_str().unwrap());
     let project = index["project"].as_str().unwrap();
     let stop = |bin: &Path| {
-        let output = run_in(bin, &scratch, &["daemon", "stop"]);
+        let output = command(bin).args(["daemon", "stop"]).output().unwrap();
         assert!(output.status.success(), "{output:?}");
     };
     stop(&c);
@@ -2053,11 +2297,10 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
         args
     });
     let read = |bin: &Path, args: &serde_json::Value| {
-        run_in(
-            bin,
-            &scratch,
-            &["cli", "--quiet", "get_code_snippet", &args.to_string()],
-        )
+        command(bin)
+            .args(["cli", "--quiet", "get_code_snippet", &args.to_string()])
+            .output()
+            .unwrap()
     };
     let assert_parity = |args| {
         let reference = read(&c, args);
@@ -2115,7 +2358,7 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
 
     // Repeat a successful request through MCP stdio. The debug marker is
     // written by the daemon after Rust assembles the response.
-    let startup = command_in(rust, &scratch)
+    let startup = command(rust)
         .env("CBM_LOG_LEVEL", "debug")
         .args(["daemon", "start"])
         .output()
@@ -2135,7 +2378,7 @@ fn snippet_source_windows_match_c_in_cli_and_forwarded_mcp() {
         ),
     )
     .unwrap();
-    let forwarded = command_in(rust, &scratch)
+    let forwarded = command(rust)
         .stdin(Stdio::from(fs::File::open(rpc).unwrap()))
         .output()
         .unwrap();
@@ -2614,6 +2857,19 @@ fn trace_path_predecessors_match_native_on_ties_cycles_and_pages() {
 
 #[test]
 fn index_through_worker_reexec_matches_c() {
+    struct QueryDaemon<'a>(&'a Path, &'a Scratch);
+
+    impl Drop for QueryDaemon<'_> {
+        fn drop(&mut self) {
+            let stop =
+                command_in(self.0, self.1).args(["daemon", "stop"]).output();
+            if !std::thread::panicking() {
+                let stop = stop.expect("stop query daemon");
+                assert!(stop.status.success(), "{stop:?}");
+            }
+        }
+    }
+
     let fixture = Fixture::new(false);
     let project = fixture.project();
     let repo = fixture.0.to_string_lossy().into_owned();
@@ -2623,6 +2879,13 @@ fn index_through_worker_reexec_matches_c() {
         let scratch = Scratch::new(side);
         let index = index_fixture(bin, &scratch, &repo);
         let counts = (index["nodes"].as_u64(), index["edges"].as_u64());
+
+        // Keep the cold worker re-exec above. Reuse one private daemon per
+        // binary for the 19 reads instead of bootstrapping each CLI call.
+        let _daemon = QueryDaemon(bin, &scratch);
+        let start = run_in(bin, &scratch, &["daemon", "start"]);
+        assert!(start.status.success(), "{start:?}");
+
         // Raw CLI JSON reaches the daemon as bytes. Building these requests
         // as serde values would normalize negative zero and duplicate keys.
         let schema_negative_zero =

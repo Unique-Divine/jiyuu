@@ -58,10 +58,6 @@ impl Line {
         &data[self.start..self.content_end]
     }
 
-    pub fn raw(self, data: &[u8]) -> &[u8] {
-        &data[self.start..self.end]
-    }
-
     pub fn edit_start(self, data: &[u8]) -> usize {
         if self.start == 0 {
             payload_start(self.content(data))

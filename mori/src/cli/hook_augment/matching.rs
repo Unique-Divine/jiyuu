@@ -159,7 +159,7 @@ pub(super) fn is_graph_tool(tool: &[u8]) -> bool {
         return false;
     }
     let server = &name[..separator];
-    // Keep these in sync with CBM_MCP_SERVER_KEYS in cli/mori_names.h.
+    // The current server key, then the key older setups registered.
     [b"mori-graph".as_slice(), b"codebase-memory-mcp"]
         .iter()
         .any(|key| {
