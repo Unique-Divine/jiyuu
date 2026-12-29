@@ -4,6 +4,8 @@
 
 Read and manage Telegram through an authenticated user account. This Python
 server supports messages, chats, participants, folders and media over MCP stdio.
+Every agent on the machine shares one daemon, which holds the login and the
+connection to Telegram.
 
 Modified by Unique Divine in 2026 for Jiyuu installation, connection recovery
 and participant pagination. Original source and license: [IMPORT.json](IMPORT.json)
@@ -11,13 +13,10 @@ and [LICENSE](LICENSE).
 
 ## Install
 
-Requirements: [uv](https://docs.astral.sh/uv/) and Telegram credentials.
-[Authenticate](#authenticate) explains how to get them. Run the latest
-published package:
-
-```sh
-uvx uniquedivine-telegram-mcp@latest
-```
+Requirements: Linux, macOS, or WSL, and [uv](https://docs.astral.sh/uv/).
+Native Windows is not supported, because the daemon uses a Unix socket.
+Command `uvx` downloads the package, so there is no separate install step.
+[Log in](#log-in), then [connect your MCP clients](#connect).
 
 The PyPI project is `uniquedivine-telegram-mcp`. Do not install the unrelated
 PyPI project `telegram-mcp`. CI in
@@ -28,29 +27,40 @@ and runs the newest release. Keep the suffix: plain
 `uvx uniquedivine-telegram-mcp` reuses the version it cached first and never
 updates.
 
-Set up the encrypted profile from a private terminal. The command prompts
-for the API credentials and opens Telegram sign-in. Telegram uses
-[`encrypt-secrets`](../../encrypt-secrets) from PATH or downloads the matching
-Jiyuu release binary, verifies its checksum, and caches it on first use.
+### Log In
+
+Create Telegram API credentials at <https://my.telegram.org/apps>. Then run
+this command in a private terminal:
 
 ```sh
-uvx --from uniquedivine-telegram-mcp@latest telegram-mcp-generate-session --qr
+uvx uniquedivine-telegram-mcp@latest login --qr
 ```
 
-Configure each client to launch `telegram-mcp`. The command uses the encrypted
-`default` profile and connects to the shared service over the private Unix socket
-`${BOKU_HOME:-$HOME/.boku}/telegram-mcp/run/mcp.sock`. The first client starts the
-service. Later clients reuse its Telegram connection. They can reconnect without
-signing in again. The PyPI command `uvx uniquedivine-telegram-mcp@latest` runs the
-same entrypoint.
+The command asks for the API credentials, opens Telegram sign-in, and saves the
+login as the encrypted profile `default`. Pass `--phone` instead of `--qr` to
+sign in with a code. If a daemon is already running with this account, the
+command restarts it.
 
-### Claude Code
+The login is encrypted with [`encrypt-secrets`](https://github.com/Unique-Divine/jiyuu/tree/main/encrypt-secrets).
+The command uses the copy on PATH, or downloads the matching Jiyuu release
+binary, verifies its checksum, and caches it on first use.
+
+To use another account, or several, see [Choose Accounts](#choose-accounts).
+
+### Connect
+
+Configure each MCP client to run `uvx uniquedivine-telegram-mcp@latest`. The
+first client starts the daemon. Later clients use the same daemon and its
+Telegram connection. All tools are available to every client, including tools
+that send messages. Call `get_me` to check the acting account before a write.
+
+#### Claude Code
 
 ```sh
 claude mcp add telegram -- uvx uniquedivine-telegram-mcp@latest
 ```
 
-### Codex
+#### Codex
 
 Add this entry to file `~/.codex/config.toml`:
 
@@ -58,10 +68,9 @@ Add this entry to file `~/.codex/config.toml`:
 [mcp_servers.telegram]
 command = "uvx"
 args = ["uniquedivine-telegram-mcp@latest"]
-
 ```
 
-### Cursor
+#### Cursor
 
 Add this entry to file `~/.cursor/mcp.json`, or to file `.cursor/mcp.json` in
 a project:
@@ -79,12 +88,19 @@ a project:
 
 ### Update
 
-The `@latest` suffix updates the client command when it launches. The shared
-service keeps running the version it started with. Use the `mcp_info` tool to
-check that version. To update a detached service, stop its reported service PID
-with SIGTERM and reconnect a client. For a systemd user service, upgrade the
-installed tool, then run `systemctl --user restart telegram-mcp.service` and
-reconnect. In Claude Code, use `/mcp` to reconnect.
+With `@latest`, each new client runs the newest release. When a client finds an
+older daemon, it asks the daemon to finish its running calls and exit, then
+starts its own version. An older client uses a newer daemon as it is. Call the
+`mcp_info` tool to see the daemon's version.
+
+A client does not replace these daemons, and tells the user which command to run
+instead:
+
+- A daemon from before 3.2.0. Run `uvx uniquedivine-telegram-mcp@latest restart`
+  once after the upgrade.
+- A daemon that systemd runs from an older package. The client restarts the unit
+  once. If the same version comes back, upgrade the package that the unit runs.
+- A daemon whose running calls take longer than 30 seconds to finish.
 
 A configuration copied from an older version of this README names an exact
 version, such as `uniquedivine-telegram-mcp@2.0.3`, and keeps running that
@@ -107,13 +123,6 @@ just --justfile mcp/telegram/justfile install
 
 Without Just, run `uv sync --frozen --group dev` inside `mcp/telegram`.
 
-## Authenticate
-
-Create Telegram API credentials at <https://my.telegram.org/apps>, then run
-the profile setup command from a private terminal. Pass `--profile work`
-to save a named profile and set `TELEGRAM_STORED_ACCOUNTS=work` when launching
-the server. Source checkouts can use a locally built `encrypt-secrets` on PATH.
-
 ## Configure an MCP Client From Source
 
 Use an absolute checkout path:
@@ -129,15 +138,76 @@ Use an absolute checkout path:
 }
 ```
 
-The service uses the saved account label `default` unless you
-select another profile.
-Pass `account: "default"` or omit it in single-account mode. A profile name
-from another Telegram CLI, such as `unique`, is not automatically an MCP label.
-Select multiple encrypted account labels with a comma-separated list.
+## The Daemon
 
-Set `TELEGRAM_EXPOSED_TOOLS=read-only` in the service environment to expose only
-read tools, or `all` when you need write tools. Use `get_me` to verify the acting
-account before writes.
+There is one daemon per user and `BOKU_HOME`. Clients reach it over the private
+Unix socket `${BOKU_HOME:-$HOME/.boku}/telegram-mcp/run/mcp.sock`. The design is in
+[docs/05-telegram-mcp-daemon.md](../../docs/05-telegram-mcp-daemon.md).
+
+```sh
+uvx uniquedivine-telegram-mcp@latest status
+uvx uniquedivine-telegram-mcp@latest restart
+uvx uniquedivine-telegram-mcp@latest stop
+```
+
+If the systemd user unit is installed, a client starts the daemon through
+systemd. Otherwise, the client starts a detached process that logs to
+`${BOKU_HOME:-$HOME/.boku}/telegram-mcp/logs/service.log`.
+
+If the daemon stops while a client is connected, the client starts it again on
+the next request. A tool call that was running may or may not have reached
+Telegram. The client reports that its outcome is unknown and does not send it
+again. Check Telegram before you retry. Tools `wait_for_new_message` and
+`wait_for_settled_message` do not report messages that arrive while the daemon
+is down.
+
+### Choose Accounts
+
+The accounts belong to the daemon, and all clients share them. Pass a label to
+save another account:
+
+```sh
+uvx uniquedivine-telegram-mcp@latest login --profile work
+```
+
+Then set `TELEGRAM_STORED_ACCOUNTS=work,personal` for the daemon. The daemon
+takes it from the client that starts it, or from the systemd unit. Without it,
+the daemon uses account `default`. A client that asks for other accounts than
+the running daemon serves gets an error that names both.
+
+With several accounts, pass `account: "work"` to a tool. A profile name from
+another Telegram CLI is not automatically a label here.
+
+### Daemon Settings
+
+A detached daemon runs in its own directory and ignores most of the environment
+of the client that starts it. It keeps settings `TELEGRAM_PROXY_*`,
+`TELEGRAM_DEVICE_MODEL`, `TELEGRAM_SYSTEM_VERSION`, `TELEGRAM_APP_VERSION`, the
+standard HTTP proxy and certificate variables, and `JIYUU_MCP_NO_UPDATE_CHECK`.
+Any client can be the first, so give all clients the same settings, or install
+the systemd unit and set them there.
+
+For file tools, configure MCP roots in the client. To give the daemon fallback
+roots, run it yourself with `telegram-mcp serve /path/to/root`.
+
+### Install the systemd User Unit
+
+Install a stable copy of the tool, then enable the unit:
+
+```sh
+uv tool install uniquedivine-telegram-mcp
+telegram-mcp service install --accounts work,personal
+```
+
+Omit `--accounts` to use the `TELEGRAM_STORED_ACCOUNTS` environment variable or
+the `default` profile. The installer enables `telegram-mcp.service` for future
+user sessions. If a detached daemon is running, stop it before switching to
+the unit. Start an MCP client to start the unit on demand. Use
+`journalctl --user -u telegram-mcp.service` for its logs. On Linux hosts where
+the daemon needs to run after logout, enable lingering for its user.
+
+After `uv tool upgrade uniquedivine-telegram-mcp`, run `telegram-mcp restart`,
+or let the next client from that release restart the unit.
 
 ## Tool Results
 
@@ -218,7 +288,7 @@ just typecheck-report /tmp/telegram-types
 just run
 ```
 
-Run these commands from `mcp/telegram`. Tests use synthetic credentials and do
+Run these commands from `mcp/telegram`. Tests use a fake Telegram account and do
 not contact Telegram. `check` validates Python syntax and formatting.
 
 Both Python projects pin Astral ty 0.0.100 in their uv development groups.
@@ -261,10 +331,10 @@ reference. Sending never retries automatically.
 
 Profile/account lookups check the connection, retry a stale read once, and
 stop after 30 seconds. Reconnection has bounded disconnect, connect and
-authorization checks. Unauthorized sessions fail without prompting for a
-phone login over stdio. Renew such sessions outside the MCP server.
+authorization checks. A missing or revoked login fails with the `login` command
+that fixes it.
 
-Inspect the service's `mcp_errors.log` when a Telegram call fails.
+Inspect the daemon's `mcp_errors.log` when a Telegram call fails.
 Send failures can be ambiguous: inspect the chat before retrying a write.
 
 Issues and changes are maintained in
@@ -279,7 +349,7 @@ baseline.
 When a selected encrypted profile is missing, the published MCP imports an
 existing session string inherited from its launcher, including named sessions.
 It verifies the Telegram authorization before storing the profile. Run
-`uvx uniquedivine-telegram-mcp --doctor` to check the helper and profiles.
+`uvx uniquedivine-telegram-mcp@latest --doctor` to check the helper and profiles.
 Use the explicit migrator below to clean up saved client settings or import
 from an old file.
 
@@ -325,45 +395,6 @@ Migration removes the selected plaintext copies. Previously shared session
 strings and old backups may still contain a usable Telegram authorization.
 Revoke an exposed session in Telegram and enroll a fresh session.
 
-## Run the Shared Service
-
-The service owns one connection per selected Telegram account. Close any
-standalone server using the same saved authorization before switching. Clients
-and the service run as the same OS user with the same `BOKU_HOME`.
-
-If the user unit is installed, the first client starts it through systemd.
-Otherwise, the client starts a detached service. Its startup log is at
-`${BOKU_HOME:-$HOME/.boku}/telegram-mcp/logs/service.log`. Call the `mcp_info`
-tool to see the mode, socket path, service PID, and each account's
-`sessionKind`.
-
-To keep the service in the foreground or choose its accounts explicitly, run
-`TELEGRAM_STORED_ACCOUNTS=work,personal telegram-mcp serve`. Account selection
-and tool exposure apply to the whole service. For file tools, configure MCP
-client roots or pass fallback roots to `telegram-mcp serve`. Use
-`telegram-mcp --standalone` to run a per-process stdio server.
-
-### Install the systemd User Unit
-
-Install a stable copy of the tool, then enable the unit:
-
-```sh
-uv tool install uniquedivine-telegram-mcp
-telegram-mcp service install --accounts work,personal
-```
-
-Omit `--accounts` to use the `TELEGRAM_STORED_ACCOUNTS` environment variable or
-the `default` profile. The installer enables `telegram-mcp.service` for future
-user sessions. If a detached service is running, stop it before switching to
-the unit. Start an MCP client to start the unit on demand. Use
-`journalctl --user -u telegram-mcp.service` for its logs. On Linux hosts where
-the service needs to run after logout, enable lingering for the service user.
-
-After upgrading the package, restart the supervised `telegram-mcp` service
-before reconnecting clients. Restarting only the clients leaves the old
-service running. A service older than 3.0.2 on MCP SDK 1.23.0 or later rejects
-every bridge request with HTTP 421.
-
 ## Share an account with tg-sai
 
 The local broker lets Telegram MCP and a managed fill worker use the same
@@ -394,12 +425,10 @@ The ordinary MCP entrypoint can use the same encrypted profiles.
 The encrypted entries and their key live under `telegram-mcp/secrets/`.
 Keep that directory across reinstalls. MCP logs go to `telegram-mcp/logs/`
 and the socket, lock files, and fill journal go to `telegram-mcp/run/`.
-The service keeps the broker and Telegram clients alive across MCP client
-disconnects. The regular POSIX MCP runner takes the same lock for an existing
-authorization it can read before connecting. A lock applies on the host
+The daemon keeps the broker and Telegram clients alive across MCP client
+disconnects. A lock applies on the host
 running the Telegram connection and within the selected BOKU_HOME. The designated custody
 account remains on its dedicated service.
-
 
 For staging, use a separate `BOKU_HOME` and set `SAI_STAGING_BOT_ID`,
 `SAI_STAGING_BOT_USERNAME`, `SAI_STAGING_CUSTODY_ID`, and

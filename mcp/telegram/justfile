@@ -19,7 +19,7 @@ check:
     uv run --frozen python -m compileall -q main.py sanitize.py session_string_generator.py telegram_mcp
     uv run --frozen black --check main.py sanitize.py session_string_generator.py telegram_mcp tests
 
-# Launch Telegram MCP over stdio with private environment credentials.
+# Connect over stdio to the Telegram MCP daemon, starting it if needed.
 run:
     uv run --frozen main.py
 
