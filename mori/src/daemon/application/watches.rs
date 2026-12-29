@@ -328,10 +328,10 @@ pub(super) unsafe extern "C" fn status(
 
 /// `cbm_daemon_named_watch_t`.
 #[repr(C)]
-struct NamedWatch {
-    project: *const c_char,
-    root: *const c_char,
-    pending: bool,
+pub(super) struct NamedWatch {
+    pub(super) project: *const c_char,
+    pub(super) root: *const c_char,
+    pub(super) pending: bool,
 }
 
 /// One application of a full named-watch snapshot.
@@ -484,7 +484,7 @@ impl named_watch::Registry for Snapshot<'_> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_application_reconcile_named_watches(
+pub(super) unsafe extern "C" fn cbm_daemon_application_reconcile_named_watches(
     app: *const App,
     entries: *mut NamedWatch,
     count: usize,
@@ -538,7 +538,7 @@ unsafe extern "C" fn cbm_daemon_application_reconcile_named_watches(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_application_named_watches_match(
+pub(super) unsafe extern "C" fn cbm_daemon_application_named_watches_match(
     app: *const App,
     entries: *const NamedWatch,
     count: usize,

@@ -89,7 +89,7 @@ ifeq ($(TEST_SEAMS),1)
 TEST_SEAM_DEFINE := -DCBM_ENABLE_TEST_SEAMS=1
 endif
 
-# Per-test coverage for the test-impact map. TEST_COVERAGE=1 compiles clang
+# Per-test coverage. TEST_COVERAGE=1 compiles clang
 # source coverage into OUR code only -- the one-shot sources, the LSP unity
 # object and the preprocessor -- in the test runner and in the product binary,
 # and turns on the runner's per-test profile hooks (tests/test_framework.h).
@@ -461,18 +461,8 @@ PREPROCESSOR_SRC = $(CBM_DIR)/preprocessor.cpp
 # SQLite writer
 SQLITE_WRITER_SRC = $(CBM_DIR)/sqlite_writer.c
 
-# Store module (new)
-STORE_SRCS = src/store/store.c src/store/graph_mem.c src/store/architecture_projection.c src/store/store_impact.c
-
 # Cypher module (new)
 CYPHER_SRCS = src/cypher/cypher.c
-
-# MCP server module (new)
-MCP_SRCS = src/mcp/mcp.c src/mcp/mcp_project_tools.c \
-	src/mcp/mcp_child_process.c \
-	src/mcp/index_supervisor.c src/mcp/compact_out.c src/mcp/architecture_jobs.c \
-	src/mcp/test_impact.c src/mcp/test_impact_diff.c src/mcp/test_impact_classify.c src/mcp/test_impact_source.c src/mcp/test_impact_seed.c src/mcp/test_impact_engine.c src/mcp/test_impact_engine_snapshot.c src/mcp/test_impact_engine_artifact.c src/mcp/test_impact_artifact.c src/mcp/test_impact_changes.c src/mcp/test_impact_origins.c src/mcp/test_impact_coverage.c src/mcp/test_impact_config.c src/mcp/test_impact_select.c src/mcp/test_impact_policy.c src/mcp/test_impact_git_io.c src/mcp/test_impact_inventory.c src/mcp/test_impact_inventory_input.c src/mcp/test_impact_tree.c src/mcp/test_impact_tree_audit.c src/mcp/test_impact_tree_read.c src/mcp/test_impact_tree_batch.c src/mcp/test_impact_tree_digest.c src/mcp/test_impact_tree_names.c src/mcp/test_impact_tree_plan.c src/mcp/test_impact_tree_posix.c src/mcp/test_impact_tree_posix_acl.c src/mcp/test_impact_tree_posix_io.c src/mcp/test_impact_tree_util.c src/mcp/test_impact_tree_windows.c src/mcp/test_impact_tree_windows_acl.c src/mcp/test_impact_tree_windows_io.c \
-	src/mcp/test_impact_result.c src/mcp/test_impact_result_json.c src/mcp/test_impact_result_project.c src/mcp/test_impact_result_receipt.c src/mcp/test_impact_result_rows.c src/mcp/test_impact_result_util.c src/mcp/test_impact_result_validate.c src/mcp/test_impact_result_wire.c
 
 # Shared MCP daemon coordination and local transport. Unix only: on Windows
 # daemon/ipc.h stops every target that needs the daemon with an #error.
@@ -498,9 +488,6 @@ DISCOVER_SRCS = \
     src/discover/gitignore_core.c \
     src/discover/gitignore_guard.c \
     src/discover/discover.c
-
-# Graph buffer module (new)
-GRAPH_BUFFER_SRCS = src/graph_buffer/graph_buffer.c
 
 # Pipeline module (new)
 PIPELINE_SRCS = \
@@ -681,7 +668,7 @@ endif
 
 # sqlite3 (vendored amalgamation — compiled ourselves for ASan instrumentation)
 # SQLITE_ENABLE_FTS5: enables the FTS5 full-text search extension used by the
-# BM25 search path in search_graph (see nodes_fts virtual table in store.c).
+# BM25 search path in search_graph (see nodes_fts virtual table in store/handle.rs).
 #
 # SQLITE_OMIT_LOAD_EXTENSION: no cbm code calls sqlite3_load_extension or
 # sqlite3_enable_load_extension, and we never want a graph DB to be able to pull
@@ -705,7 +692,7 @@ TRE_CFLAGS = -std=c11 -g -O1 -w -Ivendored/tre
 YYJSON_SRC = vendored/yyjson/yyjson.c
 
 # All production sources
-PROD_SRCS = $(MEMWASTE_SRCS) $(FOUNDATION_SRCS) $(STORE_SRCS) $(CYPHER_SRCS) $(MCP_SRCS) $(DAEMON_SRCS) $(DISCOVER_SRCS) $(GRAPH_BUFFER_SRCS) $(PIPELINE_SRCS) $(SIMHASH_SRCS) $(SEMANTIC_SRCS) $(TRACES_SRCS) $(WATCHER_SRCS) $(GIT_SRCS) $(UI_SRCS) $(YYJSON_SRC)
+PROD_SRCS = $(MEMWASTE_SRCS) $(FOUNDATION_SRCS) $(CYPHER_SRCS) $(DAEMON_SRCS) $(DISCOVER_SRCS) $(PIPELINE_SRCS) $(SIMHASH_SRCS) $(SEMANTIC_SRCS) $(TRACES_SRCS) $(WATCHER_SRCS) $(GIT_SRCS) $(UI_SRCS) $(YYJSON_SRC)
 EXISTING_C_SRCS = $(EXTRACTION_SRCS) $(LSP_SRCS) $(TS_RUNTIME_SRC) \
                   $(GRAMMAR_SRCS) $(AC_LZ4_SRCS) $(ZSTD_SRCS) $(SQLITE_WRITER_SRC)
 
@@ -757,54 +744,11 @@ TEST_EXTRACTION_SRCS = \
     tests/test_grammar_imports.c \
     tests/test_ac.c
 
-TEST_STORE_SRCS = \
-    tests/test_store_nodes.c \
-    tests/test_store_edges.c \
-    tests/test_store_impact.c \
-    tests/test_store_scope.c \
-    tests/test_store_graph_digest.c \
-    tests/test_graph_mem.c \
-    tests/test_store_search.c \
-    tests/test_store_arch.c \
-    tests/test_architecture_projection.c \
-    tests/test_store_bulk.c \
-    tests/test_store_pragmas.c \
-    tests/test_store_checkpoint.c \
-    tests/test_dump_verify_io.c
-
 TEST_CYPHER_SRCS = \
     tests/test_cypher.c
 
-TEST_MCP_SRCS = \
-    tests/test_mcp.c \
-    tests/test_test_impact.c \
-    tests/test_test_impact_profiles.c \
-    tests/test_test_impact_changes.c \
-    tests/test_test_impact_origins.c \
-    tests/test_test_impact_git.c \
-    tests/test_test_impact_tree.c \
-    tests/test_test_impact_inventory.c \
-    tests/test_test_impact_classify.c \
-    tests/test_test_impact_source.c \
-    tests/test_test_impact_seed.c \
-    tests/test_test_impact_engine.c \
-    tests/test_test_impact_artifact.c \
-    tests/test_test_impact_inventory_errors.c \
-    tests/test_test_impact_inventory_support.c \
-    tests/test_test_impact_runner_filter.c \
-    tests/test_test_impact_runner_filter_fixture.c \
-    tests/test_test_impact_runner_filter_process.c \
-    tests/test_index_supervisor.c
-
 TEST_DAEMON_SRCS = \
-    tests/test_daemon.c \
-    tests/test_project_lock.c \
-    tests/test_daemon_version.c \
-    tests/test_daemon_runtime.c \
-    tests/test_daemon_application.c \
-    tests/test_daemon_frontend.c \
-    tests/test_daemon_bootstrap.c \
-    tests/test_daemon_ipc.c
+    tests/test_daemon_fingerprint.c
 
 TEST_DISCOVER_SRCS = \
     tests/test_language.c \
@@ -812,22 +756,11 @@ TEST_DISCOVER_SRCS = \
     tests/test_gitignore.c \
     tests/test_gitignore_checked.c \
     tests/if_native_git_path.c \
-    tests/test_inventory_filter.c \
-    tests/test_inventory_filter_cases.c \
-    tests/test_inventory_filter_errors.c \
-    tests/test_inventory_filter_limits.c \
-    tests/test_inventory_filter_native.c \
-    tests/test_inventory_filter_native_fixture.c \
-    tests/test_inventory_filter_native_platform.c \
-    tests/test_inventory_filter_structure_extra.c \
-    tests/test_inventory_filter_support.c \
     tests/test_git_context.c \
     tests/test_git_passes.c \
     tests/test_discover.c
 
-TEST_GRAPH_BUFFER_SRCS = tests/test_graph_buffer.c
-
-TEST_PIPELINE_SRCS = tests/test_registry.c tests/test_pipeline.c tests/test_pipeline_conventions.c tests/test_pipeline_frozen.c tests/test_importance.c tests/test_cross_repo.c tests/test_fqn.c tests/test_route_canon.c tests/test_path_alias.c tests/test_configlink.c tests/test_config_passes.c tests/test_doclinks.c tests/test_doc_mentions.c tests/test_doc_links_md.c tests/test_doc_links_pdf.c tests/test_doc_links_rst.c tests/test_doc_links_adoc.c tests/test_doc_mentions_go.c tests/test_doc_mentions_jvm.c tests/test_doc_mentions_rs.c tests/test_doc_mentions_perl.c tests/test_doc_mentions_ts.c tests/test_doc_mentions_php.c tests/test_doc_mentions_c.c tests/test_diagrams.c tests/test_enrichment.c tests/test_openapi.c tests/test_infrascan.c tests/test_worker_pool.c tests/test_parallel.c tests/test_index_resilience.c tests/test_index_format.c tests/test_call_reference_contract.c tests/repro/repro_call_scope_usages.c tests/repro/repro_call_argument_usages.c tests/repro/repro_reference_precision.c tests/repro/repro_lexical_binding_precision.c tests/repro/repro_call_argument_matrix_a.c tests/repro/repro_call_argument_matrix_b.c tests/repro/repro_call_node_behaviors.c tests/repro/repro_language_registry.c tests/repro/repro_call_node_manifest.c tests/repro/repro_lsp_ordered_signatures.c tests/repro/repro_lsp_ordered_local.c tests/repro/repro_ts_overload_return_chains.c tests/repro/repro_harness_cleanup.c tests/repro/repro_runner_filter.c
+TEST_PIPELINE_SRCS = tests/test_registry.c tests/test_pipeline.c tests/test_pipeline_conventions.c tests/test_pipeline_frozen.c tests/test_importance.c tests/test_cross_repo.c tests/test_fqn.c tests/test_route_canon.c tests/test_path_alias.c tests/test_configlink.c tests/test_config_passes.c tests/test_doclinks.c tests/test_doc_mentions.c tests/test_doc_links_md.c tests/test_doc_links_pdf.c tests/test_doc_links_rst.c tests/test_doc_links_adoc.c tests/test_doc_mentions_go.c tests/test_doc_mentions_jvm.c tests/test_doc_mentions_rs.c tests/test_doc_mentions_perl.c tests/test_doc_mentions_ts.c tests/test_doc_mentions_php.c tests/test_doc_mentions_c.c tests/test_diagrams.c tests/test_enrichment.c tests/test_openapi.c tests/test_infrascan.c tests/test_worker_pool.c tests/test_parallel.c tests/test_index_resilience.c tests/test_call_reference_contract.c tests/repro/repro_call_scope_usages.c tests/repro/repro_call_argument_usages.c tests/repro/repro_reference_precision.c tests/repro/repro_lexical_binding_precision.c tests/repro/repro_call_argument_matrix_a.c tests/repro/repro_call_argument_matrix_b.c tests/repro/repro_call_node_behaviors.c tests/repro/repro_language_registry.c tests/repro/repro_call_node_manifest.c tests/repro/repro_lsp_ordered_signatures.c tests/repro/repro_lsp_ordered_local.c tests/repro/repro_ts_overload_return_chains.c tests/repro/repro_harness_cleanup.c tests/repro/repro_runner_filter.c
 
 TEST_WATCHER_SRCS = tests/test_watcher.c tests/test_svn_state.c
 
@@ -875,8 +808,6 @@ TEST_TRACES_SRCS = tests/test_traces.c
 
 TEST_MEM_SRCS = tests/test_mem.c tests/test_mem_events.c
 
-TEST_UI_SRCS = tests/test_ui.c
-TEST_HTTPD_SRCS = tests/test_httpd.c
 
 TEST_SECURITY_SRCS = tests/test_security.c
 
@@ -966,7 +897,7 @@ TEST_REPRO_SRCS = \
     tests/repro/repro_lsp_java_cs.c \
     tests/repro/repro_lsp_kt_php_rust.c
 
-ALL_TEST_SRCS =$(TEST_FOUNDATION_SRCS) $(TEST_EXTRACTION_SRCS) $(TEST_STORE_SRCS) $(TEST_CYPHER_SRCS) $(TEST_MCP_SRCS) $(TEST_DAEMON_SRCS) $(TEST_DISCOVER_SRCS) $(TEST_GRAPH_BUFFER_SRCS) $(TEST_PIPELINE_SRCS) $(TEST_WATCHER_SRCS) $(TEST_LZ4_SRCS) $(TEST_ZSTD_SRCS) $(TEST_ARTIFACT_SRCS) $(TEST_SQLITE_WRITER_SRCS) $(TEST_GO_LSP_SRCS) $(TEST_C_LSP_SRCS) $(TEST_PHP_LSP_SRCS) $(TEST_CS_LSP_SRCS) $(TEST_CS_LSP_BENCH_SRCS) $(TEST_PERL_LSP_SRCS) $(TEST_RUBY_LSP_SRCS) $(TEST_SCOPE_SRCS) $(TEST_TYPE_REP_SRCS) $(TEST_PY_LSP_SRCS) $(TEST_PY_LSP_BENCH_SRCS) $(TEST_PY_LSP_STRESS_SRCS) $(TEST_PY_LSP_SCALE_SRCS) $(TEST_TS_LSP_SRCS) $(TEST_JAVA_LSP_SRCS) $(TEST_KOTLIN_LSP_SRCS) $(TEST_RUST_LSP_SRCS) $(TEST_TRACES_SRCS) $(TEST_MEM_SRCS) $(TEST_UI_SRCS) $(TEST_HTTPD_SRCS) $(TEST_SECURITY_SRCS) $(TEST_YAML_SRCS) $(TEST_SEMANTIC_SRCS) $(TEST_AST_PROFILE_SRCS) $(TEST_SLAB_ALLOC_SRCS) $(TEST_SIMHASH_SRCS) $(TEST_STACK_OVERFLOW_SRCS) $(TEST_INTEGRATION_SRCS)
+ALL_TEST_SRCS =$(TEST_FOUNDATION_SRCS) $(TEST_EXTRACTION_SRCS) $(TEST_CYPHER_SRCS) $(TEST_DAEMON_SRCS) $(TEST_DISCOVER_SRCS) $(TEST_PIPELINE_SRCS) $(TEST_WATCHER_SRCS) $(TEST_LZ4_SRCS) $(TEST_ZSTD_SRCS) $(TEST_ARTIFACT_SRCS) $(TEST_SQLITE_WRITER_SRCS) $(TEST_GO_LSP_SRCS) $(TEST_C_LSP_SRCS) $(TEST_PHP_LSP_SRCS) $(TEST_CS_LSP_SRCS) $(TEST_CS_LSP_BENCH_SRCS) $(TEST_PERL_LSP_SRCS) $(TEST_RUBY_LSP_SRCS) $(TEST_SCOPE_SRCS) $(TEST_TYPE_REP_SRCS) $(TEST_PY_LSP_SRCS) $(TEST_PY_LSP_BENCH_SRCS) $(TEST_PY_LSP_STRESS_SRCS) $(TEST_PY_LSP_SCALE_SRCS) $(TEST_TS_LSP_SRCS) $(TEST_JAVA_LSP_SRCS) $(TEST_KOTLIN_LSP_SRCS) $(TEST_RUST_LSP_SRCS) $(TEST_TRACES_SRCS) $(TEST_MEM_SRCS) $(TEST_SECURITY_SRCS) $(TEST_YAML_SRCS) $(TEST_SEMANTIC_SRCS) $(TEST_AST_PROFILE_SRCS) $(TEST_SLAB_ALLOC_SRCS) $(TEST_SIMHASH_SRCS) $(TEST_STACK_OVERFLOW_SRCS) $(TEST_INTEGRATION_SRCS)
 
 
 # ── Build directories ────────────────────────────────────────────
@@ -1325,35 +1256,20 @@ test-repro: $(BUILD_DIR)/test-repro-runner
 # Every threaded production surface that runs clean AND stable under TSan:
 # allocator concurrency (mem, slab_alloc), the parallel extraction worker pool
 # (parallel, worker_pool, pipeline), the filesystem watcher (watcher), the
-# embedded HTTP server (httpd), diagnostics sampling (diagnostics), the MCP
-# server + mutation guard (mcp, mcp_mutation_guard), subprocess supervision
-# (subprocess), and the runnable daemon-coordination paths (daemon,
-# daemon_application). Was `mem slab_alloc parallel` — a keyhole that ran TSan
-# over no real threaded production code.
-#
-# NO EXCLUSIONS. A sanitizer covers the complete surface or it is asserting
-# coverage it does not have. The three suites once excluded here
-# (daemon_runtime, daemon_ipc, daemon_frontend) are back:
-#   daemon_ipc, daemon_frontend — the documented test-harness race and thread
-#     leaks no longer reproduce; both run clean under TSan.
-#   daemon_runtime — did NOT deadlock as documented. It reported a REAL
-#     production data race on the log sink (plain global function pointer,
-#     written by the configuring thread, read AND CALLED by connection
-#     workers), now fixed with atomics in log.c. Excluding the suite is what
-#     had hidden it.
-TEST_TSAN_SUITES ?= mem slab_alloc parallel worker_pool watcher httpd pipeline \
-                    diagnostics mcp mcp_mutation_guard subprocess daemon daemon_application \
-                    daemon_runtime daemon_ipc daemon_frontend
+# diagnostics sampling (diagnostics),
+# subprocess supervision
+# (subprocess), process fingerprints. The other daemon
+# suites now run under nextest.
+TEST_TSAN_SUITES ?= mem slab_alloc parallel worker_pool watcher pipeline \
+                    diagnostics subprocess \
+                    daemon_fingerprint
 # halt_on_error: a race is a bug, stop at the first one.
 #
 # report_thread_leaks=0: this disables TSan's thread-HYGIENE check only —
 # RACE detection, the reason the lane exists, is completely unaffected. Some
 # daemon fixtures fork after the process has gone multi-threaded, and in the
 # forked child TSan sees the parent's finished threads as never-joined even
-# though the fixture joins them (test_daemon_frontend.c:726 joins the thread
-# reported at :698). It fires on macOS and not Linux, i.e. it tracks fork
-# semantics rather than anything about our code. The alternative was dropping
-# whole suites from the lane, which costs real race coverage; this costs none.
+# though the fixture joins them. Keep race detection enabled.
 TSAN_OPTIONS ?= halt_on_error=1:report_thread_leaks=0
 # A fixed concurrent envelope keeps TSan deterministic across developer hosts
 # and GitHub runners. Four workers still exercise real races without turning
@@ -1525,6 +1441,16 @@ LIBMORI_OBJS = $(patsubst %.c,$(LIBMORI_DIR)/%.o,$(LIBMORI_SRCS))
 LIBMORI_MAIN_OBJ = $(LIBMORI_DIR)/cbm_c_main.o
 LIBMORI_A = $(BUILD_DIR)/libmori-c.a
 
+# Recompile only the objects that own linked test hooks. Never replace a
+# production object or archive with one containing the hooks.
+ifeq ($(LINKED_TEST_HOOKS),1)
+LIBMORI_A = $(BUILD_DIR)/linked-tests/libmori-c.a
+LINKED_TEST_OBJS = $(LIBMORI_DIR)/internal/cbm/cbm.o $(LIBMORI_DIR)/src/pipeline/pipeline.o
+LIBMORI_OBJS := $(foreach o,$(LIBMORI_OBJS),$(if $(filter $(o),$(LINKED_TEST_OBJS)),$(o:.o=.test.o),$(o)))
+$(LIBMORI_DIR)/%.test.o: %.c $(BUILD_DIR)/.build-config | $(BUILD_DIR)
+	$(call prod-compile,$(CFLAGS_PROD) -DCBM_LINKED_TEST_HOOKS=1)
+endif
+
 # Publish the object last so an interrupted write cannot leave an old object
 # paired with a new include graph.
 define prod-compile
@@ -1567,6 +1493,7 @@ $(LIBMORI_DIR)/src/ui/embedded_assets.o: $(EMBED_TABLE) $(BUILD_DIR)/.build-conf
 # Invalidate warm archives when the source list drops a member. Asset names
 # carry content hashes, so a changed bundle also changes the table.
 $(LIBMORI_A): $(LIBMORI_MAIN_OBJ) $(LIBMORI_OBJS) $(OBJS_VENDORED_PROD) $(LIBMORI_EMBED_OBJS) Makefile.cbm
+	@mkdir -p $(dir $@)
 	rm -f $@ $@.tmp
 	$(AR) qc $@.tmp $(LIBMORI_MAIN_OBJ) $(LIBMORI_OBJS) $(OBJS_VENDORED_PROD) \
 		$(LIBMORI_EMBED_OBJS)
@@ -1607,8 +1534,8 @@ SYSROOT = $(shell xcrun --show-sdk-path 2>/dev/null)
 SYSROOT_FLAG = $(if $(SYSROOT),-isysroot $(SYSROOT),)
 
 # Our source files (excluding vendored, grammars, tree-sitter runtime)
-LINT_SRCS = $(FOUNDATION_SRCS) $(STORE_SRCS) $(CYPHER_SRCS) $(MCP_SRCS) $(DAEMON_SRCS) \
-            $(DISCOVER_SRCS) $(GRAPH_BUFFER_SRCS) $(PIPELINE_SRCS) $(SIMHASH_SRCS) $(SEMANTIC_SRCS) \
+LINT_SRCS = $(FOUNDATION_SRCS) $(CYPHER_SRCS) $(DAEMON_SRCS) \
+            $(DISCOVER_SRCS) $(PIPELINE_SRCS) $(SIMHASH_SRCS) $(SEMANTIC_SRCS) \
             $(TRACES_SRCS) $(WATCHER_SRCS) $(EXTRACTION_SRCS) $(AC_LZ4_SRCS) \
             $(ZSTD_SRCS) $(SQLITE_WRITER_SRC) $(MAIN_SRC)
 LINT_HDRS = $(wildcard src/**/*.h src/*.h $(CBM_DIR)/*.h)
@@ -1757,7 +1684,7 @@ test-lsan:
 	cd $(CURDIR) && ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" \
 		./build/lsan/test-runner $(LSAN_SUITES)
 
-# ── Per-test coverage build (test-impact map) ───────────────────
+# ── Per-test coverage build ───────────────────
 # The instrumented runner and product binary (TEST_COVERAGE=1 above), in their
 # own build directory. Homebrew LLVM rather than Apple clang: the raw profile
 # format is versioned with the compiler, so llvm-profdata and llvm-cov have to
@@ -1789,51 +1716,6 @@ test-coverage-flush: test-runner-cov
 			--runner "$(COV_BUILD_DIR)/test-runner" \
 			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
 			--output-dir "$$evidence_dir/proof"
-
-.PHONY: test-coverage-children
-# Genuine child profile/marker and setup-reducer controls; evidence is retained.
-test-coverage-children: test-runner-cov
-	@evidence_dir=$$(mktemp -d "$(COV_BUILD_DIR)/coverage-children.XXXXXX") && \
-		printf 'Coverage child evidence: %s/proof\n' "$$evidence_dir" && \
-		python3 tests/test_coverage_children.py \
-			--runner "$(COV_BUILD_DIR)/test-runner" \
-			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
-			--reducer scripts/test-impact/coverage-map.py \
-			--output-dir "$$evidence_dir/proof"
-
-.PHONY: test-coverage-parent-failure
-# Positive default plus genuine owned EMFILE; all evidence is retained.
-test-coverage-parent-failure: test-runner-cov
-	@evidence_dir=$$(mktemp -d "$(COV_BUILD_DIR)/coverage-parent-failure.XXXXXX") && \
-		printf 'Coverage parent failure evidence: %s/proof\n' "$$evidence_dir" && \
-		python3 tests/test_coverage_parent_failure.py \
-			--runner "$(COV_BUILD_DIR)/test-runner" \
-			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
-			--reducer scripts/test-impact/coverage-map.py \
-			--output-dir "$$evidence_dir/proof"
-
-.PHONY: test-coverage-terminal
-# A readable stale terminal profile cannot hide a failed parent write.
-test-coverage-terminal: test-runner-cov
-	@evidence_dir=$$(mktemp -d "$(COV_BUILD_DIR)/coverage-terminal.XXXXXX") && \
-		printf 'Coverage terminal evidence: %s/proof\n' "$$evidence_dir" && \
-		python3 tests/test_coverage_terminal.py \
-			--runner "$(COV_BUILD_DIR)/test-runner" \
-			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
-			--helper tests/test_coverage_children.py \
-			--reducer scripts/test-impact/coverage-map.py \
-			--output-dir "$$evidence_dir/proof"
-
-.PHONY: test-coverage-live-v2
-# Native full-identity transport remains explicitly unadmitted; evidence is retained.
-test-coverage-live-v2: test-runner-cov
-	@evidence_dir=$$(mktemp -d "$(COV_BUILD_DIR)/coverage-live-v2.XXXXXX") && \
-		printf 'Coverage live-v2 evidence: %s/proof\n' "$$evidence_dir" && \
-		PYTHONDONTWRITEBYTECODE=1 python3 tests/test_coverage_live_v2.py \
-			--collector scripts/test-impact/coverage-map.py \
-			--runner "$(COV_BUILD_DIR)/test-runner" \
-			--llvm-profdata "$(COV_LLVM_BIN)/llvm-profdata" \
-			--output "$$evidence_dir/proof" $(if $(COV_LIVE_V2_CASE),--case "$(COV_LIVE_V2_CASE)")
 
 # ── Coverage-guided fuzzing (libFuzzer) ─────────────────────────
 # One binary, three targets (tests/fuzz/cbm_fuzz.c): the per-file extractor,

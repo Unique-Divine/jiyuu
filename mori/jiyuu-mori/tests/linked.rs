@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rusqlite::{Connection, OpenFlags};
 
 mod support;
-#[path = "support/test_impact.rs"]
-mod test_impact;
 
 const MORI: &str = env!("CARGO_BIN_EXE_mori");
 
@@ -1014,17 +1012,17 @@ fn session_whose_binary_is_gone_fails_at_once() {
     assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
 }
 
-/// The frozen C reference omits two enum values that its handlers accept.
-/// Everything else in a tool list must match it byte for byte.
-fn with_accepted_enum_values(reference: &str) -> String {
+// The frozen registry predates the test impact pause and omits two values its
+// handlers accept: scope `symbols` and mode `store`.
+fn current_enums(reference: &str) -> String {
     reference
         .replace(
-            r#"["files","impact","tests"]"#,
-            r#"["files","symbols","impact","tests"]"#,
+            r#""enum":["files","impact","tests"]"#,
+            r#""enum":["files","symbols","impact"]"#,
         )
         .replace(
-            r#"["outline","get","update","set_sections","sections"]"#,
-            r#"["outline","get","update","store","set_sections","sections"]"#,
+            r#""enum":["outline","get","update","set_sections","sections"]"#,
+            r#""enum":["outline","get","update","store","set_sections","sections"]"#,
         )
 }
 
@@ -1119,11 +1117,12 @@ fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
     };
 
     let reference = forwarded(&c_binary(), "c", false);
+    let reference =
+        current_enums(std::str::from_utf8(&reference).unwrap()).into_bytes();
     let linked = forwarded(Path::new(MORI), "rs", true);
-    let reference = String::from_utf8(reference).unwrap();
-    let linked = String::from_utf8(linked).unwrap();
-    assert_eq!(linked, with_accepted_enum_values(&reference));
-    let replies: Vec<serde_json::Value> = linked
+    assert_eq!(linked, reference);
+    let replies: Vec<serde_json::Value> = std::str::from_utf8(&linked)
+        .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).expect("parse response"))
         .collect();
@@ -1444,7 +1443,7 @@ fn tools_list_profiles_and_cursor_pages_match_c() {
     ] {
         let reference = run_stdio(&c_binary(), "c", args, input);
         let linked = run_stdio(Path::new(MORI), "rs", args, input);
-        assert_eq!(linked, with_accepted_enum_values(&reference));
+        assert_eq!(linked, current_enums(&reference));
         let replies: Vec<serde_json::Value> = linked
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -2864,6 +2863,19 @@ fn trace_path_predecessors_match_native_on_ties_cycles_and_pages() {
 
 #[test]
 fn index_through_worker_reexec_matches_c() {
+    struct QueryDaemon<'a>(&'a Path, &'a Scratch);
+
+    impl Drop for QueryDaemon<'_> {
+        fn drop(&mut self) {
+            let stop =
+                command_in(self.0, self.1).args(["daemon", "stop"]).output();
+            if !std::thread::panicking() {
+                let stop = stop.expect("stop query daemon");
+                assert!(stop.status.success(), "{stop:?}");
+            }
+        }
+    }
+
     let fixture = Fixture::new(false);
     let project = fixture.project();
     let repo = fixture.0.to_string_lossy().into_owned();
@@ -2873,6 +2885,13 @@ fn index_through_worker_reexec_matches_c() {
         let scratch = Scratch::new(side);
         let index = index_fixture(bin, &scratch, &repo);
         let counts = (index["nodes"].as_u64(), index["edges"].as_u64());
+
+        // Keep the cold worker re-exec above. Reuse one private daemon per
+        // binary for the 19 reads instead of bootstrapping each CLI call.
+        let _daemon = QueryDaemon(bin, &scratch);
+        let start = run_in(bin, &scratch, &["daemon", "start"]);
+        assert!(start.status.success(), "{start:?}");
+
         // Raw CLI JSON reaches the daemon as bytes. Building these requests
         // as serde values would normalize negative zero and duplicate keys.
         let schema_negative_zero =

@@ -6,6 +6,7 @@
 //! gave. To add calls, append lines without a `result` and run this test with
 //! `MORI_RECORD_RESPONSES=1`, which rewrites every response in the file.
 
+use crate::store_api;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
@@ -46,9 +47,6 @@ unsafe extern "C" {
         tool: *const c_char,
         arguments: *const c_char,
     ) -> *mut c_char;
-    fn cbm_store_open_path(path: *const c_char) -> *mut c_void;
-    fn cbm_store_get_db(store: *mut c_void) -> *mut rusqlite::ffi::sqlite3;
-    fn cbm_store_close(store: *mut c_void);
 }
 
 #[derive(Deserialize, Serialize)]
@@ -86,7 +84,7 @@ enum Cache {
 unsafe fn fill(store: *mut c_void, sql: &str) {
     // SAFETY: The connection stays open while the store lives, and rusqlite
     // does not close a borrowed handle.
-    let db = unsafe { Connection::from_handle(cbm_store_get_db(store)) }
+    let db = unsafe { Connection::from_handle(store_api::get_db(store)) }
         .expect("borrow the store's connection");
     db.execute_batch(sql).expect("fill the graph");
 }
@@ -95,10 +93,10 @@ fn create(path: &Path, sql: &str) {
     let path = CString::new(path.to_str().expect("UTF-8 path")).unwrap();
     // SAFETY: The path is terminated, and the store is closed once.
     unsafe {
-        let store = cbm_store_open_path(path.as_ptr());
+        let store = store_api::open_path(path.as_ptr());
         assert!(!store.is_null(), "open {path:?}");
         fill(store, sql);
-        cbm_store_close(store);
+        store_api::close(store);
     }
 }
 
@@ -221,6 +219,9 @@ fn next_cursor(reply: &str) -> Option<String> {
         .map(|cursor| cursor.trim_matches('"').to_owned())
 }
 
+#[path = "server_recorded_test.rs"]
+mod server_recorded_test;
+
 fn replay(dir: &Path) -> Vec<Call> {
     let mut graphs = graphs();
     let snips =
@@ -292,6 +293,7 @@ fn replay(dir: &Path) -> Vec<Call> {
 #[test]
 fn responses_match_the_recorded_c_responses() {
     if let Some(dir) = env::var_os(CHILD) {
+        server_recorded_test::replay(Path::new(&dir));
         let calls = replay(Path::new(&dir));
         assert!(!calls.is_empty());
         if env::var_os(RECORD).is_some() {

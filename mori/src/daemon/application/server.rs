@@ -36,13 +36,13 @@ impl SessionHandle {
     pub(super) fn root(&self) -> Option<&CStr> {
         // SAFETY: the server is live. It sets its context once, before any
         // work reads it, and keeps the strings until it is freed.
-        unsafe { borrow(cbm_mcp_server_session_root(self.mcp)) }
+        unsafe { borrow(cbm_mcp_server_session_root(self.mcp.as_ref())) }
             .filter(|root| !root.is_empty())
     }
 
     pub(super) fn project(&self) -> Option<&CStr> {
         // SAFETY: as for `root`.
-        unsafe { borrow(cbm_mcp_server_session_project(self.mcp)) }
+        unsafe { borrow(cbm_mcp_server_session_project(self.mcp.as_ref())) }
             .filter(|project| !project.is_empty())
     }
 
@@ -51,7 +51,9 @@ impl SessionHandle {
         root: &CStr,
     ) -> Result<(), std::ffi::CString> {
         // SAFETY: as for `root`.
-        root_allowed(root, unsafe { cbm_mcp_server_allowed_root(self.mcp) })
+        root_allowed(root, unsafe {
+            cbm_mcp_server_allowed_root(self.mcp.as_ref())
+        })
     }
 
     /// Whether the daemon may work on the session's own root by itself.
@@ -175,7 +177,7 @@ impl App {
             let job = session.auto_index_job.take();
             // SAFETY: a listed session's server is live.
             unsafe {
-                cbm_mcp_server_cancel_active(session.handle.get().mcp.cast())
+                cbm_mcp_server_cancel_active(session.handle.get().mcp.as_ref())
             };
             if let Some(job) = job {
                 state.unsubscribe(job);
@@ -467,3 +469,7 @@ unsafe extern "C" fn cbm_daemon_application_worker_memory_budget_bytes(
         })
     }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "session_test.rs"]
+mod session_test;

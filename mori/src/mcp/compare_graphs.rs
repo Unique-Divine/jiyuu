@@ -1,6 +1,7 @@
 //! Tool compare_graphs: node and edge identities that only one of two
 //! indexed projects has.
 
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
 use serde::Serialize;
@@ -172,20 +173,8 @@ unsafe fn identity(text: *const c_char, encodings: usize) -> Option<String> {
     encoded(&text)
 }
 
-#[repr(C)]
-struct NativeNode {
-    qualified_name: *const c_char,
-    label: *const c_char,
-    file_path: *const c_char,
-}
-
-#[repr(C)]
-struct NativeEdge {
-    source: NativeNode,
-    target: NativeNode,
-    edge_type: *const c_char,
-    local_name_gen: *const c_char,
-}
+type NativeNode = [*const c_char; 3];
+type NativeEdge = [*const c_char; 8];
 
 trait Item: Serialize + Sized {
     type Native;
@@ -209,9 +198,9 @@ impl Item for Node {
         // SAFETY: The store lends these strings for the callback.
         unsafe {
             Some(Self {
-                qualified_name: identity(row.qualified_name, encodings)?,
-                label: identity(row.label, encodings)?,
-                file_path: identity(row.file_path, encodings)?,
+                qualified_name: identity(row[0], encodings)?,
+                label: identity(row[1], encodings)?,
+                file_path: identity(row[2], encodings)?,
             })
         }
     }
@@ -232,10 +221,10 @@ impl Item for Edge {
         // SAFETY: The store lends these strings for the callback.
         unsafe {
             Some(Self {
-                source: Node::read(&row.source, encodings)?,
-                target: Node::read(&row.target, encodings)?,
-                r#type: identity(row.edge_type, encodings)?,
-                local_name_gen: identity(row.local_name_gen, encodings)?,
+                source: Node::read(row[..3].try_into().ok()?, encodings)?,
+                target: Node::read(row[3..6].try_into().ok()?, encodings)?,
+                r#type: identity(row[6], encodings)?,
+                local_name_gen: identity(row[7], encodings)?,
             })
         }
     }
@@ -356,7 +345,7 @@ struct Collector<'a> {
 unsafe extern "C" fn on_node(
     context: *mut c_void,
     added: bool,
-    row: *const NativeNode,
+    row: *const *const c_char,
 ) -> bool {
     // SAFETY: The comparison passes its collector and lends one live row.
     unsafe {
@@ -366,14 +355,14 @@ unsafe extern "C" fn on_node(
         } else {
             &mut all.nodes_removed
         };
-        set.push(row, all.limit).is_some()
+        set.push(row.cast(), all.limit).is_some()
     }
 }
 
 unsafe extern "C" fn on_edge(
     context: *mut c_void,
     added: bool,
-    row: *const NativeEdge,
+    row: *const *const c_char,
 ) -> bool {
     // SAFETY: The comparison passes its collector and lends one live row.
     unsafe {
@@ -383,7 +372,7 @@ unsafe extern "C" fn on_edge(
         } else {
             &mut all.edges_removed
         };
-        set.push(row, all.limit).is_some()
+        set.push(row.cast(), all.limit).is_some()
     }
 }
 
@@ -392,37 +381,9 @@ unsafe extern "C" fn cancelled(context: *mut c_void) -> bool {
     unsafe { (*context.cast::<Collector<'_>>()).request.cancelled() }
 }
 
-#[repr(C)]
-struct NativeProject {
-    generation: [c_char; 128],
-    index_mode: [c_char; 32],
-    node_count: i64,
-    edge_count: i64,
-}
+use crate::store_compare_ffi::Project as NativeProject;
 
-#[repr(C)]
-struct NativeComparison {
-    base: NativeProject,
-    target: NativeProject,
-    nodes_added: u64,
-    nodes_removed: u64,
-    edges_added: u64,
-    edges_removed: u64,
-}
-
-// Keep in sync with the graph tool ABI assertions in mcp.c.
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    use std::mem::{offset_of, size_of};
-
-    assert!(size_of::<NativeNode>() == 24);
-    assert!(size_of::<NativeEdge>() == 64);
-    assert!(offset_of!(NativeEdge, edge_type) == 48);
-    assert!(size_of::<NativeProject>() == 176);
-    assert!(offset_of!(NativeProject, node_count) == 160);
-    assert!(size_of::<NativeComparison>() == 384);
-    assert!(offset_of!(NativeComparison, nodes_added) == 352);
-};
+use crate::store_compare_ffi::Output as NativeComparison;
 
 impl NativeProject {
     fn body(&self, name: &CStr) -> Option<Project> {
@@ -430,10 +391,10 @@ impl NativeProject {
         unsafe {
             Some(Project {
                 project: encoded(name)?,
-                generation: identity(self.generation.as_ptr(), 1)?,
-                index_mode: identity(self.index_mode.as_ptr(), 1)?,
-                node_count: self.node_count,
-                edge_count: self.edge_count,
+                generation: identity(self.generation.as_ptr().cast(), 1)?,
+                index_mode: identity(self.mode.as_ptr().cast(), 1)?,
+                node_count: self.nodes,
+                edge_count: self.edges,
             })
         }
     }
@@ -467,15 +428,15 @@ fn compare(request: &Request<'_>) -> Result<CString, Failure> {
     // the callbacks have the types C declares.
     let status = unsafe {
         ffi_output::written(&totals, 1);
-        cbm_store_compare_graphs(
+        store_api::compare_graphs(
             base.as_ptr(),
             c_str(&options.base),
             target.as_ptr(),
             c_str(&options.target),
             options.scan_limit,
-            cancelled,
-            on_node,
-            on_edge,
+            Some(cancelled),
+            Some(on_node),
+            Some(on_edge),
             (&raw mut all).cast(),
             &mut totals,
         )
@@ -538,7 +499,7 @@ fn compare(request: &Request<'_>) -> Result<CString, Failure> {
 /// # Safety
 /// The dispatcher passes its live server and a terminated argument string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_compare_graphs(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_compare_graphs(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
@@ -551,22 +512,4 @@ unsafe extern "C" fn cbm_rust_mcp_compare_graphs(
             }
         })
     }
-}
-
-type OnNode = unsafe extern "C" fn(*mut c_void, bool, *const NativeNode) -> bool;
-type OnEdge = unsafe extern "C" fn(*mut c_void, bool, *const NativeEdge) -> bool;
-
-unsafe extern "C" {
-    fn cbm_store_compare_graphs(
-        base_store: *mut c_void,
-        base_project: *const c_char,
-        target_store: *mut c_void,
-        target_project: *const c_char,
-        scan_limit: u64,
-        cancel: unsafe extern "C" fn(*mut c_void) -> bool,
-        on_node: OnNode,
-        on_edge: OnEdge,
-        context: *mut c_void,
-        out: *mut NativeComparison,
-    ) -> c_int;
 }

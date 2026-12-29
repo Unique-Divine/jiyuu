@@ -21,7 +21,7 @@ Modes:
   (default)      The venue leg. Clean build (scripts/clean.sh) + all suites +
                  all contract steps. This is the shape every gate runs.
   --suites LIST  ITERATION mode: comma- or space-separated suite names, e.g.
-                 --suites daemon,daemon_ipc. Rebuilds the test-runner
+                 --suites lock_registry,watcher. Rebuilds the test-runner
                  INCREMENTALLY (make dependency tracking, no clean) and runs
                  only those suites — seconds, not minutes. Skips the contract
                  steps and prod-binary guards; the full default run remains
@@ -64,9 +64,9 @@ Environment:
 
 Examples:
   scripts/test.sh                          # the full venue leg (what CI runs)
-  scripts/test.sh --suites daemon_ipc      # one suite, incremental, seconds
+  scripts/test.sh --suites lock_registry      # one suite, incremental, seconds
   scripts/test.sh --suites "arena hash_table" CC=clang CXX=clang++
-  scripts/test.sh SANITIZE= --suites daemon_ipc # plain build for trap debugging
+  scripts/test.sh SANITIZE= --suites lock_registry # plain build for trap debugging
 EOF
 }
 
@@ -383,23 +383,6 @@ echo "=== Step 0z2: lane selector history replay ==="
 bash "$ROOT/scripts/test-impact/replay-selector.sh"
 echo "=== Step 0z3: lane-aware aggregate gates (ci-ok, shard union) ==="
 bash "$ROOT/tests/test_lane_gate_contract.sh"
-echo "=== Step 0z5: test-impact shadow prediction contract ==="
-bash "$ROOT/tests/test_test_impact_predict.sh"
-# Step 0z6: the per-test coverage map must never report a test as executing
-# less than it did: every case where the builder cannot know (a killed forked
-# child, an unreadable profile, a failed suite) has to come out `incomplete`.
-echo "=== Step 0z6: per-test coverage map builder contract ==="
-bash "$ROOT/tests/test_coverage_map.sh"
-# Step 0z7: a push's incremental coverage map carries the suites it did not
-# re-run onto the new image's function table; a wrong remap would hand the PR
-# selection a map that claims tests ran functions they never touched.
-echo "=== Step 0z7: incremental coverage map merge contract ==="
-bash "$ROOT/tests/test_coverage_merge.sh"
-# Step 0z8: the one place a test-impact answer becomes what PR CI runs. Only a
-# well-formed, self-consistent selection may narrow; everything else runs all.
-echo "=== Step 0z8: test selection (answer -> runner filter) contract ==="
-bash "$ROOT/tests/test_test_impact_selection.sh"
-
 if [ "$CONTRACTS_ONLY" -eq 1 ]; then
     echo "=== test.sh: contracts-only — every contract step passed ==="
     exit 0

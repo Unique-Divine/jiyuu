@@ -9,6 +9,7 @@
 //! Git repositories with fixed commits and time stamps. The cursors in the
 //! responses are therefore the same in every run.
 
+use crate::store_api;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr, c_char, c_void};
@@ -63,9 +64,6 @@ unsafe extern "C" {
         tool: *const c_char,
         arguments: *const c_char,
     ) -> *mut c_char;
-    fn cbm_store_open_path(path: *const c_char) -> *mut c_void;
-    fn cbm_store_get_db(store: *mut c_void) -> *mut rusqlite::ffi::sqlite3;
-    fn cbm_store_close(store: *mut c_void);
 }
 
 #[derive(Deserialize, Serialize)]
@@ -108,13 +106,13 @@ fn create_graph(path: &Path, sql: &str) {
     // SAFETY: The path is terminated, the borrowed connection stays open while
     // the store lives, and the store is closed once.
     unsafe {
-        let store = cbm_store_open_path(path.as_ptr());
+        let store = store_api::open_path(path.as_ptr());
         assert!(!store.is_null(), "open {path:?}");
-        Connection::from_handle(cbm_store_get_db(store))
+        Connection::from_handle(store_api::get_db(store))
             .expect("borrow the store's connection")
             .execute_batch(sql)
             .expect("fill the graph");
-        cbm_store_close(store);
+        store_api::close(store);
     }
 }
 

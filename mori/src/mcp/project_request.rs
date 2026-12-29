@@ -2,8 +2,9 @@
 //! project lease, a writable store and replies in either output format.
 
 use super::*;
+use crate::store_api;
 
-/// Match `store_recovery_status_t` in mcp_private.h.
+/// Recovery statuses from server/store.rs.
 const RECOVERY_BUSY: c_int = 1;
 const RECOVERY_NO_TRY_LEASE: c_int = 2;
 
@@ -138,17 +139,13 @@ impl<'a> Request<'a> {
         leased: bool,
     ) -> Result<Store<'a>, c_int> {
         let mut status = 0;
-        // SAFETY: C reads the name and writes the status.
-        let handle = unsafe {
-            cbm_mcp_resolve_store_internal(
-                self.server,
-                c_str(project),
-                leased,
-                !leased,
-                &mut status,
-                true,
-            )
-        };
+        // SAFETY: The request borrows this server until its dispatch completes.
+        let server =
+            unsafe { self.server.cast::<crate::mcp_server::Server>().as_ref() }
+                .ok_or(status)?;
+        let handle = server
+            .resolve(Some(project), leased, !leased, &mut status, true)
+            .ok_or(status)?;
         self.cached(handle).ok_or(status)
     }
 
@@ -157,7 +154,7 @@ impl<'a> Request<'a> {
     /// An in-memory store is its own writer.
     pub(crate) fn writer(&self, reader: Store<'a>) -> Option<Store<'a>> {
         // SAFETY: The reader is live, and the path dies with it, so copy it.
-        let path = unsafe { optional(cbm_store_db_path(reader.as_ptr())) }
+        let path = unsafe { optional(store_api::db_path(reader.as_ptr())) }
             .map(CStr::to_owned);
         let Some(path) = path else {
             return Some(reader);
@@ -165,7 +162,7 @@ impl<'a> Request<'a> {
         drop(reader);
         self.forget_cached_store();
         // SAFETY: C reads the path and returns a handle this guard owns.
-        let handle = unsafe { cbm_store_open_path(c_str(&path)) };
+        let handle = unsafe { store_api::open_path(c_str(&path)) };
         ptr::NonNull::new(handle).map(|handle| Store {
             handle,
             owned: true,
@@ -194,7 +191,7 @@ impl<'a> Request<'a> {
 impl Store<'_> {
     pub(crate) fn has_file(&self) -> bool {
         // SAFETY: The store is live.
-        !unsafe { cbm_store_db_path(self.as_ptr()) }.is_null()
+        !unsafe { store_api::db_path(self.as_ptr()) }.is_null()
     }
 }
 
@@ -311,14 +308,6 @@ unsafe extern "C" {
         server: *mut c_void,
         project: *const c_char,
     ) -> *mut c_void;
-    fn cbm_mcp_resolve_store_internal(
-        server: *mut c_void,
-        project: *const c_char,
-        leased: bool,
-        nonblocking: bool,
-        status: *mut c_int,
-        recover: bool,
-    ) -> *mut c_void;
     fn cbm_mcp_build_no_store_error_checked(
         server: *mut c_void,
         project: *const c_char,
@@ -328,6 +317,4 @@ unsafe extern "C" {
         arguments: *const c_char,
         json: *const c_char,
     ) -> *mut c_char;
-    fn cbm_store_db_path(store: *mut c_void) -> *const c_char;
-    fn cbm_store_open_path(path: *const c_char) -> *mut c_void;
 }

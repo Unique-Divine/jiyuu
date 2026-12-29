@@ -1,5 +1,6 @@
 //! The C functions that search_code calls, with owners for what they return.
 
+use crate::store_api;
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{self, Read, Write};
@@ -7,7 +8,6 @@ use std::mem::ManuallyDrop;
 use std::ptr;
 
 use rusqlite::Connection;
-use rusqlite::ffi::sqlite3;
 
 use crate::ffi_output::{self, c_str, written};
 use crate::file_outline::request::TreeBuffer;
@@ -83,7 +83,7 @@ pub(super) fn graph(store: *mut c_void) -> Option<Connection> {
     // SAFETY: The server keeps the store and its connection for the request.
     // The result does not close the connection.
     unsafe {
-        let connection = cbm_store_get_db(store);
+        let connection = store_api::get_db(store);
         (!connection.is_null())
             .then(|| Connection::from_handle(connection).ok())
             .flatten()
@@ -236,48 +236,7 @@ impl Drop for Regex {
     }
 }
 
-/// `root_containment_t`: the canonical root, and a verdict for each path. Keep
-/// in sync with mcp_private.h.
-#[repr(C)]
-struct ContainmentState {
-    canonical: [c_char; 4096],
-    resolved: bool,
-    verdicts: *mut c_void,
-}
-
-/// Decides whether a path stays inside the project root after its links are
-/// resolved.
-pub(super) struct Containment(Box<ContainmentState>);
-
-impl Containment {
-    pub(super) fn new(root: &CStr) -> Self {
-        let mut state = Box::new(ContainmentState {
-            canonical: [0; 4096],
-            resolved: false,
-            verdicts: ptr::null_mut(),
-        });
-        // SAFETY: C initializes the state, whose address the box keeps.
-        unsafe {
-            cbm_mcp_root_containment_init(
-                ffi_output::lend_mut(&mut *state),
-                c_str(root),
-            );
-        }
-        Self(state)
-    }
-
-    pub(super) fn contains(&mut self, path: &CStr) -> bool {
-        // SAFETY: C copies the path into the live state.
-        unsafe { cbm_mcp_root_containment_check(&mut *self.0, c_str(path)) }
-    }
-}
-
-impl Drop for Containment {
-    fn drop(&mut self) {
-        // SAFETY: C initialized this state in `new`.
-        unsafe { cbm_mcp_root_containment_free(&mut *self.0) };
-    }
-}
+pub(super) use crate::projects::Containment;
 
 /// `<root>/<file>`
 pub(super) fn join(root: &CStr, file: &CStr) -> CString {
@@ -341,14 +300,14 @@ impl Stream {
             .map(Self)
     }
 
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     pub(super) fn create(path: &CStr) -> Option<Self> {
         // SAFETY: Both strings are terminated.
         ptr::NonNull::new(unsafe { cbm_fopen(c_str(path), c"wb".as_ptr()) })
             .map(Self)
     }
 
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     pub(super) fn as_ptr(&self) -> *mut libc::FILE {
         self.0.as_ptr()
     }
@@ -541,7 +500,7 @@ pub(super) fn indexed_files(
     // strings, also when the array is empty.
     let files: Vec<CString> = unsafe {
         let status =
-            cbm_store_list_files(store, c_str(project), &mut rows, &mut count);
+            store_api::list_files(store, c_str(project), &mut rows, &mut count);
         let files = (0..count as usize)
             .filter_map(|index| Owned::new(*rows.add(index)))
             .map(|file| CStr::to_owned(&file))
@@ -755,15 +714,6 @@ unsafe extern "C" {
         server: *mut c_void,
         overrides: *mut Overrides,
     );
-    fn cbm_mcp_root_containment_init(
-        state: *mut ContainmentState,
-        root: *const c_char,
-    );
-    fn cbm_mcp_root_containment_check(
-        state: *mut ContainmentState,
-        path: *const c_char,
-    ) -> bool;
-    fn cbm_mcp_root_containment_free(state: *mut ContainmentState);
     fn cbm_mcp_read_file_lines(
         path: *const c_char,
         start: c_int,
@@ -795,13 +745,6 @@ unsafe extern "C" {
         deadline_ms: u64,
         deadline_latched: bool,
         result: *mut ProcessResult,
-    ) -> c_int;
-    fn cbm_store_get_db(store: *mut c_void) -> *mut sqlite3;
-    fn cbm_store_list_files(
-        store: *mut c_void,
-        project: *const c_char,
-        files: *mut *mut *mut c_char,
-        count: *mut c_int,
     ) -> c_int;
     fn cbm_json_to_tree(json: *const c_char) -> *mut c_char;
     fn cbm_tree_table_header(

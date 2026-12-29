@@ -141,7 +141,7 @@ fn worker_stopped(args: &CStr, outcome: c_int, is_cancelled: bool) -> Reply {
 
 /// The reply for a worker that ended well and wrote no response. It names how
 /// far the worker came.
-pub(super) fn no_response(args: &CStr, result: Option<&WorkerResult>) -> Reply {
+pub(crate) fn no_response(args: &CStr, result: Option<&WorkerResult>) -> Reply {
     let or = |text: Option<&CStr>, other: &'static CStr| {
         text.filter(|text| !text.is_empty())
             .unwrap_or(other)
@@ -149,14 +149,21 @@ pub(super) fn no_response(args: &CStr, result: Option<&WorkerResult>) -> Reply {
     };
     let phase = or(result.map(WorkerResult::last_phase), c"unknown");
     let worker_log = or(result.map(WorkerResult::worker_log), c"unavailable");
+    let (reason, message): (&str, &[u8]) = if result
+        .is_some_and(|r| r.response_rejected)
+    {
+        ("malformed_response", b"Indexing worker returned an incomplete or invalid tool response. Last phase reached: ")
+    } else {
+        ("no_response", b"Indexing worker exited cleanly (exit 0) without writing a response; the index was not published. Last phase reached: ")
+    };
     let hint = [
-        b"Indexing worker exited cleanly (exit 0) without writing a response; the index was not published. Last phase reached: ",
+        message,
         phase.to_bytes(),
         b". Inspect the worker log: ",
         worker_log.to_bytes(),
     ];
     let body = outcome_body(CLEAN)
-        .with("reason", "no_response")
+        .with("reason", reason)
         .with("last_phase", text(&phase))
         .with("worker_log", text(&worker_log))
         .with("hint", text(&bounded(hint.concat(), HINT_CAPACITY)));
@@ -385,7 +392,7 @@ pub(super) fn run(host: &Host, args: &CStr, policy: &Policy) -> Reply {
 }
 
 /// How often a failed worker starts again.
-pub(super) fn restart_cap() -> c_int {
+pub(crate) fn restart_cap() -> c_int {
     const NAME: &CStr = c"CBM_INDEX_MAX_RESTARTS";
     let Some(value) = native::environment_number(NAME) else {
         let value = native::environment_text(NAME);

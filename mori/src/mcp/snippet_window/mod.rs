@@ -5,7 +5,7 @@ use std::ffi::c_int;
 #[cfg(feature = "native-engine-abi")]
 mod candidates;
 #[cfg(feature = "native-engine-abi")]
-mod request;
+pub(crate) mod request;
 #[cfg(any(feature = "native-engine-abi", test))]
 pub(crate) mod response;
 mod source;

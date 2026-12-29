@@ -1,5 +1,6 @@
 //! Tool check_index_coverage, and whether a file still has the indexed bytes.
 
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt::Write as _;
 use std::{ptr, slice};
@@ -27,28 +28,19 @@ const PATH_CAPACITY: usize = 4096;
 const GENERATION_CAPACITY: usize = 96;
 const SHA256_HEX: usize = 64;
 
-/// `cbm_project_t`, filled by the store.
-#[repr(C)]
-pub(crate) struct Project {
-    name: *const c_char,
-    indexed_at: *const c_char,
-    root_path: *const c_char,
-}
+use crate::store_projects_ffi::Project as ProjectRow;
+pub(crate) struct Project(ProjectRow);
 
 impl Project {
     pub(crate) fn read(store: &Store<'_>, project: &CStr) -> Option<Self> {
-        let mut out = Self {
-            name: ptr::null(),
-            indexed_at: ptr::null(),
-            root_path: ptr::null(),
-        };
-        // SAFETY: C reads the live store and fills the record on success.
+        let mut out = Self(ProjectRow::default());
+        // SAFETY: The metadata reader borrows the live store and fills the record on success.
         // Drop releases whatever it wrote.
         unsafe {
             cbm_mcp_read_project_metadata(
                 store.as_ptr(),
                 c_str(project),
-                lend_mut(&mut out),
+                lend_mut(&mut out.0),
             )
         }
         .then_some(out)
@@ -56,37 +48,23 @@ impl Project {
 
     pub(crate) fn indexed_at(&self) -> Option<&CStr> {
         // SAFETY: The record owns its strings.
-        unsafe { optional(self.indexed_at) }
+        unsafe { optional(self.0.indexed_at) }
     }
 
     pub(crate) fn root_path(&self) -> Option<&CStr> {
         // SAFETY: The record owns its strings.
-        unsafe { optional(self.root_path) }
+        unsafe { optional(self.0.root_path) }
     }
 }
 
 impl Drop for Project {
     fn drop(&mut self) {
         // SAFETY: C allocated the strings, and free accepts NULL.
-        unsafe { cbm_project_free_fields(self) };
+        unsafe { store_api::project_free_fields(&mut self.0) };
     }
 }
 
-/// `cbm_coverage_meta_t`.
-#[repr(C)]
-struct NativeMeta {
-    project: *const c_char,
-    generation: *const c_char,
-    index_mode: *const c_char,
-    recorded_at: *const c_char,
-    recording_status: *const c_char,
-    ignored_files_stored: c_int,
-    ignored_files_total: c_int,
-    coverage_version: c_int,
-    hash_records_complete: bool,
-    unresolved_calls_complete: bool,
-    indexed_checkout_sha: *const c_char,
-}
+pub(crate) use crate::store_coverage_ffi::Meta as NativeMeta;
 
 /// How completely one index run recorded its gaps.
 pub(crate) struct Meta(NativeMeta);
@@ -97,7 +75,7 @@ impl Meta {
         // record on success, and Drop then releases it.
         unsafe {
             let mut meta: NativeMeta = std::mem::zeroed();
-            (cbm_store_coverage_meta_get(
+            (store_api::coverage_meta_get(
                 store.as_ptr(),
                 c_str(project),
                 lend_mut(&mut meta),
@@ -108,17 +86,16 @@ impl Meta {
 
     pub(crate) fn generation(&self) -> Option<&CStr> {
         // SAFETY: The record owns its strings.
-        unsafe { optional(self.0.generation) }
+        unsafe { optional(self.0.fields[1]) }
     }
 
     pub(crate) fn checkout_sha(&self) -> Option<&CStr> {
         // SAFETY: The record owns its strings.
-        unsafe { optional(self.0.indexed_checkout_sha) }
-            .filter(|sha| !sha.is_empty())
+        unsafe { optional(self.0.checkout) }.filter(|sha| !sha.is_empty())
     }
 
     pub(crate) fn ignored_files(&self) -> c_int {
-        self.0.ignored_files_total
+        self.0.total
     }
 
     /// Whether the gaps belong to the index run at `indexed_at`.
@@ -131,32 +108,26 @@ impl Meta {
 impl Drop for Meta {
     fn drop(&mut self) {
         // SAFETY: C allocated the strings of this record.
-        unsafe { cbm_store_coverage_meta_clear(&mut self.0) };
+        unsafe { store_api::coverage_meta_clear(&mut self.0) };
     }
 }
 
-/// `cbm_coverage_row_t`.
-#[repr(C)]
-pub(crate) struct Row {
-    path: *const c_char,
-    kind: *const c_char,
-    detail: *const c_char,
-}
+pub(crate) use crate::store_coverage_ffi::Row;
 
 impl Row {
     pub(crate) fn path(&self) -> &CStr {
         // SAFETY: The row list owns the string.
-        unsafe { optional(self.path) }.unwrap_or(c"")
+        unsafe { optional(self.fields[0]) }.unwrap_or(c"")
     }
 
     pub(crate) fn kind(&self) -> &CStr {
         // SAFETY: The row list owns the string.
-        unsafe { optional(self.kind) }.unwrap_or(c"")
+        unsafe { optional(self.fields[1]) }.unwrap_or(c"")
     }
 
     pub(crate) fn detail(&self) -> &CStr {
         // SAFETY: The row list owns the string.
-        unsafe { optional(self.detail) }.unwrap_or(c"")
+        unsafe { optional(self.fields[2]) }.unwrap_or(c"")
     }
 }
 
@@ -196,7 +167,7 @@ impl Rows {
     fn of_project(store: &Store<'_>, project: &CStr) -> (Self, bool) {
         // SAFETY: The store is live, and Drop releases the rows.
         Self::read(|rows, count| unsafe {
-            cbm_store_coverage_get(store.as_ptr(), c_str(project), rows, count)
+            store_api::coverage_get(store.as_ptr(), c_str(project), rows, count)
         })
     }
 
@@ -214,7 +185,7 @@ impl Rows {
 impl Drop for Rows {
     fn drop(&mut self) {
         // SAFETY: C allocated the rows, and accepts NULL.
-        unsafe { cbm_store_free_coverage(self.data, self.count) };
+        unsafe { store_api::free_coverage(self.data, self.count) };
     }
 }
 
@@ -349,15 +320,7 @@ struct PathInfo {
     mtime_ns: i64,
 }
 
-/// `cbm_file_hash_t`.
-#[repr(C)]
-struct FileHash {
-    project: *const c_char,
-    path: *const c_char,
-    sha256: *const c_char,
-    mtime_ns: i64,
-    size: i64,
-}
+use crate::store_file_records_ffi::HashRow as FileHash;
 
 struct Freshness {
     verdict: &'static CStr,
@@ -428,7 +391,7 @@ impl Freshness {
         // store, and the record is released after its hash is copied.
         let (recorded, same_metadata) = unsafe {
             let mut hash: FileHash = std::mem::zeroed();
-            match cbm_store_get_file_hash(
+            match store_api::get_file_hash(
                 store,
                 c_str(project),
                 c_str(path),
@@ -438,12 +401,12 @@ impl Freshness {
                 NOT_FOUND => return Self::unread(c"not_tracked"),
                 _ => return Self::unread(c"unavailable"),
             }
-            let recorded = optional(hash.sha256)
+            let recorded = optional(hash.text[2])
                 .map(CStr::to_bytes)
                 .filter(|sha| is_sha256(sha))
                 .map(<[u8]>::to_vec);
             let same = hash.mtime_ns == info.mtime_ns && hash.size == info.size;
-            cbm_store_clear_file_hash(&mut hash);
+            store_api::clear_file_hash(&mut hash);
             (recorded, same)
         };
 
@@ -509,11 +472,11 @@ struct MetaBody {
     store_generation: String,
 }
 
-fn store_generation(store: &Store<'_>) -> String {
+fn read_store_generation(store: &Store<'_>) -> String {
     let mut buffer: [c_char; GENERATION_CAPACITY] = [0; GENERATION_CAPACITY];
     // SAFETY: C terminates the text within the buffer.
     unsafe {
-        if cbm_store_generation(
+        if store_api::generation(
             store.as_ptr(),
             buffer.as_mut_ptr(),
             buffer.len(),
@@ -645,7 +608,7 @@ impl Lookup<'_> {
         };
         // SAFETY: The store is live, and the guard releases the rows.
         let (rows, lookup_ok) = Rows::read(|rows, count| unsafe {
-            cbm_store_coverage_get_path(
+            store_api::coverage_get_path(
                 self.store.as_ptr(),
                 c_str(self.project),
                 c_str(&path),
@@ -677,7 +640,7 @@ impl Lookup<'_> {
             lookup_ok,
             generation_matches: self.generation_matches,
             exact_path_verified: current
-                && self.meta.is_some_and(|meta| meta.0.hash_records_complete),
+                && self.meta.is_some_and(|meta| meta.0.hashes),
         }
         .status();
         PathBody {
@@ -719,7 +682,7 @@ impl Lookup<'_> {
         };
         // SAFETY: The store is live, and the guard releases the rows.
         let (rows, lookup_ok) = Rows::read(|rows, count| unsafe {
-            cbm_store_coverage_get_scope(
+            store_api::coverage_get_scope(
                 self.store.as_ptr(),
                 c_str(self.project),
                 c_str(&scope),
@@ -797,7 +760,7 @@ fn check(request: &Request<'_>) -> Result<Reply, Reply> {
             .and_then(|meta| unsafe { optional(read(meta)) })
             .unwrap_or(default)
     };
-    let recording_status = field(|meta| meta.recording_status, c"unknown");
+    let recording_status = field(|meta| meta.fields[4], c"unknown");
     let lookup = Lookup {
         store: &store,
         project: &project,
@@ -808,20 +771,17 @@ fn check(request: &Request<'_>) -> Result<Reply, Reply> {
         full: arguments.string("diagnostics").as_deref() == Some(c"full"),
     };
     let metadata = MetaBody {
-        generation: text(field(|meta| meta.generation, c"")),
-        index_mode: text(field(|meta| meta.index_mode, c"unknown")),
-        recorded_at: text(field(|meta| meta.recorded_at, c"")),
+        generation: text(field(|meta| meta.fields[1], c"")),
+        index_mode: text(field(|meta| meta.fields[2], c"unknown")),
+        recorded_at: text(field(|meta| meta.fields[3], c"")),
         recording_status: text(recording_status),
-        ignored_files_stored: numbers
-            .map_or(0, |meta| meta.ignored_files_stored),
-        ignored_files_total: numbers.map_or(0, |meta| meta.ignored_files_total),
-        hash_records_complete: numbers
-            .is_some_and(|meta| meta.hash_records_complete),
-        unresolved_calls_complete: numbers
-            .is_some_and(|meta| meta.unresolved_calls_complete),
-        coverage_version: numbers.map_or(0, |meta| meta.coverage_version),
+        ignored_files_stored: numbers.map_or(0, |meta| meta.stored),
+        ignored_files_total: numbers.map_or(0, |meta| meta.total),
+        hash_records_complete: numbers.is_some_and(|meta| meta.hashes),
+        unresolved_calls_complete: numbers.is_some_and(|meta| meta.unresolved),
+        coverage_version: numbers.map_or(0, |meta| meta.version),
         generation_matches,
-        store_generation: store_generation(&store),
+        store_generation: read_store_generation(&store),
     };
 
     let path_bodies: Vec<_> = paths
@@ -874,7 +834,7 @@ fn missing_lists() -> Reply {
 /// # Safety
 /// The dispatcher passes its live server and a terminated argument string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_check_index_coverage(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_check_index_coverage(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
@@ -989,17 +949,12 @@ unsafe extern "C" fn cbm_mcp_coverage_path_freshness_capture(
     }
 }
 
-// Keep in sync with the assertions in mcp_project_tools.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    use std::mem::{offset_of, size_of};
+    use std::mem::size_of;
 
-    assert!(size_of::<Project>() == 24);
-    assert!(size_of::<NativeMeta>() == 64);
-    assert!(offset_of!(NativeMeta, indexed_checkout_sha) == 56);
-    assert!(size_of::<Row>() == 24);
     assert!(size_of::<PathInfo>() == 24);
-    assert!(size_of::<FileHash>() == 40);
+
     assert!(size_of::<Buffer>() == 32);
 };
 
@@ -1008,48 +963,8 @@ unsafe extern "C" {
     fn cbm_mcp_read_project_metadata(
         store: *mut c_void,
         project: *const c_char,
-        out: *mut Project,
+        out: *mut ProjectRow,
     ) -> bool;
-    fn cbm_project_free_fields(project: *mut Project);
-    fn cbm_store_coverage_meta_get(
-        store: *mut c_void,
-        project: *const c_char,
-        out: *mut NativeMeta,
-    ) -> c_int;
-    fn cbm_store_coverage_meta_clear(meta: *mut NativeMeta);
-    fn cbm_store_coverage_get(
-        store: *mut c_void,
-        project: *const c_char,
-        rows: *mut *mut Row,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_coverage_get_path(
-        store: *mut c_void,
-        project: *const c_char,
-        path: *const c_char,
-        rows: *mut *mut Row,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_coverage_get_scope(
-        store: *mut c_void,
-        project: *const c_char,
-        scope: *const c_char,
-        rows: *mut *mut Row,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_free_coverage(rows: *mut Row, count: c_int);
-    fn cbm_store_generation(
-        store: *mut c_void,
-        out: *mut c_char,
-        capacity: usize,
-    ) -> c_int;
-    fn cbm_store_get_file_hash(
-        store: *mut c_void,
-        project: *const c_char,
-        path: *const c_char,
-        out: *mut FileHash,
-    ) -> c_int;
-    fn cbm_store_clear_file_hash(hash: *mut FileHash);
     fn cbm_path_info_utf8(path: *const c_char, info: *mut PathInfo) -> c_int;
     fn cbm_path_within_root(root: *const c_char, path: *const c_char) -> bool;
     fn cbm_sb_init(buffer: *mut Buffer);

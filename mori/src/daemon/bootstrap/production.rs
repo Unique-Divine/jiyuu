@@ -37,17 +37,13 @@ pub(super) struct Context {
 }
 
 pub(super) fn ops(context: &Context) -> Ops {
-    #[cfg(feature = "native-engine-test-seams")]
-    let spawn_daemon = test_seams::spawn();
-    #[cfg(not(feature = "native-engine-test-seams"))]
-    let spawn_daemon = spawn;
     Ops {
         context: (&raw const *context).cast_mut().cast(),
         probe: Some(probe),
         startup_lock_try_acquire: Some(lock_try_acquire),
         startup_lock_prepare_handoff: Some(lock_prepare_handoff),
         startup_lock_release: Some(lock_release),
-        spawn_daemon: Some(spawn_daemon),
+        spawn_daemon: Some(spawn),
         visible_diagnostic: Some(show),
         start_failure_probe: Some(start_failure_probe),
     }
@@ -310,45 +306,5 @@ unsafe fn posix_spawn(spec: &LaunchSpec) -> Option<Result<libc::pid_t, c_int>> {
         }
         libc::posix_spawn_file_actions_destroy(&mut actions);
         result
-    }
-}
-
-#[cfg(feature = "native-engine-test-seams")]
-mod test_seams {
-    use std::sync::Mutex;
-
-    use super::*;
-
-    type Spawn = unsafe extern "C" fn(Native, *const LaunchSpec) -> bool;
-
-    /// The replacement and the address of its context.
-    static OVERRIDE: Mutex<Option<(Spawn, usize)>> = Mutex::new(None);
-
-    pub(super) fn spawn() -> Spawn {
-        if OVERRIDE.lock().unwrap().is_some() {
-            replaced
-        } else {
-            super::spawn
-        }
-    }
-
-    unsafe extern "C" fn replaced(
-        _context: Native,
-        spec: *const LaunchSpec,
-    ) -> bool {
-        // Copy it out: the replacement may fork a child that uses this lock.
-        let replacement = *OVERRIDE.lock().unwrap();
-        replacement.is_some_and(|(spawn, context)| {
-            // SAFETY: The test keeps its context alive while it is set.
-            unsafe { spawn(context as Native, spec) }
-        })
-    }
-
-    #[unsafe(no_mangle)]
-    extern "C" fn cbm_daemon_bootstrap_spawn_override_set_for_test(
-        spawn: Option<Spawn>,
-        context: Native,
-    ) {
-        *OVERRIDE.lock().unwrap() = spawn.map(|spawn| (spawn, context as usize));
     }
 }

@@ -382,6 +382,24 @@ extern "C" fn cbm_daemon_ipc_local_transition_try_release(
 
 // Listener and connections.
 
+/// Takes every startup guard itself, then listens. Daemon hosts use
+/// `cbm_daemon_ipc_listen_reserved`.
+#[cfg(all(test, feature = "c-backend"))]
+pub(super) fn cbm_daemon_ipc_listen(
+    endpoint: Option<&Endpoint>,
+) -> Option<Box<Listener>> {
+    let endpoint = endpoint?;
+    // Released last, after everything below.
+    let startup = StartupLock::try_acquire(endpoint).ok()??;
+    startup.clean_stale(endpoint).ok()??;
+    let participant = ParticipantGuard::try_join(endpoint).ok()??;
+    let mut reservation =
+        Some(Box::new(LifetimeReservation::try_acquire(endpoint).ok()??));
+    let mut listener = publication::listen(Some(endpoint), &mut reservation)?;
+    listener.participant = Some(participant);
+    Some(Box::new(listener))
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn cbm_daemon_ipc_listen_reserved(
     endpoint: Option<&Endpoint>,
@@ -429,6 +447,8 @@ unsafe extern "C" fn cbm_daemon_ipc_accept(
     result
 }
 
+// The package check verifies this transport entry point in the linked binary.
+#[inline(never)]
 #[unsafe(no_mangle)]
 extern "C" fn cbm_daemon_ipc_connect(
     endpoint: Option<&Endpoint>,
@@ -670,4 +690,66 @@ mod tests {
         };
         assert_eq!(frame, expected);
     }
+
+    #[test]
+    fn frame_header_rejects_wrong_protocol_and_oversize() {
+        let mut header = [0; FRAME_HEADER_SIZE];
+        let mut frame = NativeFrame {
+            kind: 0,
+            flags: 0,
+            length: 0,
+        };
+        let request = FrameKind::Request as c_int;
+        // SAFETY: header and frame are complete objects, or the output is null.
+        unsafe {
+            assert!(cbm_daemon_frame_header_encode(
+                &mut header,
+                request,
+                0,
+                1234
+            ));
+            assert!(cbm_daemon_frame_header_decode(&header, &mut frame));
+            assert_eq!(
+                (frame.kind, frame.flags, frame.length),
+                (request, 0, 1234)
+            );
+            header[4] += 1;
+            assert!(!cbm_daemon_frame_header_decode(&header, &mut frame));
+            assert!(!cbm_daemon_frame_header_decode(&header, ptr::null_mut()));
+            assert!(!cbm_daemon_frame_header_encode(
+                &mut header,
+                request,
+                0,
+                MAX_FRAME_PAYLOAD + 1
+            ));
+        }
+    }
 }
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "endpoint_test.rs"]
+mod endpoint_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "transport_test.rs"]
+mod transport_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "transition_test.rs"]
+mod transition_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "process_test.rs"]
+mod process_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "recovery_test.rs"]
+mod recovery_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "private_test.rs"]
+mod private_test;
+
+#[cfg(all(test, feature = "c-backend", target_os = "macos"))]
+#[path = "acl_test.rs"]
+mod acl_test;

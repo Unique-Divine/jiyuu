@@ -1,8 +1,9 @@
-//! The request state that Rust tool handlers read through C.
+//! The request state borrowed by tool handlers.
 //!
-//! C owns the server: its stores, its cancellation flag and the project
+//! The server owns its stores, its cancellation flag and the project
 //! directory. A handler borrows them for one call and returns one MCP result.
 
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
@@ -253,7 +254,7 @@ impl Drop for Store<'_> {
     fn drop(&mut self) {
         if self.owned {
             // SAFETY: This guard is the only owner of the handle.
-            unsafe { cbm_store_close(self.as_ptr()) };
+            unsafe { store_api::close(self.as_ptr()) };
         }
     }
 }
@@ -427,7 +428,6 @@ unsafe extern "C" {
     fn cbm_mcp_heap_strdup(text: *const c_char) -> *mut c_char;
     fn cbm_mcp_text_result(text: *const c_char, error: bool) -> *mut c_char;
     fn cbm_result_free(block: *mut c_void);
-    fn cbm_store_close(store: *mut c_void);
 }
 
 #[path = "project_request.rs"]

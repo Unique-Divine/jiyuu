@@ -1,5 +1,12 @@
 //! Native project mutation leases.
 
+use crate::mcp_server::{
+    Server,
+    hooks::{
+        cbm_mcp_server_set_project_mutation_guard,
+        cbm_mcp_server_set_project_mutation_try_guard,
+    },
+};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write;
 use std::ptr;
@@ -95,16 +102,7 @@ unsafe extern "C" {
     fn cbm_rust_main_deadline_after(timeout: u32) -> u64;
     fn cbm_entry_worker_project_lock_marker(mutation: *const Mutation) -> bool;
     fn cbm_log(level: c_int, message: *const c_char, ...);
-    fn cbm_mcp_server_set_project_mutation_guard(
-        server: Handle,
-        begin: unsafe extern "C" fn(Handle, *const c_char) -> bool,
-        end: unsafe extern "C" fn(Handle, *const c_char),
-        context: Handle,
-    );
-    fn cbm_mcp_server_set_project_mutation_try_guard(
-        server: Handle,
-        try_begin: unsafe extern "C" fn(Handle, *const c_char) -> bool,
-    );
+
 }
 
 unsafe fn mutation_begin(
@@ -258,14 +256,14 @@ pub(crate) unsafe fn guard(server: Handle, mutation: *mut Mutation) {
     // SAFETY: the caller keeps the server and mutation live until release_all.
     unsafe {
         cbm_mcp_server_set_project_mutation_guard(
-            server,
-            cbm_rust_local_cli_mutation_begin,
-            cbm_rust_local_cli_mutation_end,
+            server.cast::<Server>().as_mut(),
+            Some(cbm_rust_local_cli_mutation_begin),
+            Some(cbm_rust_local_cli_mutation_end),
             mutation.cast(),
         );
         cbm_mcp_server_set_project_mutation_try_guard(
-            server,
-            cbm_rust_local_cli_mutation_try_begin,
+            server.cast::<Server>().as_mut(),
+            Some(cbm_rust_local_cli_mutation_try_begin),
         );
     }
 }

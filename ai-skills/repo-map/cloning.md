@@ -50,6 +50,14 @@ are public archives; use them only when historical source or releases are needed
 
 ```bash
 git clone git@github.com:openai/codex.git "$HOME/codex"
+git clone git@github.com:Unique-Divine/grok-build.git "$HOME/grok-build"
+git clone git@github.com:mbrt/gmailctl.git "$HOME/gmailctl"
+git clone git@github.com:gitroomhq/postiz-app.git "$HOME/postiz-app"
+git clone git@github.com:gitroomhq/postiz-agent.git "$HOME/postiz-agent"
+git clone git@github.com:xdevplatform/xurl.git "$HOME/xurl"
+git clone git@github.com:openclaw/wacli.git "$HOME/wacli"
+git clone git@github.com:Unique-Divine/omarchy.git "$HOME/omarchy"
+git clone git@github.com:storytold/photocraft.git "$HOME/photocraft"
 ```
 
 ## Personal repos (examples)

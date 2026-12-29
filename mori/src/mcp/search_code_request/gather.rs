@@ -450,7 +450,7 @@ impl SearchResult {
     }
 
     /// A function on line 1 of `file` with one match.
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     pub(super) fn fixture(qualified_name: &CStr, file: &CStr) -> Self {
         Self {
             node_id: 0,

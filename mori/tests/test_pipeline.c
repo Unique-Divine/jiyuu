@@ -39151,10 +39151,10 @@ TEST(pipeline_new_files_repair) {
     commit_fixture_t f;
     ASSERT_EQ(commit_fixture_setup(&f), 0);
     ASSERT_EQ(tree_write(&f, base, (int)(sizeof(base) / sizeof(base[0]))), 0);
-    /* Enough files for the parallel passes, as in a real repository: a repair
-     * always runs those, and the sequential ones name some strategies
-     * differently. */
-    for (int i = 0; i < 80; i++) {
+    /* The base has 51 files. Keep the full build and manifest parallel
+     * and the largest repair (18 files) inside the 30% closure budget.
+     * Every extra filler is indexed and compared again at every step. */
+    for (int i = 0; i < 20; i++) {
         char rel[64], text[128];
         snprintf(rel, sizeof(rel), "fill/filler%d.py", i);
         snprintf(text, sizeof(text), "def filler_body%d():\n    return len(str(%d))\n", i, i);

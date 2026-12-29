@@ -1,8 +1,6 @@
 //! The daemon process: startup, the lifetime loop and teardown.
 
 mod log;
-#[cfg(feature = "native-engine-test-seams")]
-mod test_seams;
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -1310,5 +1308,47 @@ unsafe extern "C" fn cbm_daemon_host_run(config: *const HostConfig) -> c_int {
         0
     } else {
         -1
+    }
+}
+
+#[cfg(all(test, feature = "c-backend"))]
+pub(crate) unsafe fn run_for_test(
+    endpoint: Native,
+    identity: BuildIdentity,
+    executable: &CStr,
+) -> c_int {
+    let stop = AtomicI32::new(0);
+    let config = HostConfig {
+        endpoint,
+        identity,
+        executable_path: executable.as_ptr(),
+        stop_requested: &stop,
+        permanent: false,
+    };
+    // SAFETY: the test owns the endpoint and identity and all fields stay live through shutdown.
+    unsafe { cbm_daemon_host_run(&config) }
+}
+
+#[cfg(all(test, feature = "c-backend"))]
+mod host_test;
+
+#[cfg(all(test, feature = "c-backend"))]
+mod httpd {
+    use super::*;
+    #[test]
+    fn daemon_host_http_thread_create_failure_cancels_scheduled_run() {
+        // SAFETY: We own this server and fail creation before a thread can start.
+        unsafe {
+            let server = cbm_http_server_new(0);
+            assert!(!server.is_null());
+            let mut refused = false;
+            let started = start_http_thread(server, |server| {
+                refused = !cbm_http_server_free(server);
+                Err(-1)
+            });
+            assert!(started.is_err());
+            assert!(refused);
+            assert!(cbm_http_server_free(server));
+        }
     }
 }

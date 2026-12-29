@@ -40,7 +40,7 @@ unsafe fn visit(
         let text = |text: &Option<_>| text.as_deref().map_or(ptr::null(), c_str);
         let candidate = Candidate {
             node: &*node,
-            probability: row.probability,
+            probability: row.p,
             kind: text(&kind),
             position: text(&position),
             shared_terms: shared_terms.unwrap_or(0) as c_int,

@@ -9,6 +9,8 @@ mod output;
 mod query;
 mod schema;
 mod search;
+#[cfg(test)]
+pub(crate) use search::semantic_paging_for_test;
 
 pub(crate) use output::lines;
 
@@ -52,7 +54,7 @@ fn relation(exact: bool) -> &'static CStr {
 /// # Safety
 /// The dispatcher lends the live server and the terminated arguments.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_get_graph_schema(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_get_graph_schema(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
@@ -70,7 +72,7 @@ unsafe extern "C" fn cbm_rust_mcp_get_graph_schema(
 /// # Safety
 /// The dispatcher lends the live server and the terminated arguments.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_search_graph(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_search_graph(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
@@ -81,7 +83,7 @@ unsafe extern "C" fn cbm_rust_mcp_search_graph(
 /// # Safety
 /// The dispatcher lends the live server and the terminated arguments.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_query_graph(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_query_graph(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {

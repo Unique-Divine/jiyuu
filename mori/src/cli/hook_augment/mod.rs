@@ -1,6 +1,6 @@
 //! Hook policy for both the native client and the daemon.
 //!
-//! C owns the MCP server. Returned C strings use the C allocator, since the
+//! Returned C strings use the C allocator, since the
 //! native callers free them.
 
 mod context;
@@ -360,17 +360,6 @@ unsafe extern "C" fn cbm_hook_augment_invocation_supported_for_testing(
     dialect
         .map_or(Some(Dialect::Event), Dialect::named)
         .is_some_and(|dialect| dialect.invocation(forced))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_hook_path_contains_for_testing(
-    root: *const c_char,
-    candidate: *const c_char,
-    case_insensitive: bool,
-) -> bool {
-    unsafe { c_bytes(root).zip(c_bytes(candidate)) }.is_some_and(
-        |(root, candidate)| engine::contains(root, candidate, case_insensitive),
-    )
 }
 
 #[unsafe(no_mangle)]

@@ -1336,7 +1336,7 @@ TEST(regex_compile_accepts_ordinary_intervals) {
         "^(ENV|ARG)[[:space:]]+([A-Za-z0-9_]+)[= ](.*)",
         "(default|value)[[:space:]]*=[[:space:]]*\"(https?://[^\"]+)\"",
         "(export[[:space:]]+)?([A-Za-z0-9_]+)=[\"']?(https?://[^ \t\"']+)",
-        /* test_mcp.c and test_cypher.c */
+        /* MCP and Cypher tests */
         ".*Order.*",
         "^src/",
         "^no_such_dir/",
@@ -1563,7 +1563,20 @@ TEST(platform_sha256_hardware_matches_portable_issue2441) {
     PASS();
 }
 
+TEST(remove_db_sidecars_rejects_truncated_suffix_path) {
+    /* The implementation's sidecar buffer is 4096 bytes. Before the fix,
+     * snprintf truncation simply skipped every unlink and still returned
+     * success, violating the helper's fail-closed contract. */
+    char db_path[4096];
+    memset(db_path, 'x', sizeof(db_path) - 1);
+    db_path[sizeof(db_path) - 1] = '\0';
+
+    ASSERT_TRUE(cbm_remove_db_sidecars(db_path) != 0);
+    PASS();
+}
+
 SUITE(platform) {
+    RUN_TEST(remove_db_sidecars_rejects_truncated_suffix_path);
     RUN_TEST(platform_sha256_hardware_matches_portable_issue2441);
     RUN_TEST(platform_file_apis_survive_max_path_overflow);
     RUN_TEST(platform_mkdir_p_follows_own_symlink_only_when_opted_in);

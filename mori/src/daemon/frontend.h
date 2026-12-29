@@ -6,7 +6,7 @@
 
 #include "daemon/bootstrap.h"
 #include "daemon/runtime.h"
-#include "mcp/mcp.h"
+#include "daemon/mcp_types.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -43,17 +43,6 @@ bool cbm_daemon_frontend_cancellation_matches_request(const char *message, int64
  * index, so its reply names the async alternative; every other request keeps
  * the plain message. Returns a static string free of JSON metacharacters. */
 const char *cbm_daemon_frontend_cancelled_error_message(const char *request_message);
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* Counts matching cancellations marked under the frontend mutex.
- * Tests snapshot this monotonic
- * count before sending a notification. */
-uint64_t cbm_daemon_frontend_test_routed_cancellations(void);
-/* Budget in ms that the most recent session replay gave its context and UI
- * settings requests. Recovery tests use distinct connect and startup budgets
- * and compare. */
-uint32_t cbm_daemon_frontend_test_replay_timeout_ms(void);
-#endif
 
 /* Takes ownership of client.
  * A dedicated reader keeps observing stdin while one joinable worker performs

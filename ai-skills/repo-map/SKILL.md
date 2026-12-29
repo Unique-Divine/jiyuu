@@ -3,7 +3,8 @@ name: repo-map
 description: >-
   Maps and routes between key repositories on my machine (boku, nibiru,
   nibi-geth, nibi-go-hm, nibi-ts-sdk, sai-web, sai-perps, open-sai, nibi-iac,
-  nibi-web, ud-web, OpenAI Codex CLI, and the in-tree Wasm runtime and Rust contracts). Use when
+  nibi-web, ud-web, the in-tree Wasm runtime and Rust contracts, and source
+  clones of tools such as Codex, gmailctl, Postiz, and xurl). Use when
   the user asks which repo to look at, where a feature lives, how repos
   connect, how services are deployed (Terraform/IaC), when a task spans chain,
   EVM, indexer, SDK, frontend, and docs, or when the user asks about the
@@ -95,13 +96,26 @@ frontend and API integrations. This uses the "sai-keeper" GraphQL interface.
 - `~/boku/jiyuu/mcp`: **Discord, Slack, and Telegram MCP servers.** Source for npm packages `@uniquedivine/mcp-slack` and `@uniquedivine/mcp-discord` and PyPI package `uniquedivine-telegram-mcp`, one directory each (`slack/`, `discord/`, `telegram/`). Read `mcp/README.md` for installs and releases. A tool missing from a running server usually means an older installed version: call its `mcp_info` tool, then restart the client to pick up the latest release.
 - `~/boku/jiyuu/mori`: **Mori.** Code graph source and release tooling. Use agent skill `mori-graph`.
   The older C fork checkout at `~/codebase-memory-mcp` is available for rollback and reference.
-- `~/codex`: **OpenAI Codex CLI upstream source**, `openai/codex`. Use
-  `codex-rs/` to inspect CLI behavior, including hooks and MCP. Clone with
-  `git clone git@github.com:openai/codex.git ~/codex`.
 - `~/ud-web`: **Personal site (Firebase Hosting).** Astro 7 + Tailwind. Blog
   content in `src/content/post/` (schema in `src/content.config.ts`). Site config
   `src/config.yaml`, nav `src/navigation.js`. Run `just dev`, build `just b`,
   deploy to Firebase Hosting with `just deploy`.
+
+### Source for Tools We Run
+
+Read these clones to check what a tool can do before saying it can't. A clone can be
+newer or older than the installed version, so compare versions first. `dotfiles`
+means `~/boku/dotfiles`.
+
+- `~/codex`: OpenAI Codex CLI, `openai/codex`. Look in `codex-rs/` for hooks and MCP.
+- `~/grok-build`: Grok Build CLI, my fork of `xai-org/grok-build`. Config: `dotfiles/grok/`.
+- `~/gmailctl`: Gmail filters as code, `mbrt/gmailctl`. My wrapper and setup: `dotfiles/email/`.
+- `~/postiz-app`: Postiz server and API types, `gitroomhq/postiz-app`. Use agent skill `postiz`.
+- `~/postiz-agent`: Postiz CLI, `gitroomhq/postiz-agent`. Installed from `dotfiles/bun/global/`.
+- `~/xurl`: X's official API CLI, `xdevplatform/xurl`. Pinned in `dotfiles/mise/`.
+- `~/wacli`: WhatsApp CLI, `openclaw/wacli`. Pinned in `dotfiles/mise/`.
+- `~/omarchy`: my fork of the Omarchy desktop, `omacom/omarchy`. Use agent skill `omarchy`.
+- `~/photocraft`: image editor and CLI, `storytold/photocraft`. Use agent skill `photocraft`.
 
 ## GitHub Remotes and Git Cloning
 

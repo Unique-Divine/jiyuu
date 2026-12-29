@@ -161,7 +161,7 @@ unsafe extern "C" fn mori_frontend_queue_cancel(
 
 mod message;
 mod session;
-#[cfg(feature = "native-engine-test-seams")]
+#[cfg(all(test, feature = "c-backend"))]
 mod test_seams;
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! The runtime's callbacks: one session for each connection, and at most one
 //! request at a time in each.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_int, c_void};
 use std::mem::MaybeUninit;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,7 +43,9 @@ pub(super) unsafe extern "C" fn open(
     // Its callbacks get the handle, which outlives the server.
     unsafe {
         let mcp = cbm_mcp_server_new(ptr::null());
-        if mcp.is_null() || !cbm_mcp_server_release_pristine_memory_store(mcp) {
+        if mcp.is_null()
+            || !cbm_mcp_server_release_pristine_memory_store(mcp.as_ref())
+        {
             cbm_mcp_server_free(mcp);
             return ptr::null_mut();
         }
@@ -55,21 +57,36 @@ pub(super) unsafe extern "C" fn open(
             one_shot: AtomicBool::new(false),
         }));
         let context = session.cast();
-        cbm_mcp_server_set_background_tasks(mcp, false);
-        cbm_mcp_server_set_config(mcp, app.config);
-        cbm_mcp_server_set_watch_status_provider(mcp, watches::status, context);
-        cbm_mcp_server_set_index_executor(mcp, index::execute, context);
-        cbm_mcp_server_set_index_status_provider(mcp, index::status, context);
-        cbm_mcp_server_set_index_named_owner(mcp, index::named_owner, context);
+        cbm_mcp_server_set_config(mcp.as_mut(), app.config.cast());
+        cbm_mcp_server_set_watch_status_provider(
+            mcp.as_mut(),
+            Some(watches::status),
+            context,
+        );
+        cbm_mcp_server_set_index_executor(
+            mcp.as_mut(),
+            Some(index::execute),
+            context,
+        );
+        cbm_mcp_server_set_index_status_provider(
+            mcp.as_mut(),
+            Some(index::status),
+            context,
+        );
+        cbm_mcp_server_set_index_named_owner(
+            mcp.as_mut(),
+            Some(index::named_owner),
+            context,
+        );
         cbm_mcp_server_set_project_mutation_guard(
-            mcp.cast(),
-            mutations::session_begin,
-            mutations::session_end,
+            mcp.as_mut(),
+            Some(mutations::session_begin),
+            Some(mutations::session_end),
             context,
         );
         cbm_mcp_server_set_project_mutation_try_guard(
-            mcp.cast(),
-            mutations::session_try_begin,
+            mcp.as_mut(),
+            Some(mutations::session_try_begin),
         );
         let mut state = app.lock();
         if app.stopping() {
@@ -183,7 +200,7 @@ impl App {
         // is stale and cannot reach the session's next request.
         let mut state = self.lock();
         // SAFETY: this request opened the scope of its live server.
-        unsafe { cbm_mcp_server_request_scope_end(handle.mcp) };
+        unsafe { cbm_mcp_server_request_scope_end(handle.mcp.as_ref()) };
         let Some(session) = state.session(handle.id) else {
             return Err(CANCELLED);
         };
@@ -229,7 +246,7 @@ impl App {
             session.cancel_token = NO_TOKEN;
         }
         // SAFETY: the open session's server is live and idle.
-        if !unsafe { cbm_mcp_server_request_scope_begin(handle.mcp) } {
+        if !unsafe { cbm_mcp_server_request_scope_begin(handle.mcp.as_ref()) } {
             return Err(HANDLER_ERROR);
         }
         session.request_active = true;
@@ -284,7 +301,7 @@ impl App {
                 lend_optional(wanted.dialect.as_deref()),
             ) && canonical_directory(&wanted.root).is_some_and(|root| {
                 cbm_mcp_server_set_session_context(
-                    handle.mcp,
+                    handle.mcp.as_ref(),
                     lend(&root),
                     lend_optional(allowed.as_deref()),
                 )
@@ -295,7 +312,10 @@ impl App {
         }
         // SAFETY: the server is live, and the profile was checked.
         unsafe {
-            cbm_mcp_server_set_tool_profile(handle.mcp, wanted.profile.into());
+            cbm_mcp_server_set_tool_profile(
+                handle.mcp.as_ref(),
+                wanted.profile.into(),
+            );
         }
         if let Some(session) = self.lock().session(handle.id) {
             session.context = Some(Context {
@@ -316,7 +336,7 @@ impl App {
         let parsed = ParsedRequest::parse(&message);
         // SAFETY: the server is live, and returns an owned response or null.
         let response = unsafe {
-            CText::new(cbm_mcp_server_handle(handle.mcp, lend(&message)))
+            CText::new(cbm_mcp_server_handle(&*handle.mcp, lend(&message)))
         };
         drop(message);
         let initialized = parsed.as_ref().is_some_and(|parsed| {
@@ -349,7 +369,11 @@ impl App {
         handle.one_shot.store(true, Ordering::Relaxed);
         // SAFETY: the server is live, and returns an owned response or null.
         let response = unsafe {
-            CText::new(cbm_mcp_handle_tool(handle.mcp, lend(&tool), lend(&args)))
+            CText::new(cbm_mcp_handle_tool(
+                handle.mcp.as_ref(),
+                lend(&tool),
+                lend(&args),
+            ))
         };
         handle.one_shot.store(false, Ordering::Relaxed);
         let reply = Reply::text(response.ok_or(HANDLER_ERROR)?)?;
@@ -427,7 +451,7 @@ fn hook_augment(
     // SAFETY: the server is live, and returns an owned response or null.
     let response = unsafe {
         CText::new(cbm_hook_augment_process_for(
-            handle.mcp,
+            handle.mcp.cast(),
             lend(&input),
             lend_optional(context.event.as_deref()),
             lend_optional(context.dialect.as_deref()),
@@ -480,29 +504,13 @@ fn framable(response: CText, request: Option<&RpcRequest>) -> Option<CText> {
     let error = c_string(error.end());
     let response = RpcResponse {
         id: request.filter(|request| request.has_id).map_or(0, |r| r.id),
-        id_str: request.map_or(ptr::null(), |request| request.id_str),
-        result_json: ptr::null(),
-        error_json: lend(&error),
-        error_code: JSONRPC_INTERNAL_ERROR,
+        string: request.map_or(ptr::null(), |request| request.string),
+        result: ptr::null(),
+        error: lend(&error),
+        code: JSONRPC_INTERNAL_ERROR,
     };
     // SAFETY: C reads the live response and returns an owned string or null.
     unsafe { CText::new(cbm_jsonrpc_format_response(&response)) }
-}
-
-/// The replacement of an oversized reply, for tests. A real one needs an
-/// index of about 20,000 nodes.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_application_framable_response_for_test(
-    response: *mut c_char,
-    request: *const RpcRequest,
-) -> *mut c_char {
-    // SAFETY: the test gives up an owned response and lends the request.
-    unsafe {
-        into_raw(
-            CText::new(response)
-                .and_then(|response| framable(response, request.as_ref())),
-        )
-    }
 }
 
 pub(super) unsafe extern "C" fn request_cancel(
@@ -537,7 +545,7 @@ pub(super) unsafe extern "C" fn request_cancel(
     // With the mutex held, this cannot reach a later request that already
     // uses the session again.
     // SAFETY: the open session's server is live.
-    unsafe { cbm_mcp_server_cancel_active(handle.mcp.cast()) };
+    unsafe { cbm_mcp_server_cancel_active(handle.mcp.as_ref()) };
 }
 
 /// The runtime can keep a session until its request returns. This, and not
@@ -570,7 +578,7 @@ pub(super) unsafe extern "C" fn cancel(
     }
     drop(state);
     // SAFETY: the open session's server is live.
-    unsafe { cbm_mcp_server_cancel_active(handle.mcp.cast()) };
+    unsafe { cbm_mcp_server_cancel_active(handle.mcp.as_ref()) };
     app.cancel_join(join);
     app.reap_jobs();
 }
@@ -595,15 +603,6 @@ pub(super) unsafe extern "C" fn close(
     }
 }
 
-/// Whether a live session holds a store open, for tests.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_application_session_retains_store_for_test(
-    session: *const SessionHandle,
-) -> bool {
-    // SAFETY: the test serializes this with the session's callbacks.
-    unsafe {
-        session
-            .as_ref()
-            .is_some_and(|handle| !cbm_mcp_server_store(handle.mcp).is_null())
-    }
-}
+#[cfg(all(test, feature = "c-backend"))]
+#[path = "reply_test.rs"]
+mod reply_test;

@@ -84,7 +84,7 @@ static inline void *intptr_to_ptr(intptr_t v) {
  * Atomic spinlock: 0 = free, 1 = locked. */
 static atomic_int g_pipeline_busy = 0;
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+#ifdef CBM_LINKED_TEST_HOOKS
 static atomic_int g_last_worker_count = 0;
 
 void cbm_pipeline_worker_count_test_reset(void) {
@@ -1905,7 +1905,7 @@ int cbm_pipeline_worker_count(const cbm_pipeline_t *p) {
     } else {
         workers = cbm_default_worker_count(true);
     }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+#ifdef CBM_LINKED_TEST_HOOKS
     atomic_store(&g_last_worker_count, workers);
 #endif
     return workers;

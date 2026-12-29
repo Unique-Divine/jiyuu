@@ -157,13 +157,6 @@ int cbm_store_set_format_version(cbm_store_t *s, int version);
 int cbm_store_node_neighbor_names(cbm_store_t *s, int64_t node_id, int limit, char ***out_callers,
                                   int *caller_count, char ***out_callees, int *callee_count);
 
-/* Batch count in/out degree for multiple nodes.
- * edge_type: filter by edge type (e.g. "CALLS"), or NULL/"" for all types.
- * out_in[i] and out_out[i] receive the in/out degree for node_ids[i].
- * Returns CBM_STORE_OK or CBM_STORE_ERR. */
-int cbm_store_batch_count_degrees(cbm_store_t *s, const int64_t *node_ids, int id_count,
-                                  const char *edge_type, int *out_in, int *out_out);
-
 /* Upsert file hashes in batch. */
 int cbm_store_upsert_file_hash_batch(cbm_store_t *s, const cbm_file_hash_t *hashes, int count);
 
@@ -205,9 +198,6 @@ int cbm_store_get_variant_partner_files(cbm_store_t *s, const char *project,
 /* Find edges whose properties contain a url_path matching the keyword. */
 int cbm_store_find_edges_by_url_path(cbm_store_t *s, const char *project, const char *keyword,
                                      cbm_edge_t **out, int *count);
-
-/* Restore database from another store (backup API). */
-int cbm_store_restore_from(cbm_store_t *dst, cbm_store_t *src);
 
 /* Copy a transactionally-consistent snapshot, including committed WAL frames,
  * from an existing DB into a same-directory staging path. */
@@ -373,14 +363,6 @@ int cbm_store_compare_graphs(cbm_store_t *base_store, const char *base_project,
                              cbm_graph_compare_node_fn on_node, cbm_graph_compare_edge_fn on_edge,
                              void *context, cbm_graph_compare_result_t *out);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Deterministic one-shot comparison fault seams. Values count successful
- * comparison binds/cancellation checks before the injected event; -1 disables
- * the seam. */
-void cbm_store_compare_test_fail_bind_after(int successful_binds);
-void cbm_store_compare_test_cancel_after(int successful_checks);
-void cbm_store_compare_test_cancel_from_progress(bool enabled);
-#endif
 
 /* ── Lifecycle ──────────────────────────────────────────────────── */
 
@@ -607,10 +589,6 @@ int cbm_store_delete_project(cbm_store_t *s, const char *name);
 /* Upsert a single node. Returns node ID (>0) or CBM_STORE_ERR. */
 int64_t cbm_store_upsert_node(cbm_store_t *s, const cbm_node_t *n);
 
-/* Upsert nodes in batch. out_ids must have room for count entries. */
-int cbm_store_upsert_node_batch(cbm_store_t *s, const cbm_node_t *nodes, int count,
-                                int64_t *out_ids);
-
 /* Find node by primary key. Returns CBM_STORE_OK or CBM_STORE_NOT_FOUND. */
 int cbm_store_find_node_by_id(cbm_store_t *s, int64_t id, cbm_node_t *out);
 
@@ -627,9 +605,6 @@ int cbm_store_find_nodes(cbm_store_t *s, const char *project, cbm_node_t **out, 
 int cbm_store_find_nodes_by_name(cbm_store_t *s, const char *project, const char *name,
                                  cbm_node_t **out, int *count);
 
-/* Find nodes by name across all projects. Returns allocated array, caller frees. */
-int cbm_store_find_nodes_by_name_any(cbm_store_t *s, const char *name, cbm_node_t **out,
-                                     int *count);
 
 /* Find nodes by label. */
 int cbm_store_find_nodes_by_label(cbm_store_t *s, const char *project, const char *label,
@@ -674,21 +649,12 @@ int cbm_store_get_file_outline(cbm_store_t *s, const char *project, const char *
                                cbm_file_outline_row_t **out, int *count, int *total);
 void cbm_store_free_file_outline(cbm_file_outline_row_t *rows, int count);
 
-/* Batch lookup: map qualified names → node IDs.
- * qns[i] is resolved; out_ids[i] receives the ID or 0 if not found.
- * Returns number of QNs actually found, or CBM_STORE_ERR. */
-int cbm_store_find_node_ids_by_qns(cbm_store_t *s, const char *project, const char **qns,
-                                   int qn_count, int64_t *out_ids);
-
 /* Count nodes in project. Returns count or CBM_STORE_ERR. */
 int cbm_store_count_nodes(cbm_store_t *s, const char *project);
 
 int cbm_store_count_nodes_scoped(cbm_store_t *s, const char *project, const char *path);
 
 int cbm_store_count_edges_scoped(cbm_store_t *s, const char *project, const char *path);
-
-/* True when path is a non-empty scope after normalization (issue #604). */
-bool cbm_store_arch_path_scoped(const char *path);
 
 /* When scoped, writes normalized directory prefix into norm_out. Returns false if unscoped. */
 bool cbm_store_normalize_arch_path(const char *path, char *norm_out, size_t norm_sz);
@@ -711,9 +677,6 @@ int cbm_store_delete_nodes_by_label(cbm_store_t *s, const char *project, const c
 struct sqlite3_stmt *cbm_store_prepare_edge_upsert(cbm_store_t *s);
 
 int64_t cbm_store_insert_edge(cbm_store_t *s, const cbm_edge_t *e);
-
-/* Insert edges in batch. */
-int cbm_store_insert_edge_batch(cbm_store_t *s, const cbm_edge_t *edges, int count);
 
 /* Fetch all CALLS edges among Function/Method nodes for a project as parallel
  * (source_id, target_id) arrays, released together with
@@ -1072,11 +1035,6 @@ int cbm_deduplicate_hops(const cbm_node_hop_t *hops, int hop_count, cbm_node_hop
 
 int cbm_store_get_schema(cbm_store_t *s, const char *project, cbm_schema_info_t *out);
 
-/* Like cbm_store_get_schema but skips per-label/per-type JSON property-key
- * discovery (json_each scans over every row) — for callers that only need
- * label/type counts, e.g. get_architecture. */
-int cbm_store_get_schema_counts(cbm_store_t *s, const char *project, cbm_schema_info_t *out);
-
 int cbm_store_get_schema_counts_scoped(cbm_store_t *s, const char *project, const char *path,
                                        cbm_schema_info_t *out);
 
@@ -1258,19 +1216,13 @@ typedef struct {
 } cbm_adr_sections_t;
 
 cbm_adr_sections_t cbm_adr_parse_sections(const char *content);
-char *cbm_adr_render(const cbm_adr_sections_t *sections);
-int cbm_adr_validate_content(const char *content, char *errbuf, int errbuf_size);
 int cbm_adr_validate_section_keys(const char **keys, int count, char *errbuf, int errbuf_size);
 void cbm_adr_sections_free(cbm_adr_sections_t *s);
 
 /* ── ADR section headings (the splice model) ────────────────────
  *
- * A section write must not rebuild the document. cbm_adr_parse_sections() +
- * cbm_adr_render() is a lossy model — it drops everything before the first
- * heading, drops headings it does not recognise, and reorders what is left —
- * so rebuilding from it silently rewrites text nobody asked to change. These
- * functions locate a heading's byte span instead, so a write replaces that
- * span and leaves every other byte of the document exactly as it was.
+ * Rebuilding from parsed sections can discard the preamble and unknown
+ * headings. Locate the requested heading and replace only its byte span.
  *
  * A heading is a line of the form "## NAME" that is NOT inside a fenced code
  * block. NAME is matched EXACTLY, including case: "## Purpose" and
@@ -1321,20 +1273,11 @@ int cbm_extract_like_hints(const char *pattern, char **out, int max_out);
  * operator. Case is kept as written. */
 int cbm_regex_anchored_prefix(const char *pattern, char *out, int out_sz);
 
-/* Prepend (?i) to a regex pattern if not already present.
- * Returns a static buffer — do NOT free. */
-const char *cbm_ensure_case_insensitive(const char *pattern);
-
-/* Strip leading (?i) from a regex pattern.
- * Returns a static buffer — do NOT free. */
-const char *cbm_strip_case_flag(const char *pattern);
-
 /* ── Architecture helpers (exposed for testing) ────────────────── */
 
 const char *cbm_qn_to_package(const char *qn);
 const char *cbm_qn_to_top_package(const char *qn);
 bool cbm_is_test_file_path(const char *fp);
-int cbm_store_find_architecture_docs(cbm_store_t *s, const char *project, char ***out, int *count);
 
 /* ── Community detection (Leiden) ──────────────────────────────── */
 
@@ -1411,9 +1354,6 @@ int cbm_store_vector_search(cbm_store_t *s, const char *project, const char **ke
 
 /* Free vector search results. */
 void cbm_store_free_vector_results(cbm_vector_result_t *results, int count);
-
-/* Count vectors for a project. */
-int cbm_store_count_vectors(cbm_store_t *s, const char *project);
 
 /* Execute an arbitrary SQL statement (pragmas, FTS5 maintenance, etc).
  * Returns CBM_STORE_OK on success. */

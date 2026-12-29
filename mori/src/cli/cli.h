@@ -130,12 +130,6 @@ char *cbm_hook_augment_process_for(cbm_mcp_server_t *srv, const char *input_json
  * no-op (#618). */
 bool cbm_hook_path_is_abs(const char *path);
 
-#ifdef CBM_CLI_ENABLE_TEST_API
-/* Whether candidate is root or lies under it. */
-bool cbm_hook_path_contains_for_testing(const char *root, const char *candidate,
-                                        bool case_insensitive);
-#endif
-
 /* ── Install plan ─────────────────────────────────────────────── */
 
 /* Build the agent.install.plan.v1 install receipt for <home> (issue #388):

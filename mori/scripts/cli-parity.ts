@@ -171,12 +171,18 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
-// The C reference leaves two values that its handlers accept out of the enums
-// in its tool list: detect_changes scope "symbols", manage_adr mode "store".
-export function withAcceptedEnumValues(toolList: string): string {
+// The frozen registry still offers test impact and omits two values its
+// handlers accept: detect_changes scope "symbols" and manage_adr mode "store".
+export function withCurrentEnums(toolList: string): string {
   return toolList
-    .replace(/("files",)(\s+)("impact",\s+"tests"\s+\])/, '$1$2"symbols",$2$3')
-    .replace(/("update",)(\s+)("set_sections",)/, '$1$2"store",$2$3')
+    .replace(
+      '"enum":["files","impact","tests"]',
+      '"enum":["files","symbols","impact"]',
+    )
+    .replace(
+      '"enum":["outline","get","update","set_sections","sections"]',
+      '"enum":["outline","get","update","store","set_sections","sections"]',
+    )
 }
 
 export function normalize(text: string, ctx: NormalizeContext): string {
@@ -1701,7 +1707,10 @@ async function runMcp(
           break requests
         }
         if (!line.trim()) continue
-        const parsed = JSON.parse(line) as {
+        const reply = req.method === "tools/list" && side.label === "c"
+          ? withCurrentEnums(line)
+          : line
+        const parsed = JSON.parse(reply) as {
           id?: number
           error?: unknown
           result?: { isError?: boolean; serverInfo?: { name: string } }
@@ -2006,13 +2015,11 @@ export async function runParity(opts: ParityOptions): Promise<Comparison[]> {
         }
         // The C reference still names the retired install_hooks key, in
         // `config list` and in the known keys of an unknown-key error.
-        let text = formatResult(raw)
-        if (inv.args[0] === "config" && side.label === "c") {
-          text = text
+        const text = inv.args[0] === "config" && side.label === "c"
+          ? formatResult(raw)
             .replace(/^  install_hooks + = .*\n/m, "")
             .replace(/^(Known keys: .*) install_hooks\b/m, "$1")
-        }
-        if (inv.mcp && side.label === "c") text = withAcceptedEnumValues(text)
+          : formatResult(raw)
         const output = inv.rustExpect
           ? []
           : inv.differs?.stdoutOnly

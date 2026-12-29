@@ -7,10 +7,12 @@
 mod cross_repo;
 mod exports;
 mod json;
-mod native;
+pub(crate) mod native;
 mod owner;
 mod report;
 mod supervise;
+#[cfg(test)]
+pub(crate) use supervise::{no_response, restart_cap};
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
@@ -41,7 +43,7 @@ use async_hint;
 /// # Safety
 /// The dispatcher passes its live server and a terminated string or NULL.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_index_repository(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_index_repository(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {

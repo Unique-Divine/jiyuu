@@ -1,5 +1,6 @@
 //! The MCP tool get_code_snippet: find the symbol, then read its source.
 
+use crate::store_api;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::{ptr, slice};
 
@@ -73,12 +74,12 @@ impl Capture {
                 &mut read,
             ))
         };
-        #[cfg(feature = "native-engine-test-seams")]
+        #[cfg(test)]
         // SAFETY: The server is live, and the hook borrows the path.
         unsafe {
             cbm_mcp_run_snippet_capture_test_hook(request.server(), c_str(path));
         }
-        #[cfg(not(feature = "native-engine-test-seams"))]
+        #[cfg(not(test))]
         let _ = request;
         let current = matches!(freshness, Some(f) if f == c"metadata_match" || f == c"content_match");
         Self {
@@ -211,7 +212,7 @@ fn snippet(
     let (mut caller_names, mut callee_names) = (Names::NONE, Names::NONE);
     // SAFETY: C writes the live outputs, and the guards own what it allocates.
     unsafe {
-        cbm_store_node_degree(
+        store_api::node_degree(
             graph.as_ptr(),
             node.id,
             &mut callers,
@@ -220,7 +221,7 @@ fn snippet(
         ffi_output::written(&callers, 1);
         ffi_output::written(&callees, 1);
         if flag(arguments, "include_neighbors") {
-            cbm_store_node_neighbor_names(
+            store_api::node_neighbor_names(
                 graph.as_ptr(),
                 node.id,
                 MAX_NEIGHBORS,
@@ -306,7 +307,7 @@ fn handle(request: &Request<'_>) -> Result<Reply, Reply> {
 /// `server` must be the live server, and a non-null `arguments` a terminated
 /// string, for the whole call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_get_code_snippet(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_get_code_snippet(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
@@ -334,7 +335,7 @@ unsafe extern "C" {
         captured: *mut TreeBuffer,
         captured_ok: *mut bool,
     ) -> *const c_char;
-    #[cfg(feature = "native-engine-test-seams")]
+    #[cfg(test)]
     fn cbm_mcp_run_snippet_capture_test_hook(
         server: *mut c_void,
         path: *const c_char,
@@ -345,19 +346,4 @@ unsafe extern "C" {
         start: c_int,
         end: c_int,
     ) -> *mut c_char;
-    fn cbm_store_node_degree(
-        store: *mut c_void,
-        id: i64,
-        callers: *mut c_int,
-        callees: *mut c_int,
-    );
-    fn cbm_store_node_neighbor_names(
-        store: *mut c_void,
-        id: i64,
-        limit: c_int,
-        callers: *mut *mut *mut c_char,
-        caller_count: *mut c_int,
-        callees: *mut *mut *mut c_char,
-        callee_count: *mut c_int,
-    ) -> c_int;
 }

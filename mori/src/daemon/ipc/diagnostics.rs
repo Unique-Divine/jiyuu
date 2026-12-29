@@ -43,9 +43,9 @@ const PATH_CAPACITY: usize = 4096;
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub(super) struct ListenFailure {
-    stage: [u8; STAGE_CAPACITY],
-    errno_value: c_int,
-    path: [u8; PATH_CAPACITY],
+    pub(super) stage: [u8; STAGE_CAPACITY],
+    pub(super) errno_value: c_int,
+    pub(super) path: [u8; PATH_CAPACITY],
 }
 
 impl ListenFailure {
@@ -131,8 +131,8 @@ fn network_filesystem(magic: u64) -> Option<&'static CStr> {
 }
 
 fn filesystem_magic(path: &CStr) -> Option<u64> {
-    #[cfg(feature = "native-engine-test-seams")]
-    if let Some(magic) = super::seams::filesystem_magic() {
+    #[cfg(all(test, feature = "c-backend"))]
+    if let Some(magic) = super::seams::FILESYSTEM_MAGIC.get() {
         return Some(magic);
     }
     #[cfg(target_os = "linux")]

@@ -39,6 +39,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import sqlite3
@@ -95,12 +96,12 @@ def default_scratch_roots() -> list[str]:
 
 
 def check_scratch(path: str, roots: list[str]) -> str:
-  """The absolute path, if it lies strictly inside a scratch root."""
+  """Return the scratch root that strictly contains the path."""
   real = os.path.realpath(path)
   for r in roots:
     r = os.path.realpath(r)
     if real.startswith(r.rstrip("/") + "/"):
-      return real
+      return r
   raise RuntimeError(f"{path} is outside the scratch roots "
                      f"({', '.join(roots)}); pass --scratch-root to add one")
 
@@ -1054,12 +1055,18 @@ def cmd_ci(a: argparse.Namespace) -> int:
   if a.corrupt:
     a.bin_b = corrupt_bin(a.corrupt, a.bin_b, a.work + "-corrupt.sh",
                           a.scratch_root)
-  base = a.work + "-fixtures"
-  fresh_work_dir(base, a.scratch_root)
-  repos = [fixtures.write_path_fixture(base)] if a.path_parity else fixtures.write_all(base)
-  call_list, dropped = (None, 0) if a.skip_l4 else \
-    calls_mod.load_calls(a.calls or CALLS_CI)
-  rc = run(repos, call_list, dropped, a, {"mode": "fixtures"})
+  # The release tokenizes the full project path. A work suffix like bEgVVu
+  # puts "b" in every function, zeroing its IDF and hiding fx-lib's parameter.
+  root = check_scratch(a.work, a.scratch_root)
+  base = os.path.join(root, "mori-fixtures-" + secrets.token_hex(16))
+  os.makedirs(base, mode=0o700)
+  try:
+    repos = [fixtures.write_path_fixture(base)] if a.path_parity else fixtures.write_all(base)
+    call_list, dropped = (None, 0) if a.skip_l4 else \
+      calls_mod.load_calls(a.calls or CALLS_CI)
+    rc = run(repos, call_list, dropped, a, {"mode": "fixtures"})
+  finally:
+    shutil.rmtree(base)
   if a.corrupt:
     return corrupt_verdict(a.corrupt, rc,
                            os.path.join(a.work, "report.json"))

@@ -17,7 +17,7 @@ import {
   reapDaemons,
   runParity,
   sideEnv,
-  withAcceptedEnumValues,
+  withCurrentEnums,
   withoutJsonWhitespace,
   type Invocation,
 } from "./cli-parity"
@@ -657,17 +657,17 @@ describe("withoutJsonWhitespace", () => {
   })
 })
 
-describe("withAcceptedEnumValues", () => {
-  test("adds the two values and touches no other enum", () => {
+describe("withCurrentEnums", () => {
+  test("updates the scope and mode enums and touches no other enum", () => {
     const enums = (scope: string[], mode: string[]) =>
-      JSON.stringify(
-        [{ enum: scope }, { enum: mode }, { enum: ["files", "impact"] }],
-        null,
-        2,
-      )
+      JSON.stringify([
+        { enum: scope },
+        { enum: mode },
+        { enum: ["files", "impact"] },
+      ])
     const adr = ["outline", "get", "update"]
     expect(
-      withAcceptedEnumValues(
+      withCurrentEnums(
         enums(
           ["files", "impact", "tests"],
           [...adr, "set_sections", "sections"],
@@ -675,7 +675,7 @@ describe("withAcceptedEnumValues", () => {
       ),
     ).toBe(
       enums(
-        ["files", "symbols", "impact", "tests"],
+        ["files", "symbols", "impact"],
         [...adr, "store", "set_sections", "sections"],
       ),
     )

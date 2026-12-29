@@ -1308,6 +1308,14 @@ const char *cbm_index_quarantine_phase(const char *rel_path) {
     return (const char *)cbm_ht_get(g_quarantine_set, rel_path);
 }
 
+#ifdef CBM_LINKED_TEST_HOOKS
+/* Installed once in an isolated worker, before extraction threads start. */
+static void (*extraction_test_hook)(const char *);
+void cbm_set_extraction_test_hook(void (*hook)(const char *)) {
+    extraction_test_hook = hook;
+}
+#endif
+
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Deterministic supervisor fault injection belongs only in explicitly
  * seam-enabled test artifacts. Ordinary release binaries must never expose a
@@ -4131,6 +4139,11 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     }
 
     cbm_index_mark_start(rel_path);
+#ifdef CBM_LINKED_TEST_HOOKS
+    if (extraction_test_hook) {
+        extraction_test_hook(rel_path);
+    }
+#endif
 #ifdef CBM_ENABLE_TEST_SEAMS
     cbm_test_fault_inject(rel_path);
 #endif

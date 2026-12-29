@@ -64,7 +64,7 @@ void cbm_pipeline_set_resource_policy(cbm_pipeline_t *p, const cbm_index_resourc
  * aborts the run with CBM_PIPELINE_ABORT_PRESERVE_DB and the previous
  * generation stays exactly as it was. A supervised index worker uses it to
  * claim publication from its supervisor (see the publication fence in
- * mcp/index_supervisor.h). NULL removes the gate. */
+ * mcp/index_supervisor/role.rs). NULL removes the gate. */
 typedef bool (*cbm_pipeline_publish_gate_fn)(void *context);
 void cbm_pipeline_set_publish_gate(cbm_pipeline_t *p, cbm_pipeline_publish_gate_fn gate,
                                    void *context);
@@ -95,11 +95,6 @@ int cbm_pipeline_worker_count(const cbm_pipeline_t *p);
  * headroom, floored at two whenever the foreground width is two or more so an
  * automatic refresh keeps the parallel route. */
 int cbm_pipeline_background_worker_width(int foreground, int headroom);
-
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-void cbm_pipeline_worker_count_test_reset(void);
-int cbm_pipeline_worker_count_test_last(void);
-#endif
 
 /* Snapshot of the artifact export failure of the last cbm_pipeline_run, or ""
  * when the run succeeded / did not reach post-publish export. Used to

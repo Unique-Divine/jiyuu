@@ -174,7 +174,7 @@ while IFS= read -r file; do
         | grep -v '^\s*//' || true)
     [[ -z "$matches" ]] && continue
     case "$relfile" in
-        src/store/store.c|src/pipeline/*.c|src/foundation/log.c|src/foundation/diagnostics.c|src/mcp/mcp.c)
+        src/pipeline/*.c|src/foundation/log.c|src/foundation/diagnostics.c)
             ;; # Known safe (diagnostics.c: atomic .tmp+rename metrics dump to configured path)
         *)
             actual_count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
@@ -237,41 +237,22 @@ if ! $TIMEBOMB_FOUND; then
 fi
 
 # ── 5. MCP tool handler file read audit ──────────────────────────
-# The MCP server (mcp.c) handles tool calls that return data to the
-# client. A malicious PR could add file reads that exfiltrate sensitive
-# data (e.g., ~/.ssh/id_rsa) through the normal tool response channel.
-# Track all file-reading functions in mcp.c against an allow-list.
-
+# Review new filesystem access in handlers, including modules below the server.
 echo ""
 echo "--- Scanning MCP tool handlers for file reads ---"
-
-MCP_FILE="$ROOT/src/mcp/mcp.c"
-MCP_READS_OK=true
-if [ -f "$MCP_FILE" ]; then
-    # Known safe file reads in mcp.c (with line-range context)
-    # - search_code: writes pattern to tmpfile, reads grep output
-    # - get_code_snippet: reads source via read_file_lines (path-contained)
-    # - manage_adr: reads/writes ADR files
-    # - detect_changes: reads git diff output
-    # - update check: reads the version-check HTTP response (fixed buffer)
-    # - HTTP transport: reads the incoming request body (content-length bound)
-    # Count fopen/fread calls and compare against expected
-    FOPEN_COUNT=$(grep -c 'fopen\|fread\|read_file' "$MCP_FILE" 2>/dev/null || echo "0")
-    # Current main inventory: 26 matching source lines (previous 15 + 14 added
-    # - 3 removed). Reviewed additions: 3 comments, 1 bounded grep-output read,
-    # 1 path-contained Git first-line read, 3 changed-file hash branches, and
-    # 6 revision/merge-base/path/status/hunk reads. This lexical count remains
-    # a growth tripwire: newly matching lines require review before raising it.
-    EXPECTED_MAX=26
-    if [ "$FOPEN_COUNT" -gt "$EXPECTED_MAX" ]; then
-        echo "REVIEW: src/mcp/mcp.c has $FOPEN_COUNT file read operations (expected max $EXPECTED_MAX)"
-        echo "  New file reads in MCP tool handlers must be reviewed for data exfiltration risk."
-        MCP_READS_OK=false
+MCP_DIR="$ROOT/src/mcp"
+if [ ! -s "$MCP_DIR/server/mod.rs" ]; then
+    echo "FAIL: missing Rust MCP server"
+    fail
+else
+    READ_PATTERN='(fopen|fread|read_file|File::open|fs::read(_to_string)?|libc::open|\.read)\('
+    READ_COUNT=$(grep -rhE --include='*.rs' --exclude='*test*.rs' "$READ_PATTERN" "$MCP_DIR" | wc -l)
+    if [ "$READ_COUNT" -gt 36 ]; then
+        echo "REVIEW: MCP file read sites increased to $READ_COUNT (expected at most 36)"
+        fail
+    else
+        echo "OK: MCP tool handler file reads within expected count."
     fi
-fi
-
-if $MCP_READS_OK; then
-    echo "OK: MCP tool handler file reads within expected count."
 fi
 
 # ── 6. GitHub Actions pinned to SHA ───────────────────────────────

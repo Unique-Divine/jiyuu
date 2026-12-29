@@ -457,13 +457,17 @@ void cbm_sem_random_index(const char *token, cbm_sem_vec_t *out) {
         }
     }
 
+    cbm_sem_sparse_random(token, out->v);
+}
+
+void cbm_sem_sparse_random(const char *token, float *out) {
     /* Fallback: sparse random vector for tokens not in pretrained vocab. */
     uint64_t seed = XXH3_64bits(token, strlen(token));
     for (int i = 0; i < CBM_SEM_SPARSE_NNZE; i++) {
         uint64_t h = XXH3_64bits_withSeed(&i, sizeof(i), seed + RI_SEED_BASE);
         int pos = (int)(h % CBM_SEM_DIM);
         float sign = (h & SKIP_ONE) ? CBM_SEM_UNIT_POS : -CBM_SEM_UNIT_POS;
-        out->v[pos] += sign;
+        out[pos] += sign;
     }
 }
 

@@ -620,7 +620,7 @@ fn status(request: &Request<'_>) -> Result<Reply, Reply> {
 /// # Safety
 /// The dispatcher passes its live server and a terminated argument string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_index_status(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_index_status(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
@@ -632,7 +632,6 @@ unsafe extern "C" fn cbm_rust_mcp_index_status(
     }
 }
 
-// Keep in sync with the assertions in mcp_project_tools.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::size_of;

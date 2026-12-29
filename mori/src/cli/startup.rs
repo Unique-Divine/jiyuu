@@ -228,7 +228,6 @@ mod tests {
             (&[b"mori", b"instal"], Stateless),
             (&[b"mori", b"install", b"--dry-run"], Stateless),
             (&[b"mori", b"update", b"-n"], Stateless),
-            (&[b"mori", b"test-impact", b"select"], Stateless),
             (&[b"mori", b"config", b"list"], LocalCli),
             (&[b"mori", b"config", b"--help"], Stateless),
             (&[b"mori", b"cli", b"search_graph", b"{}"], LocalCli),
@@ -272,3 +271,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(unix, test, feature = "c-backend"))]
+#[path = "bootstrap_role_test.rs"]
+mod bootstrap_role_test;

@@ -41,29 +41,9 @@ pub(super) use async_hint;
 /// Temporary files and worker starts are one at a time.
 static TEMPORARY_FILES: Mutex<()> = Mutex::new(());
 
-static FAIL_NEXT_THREAD: AtomicBool = AtomicBool::new(false);
-static HOLD_BEFORE_START: AtomicBool = AtomicBool::new(false);
-static BACKGROUND_INITIALIZES: AtomicI32 = AtomicI32::new(0);
-
-/// Make the next job thread fail to start, for tests.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_fail_next_job_thread_start_for_test() {
-    FAIL_NEXT_THREAD.store(true, Ordering::Release);
-}
-
-/// Park new job threads before their first check for cancellation, so a test
-/// can cancel a job before its worker starts.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_hold_job_before_start_for_test(hold: bool) {
-    HOLD_BEFORE_START.store(hold, Ordering::Release);
-}
-
-/// Completed background initializations. A client can read its `initialize`
-/// reply before that work ends, so a test waits for this count to change.
-#[unsafe(no_mangle)]
-extern "C" fn cbm_daemon_application_background_initializes_for_test() -> c_int {
-    BACKGROUND_INITIALIZES.load(Ordering::Acquire)
-}
+pub(super) static FAIL_NEXT_THREAD: AtomicBool = AtomicBool::new(false);
+pub(super) static HOLD_BEFORE_START: AtomicBool = AtomicBool::new(false);
+pub(super) static BACKGROUND_INITIALIZES: AtomicI32 = AtomicI32::new(0);
 
 /// Why a request got no job.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,7 +163,7 @@ impl App {
     ) -> bool {
         // SAFETY: the session's server is live, and so is the path.
         let skip = unsafe {
-            cbm_mcp_ignore_worktrees_enabled(handle.mcp)
+            cbm_mcp_ignore_worktrees_enabled(handle.mcp.as_ref())
                 && cbm_git_is_linked_worktree(lend(root))
         };
         if skip {
@@ -367,19 +347,6 @@ fn same_args(left: &CStr, right: &CStr) -> bool {
     })
 }
 
-/// The job registry's equality of index arguments, for tests.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_daemon_application_index_args_equal_for_test(
-    left: *const std::ffi::c_char,
-    right: *const std::ffi::c_char,
-) -> bool {
-    // SAFETY: the test lends null or live strings.
-    match unsafe { (borrow(left), borrow(right)) } {
-        (Some(left), Some(right)) => same_args(left, right),
-        _ => false,
-    }
-}
-
 unsafe extern "C" fn job_thread(start: *mut c_void) -> *mut c_void {
     // SAFETY: the thread owns its start data, and the application outlives
     // every job thread.
@@ -522,8 +489,7 @@ impl<'a> Run<'a> {
         }
         let budget = self.worker_budget();
         let started_ms = *self.started_ms.get_or_insert_with(|| {
-            // SAFETY: reads the supervisor's clock.
-            let now = unsafe { cbm_index_worker_now_ms() };
+            let now = cbm_index_worker_now_ms();
             // Only a worker limit can end in a report that needs the facts.
             if policy_from_args(&self.spec.args)
                 .is_ok_and(|policy| policy.limits_workers())
@@ -748,9 +714,13 @@ impl<'a> Run<'a> {
                 add(log.unwrap_or(unavailable).to_bytes());
             }
             Some(result) if result.response_missing => {
-                add(b"index worker exited cleanly (exit 0) without writing a \
+                if result.response_rejected {
+                    add(b"index worker returned an incomplete or invalid tool response. Last phase reached: ");
+                } else {
+                    add(b"index worker exited cleanly (exit 0) without writing a \
                       response; the index was not published; last phase \
                       reached: ");
+                }
                 add(or(array_text(&result.last_phase), b"unknown"));
                 add(b"; inspect log: ");
                 add(match log {
@@ -1083,3 +1053,7 @@ impl job_recovery::Recovery for Recovery<'_, '_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "args_test.rs"]
+mod args_test;

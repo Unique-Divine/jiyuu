@@ -1,6 +1,7 @@
-//! The rows that the C store returns for one request.
+//! The rows that the store returns for one request.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use crate::store_api;
+use std::ffi::{CStr, CString, c_int, c_void};
 use std::ops::Deref;
 use std::{ptr, slice};
 
@@ -59,125 +60,41 @@ impl<T: Row> Drop for Rows<T> {
 }
 
 impl Row for Node {
-    const FREE: unsafe extern "C" fn(*mut Self, c_int) = cbm_store_free_nodes;
+    const FREE: unsafe extern "C" fn(*mut Self, c_int) = store_api::free_nodes;
 }
 
 impl Row for Edge {
-    const FREE: unsafe extern "C" fn(*mut Self, c_int) = cbm_store_free_edges;
+    const FREE: unsafe extern "C" fn(*mut Self, c_int) = store_api::free_edges;
 }
 
 impl Row for CoverageRow {
-    const FREE: unsafe extern "C" fn(*mut Self, c_int) = cbm_store_free_coverage;
+    const FREE: unsafe extern "C" fn(*mut Self, c_int) =
+        store_api::free_coverage;
 }
 
 impl Row for DocCandidate {
     const FREE: unsafe extern "C" fn(*mut Self, c_int) =
-        cbm_store_doc_candidates_free;
+        store_api::doc_candidates_free;
 }
 
-/// Mirrors cbm_edge_t.
-#[repr(C)]
-pub(crate) struct Edge {
-    id: i64,
-    project: *const c_char,
-    pub(super) source_id: i64,
-    target_id: i64,
-    kind: *const c_char,
-    properties: *const c_char,
-}
+pub(crate) use crate::store_rows::Edge;
 
-/// Mirrors cbm_doc_candidate_t.
-#[repr(C)]
-pub(crate) struct DocCandidate {
-    section_qn: *const c_char,
-    target_qn: *const c_char,
-    rank: c_int,
-    score: f64,
-    pub(crate) probability: f64,
-    evidence: *const c_char,
-}
+pub(crate) use crate::store_doc_candidates_ffi::Row as DocCandidate;
 
-/// Mirrors cbm_node_hop_t.
-#[repr(C)]
-pub(super) struct NodeHop {
-    pub(super) node: Node,
-    pub(super) hop: c_int,
-}
+pub(crate) use crate::store_rows::Hop as NodeHop;
 
-/// Mirrors cbm_edge_info_t.
-#[repr(C)]
-pub(super) struct EdgeInfo {
-    from_name: *const c_char,
-    to_name: *const c_char,
-    kind: *const c_char,
-    confidence: f64,
-    pub(super) source_id: i64,
-    pub(super) target_id: i64,
-    properties: *const c_char,
-}
+pub(crate) use crate::store_rows::EdgeInfo;
 
-/// Mirrors cbm_traverse_result_t.
-#[repr(C)]
-struct TraverseResult {
-    root: Node,
-    visited: *mut NodeHop,
-    visited_count: c_int,
-    edges: *mut EdgeInfo,
-    edge_count: c_int,
-    truncated: bool,
-    edges_truncated: bool,
-}
+pub(crate) use crate::store_bfs_ffi::Traversal as TraverseResult;
 
-/// Mirrors cbm_coverage_meta_t.
-#[repr(C)]
-struct CoverageMeta {
-    project: *const c_char,
-    generation: *const c_char,
-    index_mode: *const c_char,
-    recorded_at: *const c_char,
-    recording_status: *const c_char,
-    ignored_files_stored: c_int,
-    ignored_files_total: c_int,
-    coverage_version: c_int,
-    hash_records_complete: bool,
-    unresolved_calls_complete: bool,
-    indexed_checkout_sha: *const c_char,
-}
-
-// Keep in sync with the assertions in trace_abi.h.
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    use std::mem::{offset_of, size_of};
-
-    assert!(size_of::<CoverageRow>() == 24);
-    assert!(size_of::<Edge>() == 48);
-    assert!(offset_of!(Edge, source_id) == 16);
-    assert!(offset_of!(Edge, properties) == 40);
-    assert!(size_of::<DocCandidate>() == 48);
-    assert!(offset_of!(DocCandidate, probability) == 32);
-    assert!(offset_of!(DocCandidate, evidence) == 40);
-    assert!(size_of::<NodeHop>() == 72);
-    assert!(offset_of!(NodeHop, hop) == 64);
-    assert!(size_of::<EdgeInfo>() == 56);
-    assert!(offset_of!(EdgeInfo, kind) == 16);
-    assert!(offset_of!(EdgeInfo, source_id) == 32);
-    assert!(offset_of!(EdgeInfo, properties) == 48);
-    assert!(size_of::<TraverseResult>() == 96);
-    assert!(offset_of!(TraverseResult, visited) == 64);
-    assert!(offset_of!(TraverseResult, edges) == 80);
-    assert!(offset_of!(TraverseResult, truncated) == 92);
-    assert!(offset_of!(TraverseResult, edges_truncated) == 93);
-    assert!(size_of::<CoverageMeta>() == 64);
-    assert!(offset_of!(CoverageMeta, coverage_version) == 48);
-    assert!(offset_of!(CoverageMeta, unresolved_calls_complete) == 53);
-};
+pub(crate) use crate::store_coverage_ffi::Meta as CoverageMeta;
 
 /// The strings of a row live as long as the row. A NULL column reads as "".
 macro_rules! texts {
     ($row:ty { $($method:ident: $field:ident),* $(,)? }) => {
         impl $row {
             $(pub(crate) fn $method(&self) -> &CStr {
-                // SAFETY: C allocated the string with the borrowed row.
+                // SAFETY: The store allocated the string with the borrowed row.
                 unsafe { optional(self.$field) }.unwrap_or(c"")
             })*
         }
@@ -190,22 +107,16 @@ texts!(Node {
     short_name: name,
     qn: qualified_name,
     path: file_path,
-    properties: properties_json,
+    properties: properties,
 });
-texts!(Edge {
-    properties: properties
-});
+texts!(Edge { properties: props });
 texts!(EdgeInfo {
     kind: kind,
     properties: properties
 });
-texts!(CoverageRow {
-    file: path,
-    detail_text: detail
-});
 texts!(DocCandidate {
-    section: section_qn,
-    target: target_qn,
+    section: section,
+    target: target,
     evidence: evidence,
 });
 
@@ -267,7 +178,7 @@ impl<'a> Graph<'a> {
         let mut text = [0_u8; 96];
         ffi_output::bytes(&text);
         unsafe {
-            cbm_store_generation(
+            store_api::generation(
                 self.store,
                 text.as_mut_ptr().cast(),
                 text.len(),
@@ -280,7 +191,7 @@ impl<'a> Graph<'a> {
 
     pub(crate) fn node_by_qn(&self, qn: &CStr) -> Option<OwnedNode> {
         OwnedNode::read(|out| unsafe {
-            cbm_store_find_node_by_qn(
+            store_api::find_node_by_qn(
                 self.store,
                 c_str(self.project),
                 c_str(qn),
@@ -291,13 +202,13 @@ impl<'a> Graph<'a> {
 
     pub(super) fn node_by_id(&self, id: i64) -> Option<OwnedNode> {
         OwnedNode::read(|out| unsafe {
-            cbm_store_find_node_by_id(self.store, id, out)
+            store_api::find_node_by_id(self.store, id, out)
         })
     }
 
     pub(super) fn nodes_by_name(&self, name: &CStr) -> Rows<Node> {
         Rows::read(|out, count| unsafe {
-            cbm_store_find_nodes_by_name(
+            store_api::find_nodes_by_name(
                 self.store,
                 c_str(self.project),
                 c_str(name),
@@ -314,7 +225,7 @@ impl<'a> Graph<'a> {
         suffix: bool,
     ) -> Rows<Node> {
         Rows::read(|out, count| unsafe {
-            cbm_store_find_nodes_by_qn_base(
+            store_api::find_nodes_by_qn_base(
                 self.store,
                 c_str(self.project),
                 c_str(base),
@@ -327,7 +238,7 @@ impl<'a> Graph<'a> {
 
     pub(crate) fn nodes_by_qn_suffix(&self, suffix: &CStr) -> Rows<Node> {
         Rows::read(|out, count| unsafe {
-            cbm_store_find_nodes_by_qn_suffix(
+            store_api::find_nodes_by_qn_suffix(
                 self.store,
                 c_str(self.project),
                 c_str(suffix),
@@ -339,7 +250,7 @@ impl<'a> Graph<'a> {
 
     pub(crate) fn nodes_by_file(&self, path: &CStr) -> Rows<Node> {
         Rows::read(|out, count| unsafe {
-            cbm_store_find_nodes_by_file(
+            store_api::find_nodes_by_file(
                 self.store,
                 c_str(self.project),
                 c_str(path),
@@ -351,7 +262,7 @@ impl<'a> Graph<'a> {
 
     pub(super) fn edges_to(&self, target: i64, kind: &CStr) -> Rows<Edge> {
         Rows::read(|out, count| unsafe {
-            cbm_store_find_edges_by_target_type(
+            store_api::find_edges_by_target_type(
                 self.store,
                 target,
                 c_str(kind),
@@ -363,7 +274,7 @@ impl<'a> Graph<'a> {
 
     pub(crate) fn coverage(&self, path: &CStr) -> Rows<CoverageRow> {
         Rows::read(|out, count| unsafe {
-            cbm_store_coverage_get_path(
+            store_api::coverage_get_path(
                 self.store,
                 c_str(self.project),
                 c_str(path),
@@ -375,7 +286,7 @@ impl<'a> Graph<'a> {
 
     pub(super) fn unresolved_calls(&self, path: &CStr) -> Rows<CoverageRow> {
         Rows::read(|out, count| unsafe {
-            cbm_store_coverage_get_unresolved_path(
+            store_api::coverage_get_unresolved_path(
                 self.store,
                 c_str(self.project),
                 c_str(path),
@@ -389,7 +300,7 @@ impl<'a> Graph<'a> {
     pub(super) fn is_unresolved_candidate(&self, qn: &CStr) -> Option<bool> {
         let mut found = false;
         let code = unsafe {
-            cbm_store_coverage_has_unresolved_candidate(
+            store_api::coverage_has_unresolved_candidate(
                 self.store,
                 c_str(self.project),
                 c_str(qn),
@@ -407,15 +318,14 @@ impl<'a> Graph<'a> {
         unsafe {
             let mut meta: CoverageMeta = std::mem::zeroed();
             ffi_output::written(&meta, 1);
-            let code = cbm_store_coverage_meta_get(
+            let code = store_api::coverage_meta_get(
                 self.store,
                 c_str(self.project),
                 &mut meta,
             );
-            let available = code == OK
-                && meta.coverage_version >= FIRST_VERSION
-                && meta.unresolved_calls_complete;
-            cbm_store_coverage_meta_clear(&mut meta);
+            let available =
+                code == OK && meta.version >= FIRST_VERSION && meta.unresolved;
+            store_api::coverage_meta_clear(&mut meta);
             available
         }
     }
@@ -434,7 +344,7 @@ impl<'a> Graph<'a> {
             (ptr::null(), qn)
         };
         Rows::read(|out, count| unsafe {
-            cbm_store_doc_candidates_get(
+            store_api::doc_candidates_get(
                 self.store,
                 c_str(self.project),
                 section,
@@ -452,7 +362,7 @@ impl<'a> Graph<'a> {
         limit: c_int,
     ) -> Rows<DocCandidate> {
         Rows::read(|out, count| unsafe {
-            cbm_store_doc_candidates_for_path(
+            store_api::doc_candidates_for_path(
                 self.store,
                 c_str(self.project),
                 c_str(path),
@@ -471,7 +381,7 @@ impl<'a> Graph<'a> {
         let kinds: Vec<_> = walk.kinds.iter().map(|kind| c_str(kind)).collect();
         let (kinds, kind_count) = crate::request::lend(&kinds);
         let code = unsafe {
-            cbm_store_bfs_with_edge_limit(
+            store_api::bfs_with_edge_limit(
                 self.store,
                 start,
                 c_str(walk.direction),
@@ -499,7 +409,7 @@ pub(super) struct Visited(TraverseResult);
 
 impl Visited {
     pub(super) fn nodes(&self) -> &[NodeHop] {
-        match usize::try_from(self.0.visited_count) {
+        match usize::try_from(self.0.n) {
             // SAFETY: C allocated the rows, and Drop frees them.
             Ok(count) if count > 0 => unsafe {
                 slice::from_raw_parts(self.0.visited, count)
@@ -509,7 +419,7 @@ impl Visited {
     }
 
     pub(super) fn edges(&self) -> &[EdgeInfo] {
-        match usize::try_from(self.0.edge_count) {
+        match usize::try_from(self.0.m) {
             // SAFETY: C allocated the rows, and Drop frees them.
             Ok(count) if count > 0 => unsafe {
                 slice::from_raw_parts(self.0.edges, count)
@@ -530,7 +440,7 @@ impl Visited {
 impl Drop for Visited {
     fn drop(&mut self) {
         // SAFETY: C filled the struct and owns its allocations.
-        unsafe { cbm_store_traverse_free(&mut self.0) };
+        unsafe { store_api::traverse_free(&mut self.0) };
     }
 }
 
@@ -552,116 +462,5 @@ unsafe extern "C" fn cbm_mcp_tree_hop_cmp_qn(
 // types.
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
-    fn cbm_store_free_nodes(nodes: *mut Node, count: c_int);
-    fn cbm_store_free_edges(edges: *mut Edge, count: c_int);
-    fn cbm_store_free_coverage(rows: *mut CoverageRow, count: c_int);
-    fn cbm_store_doc_candidates_free(rows: *mut DocCandidate, count: c_int);
     fn cbm_node_free_fields(node: *mut Node);
-    fn cbm_store_generation(
-        store: *mut c_void,
-        text: *mut c_char,
-        size: usize,
-    ) -> c_int;
-    fn cbm_store_find_node_by_qn(
-        store: *mut c_void,
-        project: *const c_char,
-        qn: *const c_char,
-        out: *mut Node,
-    ) -> c_int;
-    fn cbm_store_find_node_by_id(
-        store: *mut c_void,
-        id: i64,
-        out: *mut Node,
-    ) -> c_int;
-    fn cbm_store_find_nodes_by_name(
-        store: *mut c_void,
-        project: *const c_char,
-        name: *const c_char,
-        out: *mut *mut Node,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_find_nodes_by_qn_base(
-        store: *mut c_void,
-        project: *const c_char,
-        base: *const c_char,
-        suffix: bool,
-        out: *mut *mut Node,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_find_nodes_by_qn_suffix(
-        store: *mut c_void,
-        project: *const c_char,
-        suffix: *const c_char,
-        out: *mut *mut Node,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_find_nodes_by_file(
-        store: *mut c_void,
-        project: *const c_char,
-        path: *const c_char,
-        out: *mut *mut Node,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_find_edges_by_target_type(
-        store: *mut c_void,
-        target: i64,
-        kind: *const c_char,
-        out: *mut *mut Edge,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_coverage_get_path(
-        store: *mut c_void,
-        project: *const c_char,
-        path: *const c_char,
-        out: *mut *mut CoverageRow,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_coverage_get_unresolved_path(
-        store: *mut c_void,
-        project: *const c_char,
-        path: *const c_char,
-        out: *mut *mut CoverageRow,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_coverage_has_unresolved_candidate(
-        store: *mut c_void,
-        project: *const c_char,
-        candidate: *const c_char,
-        found: *mut bool,
-    ) -> c_int;
-    fn cbm_store_coverage_meta_get(
-        store: *mut c_void,
-        project: *const c_char,
-        out: *mut CoverageMeta,
-    ) -> c_int;
-    fn cbm_store_coverage_meta_clear(meta: *mut CoverageMeta);
-    fn cbm_store_doc_candidates_get(
-        store: *mut c_void,
-        project: *const c_char,
-        section: *const c_char,
-        target: *const c_char,
-        limit: c_int,
-        out: *mut *mut DocCandidate,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_doc_candidates_for_path(
-        store: *mut c_void,
-        project: *const c_char,
-        path: *const c_char,
-        limit: c_int,
-        out: *mut *mut DocCandidate,
-        count: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_bfs_with_edge_limit(
-        store: *mut c_void,
-        start: i64,
-        direction: *const c_char,
-        kinds: *const *const c_char,
-        kind_count: c_int,
-        depth: c_int,
-        limit: c_int,
-        edge_limit: c_int,
-        out: *mut TraverseResult,
-    ) -> c_int;
-    fn cbm_store_traverse_free(result: *mut TraverseResult);
 }
