@@ -258,3 +258,16 @@ async def test_drain_that_times_out_lets_the_daemon_continue(state, monkeypatch)
         release.set()
         assert (await running).structuredContent == {"result": "sent"}
         assert not daemon.done()
+
+
+@pytest.mark.asyncio
+async def test_unicode_line_separators_do_not_lose_the_reply(state):
+    app = FastMCP("fixture")
+    text = "a\u2028b\u2029c\u0085d"
+
+    @app.tool()
+    def separators() -> str:
+        return text
+
+    async with serving(state, app), connect(state) as client:
+        assert (await client.call_tool("separators")).structuredContent == {"result": text}

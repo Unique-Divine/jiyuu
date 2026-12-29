@@ -27,6 +27,8 @@ requires-python = ">=3.10"
 dependencies = [
     "dotenv>=0.9.9,<1",
     "httpx>=0.28.1,<1",
+    # Earlier releases split JSON at U+2028 and U+0085.
+    "httpx-sse>=0.4.2,<1",
     "mcp[cli]>=1.22.0,<2",
     "nest-asyncio>=1.6.0,<2",
     "packaging>=25.0,<26",
