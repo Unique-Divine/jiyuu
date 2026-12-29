@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 import os
+from pathlib import Path
 import signal
 import sys
 import threading
@@ -20,8 +21,9 @@ from typing import Any
 import httpx
 from httpx_sse import EventSource
 
-from .daemon import START_TIMEOUT, check_socket, connect_or_start, http_client
+from .daemon import START_TIMEOUT, Status, check_socket, connect_or_start, http_client, status
 from .install_guard import UnsafeInstallationError, assert_safe_distribution
+from .migrate import ignored_logins
 from .session_store import State, StoreError, shell_command
 
 CLOSE_TIMEOUT = 0.6
@@ -49,6 +51,7 @@ class Session:
     """One MCP session with the daemon."""
 
     http: httpx.AsyncClient
+    socket: Path
     headers: dict[str, str] = field(default_factory=dict)
     initialize_reply: Json = field(default_factory=dict)
     events: asyncio.Task[None] | None = None
@@ -72,13 +75,13 @@ async def _messages(response: httpx.Response) -> AsyncIterator[Json]:
 
 
 class Relay:
-    def __init__(self, state: State, write: Callable[[Json], None], stop: Callable[[int], None]):
-        self.state = state
+    def __init__(self, write: Callable[[Json], None], stop: Callable[[int], None]):
         self.write = write
         self.stop = stop
         self.initialize: Json | None = None
         self.initialized: Json | None = None
-        self.daemon_version: str | None = None
+        self.daemon: Status | None = None
+        """The daemon of the latest session, which any replacement must match."""
         self.notice: str | None = None
         self.connecting: asyncio.Task[Session] | None = None
         self.sessions: set[Session] = set()
@@ -160,9 +163,12 @@ class Relay:
         capabilities = dict(result.get("capabilities") or {})
         capabilities["tools"] = {**(capabilities.get("tools") or {}), "listChanged": True}
         result["capabilities"] = capabilities
-        if self.notice:
-            print(self.notice, file=sys.stderr)
-            result["instructions"] = f"{result.get('instructions') or ''}\n\n{self.notice}".strip()
+        notices = [text for text in (self.notice, ignored_logins()) if text]
+        for text in notices:
+            print(text, file=sys.stderr)
+        result["instructions"] = "\n\n".join(
+            text for text in (result.get("instructions"), *notices) if text
+        )
         self.write({**reply, "result": result})
 
     async def _cancel(self, message: Json) -> None:
@@ -221,7 +227,7 @@ class Relay:
             await self._close_if_unused(session)
 
     async def _post(self, session: Session, message: Json, call: Call) -> None:
-        if not check_socket(self.state.mcp_socket):
+        if not check_socket(session.socket):
             raise Refused
         try:
             async with session.http.stream(
@@ -280,19 +286,26 @@ class Relay:
                 self.connecting = None
             if isinstance(error, StoreError):
                 raise
+            detail = error if isinstance(error, OSError) else type(error).__name__
             raise StoreError(
-                f"Telegram MCP could not start or reach its daemon ({type(error).__name__})"
+                f"Telegram MCP could not start or reach its daemon ({detail})"
             ) from None
 
     async def _connect(self, initialize: Json) -> Session:
+        # Here rather than at startup, so that the agent sees what is wrong.
+        state = State.discover()
         deadline = time.monotonic() + START_TIMEOUT
         while True:
-            daemon, self.notice = await connect_or_start(self.state, deadline)
-            session = Session(http_client(self.state.mcp_socket))
+            daemon, self.notice = await connect_or_start(state, deadline, self.daemon)
+            session = Session(http_client(state.mcp_socket), state.mcp_socket)
             session.http.timeout = httpx.Timeout(SILENCE_TIMEOUT, connect=5)
             self.sessions.add(session)
             try:
                 await self._open(session, initialize)
+                # Another daemon can take over between the check and the session.
+                opened = await status(state, deadline)
+                if opened is None or opened.pid != daemon.pid:
+                    raise Refused
                 break
             except (Refused, ReplyLost):
                 await self._close(session)
@@ -302,10 +315,9 @@ class Relay:
             except BaseException:
                 await self._close(session)
                 raise
-        reconnected = self.daemon_version is not None
-        if reconnected and self.daemon_version != daemon.version:
+        if self.daemon is not None and self.daemon.version != daemon.version:
             self.write({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
-        self.daemon_version = daemon.version or "unknown"
+        self.daemon = daemon
         self.current = session
         session.active -= 1
         for old in list(self.sessions):
@@ -407,7 +419,7 @@ def _read_stdin(loop: asyncio.AbstractEventLoop, lines: "asyncio.Queue[bytes | N
         loop.call_soon_threadsafe(lines.put_nowait, None)
 
 
-async def _run(state: State) -> int:
+async def _run() -> int:
     loop = asyncio.get_running_loop()
     lines: asyncio.Queue[bytes | None] = asyncio.Queue()
     code = 0
@@ -429,7 +441,7 @@ async def _run(state: State) -> int:
     # A thread, because asyncio can't read a redirected file. It is a daemon
     # thread, because nothing can interrupt a blocked read.
     threading.Thread(target=_read_stdin, args=(loop, lines), daemon=True).start()
-    relay = Relay(state, write, stop)
+    relay = Relay(write, stop)
     while (line := await lines.get()) is not None:
         relay.receive(line)
     await relay.close()
@@ -439,11 +451,7 @@ async def _run(state: State) -> int:
 def run_client() -> None:
     # Transport errors can contain request or response bodies.
     logging.disable(logging.CRITICAL)
-    try:
-        code = asyncio.run(_run(State.discover()))
-    except OSError:
-        raise StoreError("Telegram MCP could not prepare its state directory") from None
-    if code:
+    if code := asyncio.run(_run()):
         raise SystemExit(code)
 
 

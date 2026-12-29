@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import os
+from pathlib import Path
 import socket
 import sys
 
@@ -234,8 +235,7 @@ async def test_daemon_rejects_foreign_host_and_origin(state, path):
 
 
 @pytest.mark.asyncio
-async def test_drain_that_times_out_lets_the_daemon_continue(state, monkeypatch):
-    monkeypatch.setattr("telegram_mcp.http_service.DRAIN_TIMEOUT", 0.3)
+async def test_drain_refuses_while_a_tool_call_runs(state):
     app = FastMCP("fixture")
     release = asyncio.Event()
 
@@ -244,17 +244,52 @@ async def test_drain_that_times_out_lets_the_daemon_continue(state, monkeypatch)
         await release.wait()
         return "sent"
 
+    @app.tool()
+    async def wait_for_new_message() -> str:
+        await asyncio.sleep(0.5)
+        return "timeout"
+
     async with serving(state, app) as daemon, connect(state) as client:
-        running = asyncio.create_task(client.call_tool("upload"))
         async with http(state) as control:
-            while not app.session_manager._server_instances or running.done():
-                await asyncio.sleep(0.01)
+            running = asyncio.create_task(client.call_tool("upload"))
+            await asyncio.sleep(0.3)
+            assert (await control.post("/drain")).json()["draining"] is False
+            assert (await asyncio.wait_for(client.list_tools(), 5)).tools
+            release.set()
+            assert (await running).structuredContent == {"result": "sent"}
+
+            waiting = asyncio.create_task(client.call_tool("wait_for_new_message"))
             await asyncio.sleep(0.2)
             assert (await control.post("/drain")).json()["draining"] is True
             assert (await control.post("/mcp", json={"id": 1, "method": "x"})).status_code == 503
-            # The client waits out the drain and then gets its answer.
-            assert (await asyncio.wait_for(client.list_tools(), 10)).tools
-            assert (await control.get("/health")).json()["draining"] is False
-        release.set()
-        assert (await running).structuredContent == {"result": "sent"}
-        assert not daemon.done()
+            assert (await waiting).structuredContent == {"result": "timeout"}
+        await asyncio.wait_for(daemon, 5)
+
+
+@pytest.mark.asyncio
+async def test_unicode_line_separators_do_not_lose_the_reply(state):
+    app = FastMCP("fixture")
+    text = "a\u2028b\u2029c\u0085d"
+
+    @app.tool()
+    def separators() -> str:
+        return text
+
+    async with serving(state, app), connect(state) as client:
+        assert (await client.call_tool("separators")).structuredContent == {"result": text}
+
+
+@pytest.mark.asyncio
+async def test_socket_is_private_before_it_appears_at_its_path(state, monkeypatch):
+    seen = []
+    chmod = Path.chmod
+
+    def spy(path, mode):
+        if path.is_socket():
+            seen.append(state.mcp_socket.exists())
+        chmod(path, mode)
+
+    monkeypatch.setattr(Path, "chmod", spy)
+    async with serving(state, FastMCP("fixture")):
+        assert state.mcp_socket.stat().st_mode & 0o777 == 0o600
+    assert seen == [False]

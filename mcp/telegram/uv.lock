@@ -538,11 +538,11 @@ wheels = [
 
 [[package]]
 name = "httpx-sse"
-version = "0.4.0"
+version = "0.4.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/4c/60/8f4281fa9bbf3c8034fd54c0e7412e66edbab6bc74c4996bd616f8d0406e/httpx-sse-0.4.0.tar.gz", hash = "sha256:1e81a3a3070ce322add1d3529ed42eb5f70817f45ed6ec915ab753f961139721", size = 12624, upload-time = "2023-12-22T08:01:21.083Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/4c/751061ffa58615a32c31b2d82e8482be8dd4a89154f003147acee90f2be9/httpx_sse-0.4.3.tar.gz", hash = "sha256:9b1ed0127459a66014aec3c56bebd93da3c1bc8bb6618c8082039a44889a755d", size = 15943, upload-time = "2025-10-10T21:48:22.271Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e1/9b/a181f281f65d776426002f330c31849b86b31fc9d848db62e16f03ff739f/httpx_sse-0.4.0-py3-none-any.whl", hash = "sha256:f329af6eae57eaa2bdfd962b42524764af68075ea87370a2de920af5341e318f", size = 7819, upload-time = "2023-12-22T08:01:19.89Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/fd/6668e5aec43ab844de6fc74927e155a3b37bf40d7c3790e49fc0406b6578/httpx_sse-0.4.3-py3-none-any.whl", hash = "sha256:0ac1c9fe3c0afad2e0ebb25a934a59f4c7823b60792691f779fad2c5568830fc", size = 8960, upload-time = "2025-10-10T21:48:21.158Z" },
 ]
 
 [[package]]
@@ -1722,6 +1722,7 @@ source = { editable = "." }
 dependencies = [
     { name = "dotenv" },
     { name = "httpx" },
+    { name = "httpx-sse" },
     { name = "mcp", extra = ["cli"] },
     { name = "nest-asyncio" },
     { name = "packaging" },
@@ -1752,6 +1753,7 @@ dev = [
 requires-dist = [
     { name = "dotenv", specifier = ">=0.9.9,<1" },
     { name = "httpx", specifier = ">=0.28.1,<1" },
+    { name = "httpx-sse", specifier = ">=0.4.2,<1" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.22.0,<2" },
     { name = "nest-asyncio", specifier = ">=1.6.0,<2" },
     { name = "packaging", specifier = ">=25.0,<26" },

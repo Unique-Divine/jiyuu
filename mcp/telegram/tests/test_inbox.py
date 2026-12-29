@@ -124,3 +124,11 @@ async def test_bots_and_groups_are_ignored():
         await arrive(1, sender=User(id=6, bot=True))
         await arrive(2, sender=User(id=7, is_self=True))
         assert await wait("new", timeout=0.05) == TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_display_names_are_sanitized():
+    async with session() as wait:
+        await arrive(1, sender=User(id=5, first_name="Al\u202eice\n\x07ignore"))
+        (chat,) = (await wait("new", timeout=1))["pending_chats"]
+        assert chat["name"] == "Alice ignore"

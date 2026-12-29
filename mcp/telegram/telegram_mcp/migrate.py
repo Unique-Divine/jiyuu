@@ -282,6 +282,19 @@ def inherited_settings() -> tuple[tuple[str, ...], dict[str, str]]:
     return explicit or tuple(sorted(labels)), settings
 
 
+def ignored_logins() -> str | None:
+    """Name the plaintext logins in this environment, which a connected client never uses."""
+    names = sorted(
+        key for key, value in os.environ.items() if value and SESSION_KEY.fullmatch(key)
+    )
+    if not names:
+        return None
+    return (
+        f"Telegram MCP ignores {', '.join(names)} and uses the encrypted login instead. "
+        "The user can remove the setting from this client's configuration."
+    )
+
+
 async def migrate_inherited(state: State, fallback: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Return the accounts to serve, importing legacy logins that have no profile yet.
 

@@ -9,6 +9,7 @@ from .install_guard import UnsafeInstallationError, assert_safe_distribution
 from .migrate import inherited_settings, migrate_inherited
 from .migration_sources import SESSION_KEY, STORED
 from .session_store import (
+    AuthorizationInUse,
     ProfileMissing,
     State,
     StoreError,
@@ -58,11 +59,9 @@ async def doctor() -> int:
         try:
             with lock_authorization(state, session):
                 identity = await verify_authorization(session, profile.api_id, profile.api_hash)
-        except StoreError as error:
-            if "already in use by this broker" in str(error):
-                print(f"Encrypted Telegram profile {label!r} is in use.")
-                continue
-            raise
+        except AuthorizationInUse:
+            print(f"Encrypted Telegram profile {label!r} is in use.")
+            continue
         if identity != profile.user_id:
             raise StoreError("Telegram authorization does not match the encrypted profile")
         print(f"Encrypted Telegram profile {label!r} authenticated.")
@@ -142,13 +141,15 @@ def main() -> None:
         elif "1" in (os.environ.get("TELEGRAM_MCP_SHARED"), os.environ.get("TELEGRAM_BROKER")):
             serve(argv)
         elif argv:
-            raise StoreError(f"Unknown argument {argv[0]!r}.\n{USAGE}")
+            raise StoreError(f"Unknown or incomplete command: {argv[0]!r}.\n{USAGE}")
         else:
             from .client import run_client
 
             run_client()
     except (StoreError, UnsafeInstallationError) as error:
         raise SystemExit(str(error)) from None
+    except OSError as error:
+        raise SystemExit(f"Telegram MCP failed: {error}") from None
 
 
 if __name__ == "__main__":

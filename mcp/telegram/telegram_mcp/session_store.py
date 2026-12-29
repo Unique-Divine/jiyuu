@@ -37,6 +37,10 @@ class ProfileMissing(StoreError):
     """The helper confirmed that there is no entry for this label."""
 
 
+class AuthorizationInUse(StoreError):
+    """Another process on this machine holds the lock on the login."""
+
+
 class LoginRequired(StoreError):
     """The user has to sign in to Telegram again."""
 
@@ -71,8 +75,14 @@ def valid_name(name: str) -> str:
 
 
 def _state_dir(path: Path, *, private: bool = True) -> Path:
-    path.mkdir(mode=0o700, exist_ok=True)
-    metadata = path.lstat()
+    try:
+        path.mkdir(mode=0o700, exist_ok=True)
+        metadata = path.lstat()
+    except OSError as error:
+        raise StoreError(
+            f"Telegram MCP cannot use its state directory {path} ({error.strerror}). "
+            "Set BOKU_HOME to a folder that this user can write to."
+        ) from None
     forbidden = 0o077 if private else 0o022
     if (
         not stat.S_ISDIR(metadata.st_mode)
@@ -81,7 +91,7 @@ def _state_dir(path: Path, *, private: bool = True) -> Path:
     ):
         requirement = "private" if private else "writable only by its owner"
         raise StoreError(
-            f"Telegram MCP state directory must be {requirement} and owned by this user"
+            f"Telegram MCP state directory must be {requirement} and owned by this user: {path}"
         )
     return path
 
@@ -299,15 +309,23 @@ def lock_authorization(state: State, session: Session):
     if key is None or not key.key or len(key.key) != 256:
         raise StoreError("Telegram profile has no authorization")
     digest = hashlib.sha256(key.key).hexdigest()
-    return lock_file(
-        state,
-        f"authorization-{digest}.lock",
-        "Telegram authorization is already in use by this broker",
+    conflict = (
+        "Telegram authorization is already in use by another process on this machine, probably "
+        "an agent that still runs an older Telegram MCP. Close those agents, or reconnect "
+        "Telegram MCP in them, then retry."
     )
+    return lock_file(state, f"authorization-{digest}.lock", conflict, error=AuthorizationInUse)
 
 
 @contextmanager
-def lock_file(state: State, filename: str, conflict: str, *, timeout: float = 0):
+def lock_file(
+    state: State,
+    filename: str,
+    conflict: str,
+    *,
+    timeout: float = 0,
+    error: type[StoreError] = StoreError,
+):
     import fcntl
 
     path = state.tool / "run" / filename
@@ -328,7 +346,7 @@ def lock_file(state: State, filename: str, conflict: str, *, timeout: float = 0)
             except BlockingIOError:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise StoreError(conflict) from None
+                    raise error(conflict) from None
                 time.sleep(min(remaining, 0.05))
         yield
     finally:
