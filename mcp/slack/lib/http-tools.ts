@@ -46,7 +46,8 @@ function errorResult(code: string, message: string, nextAction: string): CallToo
  */
 export function createHttpToolHandlers(env = process.env) {
   const allowUnsafe = unsafeToolsEnabled(env);
-  const tools = allowUnsafe ? TOOLS : TOOLS.filter((t) => !isUnsafeTool(t.name));
+  const available = (name: string) => name !== "slack_upload_file" && (allowUnsafe || !isUnsafeTool(name));
+  const tools = TOOLS.filter(t => available(t.name));
 
   async function listTools() {
     return { tools };
@@ -59,7 +60,7 @@ export function createHttpToolHandlers(env = process.env) {
       // Shared dispatch map keeps this transport in lockstep with the stdio
       // server and the advertised TOOLS list.
       const handler = lookupTool(name);
-      if (!handler || (isUnsafeTool(name) && !allowUnsafe)) {
+      if (!handler || !available(name)) {
         return errorResult(
           "unknown_tool",
           `Unknown tool: ${name}`,

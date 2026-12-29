@@ -1,8 +1,8 @@
 //! Conservative byte-preserving edits for agent TOML configuration.
 
+mod api;
 mod codex;
 mod config_file;
-mod ffi;
 mod legacy;
 mod managed;
 mod named;
@@ -10,14 +10,17 @@ mod syntax;
 
 use std::ops::{Deref, Range};
 
+pub(crate) use api::*;
+pub use codex::Failure as CodexHookFailure;
+
 use syntax::{lines, payload_start};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
-struct Error;
+pub(crate) struct Error;
 
-type Result<T> = std::result::Result<T, Error>;
+pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Default)]
 struct Output(Vec<u8>);
@@ -128,3 +131,6 @@ fn escape_basic_with(
     copy(used, b"\0");
     Ok(used)
 }
+
+#[cfg(test)]
+mod tests;

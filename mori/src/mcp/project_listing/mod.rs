@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
 #[cfg(feature = "native-engine-abi")]
-mod native;
+pub(crate) mod native;
 
 struct ListOptions {
     metadata_only: bool,
@@ -123,7 +123,7 @@ impl ListOptions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ListError {
+pub(crate) enum ListError {
     Cancelled,
     Collect,
     Populate,

@@ -74,6 +74,28 @@ Use `-color -verbose` when extra diagnostics are helpful:
 bunx github-actionlint -color -verbose .github/workflows/
 ```
 
+## Custom Runner Labels
+
+A `runner-label` error such as `label "blacksmith-4vcpu-ubuntu-2404" is
+unknown` means the job uses a label that actionlint doesn't recognize, not that
+the workflow is broken. Blacksmith and self-hosted runners use labels like
+this.
+
+- If the repository has `.github/actionlint.yaml`, actionlint reads it
+  automatically. Add missing labels there and do not pass `-config-file`.
+- Otherwise, use this skill's `actionlint.yaml`, which lists every current
+  Blacksmith label explicitly:
+
+  ```bash
+  bunx github-actionlint -config-file <skill-dir>/actionlint.yaml
+  ```
+
+`-config-file` replaces the repository config. It does not merge with it, so
+never pass it in a repository that has its own config. For other self-hosted
+labels, such as `testnet-terraform`, add them to the repository's config.
+When a Blacksmith label is missing from the skill's file, update the file from
+[Blacksmith's instance types](https://docs.blacksmith.sh/blacksmith-runners/overview).
+
 ## Reporting Style
 
 Keep the result concise:

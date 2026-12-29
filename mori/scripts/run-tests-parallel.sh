@@ -137,7 +137,7 @@ if [ "$NSUITES" -lt 1 ] || grep -qvE '^[a-z0-9_]+$' "$SUITES_FILE"; then
     exit 1
 fi
 
-# Test selection (smart CI; PR CI only, scripts/test-impact/selection.py).
+# Test selection.
 # CBM_TEST_SELECTION_FILE lists `suite` / `suite:test` tokens. Only the suites
 # it names are launched, and every launched runner judges its own tokens
 # through CBM_TEST_ONLY_FILE, so a selected test the runner cannot find fails
@@ -210,14 +210,14 @@ fi
 
 # Deal the known-heavy suites round-robin FIRST so no shard receives a
 # second heavy suite before every shard holds one — shard wall time is
-# bounded by its heaviest member, and naive modulo can stack store_arch and
-# daemon_runtime (the two slowest sanitized suites) onto one job.
+# bounded by its heaviest member, and naive modulo can stack incremental and
+# daemon_fingerprint onto one job.
 shard_filter() {
     awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '
         BEGIN {
-            nh = split("store_arch daemon_runtime incremental cli extraction " \
-                       "watcher daemon_ipc subprocess httpd py_lsp_stress " \
-                       "grammar_regression mcp daemon_frontend pipeline", h, " ")
+            nh = split("daemon_fingerprint incremental extraction " \
+                       "watcher subprocess py_lsp_stress " \
+                       "grammar_regression pipeline", h, " ")
         }
         { present[$0] = NR; lines[NR] = $0 }
         END {
@@ -243,29 +243,19 @@ shard_filter() {
 # when co-STARTED with a large wave on Apple Silicon (2s staggered vs ~230s
 # simultaneous — a local scheduler/zone quirk, not contention: job count
 # does not change it). Staggered in the tail they cost seconds.
-# The daemon-family suites spawn coordinated worker subprocesses (a re-exec
-# of this ASan runner plus the full admission handshake) and bind local
-# endpoints under fixed readiness deadlines (3 s marker waits in
-# index_supervisor); the saturated 3-core macOS CI runners starve those
-# deadlines into deterministic failures while an idle machine passes 6/6.
-# They also all rendezvous through the shared per-account runtime namespace,
-# which the quiet tail keeps free of cross-suite admission traffic.
-# extraction carries the wide-flat SCALING-RATIO guard, which grows the input
-# 20x and asserts the time grows ~20x (linear) rather than ~128x (quadratic),
-# with a bound of 40x between them. Contention does not cancel out of that
-# ratio: the 400k-node measurement loses far more to memory pressure and
-# scheduling than the 20k one, so oversubscription inflates the ratio itself.
-# Measured on the Windows arm64 VM: 18.5x alone (passes) vs 53.8x and 55x in
-# the 18-job wave (fails) — reproducible, 3 of 3. The bound is deliberately NOT
-# widened; see the calibration note in tests/test_extraction.c, which records
-# that 40 sits >=2x from both the linear and quadratic signals, so inflating it
-# would move the test toward the very thing it exists to catch. Quiet is the
-# fix, and at ~22s the suite is cheap to run alone.
-SERIAL_SUITES="cli subprocess watcher incremental httpd ui index_resilience mcp \
-    extraction \
-    stack_overflow_a stack_overflow_b stack_overflow_c \
-    index_supervisor daemon_application daemon_runtime daemon_frontend \
-    daemon_bootstrap daemon_ipc"
+# Keep the existing quiet runs on macOS (worker readiness deadlines)
+# and Windows (extraction's scaling ratio fails under contention).
+TAIL_EXCL=""
+TAIL_FLEX="watcher"
+if [ "$(uname -s)" != Linux ]; then
+    TAIL_EXCL="daemon_fingerprint extraction"
+elif [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ] && [ "$SHARD_TOTAL" -eq 1 ]; then
+    # Use available Linux candidate workers for the flexible suites.
+    # Keep the cross-machine shard manifest and the full harness unchanged.
+    TAIL_FLEX=""
+fi
+SERIAL_SUITES="subprocess $TAIL_FLEX incremental index_resilience \
+    stack_overflow_a stack_overflow_b stack_overflow_c $TAIL_EXCL"
 is_serial() {
     case " $SERIAL_SUITES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
@@ -308,6 +298,22 @@ NSHARD=$(wc -l < "$SHARD_EXPECT" | tr -d ' ')
 } > "$LOGDIR/shard-manifest.txt"
 echo "=== parallel test run: $NSHARD of $NSUITES suites (shard ${SHARD_INDEX}/${SHARD_TOTAL}, $(wc -l < "$SER_FILE" | tr -d ' ') serial-tail), $JOBS jobs ==="
 
+# Expand only the explicit candidate run, after the whole-suite manifest.
+# The union guard and failure collector use the wave runner's flat log keys.
+if [ "${CBM_TEST_PARALLEL_SUITES:-0}" = 1 ]; then
+    awk '
+        $0 == "pipeline" || $0 == "c_lsp" {
+            n = ($0 == "pipeline" ? 4 : 2)
+            for (i = 1; i <= n; i++) print $0 "@" i "/" n
+            next
+        }
+        { print }
+    ' "$PAR_FILE" > "$PAR_FILE.parts" || exit 1
+    mv "$PAR_FILE.parts" "$PAR_FILE" || exit 1
+    cat "$PAR_FILE" "$SER_FILE" | tr / - > "$SHARD_EXPECT" || exit 1
+    export CBM_TEST_SHARD_WAVE=1
+fi
+
 # Leave the logs of every non-green suite in $LOGDIR/failed for CI to upload
 # when the job fails. An EXIT trap rather than a call next to the summary
 # below, because the run has three ways out — the scheduler giving up, the
@@ -318,8 +324,8 @@ trap 'collect_failed_suite_logs "$LOGDIR" "$RESULTS_FILE" "$SHARD_EXPECT"' EXIT
 
 # Per-suite wall-clock ceilings make a wedged child fail loudly. The
 # `incremental` suite legitimately re-indexes large fixtures (minutes), while
-# `daemon_runtime` measures ~610s solo on arm64 under ASan; those and
-# `store_arch` receive the wider ceiling. Process ownership and result
+# process image hashing can be slow under ASan on arm64. Both
+# receive the wider ceiling. Process ownership and result
 # accounting live in one Python parent — no exported MSYS bash worker remains
 # between a completed native child and its durable result line.
 run_wave() {
@@ -341,20 +347,7 @@ run_wave() {
 
 run_wave "$PAR_FILE" "$JOBS"
 
-# Tail scheduling in two phases. The FLEX suites are timing-shaped but do
-# not rendezvous through the shared per-account daemon runtime namespace,
-# so a small fixed overlap (CBM_TAIL_JOBS, default 2) is safe and converts
-# idle cores into wall time — the old fully-serial tail ran them one at a
-# time on an idle machine. The EXCL group (daemon-family plus the suites
-# that drive daemon one-shots or supervisor rendezvous) then runs strictly
-# sequentially on a machine exactly as quiet as the old tail gave it.
-# extraction is in this group for a DIFFERENT reason than the rest: it does not
-# rendezvous through the daemon namespace, it measures a scaling ratio, and even
-# the FLEX group's small fixed overlap is load the measurement would absorb.
-# Strictly sequential is what makes its verdict a function of the code instead
-# of the scheduler.
-TAIL_EXCL="cli mcp index_supervisor daemon_application daemon_runtime \
-    daemon_frontend daemon_bootstrap daemon_ipc extraction"
+# Overlap the flexible suites before running the exclusive ones alone.
 is_tail_excl() {
     case " $TAIL_EXCL " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }

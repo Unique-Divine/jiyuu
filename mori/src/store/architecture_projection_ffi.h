@@ -4,9 +4,7 @@
 #include "store/architecture_projection.h"
 #include <sqlite3.h>
 
-/* Private ABI with src/store/architecture_projection.rs. The C reader
- * owns the rows and strings. Rust fills in grouping and display selection
- * before the same request renders the payload. */
+/* Private ABI for native tests of snapshot and grouping behavior. */
 typedef struct {
     int64_t id;
     char *name, *qn, *file, *label;

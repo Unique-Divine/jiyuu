@@ -1,6 +1,6 @@
 # clang-analyzer memory gate — argued false positives
 #
-# The gate (make -f Makefile.cbm lint-mem-ci) fails on any finding it cannot
+# The gate (just lint-mem --ci) fails on any finding it cannot
 # account for. A finding is accounted for by being FIXED, or — only when the
 # analyzer is genuinely wrong — by an entry here.
 #

@@ -173,7 +173,7 @@ for each language L in order (skip if manifest says done):
        (this is the only subagent; it runs while/after step 4 — no indexing, no contention)
   6. WRITE L's per-language report incl. index time + full histogram (§10.4)
   7. JUDGE L (blind, §9) — see note below
-  8. DELETE L's index from ~/.cache/codebase-memory-mcp so the next language starts clean,
+  8. DELETE L's index from the evaluation run's private --home directory so the next language starts clean,
        then mark L done in manifest.json and move to L+1
 ```
 

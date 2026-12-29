@@ -144,7 +144,7 @@ BUILD = {"Makefile.cbm", "scripts/test.sh", "scripts/run-tests-parallel.sh",
          "scripts/path-safety.sh", "scripts/test-runtime.sh", "scripts/msan.sh",
          "scripts/lint.sh", ".clang-format", ".clang-tidy",
          "scripts/vendored-checksums.txt", "scripts/run-test-wave.py",
-         "scripts/embed-frontend.sh"}
+         "scripts/graph-ui.ts"}
 SMOKE = {"scripts/smoke-test.sh", "scripts/smoke-local.sh",
          "scripts/smoke-fixture-server.py", "scripts/smoke-invariants.sh",
          "test-infrastructure/vm/vm-smoke.sh",
@@ -178,7 +178,7 @@ LICENSE_TOOLS = {"scripts/license-gate.sh", "scripts/license-gate-check.py",
 SECURITY_TOOLS = {"scripts/security-audit.sh", "scripts/security-allowlist.txt",
                   "scripts/security-network-source-audit.py", "scripts/security-ui.sh"}
 # Repository files C tests read: the test legs run (a docs-only tier runs no C
-# suite, so test_cli's README/site contract would never see a README change).
+# suite, so the README/site contract tests would never see a README change).
 READ_BY_TESTS = {"scripts/security-vendored.sh", ".codebase-memory.json", "README.md",
                  "docs/index.html", "docs/llms.txt", "pkg/npm/README.md"}
 # The test legs' failure report (tests/test_failure_report_contract.sh).

@@ -1,174 +1,139 @@
 # Trading Safety
 
-Read this page before previewing, submitting, or following a trade through
-the CLI or the MCP tools. A mistake here spends the person's money.
+Use this workflow when a person asks to trade with their Sai funds. For a
+new strategy, suggest a [paper run](workflows/paper-trading.md) before the
+first live trade. Paper trading omits borrowing fees. Use the live
+confirmation steps when the person decides to trade live.
 
-These rules cover live trades. Commands under `sai paper` and native MCP
-tools with the `paper_*` prefix simulate trades without a preview or
-preview digest. For a new strategy, suggest a
-[paper run](workflows/paper-trading.md) before the first live trade.
-Paper omits borrowing fees. Use the live confirmation rules when the person
-decides to trade live.
+## Preview, Confirm, and Follow a Live Trade
 
-## Rules
+1. **Select the account and network.** Read connected accounts with
+   `sai auth list` or tool `auth_list`. For the CLI, read the Keeper URL
+   with `sai config get keeper.endpoint` and pass the same `--endpoint URL`
+   and `--as ADDR` on both calls. For MCP, pass the same `addr` to both tools
+   and [verify the server's network](mcp.md#register-the-server). Repeat the
+   network check after a reconnect. Trade IDs are scoped to the account and
+   network. Pinning an account leaves the active account in place. Use
+   `sai auth use` or tool `auth_use` only when the person asks to change it.
+2. **Preview the exact trade.** Run the CLI trade command with `--dry-run`
+   or call the matching `preview_*` tool. Check that the preview names
+   the intended account. If `estimates.execution.status` is
+   `would_be_rejected`, say the preview predicts rejection, show the reason,
+   and stop. An accountless preview can be informational and
+   return `recovery.action: "connect_and_preview"`. Have the person
+   [connect their account](cli.md#connect-an-account), then preview again
+   for that account. For other missing digests, follow the reported
+   recovery instructions before asking for approval.
+3. **Get explicit confirmation.** Show the account, network name, trade
+   terms, and the preview's execution outcome from `estimates.execution.status`.
+   If the preview cannot estimate the outcome, say so. For `would_liquidate`,
+   say that Perp would liquidate the entire position at the observed oracle
+   price, even if the request is a partial close. Show any available fees and
+   liquidation price, and explain the [fill bound](#show-the-fill-bound) and
+   its status.
+   For a partial close, show the quoted reduction, `collateral.beforeUsd`,
+   `collateral.afterUsd`, and the quoted notional. Label it as an estimate
+   if `quote.closedNotionalIsEstimate` is true. If
+   `quote.marginChangeIsEstimate` is true, explain that after-hours guard
+   fees can change the margin amount. Wait for an explicit yes.
+   If approval was delayed or the market moved, request a fresh preview
+   before submitting. Ask for confirmation again if the terms or estimates
+   changed. A position can approach liquidation while its close digest
+   stays valid.
+4. **Submit the approved preview.** Keep the same account, endpoint, and
+   arguments. Replace `--dry-run` with `--preview-digest DIGEST` in the CLI,
+   or pass the digest as `preview_digest` to the MCP trade tool. For a
+   market open, pass the preview's `referencePrice` as CLI flag `--price`
+   or MCP argument `reference_price`. For a limit or stop open, keep the
+   original trigger. If the preview changes, get a new confirmation.
+5. **Follow the same intent key.** An `accepted` result means Keeper
+   admitted the request. Use `sai intent wait ADDR --key KEY` against the
+   same endpoint, or call tool `intent_wait` with `key` and `addr`. CLI
+   flag `--wait` submits once and follows the key in the same command.
+   When Keeper confirms placement of a limit or stop order, the outcome
+   is `placed`. Its fill can happen later. After transport errors or
+   timeouts, [reconcile the original key](#unknown-intents) before retrying.
 
-1. **Preview first.** With MCP tools, call the matching `preview_*` tool. In
-   the CLI, run the trade command with `--dry-run`. Show the person the
-   result and the account it names, and wait for an explicit yes.
-2. **Pin the account and the network on both calls.** Each call resolves
-   the active account and the Keeper endpoint by itself. Another terminal or
-   MCP client can switch the account, and a changed setting can point the
-   next command at another network, while the person decides.
-   - CLI: put the same `sai --endpoint URL --as ADDR` on the dry run and on
-     the live command. Read the URL once with `sai config get
-     keeper.endpoint`.
-   - MCP: pass the same `addr` to the `preview_*` and `trade_*` tools. The
-     server fixes its endpoints when it starts; read them from `mcp_info`,
-     and read them again if the client reconnected since the preview.
-   - Name the account and the network (mainnet or Testnet2) when asking for
-     confirmation, and check that the preview's `addr` is the account the
-     person named. Trade IDs are per account and per network: `trade close
-     42` elsewhere closes a different position.
-3. **Show the worst-case fill from the preview.** Two slippage checks apply
-   to a market open confirmed by digest in the CLI or MCP.
-   - At submit, Sai refreshes the price and returns `PRICE_MOVED` if it
-     differs from the confirmed `referencePrice` by more than the
-     slippage. Pass the reference with `--price` in the CLI or
-     `reference_price` in MCP.
-   - At execution, Perp applies the same slippage around the refreshed
-     price carried in the intent.
-   - Together: a long confirmed at 60,000 with 1% slippage passes the quote
-     check at 60,600 and can then fill up to 61,206. The worst case moves
-     the confirmed price by the slippage twice,
-     `reference × (1 + s)²` for a long and `reference × (1 − s)²` for a
-     short.
-   - Before asking for confirmation, give the person the reported
-     `estimates.worstCaseFill` and explain its status.
-   - To keep a confirmed market long under a ceiling `C` from reference
-     `R`, the slippage must satisfy
-     `R × (1 + s)² ≤ C`, so `s ≤ sqrt(C / R) − 1`, rounded down. For a
-     ceiling of 60,600 from 60,000 that is `s ≤ 0.498%`: 0.49% gives a worst
-     case of 60,589.44, while 0.5% already allows 60,601.50. For a short with
-     a floor `F`, use `s ≤ 1 − sqrt(F / R)`.
-   - A limit order is no ceiling either. Its `--price` is a trigger. The
-     contract checks the trigger first and applies the slippage after it, so
-     the worst fill is `trigger × (1 + s)` for a long and
-     `trigger × (1 − s)` for a short. A long limit at 60,600 with 1% slippage
-     can fill up to 61,206. State that number too.
-   - Stop orders use the same slippage bound around the stored trigger.
-     A long stop at 100 with 1% slippage can fill up to 101. If the oracle
-     gaps to 105, the contract rejects a fill outside that bound.
-   - Keeper's full and partial close intents carry no slippage limit.
-4. **Follow the intent to its outcome.** `accepted` means Keeper admitted
-   the intent. Use the CLI command `sai intent wait ADDR --key KEY` or MCP tool
-   `intent_wait` with the same account. Add `--wait` to a live CLI trade
-   to submit once and follow its key in the same command. A limit or stop
-   intent returns `placed` when Keeper confirms placement. Its fill can
-   happen later.
-5. **Never resubmit blindly.** After a timeout, a transport error, or code
-   `OUTCOME_UNKNOWN`, the first request may have gone through. Keep the
-   intent key and check it before anything else.
-6. **Never handle the token.** Do not ask for a session token, read it from a
-   file, or pass it anywhere. The person signs in with `sai auth import` or
-   `sai auth login NAME` in their own terminal.
-7. **Do not switch accounts by yourself.** Use `sai auth use` or tool
-   `auth_use` only when the person asks. Pinning with `--as` or `addr`
-   switches nothing.
-8. **Confirm again when anything changes.** A new price, a new size, or a new
-   account needs a new confirmation. An earlier yes does not carry over.
+### CLI Example
 
-## Unknown Intents
+Preview a BTC market long for the connected account. Replace `KEEPER_URL`
+and `ADDR` with the selected endpoint and account.
 
-The CLI records each intent's identity locally before it submits. A network
-error after submission leaves the outcome unknown.
+```bash
+sai --endpoint KEEPER_URL --as ADDR trade open --market BTC --side long \
+  --type market --amount 2 --leverage 2 --slippage 1 --dry-run
+```
 
-- An unknown intent blocks new trades on that account until it is resolved.
-- Look up a missing key with `sai intent local ADDR` or tool `intent_local`.
-  Then run `sai --json intent wait ADDR --key KEY --timeout 30` or call
-  `intent_wait` with `key` and `addr`. A timeout returns `unknown` with
-  code `OUTCOME_UNKNOWN`. In the CLI this exits 5. Keep checking the same
-  key.
-- The receipt's `requestTxHash` identifies the submission. For a
-  next-oracle fill, cite `execution.block` for the fill. The receipt
-  includes `positionNow` and cumulative `positionFeesUsd` when Keeper has
-  indexed them. Use `fill` for execution-time evidence. Close fills report
-  `fill.realizedPnl` when Keeper has the value. A placed order carries
-  `orderId` when Keeper identifies it.
-- Receipts value USDC at $1. When the corresponding base-unit amounts are
-  available, read the dollar fields
-  `fill.sizeCollateralUsd`, `fill.escrowedCollateralUsd`,
-  `positionNow.collateralUsd`, and `positionNow.openCollateralUsd`.
-- To see what happened on this machine, read the logs: `sai --json logs tail
-  -n 50 --event intent` shows the intent's status changes by `intentKey`,
-  and `--event keeper.request` shows whether the `submit` request was sent
-  and what Keeper answered. [cli.md](cli.md#logs) explains the fields. The
-  logs are evidence, not the outcome: Keeper's record from `intent status`
-  still decides.
-- When Keeper has no record of the key five minutes after submission, the CLI
-  can mark the local intent `absent` and allow trading again. A delayed
-  admission can still appear.
-- An intent marked `not_sent` failed before the request left the machine. It
-  does not block.
-- Tool `trade_open` refuses with `RECENT_OPEN_PENDING` while a recent open is
-  unknown or accepted. Check those intents with `intent_status`. Pass
-  `allow_concurrent_open=true` only when the person confirms they want
-  another open position.
-- `sai doctor` settles unknown intents it can resolve by reading Keeper. It
-  never places or cancels a trade.
+After confirmation, substitute `previewDigest` and `referencePrice` from
+that dry run in the submission.
 
-## CLI Errors and Exit Codes
+```bash
+sai --endpoint KEEPER_URL --as ADDR trade open --market BTC --side long \
+  --type market --amount 2 --leverage 2 --slippage 1 \
+  --preview-digest DIGEST --price REFERENCE_PRICE --wait
+```
 
-Use `sai --json COMMAND`. Failures write a JSON object with an `error`
-containing `code`, `message`, and `retryable`. Check for `hint` and
-`intentKey` as well. If a stream has already emitted rows, its final line
-contains the error. In text mode, read stderr.
+### MCP Example
 
-| Exit | Meaning | What to Do |
-| --- | --- | --- |
-| 0 | Success | Read the result. For trades, follow the intent to its final outcome. |
-| 1 | Other failure | Read the code and message. |
-| 2 | Command usage error | Check the command's `--help`. |
-| 3 | Unsupported install or environment | Follow the installation or terminal instructions in the error. |
-| 4 | Request rejected or never sent | Review the error. A revised trade needs a fresh preview and confirmation. |
-| 5 | Outcome unknown | Keep `intentKey` and run `sai --json intent status ADDR --key KEY` against the original Keeper endpoint. Do not resubmit. |
-| 6 | Signed out or session expired | Ask the person to sign in in their terminal. |
+Pass these arguments to `preview_open`, replacing `ADDR` with the
+selected account.
 
-`retryable: true` means Sai classified the failure as a rejection. Get fresh
-confirmation for a revised trade. An intent wait can return its outcome and
-receipt beside the `error` object. For MCP errors, read the top-level `code`
-and follow the same recovery rules for `NOT_SENT`, `ADMISSION_REJECTED`,
-`OUTCOME_UNKNOWN`, `SIGNED_OUT`, and `SESSION_EXPIRED`.
+```json
+{"addr":"ADDR","market_id":"BTC","side":"long","order_type":"market","amount":"2","leverage":"2","slippage":"1"}
+```
 
-## Digest Confirmation in MCP
+After confirmation, call `trade_open` with the same arguments plus
+`preview_digest` and `reference_price` from the preview. Then call
+`intent_wait` with its returned intent key and the same account.
 
-For confirmation, use an account-bound preview with a `previewDigest`.
-If `preview_open` returns `recovery.action` set to `connect_and_preview`,
-connect an account and preview again. A `trade_*` call must pass the preview
-digest as input `preview_digest`, and a market `trade_open` must also pass the
-preview's `referencePrice` as `reference_price`. The server rebuilds the
-trade and refuses with `PREVIEW_MISMATCH` or `PRICE_MOVED` when the account,
-intent, position quote, or quoted price fails the confirmation check.
-The server refuses submission. Show the replacement preview and ask for
-confirmation if it has a `previewDigest`. If the quote is unavailable,
-follow the result's recovery instructions.
+### Recover From a Changed Preview
 
-For a partial close, ask for confirmation when the preview has a digest.
-It values USDC at $1. When effective leverage is unreadable, the preview
-uses stored leverage for the estimate and omits the digest. Request a
-fresh preview after effective leverage is readable.
+`PREVIEW_MISMATCH` and `PRICE_MOVED` stop submission. Discard the old
+digest. If the error provides a replacement `preview` with a digest,
+show it and obtain confirmation again. For `PREVIEW_MISMATCH`, this is
+`quoteStatus: "available"` with `recovery.action: "confirm_preview"`.
+An unavailable quote uses `request_preview`. Address the cause and request a
+fresh preview if it still makes sense to trade.
 
-`PRICE_MOVED` is the quote check from rule 3. Passing it does not cap the
-fill at the confirmed price plus the slippage.
+## What the Preview Digest Binds
 
-The partial-close digest covers the close percentage, starting collateral,
-reduction amount, and leverage inputs, including the applicable after-hours
-cap. A change to those inputs requires a fresh preview and confirmation.
-[mcp.md](mcp.md#preview-confirm-then-trade) lists what each digest covers.
+Sai rebuilds the trade at submission and verifies the preview digest.
+It binds the account and intent, the verified chain and contract route
+when applicable, and the confirmed reference price for a market open.
+
+For position changes, Sai also binds the applicable quote inputs. A partial
+close binds the close percentage, starting collateral, reduction amount,
+and leverage inputs, including the after-hours cap. A change to USD
+estimate availability or estimate status can require confirmation again.
+A tick in the collateral/USD price can update the USD estimate without
+changing the digest. A margin change binds the margin quote, including
+starting collateral, stored leverage, and the effective leverage inputs.
+Leverage changes also bind the starting collateral when applicable.
+
+## Show the Fill Bound
+
+A confirmed market open applies the slippage percentage twice.
+
+1. At submit, Sai refreshes the price. A move beyond the allowed slippage
+   from the confirmed reference returns `PRICE_MOVED`.
+2. At execution, Perp applies slippage around the refreshed price carried
+   in the intent as `intentPrice`.
+
+Show the preview's `estimates.worstCaseFill`. With reference `R` and
+slippage fraction `s`, the worst fill is `R × (1 + s)²` for a long and
+`R × (1 − s)²` for a short. A long confirmed at 60,000 with 1% slippage
+can pass the quote check at 60,600 and fill at 61,206. For a ceiling
+`C`, round `s ≤ sqrt(C / R) − 1` down. For a floor `F` on a short, use
+`s ≤ 1 − sqrt(F / R)`.
+
+For limit and stop opens, Perp checks the stored trigger and then applies
+slippage around it once. A long with a trigger of 100 and 1% slippage can
+fill up to 101. A stop can miss its fill when the oracle gaps past that
+bound. Full and partial close intents carry no slippage limit.
 
 ## Reading the Estimates
 
-CLI dry runs and MCP previews return the `estimates` object. In the CLI,
-both the indented output and `--json` include these fields.
+CLI dry runs and MCP previews return the `estimates` object.
 
 | Field | Inputs and precision |
 | --- | --- |
@@ -193,129 +158,94 @@ group's freshness limit produces `would_be_rejected` for immediate
 settlement. Queued closes and position changes use a fresh oracle update,
 so a stale tick leaves their estimates unavailable and does not block them.
 When Sai cannot verify the market oracle for an immediate change, the
-preview omits the digest and a confirmed submission is refused. A
-submission without a digest still goes through, and Perp checks the price
-at execution. Otherwise a partial close
-can draw on remaining collateral and exceed the leverage cap. Its
-resulting liquidation price stays unavailable until settlement.
+preview omits the digest. For a partial close that draws on remaining
+collateral and exceeds the leverage cap, the resulting liquidation price
+stays unavailable until settlement.
 
-MCP binds the existing intent, reference price, and position quote. The
-`estimates` object is informational. If its figures affect the person's
+The `estimates` object is informational. If its figures affect the person's
 decision, refresh the preview and confirm the updated figures.
 
-## CLI Trade Commands
+## Position Changes and Cancellations
 
-Each command's `--help` lists its parameters. These open previews need no
-session and send no intent. Add `--as ADDR` when previewing for a connected
-account.
+Use each command's `--help` for its arguments. Preview position changes
+for the account and trade ID you will submit.
 
-```bash
-sai --json trade open --market 0 --side long \
-  --type market --amount 2 --leverage 2 --slippage 1 --dry-run
-sai --json trade open --market 0 --side long \
-  --type limit --amount 2 --leverage 2 --price 60000 --slippage 1 --dry-run
-```
+- **Partial close.** `trade partial-close ID --percent PERCENT` reads the
+  live Perp position. The quote values USDC at $1. When effective leverage
+  is unavailable, Sai uses stored leverage for the estimate and omits the
+  digest. Keeper sends the collateral delta to Perp. The executed notional
+  can differ as position state and price change. The after-hours guard can
+  reduce the position before the requested slice settles.
+- **Margin and leverage.** `trade margin ID --direction add|remove --amount USDC`
+  quotes a target leverage from live state and the applicable after-hours cap.
+  Perp determines the actual margin movement at execution. For a margin
+  add, `--max-collateral-usd` caps the quoted total collateral by reducing
+  the quoted add as needed. Keep the same cap on submission. Use
+  `trade leverage ID --leverage VALUE` to choose the target leverage directly.
+- **Close and cancel.** Use CLI command `trade cancel ID` or pass
+  `cancel_order: true` to both MCP tools `preview_close` and `trade_close`.
+  Sai checks that the order is pending. If the order fills after that
+  check, Perp can close the filled position at market.
 
-For position previews, substitute the connected account and a trade ID
-from that account. Keep `--dry-run` while reviewing.
+### Direct CLI Submission Reference
 
-```bash
-sai --as 0xYOUR_ADDR --json trade partial-close 42 --percent 50 --dry-run
-sai --as 0xYOUR_ADDR --json trade tpsl 42 --take-profit 70000 --dry-run
-sai --as 0xYOUR_ADDR --json trade leverage 42 --leverage 5 --dry-run
-sai --as 0xYOUR_ADDR --json trade margin 42 --direction add --amount 5 \
-  --dry-run
-sai --as 0xYOUR_ADDR --json trade close 42 --dry-run
-sai --as 0xYOUR_ADDR --json trade cancel 43 --dry-run
-sai --json intent local 0xYOUR_ADDR
-sai --json intent wait 0xYOUR_ADDR --key INTENT_KEY --timeout 30
-```
+The CLI also accepts trade submissions without a digest. In that form,
+a partial close computes the collateral reduction from the position at
+submit. A margin change computes the target leverage at submit. Perp
+checks execution-time prices for immediate changes. Agents use the
+confirmed-digest workflow above for live submissions.
 
-Leverage and margin dry runs show collateral before and after in USDC and USD.
-For a margin add, pass `--max-collateral-usd 5` with `--amount 1` to reduce
-the quoted add as needed to stay within $5 of estimated total collateral.
-Pass the same cap on submission. Perp settles the target leverage and can
-produce a different collateral amount if the position or oracle price moves.
+## Unknown Intents
 
-`--as ADDR` needs `ADDR` to be a connected account (`sai auth list`). Trade
-output names the account in field `addr`. Add the same `--endpoint URL` to
-both calls, as rule 2 says; the examples leave it out to stay short.
+Sai records an intent's identity before sending it. If the request times
+out or the connection fails, look up a missing key with `sai intent local ADDR`
+or tool `intent_local`. On `OUTCOME_UNKNOWN`, keep checking the same key and
+account against the original Keeper endpoint.
 
-### Confirm a CLI Trade
+- A local unknown intent can block new trades on the account. An intent
+  marked `not_sent` failed before the request left the machine and does
+  not block. When Keeper has no record of the key five minutes after
+  submission, Sai can mark it `absent` and allow trading again. A delayed
+  admission can still appear.
+- Keeper can confirm success before trade history is indexed. Treat that
+  as a confirmed outcome and check the same key later for additional
+  receipt fields. See the [Keeper outcome mapping](https://github.com/SaiDotFun/open-sai/blob/main/docs/intent-outcomes.md).
+- The receipt's `requestTxHash` identifies the submission. For a next-oracle
+  fill, cite `execution.block` and the `fill` object. Close fills can include
+  `fill.realizedPnl`. Sai adds `positionNow` and cumulative `positionFeesUsd`
+  when they are available. A placed order can include `orderId`. Receipts
+  value USDC at $1 and add USD fields when the base-unit amounts are available.
+- Tool `trade_open` can return `RECENT_OPEN_PENDING` while a recent open
+  is unknown or accepted. Check it with `intent_status`. Set
+  `allow_concurrent_open` only when the person confirms another open.
+- Read local events with `sai logs tail --event intent` or
+  `sai logs tail --event keeper.request`. Use Keeper's intent record
+  to determine the outcome. `sai doctor` can resolve some unknown intents
+  by reading Keeper. See [Logs](cli.md#logs) for event fields.
 
-After the person confirms the JSON dry run, repeat the same command with
-`--preview-digest DIGEST` in place of `--dry-run`, using the preview's
-`previewDigest`. For a market open, also pass the preview's
-`referencePrice` as `--price`. Keep the same account, Keeper endpoint,
-and trade arguments.
+## CLI Errors and Exit Codes
 
-```bash
-sai --endpoint KEEPER_URL --as ADDR --json trade open --market 0 --side long \
-  --type market --amount 2 --leverage 2 --slippage 1 --dry-run
-sai --endpoint KEEPER_URL --as ADDR --json trade open --market 0 --side long \
-  --type market --amount 2 --leverage 2 --slippage 1 \
-  --preview-digest DIGEST --price REFERENCE_PRICE
-```
+Finite JSON commands report errors on stdout in an `error` object. Check
+`code`, `message`, `retryable`, `hint`, and `intentKey` when present.
+A live intent wait, including a live trade with `--wait`, can write its
+JSON recovery record to stderr if stdout closes early or an interrupt
+prevents the write. Read both streams for the record with the intent key
+and outcome. Live watches keep JSON lines on stdout and write a terminal
+error to stderr before exiting nonzero. See
+[Native CLI Output](https://github.com/SaiDotFun/open-sai/blob/main/docs/cli-output.md)
+for formats and exit codes.
 
-Copy `DIGEST` and `REFERENCE_PRICE` from the dry run after approval.
-If the dry run omits `previewDigest`, or submission returns
-`PREVIEW_MISMATCH` or `PRICE_MOVED`, obtain a fresh, confirmable dry run
-and get confirmation again before submitting.
+Exit 4 indicates rejection or a request that was never sent. A revised
+trade needs a fresh preview and confirmation. Exit 5 means the outcome is
+unknown. Check the same key before retrying. Exit 6 requires sign-in.
+For MCP failures, read the top-level `code` and follow the same recovery
+for `NOT_SENT`, `ADMISSION_REJECTED`, `OUTCOME_UNKNOWN`, `SIGNED_OUT`,
+and `SESSION_EXPIRED`.
 
-- **Limit and stop opens.** Keep the trigger `--price` from the dry run
-  and show the fill bound from rule 3.
-- **Partial close** takes a percentage. Without a digest, the CLI computes
-  the reduction from the position at submit. If the person saw "close 50%,
-  about 50 USDC" and the position doubles before submit, the live command
-  closes 100 USDC. Ask the person to approve the percentage of whatever the
-  position is at submit. For a quoted slice, show the person the collateral
-  reduction, `collateral.beforeUsd` and `collateral.afterUsd`, and the
-  quoted notional, then submit with the confirmed digest. If
-  `quote.closedNotionalIsEstimate` is true, say the notional is an estimate.
-  Keeper sends the collateral delta to Perp. Perp applies the position
-  state and market price at execution, so the executed notional can differ
-  from the confirmed quote. The after-hours risk guard can also reduce the
-  position before Perp closes the requested slice.
-- **Margin** takes an amount, `--direction add|remove --amount USDC`, and
-  computes the target from the effective leverage Perp will use, including
-  any applicable after-hours cap. Adding 25 USDC to 100 USDC of collateral
-  at 5x previews a target of 4x. If the collateral doubles before submit,
-  the same command without a digest sends about 4.44x. When submitting
-  without a digest, ask the person to approve the amount and explain that
-  the CLI computes the target leverage at submit. To send a target the
-  person chose directly, use `trade leverage ID --leverage VALUE`.
-  If `quote.marginChangeIsEstimate` is true,
-  tell the person the after-hours guard can deduct fees before Perp applies
-  the target leverage. Perp determines the direction from effective leverage
-  at execution.
+## Session Handling
 
-In every case, run the dry run again right before submitting if the person
-took a while to answer, and ask again when it differs.
-
-What each command checks:
-
-- **Market open.** The CLI refreshes the market price before admission and
-  includes the reference price in the accepted response. A dry run can
-  show a reference price and still reports that submit must refresh it.
-- **Partial close.** It reads the live position from the Perp contract, in
-  dry-run mode too, and refuses while Keeper's index lags the contract.
-- **Margin.** It quotes from live contract state, in dry-run mode too, and
-  submits a target leverage, not an amount cap. The margin that moves can
-  differ from the quote if the position changes before execution. If the
-  index and the contract disagree, the CLI refuses and submits nothing. Wait
-  and retry.
-- **Close and cancel.** `trade close ID` closes an open position. To cancel a
-  pending limit or stop order, use `trade cancel ID`. The alias is
-  `trade close ID --cancel-order`. The CLI checks that the
-  order is pending before preview and submit. If it fills after the check,
-  Perp can close the filled position at market.
-
-An executed trade stays pending locally until the CLI sees matching indexed
-trade history.
-
-## What the Session Can Do
-
-The session token authorizes every trade kind on the funds deposited in the
-person's Sai account. It cannot withdraw. Keeper cannot revoke it, and it
-lasts as long as Keeper issues it, 30 days in production. Tell the person
-this when they ask what connecting an agent allows.
+Keep the session token out of the chat, files you inspect, and command
+arguments. The person runs the account-bound `sai auth import` command or
+`sai auth login NAME` in their own terminal. See
+[Connect an Account](cli.md#connect-an-account) for the import command,
+session permissions, and renewal.

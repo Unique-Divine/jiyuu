@@ -115,8 +115,6 @@ void cbm_graph_mem_drop_idle(void);
 /* The clock idle eviction reads; NULL restores cbm_now_ms. Tests move time
  * instead of waiting for it. */
 void cbm_graph_mem_set_clock_for_testing(uint64_t (*now_ms)(void));
-/* Pin cbm_graph_mem_cached_bytes to `bytes`; 0 restores the live reading. */
-void cbm_graph_mem_set_cached_bytes_for_testing(size_t bytes);
 #endif
 
 #endif /* CBM_GRAPH_MEM_H */

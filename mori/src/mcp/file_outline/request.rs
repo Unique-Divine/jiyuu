@@ -1,5 +1,6 @@
 //! MCP request and response policy for get_file_outline.
 
+use crate::store_api;
 use std::borrow::Cow;
 use std::ffi::{CStr, CString, c_char, c_int, c_longlong, c_void};
 use std::{panic, ptr, slice};
@@ -8,7 +9,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
-use super::{CANCELLED, Cancel, OK, OutlineRow, SCAN_LIMIT};
+use super::{CANCELLED, OK, OutlineRow, SCAN_LIMIT};
 use crate::ffi_output::{self, c_str};
 use crate::project_response::encode_text;
 use crate::snippet_window::response::{
@@ -207,7 +208,7 @@ impl Rows {
 impl Drop for Rows {
     fn drop(&mut self) {
         // SAFETY: The destructor accepts NULL or the page returned by the store.
-        unsafe { cbm_store_free_file_outline(self.data, self.count) };
+        unsafe { store_api::free_file_outline(self.data, self.count) };
     }
 }
 
@@ -313,14 +314,13 @@ impl OutlineRow {
 // Mirrors cbm_sb_t. All growth and escaping use the shared compact emitter.
 #[repr(C)]
 #[derive(Default)]
-struct TreeBuffer {
-    data: *mut c_char,
+pub(crate) struct TreeBuffer {
+    pub(crate) data: *mut c_char,
     len: usize,
     cap: usize,
-    oom: bool,
+    pub(crate) oom: bool,
 }
 
-// Keep in sync with the file-outline ABI assertions in mcp.c.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
@@ -332,6 +332,22 @@ const _: () = {
     assert!(offset_of!(TreeBuffer, cap) == 16);
     assert!(offset_of!(TreeBuffer, oom) == 24);
 };
+
+impl TreeBuffer {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        if self.data.is_null() {
+            return &[];
+        }
+        // SAFETY: The emitter wrote `len` bytes into the live allocation.
+        unsafe { slice::from_raw_parts(self.data.cast(), self.len) }
+    }
+
+    /// The text so far, or `None` when memory ran out.
+    pub(crate) fn text(&self) -> Option<&CStr> {
+        // SAFETY: The emitter terminates the text after every append.
+        (!self.oom).then(|| unsafe { optional_text(self.data) }.unwrap_or(c""))
+    }
+}
 
 impl Drop for TreeBuffer {
     fn drop(&mut self) {
@@ -536,7 +552,7 @@ fn run(
             return Ok(error);
         }
         ffi_output::written(labels.as_ptr(), labels.len());
-        let status = cbm_store_get_file_outline(
+        let status = store_api::get_file_outline(
             store,
             project.0,
             c_str(&request.path),
@@ -544,7 +560,7 @@ fn run(
             labels.len() as c_int,
             request.limit,
             request.offset,
-            cbm_mcp_read_request_cancelled,
+            Some(cbm_mcp_read_request_cancelled),
             server,
             &mut rows.data,
             &mut rows.count,
@@ -582,7 +598,7 @@ fn run(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_mcp_get_file_outline(
+pub(crate) unsafe extern "C" fn cbm_rust_mcp_get_file_outline(
     server: *mut c_void,
     arguments: *const c_char,
 ) -> *mut c_char {
@@ -619,21 +635,6 @@ unsafe extern "C" {
         context: *mut c_void,
     );
     fn cbm_result_free(block: *mut c_void);
-    fn cbm_store_get_file_outline(
-        store: *mut c_void,
-        project: *const c_char,
-        path: *const c_char,
-        labels: *const *const c_char,
-        label_count: c_int,
-        limit: c_int,
-        offset: c_int,
-        cancel: Cancel,
-        context: *mut c_void,
-        rows: *mut *mut OutlineRow,
-        count: *mut c_int,
-        total: *mut c_int,
-    ) -> c_int;
-    fn cbm_store_free_file_outline(rows: *mut OutlineRow, count: c_int);
     fn cbm_sb_free(tree: *mut TreeBuffer);
     fn cbm_tree_scalar_str(
         tree: *mut TreeBuffer,

@@ -16,10 +16,10 @@ struct ChangedFile {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct ChangedHunk {
-    path: [u8; PATH_SIZE],
-    start_line: c_int,
-    end_line: c_int,
+pub(crate) struct ChangedHunk {
+    pub(crate) path: [u8; PATH_SIZE],
+    pub(crate) start_line: c_int,
+    pub(crate) end_line: c_int,
 }
 
 pub(super) fn is_trackable_file(path: &[u8]) -> bool {
@@ -92,7 +92,9 @@ fn name_status(line: &[u8]) -> Option<ChangedFile> {
     })
 }
 
-fn hunks(mut remaining: &[u8]) -> impl Iterator<Item = ChangedHunk> + '_ {
+pub(crate) fn hunks(
+    mut remaining: &[u8],
+) -> impl Iterator<Item = ChangedHunk> + '_ {
     let mut current_file = &[][..];
     std::iter::from_fn(move || {
         while !remaining.is_empty() {

@@ -2,22 +2,24 @@
 # Activation-refusal diagnostics must never point at evidence they do not show.
 #
 # #1416 and #1537 both landed because a refusal printed generic text and told
-# the reader to "check the errors above" when nothing was above. The fix was
-# cli_activation_diagnostic(): it appends the transaction refusal note, or
-# cbm_daemon_ipc_validation_detail(), so the message names the check that
-# actually refused.
+# the reader to "check the errors above" when nothing was above. The fix:
+# every refusal goes through one function that adds the transaction refusal
+# note, or cbm_daemon_ipc_validation_detail(), so the message names the check
+# that refused.
 #
 # #1856 showed the fix was incomplete in the way that matters: the property was
 # repaired on the paths that had tests and left broken on a sibling call site
-# that had none. cli_activation_production_context_init() -- the emitter that
-# validates the cache, rendezvous and log directories, i.e. the one MOST likely
-# to hold a useful detail -- printed the constant bare. A reporter with a full
-# ProcMon trace still could not tell which check refused, because the binary
-# discarded the answer before printing.
+# that had none. That emitter validates the cache, rendezvous and log
+# directories, so it was the one MOST likely to hold a useful detail, and it
+# printed the constant bare. A reporter with a full ProcMon trace still could
+# not tell which check refused, because the binary discarded the answer before
+# printing.
 #
-# So the guard here is the CLASS, not the one call site: every emitter of the
-# refusal constants goes through the attributing helper. A future emitter that
-# bypasses it fails this test instead of reaching a reporter.
+# So the guard here is the CLASS, not the one call site: the refusal text has
+# one builder (Diagnostic::message in src/cli/install/activation.rs) and one
+# caller (visible_diagnostic in activation_native.rs), which passes both
+# details. A future emitter that bypasses it fails this test instead of
+# reaching a reporter.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -38,44 +40,51 @@ def require(condition: bool, message: str) -> None:
         failures.append(message)
 
 
-cli = (root / "src" / "cli" / "cli.c").read_text(encoding="utf-8")
+install = root / "src" / "cli" / "install"
+core = (install / "activation.rs").read_text(encoding="utf-8")
+native = (install / "activation_native.rs").read_text(encoding="utf-8")
 
-# 1. Every call that passes a refusal constant to a diagnostic sink must use the
-#    attributing helper. cli_activation_production_diagnostic is the raw sink --
-#    legitimate as an ops->visible_diagnostic member (it receives the ALREADY
-#    attributed string), never as a direct emitter of the constant.
-ATTRIBUTING = "cli_activation_diagnostic"
-CONSTANTS = ("CLI_ACTIVATION_REFUSED_MESSAGE", "CLI_ACTIVATION_BUSY_MESSAGE")
-
-for call in re.finditer(r"(\w*diagnostic)\s*\(([^;]*?)\)\s*;", cli, re.S):
-    callee, arguments = call.group(1), call.group(2)
-    if not any(constant in arguments for constant in CONSTANTS):
-        continue
-    if callee == ATTRIBUTING:
-        continue
-    line = cli.count("\n", 0, call.start()) + 1
-    require(
-        False,
-        f"src/cli/cli.c:{line}: {callee}() emits a refusal constant directly. "
-        f"Route it through {ATTRIBUTING}() so the message names the check that "
-        "refused instead of pointing at errors that were never printed (#1856)",
-    )
-
-# 2. The helper must still be the one that appends both attribution channels --
-#    deleting either turns the message back into a dead end.
-helper = re.search(
-    r"static void cli_activation_diagnostic\((?:.|\n)*?\n\}\n", cli
+# 1. The refusal text is built in one place and rendered by one caller. A
+#    second `.message(` call, or the text written out anywhere else, is an
+#    emitter that can drop the detail.
+REFUSALS = (
+    "activation could not reserve exclusive access",
+    "active CBM sessions and operations could not be stopped safely",
 )
-require(helper is not None, "cli_activation_diagnostic() not found in src/cli/cli.c")
+for source in sorted(install.rglob("*.rs")):
+    if source.name.endswith("_test.rs") or source.name == "activation_fake.rs":
+        continue
+    text = source.read_text(encoding="utf-8")
+    relative = source.relative_to(root)
+    calls = len(re.findall(r"\.message\(", text))
+    require(
+        calls == (1 if source.name == "activation_native.rs" else 0),
+        f"{relative}: {calls} Diagnostic::message() call(s). Only "
+        "visible_diagnostic() in activation_native.rs may render a refusal, "
+        "so the message names the check that refused instead of pointing at "
+        "errors that were never printed (#1856)",
+    )
+    if source.name != "activation.rs":
+        for refusal in REFUSALS:
+            require(
+                refusal not in text,
+                f"{relative}: holds refusal text outside Diagnostic::message() (#1856)",
+            )
+
+# 2. That caller must still pass both attribution channels -- deleting either
+#    turns the message back into a dead end.
+helper = re.search(r"fn visible_diagnostic\((?:.|\n)*?\n\}\n", native)
+require(helper is not None, "visible_diagnostic() not found in activation_native.rs")
 body = helper.group(0) if helper else ""
 require(
-    "cbm_activation_transaction_refusal_note()" in body,
-    "cli_activation_diagnostic() must append the transaction refusal note (#1416)",
+    "activation_transaction::refusal_note()" in body,
+    "visible_diagnostic() must pass the transaction refusal note (#1416)",
 )
 require(
     "cbm_daemon_ipc_validation_detail()" in body,
-    "cli_activation_diagnostic() must append the daemon validation detail (#1537)",
+    "visible_diagnostic() must pass the daemon validation detail (#1537)",
 )
+require(".message(&note, &detail)" in body, "visible_diagnostic() must render both details")
 
 # 3. The remedy must be one that works. `icacls /remove:g` silently does nothing
 #    to an INHERITED ACE -- and the stock C:\ grant for Authenticated Users
@@ -83,7 +92,7 @@ require(
 #    #1856 was reported against. Advice that cannot fix the reported case is
 #    worse than none: the command succeeds and the refusal persists.
 require(
-    "/inheritance:r" in body,
+    "/inheritance:r" in core,
     "the refusal remedy must name icacls /inheritance:r for an inherited grant "
     "-- /remove:g cannot remove one, so the advice fails on the stock C:\\ ACE "
     "that #1856 reported",

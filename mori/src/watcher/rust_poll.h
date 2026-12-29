@@ -34,6 +34,7 @@ void cbm_rust_watcher_free(cbm_rust_watcher_state_t *state);
 bool cbm_rust_watcher_poll(const cbm_rust_watcher_state_t *state, cbm_watcher_poll_host_t *host,
                            int64_t cycle_ns);
 void cbm_rust_watcher_touch(const cbm_rust_watcher_state_t *state);
+void cbm_rust_watcher_indexed(const cbm_rust_watcher_state_t *state);
 int cbm_rust_watcher_failures(const cbm_rust_watcher_state_t *state);
 int64_t cbm_rust_watcher_next_poll_ns(const cbm_rust_watcher_state_t *state);
 int cbm_rust_watcher_dirty_sigs(const cbm_rust_watcher_state_t *state, uint64_t *last,

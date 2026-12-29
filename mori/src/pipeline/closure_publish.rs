@@ -27,6 +27,13 @@ struct Ops {
     resource_limit: c_int,
     before_manifest: Option<unsafe extern "C" fn()>,
     cancelled: unsafe extern "C" fn(*mut Pipeline) -> bool,
+    settle: unsafe extern "C" fn(
+        *const ClosurePublish,
+        *const FileHash,
+        c_int,
+        *mut *mut FileHash,
+        *mut c_int,
+    ) -> bool,
     replace_surfaces:
         unsafe extern "C" fn(*const ClosurePublish, *mut Store) -> bool,
     refresh_project:
@@ -46,12 +53,6 @@ unsafe extern "C" {
         out: *mut *mut FileHash,
         count: *mut c_int,
     ) -> c_int;
-    fn cbm_pipeline_semantic_manifests_equal(
-        baseline: *const FileHash,
-        baseline_count: c_int,
-        fresh: *const FileHash,
-        fresh_count: c_int,
-    ) -> bool;
     fn cbm_store_close(store: *mut c_void);
     fn cbm_log(level: c_int, message: *const c_char, ...);
 }
@@ -100,11 +101,12 @@ unsafe extern "C" fn mori_closure_publish(
             &mut fresh.count,
         );
         if rc != 0
-            || !cbm_pipeline_semantic_manifests_equal(
+            || !(ops.settle)(
+                run,
                 baseline,
                 baseline_count,
-                fresh.rows,
-                fresh.count,
+                &mut fresh.rows,
+                &mut fresh.count,
             )
         {
             const LOG_WARN: c_int = 2; // CBM_LOG_WARN

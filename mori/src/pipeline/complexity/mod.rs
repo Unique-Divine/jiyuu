@@ -221,7 +221,7 @@ fn local_depth(props: &[u8]) -> i32 {
                 } else {
                     c_long::MAX
                 }
-            }) as i32
+            }) as std::ffi::c_int
         })
 }
 

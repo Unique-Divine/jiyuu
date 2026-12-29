@@ -1,3 +1,8 @@
+import { chmodSync } from "node:fs"
+import pkg from "../package.json" with { type: "json" }
+const version = pkg.version
+import { isNewer } from "./jiyuuMcpInfo.js"
+import { CLIENT_VERSION_HEADER } from "./service-paths.js"
 import { randomUUID } from "node:crypto"
 import type { Server as HttpServer } from "node:http"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -50,6 +55,9 @@ interface HttpOptions {
   host?: string
   isReady?: () => boolean
   idleTimeoutMs?: number
+  socket?: string
+  privateOnly?: boolean
+  lifecycle?: { active: () => number; shutdown: () => void }
 }
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000
@@ -78,6 +86,9 @@ export class StreamableHttpTransport implements MCPTransport {
   private httpServer: HttpServer | null = null
   private idleTimer: ReturnType<typeof setInterval> | null = null
   private stopping = false
+  draining = false
+  private drainTimedOut = false
+  private socketServer: HttpServer | null = null
 
   constructor(private readonly options: HttpOptions = {}) {}
 
@@ -108,18 +119,67 @@ export class StreamableHttpTransport implements MCPTransport {
     app.use(rejectInvalidBody)
     app.all("/mcp", (req, res) => this.handleRequest(createServer, req, res))
 
-    const warning = nonLoopbackWarning(host)
-    if (warning) error(warning)
-    const listener = app.listen(port, host)
-    this.httpServer = listener
-    await new Promise<void>((resolve, reject) => {
+    const wait = (listener: HttpServer) => new Promise<void>((resolve, reject) => {
       listener.once("error", reject)
       listener.once("listening", () => {
         listener.off("error", reject)
         resolve()
       })
     })
-    info(`MCP Server listening on ${host}:${port}`)
+    if (this.options.socket) {
+      const privateApp = express()
+      privateApp.use((req, res, next) => {
+        if (req.headers.host !== "localhost" || req.headers.origin) { res.sendStatus(403); return }
+        next()
+      })
+      privateApp.get("/health", (_req, res) => {
+        if (this.options.lifecycle?.active() === 0) this.drainTimedOut = false
+        res.json({
+          version, pid: process.pid, ready: !!isReady?.(), draining: this.draining,
+          drainTimedOut: this.drainTimedOut, invocationId: process.env.INVOCATION_ID,
+        })
+      })
+      privateApp.post("/drain", (req, res) => {
+        const candidate = req.get(CLIENT_VERSION_HEADER)
+        if (!candidate || !isNewer(candidate, version) || this.draining || !this.options.lifecycle) {
+          res.sendStatus(409)
+          return
+        }
+        this.draining = true
+        this.drainTimedOut = false
+        res.sendStatus(202)
+        const deadline = Date.now() + 30_000
+        const timer = setInterval(() => {
+          if (this.options.lifecycle!.active() === 0) {
+            clearInterval(timer)
+            this.options.lifecycle!.shutdown()
+          } else if (Date.now() >= deadline) {
+            clearInterval(timer)
+            this.draining = false
+            this.drainTimedOut = true
+          }
+        }, 40)
+        timer.unref()
+      })
+      privateApp.use(express.json())
+      privateApp.use(rejectInvalidBody)
+      privateApp.all("/mcp", (req, res) => this.handleRequest(createServer, req, res))
+      const mask = process.umask(0o177)
+      try {
+        this.socketServer = privateApp.listen(this.options.socket)
+        await wait(this.socketServer)
+        chmodSync(this.options.socket, 0o600)
+      } finally {
+        process.umask(mask)
+      }
+    }
+    if (!this.options.privateOnly) {
+      const warning = nonLoopbackWarning(host)
+      if (warning) error(warning)
+      this.httpServer = app.listen(port, host)
+      await wait(this.httpServer)
+      info(`MCP Server listening on ${host}:${port}`)
+    }
     this.idleTimer = setInterval(
       () => {
         const cutoff = Date.now() - idleTimeoutMs
@@ -139,7 +199,7 @@ export class StreamableHttpTransport implements MCPTransport {
     req: Request,
     res: Response,
   ): Promise<void> {
-    if (this.stopping) {
+    if (this.stopping || (this.draining && req.method === "POST")) {
       rpcError(res, 503, "Server is shutting down")
       return
     }
@@ -244,6 +304,8 @@ export class StreamableHttpTransport implements MCPTransport {
       [...this.transports].map((transport) => this.closeTransport(transport)),
     )
     listener?.closeAllConnections()
+    this.socketServer?.closeAllConnections()
+    this.socketServer?.close()
     await closed
   }
 }

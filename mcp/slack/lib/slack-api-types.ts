@@ -6,6 +6,9 @@ export function isSlackTimestamp(value: unknown): value is SlackTimestamp {
 }
 
 export const SLACK_CONVERSATION_ID_PATTERN = /^[CDG][A-Z0-9]{8,}$/;
+export const SLACK_FILE_ID_PATTERN = /^F[A-Z0-9]+$/;
+export const MAX_MESSAGE_FILES = 10;
+export const MAX_UPLOAD_MIB = 32;
 
 export function isSlackConversationId(value: unknown): value is SlackConversationId {
   return typeof value === "string" && SLACK_CONVERSATION_ID_PATTERN.test(value);
@@ -78,7 +81,8 @@ type Empty = Record<never, never>;
 type ActivityRef = { type: string; key: string; feed_ts: string; ts?: string };
 type ChatTarget = { channel: string; ts: string };
 type UpdateMessage = ChatTarget & {
-  text: string;
+  text?: string;
+  file_ids?: string[];
   parse?: "none" | "full" | "client";
   link_names?: boolean;
   blocks?: unknown[];
@@ -96,9 +100,16 @@ interface SlackMethods {
   "search.messages": [{ query: string; count?: number; sort?: "score" | "timestamp"; sort_dir?: "asc" | "desc"; page?: number }, { messages?: { matches?: SlackMessage[]; total?: number } }];
   "users.info": [{ user: string }, { user: SlackUser }];
   "users.list": [{ limit?: number; cursor?: string }, CursorPage & { members?: SlackUser[] }];
-  "chat.postMessage": [{ channel: string; text: string; thread_ts?: string; parse?: "none" | "full" | "client"; unfurl_links?: boolean; unfurl_media?: boolean }, { channel?: string; ts?: string; message?: SlackMessage }];
+  "chat.postMessage": [{ channel: string; text: string; thread_ts?: string; file_ids?: string[]; parse?: "none" | "full" | "client"; unfurl_links?: boolean; unfurl_media?: boolean }, { channel?: string; ts?: string; message?: SlackMessage }];
   "chat.delete": [ChatTarget, Empty];
   "chat.update": [UpdateMessage, { channel?: string; ts?: string; text?: string; message?: SlackMessage }];
+  "files.getUploadURLExternal": [{ filename: string; length: number; alt_txt?: string }, { upload_url: string; file_id: string }];
+  "files.completeUploadExternal": [{
+    files: { id: string; title?: string }[];
+    channel_id?: string;
+    thread_ts?: string;
+    initial_comment?: string;
+  }, { files: { id: string; title?: string }[] }];
   "reactions.add": [{ channel: string; name: string; timestamp: string }, Empty];
   "reactions.remove": [{ channel: string; name: string; timestamp: string }, Empty];
   "activity.feed": [{ limit: number; types: string; mode: "chrono_v1"; is_activity_inbox: true; archive_only: boolean; unread_only: boolean; cursor?: string }, CursorPage & { items?: unknown[] }];
@@ -145,6 +156,14 @@ export function decodeSlackSuccess<M extends SlackMethod>(
 ): SlackSuccess<M> {
   let valid = true;
   switch (method) {
+    case "files.getUploadURLExternal":
+      valid = typeof value.upload_url === "string" &&
+        typeof value.file_id === "string" && SLACK_FILE_ID_PATTERN.test(value.file_id);
+      break;
+    case "files.completeUploadExternal":
+      valid = Array.isArray(value.files) && value.files.every(file => isSlackObject(file) &&
+        typeof file.id === "string" && SLACK_FILE_ID_PATTERN.test(file.id) && optionalType(file, "title", "string"));
+      break;
     case "conversations.history":
     case "conversations.replies":
       valid = optionalArray(value.messages, isSlackMessage) &&
