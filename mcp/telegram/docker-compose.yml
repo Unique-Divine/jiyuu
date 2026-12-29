@@ -1,20 +1,31 @@
-version: '3.8'
+name: telegram-mcp
 
 services:
-  telegram-mcp:
-    build:
-      context: .
-      dockerfile: Dockerfile
+  telegram:
+    build: .
     container_name: telegram-mcp
-    # Load environment variables from a .env file in the same directory
+    # Settings from .env.example. The login does not belong there.
     env_file:
-      - .env
-    # Keep stdin open and allocate a pseudo-TTY, crucial for stdio MCP servers
-    stdin_open: true
-    tty: true
-    # Optional: Uncomment the following lines to mount a local directory
-    # for persisting the Telegram session file if NOT using TELEGRAM_SESSION_STRING.
-    # Replace './telegram_sessions' with your desired host path.
-    # volumes:
-    #   - ./telegram_sessions:/app
+      - path: .env
+        required: false
+    environment:
+      # Error messages tell the user to run this command.
+      TELEGRAM_MCP_COMMAND: docker exec -it telegram-mcp telegram-mcp
+    # Only the encrypted login is shared. The socket and the locks stay in the
+    # container, because a process ID means nothing in another one.
+    volumes:
+      - login:/home/telegram/.boku/telegram-mcp/secrets
+    init: true
     restart: unless-stopped
+    # The daemon gives running calls 30 seconds, then its connections 10.
+    stop_grace_period: 50s
+    healthcheck:
+      # Never use --doctor here. It can contact Telegram.
+      test: ["CMD", "telegram-mcp", "status"]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+      start_interval: 2s
+
+volumes:
+  login:
