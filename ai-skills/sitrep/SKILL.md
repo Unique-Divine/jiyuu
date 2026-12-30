@@ -13,12 +13,17 @@ should know whether this work still matters, what changed and what comes next.
 work. That includes refreshing and pushing its branch, closing obsolete PRs
 and issues, posting a handoff, cleaning up resources and settling the thread
 where supported. Follow repository rules and narrower user instructions.
-Never merge a PR, close a teammate's PR or publish private context.
+
+When appropriate and in line with merge guidelines, refreshing could mean
+merging a PR, seeking out a review, or auditing the correctness or thoroughness
+of work.
 
 Read the whole request first. Honor instructions such as “keep this open”
 or “finish this other task first.” DONE and DROP normally close the chat
-and discard any text still in the input box. A submitted follow-up counts
-as work to evaluate.
+and discard any text still in the input box. This is okay and preferred. If work
+is done and the chat should be over, then [retire](workflows/retire.md) and
+[close it](workflows/close-chat.md). A submitted follow-up counts as work to
+evaluate.
 
 “Sitrep, report only”, “where were we?” and ordinary status questions
 request a read-only assessment. Discussing the skill doesn't invoke it.
