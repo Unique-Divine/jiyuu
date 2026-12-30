@@ -26,7 +26,7 @@ is done and the chat should be over, then [retire](workflows/retire.md) and
 evaluate.
 
 “Sitrep, report only”, “where were we?” and ordinary status questions
-request a read-only assessment. Discussing the skill doesn't invoke it.
+request an assessment. Discussing the skill doesn't invoke it.
 
 ## Choose the Workflow
 
