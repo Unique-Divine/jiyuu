@@ -3,7 +3,8 @@
 After **DONE** or **DROP**, close the finished chat automatically. Check the
 whole conversation for unfinished assignments, requests, child work, or
 failed cleanup. Stay open if work remains or the user asks you to.
-**CONTINUE** and report-only requests always leave the chat open.
+**CONTINUE** leaves the chat open. Optional follow-up ideas don't keep a
+chat open. Put them in the handoff.
 
 Give the user the result, proof, cleanup, and anything preserved **before**
 starting closure. Save the handoff first. Say closure is starting. Only a
@@ -30,7 +31,7 @@ python3 "$skill/scripts/close_chat.py" DONE --repo "$repo" \
 ```
 
 Use DROP for obsolete work. CONTINUE writes progress and leaves the chat
-open. Report-only requests skip the helper entirely.
+open.
 
 The helper prints a private receipt path under `~/.boku/sitrep/receipts/`
 or `$BOKU_HOME/sitrep/receipts/`. Linux, Python 3.10+, Herdr and a user
