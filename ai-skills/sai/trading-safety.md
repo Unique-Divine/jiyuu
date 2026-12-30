@@ -187,6 +187,11 @@ Use each command's `--help` for its arguments. Without a digest, a partial
 close computes the collateral reduction from the position at submit, and a
 margin change computes the target leverage at submit.
 
+Before another partial close or margin change on the same position, wait for the
+earlier one to finish with `sai intent wait` or tool `intent_wait`, because each
+one is sized from the position as it is now. Other positions and new opens don't
+need to wait.
+
 - **Partial close.** CLI command `trade partial-close ID --percent PERCENT`
   and tool `preview` with `action=close` and `percent` read the live Perp
   position. Pass the same `percent` to tool `trade_close`. The quote values
@@ -212,11 +217,12 @@ Sai records an intent's identity before sending it. If the request times
 out or the connection fails, look up a missing key with `sai intent local ADDR`
 or tool `intent_status` with `view=local`.
 
-If Keeper gives no valid reply, Sai sends the same request again with the same
-key, up to three times in all. Keeper keeps one intent per key, so a resend
-can't trade twice. `OUTCOME_UNKNOWN` means there was still no answer. Check
-that key and account against the original Keeper endpoint before you send the
-same trade again. Other trades can go ahead.
+If Keeper gives no valid reply, or an error that isn't a clear refusal, Sai
+sends the same request again with the same key, up to three times in all.
+Keeper keeps one intent per key, so a resend can't trade twice.
+`OUTCOME_UNKNOWN` means there was still no clear answer. Check that key and
+account against the original Keeper endpoint before you send the same trade
+again. Other trades can go ahead.
 
 - An intent marked `not_sent` failed before the request left the machine. When
   Keeper has no record of the key five minutes after submission, Sai marks it
