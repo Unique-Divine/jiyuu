@@ -99,22 +99,17 @@ only the arguments for that choice, and refuses any other argument.
 - `intent_wait`: Wait for an existing intent key and return its receipt.
 - `preview`: What a live trade would do. Submits nothing. `action` is `open`,
   `close`, `cancel`, `tpsl`, `leverage`, or `margin`.
-- `trade_open`: Submit a previewed `open`.
-- `trade_close`: Submit a previewed `close`. Pass `percent` to the preview and
-  the trade to close part of the position.
-- `trade_cancel`: Submit a previewed `cancel` of an order that hasn't filled.
-- `trade_adjust`: Submit a previewed `tpsl`, `leverage`, or `margin` change,
-  with the same `action`.
+- `trade_open`: Open a position or place an order.
+- `trade_close`: Close a position. Pass `percent` to close part of it.
+- `trade_cancel`: Cancel an order that hasn't filled.
+- `trade_adjust`: Change a position. `action` is `tpsl`, `leverage`, or
+  `margin`.
 - `paper_trade`, `paper_read`, `paper_run`, `paper_intent_wait`: Simulate
   trades on Keeper prices. Follow the
   [paper MCP workflow](workflows/paper-trading.md#mcp).
 
 A call to a name from an older version runs nothing. It returns the code
 `TOOL_RENAMED`, with the tool and `action` or `view` to call in `replacement`.
-
-Clients can ask for approval before `intent_status` and `intent_wait`. They
-aren't marked read-only, because checking a key updates this machine's record
-of the intent and can lift the block on new trades.
 
 Account reads take an optional `addr`. Pass a public address to read that
 account without a session. With no address, the tools use the active account
@@ -151,14 +146,15 @@ See [Connect an Account](cli.md#connect-an-account) for the import command.
 
 ## Live Trades
 
-Use the [live trade workflow](trading-safety.md#preview-confirm-and-follow-a-live-trade)
-for account selection, confirmation, and recovery. It includes a
+Use the [live trade workflow](trading-safety.md#send-and-follow-a-live-trade)
+for when to preview, account selection, and recovery. It includes a
 [worked MCP example](trading-safety.md#mcp-example) and explains
 [what the digest binds](trading-safety.md#what-the-preview-digest-binds).
 
-Trade tools use snake_case for inputs and camelCase for outputs. Pass the
-preview's `previewDigest` as `preview_digest`. For market opens, also pass
-`referencePrice` as `reference_price`. The `market_id` argument accepts a
+Trade tools use snake_case for inputs and camelCase for outputs. A preview is
+optional. To submit only what it showed, pass its `previewDigest` as
+`preview_digest`. For market opens, also pass `referencePrice` as
+`reference_price`. The `market_id` argument accepts a
 numeric ID from `market_read` or an unambiguous symbol such as `"BTC"`.
 Pass money, prices, leverage, and slippage as decimal strings, such as
 `"100"`. Live tools refuse a JSON number for them. Paper tools accept either.

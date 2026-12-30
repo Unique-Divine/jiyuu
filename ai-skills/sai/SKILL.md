@@ -76,8 +76,9 @@ session, even when the person asks for one quick order.
 - Mainnet is the default network.
 - Never ask the person for a session token, and never type, paste, or echo
   one. The person signs in with `sai auth import` or `sai auth login NAME`.
-- Say which account a live trade uses before the person confirms it, and pin
-  that account on both the preview and the trade.
+- Send a live trade directly when the person asked for it and its terms are
+  clear. Preview it first when they ask, when a term is unclear, or when you
+  chose the trade. Always say which account it uses.
 - Keeper accepting a live intent does not mean the trade executed.
 
 ## Paper Trading

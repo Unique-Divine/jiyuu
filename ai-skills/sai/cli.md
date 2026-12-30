@@ -180,6 +180,7 @@ sai config unset keeper.endpoint
 | `update.auto` | `true` installs updates automatically. `false` only reports that an update is available. Default `true`. | `SAI_UPDATE_AUTO` | |
 | `logs.enabled` | Record commands, tool calls, and requests under `$SAI_HOME/logs`, default `~/.sai/logs`. Default `true`. | `SAI_LOG` | |
 | `logs.keep_days` | Days of log files to keep. Default `14`. | `SAI_LOG_KEEP_DAYS` | |
+| `trade.require_preview` | `true` refuses a live trade, from the CLI or MCP, without a matching preview digest. Default `false`. Change it only when the person asks. | `SAI_TRADE_REQUIRE_PREVIEW` | |
 | `paper.*` | Run `sai config list --paper` for the [paper settings and defaults](workflows/paper-trading.md#start-a-paper-run). | | |
 
 A flag overrides a variable, which overrides the file, which overrides the

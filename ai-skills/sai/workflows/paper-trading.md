@@ -60,7 +60,7 @@ can finish immediately. Use `sai paper intent wait KEY --timeout N` to
 wait up to `N` seconds on an existing key. For a worked example, see
 [Rest a Limit Order and Cancel It](#rest-a-limit-order-and-cancel-it).
 
-The [live confirmation workflow](../trading-safety.md#preview-confirm-and-follow-a-live-trade)
+The [live trade workflow](../trading-safety.md#send-and-follow-a-live-trade)
 applies when the person wants to trade real funds.
 
 ## How Paper Fills Work
