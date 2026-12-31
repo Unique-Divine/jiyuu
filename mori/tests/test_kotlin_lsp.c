@@ -679,6 +679,58 @@ TEST(ktlsp_if_value_type) {
                                    "fun go(d: Dog, c: Cat, n: Int) { val y = if (n > 1) d else c\n"
                                    " y.speak() }\n",
                                    "fun go", "y.speak()", "test.Main.Pet.speak"));
+    /* Kotlin types, the branches, and the method that the call reaches, or NULL for a guess. */
+    static const char *const parents[][3] = {
+        {"open class Base { fun speak(): Int = 1 }\ninterface Tag { fun mark(): Int }\n"
+         "abstract class Dog : Base(), Tag\nabstract class Cat : Base(), Tag\n",
+         "if (n > 1) d else c", "test.Main.Base.speak"},
+        /* Both interfaces are right. The first one of the first branch wins. */
+        {"interface Bark { fun speak(): Int }\ninterface Tag { fun speak(): Int }\n"
+         "abstract class Dog : Bark, Tag\nabstract class Cat : Tag, Bark\n",
+         "if (n > 1) d else c", "test.Main.Bark.speak"},
+        /* Only one common type is kept, so a method of the other one is not found. */
+        {"open class Base\ninterface Tag { fun speak(): Int }\n"
+         "abstract class Dog : Base(), Tag\nabstract class Cat : Base(), Tag\n",
+         "if (n > 1) d else c", NULL},
+        {"class Dog : Any() { fun speak(): Int = 1 }\n"
+         "class Cat : Any() { fun speak(): Int = 2 }\n",
+         "if (n > 1) d else c", NULL},
+        {"open class Pet { fun speak(): Int = 1 }\nclass Dog : Pet()\nclass Cat : Pet()\n",
+         "when (n) { 0 -> d\n 1 -> missing()\n else -> c }", NULL},
+        {"open class Pet { fun speak(): Int = 1 }\nclass Dog : Pet()\nclass Cat : Pet()\n",
+         "when (n) { 0 -> d\n 1 -> null\n else -> c }", "test.Main.Pet.speak"},
+        {"open class Box<T> { fun speak(): Int = 1 }\n"
+         "class Dog : Box<Int>()\nclass Cat : Box<String>()\n",
+         "if (n > 1) d else c", "test.Main.Box.speak"},
+        /* The call reaches the parent's method, not the override of one branch. */
+        {"open class Pet { open fun speak(): Int = 1 }\n"
+         "class Dog : Pet() { override fun speak(): Int = 2 }\nclass Cat : Pet()\n",
+         "if (n > 1) d else c", "test.Main.Pet.speak"},
+        {"open class Pet { open fun speak(): Int = 1 }\n"
+         "class Dog : Pet() { override fun speak(): Int = 2 }\nclass Cat : Pet()\n",
+         "if (n > 1) c else d", "test.Main.Pet.speak"},
+    };
+    for (size_t k = 0; k < sizeof(parents) / sizeof(parents[0]); k++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "%sfun go(n: Int, d: Dog, c: Cat) { val y = %s\n y?.speak() }\n", parents[k][0],
+                 parents[k][1]);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        const char *reached = NULL;
+        for (int i = 0; i < r->resolved_calls.count; i++) {
+            const char *callee = r->resolved_calls.items[i].callee_qn;
+            if (callee && strstr(callee, ".speak")) {
+                reached = callee;
+            }
+        }
+        if (parents[k][2]) {
+            ASSERT_STR_EQ(reached ? reached : "", parents[k][2]);
+        } else {
+            ASSERT_NULL(reached);
+        }
+        cbm_free_result(r);
+    }
     /* A branch of unknown type does not hide the calls in the later ones. */
     const char *later = "class Dog { fun speak(): Int = 1 }\n"
                         "class Cat { fun speak(): Int = 2 }\n"
