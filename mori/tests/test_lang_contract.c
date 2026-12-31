@@ -2063,28 +2063,28 @@ TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
 }
 
 /* The generated client has every method of the server interface, but a server
- * handler calls the server: the only real one of the package, or the interface. */
+ * handler calls the server: the only real one in the file, or the interface. */
 TEST(contract_grpc_server_handler_never_calls_the_client) {
-#define SERVICE(low, up)                                                                       \
-    "package pb\n\ntype " up "ServiceClient interface {\n\t" up "(id int) int\n}\n\n"           \
-    "type " low "ServiceClient struct{}\n\n"                                                   \
-    "func (c *" low "ServiceClient) " up "(id int) int { return 0 }\n\n"                       \
-    "type " up "ServiceServer interface {\n\t" up "(id int) int\n}\n\n"                        \
+#define SERVICE(low, up)                                                              \
+    "package pb\n\ntype " up "ServiceClient interface {\n\t" up "(id int) int\n}\n\n" \
+    "type " low "ServiceClient struct{}\n\n"                                          \
+    "func (c *" low "ServiceClient) " up "(id int) int { return 0 }\n\n"              \
+    "type " up "ServiceServer interface {\n\t" up "(id int) int\n}\n\n"               \
     "func " low "Handler(srv interface{}) int { return srv.(" up "ServiceServer)." up "(1) }\n"
     const LangFile files[] = {
         GO_MOD,
         {"pb/ship.pb.go", SERVICE("ship", "Ship")},
-        {"pb/bill.pb.go", SERVICE("bill", "Bill")},
+        {"pb/bill.pb.go",
+         SERVICE("bill", "Bill") "\ntype Desk struct{}\n\n"
+                                 "func (d *Desk) Bill(id int) int { return id }\n"},
         {"pb/pack.pb.go",
          SERVICE("pack", "Pack") "\ntype UnimplementedPackServiceServer struct{}\n\n"
                                  "func (UnimplementedPackServiceServer) Pack(id int) int { "
-                                 "return 0 }\n"},
-        {"pb/desk.go", "package pb\n\ntype Desk struct{}\n\n"
-                       "func (d *Desk) Bill(id int) int { return id }\n"}};
+                                 "return 0 }\n"}};
 #undef SERVICE
     char got[1024];
     ASSERT_TRUE(same_in_a_small_project(
-        NULL, files, 5,
+        NULL, files, 4,
         "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT e.type || ':' || s.name || "
         "'>' || replace(t.qualified_name, e.project || '.', '') AS line FROM edges e JOIN nodes "
         "s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id WHERE s.name LIKE "
