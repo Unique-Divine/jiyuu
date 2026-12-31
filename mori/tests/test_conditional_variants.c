@@ -863,6 +863,45 @@ TEST(cv_incremental_kotlin_property_type) {
     PASS();
 }
 
+/* An import by name goes before a class of the own package, also for a parent. */
+TEST(cv_incremental_kotlin_parent_of_same_name) {
+    char repo[300];
+    char dbdir[300];
+#define CHILD(import, parent) "package shapes\n" import "class Child : " parent "()\n"
+    static const cv_file_t files[] = {
+        {"lib/Base.kt", "package lib\nopen class Base {\n    fun area(): Int = 1\n}\n"},
+        {"shapes/Base.kt", "package shapes\nopen class Base {\n    fun area(): Int = 2\n}\n"},
+        {"shapes/Child.kt", CHILD("import lib.Base\n", "Base")},
+        {"shapes/Round.java", "package shapes;\npublic class Round extends Base {\n}\n"},
+        {"use/Use.kt", "package use\nimport shapes.Child\nfun run(c: Child) { c.area() }\n"},
+        {"use/Java.kt", "package use\nimport shapes.Round\nfun java(r: Round) { r.area() }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    static char sig[8192];
+    ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".run>cvinc.lib.Base.Base.area\n"));
+    ASSERT_NOT_NULL(strstr(sig, ".java>cvinc.shapes.Base.Base.area\n"));
+    static const struct {
+        const char *content, *call;
+    } edits[] = {
+        {CHILD("", "Base"), ".run>cvinc.shapes.Base.Base.area\n"},
+        {CHILD("import lib.Base as Far\n", "Far"), ".run>cvinc.lib.Base.Base.area\n"},
+        {CHILD("import lib.*\n", "Base"), ".run>cvinc.shapes.Base.Base.area\n"},
+    };
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "shapes/Child.kt", edits[i].content, sig,
+                                         sizeof(sig)));
+        ASSERT_NOT_NULL(strstr(sig, edits[i].call));
+    }
+#undef CHILD
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* C platform files: each variant keeps its own node, calls and variant_key
  * through a repair of either file. */
 TEST(cv_incremental_platform_files) {
@@ -927,5 +966,6 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_variant_partners);
     RUN_TEST(cv_incremental_kotlin_builder_receiver);
     RUN_TEST(cv_incremental_kotlin_property_type);
+    RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
     RUN_TEST(cv_incremental_platform_files);
 }
