@@ -12,8 +12,8 @@ use crate::native_type_registry::{
     cbm_registry_lookup_type,
 };
 
-const USING_NAMESPACE: c_int = 0;
-const USING_ALIAS: c_int = 2;
+pub(crate) const USING_NAMESPACE: c_int = 0;
+pub(crate) const USING_ALIAS: c_int = 2;
 const VISIBLE_NAMESPACE_LIMIT: usize = 128;
 const QUALIFIER_DEPTH_LIMIT: c_int = 8;
 
@@ -710,6 +710,57 @@ pub(crate) unsafe fn type_name_is_visible(
             !names.resolve_visible(bare, view.qualifier_depth).is_null()
                 && !names.undecided.get()
         })
+    }
+}
+
+/// The declaration that `raw` names in the list of parents of type `own`, or
+/// `None` when it leads to no type of the project or to several.
+pub(crate) unsafe fn resolve_parent(
+    ctx: *mut CSharpContext,
+    own: &CStr,
+    raw: &CStr,
+) -> Option<Name> {
+    // SAFETY: The caller lends the live context and both names.
+    unsafe {
+        let view = cbm_cs_name_view(ctx);
+        let names = TypeNames::new(ctx, &view, raw);
+        let bare = names.bare(raw)?;
+        // `Box<T> : Box` is left to the method lookup, which knows that a
+        // constructor is not inherited.
+        if name_parts(bare).1 == name_parts(own).1 {
+            return None;
+        }
+        // The list is stored without type arguments.
+        names.type_args.set(None);
+
+        // A nested type sees the types nested around it first.
+        let module = name(view.module).unwrap_or(c"").count_bytes();
+        let mut outer = own;
+        while let Some(end) = name_parts(outer).0.filter(|&end| end > module) {
+            let owner = cbm_arena_strndup(view.arena, outer.as_ptr(), end);
+            let nested = names.join(owner, bare.as_ptr());
+            if names.registered(nested) {
+                return Some(nested);
+            }
+            outer = name(owner)?;
+        }
+
+        let found = names.search_scopes(bare, view.qualifier_depth);
+        let row = cbm_registry_lookup_type(view.registry, name(found)?.as_ptr());
+        if row.is_null() || names.undecided.get() {
+            return None;
+        }
+        // `Base` and `Base<T>` can both be meant.
+        let row = cbm_cs_type_candidate(row, -1);
+        let mut namesake = false;
+        visit_short_types(view.registry, name(row.short)?, |other| {
+            namesake = name(other.short) == name(row.short)
+                && name(other.namespace) == name(row.namespace)
+                && !row.namespace.is_null()
+                && other.type_param_count != row.type_param_count;
+            !namesake
+        });
+        (!namesake).then_some(row.qualified)
     }
 }
 

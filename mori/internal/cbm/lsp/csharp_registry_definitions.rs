@@ -8,7 +8,8 @@ use crate::csharp_expression_types::{
 };
 use crate::csharp_file_bodies::copy_into_arena;
 use crate::csharp_type_names::{
-    CSharpContext, Name, cbm_cs_predefined_alias, cbm_cs_resolve_type_name, name,
+    CSharpContext, Name, USING_ALIAS, USING_NAMESPACE, cbm_cs_predefined_alias,
+    cbm_cs_resolve_type_name, name, resolve_parent,
 };
 use crate::go_eval::native::{
     TYPE_FUNC, Type, cbm_type_func, cbm_type_named, cbm_type_unknown,
@@ -36,6 +37,7 @@ struct Definition {
     interface: bool,
     type_param_count: u8,
     partial: bool,
+    usings: Name,
 }
 
 #[repr(C)]
@@ -86,6 +88,25 @@ unsafe extern "C" {
         params: *const Name,
         count: c_int,
     ) -> Type;
+    fn cbm_cs_definition_context(
+        arena: *mut Arena,
+        registry: *const TypeRegistry,
+        module: Name,
+        namespace: Name,
+    ) -> *mut CSharpContext;
+    fn cbm_cs_type_row_count(registry: *const TypeRegistry) -> c_int;
+    fn cbm_cs_set_parents(
+        registry: *mut TypeRegistry,
+        index: c_int,
+        parents: *const Name,
+    );
+    fn cs_lsp_add_using(
+        ctx: *mut CSharpContext,
+        kind: c_int,
+        local: Name,
+        target: Name,
+        global: bool,
+    );
     fn cbm_cs_new_cross_registry(arena: *mut Arena) -> *mut TypeRegistry;
     fn cbm_cs_seal_registry(registry: *mut TypeRegistry);
     fn cbm_csharp_stdlib_register(
@@ -428,6 +449,93 @@ unsafe fn add_cross(
     }
 }
 
+/// The context that the type's file gives to the names in its declaration.
+unsafe fn declaration_context(
+    arena: *mut Arena,
+    registry: *const TypeRegistry,
+    def: &Definition,
+) -> *mut CSharpContext {
+    // SAFETY: The definition lends its text and the arena owns the context.
+    unsafe {
+        let ctx = cbm_cs_definition_context(
+            arena,
+            registry,
+            def.module,
+            def.namespace,
+        );
+        if ctx.is_null() {
+            return ctx;
+        }
+        let usings = name(def.usings).unwrap_or(c"").to_bytes();
+        for using in usings.split(|&byte| byte == b'|') {
+            let equals = using.iter().position(|&byte| byte == b'=');
+            let (kind, local, target) = match equals {
+                Some(at) => (USING_ALIAS, &using[..at], &using[at + 1..]),
+                None => (USING_NAMESPACE, &using[..0], using),
+            };
+            if target.is_empty() {
+                continue;
+            }
+            let copy = |text: &[u8]| {
+                cbm_arena_strndup(arena, text.as_ptr().cast(), text.len())
+            };
+            let (local, target) = (copy(local), copy(target));
+            cs_lsp_add_using(ctx, kind, local, target, false);
+        }
+        ctx
+    }
+}
+
+/// Replace the parents' names, as written, by the names of their declarations.
+/// A name that leads to no type or to several stays as it is.
+unsafe fn resolve_parents(
+    arena: *mut Arena,
+    registry: *mut TypeRegistry,
+    rows: &[(c_int, Definition)],
+) {
+    // The declarations of one file follow each other and share a context.
+    let mut last: Option<(&Definition, *mut CSharpContext)> = None;
+    // SAFETY: The rows are in the registry, which no caller has yet. The
+    // definitions lend their text, and the arena owns every new name.
+    unsafe {
+        for (row, def) in rows {
+            let same_file = last.filter(|(previous, _)| {
+                name(previous.module) == name(def.module)
+                    && name(previous.namespace) == name(def.namespace)
+                    && name(previous.usings) == name(def.usings)
+            });
+            let ctx = match same_file {
+                Some((_, ctx)) => ctx,
+                None => declaration_context(arena, registry, def),
+            };
+            last = Some((def, ctx));
+            let (Some(own), false) = (name(def.qualified), ctx.is_null()) else {
+                continue;
+            };
+            let mut parents: Vec<Name> = name(def.embedded)
+                .unwrap_or(c"")
+                .to_bytes()
+                .split(|&byte| byte == b'|')
+                .filter(|part| !part.is_empty())
+                .map(|part| {
+                    let raw = cbm_arena_strndup(
+                        arena,
+                        part.as_ptr().cast(),
+                        part.len(),
+                    );
+                    name(raw)
+                        .and_then(|raw| resolve_parent(ctx, own, raw))
+                        .unwrap_or(raw)
+                })
+                .collect();
+            parents.push(ptr::null());
+            if let Some(parents) = copy_into_arena(arena, &parents) {
+                cbm_cs_set_parents(registry, *row, parents);
+            }
+        }
+    }
+}
+
 /// The per-file registry reads definitions in their original order.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_cs_register_cross_definitions(
@@ -460,6 +568,7 @@ unsafe extern "C" fn cbm_cs_build_cross_registry(
         }
         cbm_csharp_stdlib_register(registry, arena);
         // Qualify signatures only after every C# type is visible and indexed.
+        let mut children = Vec::new();
         for types in [true, false] {
             for index in 0..count {
                 let def = cbm_cs_cross_def(defs, index);
@@ -467,10 +576,21 @@ unsafe extern "C" fn cbm_cs_build_cross_registry(
                     && let Some(label) = name(def.label)
                     && is_type(label) == types
                 {
+                    let row = cbm_cs_type_row_count(registry);
                     add_cross(arena, registry, &def, label);
+                    // Without a namespace, its file did not parse cleanly.
+                    if cbm_cs_type_row_count(registry) > row
+                        && !def.embedded.is_null()
+                        && !def.namespace.is_null()
+                    {
+                        children.push((row, def));
+                    }
                 }
             }
             cbm_registry_finalize(registry);
+            if types {
+                resolve_parents(arena, registry, &children);
+            }
         }
         cbm_cs_seal_registry(registry);
         registry

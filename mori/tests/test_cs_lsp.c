@@ -2090,6 +2090,70 @@ TEST(cslsp_cross_registry_definition_order) {
     PASS();
 }
 
+/* A stored definition holds its parents as written. The registry replaces each by the
+ * declaration that the type's namespace and its file's usings lead to. */
+TEST(cslsp_cross_registry_parents) {
+#define CS_TYPE(QN, NAME, MODULE, NS, ...) \
+    {.qualified_name = QN,                 \
+     .short_name = NAME,                   \
+     .label = "Class",                     \
+     .def_module_qn = MODULE,              \
+     .namespace_name = NS,                 \
+     .lang = CBM_LANG_CSHARP,              \
+     __VA_ARGS__}
+    CBMLSPDef defs[] = {
+        CS_TYPE("p.a.Base.Base", "Base", "p.a.Base", "K", 0),
+        CS_TYPE("p.b.Far.Far", "Far", "p.b.Far", "Lib.Deep", 0),
+        CS_TYPE("p.c.Two.Pair", "Pair", "p.c.Two", "K", 0),
+        CS_TYPE("p.c.Two2.Pair", "Pair", "p.c.Two2", "K", .type_param_count = 1),
+        CS_TYPE("p.x.Same.Same", "Same", "p.x.Same", "K", 0),
+        CS_TYPE("p.y.Same.Same", "Same", "p.y.Same", "K", 0),
+        CS_TYPE("p.n.Nest.Item", "Item", "p.n.Nest", "K", 0),
+        CS_TYPE("p.n.Nest.Outer.Item", "Item", "p.n.Nest", "K", 0),
+        /* From here on: types with parents. */
+        CS_TYPE("p.a.Child.Child", "Child", "p.a.Child", "K", .embedded_types = "Base|IOutside"),
+        CS_TYPE("p.a.Inner.Inner", "Inner", "p.a.Inner", "K.Sub", .embedded_types = "Base"),
+        CS_TYPE("p.a.Uses.Uses", "Uses", "p.a.Uses", "Other", .embedded_types = "Far",
+                .usings = "System.Text|Lib.Deep"),
+        CS_TYPE("p.a.Alias.Alias", "Alias", "p.a.Alias", "Other", .embedded_types = "Short",
+                .usings = "System.Text|Short=Lib.Deep.Far"),
+        CS_TYPE("p.a.Blind.Blind", "Blind", "p.a.Blind", "Other", .embedded_types = "Far"),
+        CS_TYPE("p.a.Either.Either", "Either", "p.a.Either", "K", .embedded_types = "Pair"),
+        CS_TYPE("p.a.Copies.Copies", "Copies", "p.a.Copies", "K", .embedded_types = "Same"),
+        CS_TYPE("p.n.Nest.Outer.Use", "Use", "p.n.Nest", "K", .embedded_types = "Item"),
+        CS_TYPE("p.a.Damaged.Damaged", "Damaged", "p.a.Damaged", NULL, .embedded_types = "Base"),
+    };
+#undef CS_TYPE
+    static const struct {
+        const char *type;
+        const char *parents[2];
+    } expected[] = {
+        {"p.a.Child.Child", {"p.a.Base.Base", "IOutside"}},
+        {"p.a.Inner.Inner", {"p.a.Base.Base"}},
+        {"p.a.Uses.Uses", {"p.b.Far.Far"}},
+        {"p.a.Alias.Alias", {"p.b.Far.Far"}},
+        {"p.a.Blind.Blind", {"Far"}},
+        {"p.a.Either.Either", {"Pair"}},
+        {"p.a.Copies.Copies", {"Same"}},
+        {"p.n.Nest.Outer.Use", {"p.n.Nest.Outer.Item"}},
+        {"p.a.Damaged.Damaged", {"Base"}},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *shared =
+        cbm_cs_build_cross_registry(&arena, defs, sizeof(defs) / sizeof(defs[0]));
+    ASSERT_NOT_NULL(shared);
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        const CBMRegisteredType *type = cbm_registry_lookup_type(shared, expected[i].type);
+        ASSERT_NOT_NULL(type);
+        ASSERT_NOT_NULL(type->embedded_types);
+        ASSERT_STR_EQ(expected[i].parents[0], type->embedded_types[0]);
+        ASSERT_STR_EQ(expected[i].parents[1], type->embedded_types[1]);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(cslsp_ast_field_and_return_refinement) {
     static const char source[] =
         "class Leaf { public void Touch() {} }\n"
@@ -2478,6 +2542,7 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_callable_bindings_after_assignment);
     RUN_TEST(cslsp_file_body_order);
     RUN_TEST(cslsp_cross_registry_definition_order);
+    RUN_TEST(cslsp_cross_registry_parents);
     RUN_TEST(cslsp_ast_field_and_return_refinement);
     RUN_TEST(cslsp_file_scoped_import_precedence);
     RUN_TEST(cslsp_free_function_selection);
