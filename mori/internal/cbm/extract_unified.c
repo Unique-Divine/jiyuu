@@ -3241,6 +3241,55 @@ static void collect_script_unpacked(CBMExtractCtx *ctx, TSNode node, CBMHashTabl
     }
 }
 
+static void add_script_name(CBMExtractCtx *ctx, TSNode name, CBMHashTable *names) {
+    if (!ts_node_is_null(name) && strcmp(ts_node_type(name), "identifier") == 0) {
+        const char *text = cbm_node_text(ctx->arena, name, ctx->source);
+        if (text && text[0]) {
+            cbm_ht_set(names, text, (void *)text);
+        }
+    }
+}
+
+/* The names that a JS/TS node gives a value: `foo` in `const foo = start()`, in `foo = x`
+ * and in `const [on, foo] = toggle()`. */
+static void collect_script_given(CBMExtractCtx *ctx, TSNode node, CBMHashTable *names) {
+    const char *kind = ts_node_type(node);
+    TSNode name;
+    if (strcmp(kind, "variable_declarator") == 0) {
+        if (ts_node_is_null(ts_node_child_by_field_name(node, TS_FIELD("value")))) {
+            return;
+        }
+        name = ts_node_child_by_field_name(node, TS_FIELD("name"));
+    } else if (strcmp(kind, "assignment_expression") == 0) {
+        name = ts_node_child_by_field_name(node, TS_FIELD("left"));
+    } else {
+        return;
+    }
+    if (!ts_node_is_null(name) && strcmp(ts_node_type(name), "array_pattern") == 0) {
+        uint32_t count = ts_node_named_child_count(name);
+        for (uint32_t i = 0; i < count; i++) {
+            add_script_name(ctx, ts_node_named_child(name, i), names);
+        }
+        return;
+    }
+    add_script_name(ctx, name, names);
+}
+
+static void mark_given_callees(CBMFileResult *result, CBMHashTable *names) {
+    for (int i = 0; i < result->imports.count; i++) {
+        const char *name = result->imports.items[i].local_name;
+        if (name && name[0]) {
+            cbm_ht_set(names, name, (void *)name);
+        }
+    }
+    for (int i = 0; i < result->calls.count; i++) {
+        CBMCall *call = &result->calls.items[i];
+        if (call->callee_name && cbm_ht_has(names, call->callee_name)) {
+            call->callee_is_given = true;
+        }
+    }
+}
+
 /* After the walk: a function can stand above the declaration it uses. A Vue or Svelte file has
  * a walk for each of its scripts, so a mark is only ever set. */
 static void mark_unpacked_names(CBMFileResult *result, const CBMHashTable *names) {
@@ -3330,6 +3379,7 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
     bool script = ctx->language == CBM_LANG_JAVASCRIPT || ctx->language == CBM_LANG_TYPESCRIPT ||
                   ctx->language == CBM_LANG_TSX || ctx->language == CBM_LANG_ARKTS;
     CBMHashTable *unpacked = script ? cbm_ht_create(CBM_SZ_64) : NULL;
+    CBMHashTable *given = script ? cbm_ht_create(CBM_SZ_64) : NULL;
 
     for (;;) {
         TSNode node = ts_tree_cursor_current_node(&cursor);
@@ -3373,6 +3423,9 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
             if (unpacked) {
                 collect_script_unpacked(ctx, node, unpacked);
             }
+            if (given) {
+                collect_script_given(ctx, node, given);
+            }
 
             push_boundary_scopes(ctx, node, spec, &state, depth, &invocation);
         }
@@ -3405,6 +3458,10 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
     if (unpacked) {
         mark_unpacked_names(ctx->result, unpacked);
         cbm_ht_free(unpacked);
+    }
+    if (given) {
+        mark_given_callees(ctx->result, given);
+        cbm_ht_free(given);
     }
     cbm_finalize_lexical_usages(ctx, &state);
     ctx->walk_nodes_visited = visited;

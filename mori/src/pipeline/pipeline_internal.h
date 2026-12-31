@@ -103,6 +103,16 @@ typedef struct {
     const char *base_db_path;
 } cbm_pipeline_frozen_inputs_t;
 
+/* frozen_destination.rs. Both return a cbm_pipeline_frozen_status_t. The buffers hold 4,096 bytes:
+ * the first call fills them, a later one compares them. */
+int cbm_rust_frozen_directories(const char *root, const char *db, char *seen_root,
+                                char *seen_parent, bool initial);
+int cbm_rust_frozen_absent(const char *db);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The same from Rust or from C, for comparison. */
+int cbm_pipeline_test_frozen_directories(bool rust, const char *root, const char *db,
+                                         char *seen_root, char *seen_parent, bool initial);
+#endif
 /* frozen_inputs.rs. `languages` is CBM_LANG_COUNT. */
 bool cbm_rust_frozen_inputs_valid(const cbm_pipeline_frozen_inputs_t *in, unsigned languages);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
@@ -796,10 +806,16 @@ void cbm_registry_note_language(cbm_registry_t *r, const char *qualified_name, C
 /* Whether `res` is a weak guess by name at a script function inside another function,
  * for a caller in another file (`module_qn`). A better guess can be right: `const { stop }
  * = start()` gives the function that `start` returns. A veto, not a re-pick: the next
- * candidate would be a worse guess. The registry applies it itself except for calls:
- * pass_calls.c and pass_parallel.c MUST apply it beside cbm_registry_name_guess_vetoed. */
+ * candidate would be a worse guess. The registry applies it itself except for calls. */
 bool cbm_registry_script_local_vetoed(const cbm_registry_t *r, const char *module_qn,
                                       const cbm_resolution_t *res);
+
+/* The same for a call, where the caller's file tells more. A bare `price()` whose name the
+ * file neither imports nor gives a value cannot be such a function, however good the guess.
+ * One that the file takes out of an object can. pass_calls.c and pass_parallel.c MUST apply
+ * this beside cbm_registry_name_guess_vetoed. */
+bool cbm_registry_script_local_call_vetoed(const cbm_registry_t *r, const CBMCall *call,
+                                           const char *module_qn, const cbm_resolution_t *res);
 
 void cbm_pipeline_result_release(CBMFileResult *r, bool loaded);
 
@@ -2670,6 +2686,19 @@ unsigned cbm_pipeline_test_infra_rules(bool rust, const char *repo, const char *
                                        size_t size);
 #endif
 
+/* incremental_absence.rs: stored files that discovery did not list. The caller
+ * frees both lists, also after a failure. */
+typedef struct {
+    char **deleted;
+    int deleted_count;
+    cbm_file_hash_t *kept;
+    int kept_count;
+} cbm_absent_files_t;
+bool cbm_rust_find_absent_files(const cbm_file_info_t *files, int file_count,
+                                const cbm_file_hash_t *stored, int stored_count,
+                                bool (*gone)(void *context, const char *rel_path), void *context,
+                                cbm_absent_files_t *out);
+
 /* 1 if the file holds a node that the semantic passes weigh words from, 0 if
  * not, -1 on an error. *stored: the index has the file. */
 int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *path, bool *stored);
@@ -3193,31 +3222,17 @@ void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *inpu
 void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
                                      cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result);
 
-typedef enum {
-    CBM_TEST_ABSENT_NO_FAULT = 0,
-    CBM_TEST_ABSENT_INIT_DELETED,
-    CBM_TEST_ABSENT_INIT_SKIPPED,
-    CBM_TEST_ABSENT_GROW_DELETED,
-    CBM_TEST_ABSENT_GROW_SKIPPED,
-    CBM_TEST_ABSENT_COPY_SKIPPED_PATH,
-    CBM_TEST_ABSENT_COPY_SKIPPED_HASH,
-    CBM_TEST_ABSENT_COPY_DELETED_PATH,
-} cbm_test_absent_fault_t;
-
 typedef struct {
-    cbm_test_absent_fault_t fault;
-    int fail_after;
     int (*probe_error)(void *, const char *);
     void (*observe_probe)(void *, const char *, int);
     void *userdata;
 } cbm_test_absent_files_t;
 
-bool cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
-                                             int file_count, const cbm_file_hash_t *stored,
-                                             int stored_count, const cbm_test_absent_files_t *test,
-                                             char ***out_deleted, int *out_deleted_count,
-                                             cbm_file_hash_t **out_mode_skipped,
-                                             int *out_mode_skipped_count);
+bool cbm_pipeline_test_find_absent_files(bool rust, const char *repo_path,
+                                         const cbm_file_info_t *files, int file_count,
+                                         const cbm_file_hash_t *stored, int stored_count,
+                                         const cbm_test_absent_files_t *test,
+                                         cbm_absent_files_t *out);
 void cbm_pipeline_incremental_test_fail_deleted_copy_once(int fail_after);
 bool cbm_pipeline_incremental_test_deleted_copy_failed(void);
 
