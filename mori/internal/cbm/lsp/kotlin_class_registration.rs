@@ -1,11 +1,14 @@
 //! Register Kotlin class and object members in declaration order.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::Type;
-use crate::kotlin_ast_signature::{cbm_kotlin_ast_signature, child_kind};
+use crate::kotlin_ast_signature::{
+    argument_range, cbm_kotlin_ast_signature, child_kind,
+};
 use crate::kotlin_class_fields::class_fields;
+use crate::kotlin_constructors::register_source_primary;
 use crate::kotlin_declarations::{Declaration, name_child};
 use crate::kotlin_destructuring::cbm_kotlin_bind_destructuring;
 use crate::kotlin_dsl_receiver::cbm_kotlin_method_dsl_receiver;
@@ -61,6 +64,8 @@ unsafe extern "C" {
         owner: Name,
         signature: Type,
         decorators: *mut Name,
+        min_args: c_int,
+        max_args: c_int,
     );
 }
 
@@ -159,6 +164,9 @@ impl DeclarationView {
                 }
             }
             cbm_kotlin_add_ast_type(ctx, &row);
+            if is_class && !row.interface {
+                register_source_primary(ctx, qualified, node);
+            }
 
             let Some(body) = child_kind(node, c"class_body")
                 .or_else(|| child_kind(node, c"enum_class_body"))
@@ -236,8 +244,10 @@ impl DeclarationView {
             } else {
                 ptr::null_mut()
             };
+            let (min_args, max_args) = argument_range(ctx, node);
             cbm_kotlin_add_ast_member(
-                ctx, name, qualified, owner, signature, decorators,
+                ctx, name, qualified, owner, signature, decorators, min_args,
+                max_args,
             );
         }
     }

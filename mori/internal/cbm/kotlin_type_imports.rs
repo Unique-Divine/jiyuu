@@ -12,7 +12,9 @@ const UNKNOWN: &[u8] = b"?";
 
 /// The name of a type without `?`, parentheses and type arguments: `user_type` nodes
 /// hold it, as in `Outer.Inner<T>?`.
-fn named_type(mut node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn named_type(
+    mut node: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
     while node.kind() != c"user_type" {
         node = node.named_children().find(|child| {
             matches!(
@@ -24,7 +26,7 @@ fn named_type(mut node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     Some(node)
 }
 
-fn type_parts<'a>(
+pub(crate) fn type_parts<'a>(
     ty: BorrowedNode<'a>,
     source: &'a [u8],
 ) -> impl Iterator<Item = &'a [u8]> {
@@ -43,7 +45,7 @@ fn declares(node: BorrowedNode<'_>, name: &[u8], source: &[u8]) -> bool {
 }
 
 /// Whether `name` is a type parameter of the declaration or of one around it.
-fn is_type_parameter(
+pub(crate) fn is_type_parameter(
     declaration: BorrowedNode<'_>,
     name: &[u8],
     source: &[u8],
@@ -81,7 +83,7 @@ fn is_nested_class(
 }
 
 /// The type of a declaration's parameter or property: the last named child that is one.
-fn declared_type(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn declared_type(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     node.named_children().find(|child| {
         matches!(
             child.kind().to_bytes(),
@@ -163,13 +165,13 @@ fn used_types<'a>(
 
 /// The imports of a file: each name with its path, and the packages of star imports.
 #[derive(Default)]
-struct Imports<'a> {
+pub(crate) struct Imports<'a> {
     named: Vec<(&'a [u8], &'a [u8])>,
     stars: Vec<&'a [u8]>,
 }
 
 impl<'a> Imports<'a> {
-    fn of(node: BorrowedNode<'a>, source: &'a [u8]) -> Self {
+    pub(crate) fn of(node: BorrowedNode<'a>, source: &'a [u8]) -> Self {
         let mut imports = Self::default();
         let root =
             std::iter::successors(Some(node), |node| node.parent()).last();
@@ -201,7 +203,7 @@ impl<'a> Imports<'a> {
 
     /// The path that `name` stands for at a declaration. A nested class and a type
     /// parameter go before an import, and two imports of one name give nothing.
-    fn path(
+    pub(crate) fn path(
         &self,
         declaration: BorrowedNode<'_>,
         name: &[u8],
@@ -311,74 +313,6 @@ unsafe extern "C" fn mori_kotlin_lambda(
             *it_out = name(ty);
         }
     }
-}
-
-/// The properties of a primary constructor, as `open:.pets.Dog|-hid:Dog`: a minus marks
-/// a private one, and a dot starts a full name. The types see the nested classes of the
-/// class itself, which its parents do not. Null when there are none.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_kotlin_constructor_properties(
-    arena: *mut Arena,
-    class: RawNode,
-    source: *const c_char,
-    source_len: usize,
-) -> *const c_char {
-    // SAFETY: The caller lends the tree, its source and the arena for this call.
-    let (class, source) = unsafe { borrow(&class, source, source_len) };
-    let Some(constructor) = child_kind(class, c"primary_constructor") else {
-        return std::ptr::null();
-    };
-    let imports = Imports::of(class, source);
-    let mut out = Vec::new();
-    for parameter in constructor
-        .named_children()
-        .filter(|node| child_kind(*node, c"binding_pattern_kind").is_some())
-    {
-        let modifiers = child_kind(parameter, c"modifiers");
-        let has = |text: &[u8]| {
-            modifiers.is_some_and(|list| {
-                list.named_children()
-                    .any(|node| node.text(source) == Some(text))
-            })
-        };
-        let (Some(name), Some(ty)) = (
-            child_kind(parameter, c"simple_identifier")
-                .and_then(|node| node.text(source)),
-            declared_type(parameter).and_then(named_type),
-        ) else {
-            continue;
-        };
-        let parts: Vec<_> = type_parts(ty, source).collect();
-        // The type of a `vararg` is that of an element, not that of the property.
-        let Some((first, rest)) = parts.split_first().filter(|(first, _)| {
-            !has(b"vararg") && !is_type_parameter(parameter, first, source)
-        }) else {
-            continue;
-        };
-        if !out.is_empty() {
-            out.push(b'|');
-        }
-        if has(b"private") {
-            out.push(b'-');
-        }
-        out.extend_from_slice(name);
-        out.push(b':');
-        if let Some(path) = imports.path(parameter, first, source) {
-            out.push(b'.');
-            out.extend_from_slice(path);
-        } else {
-            out.extend_from_slice(first);
-        }
-        for part in rest {
-            out.push(b'.');
-            out.extend_from_slice(part);
-        }
-    }
-    if out.is_empty() {
-        return std::ptr::null();
-    }
-    // SAFETY: The arena copies the text.
-    unsafe { cbm_arena_strndup(arena, out.as_ptr().cast(), out.len()) }
 }
 
 /// The parents of a class by their names as written, as `C.Inner|Pet`. Null when there

@@ -4142,6 +4142,9 @@ static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition
     def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
 }
 
+extern const char *mori_kotlin_primary_constructor(CBMArena *arena, TSNode node, const char *source,
+                                                   size_t source_len);
+
 /* The parameters, their modifiers and their defaults are siblings:
  * `(` parameter_modifiers parameter `=` expression `,` parameter `)`. */
 static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
@@ -4173,8 +4176,6 @@ extern const char *mori_kotlin_type_imports(CBMArena *arena, TSNode node, const 
                                             size_t source_len);
 extern void mori_kotlin_lambda(CBMArena *arena, TSNode node, const char *source, size_t source_len,
                                const char **receiver, const char **it);
-extern const char *mori_kotlin_constructor_properties(CBMArena *arena, TSNode node,
-                                                      const char *source, size_t source_len);
 extern const char *mori_kotlin_parents(CBMArena *arena, TSNode node, const char *source,
                                        size_t source_len);
 extern void mori_kotlin_declared_type(CBMArena *arena, TSNode node, const char *source,
@@ -4191,8 +4192,10 @@ static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def
         mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
                                   &def->receiver);
     } else if (cbm_label_is_type_like(def->label)) {
-        def->constructor_properties =
-            mori_kotlin_constructor_properties(ctx->arena, node, ctx->source, len);
+        if (strcmp(def->label, "Class") == 0) {
+            def->primary_constructor =
+                mori_kotlin_primary_constructor(ctx->arena, node, ctx->source, len);
+        }
         def->parent_types = mori_kotlin_parents(ctx->arena, node, ctx->source, len);
     } else {
         const char *receiver = NULL;

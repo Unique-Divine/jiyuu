@@ -32453,6 +32453,164 @@ TEST(pipeline_kotlin_constructor_calls) {
     PASS();
 }
 
+/* Two packages have the same classes. A typed call goes to its own package,
+ * also if the folder has another name. An import by name comes before the
+ * class of the own package. Two `actual` classes of one package stay
+ * ambiguous. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_same_class_in_packages) {
+    enum { FILES = 7, PADDING = 60 };
+#define PETS "class Dog { fun speak() {} }\nclass Den { fun speak() {} }\n"
+#define SIZES "class Tank { fun size(): Int = 1 }\nclass Vat { fun size(): Int = 1 }\n"
+    const char *files[FILES + PADDING] = {"f1/A.kt",       "f2/A.kt",        "odd/Name.kt",
+                                          "jvm/Tank.kt",   "native/Tank.kt", "use/Tanks.kt",
+                                          "f1/Imported.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package f1\n" PETS "fun one(d: Dog) { d.speak() }\n",
+        "package f2\n" PETS "fun two(d: Dog) { d.speak() }\n",
+        "package shop.pets\n" PETS "class Out {\n    class Dog { fun speak() {} }\n}\n"
+        "fun three(d: Dog) { d.speak() }\n",
+        "package mill\n" SIZES,
+        "package mill\n" SIZES,
+        "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n",
+        "package f1\nimport f2.Dog\nfun imported(d: Dog) { d.speak() }\n"};
+#undef PETS
+#undef SIZES
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, ".one", "f1.A.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".two", "f2.A.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".three", "odd.Name.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".imported", "f2.A.Dog.speak", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, ".tanks", ".size", typed));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* Classes with a second constructor. The graph has it as the method Box.Box, and the class
+ * stands for the primary one. The number of arguments decides, then their names, then types
+ * that are certain. The interface matters: with one in the file, the pass over one file
+ * repairs its source, and the other pass alone has to know the target. */
+TEST(pipeline_kotlin_constructor_choice) {
+#define BOXES                                                                         \
+    "interface Lid\n"                                                                 \
+    "open class Old { constructor(n: Int, m: Int) }\n"                                \
+    "open class Box(val d: List<Int>) : Lid {\n"                                      \
+    "    constructor(a: Int, b: Int) : this(listOf(a, b))\n"                          \
+    "    fun own(): Any = Box(d)\n"                                                   \
+    "    fun ownTwo(): Any = Box(1, 2)\n"                                             \
+    "    inner class In { fun inner(): Any = Box(d) }\n"                              \
+    "    companion object { fun make(l: List<Int>): Any = Box(l) }\n"                 \
+    "}\n"                                                                             \
+    "class Sub(d: List<Int>) : Box(d) {\n"                                            \
+    "    fun inherited(): Any = Box(d)\n"                                             \
+    "}\n"                                                                             \
+    "class New : Old(1, 2) {\n"                                                       \
+    "    fun parent(): Any = Old(3, 4)\n"                                             \
+    "}\n"                                                                             \
+    "class Gen<T>(val d: List<T>) {\n"                                                \
+    "    constructor(a: T, b: T) : this(listOf(a, b))\n"                              \
+    "    fun generic(): Any = Gen(d)\n"                                               \
+    "}\n"                                                                             \
+    "class Opt(val n: Int, val m: Int = 1) {\n"                                       \
+    "    constructor(a: String, b: String, c: String) : this(1)\n"                    \
+    "}\n"                                                                             \
+    "class Var(vararg val xs: Int) {\n"                                               \
+    "    constructor(s: String) : this(1)\n"                                          \
+    "}\n"                                                                             \
+    "class Run(val n: Int) {\n"                                                       \
+    "    constructor(n: Int, f: () -> Unit) : this(n)\n"                              \
+    "}\n"                                                                             \
+    "class Out { class Dog(val n: Int) { constructor(a: Int, b: Int) : this(a) } }\n" \
+    "fun Box.extension(): Any = Box(d)\n"                                             \
+    "fun applied(b: Box) { b.apply { Box(d) } }\n"
+#define CALLERS                                     \
+    "fun outside(l: List<Int>): Any = Box(l)\n"     \
+    "fun outsideTwo(): Any = Box(1, 2)\n"           \
+    "fun onlySecond(): Any = Old(1, 2)\n"           \
+    "fun default(): Any = Opt(1)\n"                 \
+    "fun full(): Any = Opt(1, 2)\n"                 \
+    "fun three(): Any = Opt(\"a\", \"b\", \"c\")\n" \
+    "fun many(): Any = Var(1, 2, 3)\n"              \
+    "fun text(): Any = Var(\"a\")\n"                \
+    "fun number(): Any = Var(1)\n"                  \
+    "fun named(): Any = Var(s = \"a\".trim())\n"    \
+    "fun lambda(): Any = Run(1) { }\n"              \
+    "fun plain(): Any = Run(1)\n"                   \
+    "fun nested(): Any = Out.Dog(1)\n"              \
+    "fun nestedTwo(): Any = Out.Dog(1, 2)\n"
+    enum { FILES = 4 };
+    const char *files[FILES] = {"f1/A.kt", "f1/Use.kt", "f2/A.kt", "f2/Use.kt"};
+    const char *contents[FILES] = {"package f1\n" BOXES, "package f1\n" CALLERS,
+                                   "package f2\n" BOXES, "package f2\n" CALLERS};
+#undef BOXES
+#undef CALLERS
+    static const struct {
+        const char *caller, *class;
+        bool second;
+    } calls[] = {
+        {".Box.own", "Box", false},    {".Box.ownTwo", "Box", true},   {".inner", "Box", false},
+        {".make", "Box", false},       {".inherited", "Box", false},   {".parent", "Old", true},
+        {".generic", "Gen", false},    {".extension", "Box", false},   {".applied", "Box", false},
+        {".outside", "Box", false},    {".outsideTwo", "Box", true},   {".onlySecond", "Old", true},
+        {".default", "Opt", false},    {".full", "Opt", false},        {".three", "Opt", true},
+        {".many", "Var", false},       {".text", "Var", true},         {".number", "Var", false},
+        {".named", "Var", true},       {".lambda", "Run", true},       {".plain", "Run", false},
+        {".nested", "Out.Dog", false}, {".nestedTwo", "Out.Dog", true}};
+    int wrong = 0;
+    for (int packages = 1; packages <= 2; packages++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, 2 * packages), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            const char *leaf = strrchr(calls[i].class, '.');
+            char class[64];
+            char second[64];
+            snprintf(class, sizeof(class), ".A.%s", calls[i].class);
+            snprintf(second, sizeof(second), "%s.%s", class, leaf ? leaf + 1 : calls[i].class);
+            int to_class = count_calls_with(s, project, calls[i].caller, class, NULL);
+            int to_second = count_calls_with(s, project, calls[i].caller, second,
+                                             "\"strategy\":\"lsp_kt_constructor\"");
+            int to_any = count_calls_with(s, project, calls[i].caller, second, NULL);
+            int expected = calls[i].second ? packages : 0;
+            if (to_class != packages - expected || to_second != expected || to_any != expected) {
+                printf("  %s with %d packages: %d to the class, %d (%d typed) to the second\n",
+                       calls[i].caller, packages, to_class, to_any, to_second);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The pass over one file repairs its source if it has the word "interface". It must not
  * change the return type of `test`: the grammar would then end the class early, and the
  * two passes would name the class app.Prop and app.Check.Prop. The padding files make the
@@ -32901,14 +33059,17 @@ TEST(pipeline_kotlin_surface_has_type_names) {
         "    fun param(block: (T.() -> Unit)?) {}\n"
         "    fun alias(block: Fill) {}\n"
         "    fun other(block: Else) {}\n"
-        "}\n"};
+        "}\n"
+        "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"};
     static const struct {
         const char *name;
         const char *key;
         const char *value; /* NULL: the row has no value */
     } want[] = {
         {"Box", "emb", ".pets.Pet|.pets.Cat.Inner"},
-        {"Box", "fd", "-hid:.pets.Pet|open:Dog"},
+        {"Box", "fd", "-hid:.pets.Pet|open:Dog|~plain:.pets.Pet|*many:.pets.Pet"},
+        {"Shut", "fd", "~n:Far|=pet:.pets.Pet|-far:Far"},
+        {"Shut", "us", NULL}, /* no other file reads a property of a short type */
         {"Box", "us", "far"},
         {"own", "ret", ".pets.Cat"},
         {"bare", "ret", NULL},
@@ -33035,6 +33196,72 @@ TEST(pipeline_csharp_old_surface_rebuilds) {
     cbm_store_close(s);
     cbm_pipeline_free(p);
     teardown_lang_repo();
+    PASS();
+}
+
+/* Another file sees which constructor a call means only through these entries. */
+TEST(pipeline_kotlin_stores_constructor_parameters) {
+    const char *files[] = {"A.kt"};
+    const char *contents[] = {
+        "package app\n"
+        "class All<T>(val d: Dog?, private val n: Int = 1, t: T, f: () -> Unit,\n"
+        "             vararg xs: List<String>) {\n"
+        "    constructor(one: Int, two: a.b.Dog = Dog()) : this(two, one, two, {})\n"
+        "}\n"
+        "class Empty()\n"
+        "class Bare\n"
+        "class Second {\n"
+        "    constructor(n: Int)\n"
+        "}\n"
+        "interface Face\n"};
+    static const struct {
+        const char *name, *label, *key, *value;
+    } rows[] = {{"All", "Class", "$.fd", "d:Dog|-=n:Int|~t:?|~f:?|~*xs:List"},
+                {"All", "Method", "$.pn", "one|two"},
+                {"Empty", "Class", "$.fd", ""},
+                {"Bare", "Class", "$.fd", ""},
+                {"Second", "Class", "$.fd", NULL},
+                {"Second", "Method", "$.pn", "n"},
+                {"Face", "Interface", "$.fd", NULL}};
+    ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    sqlite3_stmt *query = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(raw,
+                                 "SELECT json_extract(d.value, ?3) FROM lsp_surface, "
+                                 "json_each(defs_json, '$.lsp') d "
+                                 "WHERE json_extract(d.value, '$.sn') = ?1 "
+                                 "AND json_extract(d.value, '$.lb') = ?2",
+                                 -1, &query, NULL),
+              SQLITE_OK);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        sqlite3_reset(query);
+        sqlite3_bind_text(query, 1, rows[i].name, -1, SQLITE_STATIC);
+        sqlite3_bind_text(query, 2, rows[i].label, -1, SQLITE_STATIC);
+        sqlite3_bind_text(query, 3, rows[i].key, -1, SQLITE_STATIC);
+        bool found = sqlite3_step(query) == SQLITE_ROW;
+        const char *value = found ? (const char *)sqlite3_column_text(query, 0) : NULL;
+        bool same =
+            value && rows[i].value ? strcmp(value, rows[i].value) == 0 : value == rows[i].value;
+        if (!found || !same) {
+            printf("  %s %s %s: %s\n", rows[i].label, rows[i].name, rows[i].key,
+                   !found  ? "no row"
+                   : value ? value
+                           : "null");
+            wrong++;
+        }
+    }
+    sqlite3_finalize(query);
+    sqlite3_close(raw);
+    teardown_lang_repo();
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
@@ -43165,6 +43392,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_surface_has_type_names);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
+    RUN_TEST(pipeline_kotlin_stores_constructor_parameters);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
@@ -43340,6 +43568,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
+    RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_constructor_choice);
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
     RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);

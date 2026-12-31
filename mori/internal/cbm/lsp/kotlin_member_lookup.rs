@@ -1,13 +1,17 @@
 //! Resolve Kotlin methods and properties through the native type registry.
 
 use std::collections::HashSet;
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::kotlin_names::{cbm_kotlin_function_name, cbm_kotlin_function_takes};
 use crate::native_type_registry::{
     RegisteredFunc, RegisteredType, TypeRegistry, cbm_registry_lookup_func,
     cbm_registry_lookup_type,
+};
+use crate::registry_overloads::{
+    cbm_registry_fallback, cbm_registry_visit_overloads,
 };
 
 #[repr(C)]
@@ -31,6 +35,7 @@ unsafe extern "C" {
     fn cbm_kotlin_registered_func_qn(
         func: *const RegisteredFunc,
     ) -> *const c_char;
+    fn cbm_kotlin_knows_arguments(row: *const RegisteredFunc) -> bool;
     fn cbm_kotlin_synth_method(
         arena: *mut c_void,
         receiver: *const c_char,
@@ -139,6 +144,73 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
         }
     }
     ptr::null()
+}
+
+struct ArgumentFit {
+    arguments: c_int,
+    method: *const RegisteredFunc,
+}
+
+unsafe extern "C" fn fit_overload(
+    ctx: *mut c_void,
+    _index: c_int,
+    row: *const RegisteredFunc,
+    _signature: Type,
+    _min_params: c_int,
+) -> bool {
+    // SAFETY: The synchronous visitor lends the fit and a live row.
+    unsafe {
+        let fit = &mut *ctx.cast::<ArgumentFit>();
+        if fit.method.is_null()
+            && cbm_kotlin_knows_arguments(row)
+            && cbm_kotlin_function_takes(row, fit.arguments)
+        {
+            fit.method = row;
+        }
+        !fit.method.is_null()
+    }
+}
+
+/// The method that takes this many arguments: the found one, or else an
+/// overload in its class or in the parents of `owner`. Null if none does. A
+/// method whose parameters are unknown takes any number.
+///
+/// # Safety
+///
+/// The registry is live and owns the method, and the names are C strings.
+pub(crate) unsafe fn overload_for(
+    registry: *const TypeRegistry,
+    owner: &CStr,
+    name: &CStr,
+    found: *const RegisteredFunc,
+    arguments: c_int,
+) -> *const RegisteredFunc {
+    // SAFETY: The caller lends the registry and the method.
+    unsafe {
+        if cbm_kotlin_function_takes(found, arguments) {
+            return found;
+        }
+        let mut fit = ArgumentFit {
+            arguments,
+            method: ptr::null(),
+        };
+        let receiver = cbm_kotlin_function_name(found).receiver;
+        let own = (!receiver.is_null()).then(|| CStr::from_ptr(receiver));
+        for class in own.into_iter().chain(ancestors(registry, owner)) {
+            let mut layer = registry;
+            while !layer.is_null() && fit.method.is_null() {
+                cbm_registry_visit_overloads(
+                    layer,
+                    class.as_ptr(),
+                    name.as_ptr(),
+                    fit_overload,
+                    (&raw mut fit).cast(),
+                );
+                layer = cbm_registry_fallback(layer);
+            }
+        }
+        fit.method
+    }
 }
 
 /// A registered class and everything that it extends, the nearest first. The

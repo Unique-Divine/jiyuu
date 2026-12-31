@@ -302,6 +302,9 @@ typedef struct {
     bool is_nested; /* not at the top level of the file */
     int16_t min_args;
     int16_t max_args;
+    /* Kotlin classes only: the parameters of the primary constructor, as
+     * mori_kotlin_primary_constructor writes them. */
+    const char *primary_constructor;
     const char *call_selector;
     /* C# only: declared namespace of a TOP-LEVEL type, "" for the global
      * namespace (proven only by a clean parse), NULL for nested types, an
@@ -355,9 +358,6 @@ typedef struct {
     /* Kotlin classes: the parents as written, "C.Inner|Pet". `base_classes`, which the
      * graph shows, has only the first name of each. */
     const char *parent_types;
-    /* Kotlin classes: the `val` and `var` of the primary constructor, as
-     * "open:.pets.Dog|-hid:Dog". '-' is private, and '.' starts a full name. */
-    const char *constructor_properties;
 } CBMDefinition;
 
 /* extra_props key of a generated member, one the compiler writes and the

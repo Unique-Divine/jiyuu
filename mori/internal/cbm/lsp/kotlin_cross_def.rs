@@ -5,6 +5,7 @@ use std::ptr;
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_named};
+use crate::kotlin_constructors::register_primary;
 use crate::kotlin_member_lookup::kt_join_dot;
 use crate::kotlin_signature_types::{
     cbm_kotlin_cross_return_type, cbm_kotlin_signature_parse_type,
@@ -38,7 +39,8 @@ pub(crate) struct Definition {
     max_args: c_int,
     _lambda_receiver: Name,
     _lambda_it: Name,
-    constructor_properties: Name,
+    primary: Name,
+    parameter_names: Name,
     private: bool,
 }
 
@@ -107,10 +109,12 @@ unsafe fn signature(arena: *mut Arena, def: &Definition) -> Type {
             returns.add(1).write(ptr::null());
             ffi_output::written(returns, 2);
         }
-        cbm_type_func(arena.cast(), ptr::null(), params, returns)
+        let names = parents(arena, def.parameter_names);
+        cbm_type_func(arena.cast(), names, params, returns)
     }
 }
 
+/// The parts of a list that `|` separates.
 unsafe fn parents(arena: *mut Arena, bases: Name) -> *const Name {
     if bases.is_null() {
         return ptr::null();
@@ -174,6 +178,14 @@ unsafe fn register_cross_def(
                     bases,
                     field_map,
                 );
+                if !def.primary.is_null() {
+                    register_primary(
+                        reg,
+                        arena,
+                        def.qualified,
+                        CStr::from_ptr(def.primary).to_bytes(),
+                    );
+                }
             }
             b"Method" | b"Function" | b"Constructor" => {
                 let ty = signature(arena, def);
@@ -288,8 +300,9 @@ unsafe fn fields_of<'a>(
     }
 }
 
-/// Add the properties of a primary constructor, as `open:pets.Dog|-hid:Dog`. No other
-/// file can use a private one, which has the minus.
+/// Add the properties of a primary constructor, as `open:pets.Dog|-hid:Dog|~n:Int`. No
+/// other file can use a private one. A plain parameter is no property, and the property
+/// of a `vararg` is an array of its type.
 unsafe fn add_constructor_properties(
     map: *mut HashTable,
     arena: *mut Arena,
@@ -297,13 +310,14 @@ unsafe fn add_constructor_properties(
 ) {
     // SAFETY: The definition's strings are live, and the arena copies the names.
     unsafe {
-        let list = CStr::from_ptr(def.constructor_properties).to_bytes();
+        let list = CStr::from_ptr(def.primary).to_bytes();
         for entry in list.split(|&byte| byte == b'|') {
             let Some(colon) = entry.iter().position(|&byte| byte == b':') else {
                 continue;
             };
             let (name, ty) = (&entry[..colon], &entry[colon + 1..]);
-            if name.starts_with(b"-") {
+            let name = name.strip_prefix(b"=").unwrap_or(name);
+            if ty == b"?" || matches!(name, [] | [b'-' | b'~' | b'*', ..]) {
                 continue;
             }
             let copy = |text: &[u8]| {
@@ -341,7 +355,7 @@ unsafe fn bucket_fields(
             {
                 continue;
             }
-            if !def.constructor_properties.is_null() {
+            if !def.primary.is_null() {
                 add_constructor_properties(map, arena, &def);
             }
             // The open file has its own private properties from its syntax tree.

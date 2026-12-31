@@ -563,17 +563,38 @@ static const char *pxc_kotlin_star_packages(CBMArena *arena, const char *imports
     return packages;
 }
 
+/* The type of a property that other files can use, from an entry of a primary constructor
+ * such as "=size:Int". NULL for a private property, a plain parameter and a `vararg`. */
+static const char *pxc_kotlin_property_type(const char *entry) {
+    const char *name = entry + (*entry == '=');
+    size_t len = strcspn(name, ":|");
+    return strchr("-~*", *name) || name[len] != ':' ? NULL : name + len + 1;
+}
+
+/* Whether a property has a type that its file does not import by name. */
+static bool pxc_kotlin_short_property(const char *entries) {
+    for (const char *entry = entries; entry && *entry;) {
+        const char *type = pxc_kotlin_property_type(entry);
+        if (type && !strchr(".?", *type)) {
+            return true;
+        }
+        entry += strcspn(entry, "|");
+        entry += *entry == '|';
+    }
+    return false;
+}
+
 /* Gives the types of a Kotlin definition the names that other files can read. */
 static void pxc_kotlin_types(CBMArena *arena, const CBMDefinition *src, CBMLSPDef *dst) {
     const char *imports = src->usings;
-    bool open = src->constructor_properties != NULL;
+    bool open = pxc_kotlin_short_property(src->primary_constructor);
     dst->return_types =
         pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->declared_type), imports, &open);
     dst->lambda_receiver =
         pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->lambda_receiver), imports, &open);
     dst->lambda_it =
         pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->lambda_it), imports, &open);
-    dst->field_defs = cbm_arena_strdup(arena, src->constructor_properties);
+    dst->field_defs = cbm_arena_strdup(arena, src->primary_constructor);
     for (int i = 0; i < dst->signature_param_count; i++) {
         dst->signature_param_types[i] =
             pxc_kotlin_type(arena, dst->signature_param_types[i], imports, &open);
@@ -670,6 +691,13 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     dst->is_nested = src->is_nested;
     dst->min_args = src->min_args;
     dst->max_args = src->max_args;
+    if (lang == CBM_LANG_KOTLIN) {
+        /* A secondary constructor has the name of its class. */
+        const char *owner = src->parent_class ? strrchr(src->parent_class, '.') : NULL;
+        if (owner && strcmp(owner + 1, dst->short_name) == 0 && strcmp(src->label, "Method") == 0) {
+            dst->parameter_names = pxc_join_pipe(arena, src->param_names);
+        }
+    }
     dst->alias_target = (lang == CBM_LANG_GO && src->alias_target)
                             ? cbm_arena_strdup(arena, src->alias_target)
                             : NULL;
@@ -3286,9 +3314,9 @@ static int pxc_mark_type_defs(const CBMModuleDefIndex *idx, bool *selected,
         }
         for (const char *entry = def->field_defs; entry && *entry;) {
             size_t len = strcspn(entry, "|");
-            size_t name = strcspn(entry, ":");
-            if (entry[0] != '-' && name < len) {
-                pxc_mark_class(&walk, entry + name + 1, len - name - 1);
+            const char *type = pxc_kotlin_property_type(entry);
+            if (type) {
+                pxc_mark_class(&walk, type, len - (size_t)(type - entry));
             }
             entry += len + (entry[len] == '|');
         }

@@ -72,6 +72,8 @@ typedef struct {
     /* Kotlin only, as in CBMDefinition. */
     const char *lambda_receiver;
     const char *lambda_it;
+    /* Kotlin secondary constructors only: "|"-separated parameter names. */
+    const char *parameter_names;
 } CBMLSPDef;
 
 // Parse source, build registry from defs + stdlib, run LSP.

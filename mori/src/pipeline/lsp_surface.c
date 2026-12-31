@@ -47,13 +47,18 @@
  * 5, C# files only: types carry their number of type parameters in "tp" and
  * `partial` in "pt" (#1946).
  * 6, C# files only: types with parents carry the `using` lines they see in "us".
+ * 6, Kotlin files only: a class has the parameters of its primary constructor in "fd",
+ * and a secondary constructor has the names of its own in "pn".
+ * 7, Kotlin files only: a type that the file imports by name is a full name with a dot
+ * before it, the star imports for the other types are in "us", and a function has the
+ * receiver and the `it` of its last lambda in "lr" and "li".
  * An index without files of these two languages stays valid. */
 static uint32_t surface_codec_version(uint32_t language) {
     switch (language) {
     case CBM_LANG_CSHARP:
         return 6;
     case CBM_LANG_KOTLIN:
-        return 6;
+        return 7;
     default:
         return 4;
     }
@@ -519,6 +524,7 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
             add_str_or_null(doc, o, "us", d->usings);
             add_str_or_null(doc, o, "lr", d->lambda_receiver);
             add_str_or_null(doc, o, "li", d->lambda_it);
+            add_str_or_null(doc, o, "pn", d->parameter_names);
         }
         yyjson_mut_arr_add_val(lsp, o);
     }
@@ -879,6 +885,7 @@ int cbm_lsp_surface_defs_from_json(CBMArena *arena, const char *defs_json, CBMLS
         d->max_args = yyjson_get_int(yyjson_obj_get(o, "amax"));
         d->lambda_receiver = arena_str_or_null(arena, yyjson_obj_get(o, "lr"));
         d->lambda_it = arena_str_or_null(arena, yyjson_obj_get(o, "li"));
+        d->parameter_names = arena_str_or_null(arena, yyjson_obj_get(o, "pn"));
         if (!d->qualified_name || !d->short_name || !d->label) {
             /* A def the writer could not have produced: qn/sn/label are
              * unconditionally present in build_lsp_def output. Corrupt row. */
