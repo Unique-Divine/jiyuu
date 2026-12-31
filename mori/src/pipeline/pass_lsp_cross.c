@@ -567,9 +567,8 @@ static const char *pxc_kotlin_star_packages(CBMArena *arena, const char *imports
 static void pxc_kotlin_types(CBMArena *arena, const CBMDefinition *src, CBMLSPDef *dst) {
     const char *imports = src->usings;
     bool open = src->constructor_properties != NULL;
-    dst->return_types = pxc_kotlin_type(
-        arena, cbm_arena_strdup(arena, src->property_type ? src->property_type : src->return_type),
-        imports, &open);
+    dst->return_types =
+        pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->declared_type), imports, &open);
     dst->lambda_receiver =
         pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->lambda_receiver), imports, &open);
     dst->lambda_it =
@@ -579,17 +578,16 @@ static void pxc_kotlin_types(CBMArena *arena, const CBMDefinition *src, CBMLSPDe
         dst->signature_param_types[i] =
             pxc_kotlin_type(arena, dst->signature_param_types[i], imports, &open);
     }
-    int count = 0;
-    while (src->base_classes && src->base_classes[count]) {
-        count++;
+    const char *parents = NULL;
+    for (const char *entry = src->parent_types; entry && *entry;) {
+        size_t len = strcspn(entry, "|");
+        const char *parent =
+            pxc_kotlin_type(arena, cbm_arena_strndup(arena, entry, len), imports, &open);
+        parents = parents ? cbm_arena_sprintf(arena, "%s|%s", parents, parent) : parent;
+        entry += len + (entry[len] == '|');
     }
-    const char **bases = cbm_arena_alloc(arena, (size_t)(count + 1) * sizeof(*bases));
-    if (count > 0 && bases) {
-        for (int i = 0; i < count; i++) {
-            bases[i] = pxc_kotlin_type(arena, src->base_classes[i], imports, &open);
-        }
-        bases[count] = NULL;
-        dst->embedded_types = pxc_join_pipe(arena, bases);
+    if (parents) {
+        dst->embedded_types = parents;
     }
     dst->usings = open ? pxc_kotlin_star_packages(arena, imports) : NULL;
 }

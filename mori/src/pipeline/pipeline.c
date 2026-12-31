@@ -2689,7 +2689,7 @@ static void log_result_census(const char *tag, CBMFileResult **cache, int file_c
                             census_len(def->decl_namespace) + census_len(def->variant_key) +
                             census_len(def->alias_target) + census_len(def->usings) +
                             census_len(def->lambda_receiver) + census_len(def->lambda_it) +
-                            census_len(def->property_type) +
+                            census_len(def->declared_type) + census_len(def->parent_types) +
                             census_len(def->constructor_properties);
         }
         for (int c = 0; c < r->calls.count; c++) {

@@ -124,6 +124,22 @@ fn receiver(function: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
         .next()
 }
 
+/// The parents of a class: `Pet` and `Named` in `class Dog : Pet(), Named by names`.
+fn parents<'a>(
+    class: BorrowedNode<'a>,
+) -> impl Iterator<Item = BorrowedNode<'a>> {
+    class
+        .named_children()
+        .filter(|node| node.kind() == c"delegation_specifier")
+        .filter_map(|parent| {
+            let node = parent.named_children().next()?;
+            [Some(node), node.named_children().next()]
+                .into_iter()
+                .flatten()
+                .find(|node| node.kind() == c"user_type")
+        })
+}
+
 /// The types of a declaration that another file reads, by their outer names.
 fn used_types<'a>(
     declaration: BorrowedNode<'a>,
@@ -137,17 +153,7 @@ fn used_types<'a>(
     if let Some(list) = child_kind(declaration, c"function_value_parameters") {
         types.extend(list.named_children().filter_map(declared_type));
     }
-    for parent in declaration
-        .named_children()
-        .filter(|node| node.kind() == c"delegation_specifier")
-    {
-        types.extend(parent.named_children().flat_map(|node| {
-            [Some(node), node.named_children().next()]
-                .into_iter()
-                .flatten()
-                .filter(|node| node.kind() == c"user_type")
-        }));
-    }
+    types.extend(parents(declaration));
     if let Some(function) = block(declaration, source) {
         types.extend(receiver(function));
         types.extend(only_parameter(function));
@@ -375,10 +381,33 @@ unsafe extern "C" fn mori_kotlin_constructor_properties(
     unsafe { cbm_arena_strndup(arena, out.as_ptr().cast(), out.len()) }
 }
 
-/// The declared type of a property, and the receiver of an extension property, both by
-/// their outer names as written. Neither is a guess: without a written type both stay null.
+/// The parents of a class by their names as written, as `C.Inner|Pet`. Null when there
+/// are none.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_kotlin_property(
+unsafe extern "C" fn mori_kotlin_parents(
+    arena: *mut Arena,
+    class: RawNode,
+    source: *const c_char,
+    source_len: usize,
+) -> *const c_char {
+    // SAFETY: The caller lends the tree, its source and the arena for this call.
+    let (class, source) = unsafe { borrow(&class, source, source_len) };
+    let names: Vec<_> = parents(class)
+        .map(|ty| type_parts(ty, source).collect::<Vec<_>>().join(&b'.'))
+        .filter(|name| !name.is_empty())
+        .collect();
+    if names.is_empty() {
+        return std::ptr::null();
+    }
+    let out = names.join(&b'|');
+    // SAFETY: The arena copies the text.
+    unsafe { cbm_arena_strndup(arena, out.as_ptr().cast(), out.len()) }
+}
+
+/// The declared type of a property or function, and the receiver of an extension, both
+/// by their outer names as written. Neither is a guess: without a written type both stay null.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_kotlin_declared_type(
     arena: *mut Arena,
     node: RawNode,
     source: *const c_char,
@@ -387,7 +416,7 @@ unsafe extern "C" fn mori_kotlin_property(
     receiver_out: &mut *const c_char,
 ) {
     // SAFETY: The caller lends the tree, its source and the arena for this call.
-    let (property, source) = unsafe { borrow(&node, source, source_len) };
+    let (declaration, source) = unsafe { borrow(&node, source, source_len) };
     let copy = |ty: Option<BorrowedNode<'_>>| {
         let parts: Vec<_> = ty
             .and_then(named_type)
@@ -395,7 +424,7 @@ unsafe extern "C" fn mori_kotlin_property(
             .flat_map(|ty| type_parts(ty, source))
             .collect();
         match parts.first() {
-            Some(first) if !is_type_parameter(property, first, source) => {
+            Some(first) if !is_type_parameter(declaration, first, source) => {
                 let text = parts.join(&b'.');
                 // SAFETY: The arena copies the text.
                 unsafe {
@@ -405,8 +434,8 @@ unsafe extern "C" fn mori_kotlin_property(
             _ => std::ptr::null(),
         }
     };
-    *type_out = copy(
-        child_kind(property, c"variable_declaration").and_then(declared_type),
-    );
-    *receiver_out = copy(receiver(property));
+    *type_out = copy(declared_type(
+        child_kind(declaration, c"variable_declaration").unwrap_or(declaration),
+    ));
+    *receiver_out = copy(receiver(declaration));
 }
