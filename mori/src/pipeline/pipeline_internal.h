@@ -2649,6 +2649,18 @@ int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_g
 int cbm_delta_write_routes(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf,
                            int64_t first_new_id);
 bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel);
+/* infra_routes.rs: which URLs in configuration files are routes. */
+bool cbm_rust_infra_values_file(const char *rel);
+bool cbm_rust_infra_route_file(const char *rel);
+/* `key_path` can be NULL. */
+bool cbm_rust_infra_url_denied(const char *value, const char *key_path);
+void cbm_rust_infra_route_form(const char *url, char *out, size_t size);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* Every answer of the infra route rules as one bit, from Rust or C. */
+unsigned cbm_pipeline_test_infra_rules(bool rust, const char *repo, const char *rel,
+                                       const char *value, const char *key_path, char *route,
+                                       size_t size);
+#endif
 
 /* 1 if the file holds a node that the semantic passes weigh words from, 0 if
  * not, -1 on an error. *stored: the index has the file. */
