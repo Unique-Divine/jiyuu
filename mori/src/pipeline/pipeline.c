@@ -412,6 +412,8 @@ void cbm_pipeline_frozen_manifest_dispatch(cbm_pipeline_t *p) {
         frozen_observe(p, 1, 1);
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that frozen_inputs.rs replaces, for comparison. */
 static bool frozen_string(const char *s, bool nonempty) {
     if (!s || (nonempty && !s[0]))
         return false;
@@ -517,13 +519,18 @@ static bool frozen_files_valid(const cbm_pipeline_frozen_inputs_t *in) {
     return true;
 }
 
-static bool frozen_inputs_valid(const cbm_pipeline_frozen_inputs_t *in) {
+static bool frozen_inputs_valid_c(const cbm_pipeline_frozen_inputs_t *in) {
     return in && frozen_absolute(in->source_root) && frozen_absolute(in->candidate_db_path) &&
            frozen_string(in->project, true) && cbm_validate_project_name(in->project) &&
            frozen_git_valid(in->pinned_git) && frozen_policy_valid(&in->resource_policy) &&
            frozen_config_span_valid(in) && frozen_files_valid(in) &&
            (!in->base_db_path || frozen_absolute(in->base_db_path));
 }
+
+bool cbm_pipeline_test_frozen_inputs(bool rust, const cbm_pipeline_frozen_inputs_t *in) {
+    return rust ? cbm_rust_frozen_inputs_valid(in, CBM_LANG_COUNT) : frozen_inputs_valid_c(in);
+}
+#endif
 
 static int frozen_listed_cmp(const void *left, const void *right) {
     const cbm_pipeline_frozen_file_t *a = left;
@@ -719,7 +726,7 @@ cbm_pipeline_frozen_status_t cbm_pipeline_frozen_create(const cbm_pipeline_froze
     if (!out)
         return CBM_PIPELINE_FROZEN_INVALID;
     *out = NULL;
-    if (!frozen_inputs_valid(inputs))
+    if (!cbm_rust_frozen_inputs_valid(inputs, CBM_LANG_COUNT))
         return CBM_PIPELINE_FROZEN_INVALID;
     CBMArena arena;
     cbm_arena_init_lazy(&arena, CBM_ARENA_DEFAULT_BLOCK_SIZE);
