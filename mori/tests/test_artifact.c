@@ -567,6 +567,84 @@ TEST(artifact_metadata_matches_c) {
     PASS();
 }
 
+/* One text for the schema, the records and the row counts of a copy. */
+static char *snapshot_text(const char *path) {
+    static const char sql[] =
+        "SELECT (SELECT group_concat(type||' '||name, char(10)) FROM"
+        " (SELECT type, name FROM sqlite_master ORDER BY type, name))||char(10)||"
+        "(SELECT count(*) FROM nodes)||'|'||(SELECT count(*) FROM edges)||char(10)||"
+        "COALESCE((SELECT group_concat(project||'|'||summary||'|'||source_hash||'|'||created_at"
+        "||'|'||updated_at) FROM project_summaries), 'no record')";
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    char *text = NULL;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0)) {
+        text = strdup((const char *)sqlite3_column_text(stmt, 0));
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return text;
+}
+
+TEST(artifact_snapshot_matches_c) {
+    setup_artifact_test();
+    create_test_db(g_db);
+    sqlite3 *db = NULL;
+    ASSERT_EQ(sqlite3_open(g_db, &db), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(db,
+                           "CREATE TABLE IF NOT EXISTS project_summaries (project TEXT PRIMARY KEY,"
+                           " summary TEXT NOT NULL, source_hash TEXT NOT NULL,"
+                           " created_at TEXT NOT NULL, updated_at TEXT NOT NULL);"
+                           "INSERT INTO project_summaries VALUES ('gone','deleted','','1','2');",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    sqlite3_close(db);
+    static const cbm_adr_t record = {"shop", "caf\xc3\xa9 'x'\n", "2026-01-01", NULL};
+    static const cbm_adr_t empty = {"shop", NULL, NULL, NULL};
+    const cbm_adr_t *const adrs[] = {NULL, &record, &empty};
+    for (size_t a = 0; a < sizeof(adrs) / sizeof(adrs[0]); a++) {
+        for (int strip = 0; strip < 2; strip++) {
+            char *text[2];
+            for (int side = 0; side < 2; side++) {
+                char copy[1024];
+                char *error = NULL;
+                snprintf(copy, sizeof(copy), "%s/copy-%zu-%d-%d.db", g_tmpdir, a, strip, side);
+                int rc = side == 0 ? cbm_rust_artifact_snapshot(g_db, copy, strip, adrs[a], &error)
+                                   : cbm_artifact_test_snapshot_c(g_db, copy, strip, adrs[a]);
+                free(error);
+                ASSERT_EQ(rc, 0);
+                text[side] = snapshot_text(copy);
+                ASSERT_NOT_NULL(text[side]);
+            }
+            ASSERT_STR_EQ(text[0], text[1]);
+            ASSERT_NULL(strstr(text[0], "deleted"));
+            ASSERT_EQ(strstr(text[0], "caf\xc3\xa9 'x'") != NULL, a == 1);
+            ASSERT_EQ(strstr(text[0], "idx_nodes_label") != NULL, !strip);
+            free(text[0]);
+            free(text[1]);
+        }
+    }
+
+    char missing[1024];
+    char taken[1024];
+    snprintf(missing, sizeof(missing), "%s/missing.db", g_tmpdir);
+    snprintf(taken, sizeof(taken), "%s/copy-0-0-0.db", g_tmpdir);
+    char *error = NULL;
+    ASSERT_EQ(cbm_rust_artifact_snapshot(missing, "unused", false, NULL, &error), 1);
+    ASSERT_NOT_NULL(error);
+    free(error);
+    error = NULL;
+    ASSERT_EQ(cbm_artifact_test_snapshot_c(missing, "unused", false, NULL), 1);
+    ASSERT_EQ(cbm_rust_artifact_snapshot(g_db, taken, false, NULL, &error), 2);
+    ASSERT_NOT_NULL(error);
+    free(error);
+    ASSERT_EQ(cbm_artifact_test_snapshot_c(g_db, taken, false, NULL), 2);
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
 TEST(artifact_schema_version_mismatch) {
     setup_artifact_test();
     create_test_db(g_db);
@@ -1482,6 +1560,7 @@ SUITE(artifact) {
     RUN_TEST(artifact_exists_check);
     RUN_TEST(artifact_commit_hash);
     RUN_TEST(artifact_metadata_matches_c);
+    RUN_TEST(artifact_snapshot_matches_c);
     RUN_TEST(artifact_schema_version_mismatch);
     RUN_TEST(artifact_import_missing);
     RUN_TEST(artifact_gitattributes_created);

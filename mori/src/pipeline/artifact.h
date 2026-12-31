@@ -13,6 +13,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "store/store.h"
+
 /* Schema version — increment when DB schema changes (new tables/indexes).
  * Import refuses artifacts with schema_version > current.
  * v2: edges uniqueness widened to (source_id, target_id, type,
@@ -136,7 +138,14 @@ char *cbm_rust_artifact_metadata_write(const cbm_artifact_metadata_write_t *meta
 /* False if the text is not JSON. `commit` may be NULL; the caller frees it. */
 bool cbm_rust_artifact_metadata_read(const char *json, size_t len, cbm_artifact_metadata_t *out,
                                      char **commit);
+/* Copy an index for the export. `copy_path` must not exist. `adr` may be NULL.
+ * Returns 0, 1 if the index cannot be opened, or 2 if it cannot be copied. The
+ * caller frees *error. */
+int cbm_rust_artifact_snapshot(const char *db_path, const char *copy_path, bool strip_indexes,
+                               const cbm_adr_t *adr, char **error);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_artifact_test_snapshot_c(const char *db_path, const char *tmp_path, bool strip_indexes,
+                                 const cbm_adr_t *adr);
 char *cbm_artifact_test_metadata_write_c(const cbm_artifact_metadata_write_t *meta);
 bool cbm_artifact_test_metadata_read_c(const char *json, size_t len, cbm_artifact_metadata_t *out,
                                        char **commit);

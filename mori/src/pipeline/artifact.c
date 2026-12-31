@@ -801,19 +801,6 @@ static void ensure_gitattributes(const char *repo_path) {
     }
 }
 
-/* ── Index stripping ─────────────────────────────────────────────── */
-
-/* SQL to drop all user-created indexes (not autoindexes, not FTS5). */
-static const char *DROP_INDEXES_SQL = "DROP INDEX IF EXISTS idx_nodes_label;"
-                                      "DROP INDEX IF EXISTS idx_nodes_name;"
-                                      "DROP INDEX IF EXISTS idx_nodes_file;"
-                                      "DROP INDEX IF EXISTS idx_edges_source;"
-                                      "DROP INDEX IF EXISTS idx_edges_target;"
-                                      "DROP INDEX IF EXISTS idx_edges_type;"
-                                      "DROP INDEX IF EXISTS idx_edges_target_type;"
-                                      "DROP INDEX IF EXISTS idx_edges_source_type;"
-                                      "DROP INDEX IF EXISTS idx_edges_url_path;";
-
 /* ── Export helpers ───────────────────────────────────────────────── */
 
 /* Owner-private scratch directory holding the snapshot copy.
@@ -870,6 +857,55 @@ static void artifact_snapshot_tmp_close(artifact_snapshot_tmp_t *tmp) {
     tmp->dir[0] = '\0';
 }
 
+/* Copy the index as one consistent state and read the copy. `strip_indexes` drops
+ * the indexes that an import builds again. Returns malloc'd buffer or NULL. */
+static char *prepare_snapshot_db(const char *db_path, size_t *out_size, bool strip_indexes,
+                                 const cbm_adr_t *adr) {
+    artifact_snapshot_tmp_t tmp;
+    if (!artifact_snapshot_tmp_open(&tmp)) {
+        artifact_export_fail("prepare_snapshot_dir", cbm_tmpdir(), "private_tmpdir_failed", errno);
+        return NULL;
+    }
+    /* Fresh private directory ⇒ the destination is absent by construction, which
+     * is exactly what VACUUM INTO requires. The old unlink-the-stale-file step
+     * is gone with the fixed name it existed to clear. */
+    const char *tmp_path = tmp.db;
+
+    char *error = NULL;
+    int rc = cbm_rust_artifact_snapshot(db_path, tmp_path, strip_indexes, adr, &error);
+    if (rc != 0) {
+        artifact_export_fail(rc == 1 ? "open_source_db" : "vacuum_into",
+                             rc == 1 ? db_path : tmp_path, error, 0);
+        free(error);
+        artifact_snapshot_tmp_close(&tmp);
+        return NULL;
+    }
+
+    /* Reopened by path rather than held on a descriptor across VACUUM INTO,
+     * because sqlite owns the create. The private directory is what makes that
+     * safe: an attacker who cannot enter it cannot swap the file underneath. */
+    char *data = read_file_alloc(tmp_path, out_size);
+    if (!data || *out_size == 0) {
+        artifact_export_fail("read_stripped_db", tmp_path, "empty_or_unreadable", errno);
+    }
+    /* Removes the copy, its WAL/SHM sidecars, and the private directory. */
+    artifact_snapshot_tmp_close(&tmp);
+    return data;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_snapshot.rs replaces, for comparison. */
+/* SQL to drop all user-created indexes (not autoindexes, not FTS5). */
+static const char *DROP_INDEXES_SQL = "DROP INDEX IF EXISTS idx_nodes_label;"
+                                      "DROP INDEX IF EXISTS idx_nodes_name;"
+                                      "DROP INDEX IF EXISTS idx_nodes_file;"
+                                      "DROP INDEX IF EXISTS idx_edges_source;"
+                                      "DROP INDEX IF EXISTS idx_edges_target;"
+                                      "DROP INDEX IF EXISTS idx_edges_type;"
+                                      "DROP INDEX IF EXISTS idx_edges_target_type;"
+                                      "DROP INDEX IF EXISTS idx_edges_source_type;"
+                                      "DROP INDEX IF EXISTS idx_edges_url_path;";
+
 /* Make the snapshot's project_summaries carry exactly the current ADR — and
  * nothing stale. ADRs now live in the "<db>.adr.db" sidecar, but a legacy
  * pre-sidecar row can still linger in the graph DB and gets copied into the
@@ -910,49 +946,20 @@ static void snapshot_inject_adr(const char *snapshot_path, const cbm_adr_t *adr)
     sqlite3_close(db);
 }
 
-/* Prepare a stripped DB copy for best-quality export.
- * VACUUM INTO → (optionally) drop indexes → VACUUM → (optionally) inject the
- * ADR. Returns malloc'd buffer or NULL. VACUUM INTO runs on BOTH quality
- * levels: it is the consistent snapshot — the store runs in WAL mode, so raw
- * main-file bytes miss committed transactions still in the -wal and can be
- * mid-checkpoint torn (#895). Only the index-stripping is BEST-only. */
-static char *prepare_snapshot_db(const char *db_path, size_t *out_size, bool strip_indexes,
+int cbm_artifact_test_snapshot_c(const char *db_path, const char *tmp_path, bool strip_indexes,
                                  const cbm_adr_t *adr) {
-    artifact_snapshot_tmp_t tmp;
-    if (!artifact_snapshot_tmp_open(&tmp)) {
-        artifact_export_fail("prepare_snapshot_dir", cbm_tmpdir(), "private_tmpdir_failed", errno);
-        return NULL;
-    }
-    /* Fresh private directory ⇒ the destination is absent by construction, which
-     * is exactly what VACUUM INTO requires. The old unlink-the-stale-file step
-     * is gone with the fixed name it existed to clear. */
-    const char *tmp_path = tmp.db;
-
-    /* VACUUM INTO: clean compacted copy. Use raw sqlite3 to bypass store authorizer
-     * (which blocks ATTACH, used internally by VACUUM INTO). */
     sqlite3 *raw_db = NULL;
     if (sqlite3_open_v2(db_path, &raw_db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
-        const char *err = raw_db ? sqlite3_errmsg(raw_db) : "sqlite_open";
-        artifact_export_fail("open_source_db", db_path, err, 0);
         sqlite3_close(raw_db);
-        artifact_snapshot_tmp_close(&tmp);
-        return NULL;
+        return 1;
     }
-
     char vacuum_sql[CBM_SZ_4K];
     snprintf(vacuum_sql, sizeof(vacuum_sql), "VACUUM INTO '%s';", tmp_path);
-    char *errmsg = NULL;
-    int vrc = sqlite3_exec(raw_db, vacuum_sql, NULL, NULL, &errmsg);
+    int vrc = sqlite3_exec(raw_db, vacuum_sql, NULL, NULL, NULL);
     sqlite3_close(raw_db);
-
     if (vrc != SQLITE_OK) {
-        artifact_export_fail("vacuum_into", tmp_path, errmsg ? errmsg : sqlite3_errstr(vrc), 0);
-        sqlite3_free(errmsg);
-        artifact_snapshot_tmp_close(&tmp);
-        return NULL;
+        return 2;
     }
-
-    /* Strip indexes from the copy for better compression (BEST only). */
     if (strip_indexes) {
         sqlite3 *tmp_db = NULL;
         if (sqlite3_open_v2(tmp_path, &tmp_db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK) {
@@ -961,23 +968,10 @@ static char *prepare_snapshot_db(const char *db_path, size_t *out_size, bool str
             sqlite3_close(tmp_db);
         }
     }
-
-    /* Carry the ADR (from the sidecar) into the snapshot so the exported
-     * artifact ships the team's decision record. After the strip/VACUUM, so the
-     * row is not dropped. */
     snapshot_inject_adr(tmp_path, adr);
-
-    /* Reopened by path rather than held on a descriptor across VACUUM INTO,
-     * because sqlite owns the create. The private directory is what makes that
-     * safe: an attacker who cannot enter it cannot swap the file underneath. */
-    char *data = read_file_alloc(tmp_path, out_size);
-    if (!data || *out_size == 0) {
-        artifact_export_fail("read_stripped_db", tmp_path, "empty_or_unreadable", errno);
-    }
-    /* Removes the copy, its WAL/SHM sidecars, and the private directory. */
-    artifact_snapshot_tmp_close(&tmp);
-    return data;
+    return 0;
 }
+#endif
 
 /* ── Export ───────────────────────────────────────────────────────── */
 
