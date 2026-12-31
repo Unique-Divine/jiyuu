@@ -982,6 +982,61 @@ TEST(ktlsp_lambda_receiver_from_declaration) {
     PASS();
 }
 
+/* The block of an unknown function hides only the receiver that a builder gave. That of
+ * the function around the call stays, also for a method beside a property of its name. */
+TEST(ktlsp_lambda_unknown_block_keeps_own_receiver) {
+    static const char *types = "package app\n"
+                               "class Row { fun speak() {} }\n"
+                               "class Page { fun speak() {}\n fun row(block: Row.() -> Unit) {} }\n"
+                               "fun twice(block: () -> Unit) {}\n";
+    static const struct {
+        const char *code;
+        const char *right; /* NULL: no strong call at all */
+    } cases[] = {
+        {"fun Page.run() { launch { speak() } }", "Page.speak"},
+        {"fun Page.run() { withContext(1) { speak() } }", "Page.speak"},
+        {"fun Page.run() { List(3) { speak() } }", "Page.speak"},
+        {"fun Page.run() { twice { speak() } }", "Page.speak"},
+        {"fun Page.run() { buildString { launch { speak() } } }", "Page.speak"},
+        {"fun Page.run() { launch { launch { speak() } } }", "Page.speak"},
+        {"fun Page.run() { with(unknown()) { speak() } }", "Page.speak"},
+        {"fun Page.run() { row { launch { speak() } } }", NULL},
+        {"fun run(r: Row) { r.apply { launch { speak() } } }", "Row.speak"},
+        {"fun run(r: Row) { with(r) { twice { speak() } } }", "Row.speak"},
+        {"fun run(r: Row) { r.let { launch { it.speak() } } }", "Row.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n fun run() { speak() } }", "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n fun run() { buildString { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n fun run() { launch { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n"
+         " fun run() { with(StringBuilder()) { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n"
+         " fun run() { StringBuilder().apply { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n"
+         " fun run() { buildString { if (speak.isNotEmpty()) { val e = speak() } } } }",
+         "Use.speak"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[2048];
+        snprintf(source, sizeof(source), "%s%s\n", types, cases[i].code);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int all = count_resolved(r, "run", ".speak");
+        int right = cases[i].right ? count_resolved(r, "run", cases[i].right) : 0;
+        if (all != right || right != (cases[i].right != NULL)) {
+            printf("  %s: %d right of %d\n", cases[i].code, right, all);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A builder that is called without an object belongs to the block around it, then to
  * the class around the call. The block of an unknown function hides the receiver. */
 TEST(ktlsp_lambda_builder_without_object) {
@@ -6370,6 +6425,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_scope_apply);
     RUN_TEST(ktlsp_lambda_receiver_from_declaration);
     RUN_TEST(ktlsp_lambda_builder_without_object);
+    RUN_TEST(ktlsp_lambda_unknown_block_keeps_own_receiver);
     RUN_TEST(ktlsp_lambda_hides_outer_types);
     RUN_TEST(ktlsp_typealias);
     RUN_TEST(ktlsp_enum_class);
