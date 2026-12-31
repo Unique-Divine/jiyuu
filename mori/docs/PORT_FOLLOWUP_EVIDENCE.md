@@ -50,10 +50,12 @@ closure stacks. [Closure execution #1410](https://github.com/Unique-Divine/jiyuu
 
 ## Perl Calls With One and Two Workers
 
-Indexing with two workers drops the Perl `render` and `greet` calls. Rust and
-C drop the same two edges, so this is shared behavior and not a port
-regression. [#1291](https://github.com/Unique-Divine/jiyuu/issues/1291) owns the
-fix. Stark job `j-44243ea1` asked for this comparison.
+At Jiyuu `d62c494b`, indexing with two workers dropped the Perl `render` and
+`greet` calls. Rust and C dropped the same two edges, so this was shared behavior
+and not a port regression.
+[#1931](https://github.com/Unique-Divine/jiyuu/pull/1931) fixed it in Mori. The
+frozen C reference still drops them. The table shows the state before the fix.
+Stark job `j-44243ea1` asked for this comparison.
 
 An earlier session compared 31 files indexed sequentially with 51 files indexed
 by two workers, which changed the corpus and the worker mode together. The runs
@@ -84,8 +86,9 @@ Perl edges.
   and ends with a newline.
 
 Test `resolver_occurrences_reach_the_graph` builds both corpora, runs rows 1, 3
-and 4 on both binaries and prints the Perl counts. It fails if Rust and C
-disagree. From `mori/`, after `just grammars`:
+and 4 on both binaries and prints the Perl counts. With two workers, it requires
+the Perl calls from Mori and requires the C reference to lack them. Any other
+difference between the two fails the test. From `mori/`, after `just grammars`:
 
 ```bash
 reference=/absolute/path/to/reference
