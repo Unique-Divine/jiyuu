@@ -181,6 +181,11 @@ pub(super) unsafe fn pkgmap<'a>() -> Option<&'a HashTable> {
     unsafe { cbm_pipeline_get_pkgmap().as_ref() }
 }
 
+/// The files of each package. The same borrow as [`pkgmap`].
+pub(super) unsafe fn nsmap<'a>() -> Option<&'a HashTable> {
+    unsafe { cbm_pipeline_get_nsmap().as_ref() }
+}
+
 pub(super) struct Text(*mut c_char);
 
 impl Text {
@@ -368,6 +373,7 @@ unsafe extern "C" {
         path: *const c_char,
     ) -> *mut c_char;
     fn cbm_pipeline_get_pkgmap() -> *const HashTable;
+    fn cbm_pipeline_get_nsmap() -> *const HashTable;
     fn cbm_pipeline_resolve_relative_import(
         source: *const c_char,
         path: *const c_char,

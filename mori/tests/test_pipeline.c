@@ -35346,20 +35346,12 @@ TEST(pipeline_kotlin_companion_calls) {
                                              "class Inherits {\n"
                                              "    companion object : Maker()\n"
                                              "}\n"
-                                             "class Holder(val Plain: Plain)\n"
-                                             "class Outer {\n"
-                                             "    class Inner {\n"
-                                             "        companion object {\n"
-                                             "            fun deep(): Int = 1\n"
-                                             "        }\n"
-                                             "    }\n"
-                                             "}\n",
+                                             "class Holder(val Plain: Plain)\n",
                                              "package app.use\n"
                                              "import app.cfg.Holder\n"
                                              "import app.cfg.Inherits\n"
                                              "import app.cfg.Named\n"
                                              "import app.cfg.Other\n"
-                                             "import app.cfg.Outer\n"
                                              "import app.cfg.Plain\n"
                                              "fun short(): Int = Plain.make()\n"
                                              "fun full(): Int = Plain.Companion.make()\n"
@@ -35370,10 +35362,7 @@ TEST(pipeline_kotlin_companion_calls) {
                                              "fun type(): Int = Plain.both(1)\n"
                                              "fun missing(): Int = Plain.own()\n"
                                              "fun inherited(): Int = Inherits.produce()\n"
-                                             "fun qualified(): Int = app.cfg.Plain.make()\n"
                                              "fun property(h: Holder): Int = h.Plain.both(1)\n"
-                                             "fun reference(): Any = run(Plain::make)\n"
-                                             "fun nested(): Int = Outer.Inner.deep()\n"
                                              "fun elsewhere(): Int = helper()\n",
                                              "package app.use\n"
                                              "import app.cfg.Plain.Companion.make\n"
@@ -35401,11 +35390,8 @@ TEST(pipeline_kotlin_companion_calls) {
                  {".type", ".Types.Plain.both", 0},
                  {".missing", ".Plain.own", 0},
                  {".inherited", ".Maker.produce", 1},
-                 {".qualified", ".Plain.Companion.make", 1},
                  {".property", ".Types.Plain.both", 1},
                  {".property", ".Plain.Companion.both", 0},
-                 {".reference", ".Plain.Companion.make", 1},
-                 {".nested", ".Inner.Companion.deep", 1},
                  {".elsewhere", ".Plain.Companion.helper", 0},
                  /* Of all callers, the two build scripts too, only `make` means it. */
                  {"", ".Plain.Companion.helper", 1},
@@ -35442,6 +35428,88 @@ TEST(pipeline_kotlin_companion_calls) {
         ASSERT_EQ(count_lsp_calls(s, project, ".Plain.barePort", ".Port.Companion.port"), 0);
         /* As a node, a property of a companion could take the call of a function with its name. */
         ASSERT_EQ(count_nodes_named(s, project, "limit"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* The members of an unnamed companion object have no name that another file sees by itself. An
+ * import path or a build script that only contains `kotlin` or `Companion` means none of them.
+ * The import of a member, and a call through its class, do. The padding files make the second run
+ * a parallel one. */
+TEST(pipeline_kotlin_companion_names_in_other_files) {
+    enum { FILES = 3, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/cfg/Types.kt", "app/use/Use.kt", "build.gradle.kts"};
+    const char *contents[FILES + PADDING] = {
+        "package app.cfg\n"
+        "class Plain {\n    companion object {\n        fun make(): Int = 1\n"
+        "        fun String.toPlain(): Int = 1\n    }\n}\n"
+        "class Other {\n    companion object {\n        fun make(): Int = 2\n"
+        "        fun kotlin(n: String): Int = 1\n    }\n}\n"
+        "class Box {\n    class Inner {\n        companion object {\n"
+        "            fun deep(): Int = 1\n        }\n    }\n}\n",
+        "package app.use\nimport app.cfg.Box\nimport app.cfg.Plain.Companion.make\n"
+        "import app.cfg.Plain.Companion.toPlain\nimport kotlin.time.Duration.Companion.seconds\n"
+        "import org.jetbrains.kotlin.psi.KtProperty\n"
+        "fun imported(): Int = make()\nfun qualified(): Int = app.cfg.Plain.make()\n"
+        "fun nested(): Int = Box.Inner.deep()\nfun text(): Int = \"a\".toPlain()\n"
+        "fun library(p: KtProperty) = 3.seconds\n",
+        "plugins { kotlin(\"jvm\") }\n"};
+    static const struct {
+        const char *type, *source, *target;
+        int edges;
+    } expected[] = {{"IMPORTS", "%Use.kt.__file__", "%.Plain.Companion.make", 1},
+                    {"IMPORTS", "%Use.kt.__file__", "%.Plain.Companion.toPlain", 1},
+                    {"CALLS", "%.imported", "%.Plain.Companion.make", 1},
+                    {"CALLS", "%.qualified", "%.Plain.Companion.make", 1},
+                    {"CALLS", "%.nested", "%.Inner.Companion.deep", 1},
+                    {"CALLS", "%.text", "%.Plain.Companion.toPlain", 1},
+                    {"%", "%", "%.Other.Companion", 0},
+                    {"%", "%", "%.Other.Companion.kotlin", 0},
+                    {"%", "%", "%.Other.Companion.make", 0},
+                    {"%", "%", "%.Inner.Companion", 0}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+            sqlite3_stmt *st = NULL;
+            ASSERT_EQ(sqlite3_prepare_v2(
+                          cbm_store_get_db(s),
+                          "SELECT count(*) FROM edges e JOIN nodes a ON a.id=e.source_id "
+                          "JOIN nodes b ON b.id=e.target_id WHERE a.file_path<>b.file_path "
+                          "AND e.type LIKE ?1 AND a.qualified_name LIKE ?2 "
+                          "AND b.qualified_name LIKE ?3",
+                          -1, &st, NULL),
+                      SQLITE_OK);
+            sqlite3_bind_text(st, 1, expected[i].type, -1, SQLITE_STATIC);
+            sqlite3_bind_text(st, 2, expected[i].source, -1, SQLITE_STATIC);
+            sqlite3_bind_text(st, 3, expected[i].target, -1, SQLITE_STATIC);
+            ASSERT_EQ(sqlite3_step(st), SQLITE_ROW);
+            int found = sqlite3_column_int(st, 0);
+            sqlite3_finalize(st);
+            if (found != expected[i].edges) {
+                printf("  with %d files: %d edges %s %s -> %s, expected %d\n", counts[c], found,
+                       expected[i].type, expected[i].source, expected[i].target, expected[i].edges);
+                wrong++;
+            }
+        }
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
@@ -47372,6 +47440,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
     RUN_TEST(pipeline_kotlin_companion_calls);
+    RUN_TEST(pipeline_kotlin_companion_names_in_other_files);
     RUN_TEST(pipeline_kotlin_guessed_types_rule_out_nothing);
     RUN_TEST(pipeline_kotlin_literals_and_nested_class_names);
     RUN_TEST(pipeline_kotlin_argument_types_choose_extension);

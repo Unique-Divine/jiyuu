@@ -817,13 +817,6 @@ bool cbm_registry_script_local_vetoed(const cbm_registry_t *r, const char *modul
 bool cbm_registry_script_local_call_vetoed(const cbm_registry_t *r, const CBMCall *call,
                                            const char *module_qn, const cbm_resolution_t *res);
 
-/* Whether `res` is a guess by name that a bare call in a Kotlin file or a Gradle script means
- * a function of an unnamed companion object in another file. Such a call needs an import or a
- * place inside the class, and the Kotlin resolver knows both. pass_calls.c and pass_parallel.c
- * MUST apply this beside cbm_registry_name_guess_vetoed. */
-bool cbm_registry_companion_guess_vetoed(CBMLanguage lang, const CBMCall *call,
-                                         const char *module_qn, const cbm_resolution_t *res);
-
 void cbm_pipeline_result_release(CBMFileResult *r, bool loaded);
 
 /* Log the store counters, close and delete the store, drop the latch. */
