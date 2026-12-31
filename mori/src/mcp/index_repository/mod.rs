@@ -372,7 +372,7 @@ impl Run {
             native::publish_gate(),
             self.doc_candidates,
         );
-        native::import_artifact(&project, &self.root);
+        pipeline.set_imported(native::import_artifact(&project, &self.root));
         let was_servable = native::is_servable(&project);
 
         host.close_store();

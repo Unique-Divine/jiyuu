@@ -6614,6 +6614,7 @@ static bool closure_execute_refresh_git(closure_run_t *run) {
     run->plan->doc_rows = NULL;
     run->plan->doc_row_count = 0;
     run->doc_candidates_merged = true;
+    cbm_pipeline_note_git_only(run->pipeline);
     return closure_patch_git(run) == 0;
 }
 
