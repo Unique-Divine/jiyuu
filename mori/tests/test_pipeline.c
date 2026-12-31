@@ -33585,6 +33585,143 @@ TEST(pipeline_kotlin_constructor_calls) {
     PASS();
 }
 
+/* Two packages have the same classes. A typed call goes to its own package,
+ * also if the folder has another name. An import by name comes before the
+ * class of the own package. Two `actual` classes of one package stay
+ * ambiguous. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_same_class_in_packages) {
+    enum { FILES = 7, PADDING = 60 };
+#define PETS "class Dog { fun speak() {} }\nclass Den { fun speak() {} }\n"
+#define SIZES "class Tank { fun size(): Int = 1 }\nclass Vat { fun size(): Int = 1 }\n"
+    const char *files[FILES + PADDING] = {"f1/A.kt",      "f2/A.kt",         "odd/Name.kt",
+                                          "jvm/Tank.kt", "native/Tank.kt", "use/Tanks.kt",
+                                          "f1/Imported.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package f1\n" PETS "fun one(d: Dog) { d.speak() }\n",
+        "package f2\n" PETS "fun two(d: Dog) { d.speak() }\n",
+        "package shop.pets\n" PETS "class Out {\n    class Dog { fun speak() {} }\n}\n"
+        "fun three(d: Dog) { d.speak() }\n",
+        "package mill\n" SIZES, "package mill\n" SIZES,
+        "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n",
+        "package f1\nimport f2.Dog\nfun imported(d: Dog) { d.speak() }\n"};
+#undef PETS
+#undef SIZES
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, ".one", "f1.A.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".two", "f2.A.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".three", "odd.Name.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".imported", "f2.A.Dog.speak", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, ".tanks", ".size", typed));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* The pass over one file repairs its source if it has the word "interface". It must not
+ * change the return type of `test`: the grammar would then end the class early, and the
+ * two passes would name the class app.Prop and app.Check.Prop. The padding files make the
+ * second run a parallel one. */
+TEST(pipeline_kotlin_nested_class_after_source_repair) {
+    enum { PADDING = 60 };
+    const char *files[1 + PADDING] = {"Check.kt"};
+    const char *contents[1 + PADDING] = {"package app\n"
+                                         "class Check {\n"
+                                         "    fun visit() { Prop().visit() }\n"
+                                         "    inner class Param {\n"
+                                         "        fun test(t: Int?, no: Boolean): Boolean {\n"
+                                         "            t ?: return false\n"
+                                         "            val yes = run {\n"
+                                         "                t > 1\n"
+                                         "            }\n"
+                                         "            return (yes && !no) || (!yes && no)\n"
+                                         "        }\n"
+                                         "    }\n"
+                                         "    // Not an interface.\n"
+                                         "    inner class Prop {\n"
+                                         "        fun visit() {}\n"
+                                         "    }\n"
+                                         "}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[1 + i] = names[i];
+        contents[1 + i] = "package pad\n";
+    }
+    static const int counts[] = {1, 1 + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(1, count_calls_with(s, cbm_pipeline_project_name(p), "Check.visit", "Prop.visit",
+                                      "\"strategy\":\"lsp_kt_method\""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* The pass over one file has no type for `Out.Dog(1)` in Out itself, but the pass over the
+ * project has. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_property_of_own_nested_class) {
+    enum { PADDING = 60 };
+    const char *files[1 + PADDING] = {"Out.kt"};
+    const char *contents[1 + PADDING] = {"package app\n"
+                                         "class Out {\n"
+                                         "    val d = Out.Dog(1)\n"
+                                         "    fun go() { d.speak() }\n"
+                                         "    class Dog(val n: Int) { fun speak() {} }\n"
+                                         "}\n"
+                                         "class Cat { fun speak() {} }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[1 + i] = names[i];
+        contents[1 + i] = "package pad\n";
+    }
+    static const int counts[] = {1, 1 + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(1, count_calls_with(s, cbm_pipeline_project_name(p), "Out.go", "Dog.speak",
+                                      "\"strategy\":\"lsp_kt_method\""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
  * other.check, and println(1) is no call of the extension Any?.println. The
@@ -44224,6 +44361,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
+    RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
+    RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
