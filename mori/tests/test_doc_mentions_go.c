@@ -1947,7 +1947,8 @@ TEST(doc_mentions_go_incremental_equals_full) {
 
     /* a deleted file takes its declarations along */
     ASSERT_EQ(unlink(TH_PATH(repo, "b/d.go")), 0);
-    ASSERT_EQ(dm_step(repo, inc_db, full_db, "delete file", CBM_INCREMENTAL_ROUTE_FORCED_FULL), 0);
+    ASSERT_EQ(dm_step(repo, inc_db, full_db, "delete file", CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR),
+              0);
     ASSERT_STR_EQ(go_reason(inc_db, "a/a.go", "b.V.Name"), "missing");
 
     /* the module path names every package of the repository */
