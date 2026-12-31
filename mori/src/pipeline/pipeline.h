@@ -521,6 +521,11 @@ bool cbm_suppress_external_import_shadow(const char *callee_name, const char *st
                                          const CBMHashTable *indexed_packages,
                                          const CBMHashTable *declared_packages);
 
+/* True when the tree itself declares the package that `module_path` is in.
+ * `declared_packages` is the pipeline namespace map; NULL gives false. */
+bool cbm_registry_names_declared_package(const CBMHashTable *declared_packages,
+                                         const char *module_path);
+
 /* Go analog of the TS/JS guard, same failure class: a selector call whose
  * receiver the Go LSP could not type must not be bound by a receiver-blind
  * short-name strategy. Drops suffix_match / fuzzy always, and unique_name only

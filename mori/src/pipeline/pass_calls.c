@@ -1405,7 +1405,7 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     /* A Java or Kotlin call on a library is never bound to a project function
      * found by name (no tail match, no registry guess). MUST match
      * pass_parallel.c. */
-    bool jvm_external = cbm_pipeline_jvm_external_target(lang, lsp);
+    bool jvm_external = cbm_pipeline_jvm_external_target(lang, call, lsp, cbm_pipeline_get_nsmap());
     if (calls_emit_lsp_target(ctx, call, lsp, allow_tail, jvm_external, lang, imports, source_node,
                               module_qn, imp_keys, imp_vals, imp_count, route_mount, evidence)) {
         return SKIP_ONE;

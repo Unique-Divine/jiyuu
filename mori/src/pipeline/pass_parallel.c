@@ -3034,7 +3034,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
         const cbm_gbuf_node_t *lsp_target = NULL;
         /* Mirrors pass_calls.c: a Java or Kotlin call on a library is never
          * bound to a project function found by name. */
-        bool jvm_external = cbm_pipeline_jvm_external_target(lang, lsp);
+        bool jvm_external =
+            cbm_pipeline_jvm_external_target(lang, call, lsp, cbm_pipeline_get_nsmap());
         if (lsp) {
             /* Canonicalise to the gbuf node's QN so res.qualified_name matches
              * the gbuf even when the cross-file fallback had to prefix the
