@@ -18,7 +18,9 @@ use crate::kotlin_member_lookup::{
     cbm_kotlin_lookup_property_type, kt_join_dot,
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
-use crate::kotlin_names::{callee, is_class, own_extension};
+use crate::kotlin_names::{
+    callee, cbm_kotlin_function_name, is_class, own_extension,
+};
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
@@ -182,8 +184,11 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 // No method of this name takes the arguments.
                 return cbm_type_unknown();
             }
+            // The registry finds any extension of the class. The imports decide which one
+            // the file sees.
             if !target.is_null()
-                && is_library(CStr::from_ptr(target))
+                && (is_library(CStr::from_ptr(target))
+                    || !cbm_kotlin_function_name(method).extension_of.is_null())
                 && let Some(arguments) = arguments
             {
                 let own = own_extension(
@@ -290,6 +295,19 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 return property;
             }
 
+            // An extension of a library class, such as `fun Int.mark()`.
+            if let Some(arguments) = arguments {
+                let own = own_extension(
+                    ctx,
+                    CStr::from_ptr(owner),
+                    CStr::from_ptr(member),
+                    arguments,
+                );
+                if !own.is_null() {
+                    emit(ctx, site, qualified(own), c"lsp_kt_extension", 0.90);
+                    return signature_return(own);
+                }
+            }
             let target = qualified(cbm_registry_lookup_method(
                 view.registry,
                 owner,

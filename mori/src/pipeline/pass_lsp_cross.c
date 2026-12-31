@@ -1177,6 +1177,47 @@ void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const ch
     }
 }
 
+/* The argument counts that a method takes, as in CBMLSPDef.member_args. */
+static uint32_t pxc_argument_counts(const CBMLSPDef *def) {
+    if (def->lang != CBM_LANG_KOTLIN) {
+        return UINT32_MAX; /* only Kotlin files record the range */
+    }
+    int first = def->min_args < 0 ? 0 : def->min_args;
+    uint32_t least = UINT32_MAX << (first < 31 ? first : 31);
+    bool open_end = def->max_args < 0 || def->max_args >= 31;
+    return open_end ? least : least & ((UINT32_C(1) << (def->max_args + 1)) - 1);
+}
+
+void cbm_pxc_mark_kotlin_members(CBMLSPDef *defs, int count) {
+    CBMHashTable *members = cbm_ht_create_in(CBM_MEM_CLASS_EXTRACT, 64);
+    if (!members) {
+        return;
+    }
+    /* The names of the extensions first: only those matter. */
+    for (int i = 0; i < count; i++) {
+        if (defs[i].extension_of && !defs[i].receiver_type) {
+            cbm_ht_set(members, defs[i].short_name, NULL);
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        const CBMLSPDef *d = &defs[i];
+        /* A constructor is no method. A private one counts, since its visibility is not known. */
+        if (!pxc_is_jvm_lang(d->lang) || !d->receiver_type || d->extension_of ||
+            d->parameter_names || !d->label || strcmp(d->label, "Method") != 0 ||
+            !cbm_ht_has(members, d->short_name)) {
+            continue;
+        }
+        uintptr_t counts = (uintptr_t)cbm_ht_get(members, d->short_name);
+        cbm_ht_set(members, d->short_name, (void *)(counts | pxc_argument_counts(d)));
+    }
+    for (int i = 0; i < count; i++) {
+        if (defs[i].extension_of && !defs[i].receiver_type) {
+            defs[i].member_args = (uint32_t)(uintptr_t)cbm_ht_get(members, defs[i].short_name);
+        }
+    }
+    cbm_ht_free(members);
+}
+
 /* Collect a project-wide CBMLSPDef[] from all cached results. Returns a
  * malloc'd array (caller frees) of length *out_count. String fields are
  * borrowed from cache[i]->arena and from def_modules[i] (also borrowed).
@@ -1336,6 +1377,7 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
         out_def_starts[file_count] = idx;
     }
     *out_count = idx;
+    cbm_pxc_mark_kotlin_members(defs, idx);
     return defs;
 }
 

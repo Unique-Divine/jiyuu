@@ -41,6 +41,7 @@ pub(crate) struct Definition {
     _lambda_it: Name,
     primary: Name,
     parameter_names: Name,
+    member_args: u32,
     private: bool,
 }
 

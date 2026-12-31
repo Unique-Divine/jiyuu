@@ -5433,8 +5433,18 @@ static int publish_destination_prepare_uncopied(cbm_source_commit_t *commit) {
                : CBM_PIPELINE_PERSIST_FAILED;
 }
 
-static bool publish_destination_prepare_store(cbm_source_commit_t *commit) {
-    return cbm_store_prepare_path_for_replace(commit->publish->final_path) == CBM_STORE_OK;
+static bool publish_destination_cancelled(void *publish) {
+    return source_publish_cancelled(publish);
+}
+
+static int publish_destination_prepare_store(cbm_source_commit_t *commit) {
+    cbm_source_publish_t *run = commit->publish;
+    if (cbm_store_prepare_path_for_replace(run->final_path, publish_destination_cancelled, run) ==
+        CBM_STORE_OK) {
+        return 0;
+    }
+    return source_publish_cancelled(run) ? CBM_PIPELINE_ABORT_PRESERVE_DB
+                                         : CBM_PIPELINE_PERSIST_FAILED;
 }
 
 static int source_commit_prepare(cbm_source_commit_t *commit) {

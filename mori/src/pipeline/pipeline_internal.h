@@ -1943,7 +1943,7 @@ typedef struct {
     int (*probe_sidecars)(cbm_source_commit_t *);
     void (*report_sidecars_preserved)(cbm_source_commit_t *);
     int (*prepare_uncopied)(cbm_source_commit_t *);
-    bool (*prepare_store)(cbm_source_commit_t *);
+    int (*prepare_store)(cbm_source_commit_t *);
 } cbm_publish_destination_ops_t;
 
 int cbm_rust_prepare_publish_destination(cbm_source_commit_t *run,
