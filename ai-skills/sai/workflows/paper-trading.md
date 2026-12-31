@@ -89,11 +89,16 @@ of `R` blocks stands in for the time a live intent takes to reach the chain.
   liquidated.
 - **Fees** use the opening, closing, and trigger rates from the selected
   chain's Perp contract. Liquidation charges the liquidation fee and pays out nothing.
+- **Other live costs are left out.** Paper omits price impact, the profit fee
+  (5% of profit after costs), and the rapid-close fee on profitable closes
+  within 300 blocks. Live profit can be lower than paper profit. Say so when
+  you report paper results.
 - **Profit cap.** As in the Perp contract, a position's profit is capped at
   900% of its collateral. The engine caps the take-profit at the price that
   would realize that amount.
-- **Borrowing fees are omitted.** Paper PnL and liquidation can differ from
-  the live results because the engine omits borrowing accrual.
+- **Borrowing fees are omitted.** On a live position, they build up while it
+  is open and move the liquidation price toward the entry price. A paper
+  position can show more profit and liquidate later than the live one.
   [SaiDotFun/open-sai#303](https://github.com/SaiDotFun/open-sai/issues/303)
   tracks borrowing fees and borrowing-inclusive liquidation.
 
@@ -186,8 +191,12 @@ the same temporary `SAI_HOME`.
 
 ### Open a Market Position With TP and SL
 
-For this BTC long, set take-profit 10% above and stop-loss 5% below the
-indexed BTC/USD quote from `sai market prices` before submitting the order.
+In Sai 0.4.1, a paper trade on a market without its own leverage cap, such as
+BTC or ETH, fails with `Paper market parameters are unavailable`. This example
+uses DOGE and AVAX, which have one.
+
+For this DOGE long, set take-profit 10% above and stop-loss 5% below the
+indexed DOGE/USD quote from `sai market prices` before submitting the order.
 The actual fill can differ from that quote. Both triggers go on the
 opening order. Save the open receipt to `open.json`.
 
@@ -196,10 +205,10 @@ export SAI_HOME="$(mktemp -d)"
 sai --as local paper init
 
 quote=$(sai market prices | jq -er \
-  '.oracle.tokenPricesUsd[] | select(.token.symbol == "BTC") | .priceUsd')
+  '.oracle.tokenPricesUsd[] | select(.token.symbol == "DOGE") | .priceUsd')
 take_profit=$(jq -nr --argjson quote "$quote" '$quote * 1.10')
 stop_loss=$(jq -nr --argjson quote "$quote" '$quote * 0.95')
-sai --as local paper trade open --market BTC --side long --type market --amount 100 \
+sai --as local paper trade open --market DOGE --side long --type market --amount 100 \
   --leverage 5 --slippage 2 --take-profit "$take_profit" --stop-loss "$stop_loss" \
   --reason "demo: first paper trade" --wait > "$SAI_HOME/open.json"
 ```
@@ -217,12 +226,12 @@ key=$(jq -er '.intentKey' "$SAI_HOME/open.json") &&
 
 ### Rest a Limit Order and Cancel It
 
-After the BTC open fills, place a paper ETH buy limit at $1 and save the
+After the DOGE open fills, place a paper AVAX buy limit at $1 and save the
 accepted `intentKey`. The two-second wait exits 5 with `OUTCOME_UNKNOWN`
 while the limit rests. Keep the key from the original acceptance receipt.
 
 ```bash
-sai --as local paper trade open --market ETH --side long --type limit \
+sai --as local paper trade open --market AVAX --side long --type limit \
   --amount 50 --leverage 3 --price 1 --slippage 1 --reason "demo: rest a limit" \
   > "$SAI_HOME/limit.json"
 jq '{status, intentKey}' "$SAI_HOME/limit.json"
@@ -233,9 +242,9 @@ jq '{intentKey, outcome, code: .error.code}' "$SAI_HOME/limit-wait.json"
 ```
 
 Intent status shows `outcome: "pending"` and `localStatus: "accepted"`.
-In `paper orders`, the ETH row has `status: "resting"` and an `orderId`
+In `paper orders`, the AVAX row has `status: "resting"` and an `orderId`
 matching the accepted key. Use that row's `orderId` for
-`paper trade cancel ORDER_ID`. The armed TP/SL rows carry the BTC
+`paper trade cancel ORDER_ID`. The armed TP/SL rows carry the DOGE
 `positionId`.
 
 ```bash
@@ -247,7 +256,7 @@ order_id=$(sai --as local paper orders | jq -er --arg key "$key" \
 
 ### Close the Position and Reset the Run
 
-Read the BTC position ID from the filled market receipt and close it.
+Read the DOGE position ID from the filled market receipt and close it.
 
 ```bash
 receipt="$SAI_HOME/open.json" # Use "$SAI_HOME/wait.json" if the follow-up filled.
