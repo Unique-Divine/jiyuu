@@ -1320,7 +1320,8 @@ static int import_step_verify(const artifact_import_t *run) {
         run->project ? cbm_rust_artifact_rename(run->tmp_path, run->project, run->repo_path) : 0;
     if (renamed == 2) {
         cbm_log_warn("artifact.import", "skip", "project_name_clash", "project", run->project,
-                     "detail", "a folder, file or builtin has the exported or the local name");
+                     "detail",
+                     "the program, a path or a builtin uses the exported or the local name");
         return CBM_NOT_FOUND;
     }
     if (renamed == 3) {

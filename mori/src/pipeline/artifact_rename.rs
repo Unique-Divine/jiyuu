@@ -10,7 +10,9 @@ use rusqlite::{
     types::{ToSqlOutput, ValueRef},
 };
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Component, Path};
 
 /// Columns that hold one qualified name.
 const NAMES: [(&str, &str); 6] = [
@@ -44,6 +46,9 @@ const FIELDS: [(&str, &str, &[&str]); 5] = [
 /// can repeat a short name so often that a long one would fill the disk.
 const SPARE: i64 = 32 << 20;
 
+/// A larger file is not searched for the names, and the index not renamed.
+const LARGEST: u64 = 64 << 20;
+
 /// The project of the files that Mori could not read in full.
 const MISSED: &str = "::missed";
 
@@ -52,9 +57,9 @@ enum Outcome {
     Renamed,
     /// The index already has the name.
     Same,
-    /// A folder, a file or a name of Mori's own starts like the project. Mori
-    /// resolves some calls differently in that case, so the renamed index
-    /// would not equal a new one.
+    /// The program, a path or a name of Mori's own uses one of the names. Mori
+    /// resolves some calls differently in that case, and a package can be
+    /// called like the project, so the renamed index might not equal a new one.
     Clash,
     /// One of the names is not one that Mori gives a project.
     Invalid,
@@ -82,6 +87,7 @@ fn rename(
     path: &Path,
     new: &str,
     root: &[u8],
+    folder: &Path,
     valid: impl Fn(&str) -> bool,
 ) -> Result<Outcome> {
     let mut db =
@@ -99,7 +105,10 @@ fn rename(
     if !valid(&old) || !valid(new) {
         return Ok(Outcome::Invalid);
     }
-    if clashes(&db, &old)? || clashes(&db, new)? {
+    if clashes(&db, &old)?
+        || clashes(&db, new)?
+        || program_says(&db, folder, [&old, new])?
+    {
         return Ok(Outcome::Clash);
     }
     // The import throws the file away after any error, so no log is needed to
@@ -148,6 +157,60 @@ fn clashes(db: &Connection, name: &str) -> Result<bool> {
     let own = "SELECT 1 FROM nodes WHERE file_path LIKE '<%' \
          AND substr(qualified_name, 1, length(?1) + 1) = ?1 || '.'";
     Ok(exists(db, paths, &[name])? || exists(db, own, &[name])?)
+}
+
+/// Whether a file of the project has one of the names as a word. It could be a
+/// package or an import there, and the index does not tell which of its names
+/// come from the program. A file that changed since the export is read again
+/// in any case.
+fn program_says(
+    db: &Connection,
+    folder: &Path,
+    names: [&str; 2],
+) -> Result<bool> {
+    let mut files = db.prepare("SELECT rel_path FROM file_hashes")?;
+    let mut files = files.query([])?;
+    let mut text = Vec::new();
+    while let Some(row) = files.next()? {
+        let path: String = row.get(0)?;
+        let path = Path::new(&path);
+        // The paths come from the shared index.
+        let inside = path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+        let path = folder.join(path);
+        if !inside || !path.is_file() {
+            continue;
+        }
+        text.clear();
+        let read = File::open(path)
+            .and_then(|file| file.take(LARGEST + 1).read_to_end(&mut text));
+        if read.is_err()
+            || text.len() as u64 > LARGEST
+            || names.iter().any(|name| has_word(&text, name.as_bytes()))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Ignores case, and takes `-` for `_`, as some languages do.
+fn has_word(text: &[u8], word: &[u8]) -> bool {
+    let fold = |byte: u8| match byte {
+        b'-' => b'_',
+        _ => byte.to_ascii_lowercase(),
+    };
+    let letter = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    let Some(&first) = word.first() else {
+        return false;
+    };
+    text.windows(word.len()).enumerate().any(|(at, part)| {
+        fold(part[0]) == fold(first)
+            && part.iter().zip(word).all(|(a, b)| fold(*a) == fold(*b))
+            && !text[..at].last().is_some_and(letter)
+            && !text.get(at + word.len()).is_some_and(letter)
+    })
 }
 
 /// Every table with a column `project` belongs to a project.
@@ -353,12 +416,12 @@ mod ffi {
                 CStr::from_ptr(root),
             )
         };
-        let outcome =
-            path(file)
-                .zip(project.to_str().ok())
-                .and_then(|(file, name)| {
-                    super::rename(file, name, root.to_bytes(), valid).ok()
-                });
+        let outcome = path(file)
+            .zip(project.to_str().ok())
+            .zip(path(root))
+            .and_then(|((file, name), folder)| {
+                super::rename(file, name, root.to_bytes(), folder, valid).ok()
+            });
         match outcome {
             Some(Outcome::Same) => 0,
             Some(Outcome::Renamed) => 1,
@@ -454,7 +517,9 @@ mod tests {
             ("a", "builtins", &["x.py"], Outcome::Clash),
         ] {
             let path = index(old, files);
-            let outcome = rename(&path, new, b"/bob", |_| true).unwrap();
+            let outcome =
+                rename(&path, new, b"/bob", Path::new("/no/such"), |_| true)
+                    .unwrap();
             assert_eq!(outcome, expected, "{old} {new} {files:?}");
             let db = Connection::open(&path).unwrap();
             let row: (String, String) = db
@@ -471,12 +536,57 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_found_as_a_word_only() {
+        for text in [
+            "package com.acme;",
+            "namespace Com;",
+            "import \"com/x\"",
+            "com",
+            "(ns my.com)",
+            "web-com",
+            "commons com",
+        ] {
+            assert!(has_word(text.as_bytes(), b"com"), "{text}");
+        }
+        for text in ["common", "xcom.a", "com_x", "com1", "co", ""] {
+            assert!(!has_word(text.as_bytes(), b"com"), "{text}");
+        }
+        assert!(has_word(b"use my_shop::pay;", b"my-shop"));
+        assert!(has_word(b"(ns my-shop.pay)", b"my-shop"));
+        assert!(!has_word(b"home-alice-my-shops", b"my-shop"));
+    }
+
+    #[test]
+    fn a_name_that_the_program_uses_is_refused() {
+        let folder = std::env::temp_dir()
+            .join(format!("mori-rename-program-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("x.py"), "from app.rates import fee\n")
+            .unwrap();
+        for (old, new, files, expected) in [
+            ("app", "b", &["x.py"][..], Outcome::Clash),
+            ("b", "app", &["x.py"], Outcome::Clash),
+            ("b", "c", &["x.py", "gone.py"], Outcome::Renamed),
+            // Paths out of the project are not read.
+            ("app", "b", &["../x.py", "/dev/zero"], Outcome::Renamed),
+        ] {
+            let path = index(old, files);
+            let outcome = rename(&path, new, b"/bob", &folder, |_| true);
+            assert_eq!(outcome.unwrap(), expected, "{old} {new} {files:?}");
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_name_that_mori_gives_no_project_changes_nothing() {
         let valid = |name: &str| !name.is_empty() && !name.starts_with('.');
         for (old, new) in [("", "b"), ("...", "b"), ("a", ""), ("a", "..")] {
             let path = index(old, &["x.py"]);
             let before = std::fs::read(&path).unwrap();
-            let outcome = rename(&path, new, b"/bob", valid).unwrap();
+            let outcome =
+                rename(&path, new, b"/bob", Path::new("/no/such"), valid)
+                    .unwrap();
             assert_eq!(outcome, Outcome::Invalid, "{old:?} {new:?}");
             assert_eq!(std::fs::read(&path).unwrap(), before);
             std::fs::remove_file(&path).unwrap();
@@ -523,7 +633,9 @@ mod tests {
                ('app','Function','f','app.x.f','x.py','{"parent_class":"app.x"}');"#,
         )
         .unwrap();
-        let outcome = rename(&path, "app.d-app", b"/bob", |_| true).unwrap();
+        let outcome =
+            rename(&path, "app.d-app", b"/bob", Path::new("/no/such"), |_| true)
+                .unwrap();
         assert_eq!(outcome, Outcome::Renamed);
         let rows: Vec<String> = db
             .prepare("SELECT project || ' ' || name || ' ' || qualified_name || ' ' || properties FROM nodes WHERE rowid > 1 ORDER BY rowid")
@@ -556,7 +668,16 @@ mod tests {
         .unwrap();
         drop(db);
         let before = std::fs::metadata(&path).unwrap().len();
-        assert!(rename(&path, &"n".repeat(200), b"/bob", |_| true).is_err());
+        assert!(
+            rename(
+                &path,
+                &"n".repeat(200),
+                b"/bob",
+                Path::new("/no/such"),
+                |_| true
+            )
+            .is_err()
+        );
         let after = std::fs::metadata(&path).unwrap().len();
         assert!(after <= 4 * before + SPARE as u64, "{before} {after}");
         std::fs::remove_file(&path).unwrap();

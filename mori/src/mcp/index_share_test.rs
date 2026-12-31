@@ -54,6 +54,8 @@ struct Team<'a> {
     cache: &'a Path,
     alice: PathBuf,
     bob: PathBuf,
+    /// Bob's project, if it is not called after its path.
+    name: Option<String>,
 }
 
 impl Team<'_> {
@@ -180,14 +182,15 @@ impl Team<'_> {
     /// Index Bob's clone, which has the shared index, and compare it with one
     /// that Mori builds without. Every difference is reported, not the first.
     fn index_like_a_fresh_one(&self, route: &str) {
-        let name = project(&self.bob);
-        let result = self.index(&self.bob, &[]);
+        let name = self.name.clone().unwrap_or_else(|| project(&self.bob));
+        let args = [("name", json!(name))];
+        let result = self.index(&self.bob, &args);
         let (shared, traces) =
             (self.content(&name), self.traces_of_alice(&name));
         self.forget(&name);
         // Mori also records the folder itself, so only the index goes.
         fs::remove_file(self.bob.join(".codebase-memory/graph.db.zst")).unwrap();
-        let fresh = self.index(&self.bob, &[]);
+        let fresh = self.index(&self.bob, &args);
         let mut problems = Vec::new();
         for (what, got, wanted) in [
             ("project", &result["project"], json!(name)),
@@ -240,12 +243,13 @@ fn differences(what: &str, shared: &[String], fresh: &[String]) -> Vec<String> {
 /// Alice shares an index. Bob clones the project to another path.
 fn shared(name: Option<&str>, run: impl FnOnce(&Team<'_>)) {
     let elsewhere = TempDir::new();
-    shared_with(name, |_| elsewhere.0.join("work/my-shop"), run);
+    shared_with(name, &[], |_| elsewhere.0.join("work/my-shop"), run);
 }
 
-/// As above, with a path for Bob that depends on Alice's.
+/// As above, with more files and a path for Bob that depends on Alice's.
 fn shared_with(
     name: Option<&str>,
+    more: &[(&str, &str)],
     bob: impl FnOnce(&Path) -> PathBuf,
     run: impl FnOnce(&Team<'_>),
 ) {
@@ -257,15 +261,18 @@ fn shared_with(
             cache,
             bob: bob(&alice),
             alice,
+            name: None,
         };
         let own = project(&team.alice);
         let files = [
-            // The text of a program can hold the project's name as well.
-            ("app/pay.py", format!("import app.rates\n\n\nclass Account:\n    \"\"\"{own}.app and app.pay are no names here.\"\"\"\n\n    def charge(self, amount):\n        return app.rates.fee(amount, \"{own}.app\")\n\n\nclass Shop(Account):\n    def sell(self):\n        self.missing()\n        return self.charge(2)\n")),
+            // The text of a program can hold the project's name as well. Only
+            // as a word of its own could it be a package.
+            ("app/pay.py", format!("import app.rates\n\n\nclass Account:\n    \"\"\"x{own}.app and app.pay are no names here.\"\"\"\n\n    def charge(self, amount):\n        return app.rates.fee(amount, \"x{own}.app\")\n\n\nclass Shop(Account):\n    def sell(self):\n        self.missing()\n        return self.charge(2)\n")),
             ("app/rates.py", "def fee(amount, note):\n    return len(note) + amount\n".to_owned()),
             ("web/cart.ts", "export class Cart {\n  total: number = 0;\n  add(price: number): Cart { this.total += price; return this; }\n}\nexport function fill(cart: Cart) { return cart.add(1).add(2); }\n".to_owned()),
         ];
-        for (file, text) in files {
+        let more = more.iter().map(|(file, text)| (*file, (*text).to_owned()));
+        for (file, text) in files.into_iter().chain(more) {
             let file = team.alice.join(file);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, text).unwrap();
@@ -372,7 +379,7 @@ fn project_named_like_a_folder_is_built_in_full() {
 
 #[test]
 fn project_with_a_short_or_a_long_name_is_reused() {
-    for name in ["a", &"n".repeat(150)] {
+    for name in ["q7", &"n".repeat(150)] {
         shared(Some(name), |team| team.index_like_a_fresh_one("repair"));
     }
 }
@@ -401,7 +408,7 @@ fn tampered_index_is_built_in_full() {
             (
                 // The new names would need far more than the limit.
                 "more growth than the limit",
-                named("a", "replace(hex(zeroblob(6000000)), '00', 'a.|')"),
+                named("q", "replace(hex(zeroblob(6000000)), '00', 'q.|')"),
             ),
         ] {
             team.forget(&name);
@@ -439,6 +446,7 @@ fn clone_whose_name_starts_with_the_old_one_reuses_the_index() {
     for folder in ["shop.d/shop", "shop.worktrees/shop"] {
         shared_with(
             None,
+            &[],
             |alice| alice.with_file_name(folder),
             |team| {
                 let (old, new) = (project(&team.alice), project(&team.bob));
@@ -447,4 +455,81 @@ fn clone_whose_name_starts_with_the_old_one_reuses_the_index() {
             },
         );
     }
+}
+
+/// Files whose packages and imports start with `com`, `pay`, `Acme` and `rates`,
+/// which no folder at the top is called.
+const PACKAGES: [(&str, &str); 7] = [
+    (
+        "src/main/java/com/acme/A.java",
+        "package com.acme;\n\npublic class A {\n  public int fee() { return 1; }\n}\n",
+    ),
+    (
+        "src/main/java/com/shop/B.java",
+        "package com.shop;\n\nimport com.acme.A;\n\npublic class B {\n  int sell(A a) { return a.fee(); }\n}\n",
+    ),
+    (
+        "src/main/kotlin/K.kt",
+        "package pay.card\n\nclass K {\n  fun fee(): Int = 1\n}\n\nfun sell(k: K): Int = k.fee()\n",
+    ),
+    (
+        "src/net/Fee.cs",
+        "namespace Acme.Pay\n{\n    public class Fee\n    {\n        public int Of() { return 1; }\n    }\n}\n",
+    ),
+    (
+        "src/net/Sale.cs",
+        "using Acme.Pay;\n\nnamespace Acme.Sales\n{\n    public class Sale\n    {\n        int Sum(Fee fee) { return fee.Of(); }\n    }\n}\n",
+    ),
+    ("tax.py", "def tax(amount):\n    return amount\n"),
+    (
+        "total.py",
+        "from rates.tax import tax\n\n\ndef total(amount):\n    return tax(amount)\n",
+    ),
+];
+
+#[test]
+fn package_named_like_the_old_project_is_built_in_full() {
+    for name in ["com", "pay", "Acme", "rates"] {
+        let elsewhere = TempDir::new();
+        shared_with(
+            Some(name),
+            &PACKAGES,
+            |_| elsewhere.0.join("shop"),
+            |team| team.index_like_a_fresh_one("full"),
+        );
+    }
+}
+
+#[test]
+fn package_named_like_the_new_project_is_built_in_full() {
+    let elsewhere = TempDir::new();
+    shared_with(
+        None,
+        &PACKAGES,
+        |_| elsewhere.0.join("shop"),
+        |team| {
+            let shared =
+                fs::read(team.bob.join(".codebase-memory/graph.db.zst"))
+                    .unwrap();
+            for name in ["com", "pay", "Acme", "rates"] {
+                let team = Team {
+                    server: Server::new(),
+                    cache: team.cache,
+                    alice: team.alice.clone(),
+                    bob: team.bob.clone(),
+                    name: Some(name.to_owned()),
+                };
+                fs::write(
+                    team.bob.join(".codebase-memory/graph.db.zst"),
+                    &shared,
+                )
+                .unwrap();
+                team.index_like_a_fresh_one("full");
+            }
+            // The same files are reused under a name that they do not use.
+            fs::write(team.bob.join(".codebase-memory/graph.db.zst"), &shared)
+                .unwrap();
+            team.index_like_a_fresh_one("repair");
+        },
+    );
 }
