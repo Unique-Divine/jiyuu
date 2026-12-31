@@ -1654,7 +1654,9 @@ static int index_imported_clone(const char *repo, const char *db, bool imported,
     int rc = -1;
     if (marked && project && p && cbm_artifact_import(repo, db, project) == 0 &&
         cbm_artifact_reconcile_hashes(repo, db, project) >= 0) {
-        cbm_pipeline_set_imported(p, imported);
+        if (imported) {
+            cbm_artifact_mark_imported(repo, db, project);
+        }
         cbm_pipeline_set_persistence(p, persistence);
         if (cbm_pipeline_run(p) == 0) {
             rc = meta_contains(repo, mark) ? 0 : 1;
@@ -1697,6 +1699,86 @@ TEST(artifact_import_leaves_the_files_alone_when_only_the_commit_moved) {
         printf("  %s: written %d\n", cases[i].name, written);
         ASSERT_EQ(written, cases[i].written);
     }
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
+/* Whether a further run in the same clone writes the shared files. */
+static int index_again(const char *repo, const char *db, bool persistence) {
+    char meta[1152];
+    snprintf(meta, sizeof(meta), "%s/.codebase-memory/artifact.json", repo);
+    int64_t before = t_mtime_ns(meta);
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FAST);
+    cbm_pipeline_set_persistence(p, persistence);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    return rc == 0 ? t_mtime_ns(meta) != before : -1;
+}
+
+static bool change_index(const char *db, const char *project, bool record) {
+    cbm_store_t *store = cbm_store_open_path(db);
+    int rc = !store   ? CBM_STORE_ERR
+             : record ? cbm_store_adr_store(store, project, "## PURPOSE\nNew.\n")
+                      : cbm_store_meta_put(store, "test_links", "1");
+    cbm_store_close(store);
+    return rc == CBM_STORE_OK;
+}
+
+/* Only the run that imported left the files alone, and the next one wrote them. */
+TEST(artifact_stays_as_it_is_while_it_describes_the_index) {
+    setup_artifact_test();
+    char *first = NULL;
+    BUILD_TRUSTED_REPO_OR_FAIL(first);
+    free(first);
+    char repo[1024], db[1152], note[1200], source[1152];
+    ASSERT(clone_to_b(repo, sizeof(repo)));
+    snprintf(db, sizeof(db), "%s/later.db", g_tmpdir);
+    snprintf(note, sizeof(note), "%s.shared", db);
+    snprintf(source, sizeof(source), "%s/a.rs", repo);
+    char *project = cbm_project_name_from_path(repo);
+    ASSERT_NOT_NULL(project);
+    ASSERT_EQ(index_imported_clone(repo, db, true, false), 0);
+    ASSERT_EQ(index_again(repo, db, false), 0);
+    /* Twice, so the note of a run that skipped the export is used as well. */
+    for (int i = 0; i < 2; i++) {
+        ASSERT_EQ(runf("git -C \"%s\" commit -q --allow-empty -m later", repo), 0);
+        ASSERT_EQ(index_again(repo, db, false), 0);
+    }
+
+    static const char *const changes[] = {"decision record",   "links",           "older files",
+                                          "older description", "no note",         "broken note",
+                                          "source file",       "export asked for"};
+    for (int i = 0; i < 8; i++) {
+        switch (i) {
+        case 0:
+        case 1:
+            ASSERT(change_index(db, project, i == 0));
+            break;
+        case 2:
+        case 3:
+            ASSERT_EQ(runf("git -C \"%s\" checkout -q -- .codebase-memory%s", repo,
+                           i == 3 ? "/artifact.json" : ""),
+                      0);
+            break;
+        case 4:
+            ASSERT_EQ(remove(note), 0);
+            break;
+        case 5:
+            write_text_file(note, "1 2\n");
+            break;
+        case 6:
+            write_text_file(source, "pub fn f0() { /* changed */ }\n");
+            break;
+        default:
+            break;
+        }
+        int written = index_again(repo, db, i == 7);
+        int then = index_again(repo, db, false);
+        printf("  %s: written %d, then %d\n", changes[i], written, then);
+        ASSERT_EQ(written, 1);
+        ASSERT_EQ(then, 0);
+    }
+    free(project);
     cleanup_dir(g_tmpdir);
     PASS();
 }
@@ -1915,6 +1997,7 @@ SUITE(artifact) {
     RUN_TEST(artifact_null_safety);
     RUN_TEST(artifact_export_marks_clean_basis);
     RUN_TEST(artifact_import_leaves_the_files_alone_when_only_the_commit_moved);
+    RUN_TEST(artifact_stays_as_it_is_while_it_describes_the_index);
     RUN_TEST(artifact_reconcile_restamps_unchanged);
     RUN_TEST(artifact_reconcile_skips_untracked_rows);
     RUN_TEST(artifact_reconcile_skips_untrusted_metadata);

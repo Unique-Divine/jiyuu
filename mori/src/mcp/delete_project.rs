@@ -48,7 +48,8 @@ fn unlink(path: &CStr) -> bool {
     unsafe { cbm_unlink(c_str(path)) == 0 }
 }
 
-fn delete_adr_store(database: &CStr) {
+fn delete_companions(database: &CStr) {
+    unlink(&with_suffix(database, ".shared"));
     let path = with_suffix(database, ".adr.db");
     unlink(&path);
     // SAFETY: C reads the terminated path.
@@ -70,7 +71,7 @@ fn delete_files(project: &CStr) -> (&'static str, Option<String>) {
     // SAFETY: The path is terminated. Mode 0 asks whether the file exists.
     if unsafe { libc::access(c_str(path), 0) } != 0 {
         // The ADR store can outlive a database that something else removed.
-        delete_adr_store(path);
+        delete_companions(path);
         return ("not_found", None);
     }
     let deleted = unlink(path);
@@ -78,7 +79,7 @@ fn delete_files(project: &CStr) -> (&'static str, Option<String>) {
     unlink(&with_suffix(path, "-shm"));
     if deleted {
         // Only now: a project whose database stays keeps its ADR.
-        delete_adr_store(path);
+        delete_companions(path);
         return ("deleted", None);
     }
     // As in C, this names the last failure, which can be a missing -shm file.
