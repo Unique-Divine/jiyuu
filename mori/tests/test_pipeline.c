@@ -15853,6 +15853,105 @@ TEST(pipeline_related_steps_match_c) {
     PASS();
 }
 
+/* Every path, once changed and once deleted, with a readable index, without
+ * its edges and without its nodes. */
+TEST(pipeline_repair_refusals_match_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Resource','web','shop.web','held.yaml','{}'),"
+        " (2,'shop','Resource','db','shop.db','compose.yaml','{\"ecosystem\":\"compose\"}'),"
+        " (3,'shop','Function','t','shop.t','site.yml','{\"source\":\"ansible\"}'),"
+        " (4,'shop','File','prod','shop.prod','prod.txt','{}'),"
+        " (5,'shop','File','test','shop.test','test.txt','{}'),"
+        " (6,'shop','File','plain','shop.plain','plain.txt','{}'),"
+        " (7,'far','Resource','x','far.x','plain.txt','{}'),"
+        " (8,'shop','Resource','n','shop.n','null.yaml',NULL);"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,4,'IMPORTS','{\"local_name\":\"valuesFile\"}'),"
+        " ('shop',1,5,'IMPORTS','{\"local_name\":\"values\"}'),"
+        " ('shop',1,6,'IMPORTS','{\"local_name\":\"valuesOther\"}'),"
+        " ('shop',2,6,'CALLS','{\"local_name\":\"values\"}');";
+    static const char *const broken[] = {"", "DROP TABLE edges;", "DROP TABLE nodes;"};
+    static const char *const files[][2] = {
+        {"chart/Chart.yaml", "name: c\n"},
+        {"chart/values.yaml", "a: 1\n"},
+        {"chart/templates/deep/x.txt", "x\n"},
+        {"chart/sub/Chart.yml", "name: s\n"},
+        {"chart/sub/values-prod.yaml", "a: 1\n"},
+        {"chart/templates/own/Chart.yaml", "name: o\n"},
+        {"chart/templates/own/x.txt", "x\n"},
+        {"werf/werf.yaml", "project: w\n"},
+        {"werf/.helm/templates/x.txt", "x\n"},
+        {"stack/docker-compose.yml", "services: {}\n"},
+        {"stack/.env", "A=1\n"},
+        {"lone/.env", "A=1\n"},
+        {"lone/skaffold.yaml", "a: 1\n"},
+        {"k/kustomization.yaml", "resources: []\n"},
+        {"k/Kustomization", "resources: []\n"},
+        {"m/manifest.yaml", "apiVersion: v1\nkind: Service\n"},
+        {"m/manifest.txt", "apiVersion: v1\nkind: Service\n"},
+        {"m/plain.yml", "a: 1\n"},
+        {"m/tasks.yml", "- name: t\n  command: x\n"},
+        {"m/empty.yaml", ""},
+        {"caf\xc3\xa9/manifest.yml", "apiVersion: v1\n"},
+        {"roles/web/defaults/main.yml", "a: 1\n"},
+        {"x/roles/web/vars/main.yaml", "a: 1\n"},
+        {"myroles/web/vars/main.yml", "a: 1\n"},
+        {"roles/vars/main.yml", "a: 1\n"},
+        {"a/main.tf", ""},
+        {"a/x.tofu", ""},
+        {"a/x.tfvars", ""},
+        {"a/x.hcl", ""},
+        {"a.tf/x.py", ""},
+        {"held.yaml", "a: 1\n"},
+        {"compose.yaml", "a: 1\n"},
+        {"site.yml", "a: 1\n"},
+        {"prod.txt", ""},
+        {"test.txt", ""},
+        {"plain.txt", ""},
+        {"null.yaml", "a: 1\n"},
+    };
+    enum { FILES = sizeof(files) / sizeof(files[0]) };
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    for (int i = 0; i < FILES; i++) {
+        ASSERT_EQ(th_write_file(TH_PATH(repo, files[i][0]), files[i][1]), 0);
+    }
+    int refused[CBM_TEST_REFUSALS] = {0};
+    int accepted = 0;
+    for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
+        cbm_store_t *store = cbm_store_open_memory();
+        ASSERT_NOT_NULL(store);
+        ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+        ASSERT_EQ(cbm_store_exec(store, broken[b]), CBM_STORE_OK);
+        for (int rule = 0; rule < CBM_TEST_REFUSALS; rule++) {
+            for (int i = 0; i < FILES; i++) {
+                for (int changed = 0; changed <= 2; changed++) {
+                    char *paths[] = {(char *)"plain.py", (char *)files[i][0]};
+                    const char *reason[2];
+                    for (int rust = 0; rust < 2; rust++) {
+                        reason[rust] =
+                            cbm_pipeline_test_refuse(rust, (cbm_test_refusal_t)rule, store, "shop",
+                                                     repo, paths, changed, 2 - changed);
+                    }
+                    ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
+                    refused[rule] += reason[0] != NULL;
+                    accepted += reason[0] == NULL;
+                }
+            }
+        }
+        cbm_store_close(store);
+    }
+    for (int rule = 0; rule < CBM_TEST_REFUSALS; rule++) {
+        ASSERT_GT(refused[rule], 0);
+    }
+    ASSERT_GT(accepted, 0);
+    th_rmtree(repo);
+    PASS();
+}
+
 enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
 
 static int compare_names(const void *a, const void *b) {
@@ -44329,6 +44428,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_loads_match_c);
     RUN_TEST(pipeline_emptied_folders_match_c);
     RUN_TEST(pipeline_related_steps_match_c);
+    RUN_TEST(pipeline_repair_refusals_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

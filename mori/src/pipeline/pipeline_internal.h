@@ -2427,6 +2427,42 @@ bool cbm_pipeline_test_emptied_folders_c(void *data, const cbm_folder_ops_t *ops
                                          int file_count);
 #endif
 
+/* src/pipeline/repair_refusals.rs says why a repair cannot take a change, or
+ * NULL. The first `changed` of `count` paths are changed or new files, and the
+ * others are deleted. `ask` answers its questions about the project on disk.
+ * The numbers match `Ask` there. */
+enum {
+    CBM_REFUSAL_EXISTS,
+    CBM_REFUSAL_WERF_CHART,
+    CBM_REFUSAL_HELM_VALUES,
+    CBM_REFUSAL_KUSTOMIZATION,
+    CBM_REFUSAL_COMPOSE_BESIDE,
+    CBM_REFUSAL_MANIFEST,
+    CBM_REFUSAL_TASK_LIST,
+};
+typedef bool (*cbm_refusal_ask_fn)(void *data, int what, const char *text);
+const char *cbm_rust_refuse_kubernetes(cbm_store_t *store, const char *project, void *data,
+                                       cbm_refusal_ask_fn ask, const char *const *paths,
+                                       int changed, int count);
+const char *cbm_rust_refuse_terraform(const char *const *paths, int count);
+const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, void *data,
+                                    cbm_refusal_ask_fn ask, const char *const *paths, int changed,
+                                    int count);
+const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
+                                              const char *const *paths, int count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef enum {
+    CBM_TEST_REFUSE_KUBERNETES,
+    CBM_TEST_REFUSE_TERRAFORM,
+    CBM_TEST_REFUSE_ANSIBLE,
+    CBM_TEST_REFUSE_ANSIBLE_DEPENDENT,
+    CBM_TEST_REFUSALS,
+} cbm_test_refusal_t;
+const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_store_t *store,
+                                     const char *project, const char *repo_path, char **paths,
+                                     int changed, int deleted);
+#endif
+
 /* Load the staged graph into `gbuf` for the similarity and semantic passes,
  * and write back the edges and vectors they made. 0 on success. */
 int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
