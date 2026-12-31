@@ -49,60 +49,41 @@ unsafe fn parents<'a>(mut next: *const Name) -> impl Iterator<Item = &'a CStr> {
     })
 }
 
-unsafe fn lookup(
+/// How another type with the same full name relates to the receiver's type.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Relation {
+    /// The same type.
+    Part,
+    /// A type with another number of type parameters.
+    Namesake,
+    /// The type of another project.
+    Copy,
+}
+
+impl Relation {
+    fn between(owner: &TypeCandidate, other: &TypeCandidate) -> Self {
+        if owner.type_param_count != other.type_param_count {
+            Self::Namesake
+        } else if owner.is_same_type(other) {
+            Self::Part
+        } else {
+            Self::Copy
+        }
+    }
+}
+
+/// Look for a method in the types themselves and then in their parents.
+unsafe fn search(
     registry: *const TypeRegistry,
-    receiver: &CStr,
+    types: impl Iterator<Item = TypeCandidate> + Clone,
     method: &CStr,
 ) -> Method {
-    // SAFETY: The context lends the registry and terminated lookup keys.
+    // SAFETY: The registry lends the types and their parents.
     unsafe {
-        let own = cbm_registry_lookup_method(
-            registry,
-            receiver.as_ptr(),
-            method.as_ptr(),
-        );
-        if !own.is_null() {
-            return own;
-        }
-        let owner = cbm_registry_lookup_type(registry, receiver.as_ptr());
-        if owner.is_null() {
-            return ptr::null();
-        }
-        let owner = cbm_cs_type_candidate(owner, -1);
-
-        // In the order of their names. The registry's order is that in which
-        // the file system lists the files.
-        let mut twins: [Option<TypeCandidate>; WALK_LIMIT] = [None; WALK_LIMIT];
-        let mut twin_count = 0;
-        if let Some(namespace) =
-            name(owner.namespace).filter(|ns| !ns.is_empty())
-            && let Some(short) = name(owner.short)
-        {
-            visit_short_types(registry, short, |candidate| {
-                if name(candidate.short) == Some(short)
-                    && name(candidate.namespace) == Some(namespace)
-                    && name(candidate.qualified).is_some()
-                    && name(candidate.qualified) != name(owner.qualified)
-                    && candidate.type_param_count == owner.type_param_count
-                {
-                    let at = twins[..twin_count].partition_point(|twin| {
-                        twin.is_some_and(|twin| {
-                            name(twin.qualified) < name(candidate.qualified)
-                        })
-                    });
-                    if at < WALK_LIMIT {
-                        twin_count = WALK_LIMIT.min(twin_count + 1);
-                        twins[at..twin_count].rotate_right(1);
-                        twins[at] = Some(candidate);
-                    }
-                }
-                true
-            });
-        }
-        for twin in twins[..twin_count].iter().flatten() {
+        for declaration in types.clone() {
             let result = cbm_registry_lookup_method(
                 registry,
-                twin.qualified,
+                declaration.qualified,
                 method.as_ptr(),
             );
             if !result.is_null() {
@@ -110,13 +91,11 @@ unsafe fn lookup(
             }
         }
 
-        // The native frontier is LIFO. A later parent or a twin's parent
+        // The native frontier is LIFO. A later parent or a part's parent
         // can win over the first parent on the original type.
         let mut frontier = [c""; WALK_LIMIT];
         let mut pending = 0;
-        for declaration in
-            std::iter::once(owner).chain(twins.into_iter().flatten())
-        {
+        for declaration in types {
             for parent in parents(declaration.parents).take(WALK_LIMIT - pending)
             {
                 frontier[pending] = parent;
@@ -152,6 +131,82 @@ unsafe fn lookup(
                     pending += 1;
                 }
             }
+        }
+        ptr::null()
+    }
+}
+
+unsafe fn lookup(
+    registry: *const TypeRegistry,
+    receiver: &CStr,
+    method: &CStr,
+) -> Method {
+    // SAFETY: The context lends the registry and terminated lookup keys.
+    unsafe {
+        let own = cbm_registry_lookup_method(
+            registry,
+            receiver.as_ptr(),
+            method.as_ptr(),
+        );
+        if !own.is_null() {
+            return own;
+        }
+        let owner = cbm_registry_lookup_type(registry, receiver.as_ptr());
+        if owner.is_null() {
+            return ptr::null();
+        }
+        let owner = cbm_cs_type_candidate(owner, -1);
+
+        // In the order of `Relation` and then of their names. The registry's
+        // order is that in which the file system lists the files.
+        let mut others = [None; WALK_LIMIT];
+        let mut count = 0;
+        if let Some(namespace) =
+            name(owner.namespace).filter(|ns| !ns.is_empty())
+            && let Some(short) = name(owner.short)
+        {
+            let key = |other: &TypeCandidate| {
+                (Relation::between(&owner, other), name(other.qualified))
+            };
+            visit_short_types(registry, short, |candidate| {
+                if name(candidate.short) == Some(short)
+                    && name(candidate.namespace) == Some(namespace)
+                    && name(candidate.qualified).is_some()
+                    && name(candidate.qualified) != name(owner.qualified)
+                {
+                    let at = others[..count].partition_point(|other| {
+                        other.as_ref().map(key) < Some(key(&candidate))
+                    });
+                    if at < WALK_LIMIT {
+                        count = WALK_LIMIT.min(count + 1);
+                        others[at..count].rotate_right(1);
+                        others[at] = Some(candidate);
+                    }
+                }
+                true
+            });
+        }
+        let related = |relation| {
+            others.into_iter().flatten().filter(move |other| {
+                Relation::between(&owner, other) == relation
+            })
+        };
+        let parts = std::iter::once(owner).chain(related(Relation::Part));
+        // `Box<T> : Box` has only the bare name of its base.
+        let extends_namesake = parts.clone().any(|part| {
+            parents(part.parents).any(|parent| {
+                Some(parent) == name(owner.short)
+                    || Some(parent) == name(part.qualified)
+            })
+        });
+        let namesakes = related(Relation::Namesake).filter(|_| extends_namesake);
+        let result = search(registry, parts.chain(namesakes), method);
+        if !result.is_null() {
+            return result;
+        }
+        let result = search(registry, related(Relation::Copy), method);
+        if !result.is_null() {
+            return result;
         }
 
         if receiver != c"System.Object" {

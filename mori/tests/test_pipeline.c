@@ -17655,6 +17655,50 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"lib/c/UsePolicy.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
                                "public class UsePolicy { public void Parts() { "
                                "var p = new Policy(1); p.Run(); } }\n"},
+        /* A type can inherit from the one with another number of type parameters. */
+        {"src/Rez.cs", "namespace Shop.Core;\n"
+                       "public class Rez { public int Fail() { return 1; } }\n"},
+        {"src/Rez.T.cs", "namespace Shop.Core;\npublic class Rez<T> : Rez { }\n"},
+        {"src/Out.T.cs", "namespace Shop.Core;\n"
+                         "public class Out<T> { public int Low() { return 1; } }\n"},
+        {"src/Out.cs", "namespace Shop.Core;\npublic class Out : Out<int> { }\n"},
+        {"src/UseRez.cs", "namespace Shop.Core;\n"
+                          "public class UseRez {\n"
+                          "    public void FromPlain(Rez<int> r) { r.Fail(); }\n"
+                          "    public void FromMany(Out o) { o.Low(); }\n"
+                          "}\n"
+                          "public class Child : Rez<int> { public void Inside() { Fail(); } }\n"},
+        /* `Pin<T>` does not inherit from `Pin`. */
+        {"src/Pin.cs", "namespace Shop.Core;\n"
+                       "public class Pin { public int Pull() { return 1; } }\n"},
+        {"src/Pin.T.cs", "namespace Shop.Core;\npublic class Pin<T> { }\n"},
+        {"src/UsePin.cs", "namespace Shop.Core;\n"
+                          "public class UsePin { public void NoBase(Pin<int> p) { p.Pull(); } }\n"},
+        /* Two versions of a type whose file names have a different length. */
+        {"src/Clock.cs", "#if !NET6\nnamespace Shop.Core;\n"
+                         "public class Clock { public Clock(int n) {} }\n#endif\n"},
+        {"src/Clock.Net6.cs", "#if NET6\nnamespace Shop.Core;\n"
+                              "public class Clock { public Clock(int n) {} }\n#endif\n"},
+        {"src/UseClock.cs", "namespace Shop.Core;\n"
+                            "public class UseClock { public void Tick() { new Clock(1); } }\n"},
+        /* Two usings lead to a `Kit`. The project of the caller has the second. */
+        {"test/A1/Kit.cs", "namespace Shop.A1.Support;\n"
+                           "public class Kit { public Kit(int n) {} }\n"},
+        {"test/A2/Kit.cs", "namespace Shop.A2.Support;\n"
+                           "public class Kit { public Kit(int n) {} }\n"},
+        {"test/A2/KitTests.cs",
+         "using Shop.A1.Support;\nusing Shop.A2.Support;\n"
+         "namespace Shop.Checks;\n"
+         "public class KitTests { public void TwoUsings() { new Kit(1); } }\n"},
+        /* The parent of the own `Dock` comes before the copy of another project. */
+        {"test/B1/Dock.cs", "namespace Shop.Docks;\npublic class Dock : DockBase { }\n"},
+        {"test/B1/DockBase.cs", "namespace Shop.Docks;\n"
+                                "public class DockBase { public int Moor() { return 1; } }\n"},
+        {"test/B1/UseDock.cs",
+         "namespace Shop.Docks;\n"
+         "public class UseDock { public void OwnParent(Dock d) { d.Moor(); } }\n"},
+        {"test/B2/Dock.cs", "namespace Shop.Docks;\n"
+                            "public class Dock { public int Moor() { return 2; } }\n"},
         /* The same with the parts the other way round: the names decide, not
          * the order in which the file system lists the folders. */
         {"lib/b/Rota.cs", "namespace Shop.Rules;\n"
@@ -17697,6 +17741,12 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".Parts", ".lib.a.Policy.Policy.Policy", "cs_ctor"},
         {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_inherited"},
         {".Swapped", ".lib.b.Rota.Rota.Rota", "cs_ctor"},
+        {".FromPlain", ".src.Rez.Rez.Fail", "cs_method_inherited"},
+        {".FromMany", ".src.Out.T.Out.Low", "cs_method_inherited"},
+        {".Inside", ".src.Rez.Rez.Fail", "cs_inherited_method"},
+        {".Tick", ".src.Clock.Clock.Clock", "cs_ctor"},
+        {".TwoUsings", ".A2.Kit.Kit.Kit", "cs_ctor"},
+        {".OwnParent", ".B1.DockBase.DockBase.Moor", "cs_method_inherited"},
         {".Swapped", ".lib.a.Rota.Turn.Rota.Turn", "cs_method_typed"},
     };
     int wrong = 0;
@@ -17707,6 +17757,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         }
     }
     ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoBase", "", "\"confidence\":0.95"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"cs_ctor\""), 0);
     ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"confidence\":0.95"), 0);
 

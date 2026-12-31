@@ -1,6 +1,7 @@
 //! Resolve C# type names against the file context and the native registry.
 
 use std::cell::Cell;
+use std::cmp::Reverse;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{ptr, slice};
 
@@ -62,7 +63,7 @@ impl TypeCandidate {
     /// Whether two declarations with one full name can be the same type: parts
     /// of a `partial` one, or versions of it in one folder that `#if` or the
     /// project file chooses from.
-    fn is_same_type(&self, other: &Self) -> bool {
+    pub(crate) fn is_same_type(&self, other: &Self) -> bool {
         if self.type_param_count != other.type_param_count {
             return false;
         }
@@ -201,11 +202,16 @@ fn shared_parts(a: &CStr, b: &CStr) -> usize {
 }
 
 /// Whether two types are in files of one folder. Their names end with the file
-/// and the type.
+/// and the type. `Clock.cs` and `Clock.Net6.cs` differ in the number of parts.
 fn in_one_folder(a: &CStr, b: &CStr) -> bool {
     let parts =
         |name: &CStr| name.to_bytes().split(|&byte| byte == b'.').count();
-    parts(a) == parts(b) && shared_parts(a, b) + 2 >= parts(a)
+    let shared = shared_parts(a, b);
+    if parts(a) == parts(b) {
+        shared + 2 >= parts(a)
+    } else {
+        shared + 1 >= parts(a).min(parts(b))
+    }
 }
 
 /// The short name is a suffix of the same NUL-terminated string.
@@ -390,27 +396,32 @@ impl<'a> TypeNames<'a> {
             cbm_arena_strndup(self.view.arena, bare.as_ptr(), end)
         });
 
-        let mut visible = [ptr::null(); VISIBLE_NAMESPACE_LIMIT];
+        // Each namespace with its level. The usings of one place share a level.
+        let mut visible = [(0, ptr::null()); VISIBLE_NAMESPACE_LIMIT];
         let mut count = 0;
-        let mut append = |namespace| {
+        let mut append = |level: usize, namespace| {
             if let Some(slot) = visible.get_mut(count) {
-                *slot = namespace;
+                *slot = (level, namespace);
                 count += 1;
             }
         };
+        let mut level = 0;
         for ns in self.enclosing_namespaces().take(VISIBLE_NAMESPACE_LIMIT) {
-            append(if qualifier.is_null() {
+            let namespace = if qualifier.is_null() {
                 ns.as_ptr()
             } else {
                 self.join(ns.as_ptr(), qualifier)
-            });
+            };
+            append(level, namespace);
+            level += 1;
         }
         if qualifier.is_null() {
             // Namespace-body usings precede the global namespace. Usings
             // declared in the compilation unit follow it.
             for in_namespace in [true, false] {
                 if !in_namespace {
-                    append(c"".as_ptr());
+                    append(level + 1, c"".as_ptr());
+                    level += 2;
                 }
                 for using in self.usings {
                     if using.kind == USING_NAMESPACE
@@ -418,20 +429,21 @@ impl<'a> TypeNames<'a> {
                         && unsafe { name(using.target) }
                             .is_some_and(|ns| !ns.is_empty())
                     {
-                        append(using.target);
+                        append(level, using.target);
                     }
                 }
             }
         } else {
-            append(qualifier);
+            append(level, qualifier);
         }
         if count == 0 {
             return ptr::null();
         }
 
         let module = unsafe { name(self.view.module) }.unwrap_or(c"");
-        let mut best: Option<(usize, TypeCandidate)> = None;
-        let mut best_rank = count;
+        // By level, distance from the file, and place among the namespaces.
+        type Key = (usize, Reverse<usize>, usize);
+        let mut best: Option<(Key, TypeCandidate)> = None;
         let mut undecided = false;
         self.short_types(short, |candidate| {
             // SAFETY: The registry keeps the candidate names live.
@@ -444,36 +456,35 @@ impl<'a> TypeNames<'a> {
                 let namespace = CStr::from_ptr(candidate.namespace);
                 let Some(rank) = visible[..count]
                     .iter()
-                    .position(|&visible| name(visible) == Some(namespace))
-                    .filter(|&rank| rank <= best_rank)
+                    .position(|&(_, visible)| name(visible) == Some(namespace))
                 else {
                     return;
                 };
-                if !self.takes_type_args(candidate.type_param_count) {
+                let level = visible[rank].0;
+                if best.is_some_and(|(key, _)| level > key.0)
+                    || !self.takes_type_args(candidate.type_param_count)
+                {
                     return;
                 }
-                let qualified = name(candidate.qualified).unwrap_or(c"");
-                let near = shared_parts(module, qualified);
                 // Several projects can declare one full name. The file means
                 // the declaration of its own project, which is the nearest.
-                match best {
-                    Some((best_near, row))
-                        if rank == best_rank && near <= best_near =>
-                    {
-                        let previous = name(row.qualified).unwrap_or(c"");
-                        if near == best_near && previous != qualified {
-                            undecided |= !row.is_same_type(&candidate);
-                            // The registry has the order in which the file
-                            // system lists the files.
-                            if qualified < previous {
-                                best = Some((near, candidate));
-                            }
-                        }
-                    }
-                    _ => {
-                        best = Some((near, candidate));
-                        best_rank = rank;
-                        undecided = false;
+                let qualified = name(candidate.qualified).unwrap_or(c"");
+                let far = Reverse(shared_parts(module, qualified));
+                let key = (level, far, rank);
+                let Some((best_key, row)) = best else {
+                    best = Some((key, candidate));
+                    return;
+                };
+                let previous = name(row.qualified).unwrap_or(c"");
+                if key < best_key {
+                    best = Some((key, candidate));
+                    undecided = false;
+                } else if key == best_key && qualified != previous {
+                    undecided |= !row.is_same_type(&candidate);
+                    // The registry has the order in which the file system
+                    // lists the files.
+                    if qualified < previous {
+                        best = Some((key, candidate));
                     }
                 }
             }
@@ -802,6 +813,7 @@ mod tests {
     #[test]
     fn one_folder_is_not_two_projects() {
         assert!(in_one_folder(c"src.Sink.Unix.Sink", c"src.Sink.Mutex.Sink"));
+        assert!(in_one_folder(c"src.Clock.Clock", c"src.Clock.Net6.Clock"));
         assert!(!in_one_folder(c"test.P1.Sink.Sink", c"test.P2.Sink.Sink"));
         assert!(!in_one_folder(c"src.Sink.Sink", c"src.old.Sink.Sink"));
     }
