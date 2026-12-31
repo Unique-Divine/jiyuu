@@ -3,49 +3,41 @@
 use std::ffi::c_char;
 
 use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_type_imports::{
+    Imports, declared_type, is_type_parameter, named_type, type_parts,
+};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, cbm_arena_strndup};
 
-/// The name of a type as written, without `?`, parentheses and type arguments. None for
-/// a function type.
-fn type_name(ty: BorrowedNode<'_>, source: &[u8]) -> Option<Vec<u8>> {
-    let mut ty = ty;
-    while ty.kind() != c"user_type" {
-        ty = ty.named_children().find(|child| {
-            matches!(
-                child.kind().to_bytes(),
-                b"user_type" | b"nullable_type" | b"parenthesized_type"
-            )
-        })?;
-    }
-    let parts: Vec<_> = ty
-        .named_children()
-        .filter(|child| child.kind() == c"type_identifier")
-        .filter_map(|child| child.text(source))
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(&b'.'))
-}
-
-/// Whether `name` is a type parameter of the class or of one around it.
-fn is_type_parameter(
-    class: BorrowedNode<'_>,
-    name: &[u8],
+/// The name of a type without `?`, parentheses and type arguments, as in `Outer.Inner`.
+/// With the imports of the file it is `.pets.Outer.Inner` for an imported name. None for
+/// a function type and a type parameter.
+fn type_name(
+    parameter: BorrowedNode<'_>,
     source: &[u8],
-) -> bool {
-    std::iter::successors(Some(class), |node| node.parent())
-        .filter_map(|node| child_kind(node, c"type_parameters"))
-        .flat_map(BorrowedNode::named_children)
-        .filter_map(|parameter| child_kind(parameter, c"type_identifier"))
-        .any(|parameter| parameter.text(source) == Some(name))
+    imports: Option<&Imports<'_>>,
+) -> Option<Vec<u8>> {
+    let ty = named_type(declared_type(parameter)?)?;
+    let mut parts: Vec<_> = type_parts(ty, source).collect();
+    let first = *parts.first()?;
+    if is_type_parameter(parameter, first, source) {
+        return None;
+    }
+    let path =
+        imports.and_then(|imports| imports.path(parameter, first, source));
+    if let Some(path) = path {
+        parts.splice(..1, [&b""[..], path]);
+    }
+    Some(parts.join(&b'.'))
 }
 
 /// One parameter as marks, name, `:` and type, as in `-=size:Int`. The marks are `~` for
 /// a plain parameter or `-` for a private property, `=` for a default value and `*` for
 /// a `vararg`. The type is `?` when it has no name.
 fn entry(
-    class: BorrowedNode<'_>,
     parameter: BorrowedNode<'_>,
     source: &[u8],
+    imports: Option<&Imports<'_>>,
 ) -> Option<Vec<u8>> {
     let modifiers = child_kind(parameter, c"modifiers");
     let has = |text: &[u8]| {
@@ -69,16 +61,7 @@ fn entry(
     }
     out.extend_from_slice(name);
     out.push(b':');
-    let ty = parameter
-        .named_children()
-        .find(|child| {
-            matches!(
-                child.kind().to_bytes(),
-                b"user_type" | b"nullable_type" | b"parenthesized_type"
-            )
-        })
-        .and_then(|ty| type_name(ty, source))
-        .filter(|name| !is_type_parameter(class, name, source));
+    let ty = type_name(parameter, source, imports);
     out.extend_from_slice(ty.as_deref().unwrap_or(b"?"));
     Some(out)
 }
@@ -93,10 +76,11 @@ fn has_secondary_constructor(class: BorrowedNode<'_>) -> bool {
 
 /// The parameters of the primary constructor in order, joined by `|`. Empty when it takes
 /// none, also for a class that names no constructor. None for a class with only secondary
-/// constructors.
+/// constructors. Another file needs the imports of this one to read the types.
 pub(crate) fn primary_constructor(
     class: BorrowedNode<'_>,
     source: &[u8],
+    imports: Option<&Imports<'_>>,
 ) -> Option<Vec<u8>> {
     let Some(constructor) = child_kind(class, c"primary_constructor") else {
         return (!has_secondary_constructor(class)).then(Vec::new);
@@ -104,7 +88,7 @@ pub(crate) fn primary_constructor(
     let entries: Vec<_> = constructor
         .named_children()
         .filter(|child| child.kind() == c"class_parameter")
-        .filter_map(|parameter| entry(class, parameter, source))
+        .filter_map(|parameter| entry(parameter, source, imports))
         .collect();
     Some(entries.join(&b'|'))
 }
@@ -151,7 +135,8 @@ unsafe extern "C" fn mori_kotlin_primary_constructor(
     unsafe {
         let class = BorrowedNode::from_root(&class);
         stored(arena, source, source_len, |source| {
-            primary_constructor(class, source)
+            let imports = Imports::of(class, source);
+            primary_constructor(class, source, Some(&imports))
         })
     }
 }

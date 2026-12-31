@@ -167,7 +167,7 @@ pub(crate) unsafe fn register_source_primary(
             view.source.cast::<u8>(),
             usize::try_from(view.source_len).unwrap_or(0),
         );
-        if let Some(entries) = primary_constructor(node, source) {
+        if let Some(entries) = primary_constructor(node, source, None) {
             register_primary(view.registry, view.arena, class, &entries);
         }
     }
