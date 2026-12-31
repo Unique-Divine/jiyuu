@@ -19609,6 +19609,84 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
     PASS();
 }
 
+/* A bare call of a name that the file neither imports nor gives a value cannot mean a function
+ * inside a function of another file, also when no other function has the name (jiyuu#2127). */
+TEST(pipeline_bare_call_leaves_nested_script_functions) {
+#define NESTED(name) "  function " name "(a) {\n    return a;\n  }\n"
+    static const char *const files[][2] = {
+        {"shop/cart.ts", "export function setup() {\n" NESTED("price") NESTED("visit")
+                             NESTED("cleanup") NESTED("toggle") NESTED("halt") NESTED("send")
+                                 NESTED("reset") "  price('a');\n"
+                                                 "  return cleanup;\n}\n"},
+        /* Its own file, in a hidden folder. */
+        {".site/menu.ts", "export function bar() {\n  onMounted(show);\n  function show() {\n"
+                          "    lift('a');\n  }\n" NESTED("lift") "}\n"},
+        {"app/global.ts", "export function global() {\n  price('a');\n}\n"},
+        {"app/parameter.js", "export function parameter(visit) {\n  visit('a');\n}\n"},
+        {"app/page.vue", "<script>\nfunction page() {\n  price('a');\n}\n</script>\n"},
+        {"app/value.ts", "export function value() {\n  const cleanup = make();\n"
+                         "  cleanup('a');\n}\n"},
+        {"app/pair.ts", "export function pair() {\n  const [on, toggle] = make();\n"
+                        "  toggle('a');\n}\n"},
+        {"app/later.ts", "let halt: any;\nexport function later() {\n  halt('a');\n}\n"
+                         "export function begin() {\n  halt = make();\n}\n"},
+        /* An import whose file is not known. */
+        {"app/alias.ts", "import { send } from './gone';\nexport function alias() {\n"
+                         "  send('a');\n}\n"},
+        {"app/taken.ts", "export function taken() {\n  const { reset } = make();\n"
+                         "  reset('a');\n}\n"},
+    };
+#undef NESTED
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int calls;
+    } want[] = {
+        {".setup", ".price", 1},     {".show", ".lift", 1},  {".global", ".price", 0},
+        {".parameter", ".visit", 0}, {".page", ".price", 0}, {".pair", ".toggle", 1},
+        {".value", ".cleanup", 1},   {".later", ".halt", 1}, {".alias", ".send", 1},
+        {".taken", ".reset", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_nested_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.ts", i);
+            snprintf(body, sizeof(body), "export function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/nested.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int calls = count_calls_with(s, project, want[i].caller, want[i].callee, NULL);
+            if (calls != want[i].calls) {
+                printf("  %d fillers: %s -> %s: %d\n", fillers, want[i].caller, want[i].callee,
+                       calls);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
 /* #1955: `#[path]` says which file a module is, whatever other files are called. */
 TEST(pipeline_rust_hint_follows_module_paths) {
     static const char *const files[][2] = {
@@ -35314,7 +35392,13 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "}\n"
         "open class Base { fun put(k: String) {} }\n"
         "class Kid : Base() { fun put(k: Foo) {} }\n"
-        "class JavaKid : P() { fun put(k: Foo) {} }\n",
+        "class JavaKid : P() { fun put(k: Foo) {} }\n"
+        "interface Shape\n"
+        "class Pair : Shape\n"
+        "class Store { fun put(k: Shape) {} }\n"
+        "sealed class Link { class Array : Link() }\n"
+        "class Chain { fun add(k: Link) {} }\n"
+        "fun ownPair(s: Store, x: Pair) { s.put(x) }\n",
         "package app;\n"
         "public class P { public void put(String k) {} }\n",
         "package app\n"
@@ -35330,6 +35414,10 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "fun expected(s: Sink) { s.text(\"a\") }\n"
         "fun parent(k: Kid) { k.put(\"a\") }\n"
         "fun javaParent(k: JavaKid) { k.put(\"a\") }\n"
+        "fun otherPair(s: Store, x: Pair) { s.put(x) }\n"
+        "fun nested(c: Chain, x: Link.Array) { c.add(x) }\n"
+        "fun library(s: Store, x: Triple<Int, Int, Int>) { s.put(x) }\n"
+        "fun libraryArray(c: Chain, x: Array<Int>) { c.add(x) }\n"
         /* `it` needs the type of one value of a vararg. The case `take(v)` with `vararg v: Int`
          * above needs that the same type rules nothing out. Keep both. */
         "fun each(vararg kids: Foo) { kids.forEach { it.wag() } }\n",
@@ -35356,13 +35444,15 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
     static const struct {
         const char *caller, *callee;
         int edges;
-    } calls[] = {{".two", ".Sink.a", 1},       {".named", ".Sink.a", 1},
-                 {".middle", ".Sink.b", 1},    {".typed", ".Sink.c", 1},
-                 {".numbers", ".Sink.e", 1},   {".wrong", ".Sink.e", 0},
-                 {".Sink.own", ".Sink.a", 1},  {".expected", ".Sink.text", 1},
-                 {".parent", ".Base.put", 1},  {".parent", ".Kid.put", 0},
-                 {".javaParent", ".P.put", 1}, {".Run.find", ".Desc.isPrefixOf", 1},
-                 {".each", ".Foo.wag", 1}};
+    } calls[] = {{".two", ".Sink.a", 1},          {".named", ".Sink.a", 1},
+                 {".middle", ".Sink.b", 1},       {".typed", ".Sink.c", 1},
+                 {".numbers", ".Sink.e", 1},      {".wrong", ".Sink.e", 0},
+                 {".Sink.own", ".Sink.a", 1},     {".expected", ".Sink.text", 1},
+                 {".parent", ".Base.put", 1},     {".parent", ".Kid.put", 0},
+                 {".javaParent", ".P.put", 1},    {".Run.find", ".Desc.isPrefixOf", 1},
+                 {".each", ".Foo.wag", 1},        {".ownPair", ".Store.put", 1},
+                 {".otherPair", ".Store.put", 1}, {".nested", ".Chain.add", 1},
+                 {".library", ".Store.put", 0},   {".libraryArray", ".Chain.add", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -35389,6 +35479,151 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
             int found = count_lsp_calls(s, project, caller, callee);
             if (found != values[i].edges) {
                 printf("  %s for %s with %d files: %d edges, expected %d\n", values[i].local,
+                       values[i].parameter, counts[c], found, values[i].edges);
+                wrong++;
+            }
+        }
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].edges) {
+                printf("  %s to %s with %d files: %d edges, expected %d\n", calls[i].caller,
+                       calls[i].callee, counts[c], found, calls[i].edges);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A literal has a type of the library for certain, so it rules out a function that cannot take
+ * it, and no other. A nested class `String` is not what `String` means outside of its class. */
+TEST(pipeline_kotlin_literals_and_nested_class_names) {
+    static const struct {
+        const char *literal, *parameter;
+        int edges;
+    } values[] = {
+        {"3L", "Foo", 0},
+        {"0x3L", "Foo", 0},
+        {"0b1L", "Foo", 0},
+        {"3", "Foo", 0},
+        {"1.5", "Foo", 0},
+        {"1e3", "Foo", 0},
+        {"1.5f", "Foo", 0},
+        {"1F", "Foo", 0},
+        {"'c'", "Foo", 0},
+        {"true", "Foo", 0},
+        {"\"a\"", "Foo", 0},
+        {"\"a${1}\"", "Foo", 0},
+        {"3L", "Int", 0},
+        {"1.5", "Float", 0},
+        {"1.5f", "Double", 0},
+        {"null", "Foo?", 1},
+        {"3u", "UInt", 1},
+        {"3L", "Long", 1},
+        {"3L", "Long?", 1},
+        {"3L", "Number", 1},
+        {"3L", "Any", 1},
+        {"3L", "Comparable<Long>", 1},
+        {"3L", "Item", 1},
+        {"3L", "Span", 1},
+        {"1.0", "Double", 1},
+        {"1.0", "Double?", 1},
+        {"1.0", "Number", 1},
+        {"1.0", "Any", 1},
+        {"1.0", "Comparable<Double>", 1},
+        {"1.0", "Item", 1},
+        {"1.0", "Rate", 1},
+        {"1.0f", "Float", 1},
+        {"1.0f", "Float?", 1},
+        {"1.0f", "Number", 1},
+        {"1.0f", "Any", 1},
+        {"1.0f", "Comparable<Float>", 1},
+        {"1.0f", "Item", 1},
+        {"1.0f", "Ratio", 1},
+    };
+    enum { VALUES = sizeof(values) / sizeof(values[0]), FILES = 6, PADDING = 60 };
+    static char sinks[VALUES * 128];
+    static char uses[VALUES * 128];
+    size_t sunk = (size_t)snprintf(sinks, sizeof(sinks), "package app\nclass Foo\n");
+    size_t used = (size_t)snprintf(uses, sizeof(uses), "package use\nimport app.*\n");
+    for (int i = 0; i < VALUES; i++) {
+        sunk += (size_t)snprintf(sinks + sunk, sizeof(sinks) - sunk,
+                                 "class N%d {\n    fun <Item> put%d(k: %s) {}\n}\n", i, i,
+                                 values[i].parameter);
+        used += (size_t)snprintf(uses + used, sizeof(uses) - used,
+                                 "fun use%d(n: N%d) { n.put%d(%s) }\n", i, i, i, values[i].literal);
+        ASSERT_LT(sunk, sizeof(sinks));
+        ASSERT_LT(used, sizeof(uses));
+    }
+    const char *files[FILES + PADDING] = {"app/Sinks.kt", "use/Uses.kt",  "app/Names.kt",
+                                          "app/Ext.kt",   "app/Value.kt", "use/Value.kt"};
+    const char *contents[FILES + PADDING] = {
+        sinks,
+        uses,
+        "package app\n"
+        "typealias Span = Long\n"
+        "typealias Rate = Double\n"
+        "typealias Ratio = Float\n"
+        "class Sink { fun put(k: Foo) {} }\n",
+        "package app\n"
+        "fun Sink.put(k: Long) {}\n",
+        "package app\n"
+        "sealed class Value {\n"
+        "    class String : Value()\n"
+        "    class Int : Value()\n"
+        "    class Own : Value()\n"
+        "    fun inside(o: Out, x: String) { o.add(x) }\n"
+        "}\n"
+        "class Out { fun add(k: Value) {} }\n"
+        "fun text(o: Out, x: String) { o.add(x) }\n"
+        "fun number(o: Out, x: Int) { o.add(x) }\n"
+        "fun literal(o: Out) { o.add(\"a\") }\n"
+        "fun nested(o: Out, x: Value.String) { o.add(x) }\n"
+        "fun own(o: Out, x: Value.Own) { o.add(x) }\n",
+        "package use\n"
+        "import app.*\n"
+        "fun long(s: Sink) { s.put(3L) }\n"
+        "fun hex(s: Sink) { s.put(0x3L) }\n"
+        "fun otherText(o: Out, x: String) { o.add(x) }\n"
+        "fun otherNested(o: Out, x: Value.String) { o.add(x) }\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {
+        {".long", ".Ext.put", 1},   {".long", ".Sink.put", 0},     {".hex", ".Ext.put", 1},
+        {".hex", ".Sink.put", 0},   {".inside", ".Out.add", 1},    {".text", ".Out.add", 0},
+        {".number", ".Out.add", 0}, {".literal", ".Out.add", 0},   {".nested", ".Out.add", 1},
+        {".own", ".Out.add", 1},    {".otherText", ".Out.add", 0}, {".otherNested", ".Out.add", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (int i = 0; i < VALUES; i++) {
+            char caller[32];
+            char callee[32];
+            snprintf(caller, sizeof(caller), ".use%d", i);
+            snprintf(callee, sizeof(callee), ".put%d", i);
+            int found = count_lsp_calls(s, project, caller, callee);
+            if (found != values[i].edges) {
+                printf("  %s for %s with %d files: %d edges, expected %d\n", values[i].literal,
                        values[i].parameter, counts[c], found, values[i].edges);
                 wrong++;
             }
@@ -46794,6 +47029,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
+    RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
     RUN_TEST(pipeline_kotlin_surface_has_type_names);
@@ -46985,6 +47221,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
     RUN_TEST(pipeline_kotlin_guessed_types_rule_out_nothing);
+    RUN_TEST(pipeline_kotlin_literals_and_nested_class_names);
     RUN_TEST(pipeline_kotlin_argument_types_choose_extension);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);
     RUN_TEST(pipeline_kotlin_constructor_choice);
