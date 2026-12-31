@@ -1,11 +1,10 @@
 //! Bind Kotlin function parameters in the current lexical scope.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{c_char, c_void};
 
-use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
+use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_declarations::name_child;
-use crate::kotlin_expression_nodes::kt_type_qn_of;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
 };
@@ -14,29 +13,6 @@ use crate::native_type_registry::{Arena, cbm_arena_strdup};
 
 unsafe extern "C" {
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
-}
-
-/// The array of a `vararg` with values of this type.
-unsafe fn array_of(ty: Type) -> &'static CStr {
-    // SAFETY: The name of a type lives as long as its arena.
-    let name = unsafe {
-        let name = kt_type_qn_of(ty);
-        if name.is_null() {
-            return c"kotlin.Array";
-        }
-        CStr::from_ptr(name)
-    };
-    match name.to_bytes() {
-        b"kotlin.Boolean" => c"kotlin.BooleanArray",
-        b"kotlin.Byte" => c"kotlin.ByteArray",
-        b"kotlin.Char" => c"kotlin.CharArray",
-        b"kotlin.Double" => c"kotlin.DoubleArray",
-        b"kotlin.Float" => c"kotlin.FloatArray",
-        b"kotlin.Int" => c"kotlin.IntArray",
-        b"kotlin.Long" => c"kotlin.LongArray",
-        b"kotlin.Short" => c"kotlin.ShortArray",
-        _ => c"kotlin.Array",
-    }
 }
 
 /// # Safety
@@ -68,23 +44,10 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_bind_function_parameters(
     else {
         return;
     };
-    let mut vararg = false;
     for parameter in parameters
         .indexed_children()
         .filter(|child| child.is_named())
     {
-        if parameter.kind() == c"parameter_modifiers" {
-            // SAFETY: The modifiers belong to the context's tree.
-            let text =
-                unsafe { cbm_kotlin_type_node_text(ctx, parameter.as_raw()) };
-            // SAFETY: A text that is not null is a string in the arena.
-            vararg = !text.is_null()
-                && unsafe { CStr::from_ptr(text) }
-                    .to_bytes()
-                    .windows(6)
-                    .any(|word| word == b"vararg");
-            continue;
-        }
         if !matches!(
             parameter.kind().to_bytes(),
             b"parameter" | b"_lambda_parameter" | b"class_parameter"
@@ -112,12 +75,6 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_bind_function_parameters(
                 || cbm_type_unknown(),
                 |node| cbm_kotlin_parse_type_node(ctx, arena, node.as_raw()),
             );
-            // The function itself sees an array of the values.
-            let ty = if std::mem::take(&mut vararg) {
-                cbm_type_named(arena.cast(), array_of(ty).as_ptr())
-            } else {
-                ty
-            };
             cbm_scope_bind(scope, cbm_arena_strdup(arena, name), ty);
         }
     }

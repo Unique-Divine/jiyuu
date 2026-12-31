@@ -34591,7 +34591,7 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "fun go(block: Scope.() -> Unit) {}\n",
         uses,
         "package app\n"
-        "class Foo\n"
+        "class Foo { fun wag() {} }\n"
         "class Lis\n"
         "expect class Text\n"
         "class Sink {\n"
@@ -34619,7 +34619,8 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "fun wrong(s: Sink) { s.e(\"a\", name = \"z\") }\n"
         "fun expected(s: Sink) { s.text(\"a\") }\n"
         "fun parent(k: Kid) { k.put(\"a\") }\n"
-        "fun javaParent(k: JavaKid) { k.put(\"a\") }\n",
+        "fun javaParent(k: JavaKid) { k.put(\"a\") }\n"
+        "fun each(vararg kids: Foo) { kids.forEach { it.wag() } }\n",
         "package core\n"
         "sealed interface SpecRef\n"
         "open class Spec\n"
@@ -34648,7 +34649,8 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
                  {".numbers", ".Sink.e", 1},   {".wrong", ".Sink.e", 0},
                  {".Sink.own", ".Sink.a", 1},  {".expected", ".Sink.text", 1},
                  {".parent", ".Base.put", 1},  {".parent", ".Kid.put", 0},
-                 {".javaParent", ".P.put", 1}, {".Run.find", ".Desc.isPrefixOf", 1}};
+                 {".javaParent", ".P.put", 1}, {".Run.find", ".Desc.isPrefixOf", 1},
+                 {".each", ".Foo.wag", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
