@@ -5054,14 +5054,15 @@ static void resolve_worker(int worker_id, void *ctx_ptr) {
                  * this file, not to a stale extraction marker. */
                 cbm_index_mark_start(rel);
                 bool had_error = result->has_error;
-                /* The LSP map also binds annotation-only imports (#1277);
-                 * only a file that records one needs its own map, every
-                 * other file passes the CALLS map unchanged. MUST match the
+                /* The LSP map also binds annotation-only imports (#1277) and
+                 * every Kotlin star import; only a file that records one
+                 * needs its own map, every other file passes the CALLS map
+                 * unchanged. MUST match the
                  * sequential dispatch in pass_lsp_cross.c. */
                 const char **lsp_keys = NULL;
                 const char **lsp_vals = NULL;
                 int lsp_count = 0;
-                bool own_lsp_map = cbm_pxc_result_has_type_only_import(result);
+                bool own_lsp_map = cbm_pxc_needs_lsp_import_map(lang, result);
                 if (own_lsp_map) {
                     cbm_pxc_build_import_map_ex(rc->main_gbuf, rc->project_name, rel, lang, result,
                                                 true, &lsp_keys, &lsp_vals, &lsp_count);
