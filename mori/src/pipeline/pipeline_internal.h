@@ -2309,6 +2309,8 @@ typedef struct {
 } cbm_delta_saved_edge_t;
 
 int cbm_delta_stage_clone(const char *final_db_path, char **out_stage_path);
+/* src/pipeline/delta_rows_ffi.rs. The caller returns a snapshot with its count
+ * to cbm_delta_free_snapshot. */
 int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const char *const *paths,
                                int path_count, cbm_delta_saved_edge_t **out, int *out_count);
 void cbm_delta_free_snapshot(cbm_delta_saved_edge_t *items, int count);
@@ -2341,6 +2343,17 @@ int cbm_delta_drop_edgeless(cbm_store_t *store, const char *project, const char 
  * repair, read after the purge), into `out` (its arena owns them); 0, or -1
  * on failure. cbm_envjoin_base_free releases it. */
 int cbm_delta_envjoin_base(cbm_store_t *store, const char *project, cbm_envjoin_base_t *out);
+/* The arrays of cbm_envjoin_base_t as delta_reads_ffi.rs fills them. */
+typedef struct {
+    cbm_envjoin_set_row_t *sets;
+    int set_count;
+    cbm_envjoin_img_row_t *imgs;
+    int img_count;
+    cbm_envjoin_reader_row_t *readers;
+    int reader_count;
+} cbm_delta_envjoin_rows_t;
+extern int cbm_rust_delta_envjoin_base(cbm_store_t *store, const char *project, CBMArena *arena,
+                                       cbm_delta_envjoin_rows_t *out);
 void cbm_envjoin_base_free(cbm_envjoin_base_t *b);
 /* 1 when a stored image copies one of `paths` (a deletion then changes
  * which context the Dockerfile's sources resolve in), 0 when none, -1 on
@@ -2812,6 +2825,26 @@ void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_
  * binds RED if that ordering regresses. */
 void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_hook_fn hook,
                                                             void *userdata);
+int cbm_pipeline_test_delta_snapshot_inbound_c(cbm_store_t *store, const char *project,
+                                               const char *const *paths, int path_count,
+                                               cbm_delta_saved_edge_t **out, int *out_count);
+void cbm_pipeline_test_delta_free_snapshot_c(cbm_delta_saved_edge_t *items, int count);
+int cbm_pipeline_test_delta_purge_c(cbm_store_t *store, const char *project,
+                                    const char *const *paths, int path_count);
+int cbm_pipeline_test_delta_drop_edgeless_c(cbm_store_t *store, const char *project,
+                                            const char *label);
+int cbm_pipeline_test_delta_drop_unreferenced_c(cbm_store_t *store, const char *project,
+                                                const char *label, const char *const *edge_types);
+int cbm_pipeline_test_delta_drop_edges_from_label_c(cbm_store_t *store, const char *project,
+                                                    const char *type, const char *label);
+int cbm_pipeline_test_delta_build_decl_files_c(cbm_store_t *store, const char *project, CBMArena *a,
+                                               const char ***out);
+int cbm_pipeline_test_delta_image_components_c(cbm_store_t *store, const char *project, CBMArena *a,
+                                               const char ***out);
+int cbm_pipeline_test_delta_envjoin_base_c(cbm_store_t *store, const char *project,
+                                           cbm_envjoin_base_t *out);
+int cbm_pipeline_test_delta_image_holds_any_c(cbm_store_t *store, const char *project,
+                                              const char *const *paths, int path_count);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 

@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use crate::ffi_output::c_str;
-use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
@@ -17,7 +17,7 @@ use crate::kotlin_member_lookup::{
     cbm_kotlin_lookup_property_type, kt_join_dot,
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
-use crate::kotlin_names::own_extension;
+use crate::kotlin_names::{is_class, own_extension};
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
@@ -229,6 +229,15 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 } else {
                     guess
                 };
+            }
+
+            // `Out.Dog()` makes a nested class.
+            let class = kt_join_dot(view.arena.cast(), owner, member);
+            if BorrowedNode::from_root(site).kind() == c"call_expression"
+                && is_class(ctx, class)
+            {
+                emit(ctx, site, class, c"lsp_kt_constructor", 0.95);
+                return cbm_type_named(view.arena.cast(), class);
             }
 
             let companion =

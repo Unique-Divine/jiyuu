@@ -909,6 +909,19 @@ mod decision_tests {
                 err,
                 "begin,refresh,commit,failed commit,rollback",
             ),
+            // Only the refresh may miss the search table.
+            (
+                false,
+                [STORE_NOT_FOUND, ok, ok, ok],
+                STORE_NOT_FOUND,
+                "begin,failed begin",
+            ),
+            (
+                false,
+                [ok, STORE_NOT_FOUND, err, ok],
+                err,
+                "begin,refresh,unavailable,commit,failed commit,rollback",
+            ),
             // A cancelled step is not reported as a failure.
             (
                 false,
@@ -950,9 +963,11 @@ mod decision_tests {
             // SAFETY: the driver lends `count` rows of terminated strings.
             unsafe {
                 let row = *rows.add(i);
-                let [path, raw, reason] = [row.rel_path, row.raw, row.reason]
-                    .map(|text| CStr::from_ptr(text).to_str().unwrap());
-                record(run, &format!("{path}:{}:{raw}:{reason}", row.line));
+                let [path, syntax, raw, reason] =
+                    [row.rel_path, row.syntax, row.raw, row.reason]
+                        .map(|text| CStr::from_ptr(text).to_str().unwrap());
+                let line = row.line;
+                record(run, &format!("{path}:{line}:{syntax}:{raw}:{reason}"));
             }
         }
         // SAFETY: the test lends a live trace.
@@ -961,36 +976,44 @@ mod decision_tests {
 
     #[test]
     fn failed_link_layer_adds_one_row_after_the_found_rows() {
-        let row = DocLinkRow {
-            rel_path: c"a.go".as_ptr(),
-            line: 3,
+        let row = |rel_path: &'static CStr, line| DocLinkRow {
+            rel_path: rel_path.as_ptr(),
+            line,
             syntax: c"go".as_ptr(),
             raw: c"b.T".as_ptr(),
             reason: c"missing".as_ptr(),
         };
-        let marker = ":0:doc-link layer failed:error";
-        for (count, layer_failed, expected) in [
-            (0, false, vec![]),
-            (1, false, vec!["a.go:3:b.T:missing"]),
-            (0, true, vec![marker]),
-            (1, true, vec!["a.go:3:b.T:missing", marker]),
+        let rows = [row(c"a.go", 3), row(c"b.go", 4)];
+        let found = ["a.go:3:go:b.T:missing", "b.go:4:go:b.T:missing"];
+        let marker = ":0::doc-link layer failed:error";
+        for (count, layer_failed) in [
+            (0, false),
+            (1, false),
+            (2, false),
+            (0, true),
+            (1, true),
+            (2, true),
         ] {
+            let mut expected = found[..count].to_vec();
+            if layer_failed {
+                expected.push(marker);
+            }
             for written in [false, true] {
                 let mut trace = Trace {
                     written,
                     ..Trace::default()
                 };
-                let rows = if count == 0 {
+                let lent = if count == 0 {
                     std::ptr::null()
                 } else {
-                    &raw const row
+                    rows.as_ptr()
                 };
-                // SAFETY: the trace and the row outlive the call.
+                // SAFETY: the trace and the rows outlive the call.
                 let stored = unsafe {
                     cbm_rust_stage_write_doc_links(
                         trace.run(),
-                        rows,
-                        count,
+                        lent,
+                        count as c_int,
                         layer_failed,
                         replace,
                     )

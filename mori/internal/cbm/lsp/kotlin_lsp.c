@@ -557,6 +557,8 @@ typedef struct {
     const CBMHashTable *cross_type_short;
     const char *module_qn;
     const char *project_name;
+    const CBMHashTable *nested_types;
+    const char *enclosing_class_qn;
 } CBMKotlinNameContext;
 
 typedef struct {
@@ -586,7 +588,7 @@ CBMKotlinNameContext cbm_kotlin_name_context(const KotlinLSPContext *ctx) {
     return (CBMKotlinNameContext){
         ctx->arena, ctx->registry, ctx->package_qn, ctx->import_locals, ctx->import_targets,
         ctx->import_kinds, ctx->import_count, ctx->cross_type_short, ctx->module_qn,
-        ctx->project_name,
+        ctx->project_name, ctx->nested_types, ctx->enclosing_class_qn,
     };
 }
 
@@ -672,6 +674,11 @@ const CBMRegisteredFunc *cbm_kotlin_synth_method(CBMArena *arena, const char *cl
     rf->short_name = cbm_arena_strdup(arena, method_name);
     rf->min_params = 0;
     return rf;
+}
+
+const char *cbm_kotlin_enclosing_class(const KotlinLSPContext *ctx);
+const char *cbm_kotlin_enclosing_class(const KotlinLSPContext *ctx) {
+    return ctx->enclosing_class_qn;
 }
 
 const CBMRegisteredFunc *kotlin_lookup_method(KotlinLSPContext *ctx, const char *class_qn,
@@ -1186,7 +1193,8 @@ static void kt_debug_dump_ast(TSNode node, const char *src, int depth) {
 
 extern void cbm_kotlin_process_file(
     KotlinLSPContext *ctx, CBMArena *arena, const char **package, const char *source,
-    int source_len, CBMTypeRegistry *registry, CBMArena *overlay_arena, const TSNode *root);
+    int source_len, CBMTypeRegistry *registry, CBMArena *overlay_arena, const void **nested_types,
+    const TSNode *root);
 
 void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root)) {
@@ -1199,7 +1207,8 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
     }
 
     cbm_kotlin_process_file(ctx, ctx->arena, &ctx->package_qn, ctx->source, ctx->source_len,
-                            (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena, &root);
+                            (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena,
+                            &ctx->nested_types, &root);
 }
 
 /* ── public entry point used by cbm.c dispatcher ──────────────────── */
@@ -1217,7 +1226,7 @@ void cbm_kotlin_log_repair(int source_len, const char *patched, int patched_len)
         fprintf(stderr, "[kotlin_lsp] preprocessed %d → %d bytes\n", source_len, patched_len);
         fprintf(stderr, "[kotlin_lsp] patched source:\n%s\n[end patched]\n", patched);
     } else {
-        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (no interface or .() patterns)\n");
+        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (nothing to repair)\n");
     }
 }
 

@@ -141,6 +141,37 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
     ptr::null()
 }
 
+/// A registered class and everything that it extends, the nearest first. The
+/// class `Any` says nothing, so it is left out.
+///
+/// # Safety
+///
+/// The registry is live or null and owns the names of the result.
+pub(crate) unsafe fn ancestors(
+    registry: *const TypeRegistry,
+    class: &CStr,
+) -> Vec<&CStr> {
+    let mut found = vec![class];
+    let mut next = 0;
+    // SAFETY: The caller lends the registry for this lookup.
+    unsafe {
+        while !registry.is_null() && next < found.len() {
+            let row = cbm_registry_lookup_type(registry, found[next].as_ptr());
+            next += 1;
+            if row.is_null() {
+                // Without its row, a class can still be named as a parent.
+                continue;
+            }
+            for parent in names(cbm_kotlin_type_members(row).embedded_types) {
+                if parent != c"kotlin.Any" && !found.contains(&parent) {
+                    found.push(parent);
+                }
+            }
+        }
+    }
+    found
+}
+
 /// # Safety
 ///
 /// The caller lends the live registry. Non-null names are live C strings.

@@ -14771,6 +14771,276 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
 }
 #endif /* _WIN32 */
 
+enum { DELTA_PATHS = 401 }; /* three statements of at most 200 paths */
+
+typedef struct {
+    int (*snapshot)(cbm_store_t *, const char *, const char *const *, int,
+                    cbm_delta_saved_edge_t **, int *);
+    void (*free_snapshot)(cbm_delta_saved_edge_t *, int);
+    int (*purge)(cbm_store_t *, const char *, const char *const *, int);
+    int (*drop_edgeless)(cbm_store_t *, const char *, const char *);
+    int (*drop_unreferenced)(cbm_store_t *, const char *, const char *, const char *const *);
+} delta_rows_t;
+
+static const delta_rows_t DELTA_ROWS[] = {
+    {cbm_delta_snapshot_inbound, cbm_delta_free_snapshot, cbm_delta_purge, cbm_delta_drop_edgeless,
+     cbm_delta_drop_unreferenced},
+    {cbm_pipeline_test_delta_snapshot_inbound_c, cbm_pipeline_test_delta_free_snapshot_c,
+     cbm_pipeline_test_delta_purge_c, cbm_pipeline_test_delta_drop_edgeless_c,
+     cbm_pipeline_test_delta_drop_unreferenced_c},
+};
+
+/* 420 files with one function each. Every function calls the next one, and
+ * function 0 also has an edge of every kind that a run computes again. */
+static cbm_store_t *delta_rows_store(void) {
+    cbm_store_t *store = cbm_store_open_memory();
+    if (store &&
+        cbm_store_exec(
+            store, "INSERT INTO projects VALUES ('p','now','/p'),('q','now','/q');"
+                   "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<419)"
+                   " INSERT INTO nodes(id,project,label,name,qualified_name,file_path)"
+                   " SELECT i+1,'p','Function','f'||i,'p.f'||i,'f'||i||'.py' FROM n;"
+                   "INSERT INTO nodes(id,project,label,name,qualified_name,file_path) VALUES"
+                   " (501,'p','Route','r1','r1',''),(502,'p','Route','r2','r2',NULL),"
+                   " (503,'p','Route','r3','r3','owned.py'),(504,'p','Process','p1','p1',''),"
+                   " (505,'p','Process','p2','p2',''),(506,'q','Process','p3','p3',''),"
+                   " (507,'p','Function','caf\xc3\xa9','caf\xc3\xa9','caf\xc3\xa9.py');"
+                   "INSERT INTO edges(project,source_id,target_id,type,properties)"
+                   " SELECT 'p',id,id%420+1,'CALLS','{\"n\":'||id||'}' FROM nodes WHERE id<=420;"
+                   "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+                   " ('p',415,1,'SIMILAR_TO','{}'),('p',415,1,'SEMANTICALLY_RELATED','{}'),"
+                   " ('p',415,1,'FILE_CHANGES_WITH','{}'),('p',415,1,'DATA_FLOWS','{}'),"
+                   " ('p',415,1,'CONFIGURES','{\"strategy\":\"env_read\"}'),"
+                   " ('p',416,1,'CONFIGURES','{\"strategy\":\"key\"}'),('p',417,1,'USES',NULL),"
+                   " ('p',507,2,'USES','{\"name\":\"\xc3\xa9\"}'),('p',501,1,'HANDLES','{}'),"
+                   " ('p',418,504,'SPAWNS','{}'),('p',418,505,'CALLS','{}');") != CBM_STORE_OK) {
+        cbm_store_close(store);
+        store = NULL;
+    }
+    return store;
+}
+
+/* Every remaining node and edge as one string. The caller frees it. */
+static char *delta_rows_left(cbm_store_t *store) {
+    static const char sql[] =
+        "SELECT (SELECT group_concat(id) FROM (SELECT id FROM nodes ORDER BY id)) || ' | ' ||"
+        " (SELECT group_concat(id) FROM (SELECT id FROM edges ORDER BY id))";
+    sqlite3_stmt *stmt = NULL;
+    char *left = NULL;
+    if (sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        left = strdup((const char *)sqlite3_column_text(stmt, 0));
+    }
+    sqlite3_finalize(stmt);
+    return left;
+}
+
+TEST(pipeline_delta_rows_match_c) {
+    static const char *const spawns[] = {"SPAWNS", "RUNS", NULL};
+    static const char *const none[] = {NULL};
+    static const int path_counts[] = {-1, 0, 1, 200, 201, DELTA_PATHS};
+    char names[DELTA_PATHS][16];
+    const char *paths[DELTA_PATHS];
+    for (int i = 0; i < DELTA_PATHS; i++) {
+        snprintf(names[i], sizeof(names[i]), "f%d.py", i);
+        paths[i] = names[i];
+    }
+    for (size_t c = 0; c < sizeof(path_counts) / sizeof(path_counts[0]); c++) {
+        cbm_delta_saved_edge_t *saved[2];
+        int count[2];
+        char *left[2][2];
+        int rc[2][8];
+        for (int side = 0; side < 2; side++) {
+            const delta_rows_t *rows = &DELTA_ROWS[side];
+            cbm_store_t *store = delta_rows_store();
+            ASSERT_NOT_NULL(store);
+            int *r = rc[side];
+            r[0] = rows->snapshot(store, "p", paths, path_counts[c], &saved[side], &count[side]);
+            r[1] = rows->purge(store, "p", paths, path_counts[c]);
+            left[side][0] = delta_rows_left(store);
+            r[2] = rows->drop_edgeless(store, "p", "Route");
+            r[3] = rows->drop_edgeless(store, "p", "Absent");
+            r[4] = rows->drop_unreferenced(store, "p", "Process", spawns);
+            r[5] = rows->drop_unreferenced(store, "p", "Process", none);
+            r[6] = rows->drop_unreferenced(store, "p", "Process", NULL);
+            left[side][1] = delta_rows_left(store);
+            /* A failing statement is -1, not a partial result. */
+            (void)cbm_store_exec(store, "DROP TABLE edges;");
+            r[7] = rows->drop_edgeless(store, "p", "Route");
+            cbm_store_close(store);
+        }
+        for (int i = 0; i < 8; i++) {
+            ASSERT_EQ(rc[0][i], rc[1][i]);
+        }
+        ASSERT_EQ(rc[0][0], 0);
+        ASSERT_EQ(rc[0][4], 1);
+        ASSERT_EQ(rc[0][5], -1);
+        ASSERT_EQ(rc[0][7], -1);
+        ASSERT_EQ(count[0], count[1]);
+        ASSERT_EQ(count[0] > 0, path_counts[c] > 0);
+        for (int i = 0; i < count[0]; i++) {
+            ASSERT_STR_EQ(saved[0][i].source_qn, saved[1][i].source_qn);
+            ASSERT_STR_EQ(saved[0][i].target_qn, saved[1][i].target_qn);
+            ASSERT_STR_EQ(saved[0][i].type, saved[1][i].type);
+            ASSERT_STR_EQ(saved[0][i].props, saved[1][i].props);
+        }
+        for (int i = 0; i < 2; i++) {
+            ASSERT_NOT_NULL(left[0][i]);
+            ASSERT_STR_EQ(left[0][i], left[1][i]);
+            free(left[0][i]);
+            free(left[1][i]);
+        }
+        for (int side = 0; side < 2; side++) {
+            DELTA_ROWS[side].free_snapshot(saved[side], count[side]);
+        }
+    }
+    PASS();
+}
+
+typedef struct {
+    int (*strings[2])(cbm_store_t *, const char *, CBMArena *, const char ***);
+    int (*envjoin_base)(cbm_store_t *, const char *, cbm_envjoin_base_t *);
+    int (*holds_any)(cbm_store_t *, const char *, const char *const *, int);
+    int (*drop_edges)(cbm_store_t *, const char *, const char *, const char *);
+} delta_reads_t;
+
+static const delta_reads_t DELTA_READS[] = {
+    {{cbm_delta_build_decl_files, cbm_delta_image_components},
+     cbm_delta_envjoin_base,
+     cbm_delta_image_holds_any,
+     cbm_delta_drop_edges_from_label},
+    {{cbm_pipeline_test_delta_build_decl_files_c, cbm_pipeline_test_delta_image_components_c},
+     cbm_pipeline_test_delta_envjoin_base_c,
+     cbm_pipeline_test_delta_image_holds_any_c,
+     cbm_pipeline_test_delta_drop_edges_from_label_c},
+};
+
+/* 100 Dockerfile modules, images, readers and build files, so that every C
+ * array grows at least once, and rows that the queries must leave out. */
+static cbm_store_t *delta_reads_store(const char *extra) {
+    static const char sql[] =
+        "INSERT INTO projects VALUES ('p','now','/p'),('empty','now','/e');"
+        "CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n"
+        " WHERE i<99) SELECT i FROM n;"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties)"
+        " SELECT 1+i,'p','Module','m'||i,'m'||i,'d'||i||'/Dockerfile',"
+        " '{\"image_files\":[\"src'||i||'\"]}' FROM n"
+        " UNION ALL SELECT 201+i,'p','Image','i'||i,'z'||(99-i),'',"
+        " '{\"component\":\"c'||i||'\"}' FROM n"
+        " UNION ALL SELECT 401+i,'p','File','f'||i,'f'||i,'f'||i,'{\"declares_build\":true}' FROM n"
+        " UNION ALL SELECT 601+i,'p','EnvVar','K'||i,'env.'||i,'','{}' FROM n;"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (801,'p','Module','plain','plain','caf\xc3\xa9.py','{}'),"
+        " (802,'p','File','none','none',NULL,'{\"declares_build\":true}'),"
+        " (803,'p','File','no','no','no','{\"declares_build\":false}'),"
+        " (804,'p','Module','nofile','nofile',NULL,'{\"image_files\":[]}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties)"
+        " SELECT 'p',1+i,201+i,'USAGE','{\"ref\":\"image\"}' FROM n"
+        " UNION ALL SELECT 'p',801,601+i,'CONFIGURES','{\"strategy\":\"env_access\"}' FROM n"
+        " UNION ALL SELECT 'p',1+i,601+i,'CONFIGURES','{\"strategy\":\"env_read\"}' FROM n;"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('p',804,601,'CONFIGURES','{\"strategy\":\"env_access\"}'),"
+        " ('p',801,201,'USAGE','{}'),('p',801,202,'USAGE',NULL);";
+    cbm_store_t *store = cbm_store_open_memory();
+    if (store && (cbm_store_exec(store, sql) != CBM_STORE_OK ||
+                  (extra && cbm_store_exec(store, extra) != CBM_STORE_OK))) {
+        cbm_store_close(store);
+        store = NULL;
+    }
+    return store;
+}
+
+static bool delta_same_base(const cbm_envjoin_base_t *a, const cbm_envjoin_base_t *b) {
+    bool same = a->set_count == b->set_count && a->img_count == b->img_count &&
+                a->reader_count == b->reader_count;
+    for (int i = 0; same && i < a->set_count; i++) {
+        same = a->sets[i].node == b->sets[i].node &&
+               strcmp(a->sets[i].path, b->sets[i].path) == 0 &&
+               strcmp(a->sets[i].props, b->sets[i].props) == 0;
+    }
+    for (int i = 0; same && i < a->img_count; i++) {
+        same = a->imgs[i].owner == b->imgs[i].owner && a->imgs[i].image == b->imgs[i].image &&
+               strcmp(a->imgs[i].props, b->imgs[i].props) == 0;
+    }
+    for (int i = 0; same && i < a->reader_count; i++) {
+        same = a->readers[i].reader == b->readers[i].reader &&
+               strcmp(a->readers[i].file, b->readers[i].file) == 0 &&
+               strcmp(a->readers[i].key, b->readers[i].key) == 0;
+    }
+    return same;
+}
+
+TEST(pipeline_delta_reads_match_c) {
+    static const struct {
+        const char *project;
+        const char *extra;
+        int strings[2]; /* declared builds, components */
+        int rows[4];    /* envjoin_base, sets, images, readers */
+        int holds;
+        int dropped;
+    } cases[] = {
+        {"p", NULL, {100, 100}, {0, 101, 100, 101}, 1, 201},
+        {"empty", NULL, {0, 0}, {0, 0, 0, 0}, 0, 0},
+        /* A row that is not JSON ends the first list without an error. */
+        {"p",
+         "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties)"
+         " VALUES (900,'p','File','bad','bad','bad','{');",
+         {100, 100},
+         {0, 101, 100, 101},
+         1,
+         201},
+        {"p", "DROP TABLE edges;", {100, 100}, {-1, 0, 0, 0}, 1, -1},
+        {"p", "DROP TABLE edges; DROP TABLE nodes;", {-1, -1}, {-1, 0, 0, 0}, -1, -1},
+    };
+    static const char *const held[] = {"absent", "src7/main.py"};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        CBMArena arena[2];
+        const char **found[2][2];
+        cbm_envjoin_base_t base[2];
+        int got[2][8];
+        for (int side = 0; side < 2; side++) {
+            const delta_reads_t *reads = &DELTA_READS[side];
+            const char *project = cases[c].project;
+            cbm_store_t *store = delta_reads_store(cases[c].extra);
+            ASSERT_NOT_NULL(store);
+            cbm_arena_init(&arena[side]);
+            int *g = got[side];
+            for (int i = 0; i < 2; i++) {
+                g[i] = reads->strings[i](store, project, &arena[side], &found[side][i]);
+            }
+            g[2] = reads->envjoin_base(store, project, &base[side]);
+            g[3] = reads->holds_any(store, project, held, 2);
+            g[4] = reads->holds_any(store, project, held, 1);
+            g[5] = reads->holds_any(store, project, held, 0);
+            g[6] = reads->drop_edges(store, project, "CONFIGURES", "Module");
+            g[7] = reads->drop_edges(store, project, "CONFIGURES", "Module");
+            cbm_store_close(store);
+        }
+        for (int i = 0; i < 8; i++) {
+            ASSERT_EQ(got[0][i], got[1][i]);
+        }
+        ASSERT_EQ(got[0][2], cases[c].rows[0]);
+        ASSERT_EQ(got[0][3], cases[c].holds);
+        ASSERT_EQ(got[0][5], 0);
+        ASSERT_EQ(got[0][6], cases[c].dropped);
+        for (int i = 0; i < 2; i++) {
+            ASSERT_EQ(got[0][i], cases[c].strings[i]);
+            for (int k = 0; k < got[0][i]; k++) {
+                ASSERT_STR_EQ(found[0][i][k], found[1][i][k]);
+            }
+        }
+        ASSERT_EQ(base[0].set_count, cases[c].rows[1]);
+        ASSERT_EQ(base[0].img_count, cases[c].rows[2]);
+        ASSERT_EQ(base[0].reader_count, cases[c].rows[3]);
+        ASSERT_TRUE(delta_same_base(&base[0], &base[1]));
+        for (int side = 0; side < 2; side++) {
+            cbm_envjoin_base_free(&base[side]);
+            cbm_arena_destroy(&arena[side]);
+        }
+    }
+    PASS();
+}
+
 enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
 
 static int compare_names(const void *a, const void *b) {
@@ -32184,21 +32454,24 @@ TEST(pipeline_kotlin_constructor_calls) {
 }
 
 /* Two packages have the same classes. A typed call goes to its own package,
- * also if the folder has another name. Two `actual` classes of one package stay
+ * also if the folder has another name. An import by name comes before the
+ * class of the own package. Two `actual` classes of one package stay
  * ambiguous. The padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_same_class_in_packages) {
-    enum { FILES = 6, PADDING = 60 };
+    enum { FILES = 7, PADDING = 60 };
 #define PETS "class Dog { fun speak() {} }\nclass Den { fun speak() {} }\n"
 #define SIZES "class Tank { fun size(): Int = 1 }\nclass Vat { fun size(): Int = 1 }\n"
     const char *files[FILES + PADDING] = {"f1/A.kt",      "f2/A.kt",         "odd/Name.kt",
-                                          "jvm/Tank.kt", "native/Tank.kt", "use/Tanks.kt"};
+                                          "jvm/Tank.kt", "native/Tank.kt", "use/Tanks.kt",
+                                          "f1/Imported.kt"};
     const char *contents[FILES + PADDING] = {
         "package f1\n" PETS "fun one(d: Dog) { d.speak() }\n",
         "package f2\n" PETS "fun two(d: Dog) { d.speak() }\n",
         "package shop.pets\n" PETS "class Out {\n    class Dog { fun speak() {} }\n}\n"
         "fun three(d: Dog) { d.speak() }\n",
         "package mill\n" SIZES, "package mill\n" SIZES,
-        "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n"};
+        "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n",
+        "package f1\nimport f2.Dog\nfun imported(d: Dog) { d.speak() }\n"};
 #undef PETS
 #undef SIZES
     char names[PADDING][32];
@@ -32222,6 +32495,7 @@ TEST(pipeline_kotlin_same_class_in_packages) {
         ASSERT_EQ(1, count_calls_with(s, project, ".one", "f1.A.Dog.speak", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".two", "f2.A.Dog.speak", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".three", "odd.Name.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".imported", "f2.A.Dog.speak", typed));
         ASSERT_EQ(0, count_calls_with(s, project, ".tanks", ".size", typed));
         cbm_store_close(s);
         cbm_pipeline_free(p);
@@ -32267,6 +32541,92 @@ TEST(pipeline_kotlin_star_imports) {
         ASSERT_EQ(1, count_calls_with(s, project, ".stars", "Shapes.Box.open", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Box.open", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Hammer.hit", typed));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* The pass over one file repairs its source if it has the word "interface". It must not
+ * change the return type of `test`: the grammar would then end the class early, and the
+ * two passes would name the class app.Prop and app.Check.Prop. The padding files make the
+ * second run a parallel one. */
+TEST(pipeline_kotlin_nested_class_after_source_repair) {
+    enum { PADDING = 60 };
+    const char *files[1 + PADDING] = {"Check.kt"};
+    const char *contents[1 + PADDING] = {"package app\n"
+                                         "class Check {\n"
+                                         "    fun visit() { Prop().visit() }\n"
+                                         "    inner class Param {\n"
+                                         "        fun test(t: Int?, no: Boolean): Boolean {\n"
+                                         "            t ?: return false\n"
+                                         "            val yes = run {\n"
+                                         "                t > 1\n"
+                                         "            }\n"
+                                         "            return (yes && !no) || (!yes && no)\n"
+                                         "        }\n"
+                                         "    }\n"
+                                         "    // Not an interface.\n"
+                                         "    inner class Prop {\n"
+                                         "        fun visit() {}\n"
+                                         "    }\n"
+                                         "}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[1 + i] = names[i];
+        contents[1 + i] = "package pad\n";
+    }
+    static const int counts[] = {1, 1 + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(1, count_calls_with(s, cbm_pipeline_project_name(p), "Check.visit", "Prop.visit",
+                                      "\"strategy\":\"lsp_kt_method\""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* The pass over one file has no type for `Out.Dog(1)` in Out itself, but the pass over the
+ * project has. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_property_of_own_nested_class) {
+    enum { PADDING = 60 };
+    const char *files[1 + PADDING] = {"Out.kt"};
+    const char *contents[1 + PADDING] = {"package app\n"
+                                         "class Out {\n"
+                                         "    val d = Out.Dog(1)\n"
+                                         "    fun go() { d.speak() }\n"
+                                         "    class Dog(val n: Int) { fun speak() {} }\n"
+                                         "}\n"
+                                         "class Cat { fun speak() {} }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[1 + i] = names[i];
+        contents[1 + i] = "package pad\n";
+    }
+    static const int counts[] = {1, 1 + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(1, count_calls_with(s, cbm_pipeline_project_name(p), "Out.go", "Dog.speak",
+                                      "\"strategy\":\"lsp_kt_method\""));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
@@ -42915,6 +43275,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
+    RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
+    RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
@@ -43329,6 +43691,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_delta_rows_match_c);
+    RUN_TEST(pipeline_delta_reads_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

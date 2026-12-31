@@ -33,8 +33,6 @@
 #include "sqlite3.h"
 #include "store/store.h"
 
-enum { DELTA_IN_CHUNK = 200 };
-
 /* Positional bind indices for the snapshot re-link statement. */
 enum {
     DELTA_BIND_1 = 1,
@@ -54,18 +52,6 @@ static sqlite3_destructor_type delta_sqlite_transient(void) {
 }
 #define DELTA_SQLITE_TRANSIENT (delta_sqlite_transient())
 
-/* Assemble "?,?,...,?" for a chunked IN list. buf must hold 2*count. */
-static void delta_placeholders(char *buf, int count) {
-    int pos = 0;
-    for (int i = 0; i < count; i++) {
-        buf[pos++] = '?';
-        if (i + 1 < count) {
-            buf[pos++] = ',';
-        }
-    }
-    buf[pos] = '\0';
-}
-
 int cbm_delta_stage_clone(const char *final_db_path, char **out_stage_path) {
     *out_stage_path = NULL;
     char *stage = cbm_pipeline_create_staging_path(final_db_path);
@@ -81,6 +67,22 @@ int cbm_delta_stage_clone(const char *final_db_path, char **out_stage_path) {
     return 0;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_rows.rs replaces, for comparison. */
+enum { DELTA_IN_CHUNK = 200 };
+
+/* Assemble "?,?,...,?" for a chunked IN list. buf must hold 2*count. */
+static void delta_placeholders(char *buf, int count) {
+    int pos = 0;
+    for (int i = 0; i < count; i++) {
+        buf[pos++] = '?';
+        if (i + 1 < count) {
+            buf[pos++] = ',';
+        }
+    }
+    buf[pos] = '\0';
+}
+
 /* Snapshot inbound cross-file edges into the given files from OUTSIDE them,
  * keyed by endpoint qualified names — the same semantics as the gbuf-based
  * capture, expressed as one indexed query per chunk. Edge types a full
@@ -91,8 +93,9 @@ static bool delta_edge_type_is_recomputed(const char *type) {
                     strcmp(type, "FILE_CHANGES_WITH") == 0 || strcmp(type, "DATA_FLOWS") == 0);
 }
 
-int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const char *const *paths,
-                               int path_count, cbm_delta_saved_edge_t **out, int *out_count) {
+int cbm_pipeline_test_delta_snapshot_inbound_c(cbm_store_t *store, const char *project,
+                                               const char *const *paths, int path_count,
+                                               cbm_delta_saved_edge_t **out, int *out_count) {
     *out = NULL;
     *out_count = 0;
     if (path_count <= 0) {
@@ -136,13 +139,13 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
                          " AND src.file_path <> '' AND src.file_path IS NOT NULL",
                          ph, ph);
         if (n < 0 || (size_t)n >= sizeof(sql)) {
-            cbm_delta_free_snapshot(items, count);
+            cbm_pipeline_test_delta_free_snapshot_c(items, count);
             cbm_ht_free(purged);
             return CBM_NOT_FOUND;
         }
         sqlite3_stmt *stmt = NULL;
         if (sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
-            cbm_delta_free_snapshot(items, count);
+            cbm_pipeline_test_delta_free_snapshot_c(items, count);
             cbm_ht_free(purged);
             return CBM_NOT_FOUND;
         }
@@ -168,7 +171,7 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
                 cbm_delta_saved_edge_t *grown = realloc(items, (size_t)ncap * sizeof(*items));
                 if (!grown) {
                     sqlite3_finalize(stmt);
-                    cbm_delta_free_snapshot(items, count);
+                    cbm_pipeline_test_delta_free_snapshot_c(items, count);
                     cbm_ht_free(purged);
                     return CBM_NOT_FOUND;
                 }
@@ -189,7 +192,7 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
                 free(e->type);
                 free(e->props);
                 sqlite3_finalize(stmt);
-                cbm_delta_free_snapshot(items, count);
+                cbm_pipeline_test_delta_free_snapshot_c(items, count);
                 cbm_ht_free(purged);
                 return CBM_NOT_FOUND;
             }
@@ -197,7 +200,7 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
         }
         sqlite3_finalize(stmt);
         if (step_rc != SQLITE_DONE) {
-            cbm_delta_free_snapshot(items, count);
+            cbm_pipeline_test_delta_free_snapshot_c(items, count);
             cbm_ht_free(purged);
             return CBM_NOT_FOUND;
         }
@@ -208,7 +211,7 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
     return 0;
 }
 
-void cbm_delta_free_snapshot(cbm_delta_saved_edge_t *items, int count) {
+void cbm_pipeline_test_delta_free_snapshot_c(cbm_delta_saved_edge_t *items, int count) {
     if (!items) {
         return;
     }
@@ -221,8 +224,8 @@ void cbm_delta_free_snapshot(cbm_delta_saved_edge_t *items, int count) {
     free(items);
 }
 
-int cbm_delta_purge(cbm_store_t *store, const char *project, const char *const *paths,
-                    int path_count) {
+int cbm_pipeline_test_delta_purge_c(cbm_store_t *store, const char *project,
+                                    const char *const *paths, int path_count) {
     if (path_count <= 0) {
         return 0;
     }
@@ -292,7 +295,8 @@ static int delta_delete_nodes(sqlite3 *db, const char *sql, const char *project,
     return rc == SQLITE_DONE ? sqlite3_changes(db) : CBM_NOT_FOUND;
 }
 
-int cbm_delta_drop_edgeless(cbm_store_t *store, const char *project, const char *label) {
+int cbm_pipeline_test_delta_drop_edgeless_c(cbm_store_t *store, const char *project,
+                                            const char *label) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db) {
         return CBM_NOT_FOUND;
@@ -306,8 +310,8 @@ int cbm_delta_drop_edgeless(cbm_store_t *store, const char *project, const char 
     return delta_delete_nodes(db, SQL, project, label, NULL, 0);
 }
 
-int cbm_delta_drop_unreferenced(cbm_store_t *store, const char *project, const char *label,
-                                const char *const *edge_types) {
+int cbm_pipeline_test_delta_drop_unreferenced_c(cbm_store_t *store, const char *project,
+                                                const char *label, const char *const *edge_types) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db || !edge_types) {
         return CBM_NOT_FOUND;
@@ -330,7 +334,34 @@ int cbm_delta_drop_unreferenced(cbm_store_t *store, const char *project, const c
     }
     return delta_delete_nodes(db, sql, project, label, edge_types, t);
 }
+#endif
 
+void cbm_envjoin_base_free(cbm_envjoin_base_t *b) {
+    if (b) {
+        cbm_arena_destroy(&b->arena);
+        *b = (cbm_envjoin_base_t){0};
+    }
+}
+
+int cbm_delta_envjoin_base(cbm_store_t *store, const char *project, cbm_envjoin_base_t *out) {
+    *out = (cbm_envjoin_base_t){0};
+    cbm_arena_init_lazy(&out->arena, CBM_SZ_4K);
+    cbm_delta_envjoin_rows_t rows = {0};
+    if (cbm_rust_delta_envjoin_base(store, project, &out->arena, &rows) != 0) {
+        cbm_envjoin_base_free(out);
+        return CBM_NOT_FOUND;
+    }
+    out->sets = rows.sets;
+    out->set_count = rows.set_count;
+    out->imgs = rows.imgs;
+    out->img_count = rows.img_count;
+    out->readers = rows.readers;
+    out->reader_count = rows.reader_count;
+    return 0;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_reads.rs replaces, for comparison. */
 /* The first column of `sql` (?1 = the project) as arena strings in *out. */
 static int delta_query_strings(cbm_store_t *store, const char *project, const char *sql,
                                CBMArena *a, const char ***out) {
@@ -371,16 +402,16 @@ static int delta_query_strings(cbm_store_t *store, const char *project, const ch
     return n;
 }
 
-int cbm_delta_build_decl_files(cbm_store_t *store, const char *project, CBMArena *a,
-                               const char ***out) {
+int cbm_pipeline_test_delta_build_decl_files_c(cbm_store_t *store, const char *project, CBMArena *a,
+                                               const char ***out) {
     return delta_query_strings(store, project,
                                "SELECT file_path FROM nodes WHERE project = ?1 AND label = 'File'"
                                " AND json_extract(properties, '$.declares_build') = 1",
                                a, out);
 }
 
-int cbm_delta_image_components(cbm_store_t *store, const char *project, CBMArena *a,
-                               const char ***out) {
+int cbm_pipeline_test_delta_image_components_c(cbm_store_t *store, const char *project, CBMArena *a,
+                                               const char ***out) {
     return delta_query_strings(store, project,
                                "SELECT qualified_name FROM nodes WHERE project = ?1 AND"
                                " label = 'Image' AND json_extract(properties, '$.component')"
@@ -473,7 +504,8 @@ static void delta_ej_reader(sqlite3_stmt *st, void *ud) {
                                    delta_col(&b->arena, st, PAIR_LEN)};
 }
 
-int cbm_delta_envjoin_base(cbm_store_t *store, const char *project, cbm_envjoin_base_t *out) {
+int cbm_pipeline_test_delta_envjoin_base_c(cbm_store_t *store, const char *project,
+                                           cbm_envjoin_base_t *out) {
     *out = (cbm_envjoin_base_t){0};
     cbm_arena_init_lazy(&out->arena, CBM_SZ_4K);
     delta_ej_t sets = {.b = out};
@@ -517,8 +549,8 @@ static void delta_holds_row(sqlite3_stmt *st, void *ud) {
     }
 }
 
-int cbm_delta_image_holds_any(cbm_store_t *store, const char *project, const char *const *paths,
-                              int path_count) {
+int cbm_pipeline_test_delta_image_holds_any_c(cbm_store_t *store, const char *project,
+                                              const char *const *paths, int path_count) {
     delta_holds_t h = {paths, path_count, false};
     if (path_count <= 0) {
         return 0;
@@ -532,15 +564,8 @@ int cbm_delta_image_holds_any(cbm_store_t *store, const char *project, const cha
     return h.hit ? SKIP_ONE : 0;
 }
 
-void cbm_envjoin_base_free(cbm_envjoin_base_t *b) {
-    if (b) {
-        cbm_arena_destroy(&b->arena);
-        *b = (cbm_envjoin_base_t){0};
-    }
-}
-
-int cbm_delta_drop_edges_from_label(cbm_store_t *store, const char *project, const char *type,
-                                    const char *label) {
+int cbm_pipeline_test_delta_drop_edges_from_label_c(cbm_store_t *store, const char *project,
+                                                    const char *type, const char *label) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db) {
         return CBM_NOT_FOUND;
@@ -559,6 +584,7 @@ int cbm_delta_drop_edges_from_label(cbm_store_t *store, const char *project, con
     sqlite3_finalize(stmt);
     return rc == SQLITE_DONE ? sqlite3_changes(db) : CBM_NOT_FOUND;
 }
+#endif
 
 /* Every project node becomes a proxy. The first cut filtered by label and
  * the fail-closed patch immediately found the counterexamples (synthetic

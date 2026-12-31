@@ -27,6 +27,27 @@ mod ansible;
 #[path = "store/architecture_projection.rs"]
 mod architecture_projection;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_basis.rs"]
+mod artifact_basis;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_export.rs"]
+mod artifact_export;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_file.rs"]
+mod artifact_file;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_import.rs"]
+mod artifact_import;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_metadata.rs"]
+mod artifact_metadata;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_reuse.rs"]
+mod artifact_reuse;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_snapshot.rs"]
+mod artifact_snapshot;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/closure_names.rs"]
 mod closure_names;
 #[cfg(feature = "native-engine-abi")]
@@ -1674,6 +1695,18 @@ mod closure_execute;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_reads.rs"]
+mod delta_reads;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_reads_ffi.rs"]
+mod delta_reads_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_rows.rs"]
+mod delta_rows;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_rows_ffi.rs"]
+mod delta_rows_ffi;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/existing_generation.rs"]
 mod existing_generation;
