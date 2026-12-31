@@ -11,7 +11,9 @@ use crate::kotlin_expression_nodes::{
 use crate::kotlin_names::{
     function_confidence, imports_other, resolve_function,
 };
-use crate::kotlin_trailing_lambda::{UNDECIDED, argument_count};
+use crate::kotlin_trailing_lambda::{
+    UNDECIDED, argument_count, around_library_builders,
+};
 use crate::kotlin_type_node::{KotlinContext, kotlin_resolve_class_name};
 use crate::native_scope::{
     cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
@@ -246,7 +248,12 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             }
         }
 
-        let this_qn = known_qn(view.this_type);
+        let Some(this_qn) = around_library_builders(
+            known_qn(view.this_type),
+            CStr::from_ptr(name),
+        ) else {
+            return cbm_type_unknown();
+        };
         if let Some(result) = dispatch_receiver(ctx, site, this_qn, name) {
             return result;
         }

@@ -962,6 +962,9 @@ TEST(ktlsp_lambda_builder_without_object) {
                                "class Cell { fun speak() {} }\n"
                                "class Row {\n"
                                "    fun speak() {}\n"
+                               "    fun add(n: Int) {}\n"
+                               "    fun append(n: Int) {}\n"
+                               "    fun put(k: Int, v: Int) {}\n"
                                "    fun cell(block: Cell.() -> Unit) {}\n"
                                "    fun plain(block: () -> Unit) {}\n"
                                "    fun <T> tee(v: T, block: T.() -> Unit) {}\n"
@@ -983,6 +986,13 @@ TEST(ktlsp_lambda_builder_without_object) {
         {"fun run(p: Page) { p.row { run { speak() } } }", "Row"},
         {"fun run(p: Page) { p.row { buildList<Int> { speak() } } }", "Row"},
         {"fun Row.run() = buildMap<Int, Int> { speak() }", "Row"},
+        {"fun run(p: Page) { p.row { buildList<Int> { add(1) } } }", NULL},
+        {"fun run(p: Page) { p.row { buildList<Int> { buildString { add(1) } } } }", NULL},
+        {"fun run(p: Page) { p.row { buildString { append(1) } } }", NULL},
+        {"fun run(p: Page) { p.row { buildMap<Int, Int> { put(1, 2) } } }", NULL},
+        {"fun run(p: Page) { p.row { buildString { add(1) } } }", "Row"},
+        {"fun run(p: Page) { buildList<Int> { p.row { add(1) } } }", "Row"},
+        {"class Use { fun add(n: Int) {}\n fun run() { buildList<Int> { add(1) } } }", NULL},
         {"fun run(p: Page) { with(p) { row { speak() } } }", "Row"},
         {"fun run(p: Page) { p.apply { row { speak() } } }", "Row"},
         {"fun run(p: Page, c: Cell) { p.row { tee(c) { speak() } } }", NULL},
@@ -1004,10 +1014,12 @@ TEST(ktlsp_lambda_builder_without_object) {
         CBMFileResult *r = extract_kotlin(source);
         ASSERT_NOT_NULL(r);
         int cell = count_resolved(r, "run", "Cell.speak");
-        int row = count_resolved(r, "run", "Row.speak");
+        int row = count_resolved(r, "run", "Row.speak") + count_resolved(r, "run", "Row.add") +
+                  count_resolved(r, "run", "Row.append") + count_resolved(r, "run", "Row.put");
         bool want_cell = cases[i].right && strcmp(cases[i].right, "Cell") == 0;
         bool want_row = cases[i].right && strcmp(cases[i].right, "Row") == 0;
-        int own = count_resolved(r, "run", "Use.speak") + count_resolved(r, "run", "Both.speak");
+        int own = count_resolved(r, "run", "Use.speak") + count_resolved(r, "run", "Both.speak") +
+                  count_resolved(r, "run", "Use.add");
         bool want_own = cases[i].right && strcmp(cases[i].right, "Use") == 0;
         if (cell != want_cell || row != want_row || own != want_own) {
             printf("  %s: Cell.speak %d, Row.speak %d, own %d\n", cases[i].code, cell, row, own);

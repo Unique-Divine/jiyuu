@@ -88,13 +88,11 @@ impl LambdaTypes {
         }
     }
 
-    /// The types for a function that no file of the project shows. Library functions
-    /// whose lambda has no receiver keep the outer one. So do the builders of library
-    /// collections, because a call of a project's method there means the outer one.
+    /// The types for a function that no file of the project shows. Only library
+    /// functions whose lambda has no receiver keep the outer one.
     fn library(name: &CStr) -> Self {
         match name.to_bytes() {
-            b"buildList" | b"buildMap" | b"buildSet" | b"buildString"
-            | b"run" | b"runCatching" | b"apply" | b"synchronized" | b"lazy"
+            b"run" | b"runCatching" | b"apply" | b"synchronized" | b"lazy"
             | b"require" | b"check" | b"assert" | b"measureTime"
             | b"measureTimeMillis" | b"measureNanoTime" => Self::OUTER,
             b"let" | b"also" | b"repeat" | b"requireNotNull"
@@ -103,6 +101,99 @@ impl LambdaTypes {
                 ..Self::OUTER
             },
             _ => Self::unknown(),
+        }
+    }
+}
+
+/// The library type that `buildList { }` and the like give their block, as one letter.
+fn library_builder(function: &CStr) -> Option<u8> {
+    match function.to_bytes() {
+        b"buildList" | b"buildSet" => Some(b'L'),
+        b"buildMap" => Some(b'M'),
+        b"buildString" => Some(b'S'),
+        _ => None,
+    }
+}
+
+/// Whether the library type of a builder has a function of this name.
+fn builder_has(builder: u8, name: &[u8]) -> bool {
+    match name {
+        b"clear" | b"contains" | b"equals" | b"filter" | b"first"
+        | b"forEach" | b"get" | b"hashCode" | b"isEmpty" | b"isNotEmpty"
+        | b"last" | b"map" | b"remove" | b"set" | b"toString" => true,
+        b"add" | b"addAll" | b"addFirst" | b"addLast" | b"containsAll"
+        | b"indexOf" | b"iterator" | b"lastIndexOf" | b"listIterator"
+        | b"removeAll" | b"removeAt" | b"removeFirst" | b"removeIf"
+        | b"removeLast" | b"replaceAll" | b"retainAll" | b"reverse"
+        | b"shuffle" | b"sort" | b"sortBy" | b"sortWith" | b"subList" => {
+            builder == b'L'
+        }
+        b"compute" | b"computeIfAbsent" | b"computeIfPresent"
+        | b"containsKey" | b"containsValue" | b"getOrDefault" | b"getOrElse"
+        | b"getOrPut" | b"getValue" | b"merge" | b"put" | b"putAll"
+        | b"putIfAbsent" | b"replace" => builder == b'M',
+        b"append" | b"appendCodePoint" | b"appendLine" | b"appendRange"
+        | b"capacity" | b"delete" | b"deleteAt" | b"deleteCharAt"
+        | b"deleteRange" | b"insert" | b"insertRange" | b"setCharAt"
+        | b"setLength" | b"setRange" | b"subSequence" | b"substring"
+        | b"trim" | b"trimToSize" => builder == b'S',
+        _ => false,
+    }
+}
+
+/// The receiver inside a library builder: `?L|app.Row` is a list, then `app.Row`.
+unsafe fn library_receiver(
+    arena: *mut Arena,
+    builder: u8,
+    outer: *const c_char,
+) -> Type {
+    let mut name = vec![UNDECIDED, builder, b'|'];
+    if !outer.is_null() {
+        // SAFETY: The outer class name is live.
+        name.extend_from_slice(unsafe { CStr::from_ptr(outer) }.to_bytes());
+    }
+    // SAFETY: The arena copies the name.
+    unsafe { named_receiver(arena, &name) }
+}
+
+/// The receiver around the library builders in `receiver`, null when there is none.
+/// `None` when the type of such a builder has a function `name` itself.
+///
+/// # Safety
+/// `receiver` is null or a live string.
+pub(crate) unsafe fn around_library_builders(
+    mut receiver: *const c_char,
+    name: &CStr,
+) -> Option<*const c_char> {
+    if receiver.is_null() {
+        return Some(receiver);
+    }
+    // SAFETY: Each step stays inside the string: it has the three bytes it skips.
+    unsafe {
+        while let [UNDECIDED, builder, b'|', ..] =
+            CStr::from_ptr(receiver).to_bytes()
+        {
+            if builder_has(*builder, name.to_bytes()) {
+                return None;
+            }
+            receiver = receiver.add(3);
+        }
+        Some(if *receiver == 0 {
+            ptr::null()
+        } else {
+            receiver
+        })
+    }
+}
+
+unsafe fn named_receiver(arena: *mut Arena, name: &[u8]) -> Type {
+    // SAFETY: The arena copies the name and keeps it for the type.
+    unsafe {
+        let name = cbm_arena_strndup(arena, name.as_ptr().cast(), name.len());
+        if name.is_null() {
+            cbm_type_unknown()
+        } else {
+            cbm_type_named(arena.cast(), name)
         }
     }
 }
@@ -117,12 +208,7 @@ unsafe fn undecided_type(arena: *mut Arena, class: *const c_char) -> Type {
     unsafe {
         let mut name = vec![UNDECIDED];
         name.extend_from_slice(CStr::from_ptr(class).to_bytes());
-        let name = cbm_arena_strndup(arena, name.as_ptr().cast(), name.len());
-        if name.is_null() {
-            cbm_type_unknown()
-        } else {
-            cbm_type_named(arena.cast(), name)
-        }
+        named_receiver(arena, &name)
     }
 }
 
@@ -261,9 +347,12 @@ unsafe fn lambda_types(
                 }
                 // A method of the current receiver goes first, then one of the class
                 // around the call, then other functions.
-                for class in
-                    [kt_type_qn_of(this), cbm_kotlin_enclosing_class(ctx)]
-                {
+                let receiver = around_library_builders(
+                    kt_type_qn_of(this),
+                    CStr::from_ptr(name),
+                )
+                .unwrap_or(ptr::null());
+                for class in [receiver, cbm_kotlin_enclosing_class(ctx)] {
                     if let Some(types) = method_types(ctx, arena, class, name) {
                         return types;
                     }
@@ -290,6 +379,18 @@ unsafe fn lambda_types(
                                     value.as_raw(),
                                 ))
                             },
+                        ),
+                        ..LambdaTypes::OUTER
+                    };
+                }
+                if library
+                    && let Some(builder) = library_builder(CStr::from_ptr(name))
+                {
+                    return LambdaTypes {
+                        this: library_receiver(
+                            arena,
+                            builder,
+                            kt_type_qn_of(this),
                         ),
                         ..LambdaTypes::OUTER
                     };
