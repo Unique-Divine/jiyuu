@@ -76,7 +76,7 @@ _See_ `src/pipeline/index_route.rs` for the Rust live and staged selectors.
 The update path that leaves the graph as it is, because the stored generation
 is current and nothing the index depends on changed.
 
-_See_ function `src/pipeline/pipeline.c::finish_live_noop`.
+_See_ function `src/pipeline/source_publish.rs::cbm_rust_finish_live_noop`.
 
 #### Closure Repair
 
