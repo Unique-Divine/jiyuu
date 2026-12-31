@@ -14817,6 +14817,58 @@ static void route_staged_full(cbm_staged_generation_t *run, const char *reason, 
     (void)route_answer(&run->trace, warn ? "warn" : "info", 0);
 }
 
+struct cbm_generation_dump {
+    char calls[16];
+    char fails;
+};
+
+static int dump_trace_step(cbm_generation_dump_t *dump, char step) {
+    dump->calls[strlen(dump->calls)] = step;
+    return dump->fails == step ? step : 0;
+}
+
+#define DUMP_STATUS(name, step)                                 \
+    static int dump_trace_##name(cbm_generation_dump_t *dump) { \
+        return dump_trace_step(dump, step);                     \
+    }
+#define DUMP_ACTION(name, step)                                  \
+    static void dump_trace_##name(cbm_generation_dump_t *dump) { \
+        (void)dump_trace_step(dump, step);                       \
+    }
+DUMP_STATUS(prepare, 'p')
+DUMP_STATUS(manifest, 'm')
+DUMP_ACTION(coverage, 'c')
+DUMP_ACTION(count, 'n')
+DUMP_STATUS(publish, 'w')
+DUMP_ACTION(report, 'r')
+DUMP_ACTION(report_capped, 'i')
+DUMP_ACTION(release, 'f')
+
+TEST(pipeline_generation_dump_order_matches_c) {
+    static const cbm_generation_dump_ops_t ops = {
+        .prepare = dump_trace_prepare,
+        .manifest = dump_trace_manifest,
+        .coverage = dump_trace_coverage,
+        .count = dump_trace_count,
+        .publish = dump_trace_publish,
+        .report = dump_trace_report,
+        .report_capped = dump_trace_report_capped,
+        .release = dump_trace_release,
+    };
+    static const char fails[] = {0, 'p', 'm', 'w'};
+    for (size_t i = 0; i < sizeof(fails); i++) {
+        for (int total = 1; total <= 3; total++) {
+            cbm_generation_dump_t rust = {.fails = fails[i]};
+            cbm_generation_dump_t c = rust;
+            int rc = cbm_rust_generation_dump(&rust, &ops, 2, total);
+            ASSERT_EQ(rc, fails[i]);
+            ASSERT_EQ(rc, cbm_pipeline_test_generation_dump_c(&c, &ops, 2, total));
+            ASSERT_STR_EQ(rust.calls, c.calls);
+        }
+    }
+    PASS();
+}
+
 TEST(pipeline_live_generation_check_matches_c) {
     static const cbm_live_generation_ops_t ops = {
         .current_format = CBM_INDEX_FORMAT_VERSION,
@@ -32372,6 +32424,55 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* The calls in a constructor, an `init` block and an `else` branch reach the
+ * type of their receiver in another file. By name alone, load could be either.
+ * The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_constructor_calls) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Repo.kt", "app/Service.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "class Repo { fun load(): Int = 1\n fun open(): Int = 1\n fun read(): Int = 1 }\n"
+        "class Other { fun load(): Int = 2\n fun open(): Int = 2\n fun read(): Int = 2 }\n",
+        "package app\n"
+        "class Service {\n"
+        "    constructor(repo: Repo) { repo.load() }\n"
+        "}\n"
+        "class Started {\n"
+        "    init { Repo().open() }\n"
+        "}\n"
+        "fun pick(x: Boolean, a: Other, b: Repo): Int = if (x) a.load() else b.read()\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, "app.Service", ".Repo.load", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, "app.Service", ".Other.load", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, "app.Service", ".Repo.open", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, "app.Service", ".Other.open", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, ".pick", ".Other.load", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".pick", ".Repo.read", typed));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
  * other.check, and println(1) is no call of the extension Any?.println. The
@@ -43010,6 +43111,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_type_classification);
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
+    RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
@@ -43424,6 +43526,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_generation_dump_order_matches_c);
     RUN_TEST(pipeline_live_generation_check_matches_c);
     RUN_TEST(pipeline_staged_generation_open_matches_c);
     RUN_TEST(pipeline_stage_fts_steps_match_c);
