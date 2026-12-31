@@ -13,7 +13,7 @@ use crate::kotlin_expression_nodes::{
 use crate::kotlin_names::{
     Around, call_return, called_function, callee, cannot_take,
     function_confidence, imports_other, is_class, is_function_like_class,
-    needs_no_other_receiver,
+    is_plain_function_as_likely, needs_no_other_receiver,
 };
 use crate::kotlin_trailing_lambda::{
     UNDECIDED, argument_count, around_library_builders,
@@ -132,7 +132,7 @@ unsafe fn dispatch_receiver(
     unsafe {
         let arguments = argument_count(BorrowedNode::from_root(site));
         let row = callee(ctx, owner, name, arguments, site);
-        if row.is_null() {
+        if row.is_null() || is_plain_function_as_likely(ctx, row, site) {
             return None;
         }
         let qn = cbm_kotlin_registered_func_qn(row);

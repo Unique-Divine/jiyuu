@@ -34369,9 +34369,10 @@ TEST(pipeline_kotlin_constructor_calls) {
 /* If no method takes the arguments of a call, the lookup by name must not bring one back.
  * The padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_rejected_target_stays_out) {
-    enum { FILES = 5, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"app/Json.kt", "app/Use.kt", "app/Own.kt", "app/Calls.kt",
-                                          "app/Pipe.kt"};
+    enum { FILES = 7, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Json.kt",     "app/Use.kt",  "app/Own.kt",
+                                          "app/Calls.kt",    "app/Pipe.kt", "app/Flow.kt",
+                                          "app/js/FlowJs.kt"};
     const char *contents[FILES + PADDING] = {
         "package app\n"
         "class Json {\n"
@@ -34433,7 +34434,21 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
         "fun overloadUnknown(p: Pipe): Any {\n"
         "    val source = Buffer().write(outside.bytes())\n"
         "    return p.push(source)\n"
-        "}\n"};
+        "}\n",
+        "package app\n"
+        "import app.js.*\n"
+        "interface Dec\n"
+        "private fun stream(d: Raw, b: Bytes): Int = 1\n"
+        "class JsDec(val d: Raw) : Dec {\n"
+        "    fun stream(b: Bytes): Int = stream(d, b)\n"
+        "}\n"
+        "class Keep : Dec {\n"
+        "    fun stream(): Int = 0\n"
+        "    fun extends(b: Buffer): Int = stream(b, true)\n"
+        "}\n",
+        "package app.js\n"
+        "import app.*\n"
+        "fun Dec.stream(b: Buffer, more: Boolean): Int = 2\n"};
     static const struct {
         const char *caller, *callee;
         int edges;
@@ -34458,7 +34473,9 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
                  {".trailing", ".Own.block", 1},
                  {".overload", ".Pipe.push", 1},
                  {".overloadUnknown", ".Pipe.push", 1},
-                 {".overloadOpen", ".Buffer.write", 1}};
+                 {".overloadOpen", ".Buffer.write", 1},
+                 {".JsDec.stream", ".FlowJs.stream", 0},
+                 {".Keep.extends", ".FlowJs.stream", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

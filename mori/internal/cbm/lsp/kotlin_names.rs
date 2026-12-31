@@ -1187,6 +1187,41 @@ pub(crate) unsafe fn member_for(
     }
 }
 
+/// Whether a call without a receiver can as well mean a function of the package that is
+/// no extension. The number of arguments cannot tell the two apart, so the extension
+/// needs argument types that fit it better.
+///
+/// # Safety
+///
+/// The context and the call are live, and the registry owns the extension.
+pub(crate) unsafe fn is_plain_function_as_likely(
+    ctx: *mut KotlinContext,
+    extension: *const RegisteredFunc,
+    site: &RawNode,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let function = cbm_kotlin_function_name(extension);
+        let call = BorrowedNode::from_root(site);
+        let scope = cbm_kotlin_name_context(ctx);
+        let (false, true, Some(arguments)) = (
+            function.extension_of.is_null(),
+            scope.has_package(),
+            argument_count(call),
+        ) else {
+            return false;
+        };
+        let name = CStr::from_ptr(function.short);
+        let plain = scope.named(name, scope.join(scope.package, name), |row| {
+            row.extension_of.is_null() && row.takes(Some(arguments))
+        });
+        plain.is_some_and(|plain| {
+            let types = KnownArguments::new(ctx, call);
+            types.exact(extension) <= types.exact(plain.function)
+        })
+    }
+}
+
 struct Overloads {
     arguments: c_int,
     rows: Vec<*const RegisteredFunc>,
