@@ -15854,7 +15854,7 @@ TEST(pipeline_related_steps_match_c) {
 }
 
 /* Every path, once changed and once deleted, with a readable index, without
- * its edges and without its nodes. */
+ * its edges, without its nodes and without GraphQL files. */
 TEST(pipeline_repair_refusals_match_c) {
     static const char rows[] =
         "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
@@ -15866,13 +15866,21 @@ TEST(pipeline_repair_refusals_match_c) {
         " (5,'shop','File','test','shop.test','test.txt','{}'),"
         " (6,'shop','File','plain','shop.plain','plain.txt','{}'),"
         " (7,'far','Resource','x','far.x','plain.txt','{}'),"
-        " (8,'shop','Resource','n','shop.n','null.yaml',NULL);"
+        " (8,'shop','Resource','n','shop.n','null.yaml',NULL),"
+        " (9,'shop','Class','U','shop.U','api/user.graphql','{}'),"
+        " (10,'shop','Module','s','shop.s','api/root.graphql',"
+        "'{\"graphql_schema_query\":\"Q\"}'),"
+        " (11,'shop','Module','o','shop.o','web/ops.graphql','{}'),"
+        " (12,'shop','Method','User','shop.api.queryResolver.User','api/user.go','{}'),"
+        " (13,'shop','Method','Get','shop.api.cache.Get','api/cache.go','{}'),"
+        " (14,'shop','Method','Any','shop.api.x.Any','api/a.resolvers.go','{}');"
         "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
         " ('shop',1,4,'IMPORTS','{\"local_name\":\"valuesFile\"}'),"
         " ('shop',1,5,'IMPORTS','{\"local_name\":\"values\"}'),"
         " ('shop',1,6,'IMPORTS','{\"local_name\":\"valuesOther\"}'),"
         " ('shop',2,6,'CALLS','{\"local_name\":\"values\"}');";
-    static const char *const broken[] = {"", "DROP TABLE edges;", "DROP TABLE nodes;"};
+    static const char *const broken[] = {"", "DROP TABLE edges;", "DROP TABLE nodes;",
+                                         "DELETE FROM nodes WHERE file_path LIKE '%.graphql';"};
     static const char *const files[][2] = {
         {"chart/Chart.yaml", "name: c\n"},
         {"chart/values.yaml", "a: 1\n"},
@@ -15911,6 +15919,21 @@ TEST(pipeline_repair_refusals_match_c) {
         {"test.txt", ""},
         {"plain.txt", ""},
         {"null.yaml", "a: 1\n"},
+        {"api/user.graphql", "type User { id: ID }\n"},
+        {"api/root.graphql", "schema { query: Q }\n"},
+        {"api/new.graphql", "type New { id: ID }\n"},
+        {"web/ops.graphql", "query Q { user { id } }\n"},
+        {"api/user.go", "package api\n"},
+        {"api/cache.go", "package api\n\nfunc (c *cache) Get() {}\n"},
+        {"api/more.go", "package api\n\nfunc (r *moreResolver) Get() {}\n"},
+        {"api/plain.go", "package api\n\nfunc Get() {}\n"},
+        {"api/a.resolvers.go", "package api\n"},
+        {"mark/resolver.go", "package mark\n\nfunc (c *cache) Get() {}\n"},
+        {"mark/empty.resolvers.go", "package mark\n"},
+        {"gen/x.go", "package gen\n\nfunc (r *xResolver) Get() {}\n"},
+        {"web/x.go", "package web\n\nfunc (r *xResolver) Get() {}\n"},
+        {"gqlgen.yml", "schema:\n  - api/*.graphql\nresolver:\n  layout: follow-schema\n"
+                       "  dir: gen\n  package: gen\n"},
     };
     enum { FILES = sizeof(files) / sizeof(files[0]) };
     char repo[CBM_SZ_256];
@@ -15918,6 +15941,10 @@ TEST(pipeline_repair_refusals_match_c) {
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
     for (int i = 0; i < FILES; i++) {
         ASSERT_EQ(th_write_file(TH_PATH(repo, files[i][0]), files[i][1]), 0);
+    }
+    cbm_file_hash_t stored[FILES] = {0};
+    for (int i = 0; i < FILES; i++) {
+        stored[i].rel_path = (char *)files[i][0];
     }
     int refused[CBM_TEST_REFUSALS] = {0};
     int accepted = 0;
@@ -15932,9 +15959,9 @@ TEST(pipeline_repair_refusals_match_c) {
                     char *paths[] = {(char *)"plain.py", (char *)files[i][0]};
                     const char *reason[2];
                     for (int rust = 0; rust < 2; rust++) {
-                        reason[rust] =
-                            cbm_pipeline_test_refuse(rust, (cbm_test_refusal_t)rule, store, "shop",
-                                                     repo, paths, changed, 2 - changed);
+                        reason[rust] = cbm_pipeline_test_refuse(rust, (cbm_test_refusal_t)rule,
+                                                                store, "shop", repo, paths, changed,
+                                                                2 - changed, stored, FILES);
                     }
                     ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
                     refused[rule] += reason[0] != NULL;

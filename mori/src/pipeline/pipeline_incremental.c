@@ -3236,6 +3236,31 @@ static const char *closure_terraform_decline(char **paths, int n) {
 }
 #endif
 
+/* Read repo_path/rel whole (bounded); NULL when absent, unreadable or too
+ * large to be a schema or resolver file worth scanning. */
+enum { CLOSURE_GQL_SCAN_MAX = 16 * 1024 * 1024 };
+
+static char *closure_gql_read(const char *repo_path, const char *rel, size_t *len) {
+    char path[CBM_SZ_4K];
+    int n = snprintf(path, sizeof(path), "%s/%s", repo_path ? repo_path : "", rel);
+    FILE *f = n > 0 && (size_t)n < sizeof(path) ? cbm_fopen(path, "rb") : NULL;
+    if (!f) {
+        return NULL;
+    }
+    char *buf = NULL;
+    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (size >= 0 && size <= CLOSURE_GQL_SCAN_MAX && fseek(f, 0, SEEK_SET) == 0) {
+        buf = malloc((size_t)size + SKIP_ONE);
+        *len = buf ? fread(buf, SKIP_ONE, (size_t)size, f) : 0;
+        if (buf) {
+            buf[*len] = '\0';
+        }
+    }
+    (void)fclose(f);
+    return buf;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* What a closure plan must know about GraphQL in the project: the gqlgen
  * resolver packages (directories holding `*.resolvers.go` or `resolver.go`,
  * plus every gqlgen config's resolver package). Directories keep their
@@ -3297,30 +3322,6 @@ static void closure_gql_facts_free(closure_gql_facts_t *f) {
         free(f->dirs[i]);
     }
     free(f->dirs);
-}
-
-/* Read repo_path/rel whole (bounded); NULL when absent, unreadable or too
- * large to be a schema or resolver file worth scanning. */
-enum { CLOSURE_GQL_SCAN_MAX = 16 * 1024 * 1024 };
-
-static char *closure_gql_read(const char *repo_path, const char *rel, size_t *len) {
-    char path[CBM_SZ_4K];
-    int n = snprintf(path, sizeof(path), "%s/%s", repo_path ? repo_path : "", rel);
-    FILE *f = n > 0 && (size_t)n < sizeof(path) ? cbm_fopen(path, "rb") : NULL;
-    if (!f) {
-        return NULL;
-    }
-    char *buf = NULL;
-    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-    if (size >= 0 && size <= CLOSURE_GQL_SCAN_MAX && fseek(f, 0, SEEK_SET) == 0) {
-        buf = malloc((size_t)size + SKIP_ONE);
-        *len = buf ? fread(buf, SKIP_ONE, (size_t)size, f) : 0;
-        if (buf) {
-            buf[*len] = '\0';
-        }
-    }
-    (void)fclose(f);
-    return buf;
 }
 
 /* One integer from a store query binding (project, rel); -1 on error. */
@@ -3473,6 +3474,7 @@ static const char *closure_graphql_decline(cbm_store_t *store, const char *proje
     closure_gql_facts_free(&facts);
     return reason;
 }
+#endif
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* A role's defaults/ or vars/ main.yml (.yaml): the lists a kube task's loop
@@ -3702,29 +3704,6 @@ extern bool mori_closure_swift_metadata_current(bool metadata_current,
                                                 const cbm_file_hash_t *stored, int stored_count,
                                                 const cbm_file_hash_t *fresh, int fresh_count);
 
-/* closure_graphql_decline over the completed closure. On a decline the
- * plan's file list is released. */
-static const char *closure_graphql_decline_plan(cbm_store_t *store, const char *project,
-                                                const char *repo_path, closure_plan_t *plan,
-                                                const cbm_file_hash_t *stored, int stored_count,
-                                                const cbm_file_info_t *files, int file_count) {
-    char **planned = calloc((size_t)plan->count + SKIP_ONE, sizeof(*planned));
-    for (int i = 0; planned && i < plan->count; i++) {
-        planned[i] = plan->files[i].rel_path;
-    }
-    const char *decline = planned ? closure_graphql_decline(store, project, repo_path, planned,
-                                                            plan->count, stored, stored_count,
-                                                            files, file_count)
-                                  : "alloc";
-    free(planned);
-    if (decline) {
-        free(plan->files);
-        plan->files = NULL;
-        plan->count = 0;
-    }
-    return decline;
-}
-
 /* Matches ManifestDelta in closure_plan.rs. Output paths borrow the input rows. */
 typedef struct {
     const cbm_file_hash_t *stored, *fresh;
@@ -3908,6 +3887,24 @@ static bool refusal_ask(void *data, int what, const char *text) {
         return cbm_is_kustomize_file(text);
     case CBM_REFUSAL_COMPOSE_BESIDE:
         return closure_dir_has_compose(repo_path, text, base);
+    case CBM_REFUSAL_GRAPHQL_FILE:
+        return cbm_language_for_filename(text) == CBM_LANG_GRAPHQL;
+    case CBM_REFUSAL_GO_FILE:
+        return cbm_language_for_filename(text) == CBM_LANG_GO;
+    case CBM_REFUSAL_GQLGEN_CONFIG:
+        return cbm_gqlgen_is_config_path(text);
+    case CBM_REFUSAL_SCHEMA:
+    case CBM_REFUSAL_METHOD:
+    case CBM_REFUSAL_RESOLVER_METHOD: {
+        size_t len = 0;
+        char *all = closure_gql_read(repo_path, text, &len);
+        bool found = all && (what == CBM_REFUSAL_SCHEMA
+                                 ? cbm_graphql_text_defines_schema(all, len)
+                                 : cbm_go_text_has_method(
+                                       all, len, what == CBM_REFUSAL_METHOD ? NULL : "Resolver"));
+        free(all);
+        return found;
+    }
     default:
         break;
     }
@@ -3943,11 +3940,47 @@ static bool refusal_ask(void *data, int what, const char *text) {
     return list;
 }
 
+/* The resolver folder of a gqlgen config, for repair_refusals.rs. */
+static bool refusal_package(void *data, const char *config, char *folder, size_t size) {
+    cbm_gqlgen_config_t cfg;
+    if (cbm_gqlgen_config_load(data, config, &cfg) != 0) {
+        return false;
+    }
+    bool found = cfg.resolver_pkg && strlen(cfg.resolver_pkg) < size;
+    if (found) {
+        snprintf(folder, size, "%s", cfg.resolver_pkg);
+    }
+    cbm_gqlgen_config_free(&cfg);
+    return found;
+}
+
+static const char *refuse_graphql(cbm_store_t *store, const char *project, const char *repo_path,
+                                  const char *const *paths, int count,
+                                  const cbm_file_hash_t *stored, int stored_count,
+                                  const cbm_file_info_t *files, int file_count) {
+    const char **known = calloc((size_t)stored_count + file_count + SKIP_ONE, sizeof(*known));
+    if (!known) {
+        return "alloc";
+    }
+    for (int i = 0; i < stored_count; i++) {
+        known[i] = stored[i].rel_path;
+    }
+    for (int i = 0; i < file_count; i++) {
+        known[stored_count + i] = files[i].rel_path;
+    }
+    const char *reason =
+        cbm_rust_refuse_graphql(store, project, (void *)repo_path, refusal_ask, refusal_package,
+                                paths, count, known, stored_count, file_count);
+    free(known);
+    return reason;
+}
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The rules of repair_refusals.rs in Rust or in C, for comparison. */
 const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_store_t *store,
                                      const char *project, const char *repo_path, char **paths,
-                                     int changed, int deleted) {
+                                     int changed, int deleted, const cbm_file_hash_t *stored,
+                                     int stored_count) {
     const char *const *list = (const char *const *)paths;
     int count = changed + deleted;
     switch (rule) {
@@ -3955,6 +3988,11 @@ const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_sto
         return rust ? cbm_rust_refuse_kubernetes(store, project, (void *)repo_path, refusal_ask,
                                                  list, changed, count)
                     : closure_k8s_decline(store, project, repo_path, paths, changed, deleted);
+    case CBM_TEST_REFUSE_GRAPHQL:
+        return rust ? refuse_graphql(store, project, repo_path, list, count, stored, stored_count,
+                                     NULL, 0)
+                    : closure_graphql_decline(store, project, repo_path, paths, count, stored,
+                                              stored_count, NULL, 0);
     case CBM_TEST_REFUSE_TERRAFORM:
         return rust ? cbm_rust_refuse_terraform(list, count)
                     : closure_terraform_decline(paths, count);
@@ -3969,6 +4007,29 @@ const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_sto
 }
 #endif
 
+/* refuse_graphql over the completed closure. On a decline the
+ * plan's file list is released. */
+static const char *closure_graphql_decline_plan(cbm_store_t *store, const char *project,
+                                                const char *repo_path, closure_plan_t *plan,
+                                                const cbm_file_hash_t *stored, int stored_count,
+                                                const cbm_file_info_t *files, int file_count) {
+    char **planned = calloc((size_t)plan->count + SKIP_ONE, sizeof(*planned));
+    for (int i = 0; planned && i < plan->count; i++) {
+        planned[i] = plan->files[i].rel_path;
+    }
+    const char *decline =
+        planned ? refuse_graphql(store, project, repo_path, (const char *const *)planned,
+                                 plan->count, stored, stored_count, files, file_count)
+                : "alloc";
+    free(planned);
+    if (decline) {
+        free(plan->files);
+        plan->files = NULL;
+        plan->count = 0;
+    }
+    return decline;
+}
+
 static const char *closure_plan_check_k8s(closure_plan_run_t *run) {
     return cbm_rust_refuse_kubernetes(
         run->store, run->project, (void *)cbm_pipeline_repo_path(run->pipeline), refusal_ask,
@@ -3981,9 +4042,9 @@ static const char *closure_plan_check_terraform(closure_plan_run_t *run) {
 }
 
 static const char *closure_plan_check_graphql(closure_plan_run_t *run) {
-    return closure_graphql_decline(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
-                                   run->changed_paths, run->n_changed + run->n_deleted, run->stored,
-                                   run->stored_count, run->files, run->file_count);
+    return refuse_graphql(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
+                          (const char *const *)run->changed_paths, run->n_changed + run->n_deleted,
+                          run->stored, run->stored_count, run->files, run->file_count);
 }
 
 static const char *closure_plan_check_ansible(closure_plan_run_t *run) {

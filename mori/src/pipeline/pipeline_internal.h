@@ -2439,8 +2439,21 @@ enum {
     CBM_REFUSAL_COMPOSE_BESIDE,
     CBM_REFUSAL_MANIFEST,
     CBM_REFUSAL_TASK_LIST,
+    CBM_REFUSAL_GRAPHQL_FILE,
+    CBM_REFUSAL_GO_FILE,
+    CBM_REFUSAL_GQLGEN_CONFIG,
+    CBM_REFUSAL_SCHEMA,
+    CBM_REFUSAL_METHOD,
+    CBM_REFUSAL_RESOLVER_METHOD,
 };
 typedef bool (*cbm_refusal_ask_fn)(void *data, int what, const char *text);
+/* Writes the resolver folder of a gqlgen config, with its last slash. */
+typedef bool (*cbm_refusal_package_fn)(void *data, const char *config, char *folder, size_t size);
+/* `known` holds the stored paths and then those of the files on disk. */
+const char *cbm_rust_refuse_graphql(cbm_store_t *store, const char *project, void *data,
+                                    cbm_refusal_ask_fn ask, cbm_refusal_package_fn package,
+                                    const char *const *paths, int count, const char *const *known,
+                                    int stored_count, int file_count);
 const char *cbm_rust_refuse_kubernetes(cbm_store_t *store, const char *project, void *data,
                                        cbm_refusal_ask_fn ask, const char *const *paths,
                                        int changed, int count);
@@ -2453,6 +2466,7 @@ const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *pr
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef enum {
     CBM_TEST_REFUSE_KUBERNETES,
+    CBM_TEST_REFUSE_GRAPHQL,
     CBM_TEST_REFUSE_TERRAFORM,
     CBM_TEST_REFUSE_ANSIBLE,
     CBM_TEST_REFUSE_ANSIBLE_DEPENDENT,
@@ -2460,7 +2474,8 @@ typedef enum {
 } cbm_test_refusal_t;
 const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_store_t *store,
                                      const char *project, const char *repo_path, char **paths,
-                                     int changed, int deleted);
+                                     int changed, int deleted, const cbm_file_hash_t *stored,
+                                     int stored_count);
 #endif
 
 /* Load the staged graph into `gbuf` for the similarity and semantic passes,

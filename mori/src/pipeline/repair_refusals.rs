@@ -4,6 +4,7 @@
 
 use crate::delta_rows::Text;
 use rusqlite::{Connection, Result};
+use std::collections::HashSet;
 use std::ffi::CStr;
 
 /// What a rule asks about the project on disk. `Text` is a path below the
@@ -25,6 +26,18 @@ pub(crate) enum Ask {
     Manifest,
     /// The top level of the file is a list, as in Ansible tasks.
     TaskList,
+    /// The path names a GraphQL file.
+    GraphqlFile,
+    /// The path names a Go file.
+    GoFile,
+    /// The path names a gqlgen config.
+    GqlgenConfig,
+    /// The text of the GraphQL file defines schema, not only operations.
+    Schema,
+    /// The text of the Go file has a method.
+    Method,
+    /// The text of the Go file has a method of a type named `...Resolver`.
+    ResolverMethod,
 }
 
 pub(crate) type Disk<'a> = &'a dyn Fn(Ask, &[u8]) -> bool;
@@ -125,6 +138,95 @@ pub(crate) fn ansible_dependent(
         })
 }
 
+/// GraphQL routes and their handlers come from the whole schema, its gqlgen
+/// config and the resolver packages, in a pass that a repair does not run.
+/// `package` reads the resolver folder, with its last `/`, from a config.
+pub(crate) fn graphql(
+    db: Option<&Connection>,
+    project: &[u8],
+    disk: Disk,
+    package: &dyn Fn(&[u8]) -> Option<Vec<u8>>,
+    paths: &[&[u8]],
+    stored: &[&[u8]],
+    files: &[&[u8]],
+) -> Reason {
+    let holds = |sql, path: &[u8]| holds(db, sql, project, path);
+    let refuse = |found, reason| match found {
+        None => Some(c"graphql_store_error"),
+        Some(true) => Some(reason),
+        Some(false) => None,
+    };
+    let is_graphql = |path: &[u8]| disk(Ask::GraphqlFile, path);
+    let schema = paths
+        .iter()
+        .filter(|path| is_graphql(path))
+        .find_map(|path| {
+            let schema =
+                holds(SCHEMA, path).map(|had| had || disk(Ask::Schema, path));
+            refuse(schema, c"graphql_schema_changed")
+        });
+    if schema.is_some() {
+        return schema;
+    }
+    let is_config = |path: &[u8]| disk(Ask::GqlgenConfig, path);
+    let is_go = |path: &[u8]| disk(Ask::GoFile, path);
+    if !paths.iter().any(|path| is_go(path) || is_config(path)) {
+        return None;
+    }
+    // Without schema there are no routes to lose.
+    let has_schema = stored
+        .iter()
+        .filter(|path| is_graphql(path))
+        .map(|path| holds(SCHEMA, path))
+        .find(|found| *found != Some(false));
+    match has_schema {
+        None => return None,
+        Some(None) => return Some(c"graphql_store_error"),
+        Some(_) => {}
+    }
+    let packages: HashSet<Vec<u8>> = stored
+        .iter()
+        .chain(files)
+        .filter_map(|path| {
+            if is_marker(path) || base(path) == b"resolver.go" {
+                Some(folder(path).to_vec())
+            } else if is_config(path) {
+                package(path)
+            } else {
+                None
+            }
+        })
+        .collect();
+    paths.iter().find_map(|path| {
+        if is_config(path) {
+            return Some(c"graphql_config_changed");
+        }
+        if !is_go(path) || !packages.contains(folder(path)) {
+            return None;
+        }
+        // Any method makes the package of a marker file a resolver package.
+        let marker = is_marker(base(path)) || base(path) == b"resolver.go";
+        let (sql, text) = if marker {
+            (METHOD, Ask::Method)
+        } else {
+            (RESOLVER_METHOD, Ask::ResolverMethod)
+        };
+        let decides = holds(sql, path).map(|had| had || disk(text, path));
+        refuse(decides, c"graphql_resolver_changed")
+    })
+}
+
+/// A file that gqlgen writes resolvers to.
+fn is_marker(path: &[u8]) -> bool {
+    let end = b".resolvers.go";
+    path.len() > end.len() && path.ends_with(end)
+}
+
+/// The folder of a file with its last `/`, or nothing at the top.
+fn folder(path: &[u8]) -> &[u8] {
+    &path[..path.len() - base(path).len()]
+}
+
 /// A values file of a release: a kustomization or a Terraform release
 /// imports it.
 const RELEASE_VALUES: &str = "SELECT EXISTS(SELECT 1 FROM nodes n \
@@ -139,6 +241,15 @@ const RESOURCE: &str = "SELECT EXISTS(SELECT 1 FROM nodes \
 const ANSIBLE_TASKS: &str = "SELECT EXISTS(SELECT 1 FROM nodes \
      WHERE project = ?1 AND file_path = ?2 AND label = 'Function' \
      AND instr(properties, '\"source\":\"ansible\"'))";
+/// What the pass for GraphQL routes reads from a schema file.
+const SCHEMA: &str = "SELECT EXISTS(SELECT 1 FROM nodes \
+     WHERE project = ?1 AND file_path = ?2 AND (label IN ('Class', 'Field') \
+     OR (label = 'Module' AND instr(properties, '\"graphql_schema_'))))";
+const METHOD: &str = "SELECT EXISTS(SELECT 1 FROM nodes \
+     WHERE project = ?1 AND file_path = ?2 AND label = 'Method')";
+const RESOLVER_METHOD: &str = "SELECT EXISTS(SELECT 1 FROM nodes \
+     WHERE project = ?1 AND file_path = ?2 AND label = 'Method' \
+     AND instr(qualified_name, 'Resolver.'))";
 
 /// `None` after an error of the index.
 fn holds(
@@ -222,6 +333,15 @@ mod ffi {
 
     type AskC = unsafe extern "C" fn(*mut c_void, Ask, *const c_char) -> bool;
 
+    /// Writes the resolver folder of a gqlgen config into the buffer. False if
+    /// it has none.
+    type PackageC = unsafe extern "C" fn(
+        *mut c_void,
+        *const c_char,
+        *mut c_char,
+        usize,
+    ) -> bool;
+
     fn reason(found: super::Reason) -> *const c_char {
         found.map_or(null(), CStr::as_ptr)
     }
@@ -267,6 +387,48 @@ mod ffi {
         // SAFETY: C lends the paths for this call.
         let paths = unsafe { list(paths, count.max(0) as usize) };
         reason(super::terraform(&paths))
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_rust_refuse_graphql(
+        store: Store,
+        project: *const c_char,
+        data: *mut c_void,
+        ask: AskC,
+        package: PackageC,
+        paths: *const *const c_char,
+        count: c_int,
+        known: *const *const c_char,
+        stored_count: c_int,
+        file_count: c_int,
+    ) -> *const c_char {
+        let (stored, files) =
+            (stored_count.max(0) as usize, file_count.max(0) as usize);
+        // SAFETY: C lends the store, the texts and the callbacks for this
+        // call. The stored paths come before those of the files.
+        unsafe {
+            let db = connection(store);
+            let known = list(known, stored + files);
+            let (stored, files) = known.split_at(stored);
+            let package = |config: &[u8]| {
+                let config = CString::new(config).expect("a text from C");
+                let mut folder = [0u8; 4096];
+                let to = folder.as_mut_ptr().cast();
+                package(data, config.as_ptr(), to, folder.len()).then(|| {
+                    let end = folder.iter().position(|&byte| byte == 0);
+                    folder[..end.unwrap_or(folder.len())].to_vec()
+                })
+            };
+            reason(super::graphql(
+                db.as_ref(),
+                bytes(project),
+                &disk(data, ask),
+                &package,
+                &list(paths, count.max(0) as usize),
+                stored,
+                files,
+            ))
+        }
     }
 
     #[unsafe(no_mangle)]
@@ -457,6 +619,52 @@ mod tests {
     }
 
     #[test]
+    fn what_decides_graphql_routes_is_refused() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE nodes(project, label, qualified_name, file_path, properties);
+            INSERT INTO nodes VALUES
+              ('p', 'Class', 'p.User', 'api/user.graphql', '{}'),
+              ('p', 'Module', 'p.ops', 'web/ops.graphql', '{"x":1}'),
+              ('p', 'Method', 'p.api.queryResolver.User', 'api/user.go', '{}'),
+              ('p', 'Method', 'p.api.cache.Get', 'api/cache.go', '{}'),
+              ('p', 'Method', 'p.api.cache.Get', 'api/resolver.go', '{}');"#,
+        )
+        .unwrap();
+        let disk = |ask, path: &[u8]| match ask {
+            Ask::GraphqlFile => path.ends_with(b".graphql"),
+            Ask::GoFile => path.ends_with(b".go"),
+            Ask::GqlgenConfig => path.ends_with(b"gqlgen.yml"),
+            Ask::Schema => path == b"api/new.graphql",
+            Ask::ResolverMethod => path == b"gen/new.go",
+            _ => false,
+        };
+        let package = |_: &[u8]| Some(b"gen/".to_vec());
+        let stored: [&[u8]; 3] =
+            [b"web/ops.graphql", b"api/user.graphql", b"api/resolver.go"];
+        let run = |path: &str, stored: &[&[u8]]| {
+            let files: [&[u8]; 1] = [b"gqlgen.yml"];
+            let paths = [path.as_bytes()];
+            graphql(Some(&db), b"p", &disk, &package, &paths, stored, &files)
+        };
+        for (path, reason) in [
+            ("api/user.graphql", c"graphql_schema_changed"),
+            ("api/new.graphql", c"graphql_schema_changed"),
+            ("gqlgen.yml", c"graphql_config_changed"),
+            ("api/user.go", c"graphql_resolver_changed"),
+            ("api/resolver.go", c"graphql_resolver_changed"),
+            ("gen/new.go", c"graphql_resolver_changed"),
+        ] {
+            assert_eq!(run(path, &stored), Some(reason), "{path}");
+        }
+        for path in ["web/ops.graphql", "api/cache.go", "web/user.go", "a.py"] {
+            assert_eq!(run(path, &stored), None, "{path}");
+        }
+        // The project has no schema.
+        assert_eq!(run("api/user.go", &stored[..1]), None);
+    }
+
+    #[test]
     fn an_index_that_cannot_be_read_is_refused() {
         let no = |_, _: &[u8]| false;
         let empty = Connection::open_in_memory().unwrap();
@@ -469,6 +677,10 @@ mod tests {
                 ansible(db, b"p", &no, &[b"a"], 1),
                 Some(c"ansible_lookup_failed")
             );
+            let is_graphql = |ask, _: &[u8]| ask == Ask::GraphqlFile;
+            let found =
+                graphql(db, b"p", &is_graphql, &|_| None, &[b"a"], &[], &[]);
+            assert_eq!(found, Some(c"graphql_store_error"));
             assert_eq!(
                 ansible_dependent(db, b"p", &[b"a"]),
                 Some(c"ansible_lookup_failed")
