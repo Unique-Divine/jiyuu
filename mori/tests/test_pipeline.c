@@ -32595,6 +32595,13 @@ TEST(pipeline_kotlin_constructor_choice) {
     "    constructor(lid: Lid, n: Int) : this(Top(), n)\n"                            \
     "}\n"                                                                             \
     "class Bag<T>(val d: List<T>) { constructor(vararg xs: T) : this(xs.toList()) }\n" \
+    "class Id<T : Any>(val t: Bag<T>, id: T?) {\n"                                     \
+    "    constructor(id: T, t: Bag<T>) : this(t, id)\n"                               \
+    "}\n"                                                                             \
+    "class Keys(val c: Array<Top>, name: String? = null) {\n"                         \
+    "    constructor(first: Top, vararg more: Top, name: String? = null) :\n"         \
+    "        this(arrayOf(first), name)\n"                                            \
+    "}\n"                                                                             \
     "class Out { class Dog(val n: Int) { constructor(a: Int, b: Int) : this(a) } }\n" \
     "fun Box.extension(): Any = Box(d)\n"                                             \
     "fun applied(b: Box) { b.apply { Box(d) } }\n"
@@ -32624,6 +32631,8 @@ TEST(pipeline_kotlin_constructor_choice) {
     "fun part(t: Top): Any = Part(t, missing())\n"   \
     "fun partOpen(): Any = Part(missing(), 1)\n"     \
     "fun bag(): Any = Bag(missing())\n"              \
+    "fun id(t: Leaf, b: Lid): Any = Id(t, b)\n"      \
+    "fun keys(n: String): Any = Keys(missing(), name = n)\n" \
     "fun key(t: Top): Any = Key(t)\n"
     enum { FILES = 4 };
     const char *files[FILES] = {"f1/A.kt", "f1/Use.kt", "f2/A.kt", "f2/Use.kt"};
@@ -32651,7 +32660,8 @@ TEST(pipeline_kotlin_constructor_choice) {
                  {".one", "Var1", true},          {".unknown", "Var1", true},
                  {".spread", "Var1", false},      {".exact", "Opt1", true},
                  {".part", "Part", false},        {".partOpen", "Part", true},
-                 {".bag", "Bag", false},
+                 {".bag", "Bag", false},          {".id", "Id", true},
+                 {".keys", "Keys", true},
                  {".key", "Key", true},           {".real", "Same", true}};
     int wrong = 0;
     for (int packages = 1; packages <= 2; packages++) {

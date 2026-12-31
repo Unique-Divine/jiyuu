@@ -450,7 +450,7 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Score {
             } else if result > Fit::Types {
                 result = Fit::Types;
             }
-            if matches!(parameter, Known::Class(name) if is_open(name)) {
+            if !matches!(parameter, Known::Class(name) if !is_open(name)) {
                 evidence -= 1;
             }
         }
@@ -520,8 +520,9 @@ pub(crate) struct Target {
 
 /// What a call that constructs this class targets: the class itself, or `app.Box.Box`
 /// for a secondary constructor. The one that fits better decides, see [`Fit`]. If both
-/// kinds fit alike, the class is the target. If the type of an argument is not known, the
-/// other arguments decide, and else it is the secondary one, but not with certainty.
+/// kinds fit alike, the class is the target. If the types only allow both, the arguments
+/// of exactly the right type decide, and else it is the secondary one, but not with
+/// certainty.
 ///
 /// # Safety
 ///
@@ -561,12 +562,8 @@ pub(crate) unsafe fn constructor_target(
         let (Some(primary), Some(secondary)) = (primary, secondary) else {
             return certain(method);
         };
-        // Both fit, and the type that would decide is not known.
-        let open = primary.0 == Fit::Types
-            && secondary.0 == Fit::Types
-            && arguments
-                .iter()
-                .any(|argument| argument.ty == Known::Nothing);
+        // Both fit, as far as the known types say.
+        let open = primary.0 == Fit::Types && secondary.0 == Fit::Types;
         let takes_secondary =
             secondary > primary || (open && secondary == primary);
         Target {
