@@ -582,6 +582,78 @@ const PACKAGES: [(&str, &str); 7] = [
     ),
 ];
 
+/// Change a file of the project at `at` and index it again while another
+/// connection reads the index. In WAL mode SQLite would refuse to replace it.
+fn update_during_a_read(team: &Team<'_>, at: &Path) {
+    let name = project(at);
+    let reader = Connection::open_with_flags(
+        team.database(&name),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut query = reader.prepare("SELECT id FROM nodes").unwrap();
+    let mut rows = query.query([]).unwrap();
+    assert!(rows.next().unwrap().is_some());
+    fs::write(
+        at.join("app/rates.py"),
+        "def fee(amount, note):\n    return amount\n\n\ndef added_later():\n    return 1\n",
+    )
+    .unwrap();
+    team.index(at, &[]);
+    assert!(
+        team.content(&name)[1]
+            .iter()
+            .any(|row| row.contains("added_later"))
+    );
+}
+
+#[test]
+fn imported_index_can_be_updated_during_a_read() {
+    shared(None, |team| {
+        let result = team.index(&team.bob, &[]);
+        assert_eq!(result["route"], "repair");
+        // The import still restores the decision record.
+        assert_eq!(result["adr_present"], true);
+        update_during_a_read(team, &team.bob);
+    });
+}
+
+#[test]
+fn shared_index_can_be_updated_during_a_read() {
+    shared(None, |team| {
+        // In a clean checkout, writing the shared file compares the index with
+        // the files.
+        fs::write(
+            team.alice.join("app/more.py"),
+            "def more():\n    return 1\n",
+        )
+        .unwrap();
+        git(&team.alice, &["add", "-A"]);
+        git(&team.alice, &["commit", "-qm", "more"]);
+        team.index(&team.alice, &[]);
+        update_during_a_read(team, &team.alice);
+    });
+}
+
+/// The shared index matches the folder exactly, so the run after the import
+/// does not write the index again.
+#[test]
+fn index_imported_into_an_emptied_cache_can_be_updated_during_a_read() {
+    shared(None, |team| {
+        team.index(&team.alice, &[]);
+        let database = team.database(&project(&team.alice));
+        for suffix in ["", ".adr.db"] {
+            let mut file = database.clone().into_os_string();
+            file.push(suffix);
+            fs::remove_file(file).unwrap();
+        }
+        let result = team.index(&team.alice, &[]);
+        assert_eq!(result["route"], "unchanged");
+        assert_eq!(result["adr_present"], true);
+        update_during_a_read(team, &team.alice);
+    });
+}
+
 #[test]
 fn package_named_like_the_old_project_is_built_in_full() {
     for name in ["com", "pay", "Acme", "rates"] {
