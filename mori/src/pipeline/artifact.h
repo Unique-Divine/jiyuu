@@ -115,6 +115,16 @@ bool cbm_artifact_repo_path_is_shell_safe(const char *repo_path);
 int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_path,
                                   const char *project_name);
 
+/* The step at which writing a file failed, and its errno or 0. */
+typedef struct {
+    const char *err;
+    int err_no;
+} cbm_artifact_file_error_t;
+/* Write to a temporary file beside `path` and rename it. Returns 0, or -1 with
+ * *error set. */
+int cbm_rust_artifact_write_file(const char *path, const void *data, size_t len,
+                                 cbm_artifact_file_error_t *error);
+
 /* artifact.json, read and written by src/pipeline/artifact_metadata.rs. */
 typedef struct {
     int schema_version;
@@ -144,6 +154,8 @@ bool cbm_rust_artifact_metadata_read(const char *json, size_t len, cbm_artifact_
 int cbm_rust_artifact_snapshot(const char *db_path, const char *copy_path, bool strip_indexes,
                                const cbm_adr_t *adr, char **error);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_artifact_test_write_file_c(const char *path, const void *data, size_t len,
+                                   cbm_artifact_file_error_t *error);
 int cbm_artifact_test_snapshot_c(const char *db_path, const char *tmp_path, bool strip_indexes,
                                  const cbm_adr_t *adr);
 char *cbm_artifact_test_metadata_write_c(const cbm_artifact_metadata_write_t *meta);

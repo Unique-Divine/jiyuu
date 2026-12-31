@@ -502,6 +502,52 @@ TEST(artifact_commit_hash) {
     PASS();
 }
 
+TEST(artifact_write_file_matches_c) {
+    /* Each name is prepared by its case: a new file, a file to replace, a
+     * directory in its place, a directory in place of the temporary file, and
+     * a missing parent. */
+    static const char *const names[] = {"new", "old", "taken", "blocked", "missing/file"};
+    static const char *const steps[] = {NULL, NULL, "rename_temp", "open_temp", "open_temp"};
+    static const char data[] = "caf\xc3\xa9\0more";
+    setup_artifact_test();
+    for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
+        cbm_artifact_file_error_t error[2] = {{NULL, 0}, {NULL, 0}};
+        for (int side = 0; side < 2; side++) {
+            char path[1024];
+            char temp[1040];
+            snprintf(path, sizeof(path), "%s/side%d", g_tmpdir, side);
+            cbm_mkdir_p(path, 0755);
+            snprintf(path, sizeof(path), "%s/side%d/%s", g_tmpdir, side, names[n]);
+            snprintf(temp, sizeof(temp), "%s.tmp", path);
+            if (n == 1) {
+                write_text_file(path, "an older and much longer content");
+            } else if (n == 2 || n == 3) {
+                cbm_mkdir_p(n == 2 ? path : temp, 0755);
+            }
+            int rc = side == 0
+                         ? cbm_rust_artifact_write_file(path, data, sizeof(data), &error[0])
+                         : cbm_artifact_test_write_file_c(path, data, sizeof(data), &error[1]);
+            ASSERT_EQ(rc, steps[n] ? -1 : 0);
+            char content[64] = "";
+            FILE *file = steps[n] ? NULL : cbm_fopen(path, "rb");
+            size_t len = file ? fread(content, 1, sizeof(content), file) : 0;
+            if (file) {
+                (void)fclose(file);
+            }
+            ASSERT_EQ(len, steps[n] ? 0 : sizeof(data));
+            ASSERT_EQ(memcmp(content, data, len), 0);
+            struct stat st;
+            ASSERT_EQ(stat(temp, &st) == 0, n == 3);
+        }
+        ASSERT_STR_EQ(error[0].err ? error[0].err : "", steps[n] ? steps[n] : "");
+        ASSERT_STR_EQ(error[0].err ? error[0].err : "", error[1].err ? error[1].err : "");
+        ASSERT_EQ(error[0].err_no, error[1].err_no);
+        ASSERT_EQ(error[0].err_no != 0, steps[n] != NULL);
+    }
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
 TEST(artifact_metadata_matches_c) {
     static const char *const projects[] = {"shop", "caf\xc3\xa9 \"x\"\\/y\n\t\x01", "", "bad\xff"};
     int refused = 0;
@@ -1559,6 +1605,7 @@ SUITE(artifact) {
     RUN_TEST(artifact_export_best_roundtrip);
     RUN_TEST(artifact_exists_check);
     RUN_TEST(artifact_commit_hash);
+    RUN_TEST(artifact_write_file_matches_c);
     RUN_TEST(artifact_metadata_matches_c);
     RUN_TEST(artifact_snapshot_matches_c);
     RUN_TEST(artifact_schema_version_mismatch);

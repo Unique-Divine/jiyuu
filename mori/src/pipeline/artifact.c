@@ -120,25 +120,6 @@ static int artifact_export_fail(const char *stage, const char *path, const char 
     return CBM_NOT_FOUND;
 }
 
-typedef struct {
-    const char *err;
-    int err_no;
-} artifact_file_error_t;
-
-static void file_error_clear(artifact_file_error_t *out) {
-    if (out) {
-        out->err = NULL;
-        out->err_no = 0;
-    }
-}
-
-static void file_error_set(artifact_file_error_t *out, const char *err, int err_no) {
-    if (out) {
-        out->err = err;
-        out->err_no = err_no;
-    }
-}
-
 /* Build path: <repo>/.codebase-memory/<name> into caller-owned buf. */
 static bool artifact_path(char *buf, size_t bufsz, const char *repo_path, const char *name) {
     int n = snprintf(buf, bufsz, "%s/%s/%s", repo_path, CBM_ARTIFACT_DIR, name);
@@ -173,9 +154,24 @@ static char *read_file_alloc(const char *path, size_t *out_len) {
     return buf;
 }
 
-/* Write buffer to file atomically (write to tmp, rename). Returns 0 on success. */
-static int write_file_atomic(const char *path, const char *data, size_t len,
-                             artifact_file_error_t *out_err) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_file.rs replaces, for comparison. */
+static void file_error_clear(cbm_artifact_file_error_t *out) {
+    if (out) {
+        out->err = NULL;
+        out->err_no = 0;
+    }
+}
+
+static void file_error_set(cbm_artifact_file_error_t *out, const char *err, int err_no) {
+    if (out) {
+        out->err = err;
+        out->err_no = err_no;
+    }
+}
+
+int cbm_artifact_test_write_file_c(const char *path, const void *data, size_t len,
+                                   cbm_artifact_file_error_t *out_err) {
     file_error_clear(out_err);
 
     char tmp[CBM_SZ_4K];
@@ -220,6 +216,7 @@ static int write_file_atomic(const char *path, const char *data, size_t len,
     }
     return 0;
 }
+#endif
 
 #ifdef _WIN32
 #define ARTIFACT_NULL_DEV "NUL"
@@ -693,8 +690,8 @@ static int write_metadata(const char *repo_path, const char *project_name, const
         free(json);
         return artifact_export_fail("write_metadata", repo_path, "path_too_long", 0);
     }
-    artifact_file_error_t ioerr;
-    int rc = write_file_atomic(meta_path, json, strlen(json), &ioerr);
+    cbm_artifact_file_error_t ioerr;
+    int rc = cbm_rust_artifact_write_file(meta_path, json, strlen(json), &ioerr);
     free(json);
     if (rc != 0) {
         return artifact_export_fail("write_metadata", meta_path, ioerr.err, ioerr.err_no);
@@ -1059,8 +1056,8 @@ int cbm_artifact_export(const char *db_path, const char *repo_path, const char *
         free(compressed);
         return artifact_export_fail("write_artifact", repo_path, "path_too_long", 0);
     }
-    artifact_file_error_t ioerr;
-    int wrc = write_file_atomic(zst_path, compressed, (size_t)clen, &ioerr);
+    cbm_artifact_file_error_t ioerr;
+    int wrc = cbm_rust_artifact_write_file(zst_path, compressed, (size_t)clen, &ioerr);
     free(compressed);
 
     if (wrc != 0) {
@@ -1207,8 +1204,8 @@ int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
         cbm_mkdir_p_ex(cache_dir, ART_DIR_PERMS, CBM_MKDIR_FOLLOW_OWNED);
     }
 
-    artifact_file_error_t ioerr;
-    int wrc = write_file_atomic(tmp_path, decompressed, (size_t)dlen, &ioerr);
+    cbm_artifact_file_error_t ioerr;
+    int wrc = cbm_rust_artifact_write_file(tmp_path, decompressed, (size_t)dlen, &ioerr);
     free(decompressed);
 
     if (wrc != 0) {
