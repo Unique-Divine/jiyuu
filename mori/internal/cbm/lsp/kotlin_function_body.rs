@@ -1,9 +1,11 @@
 //! Prepare and restore Kotlin function scopes while resolving their bodies.
 
 use std::ffi::{c_char, c_void};
+use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_named};
 use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_class_registration::inherited_fields_name;
 use crate::kotlin_function_parameters::cbm_kotlin_bind_function_parameters;
 use crate::kotlin_member_lookup::{TypeMembers, cbm_kotlin_type_members};
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_eval_expression_type};
@@ -79,6 +81,7 @@ fn body_node(function: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
 
 /// Bind the properties of a class, then those of its parents. A name that the
 /// scope already has wins: a parameter, or the property of a nearer class.
+/// Only parents in the same file count, because others do not say what is private.
 ///
 /// # Safety
 /// The context, the view and its slots, and the registry rows are live.
@@ -110,7 +113,17 @@ unsafe fn bind_properties(
         while parents > 0 && !parent.is_null() && !(*parent).is_null() {
             let ty = cbm_registry_lookup_type(view.registry, *parent);
             if !ty.is_null() {
-                let inherited = cbm_kotlin_type_members(ty);
+                let mut inherited = cbm_kotlin_type_members(ty);
+                let visible = cbm_registry_lookup_type(
+                    view.registry,
+                    inherited_fields_name(view.arena, *parent),
+                );
+                inherited.field_names = ptr::null();
+                if !visible.is_null() {
+                    let visible = cbm_kotlin_type_members(visible);
+                    inherited.field_names = visible.field_names;
+                    inherited.field_types = visible.field_types;
+                }
                 bind_properties(ctx, view, *parent, inherited, parents - 1);
             }
             parent = parent.add(1);

@@ -629,6 +629,18 @@ TEST(ktlsp_primary_constructor_parameters) {
     ASSERT_TRUE(ktlsp_call_reaches(parent, "class Init", "f.speak()", "test.Main.Owl.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(parent, "class Hidden", "f.speak()", "test.Main.Fox.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(parent, "class Child", "f.speak()", "test.Main.Owl.speak"));
+    /* A private property does not reach a subclass. */
+    const char *hides = "class Fox { fun speak(): Int = 1 }\n"
+                        "class Owl { fun speak(): Int = 2 }\n"
+                        "val f: Owl = Owl()\n"
+                        "open class Base(private val f: Fox)\n"
+                        "class Method : Base(Fox()) { fun go() { f.speak() } }\n"
+                        "class Init : Base(Fox()) { init { f.speak() } }\n"
+                        "open class Body { private val f: Fox = Fox() }\n"
+                        "class Child : Body() { fun go() { f.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(hides, "class Method", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hides, "class Init", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hides, "class Child", "f.speak()", "test.Main.Owl.speak"));
     /* A property ends with its class. */
     const char *leak = "class Fox { fun speak(): Int = 1 }\n"
                        "class A { val f = Fox() }\n"
