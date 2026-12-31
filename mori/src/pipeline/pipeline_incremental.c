@@ -1690,7 +1690,9 @@ static void surface_name_set_free(CBMHashTable *set) {
  *     or re-classify references in files with no edge into the changed file:
  *     FULL, exactly like an added name. A deleted file with a scope is GLOBAL.
  *     C#'s MSBuild project files come in here: each has a scope blob, and any
- *     change to it is GLOBAL (it sets the global usings of a whole project);
+ *     change to it is GLOBAL (it sets the global usings of a whole project).
+ *     The blob names no linked source files, so any change of a project file
+ *     that has or had such an element is GLOBAL too;
  *   - a REMOVED name can make another file's unresolved reference resolve (an
  *     overload group shrinks) or change its reason: the files whose rows
  *     mention it re-resolve with the closure;
@@ -1723,6 +1725,10 @@ static bool removed_name_put(void *ud, const char *name, size_t len) {
     return name_set_add_n((CBMHashTable *)ud, name, len);
 }
 
+/* Does this surface JSON (or NULL) belong to a C# project file with an element that can
+ * link source files or name an SDK? (csharp_doc_links/units/links.rs) */
+extern bool mori_cs_project_may_link(const char *defs_json);
+
 /* The doc-link view of one changed (fresh_json set) or deleted (fresh_json
  * NULL) file: the names it no longer declares go to `removed`. false when the
  * change cannot be repaired file by file (the rules above) or the stored data
@@ -1735,6 +1741,7 @@ static bool doc_scope_repairable(const char *stored_json, const char *fresh_json
               (!fresh_json || surface_dl_scope(fresh_json, &fresh_dl)) &&
               cbm_doclinks_scope_delta(stored_dl, fresh_dl, removed_name_put, removed) ==
                   CBM_DOCLINK_DELTA_LOCAL &&
+              !mori_cs_project_may_link(stored_json) && !mori_cs_project_may_link(fresh_json) &&
               cbm_rust_surface_removed_names(stored_json, fresh_json, removed_name_put, removed);
     cbm_free(CBM_MEM_CLASS_OTHER, stored_dl);
     cbm_free(CBM_MEM_CLASS_OTHER, fresh_dl);
