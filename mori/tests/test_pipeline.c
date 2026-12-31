@@ -16186,6 +16186,127 @@ TEST(pipeline_file_structure_matches_c) {
     PASS();
 }
 
+TEST(pipeline_infra_routes_match_c) {
+    static const char *const files[] = {"push.yaml",
+                                        "a/b.yml",
+                                        "main.tf",
+                                        "x.hcl",
+                                        "app.toml",
+                                        "x.yaml.tpl",
+                                        "main.go",
+                                        ".github/w/ci.yml",
+                                        "a/.gitlab/x.yml",
+                                        ".circleci/c.yml",
+                                        ".travis.yml",
+                                        "sub/codecov.yml",
+                                        "my.travis.yml",
+                                        "prod.tfvars",
+                                        "a.tfvars.json",
+                                        ".env",
+                                        "deploy/prod.env",
+                                        ".env.yaml",
+                                        ".env.d/x.yaml",
+                                        "env.yaml",
+                                        ".golangci.yaml",
+                                        "appveyor.yml",
+                                        "a.yaml/run.txt",
+                                        ".gitlab-ci.yml",
+                                        ".golangci.yml",
+                                        ".pre-commit-config.yaml",
+                                        ".pre-commit-hooks.yaml",
+                                        "azure-pipelines.yml",
+                                        "bitbucket-pipelines.yml",
+                                        ".readthedocs.yaml",
+                                        ".readthedocs.yml",
+                                        ".codecov.yml",
+                                        ".goreleaser.yaml",
+                                        ".goreleaser.yml",
+                                        "gone/missing.yaml"};
+    static const char *const texts[] = {"push_endpoint: https://shop.example/pay\n",
+                                        "PostURL = \"https://shop.example\"\n",
+                                        "url: https://shop.example/webhook-docs\n",
+                                        "url: https://shop.example\n",
+                                        "call-back: shop.example\n",
+                                        "Call_Back: x\nurl: :://x\n",
+                                        "wewebhook ::/ :/ \n",
+                                        "",
+                                        "pushend https://"};
+    static const char *const urls[] = {"https://shop.example/pay",
+                                       "https://me:pw@shop.example/pay?t=1#x",
+                                       "https://a@b@shop.example#x@y",
+                                       "https://shop.example?to=a@b",
+                                       "https://shop.example/a@b?c#d",
+                                       "shop.example/pay",
+                                       "://",
+                                       "",
+                                       "a://b://c/d",
+                                       "a://u@b://c/d",
+                                       "curl https://shop.example || exit 1",
+                                       "https://shop.example/AKIAIOSFODNN7EXAMPLE",
+                                       "http://h\xc3\xa9.example/\xff"};
+    static const char *const keys[] = {NULL,
+                                       "",
+                                       ".",
+                                       "webhook",
+                                       "spec.push_endpoint",
+                                       "a.Callback-URL",
+                                       "a.webhook_url",
+                                       "webhook.url",
+                                       "url",
+                                       "data.webhook",
+                                       "data",
+                                       "dataset.webhook",
+                                       "stringData.webhook",
+                                       "binaryData.a.webhook",
+                                       "metadata.data.POST_URL",
+                                       "_web-hook_",
+                                       "webhooks",
+                                       "a.webhook."};
+    enum {
+        FILES = sizeof(files) / sizeof(files[0]),
+        TEXTS = sizeof(texts) / sizeof(texts[0]),
+        URLS = sizeof(urls) / sizeof(urls[0]),
+        KEYS = sizeof(keys) / sizeof(keys[0]),
+    };
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s", th_mktempdir("cbm-infra-routes"));
+    int yes[4] = {0};
+    int no[4] = {0};
+    for (int f = 0; f < FILES; f++) {
+        for (int t = 0; t < TEXTS; t++) {
+            if (strncmp(files[f], "gone/", 5) != 0) {
+                ASSERT_EQ(th_write_file(TH_PATH(repo, files[f]), texts[t]), 0);
+            }
+            /* The rules for a file and for a URL do not depend on each other. */
+            int from = t * URLS * KEYS / TEXTS;
+            int to = (t + 1) * URLS * KEYS / TEXTS;
+            for (int i = f ? to - 1 : from; i < to; i++) {
+                for (size_t size = 8; size <= CBM_SZ_128; size += CBM_SZ_128 - 8) {
+                    char route[2][CBM_SZ_128];
+                    unsigned rules[2];
+                    for (int rust = 0; rust < 2; rust++) {
+                        rules[rust] =
+                            cbm_pipeline_test_infra_rules(rust, repo, files[f], urls[i / KEYS],
+                                                          keys[i % KEYS], route[rust], size);
+                    }
+                    ASSERT_EQ(rules[0], rules[1]);
+                    ASSERT_STR_EQ(route[0], route[1]);
+                    for (int bit = 0; bit < 4; bit++) {
+                        (rules[0] >> bit & 1U ? yes : no)[bit]++;
+                    }
+                }
+            }
+        }
+    }
+    th_rmtree(repo);
+    /* Every rule said yes and no. */
+    for (int bit = 0; bit < 4; bit++) {
+        ASSERT_GT(yes[bit], 0);
+        ASSERT_GT(no[bit], 0);
+    }
+    PASS();
+}
+
 /* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
@@ -46389,6 +46510,11 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_cpp_static_factory_unique_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_static_factory_shared_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_unresolvable_receiver_stays_unbound_issue1153);
+    /* Rust and the C code that it replaced. */
+    RUN_TEST(pipeline_edge_writers_match_c);
+    RUN_TEST(pipeline_path_names_match_c);
+    RUN_TEST(pipeline_file_structure_matches_c);
+    RUN_TEST(pipeline_infra_routes_match_c);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the
@@ -46585,9 +46711,6 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_related_steps_match_c);
     RUN_TEST(pipeline_repair_refusals_match_c);
     RUN_TEST(pipeline_changed_names_match_c);
-    RUN_TEST(pipeline_edge_writers_match_c);
-    RUN_TEST(pipeline_path_names_match_c);
-    RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
