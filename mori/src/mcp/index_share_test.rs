@@ -304,6 +304,15 @@ fn shared_with(
             ("app/pay.py", format!("import app.rates\n\n\nclass Account:\n    \"\"\"x{own}.app and app.pay are no names here.\"\"\"\n\n    def charge(self, amount):\n        return app.rates.fee(amount, \"x{own}.app\")\n\n\nclass Shop(Account):\n    def sell(self):\n        self.missing()\n        return self.charge(2)\n")),
             ("app/rates.py", "def fee(amount, note):\n    return len(note) + amount\n".to_owned()),
             ("web/cart.ts", "export class Cart {\n  total: number = 0;\n  add(price: number): Cart { this.total += price; return this; }\n}\nexport function fill(cart: Cart) { return cart.add(1).add(2); }\n".to_owned()),
+            // Two platforms with the same function, a class that Mori takes for a
+            // gRPC client, a route with its handler, and a production.
+            ("native/pick_posix.c", "int pick(void) { return 1; }\n".to_owned()),
+            ("native/pick_win.c", "int pick(void) { return 2; }\n".to_owned()),
+            ("web/OrderServiceClient.java", "public class OrderServiceClient {\n  public String list(int id) { return join(id); }\n  private String join(int id) { return \"\" + id; }\n}\n".to_owned()),
+            ("web/CartResource.java", "@Path(\"/cart\")\npublic class CartResource {\n  @GET\n  @Path(\"/size\")\n  public int size() { return 1; }\n}\n".to_owned()),
+            ("src/Demo/Prod.cls", "Class Demo.Prod Extends Ens.Production\n{\n\nXData ProductionDefinition\n{\n<Production Name=\"Demo.Prod\">\n  <Item Name=\"In\" ClassName=\"Demo.In\" Enabled=\"true\"><Setting Target=\"Host\" Name=\"TargetConfigNames\">Out</Setting></Item>\n  <Item Name=\"Out\" ClassName=\"Demo.Out\" Enabled=\"true\"></Item>\n</Production>\n}\n\n}\n".to_owned()),
+            ("src/Demo/In.cls", "Class Demo.In Extends Ens.BusinessService\n{\n\nMethod OnProcessInput(a As %String) As %Status\n{\n    Do ..SendRequestSync(\"Out\", a)\n    Quit 1\n}\n\n}\n".to_owned()),
+            ("src/Demo/Out.cls", "Class Demo.Out Extends Ens.BusinessOperation\n{\n\nMethod Go(a As %String) As %Status\n{\n    Quit 1\n}\n\n}\n".to_owned()),
         ];
         let more = more.iter().map(|(file, text)| (*file, (*text).to_owned()));
         for (file, text) in files.into_iter().chain(more) {
@@ -343,15 +352,66 @@ fn clone_at_another_path_reuses_the_index() {
     shared(None, |team| team.index_like_a_fresh_one("repair"));
 }
 
+/// What the changed file shares with others keeps its name on both sides.
 #[test]
 fn changed_file_in_a_clone_is_read_again() {
-    shared(None, |team| {
-        fs::write(
-            team.bob.join("app/rates.py"),
+    for (file, text) in [
+        (
+            "app/rates.py",
             "def fee(amount, note):\n    return 3 * amount\n",
-        )
-        .unwrap();
+        ),
+        ("native/pick_win.c", "int pick(void) { return 3; }\n"),
+    ] {
+        shared(None, |team| {
+            fs::write(team.bob.join(file), text).unwrap();
+            team.index_like_a_fresh_one("repair");
+        });
+    }
+}
+
+/// Mori resolves calls in another way from 50 files on, and only there it makes
+/// gRPC edges. The search for traces of Alice proves nothing for a field that
+/// the sample does not have, so this looks for each of them first.
+#[test]
+fn clone_of_a_project_with_every_renamed_field_reuses_the_index() {
+    let elsewhere = TempDir::new();
+    let names: Vec<_> = (0..60).map(|i| format!("pad/p{i}.py")).collect();
+    let more: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), "def pad():\n    return 1\n"))
+        .collect();
+    let bob = |_: &Path| elsewhere.0.join("work/my-shop");
+    shared_with(None, &more, bob, |team| {
+        let own = project(&team.alice);
+        let db = Connection::open(team.database(&own)).unwrap();
+        let mut missing = Vec::new();
+        for (table, column, fields) in crate::artifact_rename::FIELDS {
+            for field in fields.iter().filter(|_| column == "properties") {
+                let sql = format!(
+                    "SELECT count(*) FROM {table} WHERE instr(json_extract({column}, '$.{field}'), ?1 || '.')"
+                );
+                let count: i64 =
+                    db.query_row(&sql, [&own], |row| row.get(0)).unwrap();
+                if count == 0 {
+                    missing.push(format!("{table}: {field}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
         team.index_like_a_fresh_one("repair");
+    });
+}
+
+/// A later version of Mori can store the name in a field that the import does
+/// not know. Such an index is not used.
+#[test]
+fn name_in_an_unknown_field_is_built_in_full() {
+    shared(None, |team| {
+        let own = project(&team.alice);
+        team.tamper(&format!(
+            "UPDATE nodes SET properties = json_set(properties, '$.later', '{own}.app') WHERE name = 'charge';"
+        ));
+        team.index_like_a_fresh_one("full");
     });
 }
 
