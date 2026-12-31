@@ -2799,6 +2799,14 @@ static bool py_register_def(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition
     return mori_py_register_source_def(arena, reg, &row, module, &py_registry_native);
 }
 
+/* Rust steps over an array of these rows. A new field also needs a line in
+ * CrossDefinition of python_registry_text.rs, which checks the same numbers. */
+_Static_assert(sizeof(void *) != 8 ||
+                   (sizeof(CBMLSPDef) == 176 && offsetof(CBMLSPDef, signature_param_count) == 80 &&
+                    offsetof(CBMLSPDef, is_interface) == 84 && offsetof(CBMLSPDef, lang) == 88 &&
+                    offsetof(CBMLSPDef, decorators) == 120 && offsetof(CBMLSPDef, usings) == 168),
+               "CBMLSPDef differs from CrossDefinition in python_registry_text.rs");
+
 static bool py_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
                                  CBMLSPDef *defs, int def_count, PyKnownTypes *known) {
     return mori_py_register_cross_defs(arena, idx_arena, reg, defs, def_count, known,
@@ -2806,11 +2814,6 @@ static bool py_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRe
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-/* Rust steps over an array of these rows. A new field also needs a line in
- * CrossDefinition of python_registry_text.rs. */
-_Static_assert(sizeof(CBMLSPDef) == 21 * sizeof(void *) || sizeof(void *) != 8,
-               "CBMLSPDef differs from CrossDefinition in python_registry_text.rs");
-
 bool cbm_py_lsp_test_register_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                    int def_count) {
     return py_register_lsp_defs(arena, NULL, reg, defs, def_count, NULL);

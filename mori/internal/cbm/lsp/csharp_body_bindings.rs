@@ -45,23 +45,14 @@ unsafe extern "C" {
 }
 
 struct UniqueFunction<'a> {
-    short: &'a CStr,
     target: Option<&'a CStr>,
     ambiguous: bool,
 }
 
-unsafe extern "C" fn visit_unique(
-    data: *mut c_void,
-    qualified: Name,
-    short: Name,
-    receiver: Name,
-) -> bool {
+unsafe extern "C" fn visit_unique(data: *mut c_void, qualified: Name) -> bool {
     // SAFETY: The native iterator borrows the search state and registry rows.
     unsafe {
         let search = &mut *data.cast::<UniqueFunction<'_>>();
-        if !receiver.is_null() || name(short) != Some(search.short) {
-            return true;
-        }
         let candidate = name(qualified);
         if search.target.is_some() && search.target != candidate {
             search.ambiguous = true;
@@ -164,12 +155,12 @@ impl Bindings {
                 return ptr::null();
             }
             let mut search = UniqueFunction {
-                short: method,
                 target: None,
                 ambiguous: false,
             };
             cbm_cs_visit_free_functions(
                 self.view.registry,
+                method.as_ptr(),
                 visit_unique,
                 (&raw mut search).cast(),
             );
@@ -562,9 +553,9 @@ pub(crate) unsafe fn callable_value(
     }
 }
 
-/// C lends the live file context and a node from its source tree.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_cs_bind_parameters(
+/// # Safety
+/// The context and node must borrow the same live source tree.
+pub(crate) unsafe fn cbm_cs_bind_parameters(
     ctx: *mut CSharpContext,
     node: &RawNode,
 ) {
@@ -579,12 +570,9 @@ pub(crate) unsafe extern "C" fn cbm_cs_bind_parameters(
     }
 }
 
-/// C lends the live file context and a node from its source tree.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_cs_walk_calls(
-    ctx: *mut CSharpContext,
-    node: &RawNode,
-) {
+/// # Safety
+/// The context and node must borrow the same live source tree.
+pub(crate) unsafe fn cbm_cs_walk_calls(ctx: *mut CSharpContext, node: &RawNode) {
     if !node.is_null() {
         unsafe {
             Bindings {
