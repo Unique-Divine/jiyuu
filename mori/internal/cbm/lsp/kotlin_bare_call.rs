@@ -10,7 +10,8 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
 use crate::kotlin_names::{
-    callee, function_confidence, imports_other, is_class, resolve_function,
+    callee, function_confidence, imports_other, is_class,
+    needs_no_other_receiver, resolve_function,
 };
 use crate::kotlin_trailing_lambda::{
     UNDECIDED, argument_count, around_library_builders,
@@ -307,7 +308,14 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
 
         let arguments = argument_count(BorrowedNode::from_root(site));
         let function = resolve_function(ctx, CStr::from_ptr(name), arguments);
-        if !function.is_null() {
+        if !function.is_null()
+            && needs_no_other_receiver(
+                ctx,
+                CStr::from_ptr(name),
+                function,
+                [this_qn, view.enclosing_class],
+            )
+        {
             // After `import a.show as display`, the call has another name than its target.
             let renamed = !CStr::from_ptr(function)
                 .to_bytes()

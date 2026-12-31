@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 
 use crate::kotlin_expression_nodes::kotlin_lookup_method;
-use crate::kotlin_member_lookup::overload_for;
+use crate::kotlin_member_lookup::{ancestors, overload_for};
 use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_count, cbm_ht_get};
 use crate::native_type_registry::{
@@ -723,6 +723,48 @@ pub(crate) unsafe fn resolve_function(
             return misfit;
         }
         scope.copy_name(scope.sole_function(name, |row, _| row.takes(None)))
+    }
+}
+
+/// Whether a call without a receiver can mean this function. An extension needs an object of
+/// its class around the call, or an import by its name: the resolver does not know the
+/// receiver of every lambda, and `append(..)` in `buildString` is no `QueryBuilder.append`.
+///
+/// # Safety
+///
+/// The context is live, and the names are C strings or null.
+pub(crate) unsafe fn needs_no_other_receiver(
+    ctx: *mut KotlinContext,
+    name: &CStr,
+    function: *const c_char,
+    around: [*const c_char; 2],
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let scope = cbm_kotlin_name_context(ctx);
+        if !scope.is_registered(function, Kind::Function)
+            || scope.imported_name(ctx, name, Kind::Function).is_some()
+        {
+            return true;
+        }
+        let fits = |row: &FunctionName| {
+            if row.extension_of.is_null() {
+                return true;
+            }
+            let class =
+                receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes());
+            // A name such as `T` can be a type parameter.
+            class == b"Any"
+                || class.len() <= 2
+                || around.iter().filter(|qn| !qn.is_null()).any(|&qn| {
+                    ancestors(scope.registry, CStr::from_ptr(qn))
+                        .iter()
+                        .any(|own| receiver_leaf(own.to_bytes()) == class)
+                })
+        };
+        // Without a row here it is a method that an import names.
+        scope.named(name, function, fits).is_some()
+            || scope.named(name, function, |_| true).is_none()
     }
 }
 

@@ -33509,12 +33509,12 @@ TEST(pipeline_go_grouped_types) {
  * graph name that ends in `tools.show` too. The padding files make the second run a parallel one.
  */
 TEST(pipeline_kotlin_function_imports) {
-    enum { FILES = 13, PADDING = 60 };
+    enum { FILES = 15, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/alpha/Show.kt", "app/tools/Show.kt", "app/zeta/Show.kt", "app/other/tools.kt",
         "app/use/Alpha.kt",  "app/use/Tools.kt",  "app/use/Zeta.kt",  "app/use/Alias.kt",
         "app/use/Star.kt",   "app/use/Stars.kt",  "app/tools/Own.kt", "app/dog/Dog.kt",
-        "app/use/Dogs.kt"};
+        "app/use/Dogs.kt",   "app/use/Bare.kt",   "app/use/Named.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.alpha\nfun show(a: Int): Int = 1\nfun Int.mark(): Int = 1\n",
         "package app.tools\nimport app.dog.Dog\nfun show(a: Int): Int = 2\n"
@@ -33534,16 +33534,21 @@ TEST(pipeline_kotlin_function_imports) {
         "package app.tools\nfun byOwn(): Int = show(1)\nfun markOwn(i: Int): Int = i.mark()\n",
         "package app.dog\nclass Dog {\n    fun sit(): Int = 0\n}\n",
         "package app.use\nimport app.dog.Dog\nimport app.zeta.bark\nimport app.zeta.sit\n"
-        "fun barkZeta(d: Dog): Int = d.bark()\nfun sitMember(d: Dog): Int = d.sit()\n"};
+        "fun barkZeta(d: Dog): Int = d.bark()\nfun sitMember(d: Dog): Int = d.sit()\n",
+        "package app.use\nimport app.dog.Dog\nimport app.zeta.*\n"
+        "fun bareText(): String = buildString { bark() }\nfun Dog.bareDog(): Int = bark()\n",
+        "package app.use\nimport app.zeta.bark\n"
+        "fun bareNamed(): Int = unknown { bark() }\n"};
     static const struct {
         const char *caller, *callee;
-    } calls[] = {{".byAlpha", ".alpha.Show.show"},  {".byTools", ".tools.Show.show"},
-                 {".byZeta", ".zeta.Show.show"},    {".byAlias", ".tools.Show.show"},
-                 {".byStar", ".tools.Show.show"},   {".byStars", ".zeta.Show.show"},
-                 {".byOwn", ".tools.Show.show"},    {".markTools", ".tools.Show.mark"},
-                 {".markZeta", ".zeta.Show.mark"},  {".markStars", ".zeta.Show.mark"},
-                 {".markOwn", ".tools.Show.mark"},  {".barkZeta", ".zeta.Show.bark"},
-                 {".sitMember", ".dog.Dog.Dog.sit"}};
+    } calls[] = {{".byAlpha", ".alpha.Show.show"},   {".byTools", ".tools.Show.show"},
+                 {".byZeta", ".zeta.Show.show"},     {".byAlias", ".tools.Show.show"},
+                 {".byStar", ".tools.Show.show"},    {".byStars", ".zeta.Show.show"},
+                 {".byOwn", ".tools.Show.show"},     {".markTools", ".tools.Show.mark"},
+                 {".markZeta", ".zeta.Show.mark"},   {".markStars", ".zeta.Show.mark"},
+                 {".markOwn", ".tools.Show.mark"},   {".barkZeta", ".zeta.Show.bark"},
+                 {".sitMember", ".dog.Dog.Dog.sit"}, {".bareDog", ".zeta.Show.bark"},
+                 {".bareNamed", ".zeta.Show.bark"}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -33572,6 +33577,8 @@ TEST(pipeline_kotlin_function_imports) {
                 wrong++;
             }
         }
+        /* `buildString` has no `Dog`, and no import names `bark`. */
+        ASSERT_EQ(count_lsp_calls(s, project, ".bareText", ".bark"), 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
