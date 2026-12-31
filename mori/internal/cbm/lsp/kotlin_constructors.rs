@@ -384,7 +384,12 @@ unsafe fn list<'a, T>(items: *const *const T) -> &'a [*const T] {
     }
 }
 
-unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Fit {
+/// How well a constructor fits, and what the known types say if two fit alike: one more for
+/// each argument that has the type of its parameter, and one less for each other argument
+/// whose parameter takes nearly anything. Kotlin prefers the more specific parameter.
+type Score = (Fit, i32);
+
+unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Score {
     // SAFETY: The registry owns the row with its names and types.
     unsafe {
         let takes = cbm_kotlin_constructor_parameters(row);
@@ -392,10 +397,10 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Fit {
         let vararg = takes.max < 0;
         let spread = arguments.iter().any(|argument| argument.spread);
         if !vararg && (spread || count > takes.max) {
-            return Fit::No;
+            return (Fit::No, 0);
         }
         if count < takes.min {
-            return Fit::No;
+            return (Fit::No, 0);
         }
         let names = list(takes.names);
         let types = list(takes.types);
@@ -406,6 +411,7 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Fit {
         } else {
             Fit::Exact
         };
+        let mut evidence = 0;
         for (index, argument) in arguments.iter().enumerate() {
             let place = match &argument.name {
                 // The parameters of a Java constructor have no names.
@@ -419,7 +425,7 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Fit {
                     let Some(place) = names.iter().position(|&own| {
                         CStr::from_ptr(own).to_bytes() == name.as_slice()
                     }) else {
-                        return Fit::No;
+                        return (Fit::No, 0);
                     };
                     place
                 }
@@ -435,20 +441,27 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Fit {
             };
             let parameter =
                 types.get(place).map_or(Known::Nothing, |&ty| class_of(ty));
+            if same(parameter, argument.ty) {
+                evidence += 1;
+                continue;
+            }
             if !accepts(parameter, argument.ty) {
                 result = Fit::Count;
-            } else if !same(parameter, argument.ty) && result > Fit::Types {
+            } else if result > Fit::Types {
                 result = Fit::Types;
             }
+            if matches!(parameter, Known::Class(name) if is_open(name)) {
+                evidence -= 1;
+            }
         }
-        result
+        (result, evidence)
     }
 }
 
 struct Search<'a> {
     arguments: &'a [Argument<'a>],
     found: bool,
-    best: Fit,
+    best: Score,
 }
 
 unsafe extern "C" fn visit(
@@ -476,11 +489,11 @@ unsafe fn best(
     class: Name,
     name: Name,
     arguments: &[Argument<'_>],
-) -> Option<Fit> {
+) -> Option<Score> {
     let mut search = Search {
         arguments,
         found: false,
-        best: Fit::No,
+        best: (Fit::No, 0),
     };
     let mut layer = registry;
     // SAFETY: The caller lends the registry and both names.
@@ -507,8 +520,8 @@ pub(crate) struct Target {
 
 /// What a call that constructs this class targets: the class itself, or `app.Box.Box`
 /// for a secondary constructor. The one that fits better decides, see [`Fit`]. If both
-/// kinds fit alike, the class is the target. If they do so only because the type of an
-/// argument is not known, it is the secondary one, but not with certainty.
+/// kinds fit alike, the class is the target. If the type of an argument is not known, the
+/// other arguments decide, and else it is the secondary one, but not with certainty.
 ///
 /// # Safety
 ///
@@ -545,20 +558,20 @@ pub(crate) unsafe fn constructor_target(
         let qualified = CStr::from_ptr(class).to_bytes();
         let short = class.add(qualified.len() - last_part(qualified).len());
         let method = kt_join_dot(view.arena.cast(), class, short);
-        if primary.is_none() || secondary > primary {
-            certain(method)
-        } else if secondary == Some(Fit::Types)
-            && primary == secondary
+        let (Some(primary), Some(secondary)) = (primary, secondary) else {
+            return certain(method);
+        };
+        // Both fit, and the type that would decide is not known.
+        let open = primary.0 == Fit::Types
+            && secondary.0 == Fit::Types
             && arguments
                 .iter()
-                .any(|argument| argument.ty == Known::Nothing)
-        {
-            Target {
-                qualified: method,
-                confidence: 0.65,
-            }
-        } else {
-            certain(class)
+                .any(|argument| argument.ty == Known::Nothing);
+        let takes_secondary =
+            secondary > primary || (open && secondary == primary);
+        Target {
+            qualified: if takes_secondary { method } else { class },
+            confidence: if open { 0.65 } else { 0.95 },
         }
     }
 }
