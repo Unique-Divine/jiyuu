@@ -33537,24 +33537,36 @@ TEST(pipeline_kotlin_function_imports) {
         "package app.use\nimport app.dog.Dog\nimport app.zeta.bark\nimport app.zeta.sit\n"
         "fun barkZeta(d: Dog): Int = d.bark()\nfun sitMember(d: Dog): Int = d.sit()\n",
         "package app.use\nimport app.dog.Dog\nimport app.zeta.*\n"
-        "fun bareText(): String = buildString { bark() }\nfun Dog.bareDog(): Int = bark()\n",
+        "fun Dog.bareDog(): Int = bark()\n",
         "package app.use\nimport app.zeta.bark\n"
         "fun bareNamed(): Int = unknown { bark() }\n",
         "package app.sql\nclass QueryBuilder\n"
-        "fun QueryBuilder.append(vararg expr: Any): QueryBuilder = this\n",
+        "fun QueryBuilder.append(vararg expr: Any): QueryBuilder = this\n"
+        "fun QueryBuilder.quoted(text: String): QueryBuilder = this\n",
         "package app.use\nimport app.sql.*\n"
         "fun appendText(): String = buildString { append(\"a\") }\n"
-        "fun QueryBuilder.appendSql(): QueryBuilder = append(\"a\", 1)\n"};
+        "fun QueryBuilder.appendSql(): QueryBuilder = append(\"a\", 1)\n"
+        "fun onlyQuoted() = unknown { quoted(\"a\") }\n"};
     static const struct {
         const char *caller, *callee;
-    } calls[] = {{".byAlpha", ".alpha.Show.show"},   {".byTools", ".tools.Show.show"},
-                 {".byZeta", ".zeta.Show.show"},     {".byAlias", ".tools.Show.show"},
-                 {".byStar", ".tools.Show.show"},    {".byStars", ".zeta.Show.show"},
-                 {".byOwn", ".tools.Show.show"},     {".markTools", ".tools.Show.mark"},
-                 {".markZeta", ".zeta.Show.mark"},   {".markStars", ".zeta.Show.mark"},
-                 {".markOwn", ".tools.Show.mark"},   {".barkZeta", ".zeta.Show.bark"},
-                 {".sitMember", ".dog.Dog.Dog.sit"}, {".bareDog", ".zeta.Show.bark"},
-                 {".bareNamed", ".zeta.Show.bark"},  {".appendSql", ".sql.QueryBuilder.append"}};
+    } calls[] = {{".byAlpha", ".alpha.Show.show"},
+                 {".byTools", ".tools.Show.show"},
+                 {".byZeta", ".zeta.Show.show"},
+                 {".byAlias", ".tools.Show.show"},
+                 {".byStar", ".tools.Show.show"},
+                 {".byStars", ".zeta.Show.show"},
+                 {".byOwn", ".tools.Show.show"},
+                 {".markTools", ".tools.Show.mark"},
+                 {".markZeta", ".zeta.Show.mark"},
+                 {".markStars", ".zeta.Show.mark"},
+                 {".markOwn", ".tools.Show.mark"},
+                 {".barkZeta", ".zeta.Show.bark"},
+                 {".sitMember", ".dog.Dog.Dog.sit"},
+                 {".bareDog", ".zeta.Show.bark"},
+                 {".bareNamed", ".zeta.Show.bark"},
+                 {".appendSql", ".sql.QueryBuilder.append"},
+                 /* No method has this name, so only the extension can be meant. */
+                 {".onlyQuoted", ".sql.QueryBuilder.quoted"}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -33583,9 +33595,7 @@ TEST(pipeline_kotlin_function_imports) {
                 wrong++;
             }
         }
-        /* The object in `buildString` is no `Dog` and no `QueryBuilder`, and no import names the
-         * extension. */
-        ASSERT_EQ(count_lsp_calls(s, project, ".bareText", ".bark"), 0);
+        /* `StringBuilder` has an `append` too, and no import names the extension. */
         ASSERT_EQ(count_lsp_calls(s, project, ".appendText", ".append"), 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);

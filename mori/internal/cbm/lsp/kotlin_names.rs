@@ -362,6 +362,27 @@ impl NameContext {
         ptr::null()
     }
 
+    /// Whether a class in the registry has a method with this name.
+    unsafe fn has_method(&self, name: &CStr) -> bool {
+        let mut registry = self.registry;
+        // SAFETY: The caller keeps the registry chain and function strings live.
+        unsafe {
+            while !registry.is_null() {
+                let rows = cbm_kotlin_registry_functions(registry);
+                if (0..rows.count).any(|index| {
+                    let row = cbm_kotlin_registry_function(registry, index);
+                    !row.receiver.is_null()
+                        && !row.short.is_null()
+                        && CStr::from_ptr(row.short) == name
+                }) {
+                    return true;
+                }
+                registry = rows.fallback;
+            }
+        }
+        false
+    }
+
     /// The only top-level function with this name that `accept` takes.
     unsafe fn sole_function(
         &self,
@@ -726,9 +747,29 @@ pub(crate) unsafe fn resolve_function(
     }
 }
 
-/// Whether a call without a receiver can mean this function. An extension needs an object of
-/// its class around the call, or an import by its name: the resolver does not know the
-/// receiver of every lambda, and `append(..)` in `buildString` is no `QueryBuilder.append`.
+/// The methods of `StringBuilder`, which the registry does not know. `buildString` runs its
+/// lambda on one.
+const STRING_BUILDER_METHODS: [&CStr; 6] = [
+    c"append",
+    c"appendLine",
+    c"appendRange",
+    c"deleteCharAt",
+    c"insert",
+    c"setLength",
+];
+
+/// Library classes that a lambda often runs on, as in `buildList` or `with(text)`.
+const LIBRARY_RECEIVERS: [&CStr; 4] = [
+    c"kotlin.String",
+    c"kotlin.collections.MutableList",
+    c"kotlin.collections.MutableMap",
+    c"kotlin.collections.MutableSet",
+];
+
+/// Whether a call without a receiver can mean this function. The resolver does not know the
+/// object in every lambda: `append(..)` in `buildString` is no `QueryBuilder.append`. So if a
+/// method has the name too, an extension needs an object of its class around the call, or an
+/// import by its name.
 ///
 /// # Safety
 ///
@@ -765,6 +806,12 @@ pub(crate) unsafe fn needs_no_other_receiver(
         // Without a row here it is a method that an import names.
         scope.named(name, function, fits).is_some()
             || scope.named(name, function, |_| true).is_none()
+            || !(STRING_BUILDER_METHODS.contains(&name)
+                || LIBRARY_RECEIVERS.iter().any(|class| {
+                    !kotlin_lookup_method(ctx, class.as_ptr(), name.as_ptr())
+                        .is_null()
+                })
+                || scope.has_method(name))
     }
 }
 
