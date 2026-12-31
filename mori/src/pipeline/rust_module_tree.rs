@@ -753,8 +753,9 @@ mod tests {
             ("app/tests/kit/mod.rs", None),
         ]);
         let file = |name: &str| Some(at(name, &[]));
-        // (file, from the crate root, `super` count, modules)
-        let cases: [(&str, bool, usize, &[&str], Option<Module>); 10] = [
+        /// File, from the crate root, `super` count, modules, result.
+        type Case<'a> = (&'a str, bool, usize, &'a [&'a str], Option<Module>);
+        let cases: [Case<'_>; 10] = [
             // `main.rs` has no such module, so `lib.rs` decides.
             (
                 "app/src/mail/kit.rs",
