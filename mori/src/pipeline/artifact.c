@@ -1150,6 +1150,54 @@ static int artifact_step(void *data, cbm_artifact_step_t step) {
     return CBM_NOT_FOUND;
 }
 
+/* Matches Shared in artifact_mark.rs. */
+typedef struct {
+    const char *database;
+    const char *graph;
+    const char *description;
+    const char *record[3];
+} cbm_shared_t;
+bool cbm_rust_shared_matches(const cbm_shared_t *shared);
+char *cbm_rust_shared_local(const cbm_shared_t *shared);
+void cbm_rust_shared_write(const cbm_shared_t *shared, char *local, bool done);
+
+typedef struct {
+    cbm_shared_t paths;
+    cbm_adr_t adr;
+    char graph[CBM_SZ_4K];
+    char description[CBM_SZ_4K];
+} artifact_shared_t;
+
+/* False if the index cannot be read. Call shared_close in every case. */
+static bool shared_open(artifact_shared_t *shared, const char *db_path, const char *repo_path,
+                        const char *project_name) {
+    memset(shared, 0, sizeof(*shared));
+    if (!db_path || !repo_path || !project_name ||
+        !artifact_path(shared->graph, sizeof(shared->graph), repo_path, CBM_ARTIFACT_FILENAME) ||
+        !artifact_path(shared->description, sizeof(shared->description), repo_path,
+                       CBM_ARTIFACT_META)) {
+        return false;
+    }
+    cbm_store_t *store = cbm_store_open_path_query(db_path);
+    if (!store) {
+        return false;
+    }
+    int found = cbm_store_adr_get(store, project_name, &shared->adr);
+    cbm_store_close(store);
+    shared->paths = (cbm_shared_t){
+        .database = db_path, .graph = shared->graph, .description = shared->description};
+    if (found == CBM_STORE_OK) {
+        shared->paths.record[0] = shared->adr.content;
+        shared->paths.record[1] = shared->adr.created_at;
+        shared->paths.record[2] = shared->adr.updated_at;
+    }
+    return found == CBM_STORE_OK || found == CBM_STORE_NOT_FOUND;
+}
+
+static void shared_close(artifact_shared_t *shared) {
+    cbm_store_adr_free(&shared->adr);
+}
+
 int cbm_artifact_export(const char *db_path, const char *repo_path, const char *project_name,
                         int quality) {
     clear_export_error();
@@ -1164,7 +1212,15 @@ int cbm_artifact_export(const char *db_path, const char *repo_path, const char *
         .quality = quality,
         .level = quality == CBM_ARTIFACT_BEST ? ART_ZSTD_BEST : ART_ZSTD_FAST,
     };
-    return cbm_rust_artifact_export(&run, artifact_step);
+    /* The state from before the copy: a later change is not in the files. */
+    artifact_shared_t shared;
+    char *local = shared_open(&shared, db_path, repo_path, project_name)
+                      ? cbm_rust_shared_local(&shared.paths)
+                      : NULL;
+    int rc = cbm_rust_artifact_export(&run, artifact_step);
+    cbm_rust_shared_write(&shared.paths, local, rc == 0);
+    shared_close(&shared);
+    return rc;
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
@@ -1451,6 +1507,24 @@ int cbm_artifact_test_import_c(void *data, cbm_artifact_import_step_fn step) {
 #endif
 
 /* ── Existence check ─────────────────────────────────────────────── */
+
+bool cbm_artifact_describes(const char *db_path, const char *repo_path, const char *project_name) {
+    artifact_shared_t shared;
+    bool fits = read_metadata_version(repo_path) == CBM_ARTIFACT_SCHEMA_VERSION &&
+                shared_open(&shared, db_path, repo_path, project_name) &&
+                cbm_rust_shared_matches(&shared.paths);
+    shared_close(&shared);
+    return fits;
+}
+
+void cbm_artifact_mark_imported(const char *repo_path, const char *db_path,
+                                const char *project_name) {
+    artifact_shared_t shared;
+    if (shared_open(&shared, db_path, repo_path, project_name)) {
+        cbm_rust_shared_write(&shared.paths, cbm_rust_shared_local(&shared.paths), true);
+    }
+    shared_close(&shared);
+}
 
 bool cbm_artifact_exists(const char *repo_path) {
     if (!repo_path) {

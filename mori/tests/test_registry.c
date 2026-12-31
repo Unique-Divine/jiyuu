@@ -1606,42 +1606,54 @@ TEST(go_bare_ref_never_binds_field) {
     PASS();
 }
 
-TEST(go_bare_init_never_binds_init_namesake) {
+TEST(go_bare_name_never_binds_method) {
     /* Go cannot refer to a package init function, and a method or field
      * named init needs a selector, so a bare `init` (a closure, a parameter,
      * a `package init` clause) is always a local name. */
     /* Every Go Function named init is a package init: refused for every
      * registry strategy, same_module included (the pre-#1915 binding). */
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "same_module", "Function"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Function"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "import_map", "Function"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", NULL, "Function"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "same_module", "Function"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Function"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "import_map", "Function"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", NULL, "Function"));
     /* A Method or Field namesake found by the name alone is refused. */
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Method"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "unique_name", "Method"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Field"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Method"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "unique_name", "Method"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Field"));
     /* ... but not one that an import- or module-aware strategy produced. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "same_module", "Method"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "import_map", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "same_module", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "import_map", "Method"));
     /* lsp_* answers are kept: the sequential resolver emits them before its
      * registry guards run, so refusing one here would split the resolvers. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "lsp_direct", "Function"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "lsp_direct", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "lsp_direct", "Function"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "lsp_direct", "Method"));
+    /* Any other bare name (`int64(n)`, `check(err)`) can be a function of the
+     * package, but no method and no field either. */
+    static const char *const names[] = {"int64", "string", "len", "check"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, names[i], "unique_name", "Method"));
+        ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, names[i], "suffix_match", "Field"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, names[i], "unique_name", "Function"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, names[i], "unique_name", "Class"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, names[i], "lsp_direct", "Method"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(true, true, names[i], "unique_name", "Method"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(false, false, names[i], "unique_name", "Method"));
+    }
     /* The member half of a selector (`w.init()`, `e.init`) is not bare. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, true, "init", "suffix_match", "Method"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, true, "init", "suffix_match", "Field"));
-    /* Other names and other target kinds are untouched. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "initAll", "suffix_match", "Method"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "Init", "suffix_match", "Function"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Variable"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Module"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, true, "init", "suffix_match", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, true, "init", "suffix_match", "Field"));
+    /* Only `init` itself refuses a function, and no name another kind. */
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "initAll", "suffix_match", "Function"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "Init", "suffix_match", "Function"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Variable"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Module"));
     /* Go only: elsewhere a bare `init()` is an ordinary call (a Java or C++
      * method body calls its own init, a C or Python init is a function). */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(false, false, "init", "suffix_match", "Method"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(false, false, "init", "same_module", "Function"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(false, false, "init", "suffix_match", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(false, false, "init", "same_module", "Function"));
     /* Degenerate input → nothing to judge. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, NULL, "suffix_match", "Function"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", NULL));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, NULL, "suffix_match", "Function"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", NULL));
     PASS();
 }
 
@@ -2048,6 +2060,179 @@ TEST(generated_member_registers_by_qn_only) {
     PASS();
 }
 
+TEST(script_local_function_is_found_in_its_own_file_only) {
+    static const struct {
+        const char *label, *name, *qn, *file;
+        int start, end;
+        CBMLanguage lang;
+        bool guessed;
+    } defs[] = {
+        {"Function", "Card", "p.card.Card", "src/card.tsx", 1, 11, CBM_LANG_TSX, true},
+        {"Function", "describe", "p.card.describe", "src/card.tsx", 2, 4, CBM_LANG_TSX, false},
+        {"Function", "deep", "p.card.deep", "src/card.tsx", 3, 3, CBM_LANG_TSX, false},
+        /* `} function after() {` starts on the last line of Card. */
+        {"Function", "after", "p.card.after", "src/card.tsx", 11, 11, CBM_LANG_TSX, true},
+        /* A method is reached through its object, also in a local class. */
+        {"Method", "show", "p.card.Box.show", "src/card.tsx", 5, 6, CBM_LANG_TSX, true},
+        {"Method", "run", "p.job.Job.run", "src/job.js", 2, 9, CBM_LANG_JAVASCRIPT, true},
+        {"Function", "done", "p.job.done", "src/job.js", 3, 5, CBM_LANG_JAVASCRIPT, false},
+        {"Function", "start", "p.ui.start", "src/ui/index.ts", 1, 9, CBM_LANG_TYPESCRIPT, true},
+        {"Function", "stop", "p.ui.stop", "src/ui/index.ts", 2, 4, CBM_LANG_TYPESCRIPT, false},
+        /* Another file with the same lines, one line shared by two functions,
+         * and another language. */
+        {"Function", "other", "p.other.other", "src/other.ts", 3, 4, CBM_LANG_TYPESCRIPT, true},
+        {"Function", "left", "p.min.left", "src/min.js", 1, 1, CBM_LANG_JAVASCRIPT, true},
+        {"Function", "right", "p.min.right", "src/min.js", 1, 1, CBM_LANG_JAVASCRIPT, true},
+        {"Function", "outer", "p.a.outer", "src/a.c", 1, 9, CBM_LANG_C, true},
+        {"Function", "inner", "p.a.inner", "src/a.c", 2, 3, CBM_LANG_C, true},
+    };
+    enum { DEFS = sizeof(defs) / sizeof(defs[0]) };
+    cbm_registry_t *r = cbm_registry_new();
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", "/repo");
+    for (int i = DEFS - 1; i >= 0; i--) { /* the order must not matter */
+        cbm_registry_add_lang(r, defs[i].name, defs[i].qn, defs[i].label, defs[i].lang, false);
+        ASSERT_GT(cbm_gbuf_upsert_node(graph, defs[i].label, defs[i].name, defs[i].qn, defs[i].file,
+                                       defs[i].start, defs[i].end, "{}"),
+                  0);
+    }
+    cbm_registry_mark_script_locals(r, graph);
+    const char *keys[] = {"helper"};
+    const char *vals[] = {"p.util.helper"};
+    for (int i = 0; i < DEFS; i++) {
+        /* The imports of the file do not reach the function: a weak guess. */
+        cbm_resolution_t res = cbm_registry_resolve(r, defs[i].name, "p.test", keys, vals, 1);
+        ASSERT_STR_EQ(res.qualified_name ? res.qualified_name : "",
+                      defs[i].guessed ? defs[i].qn : "");
+        /* For a call, the resolver asks after the hint from the receiver's name. */
+        res = cbm_registry_resolve_call_lang(r, defs[i].name, "p.test", keys, vals, 1,
+                                             CBM_LANG_TYPESCRIPT);
+        ASSERT_STR_EQ(res.qualified_name, defs[i].qn);
+        ASSERT_EQ(cbm_registry_script_local_vetoed(r, "p.test", &res), !defs[i].guessed);
+        /* A better one can mean a function that the outer one returned. */
+        res = cbm_registry_resolve(r, defs[i].name, "p.test", NULL, NULL, 0);
+        ASSERT_STR_EQ(res.qualified_name, defs[i].qn);
+    }
+    /* Its own file finds it. The names in `ui/index.ts` leave out `index`. */
+    static const char *const own[][2] = {{"describe", "p.card"}, {"stop", "p.ui.index"}};
+    for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        cbm_resolution_t res = cbm_registry_resolve(r, own[i][0], own[i][1], keys, vals, 1);
+        ASSERT_NOT_NULL(res.qualified_name);
+        ASSERT_STR_EQ(strrchr(res.qualified_name, '.') + 1, own[i][0]);
+    }
+    static const char *const other_file[] = {"p.ui.indexes", "p.ui.index.x", "p.u", NULL};
+    for (size_t i = 0; i < sizeof(other_file) / sizeof(other_file[0]); i++) {
+        ASSERT_NULL(cbm_registry_resolve(r, "stop", other_file[i], keys, vals, 1).qualified_name);
+    }
+    /* A veto, not a removal: with two candidates the qualified call still
+     * picks the method, and the next guess does not move up. */
+    cbm_registry_add_lang(r, "describe", "p.api.API.describe", "Method", CBM_LANG_TYPESCRIPT,
+                          false);
+    cbm_resolution_t res = cbm_registry_resolve(r, "API.describe", "p.test", NULL, NULL, 0);
+    ASSERT_STR_EQ(res.qualified_name, "p.api.API.describe");
+    ASSERT_STR_EQ(res.strategy, "qualified_suffix");
+    cbm_registry_mark_script_locals(NULL, graph);
+    cbm_registry_mark_script_locals(r, NULL);
+    cbm_gbuf_free(graph);
+    cbm_registry_free(r);
+    PASS();
+}
+
+/* A top-level and a nested function with one name share a node, in either order. */
+TEST(script_function_with_a_top_level_namesake_is_not_local) {
+    for (int first = 0; first < 2; first++) {
+        cbm_gbuf_t *graph = cbm_gbuf_new("p", "/p");
+        ASSERT_NOT_NULL(graph);
+        int top = first ? 1 : 8;
+        cbm_gbuf_upsert_node(graph, "Function", "other", "p.card.other", "card.ts", 3, 7, "{}");
+        cbm_gbuf_upsert_node(graph, "Function", "describe", "p.card.describe", "card.ts", 4, 6,
+                             "{}");
+        cbm_gbuf_upsert_node(graph, "Function", "own", "p.card.own", "card.ts", 5, 5, "{}");
+        cbm_gbuf_upsert_node(graph, "Function", "describe", "p.card.describe", "card.ts", top,
+                             top + 1, "{}");
+        CBMHashTable *locals = cbm_script_locals_of_gbuf(graph);
+        ASSERT_NOT_NULL(locals);
+        ASSERT_FALSE(cbm_ht_has(locals, "p.card.describe"));
+        ASSERT_TRUE(cbm_ht_has(locals, "p.card.own"));
+        cbm_ht_free(locals);
+        /* The store has the lines of both in the properties of the node. */
+        cbm_gbuf_settle_variants(graph);
+        cbm_script_spans_t spans = {0};
+        const char *names[] = {"p.card.other", "p.card.describe", "p.card.own"};
+        for (int i = 0; i < 3; i++) {
+            cbm_script_spans_add(&spans, NULL, cbm_gbuf_find_by_qn(graph, names[i]));
+        }
+        locals = cbm_script_locals_finish(&spans);
+        ASSERT_NOT_NULL(locals);
+        ASSERT_FALSE(cbm_ht_has(locals, "p.card.describe"));
+        ASSERT_TRUE(cbm_ht_has(locals, "p.card.own"));
+        cbm_ht_free(locals);
+        cbm_gbuf_free(graph);
+    }
+    PASS();
+}
+
+/* `card.js` beside `card.ts` shares its nodes. Each place counts in its own file,
+ * whichever file has the node. */
+TEST(script_function_places_count_in_their_files) {
+    for (int owner = 0; owner < 2; owner++) {
+        const char *file[] = {owner ? "card.js" : "card.ts", owner ? "card.ts" : "card.js"};
+        cbm_gbuf_t *graph = cbm_gbuf_new("p", "/p");
+        ASSERT_NOT_NULL(graph);
+        for (int i = 0; i < 2; i++) {
+            bool js = strcmp(file[i], "card.js") == 0;
+            cbm_gbuf_upsert_node(graph, "Function", "setup", "p.card.setup", file[i], js ? 20 : 1,
+                                 js ? 22 : 9, "{}");
+            cbm_gbuf_upsert_node(graph, "Function", "both", "p.card.both", file[i], js ? 1 : 5,
+                                 js ? 2 : 6, "{}");
+        }
+        cbm_gbuf_upsert_node(graph, "Function", "price", "p.card.price", "card.ts", 3, 4, "{}");
+        CBMHashTable *locals = cbm_script_locals_of_gbuf(graph);
+        ASSERT_NOT_NULL(locals);
+        ASSERT_TRUE(cbm_ht_has(locals, "p.card.price"));
+        ASSERT_FALSE(cbm_ht_has(locals, "p.card.both")); /* at the top level of card.js */
+        ASSERT_FALSE(cbm_ht_has(locals, "p.card.setup"));
+        cbm_ht_free(locals);
+        cbm_gbuf_free(graph);
+    }
+    PASS();
+}
+
+TEST(go_import_path_names_the_folder_of_its_package) {
+    static const struct {
+        const char *path;
+        const char *file;
+        bool can_hold;
+    } cases[] = {
+        {"time", "clock/c.go", false},
+        {"time", "internal/time/t.go", false},
+        {"text/template", "tpl/template/t.go", false},
+        {"strings", "src/strings/s.go", true}, /* the library's own repository */
+        {"net/http", "src/net/http/h.go", true},
+        {"http", "src/net/http/h.go", true},
+        {"net/http", "src/http/h.go", false},
+        {"text", "text/t.go", true}, /* no package of the library */
+        {"github.com/acme/shop/clock", "clock/c.go", true},
+        {"acme/clock", "src/acme/clock/c.go", true},
+        {"ext.org/clock", "third/clock/c.go", true},
+        {"example.com/clock/v2", "clock/c.go", true},
+        {"example.com/clock/v2", "clock/v2/c.go", true},
+        {"example.com/clock/vx", "clock/c.go", false},
+        {"example.com/clock/v", "clock/c.go", false},
+        {"example.com/big-clock", "clock/c.go", false},
+        {"v2", "clock/c.go", false},
+        {"github.com/acme/shop", "shop.go", true}, /* the folder of the project */
+        {"clock", "shop.go", true},
+        {"net/http", "shop.go", false},
+        {"time", "shop.go", false},
+        {NULL, "clock/c.go", false},
+        {"time", NULL, false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(cbm_go_import_can_hold(cases[i].path, cases[i].file), cases[i].can_hold);
+    }
+    PASS();
+}
+
 TEST(generated_member_mark_on_defs_and_nodes) {
     static const char *const record[] = {"generated", "record", NULL};
     static const char *const later[] = {"source", "openapi", "generated", "lombok", NULL};
@@ -2366,6 +2551,34 @@ TEST(external_import_shadow_drops_package_bound_bare_call) {
      * evidence is the import statement, not the map. */
     ASSERT_TRUE(
         cbm_suppress_external_import_shadow("eq", "unique_name", &arr, NULL, 0, NULL, NULL));
+    PASS();
+}
+
+/* `time.Parse` in Go: the file imports the package, so the package decides. */
+TEST(external_import_shadow_drops_go_package_call) {
+    CBMImport imports[] = {{.local_name = "time", .module_path = "time"},
+                           {.local_name = "parse", .module_path = "example.com/shop/parse"}};
+    CBMImportArray arr = {.items = imports, .count = 2, .cap = 2};
+    const char *keys[] = {"parse"}; /* a package of the project */
+    static const struct {
+        const char *callee;
+        bool is_go;
+        bool dropped;
+    } calls[] = {{"time.Parse", true, true},   {"time.Now().Format", true, true},
+                 {"parse.Parse", true, false}, {"cart.Parse", true, false},
+                 {"Parse", true, false},       {"time.Parse", false, false},
+                 {"time.parse", true, false} /* a variable: not exported */};
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        char buf[16];
+        const char *name = cbm_import_bound_name(calls[i].is_go, calls[i].callee, buf, sizeof(buf));
+        ASSERT_EQ(
+            cbm_suppress_external_import_shadow(name, "unique_name", &arr, keys, 1, NULL, NULL),
+            calls[i].dropped);
+        /* An answer that knows the import or the type stays. */
+        ASSERT_FALSE(
+            cbm_suppress_external_import_shadow(name, "lsp_direct", &arr, keys, 1, NULL, NULL));
+    }
+    ASSERT_NULL(cbm_import_bound_name(true, NULL, NULL, 0));
     PASS();
 }
 
@@ -3827,7 +4040,7 @@ SUITE(registry) {
     RUN_TEST(registry_tie_prefers_csharp_implementation_over_ref_stub);
     RUN_TEST(cross_language_ref_drops_go_vs_c);
     RUN_TEST(go_bare_ref_never_binds_field);
-    RUN_TEST(go_bare_init_never_binds_init_namesake);
+    RUN_TEST(go_bare_name_never_binds_method);
     RUN_TEST(c_bare_ref_never_binds_field);
     RUN_TEST(registry_receiver_gate_judges_value_receivers);
     RUN_TEST(registry_receiver_gate_runs_by_measured_language);
@@ -3840,6 +4053,10 @@ SUITE(registry) {
     RUN_TEST(c_member_rule_covers_c_files_and_every_dot_h);
     RUN_TEST(java_call_never_binds_data_member);
     RUN_TEST(generated_member_registers_by_qn_only);
+    RUN_TEST(script_local_function_is_found_in_its_own_file_only);
+    RUN_TEST(script_function_with_a_top_level_namesake_is_not_local);
+    RUN_TEST(script_function_places_count_in_their_files);
+    RUN_TEST(go_import_path_names_the_folder_of_its_package);
     RUN_TEST(generated_member_mark_on_defs_and_nodes);
     RUN_TEST(dynamic_suppress_drops_weak_method_matches);
     RUN_TEST(dynamic_suppress_keeps_high_confidence_and_non_methods);
@@ -3852,6 +4069,7 @@ SUITE(registry) {
     RUN_TEST(python_external_base_contradicts_django_shapes);
     RUN_TEST(weak_call_guards_share_one_drop_list);
     RUN_TEST(external_import_shadow_drops_package_bound_bare_call);
+    RUN_TEST(external_import_shadow_drops_go_package_call);
     RUN_TEST(external_import_shadow_keeps_everything_else);
     RUN_TEST(external_import_shadow_relative_binding_wins_the_tie);
     RUN_TEST(external_import_shadow_windows_relative_specifier_kept);

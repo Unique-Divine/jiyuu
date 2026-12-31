@@ -74,6 +74,18 @@ int cbm_rust_artifact_rename(const char *database, const char *project, const ch
  * and schema_version is compatible. */
 bool cbm_artifact_exists(const char *repo_path);
 
+/* A local note that the shared files describe the index, see artifact_mark.rs.
+ * It fits if the index, its decision record and both files are as they were
+ * when it was written, and the description has the format of this version. */
+bool cbm_artifact_describes(const char *db_path, const char *repo_path, const char *project_name);
+
+/* The index was just imported from the shared files. */
+void cbm_artifact_mark_imported(const char *repo_path, const char *db_path,
+                                const char *project_name);
+
+/* A run replaced the index file, and the shared files still describe it. */
+void cbm_rust_shared_index_moved(const char *db_path);
+
 /* Get the git commit hash from artifact metadata. Caller must free().
  * Returns NULL if artifact doesn't exist or has no commit field. */
 char *cbm_artifact_commit(const char *repo_path);

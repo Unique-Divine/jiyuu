@@ -4184,6 +4184,45 @@ static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
     }
 }
 
+extern const char *mori_kotlin_type_imports(CBMArena *arena, TSNode node, const char *source,
+                                            size_t source_len);
+extern void mori_kotlin_lambda(CBMArena *arena, TSNode node, const char *source, size_t source_len,
+                               const char **receiver, const char **it);
+extern const char *mori_kotlin_parents(CBMArena *arena, TSNode node, const char *source,
+                                       size_t source_len);
+extern void mori_kotlin_declared_type(CBMArena *arena, TSNode node, const char *source,
+                                      size_t source_len, const char **type, const char **receiver);
+
+/* What other files need to read the types of a Kotlin declaration. */
+static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def) {
+    if (ctx->source_len < 0) {
+        return;
+    }
+    size_t len = (size_t)ctx->source_len;
+    def->usings = mori_kotlin_type_imports(ctx->arena, node, ctx->source, len);
+    if (strcmp(def->label, "Variable") == 0) {
+        mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
+                                  &def->receiver);
+    } else if (cbm_label_is_type_like(def->label)) {
+        if (strcmp(def->label, "Class") == 0) {
+            def->constructor_parameters =
+                mori_kotlin_primary_constructor(ctx->arena, node, ctx->source, len);
+        }
+        def->parent_types = mori_kotlin_parents(ctx->arena, node, ctx->source, len);
+    } else {
+        const char *receiver = NULL;
+        mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
+                                  &receiver);
+        /* As written: also `T` says that the function is an extension. */
+        TSNode written = cbm_find_child_by_kind(node, "receiver_type");
+        if (!def->receiver && !ts_node_is_null(written)) {
+            def->receiver = cbm_node_text(ctx->arena, written, ctx->source);
+        }
+        mori_kotlin_lambda(ctx->arena, node, ctx->source, len, &def->lambda_receiver,
+                           &def->lambda_it);
+    }
+}
+
 // Count direct children of `node` that are decorator/annotation nodes (used by
 // languages like Scala where the annotation is a direct child of the def node).
 static int count_child_decorators(TSNode node, const CBMLangSpec *spec) {
@@ -7181,6 +7220,7 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
 
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
         if (!ts_node_is_null(params)) {
             kotlin_set_arg_range(a, params, ctx->source, &def);
         }
@@ -8403,10 +8443,7 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     }
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);
-        if (strcmp(def.label, "Class") == 0 && ctx->source_len >= 0) {
-            def.constructor_parameters = mori_kotlin_primary_constructor(
-                a, node, ctx->source, (size_t)ctx->source_len);
-        }
+        kotlin_set_types(ctx, node, &def);
     }
     if (ctx->language == CBM_LANG_SWIFT && ctx->module_qn) {
         TSNode kind_node = ts_node_child_by_field_name(node, TS_FIELD("declaration_kind"));
@@ -8932,6 +8969,7 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
             a, params, ctx->source, ctx->language, true, &def.signature_param_count);
         if (ctx->language == CBM_LANG_KOTLIN) {
             kotlin_set_arg_range(a, params, ctx->source, &def);
+            kotlin_set_types(ctx, child, &def);
         }
     }
 
@@ -9896,6 +9934,11 @@ static void push_var_def_qn_doc(CBMExtractCtx *ctx, const char *name, const char
     def.end_line = ts_node_end_point(node).row + TS_LINE_OFFSET;
     def.is_exported = cbm_is_exported(name, ctx->language);
     def.docstring = doc;
+    if (ctx->language == CBM_LANG_KOTLIN &&
+        strcmp(ts_node_type(node), "property_declaration") == 0) {
+        kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
+    }
     cbm_defs_push(&ctx->result->defs, a, def);
 }
 
@@ -11165,12 +11208,13 @@ static void walk_variables_iter(CBMExtractCtx *ctx, TSNode root, const CBMLangSp
 
     while (stack.count > 0) {
         TSNode node = ts_nstack_pop(&stack);
-        uint32_t count = ts_node_child_count(node);
-        for (int i = (int)count - SKIP_CHAR; i >= 0; i--) {
-            TSNode child = ts_node_child(node, (uint32_t)i);
-            if (ts_node_is_null(child)) {
-                continue;
-            }
+        /* All children go on the stack, the last one first. Only those to walk
+         * into stay there. */
+        int keep = stack.count;
+        ts_nstack_push_children(&stack, node);
+        int end = stack.count;
+        for (int i = keep; i < end; i++) {
+            TSNode child = stack.items[i];
             if (cbm_kind_in_set(child, spec->variable_node_types)) {
                 /* parent of `child` is `node` (we're iterating its children) —
                  * pass it directly to avoid the O(n) ts_node_parent rescan. */
@@ -11185,9 +11229,10 @@ static void walk_variables_iter(CBMExtractCtx *ctx, TSNode root, const CBMLangSp
                 strcmp(ck, "section") == 0 || strcmp(ck, "object") == 0 ||
                 strcmp(ck, "array") == 0 || strcmp(ck, "pair") == 0 || strcmp(ck, "element") == 0 ||
                 strcmp(ck, "content") == 0) {
-                ts_nstack_push(&stack, child);
+                stack.items[keep++] = child;
             }
         }
+        stack.count = keep;
     }
 }
 
@@ -11239,15 +11284,20 @@ static TSNode find_json_toplevel_object(TSNode root) {
     if (!ts_node_is_null(obj)) {
         return obj;
     }
-    uint32_t n = ts_node_named_child_count(root);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode inner = cbm_find_child_by_kind(ts_node_named_child(root, i), "object");
-        if (!ts_node_is_null(inner)) {
-            return inner;
+    /* A file that does not parse has all its nodes in one flat list, so step
+     * from child to child: ts_node_named_child(root, i) counts from the first. */
+    TSNode inner = {0};
+    TSTreeCursor cursor = ts_tree_cursor_new(root);
+    bool more = ts_tree_cursor_goto_first_child(&cursor);
+    while (more && ts_node_is_null(inner)) {
+        TSNode child = ts_tree_cursor_current_node(&cursor);
+        if (ts_node_is_named(child)) {
+            inner = cbm_find_child_by_kind(child, "object");
         }
+        more = ts_tree_cursor_goto_next_sibling(&cursor);
     }
-    TSNode null_node = {0};
-    return null_node;
+    ts_tree_cursor_delete(&cursor);
+    return inner;
 }
 
 /* #519: a config file's own prose sits in a top-level `description` (or one of

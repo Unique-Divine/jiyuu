@@ -39,6 +39,9 @@ mod artifact_file;
 #[path = "pipeline/artifact_import.rs"]
 mod artifact_import;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_mark.rs"]
+mod artifact_mark;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/artifact_metadata.rs"]
 mod artifact_metadata;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -50,6 +53,9 @@ mod artifact_reuse;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/artifact_snapshot.rs"]
 mod artifact_snapshot;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/closure_kotlin_types.rs"]
+mod closure_kotlin_types;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/closure_names.rs"]
 mod closure_names;
@@ -742,6 +748,10 @@ mod kotlin_run_cross;
 mod kotlin_cross_def;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_names.rs"]
+mod kotlin_type_names;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
 mod kotlin_for_statement;
 
@@ -1411,6 +1421,9 @@ mod kotlin_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/kotlin_primary_constructor.rs"]
 mod kotlin_primary_constructor;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/kotlin_type_imports.rs"]
+mod kotlin_type_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lua_imports.rs"]
 mod lua_imports;

@@ -712,6 +712,12 @@ pub(super) fn import_artifact(project: &CStr, root: &CStr) {
                 c_str(&database),
                 c_str(project),
             );
+            // After the last write of the import.
+            cbm_artifact_mark_imported(
+                c_str(root),
+                c_str(&database),
+                c_str(project),
+            );
         }
     }
 }
@@ -1166,6 +1172,7 @@ unsafe extern "C" {
     fn cbm_pipeline_project_name(pipeline: *const c_void) -> Text;
     fn cbm_pipeline_set_background(pipeline: *mut c_void, background: bool);
     fn cbm_pipeline_set_persistence(pipeline: *mut c_void, enabled: bool);
+    fn cbm_artifact_mark_imported(root: Text, database: Text, project: Text);
     fn cbm_pipeline_set_resource_policy(
         pipeline: *mut c_void,
         policy: *const Policy,

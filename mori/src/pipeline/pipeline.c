@@ -222,6 +222,8 @@ struct cbm_pipeline {
     atomic_int cancelled_storage;
     atomic_int *cancelled;
     bool persistence; /* write .codebase-memory/graph.db.zst after indexing */
+    bool git_only;    /* see cbm_pipeline_note_git_only */
+    bool described;   /* the shared files describe the index that a Git repair replaces */
     cbm_index_resource_policy_t resource_policy;
     cbm_index_resource_violation_t resource_violation;
     bool background; /* reserve CPU headroom when no user is waiting */
@@ -952,6 +954,10 @@ void cbm_pipeline_set_persistence(cbm_pipeline_t *p, bool enabled) {
     if (p) {
         p->persistence = enabled;
     }
+}
+
+void cbm_pipeline_note_git_only(cbm_pipeline_t *p) {
+    p->git_only = true;
 }
 
 void cbm_pipeline_set_publish_gate(cbm_pipeline_t *p, cbm_pipeline_publish_gate_fn gate,
@@ -2688,6 +2694,8 @@ static void log_result_census(const char *tag, CBMFileResult **cache, int file_c
                             census_len(def->http_base_url) + census_list(def->extra_props) +
                             census_len(def->decl_namespace) + census_len(def->variant_key) +
                             census_len(def->alias_target) + census_len(def->usings) +
+                            census_len(def->lambda_receiver) + census_len(def->lambda_it) +
+                            census_len(def->declared_type) + census_len(def->parent_types) +
                             census_len(def->constructor_parameters);
         }
         for (int c = 0; c < r->calls.count; c++) {
@@ -3250,6 +3258,7 @@ static int parallel_run_resolve(cbm_parallel_run_t *run) {
      * cost from O(all_defs) to O(relevant_defs), typically 50-100×
      * smaller per file. */
     CBM_PROF_START(t_module_index);
+    mori_kotlin_resolve_types(&cross_lsp_arena, all_defs, def_count);
     CBMModuleDefIndex *module_def_index =
         all_defs ? cbm_pxc_build_module_def_index(all_defs, def_count) : NULL;
     CBM_PROF_END_N("lsp_cross_prepare", "3_module_def_index", t_module_index, def_count);
@@ -5270,6 +5279,19 @@ static int seal_staging_db(const char *staging_path) {
     return rc;
 }
 
+/* The shared files still describe the index. After a repair of the Git data
+ * their commit is older, and the next import asks Git what changed since. */
+static bool export_is_needless(const cbm_pipeline_t *p, const char *final_path) {
+    if (p->route && strcmp(p->route, "unchanged") == 0) {
+        return cbm_artifact_describes(final_path, p->repo_path, p->project_name);
+    }
+    if (!p->described || !p->route || strcmp(p->route, "repair") != 0) {
+        return false;
+    }
+    cbm_rust_shared_index_moved(final_path);
+    return true;
+}
+
 static int export_after_publish(cbm_pipeline_t *p, const char *final_path) {
     if (p->persistence) {
         CBM_PROF_START(t_art);
@@ -5288,6 +5310,10 @@ static int export_after_publish(cbm_pipeline_t *p, const char *final_path) {
         return rc;
     }
     if (p->repo_path && cbm_artifact_exists(p->repo_path)) {
+        if (export_is_needless(p, final_path)) {
+            cbm_log_info("artifact.export_skipped", "reason", "still_describes_the_index");
+            return 0;
+        }
         (void)cbm_artifact_export(final_path, p->repo_path, p->project_name, CBM_ARTIFACT_FAST);
     }
     return 0;
@@ -5312,6 +5338,10 @@ static void source_publish_discard_placeholder(cbm_source_publish_t *run) {
 }
 
 static bool source_publish_carry_links(cbm_source_publish_t *run) {
+    /* The last look at the index before it is replaced. */
+    cbm_pipeline_t *p = run->pipeline;
+    p->described =
+        p->git_only && cbm_artifact_describes(run->final_path, p->repo_path, p->project_name);
     return cbm_cross_repo_carry_links(run->final_path, run->staging_path,
                                       run->pipeline->project_name) == CBM_STORE_OK;
 }
@@ -5405,8 +5435,18 @@ static int publish_destination_prepare_uncopied(cbm_source_commit_t *commit) {
                : CBM_PIPELINE_PERSIST_FAILED;
 }
 
-static bool publish_destination_prepare_store(cbm_source_commit_t *commit) {
-    return cbm_store_prepare_path_for_replace(commit->publish->final_path) == CBM_STORE_OK;
+static bool publish_destination_cancelled(void *publish) {
+    return source_publish_cancelled(publish);
+}
+
+static int publish_destination_prepare_store(cbm_source_commit_t *commit) {
+    cbm_source_publish_t *run = commit->publish;
+    if (cbm_store_prepare_path_for_replace(run->final_path, publish_destination_cancelled, run) ==
+        CBM_STORE_OK) {
+        return 0;
+    }
+    return source_publish_cancelled(run) ? CBM_PIPELINE_ABORT_PRESERVE_DB
+                                         : CBM_PIPELINE_PERSIST_FAILED;
 }
 
 static int source_commit_prepare(cbm_source_commit_t *commit) {

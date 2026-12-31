@@ -43,6 +43,18 @@
 /* True iff this language has a cbm_run_X_lsp_cross resolver wired up. */
 bool cbm_pxc_has_cross_lsp(CBMLanguage lang);
 
+/* Set the file of one file's definitions. Only C# reads it. */
+void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const char *rel_path);
+
+/* True for machine-generated files. The parallel driver runs no cross-file pass
+ * on them: they are huge (10k-70k lines for k8s protobuf/openapi), have low
+ * semantic value for graph navigation (boilerplate getters/setters/marshal), and
+ * dominate the cross-LSP wall time when they have even one unresolved call
+ * (tree-sitter parse on a 70k-line file is ~1-2s). The per-file LSP during extract
+ * still indexes their defs/calls normally. The sequential driver runs the pass,
+ * but only for calls that the per-file LSP left open. */
+bool cbm_pxc_is_generated_file(const char *rel);
+
 /* Collect a project-wide CBMLSPDef[] from every cached file result.
  * def_modules[i] receives the module QN for files[i] (malloc'd; the
  * caller frees each entry then the array). String fields in the
@@ -115,6 +127,11 @@ void cbm_pxc_free_import_map(const char **keys, const char **vals, int count);
  * (`src/main/java/...` + `src/main/kotlin/...`) resolve same-package
  * references without falling back to a full project registry per file. */
 typedef struct CBMModuleDefIndex CBMModuleDefIndex;
+
+/* Gives the types in the Kotlin definitions the names that the project registers. Call it
+ * with all definitions, before the index is built and after the stored rows are written:
+ * a stored definition must not depend on other files. */
+void mori_kotlin_resolve_types(CBMArena *arena, CBMLSPDef *defs, int count);
 
 CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_count);
 

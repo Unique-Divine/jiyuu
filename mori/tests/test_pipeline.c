@@ -12005,7 +12005,7 @@ typedef struct {
     bool sidecars_removed;
     int sidecars_status;
     int uncopied_status;
-    bool store_prepared;
+    int store_status;
     int expected;
     const char *steps;
 } publish_destination_case_t;
@@ -12046,8 +12046,8 @@ static int publish_destination_trace_prepare_uncopied(cbm_source_commit_t *run) 
     return publish_destination_trace_step(run, 'U')->uncopied_status;
 }
 
-static bool publish_destination_trace_prepare_store(cbm_source_commit_t *run) {
-    return publish_destination_trace_step(run, 'P')->store_prepared;
+static int publish_destination_trace_prepare_store(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'P')->store_status;
 }
 
 TEST(pipeline_publish_destination_order) {
@@ -12063,21 +12063,22 @@ TEST(pipeline_publish_destination_order) {
         .prepare_store = publish_destination_trace_prepare_store,
     };
     static const publish_destination_case_t cases[] = {
-        {false, true, false, true, CBM_PATH_INFO_ABSENT, 0, true, CBM_PIPELINE_ABORT_PRESERVE_DB,
-         "X"},
-        {true, false, true, true, CBM_PATH_INFO_ABSENT, 0, true, CBM_PIPELINE_ABORT_PRESERVE_DB,
-         "X"},
-        {false, false, false, true, CBM_PATH_INFO_OK, 0, false, 0, "XR"},
-        {false, false, true, false, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XR"},
-        {true, true, false, true, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XSL"},
-        {true, true, false, true, CBM_PATH_INFO_UNAVAILABLE, 0, true, CBM_PIPELINE_PERSIST_FAILED,
+        {false, true, false, true, CBM_PATH_INFO_ABSENT, 0, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "X"},
+        {true, false, true, true, CBM_PATH_INFO_ABSENT, 0, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "X"},
+        {false, false, false, true, CBM_PATH_INFO_OK, 0, CBM_PIPELINE_PERSIST_FAILED, 0, "XR"},
+        {false, false, true, false, CBM_PATH_INFO_OK, 0, 0, CBM_PIPELINE_PERSIST_FAILED, "XR"},
+        {true, true, false, true, CBM_PATH_INFO_OK, 0, 0, CBM_PIPELINE_PERSIST_FAILED, "XSL"},
+        {true, true, false, true, CBM_PATH_INFO_UNAVAILABLE, 0, 0, CBM_PIPELINE_PERSIST_FAILED,
          "XSL"},
-        {true, true, false, true, CBM_PATH_INFO_ABSENT, 0, true, 0, "XSU"},
-        {true, true, false, true, CBM_PATH_INFO_ABSENT, -29, true, -29, "XSU"},
-        {true, true, false, true, CBM_PATH_INFO_ABSENT, 29, true, 29, "XSU"},
-        {true, true, true, true, CBM_PATH_INFO_OK, 0, false, CBM_PIPELINE_PERSIST_FAILED, "XP"},
-        {true, true, true, false, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XPR"},
-        {true, true, true, true, CBM_PATH_INFO_OK, 0, true, 0, "XPR"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, 0, 0, 0, "XSU"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, -29, 0, -29, "XSU"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, 29, 0, 29, "XSU"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, CBM_PIPELINE_PERSIST_FAILED,
+         CBM_PIPELINE_PERSIST_FAILED, "XP"},
+        {true, true, true, false, CBM_PATH_INFO_OK, 0, 0, CBM_PIPELINE_PERSIST_FAILED, "XPR"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, 0, 0, "XPR"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, CBM_PIPELINE_ABORT_PRESERVE_DB,
+         CBM_PIPELINE_ABORT_PRESERVE_DB, "XP"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const publish_destination_case_t *input = &cases[i];
@@ -15087,6 +15088,11 @@ TEST(pipeline_delta_preseed_matches_c) {
         " (16,'shop','Method','from','shop.AppError.from','e.rs',1,1,"
         "'{\"several_impls\":\"From<IoError>\",\"parent_class\":\"shop.AppError\"}'),"
         " (17,'shop','Function','from','shop.from','e.rs',1,1,'{\"several_impls\":\"From<A>\"}'),"
+        " (18,'shop','Function','setup','shop.s.setup','s.ts',9,9,"
+        "'{\"is_test\":true,\"variants\":[{\"file_path\":\"s.ts\",\"start_line\":2,"
+        "\"end_line\":7},{\"file_path\":\"s.ts\",\"start_line\":9,\"end_line\":9}]}'),"
+        " (19,'shop','Class','Two','shop.s.Two','s.ts',1,1,"
+        "'{\"variants\":[{\"file_path\":\"s.ts\",\"start_line\":1,\"end_line\":1}]}'),"
         " (90,'far','Function','f','far.f','f.py',1,1,'{}');";
     static const char *const extra[] = {
         "",
@@ -15121,6 +15127,8 @@ TEST(pipeline_delta_preseed_matches_c) {
         bool owner =
             strstr(nodes[0].text, "{\"parent_class\":\"shop.order.Order\",\"is_test\":true}");
         bool macro = strstr(nodes[0].text, "shop.M|");
+        bool places = strstr(nodes[0].text, "|9|9|{\"is_test\":true,\"variants\":[{") &&
+                      strstr(nodes[0].text, "|shop.s.Two|s.ts|1|1|{}\n");
         if (!same_nodes) {
             fprintf(stderr, "case %zu\nRust:\n%sC:\n%s", c, nodes[0].text, nodes[1].text);
         }
@@ -15130,6 +15138,7 @@ TEST(pipeline_delta_preseed_matches_c) {
         ASSERT_TRUE(same_nodes);
         ASSERT_EQ(max_id[0], expected[c]);
         ASSERT_EQ(owner, c == 0);
+        ASSERT_EQ(places, c == 0);
         ASSERT_FALSE(macro);
     }
     PASS();
@@ -18679,7 +18688,7 @@ static int assert_go_bare_init_edges(cbm_store_t *s, const char *project) {
 }
 
 /* R45 (follow-up to #1915): a bare Go `init` never binds a package init or,
- * by name alone, an init method (cbm_go_suppress_bare_init_bind). */
+ * by name alone, an init method (cbm_go_suppress_bare_bind). */
 TEST(pipeline_go_bare_init_binds_nothing) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_bare_init_XXXXXX");
@@ -18957,6 +18966,160 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     PASS();
 }
 
+/* Two nested JavaScript functions named `accept` come first for `listener.accept()`.
+ * The receiver's name still finds the method of Listener. */
+TEST(pipeline_hint_goes_before_nested_script_functions) {
+#define LAYOUT(name)                                                                      \
+    "export function " name "() {\n  function accept(a) {\n    return a;\n  }\n  return " \
+    "accept(1);\n}\n"
+#define RUST_TYPE(name) \
+    "pub struct " name ";\nimpl " name " {\n    pub fn accept(&self) -> u32 { 1 }\n}\n"
+#define JAVA_TYPE(name) \
+    "package net;\npublic class " name " {\n    public int accept() { return 1; }\n}\n"
+    static const char *const files[][2] = {
+        {"app/layout.js", LAYOUT("useLayout")},
+        {"app/other.js", LAYOUT("useOther")},
+        {"net/conn.rs", RUST_TYPE("Listener")},
+        {"net/other.rs", RUST_TYPE("Service")},
+        {"app/run.rs",
+         "pub fn serve() {\n    let listener = build!();\n    listener.accept();\n}\n"},
+        {"net/Listener.java", JAVA_TYPE("Listener")},
+        {"net/Service.java", JAVA_TYPE("Service")},
+        {"app/Run.java", "package app;\nimport ext.Box;\npublic class Run {\n    int start() {\n"
+                         "        var listener = Box.make();\n        return listener.accept();\n"
+                         "    }\n}\n"},
+    };
+#undef LAYOUT
+#undef RUST_TYPE
+#undef JAVA_TYPE
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_hint_js_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    /* More than 50 files: only pass_parallel.c has the hint. */
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[64];
+        snprintf(name, sizeof(name), "pad/filler%d.js", i);
+        snprintf(body, sizeof(body), "export function pad%d() {}\n", i);
+        write_temp_file(tmp, name, body);
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/hint.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_EQ(count_calls_with(s, project, ".serve", ".Listener.accept", "field_type_hint"), 1);
+    ASSERT_EQ(count_calls_with(s, project, ".start", ".Listener.accept", "field_type_hint"), 1);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* A function inside another one can leave it as a property. A file that takes a property of
+ * that name out of an object keeps its weak match, another file does not. */
+TEST(pipeline_unpacked_names_keep_nested_script_functions) {
+#define NESTED(name) "  function " name "(a) {\n    return a;\n  }\n"
+#define USE_FORM "import { useForm } from '../form/use';\n"
+    static const char *const files[][2] = {
+        {"form/control.ts",
+         "export function createControl() {\n" NESTED("register") NESTED("watch") NESTED("reset")
+             NESTED("trigger") NESTED("getState") NESTED("submit") NESTED("other") NESTED("setAll")
+                 NESTED("setState") "  return { register };\n}\n"},
+        {"form/use.ts", "import { createControl } from './control';\n"
+                        "export function useForm<T>(): any {\n  return createControl();\n}\n"},
+        {"app/typed.ts", USE_FORM "export function typed() {\n  const { register } = useForm<{\n"
+                                  "    a: string;\n  }>();\n  register('a');\n}\n"},
+        {"app/variable.ts", USE_FORM "export function variable() {\n  const methods = useForm();\n"
+                                     "  const { watch = null } = methods;\n  watch('a');\n}\n"},
+        {"app/parameter.ts", USE_FORM "export const parameter = ({ reset }: any) => {\n"
+                                      "  useForm();\n  reset('a');\n};\n"},
+        {"app/member.ts", USE_FORM "let trigger: any;\nexport function member() {\n"
+                                   "  trigger('a');\n}\nexport function setup() {\n"
+                                   "  const methods = useForm();\n"
+                                   "  trigger = methods.trigger;\n}\n"},
+        {"app/renamed.ts", USE_FORM "let getState: any;\nexport function renamed() {\n"
+                                    "  const { getState: other } = useForm();\n"
+                                    "  getState = other;\n  getState('a');\n  other('a');\n}\n"},
+        {"app/array.ts", USE_FORM "export function array() {\n  const [map, {\n    setAll,\n"
+                                  "  }] = useForm();\n  setAll('a');\n}\n"},
+        {"app/state.ts", USE_FORM "import { useState } from 'react';\n"
+                                  "export function state() {\n  useForm();\n"
+                                  "  const [value, setState] = useState(0);\n"
+                                  "  setState('a');\n}\n"},
+        {"app/quoted.ts", USE_FORM "export function quoted() {\n"
+                                   "  const { 'watch': watch } = useForm();\n  watch('a');\n}\n"},
+        {"app/reference.ts", USE_FORM "export function reference() {\n"
+                                      "  const { reset } = useForm();\n"
+                                      "  return { onClick: reset };\n}\n"},
+        {"app/global.ts", USE_FORM "export function global() {\n  useForm();\n"
+                                   "  return { onClick: reset };\n}\n"},
+        /* Two scripts in one file, and the second takes out another name. */
+        {"app/twice.svelte", "<script context=\"module\">\n" USE_FORM
+                             "export function twice() {\n  const { register } = useForm();\n"
+                             "  register('a');\n}\n</script>\n<script>\n" USE_FORM
+                             "const { focus } = useForm();\n</script>\n<p>x</p>\n"},
+        {"app/callback.ts", USE_FORM "export function callback(submit: any) {\n  useForm();\n"
+                                     "  submit('a');\n}\n"},
+    };
+#undef NESTED
+#undef USE_FORM
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int calls;
+    } want[] = {
+        {".typed", ".register", 1}, {".variable", ".watch", 1},   {".parameter", ".reset", 1},
+        {".member", ".trigger", 1}, {".renamed", ".getState", 1}, {".renamed", ".other", 0},
+        {".array", ".setAll", 1},   {".state", ".setState", 0},   {".callback", ".submit", 0},
+        {".twice", ".register", 1}, {".quoted", ".watch", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_unpacked_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.ts", i);
+            snprintf(body, sizeof(body), "export function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/unpacked.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int calls = count_calls_with(s, project, want[i].caller, want[i].callee, NULL);
+            if (calls != want[i].calls) {
+                printf("  %d fillers: %s -> %s: %d\n", fillers, want[i].caller, want[i].callee,
+                       calls);
+            }
+            ASSERT_EQ(calls, want[i].calls);
+        }
+        ASSERT_EQ(named_edge_count(s, project, "USAGE", "reference", "reset"), 1);
+        ASSERT_EQ(named_edge_count(s, project, "USAGE", "global", "reset"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
 /* #1955: `#[path]` says which file a module is, whatever other files are called. */
 TEST(pipeline_rust_hint_follows_module_paths) {
     static const char *const files[][2] = {
@@ -19097,6 +19260,13 @@ TEST(pipeline_rust_hint_follows_module_paths) {
     PASS();
 }
 
+#define CS_GEAR               \
+    "namespace Shop.Gears;\n" \
+    "public class Gear { public Gear(int n) {} public int Turn() { return 1; } }\n"
+#define CS_USE_GEAR(method)                     \
+    "using Shop.Gears;\nnamespace Shop.Uses;\n" \
+    "public class Use { public void " method "() { var g = new Gear(1); g.Turn(); } }\n"
+
 TEST(pipeline_csharp_types_with_one_full_name) {
     /* #1946: `Box` and `Box<T>` share a full name, and so do the copies of a
      * helper in several projects. A call goes to the type with its number of
@@ -19200,6 +19370,16 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"lib/c/UseRota.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
                              "public class UseRota { public void Swapped() { "
                              "var r = new Rota(1); r.Turn(); } }\n"},
+        /* Folders with a dot in the name: `Lib/Core` is not `Lib.Core`. */
+        {"src/Lib/Parts/Gear.cs", CS_GEAR},
+        {"src/Lib.Core/Gear.cs", CS_GEAR},
+        {"src/Lib/Use.cs", CS_USE_GEAR("InLib")},
+        {"src/Lib/Core/Use.cs", CS_USE_GEAR("InLibCoreFolder")},
+        {"src/Lib.Core/Use.cs", CS_USE_GEAR("InLibCore")},
+        {"src/Lib.Core.Tests/Use.cs", CS_USE_GEAR("InTests")},
+        {"src/Lib/Kid.cs", "using Shop.Gears;\nnamespace Shop.Kids;\n"
+                           "public class Kid : Gear { public Kid() : base(1) {}\n"
+                           "    public void Inherits() { Turn(); } }\n"},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_twins_XXXXXX");
@@ -19241,6 +19421,11 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".Tick", ".src.Clock.Clock.Clock", "cs_ctor"},
         {".TwoUsings", ".A2.Kit.Kit.Kit", "cs_ctor"},
         {".Swapped", ".lib.a.Rota.Turn.Rota.Turn", "cs_method_typed"},
+        {".InLib", ".src.Lib.Parts.Gear.Gear.Turn", "cs_method_typed"},
+        {".InLibCoreFolder", ".src.Lib.Parts.Gear.Gear.Turn", "cs_method_typed"},
+        {".InLibCore", ".src.Lib.Core.Gear.Gear.Turn", "cs_method_typed"},
+        {".InTests", ".src.Lib.Core.Gear.Gear.Turn", "cs_method_typed"},
+        {".Inherits", ".src.Lib.Parts.Gear.Gear.Turn", "cs_inherited_method"},
     };
     int wrong = 0;
     for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
@@ -33831,15 +34016,16 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     enum { FILES = 7, PADDING = 60 };
 #define PETS "class Dog { fun speak() {} }\nclass Den { fun speak() {} }\n"
 #define SIZES "class Tank { fun size(): Int = 1 }\nclass Vat { fun size(): Int = 1 }\n"
-    const char *files[FILES + PADDING] = {"f1/A.kt",      "f2/A.kt",         "odd/Name.kt",
-                                          "jvm/Tank.kt", "native/Tank.kt", "use/Tanks.kt",
+    const char *files[FILES + PADDING] = {"f1/A.kt",       "f2/A.kt",        "odd/Name.kt",
+                                          "jvm/Tank.kt",   "native/Tank.kt", "use/Tanks.kt",
                                           "f1/Imported.kt"};
     const char *contents[FILES + PADDING] = {
         "package f1\n" PETS "fun one(d: Dog) { d.speak() }\n",
         "package f2\n" PETS "fun two(d: Dog) { d.speak() }\n",
         "package shop.pets\n" PETS "class Out {\n    class Dog { fun speak() {} }\n}\n"
         "fun three(d: Dog) { d.speak() }\n",
-        "package mill\n" SIZES, "package mill\n" SIZES,
+        "package mill\n" SIZES,
+        "package mill\n" SIZES,
         "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n",
         "package f1\nimport f2.Dog\nfun imported(d: Dog) { d.speak() }\n"};
 #undef PETS
@@ -33938,9 +34124,7 @@ TEST(pipeline_kotlin_star_imports) {
         ASSERT_EQ(1, count_calls_with(s, project, ".top", "Tools.show", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".nested", "", strong));
         ASSERT_EQ(1, count_calls_with(s, project, ".factory", "Tools.Wrench", strong));
-        /* The type of a result from another file is not known yet, so this should be 1:
-         * https://github.com/Unique-Divine/jiyuu/issues/2043 */
-        ASSERT_EQ(0, count_calls_with(s, project, ".factory", "Tools.Box.open", strong));
+        ASSERT_EQ(1, count_calls_with(s, project, ".factory", "Tools.Box.open", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".count", "println", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".external", "show", strong));
         /* A method that needs no default value comes first, even from a parent class. */
@@ -34391,7 +34575,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":6', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":7', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -34517,18 +34701,208 @@ TEST(pipeline_lua_anonymous_functions) {
     PASS();
 }
 
+/* The types of a definition in another file mean what they mean there: an import by name
+ * or by alias, a class of that package, or one of a star import. Each class has a method
+ * of its own, so a call is typed only when its receiver has the right class. A parent is
+ * loaded from a package that the calling file does not import, and a star import that the
+ * project does not have gives no typed call. The padding files make the second run a
+ * parallel one. */
+TEST(pipeline_kotlin_types_of_other_files) {
+    enum { FILES = 6, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"pets/Pets.kt", "far/Far.kt", "shop/Shop.kt",
+                                          "shop/Own.kt",  "use/Use.kt", "use/JUse.java"};
+    const char *contents[FILES + PADDING] = {
+        "package pets\n"
+        "open class Pet : Animal() {\n    fun bark() {}\n}\n"
+        "class Cat {\n    fun meow() {}\n    class Tail {\n        fun wag() {}\n    }\n}\n",
+        "package far\nclass Fox {\n    fun yip() {}\n}\nclass Own {\n    fun mine() {}\n}\n"
+        "class Cat {\n    fun meow() {}\n}\n",
+        "package shop\n"
+        "import pets.Pet\nimport pets.Cat as C\nimport far.*\nimport lib.*\n"
+        "class Shop(val first: Pet, private val hidden: Pet) {\n"
+        "    fun pet(): Pet = first\n    fun cat(): C? = null\n    fun tail(): C.Tail = C.Tail()\n"
+        "    fun fox(): Fox = Fox()\n    fun own(): Own = Own()\n    fun lib(): Out = Out()\n}\n"
+        "open class Pup : Pet()\n"
+        "fun make(a: Int): Own = Own()\nfun aliased(): C = C()\n"
+        "fun feed(block: C.() -> Unit) {}\nfun each(block: (C) -> Unit) {}\n",
+        "package shop\nclass Own {\n    fun mine() {}\n}\nclass Pet {\n    fun wrong() {}\n}\n",
+        "package use\nimport shop.Shop\nimport shop.Pup\nimport shop.make\nimport shop.aliased\n"
+        "import shop.feed\nimport shop.each\n"
+        "fun a1(s: Shop) { s.pet().bark() }\nfun a2(s: Shop) { s.cat()?.meow() }\n"
+        "fun a3(s: Shop) { s.tail().wag() }\nfun a4(s: Shop) { s.fox().yip() }\n"
+        "fun a5(s: Shop) { s.own().mine() }\nfun a6(s: Shop) { s.first.bark() }\n"
+        "fun a8() { make(1).mine() }\nfun a9() {\n    val m = make(1)\n    m.mine()\n}\n"
+        "fun c1() { aliased().meow() }\nfun c2() { feed { meow() } }\n"
+        "fun c3() { each { it.meow() } }\n"
+        "fun a7(p: Pup) { p.bark() }\nfun b1(s: Shop) { s.lib().mine() }\n"
+        "fun b2(s: Shop) { s.pet().wrong() }\nfun b3(s: Shop) { s.hidden.bark() }\n",
+        "package use;\nimport shop.Pup;\nclass JUse extends Pup {\n    void j1() { bark(); }\n}\n"};
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int typed;
+    } calls[] = {
+        {".a1", "Pet.bark", 1},
+        {".a2", "pets.Pets.Cat.meow", 1},
+        {".a3", "Tail.wag", 1},
+        {".a4", "Fox.yip", 1},
+        {".a5", "shop.Own.Own.mine", 1},
+        {".a6", "Pet.bark", 1},
+        {".a7", "Pet.bark", 1},
+        {".b1", "Own.mine", 0},
+        {".b2", "Pet.wrong", 0},
+        /* A class of the package goes before a star import, an import by name before both. */
+        {".a8", "shop.Own.Own.mine", 1},
+        {".a9", "shop.Own.Own.mine", 1},
+        {".c1", "pets.Pets.Cat.meow", 1},
+        {".c2", "pets.Pets.Cat.meow", 1},
+        {".c3", "pets.Pets.Cat.meow", 1},
+        {".b3", "Pet.bark", 0},
+        {".j1", "Pet.bark", -1},
+    };
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            /* The Java resolver has its own strategies: any edge will do there. */
+            const char *strategy = calls[i].typed < 0 ? "\"strategy\"" : "\"strategy\":\"lsp_kt_";
+            int found = count_calls_with(s, cbm_pipeline_project_name(p), calls[i].caller,
+                                         calls[i].callee, strategy);
+            if (found != (calls[i].typed != 0)) {
+                printf("  run %d: %s -> %s: %d typed calls\n", c, calls[i].caller, calls[i].callee,
+                       found);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* What a stored Kotlin definition tells other files: a type with an import by name has its
+ * full name after a '.', and any other type stays as written beside the star imports. */
+TEST(pipeline_kotlin_surface_has_type_names) {
+    const char *files[] = {"Box.kt"};
+    const char *contents[] = {
+        "package app\n"
+        "import pets.Pet\n"
+        "import pets.Cat as C\n"
+        "import far.*\n"
+        "typealias Fill = Pet.() -> Unit\n"
+        "open class Box<T>(private val hid: Pet, val open: Dog, plain: Pet, vararg val many: Pet)"
+        " : Pet(), C.Inner {\n"
+        "    class Dog\n"
+        "    private val own: C = C()\n"
+        "    val bare = 1\n"
+        "    val String.ext: Pet? get() = null\n"
+        "    fun named(block: suspend Pet.(C) -> Unit): C.Inner? = null\n"
+        "    fun nested(block: (Dog) -> Unit) {}\n"
+        "    fun param(block: (T.() -> Unit)?) {}\n"
+        "    fun alias(block: Fill) {}\n"
+        "    fun other(block: Else) {}\n"
+        "    fun Dog.inside() {}\n"
+        "    fun T.any() {}\n"
+        "}\n"
+        "fun Pet?.top() {}\n"
+        "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"};
+    static const struct {
+        const char *name;
+        const char *key;
+        const char *value; /* NULL: the row has no value */
+    } want[] = {
+        {"Box", "emb", ".pets.Pet|.pets.Cat.Inner"},
+        {"Box", "fd", "-hid:.pets.Pet|open:Dog|~plain:.pets.Pet|*many:.pets.Pet"},
+        {"Shut", "fd", "~n:Far|=pet:.pets.Pet|-far:Far"},
+        {"Shut", "us", NULL}, /* no other file reads a property of a short type */
+        {"Box", "us", "far"},
+        {"own", "ret", ".pets.Cat"},
+        {"bare", "ret", NULL},
+        {"ext", "ret", ".pets.Pet"},
+        {"ext", "ext", "String"},
+        {"named", "ret", ".pets.Cat.Inner"},
+        {"named", "lr", ".pets.Pet"},
+        {"named", "li", ".pets.Cat"},
+        {"nested", "ret", NULL},
+        {"nested", "lr", ""},
+        {"nested", "li", "Dog"},
+        {"param", "lr", "?"},
+        {"param", "li", NULL},
+        {"alias", "lr", ".pets.Pet"},
+        {"other", "lr", NULL},
+        {"other", "ext", NULL},
+        {"inside", "ext", "Dog"},
+        {"any", "ext", "T"},
+        {"top", "ext", "Pet?"},
+    };
+    ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    sqlite3_stmt *stmt = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(raw,
+                                 "SELECT json_extract(d.value, '$.' || ?2), "
+                                 "json_extract(d.value, '$.pv') FROM lsp_surface, "
+                                 "json_each(defs_json, '$.lsp') d "
+                                 "WHERE json_extract(d.value, '$.sn') = ?1",
+                                 -1, &stmt, NULL),
+              SQLITE_OK);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        sqlite3_reset(stmt);
+        sqlite3_bind_text(stmt, 1, want[i].name, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 2, want[i].key, -1, SQLITE_STATIC);
+        bool row = sqlite3_step(stmt) == SQLITE_ROW;
+        const char *got = row ? (const char *)sqlite3_column_text(stmt, 0) : NULL;
+        bool same = got && want[i].value ? strcmp(got, want[i].value) == 0 : got == want[i].value;
+        bool is_private = row && sqlite3_column_int(stmt, 1) != 0;
+        if (!row || !same || is_private != (strcmp(want[i].name, "own") == 0)) {
+            printf("  %s.%s: row %d, value %s, private %d\n", want[i].name, want[i].key, row,
+                   got ? got : "(null)", is_private);
+            wrong++;
+        }
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(raw);
+    teardown_lang_repo();
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A new field in the rows of one language must not make other projects read
  * all their files again. */
 TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 6}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 7}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 6; version++) {
+        for (int version = 3; version <= 7; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -44485,78 +44859,104 @@ TEST(pipeline_cpp_unresolvable_receiver_stays_unbound_issue1153) {
     PASS();
 }
 
-/* ── calls_append_args: an argument longer than its formatting buffer ────── */
-
-/* The sequential CALLS pass formats each argument into a 512-byte local before
- * copying it into the props buffer (calls_append_args, pass_calls.c). snprintf
- * reports the untruncated length, so an argument the local cannot hold must end
- * the array exactly like one the props buffer cannot take; copying that length
- * out of the local reads past it and plants the local's terminator inside the
- * props text. Two 250-byte strings make the formatted argument about 520
- * bytes, and the props buffer is large enough to take it, so only the local's
- * own bound can stop the copy. 0 when the props came out right, 1 otherwise. */
-static int calls_args_overlong_probe(void) {
-    enum { CAP = 4 * CBM_SZ_1K, LONG_LEN = 250 };
-    static char expr[LONG_LEN + 1];
-    static char value[LONG_LEN + 1];
-    static char props[CAP];
-    memset(expr, 'a', LONG_LEN);
-    expr[LONG_LEN] = '\0';
-    memset(value, 'b', LONG_LEN);
-    value[LONG_LEN] = '\0';
-    CBMCallArg args[2] = {{"x", NULL, NULL, 0, NULL}, {expr, value, NULL, 1, NULL}};
-    CBMCall call = {0};
-    call.callee_name = "sink";
-    call.args = args;
-    call.arg_count = 2;
-
-    const char *base = "{\"line\":7}";
-    memset(props, 0x7f, CAP); /* a sentinel the formatter never writes */
-    memcpy(props, base, strlen(base) + 1);
-    cbm_pipeline_calls_append_args_for_tests(props, CAP, &call);
-
-    /* The short argument is kept; the overlong one ends the array cleanly. */
-    const char *expected = "{\"line\":7,\"args\":[{\"i\":0,\"e\":\"x\"}]}";
-    size_t expected_len = strlen(expected);
-    if (strncmp(props, expected, expected_len + 1) != 0) {
-        printf("    props: %.80s\n    expected: %s\n", props, expected);
-        return 1;
+/* Index `repo` and return the edges of all references with their properties. */
+static char *index_reference_edges(const char *repo, const char *db, bool *repaired) {
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    int rc = p ? cbm_pipeline_run(p) : -1;
+    cbm_pipeline_free(p);
+    *repaired = cbm_pipeline_incremental_test_last_route() == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
+    cbm_store_t *store = rc == 0 ? cbm_store_open_path_query(db) : NULL;
+    char *edges = NULL;
+    sqlite3_stmt *stmt = NULL;
+    if (store &&
+        sqlite3_prepare_v2(
+            cbm_store_get_db(store),
+            "SELECT group_concat(row, char(10)) FROM (SELECT e.type || ' ' || s.name"
+            " || ' ' || t.label || ' ' || t.name || ' ' || e.properties AS row FROM edges e"
+            " JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id"
+            " WHERE e.type IN ('CALLS', 'CONFIGURES', 'USAGE') ORDER BY 1)",
+            -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0)) {
+        edges = strdup((const char *)sqlite3_column_text(stmt, 0));
     }
-    for (size_t i = expected_len + 1; i < CAP; i++) {
-        if ((unsigned char)props[i] != 0x7f) {
-            printf("    byte %zu past the terminator was written\n", i);
-            return 1;
-        }
-    }
-    return 0;
+    sqlite3_finalize(stmt);
+    cbm_store_close(store);
+    return edges;
 }
 
-TEST(pipeline_calls_args_overlong_argument_stops_cleanly) {
-#if defined(_WIN32)
-    ASSERT_EQ(calls_args_overlong_probe(), 0);
-#else
-    /* A forked child, so a copy that runs past the local surfaces as the
-     * child's killing signal (the sanitizer build aborts on it) rather than
-     * taking the runner down. */
-    fflush(NULL);
-    pid_t pid = fork();
-    ASSERT_TRUE(pid >= 0);
-    if (pid == 0) {
-        int rc = calls_args_overlong_probe();
-        fflush(NULL);
-        _exit(rc);
+/* A repair takes the parallel pass. A full build of fewer than 50 files takes
+ * the sequential one, which wrote the arguments in another form. The type
+ * `config` in tx.go and the folder tx/config have one qualified name: only a
+ * full build linked the package `config` in app.go to that folder. */
+TEST(pipeline_repair_writes_references_like_a_full_build) {
+    char long_text[151];
+    memset(long_text, 'x', sizeof(long_text) - 1);
+    long_text[sizeof(long_text) - 1] = '\0';
+    char source[1024];
+    snprintf(source, sizeof(source),
+             "from tools import get_env, shout\n\n\ndef greet():\n"
+             "    return shout(get_env(\"NAME\"), times=2)\n\n\ndef cut():\n"
+             "    return shout(\"%s\",\n                 [1,\n                  2])\n",
+             long_text);
+    static const int pads[] = {0, 60};
+    for (size_t i = 0; i < sizeof(pads) / sizeof(pads[0]); i++) {
+        char *repo = th_mktempdir("cbm-references");
+        ASSERT_NOT_NULL(repo);
+        th_write_file(TH_PATH(repo, "tools.py"), "def get_env(name):\n    return name\n\n\n"
+                                                 "def shout(text, times):\n    return text\n");
+        th_write_file(TH_PATH(repo, "greet.py"), source);
+        static const char app[] =
+            "package app\n\nimport \"example.com/shop/server/config\"\n\ntype App struct{}\n\n"
+            "func (a *App) RegisterRoutes(c config.APIConfig) bool { return c.Swagger }\n";
+        th_write_file(TH_PATH(repo, "go.mod"), "module example.com/shop\n\ngo 1.22\n");
+        th_write_file(TH_PATH(repo, "tx/tx.go"),
+                      "package tx\n\ntype config struct{ limit int }\n\n"
+                      "func New() int { return config{limit: 5}.limit }\n");
+        th_write_file(TH_PATH(repo, "tx/config/setup.go"),
+                      "package setup\n\nfunc Load() int { return 1 }\n");
+        th_write_file(TH_PATH(repo, "server/config/config.go"),
+                      "package config\n\ntype APIConfig struct{ Swagger bool }\n");
+        th_write_file(TH_PATH(repo, "app/app.go"), app);
+        for (int n = 0; n < pads[i]; n++) {
+            char name[64];
+            snprintf(name, sizeof(name), "pad/p%d.py", n);
+            th_write_file(TH_PATH(repo, name), "VALUE = 1\n");
+        }
+        char db[2][1024];
+        snprintf(db[0], sizeof(db[0]), "%s.repaired.db", repo);
+        snprintf(db[1], sizeof(db[1]), "%s.full.db", repo);
+        bool repaired = false;
+        char *first = index_reference_edges(repo, db[0], &repaired);
+        char edited[1100];
+        snprintf(edited, sizeof(edited), "%s# edited\n", source);
+        th_write_file(TH_PATH(repo, "greet.py"), edited);
+        snprintf(edited, sizeof(edited), "%s// edited\n", app);
+        th_write_file(TH_PATH(repo, "app/app.go"), edited);
+        char *after = index_reference_edges(repo, db[0], &repaired);
+        ASSERT_TRUE(repaired);
+        char *full = index_reference_edges(repo, db[1], &repaired);
+        ASSERT_FALSE(repaired);
+        if (!first || !after || !full || strcmp(after, full) != 0 || strcmp(first, full) != 0) {
+            printf("  %d more files\n--- first\n%s\n--- repaired\n%s\n--- full\n%s\n", pads[i],
+                   first ? first : "", after ? after : "", full ? full : "");
+            FAIL("the edges differ");
+        }
+        ASSERT_NOT_NULL(strstr(full, "CONFIGURES greet Function get_env "));
+        ASSERT_NOT_NULL(strstr(full, "\"e\":\"get_env('NAME')\""));
+        ASSERT_NOT_NULL(strstr(full, "\"k\":\"times\""));
+        ASSERT_NOT_NULL(strstr(full, "xxx"));
+        ASSERT_NOT_NULL(strstr(full, "USAGE RegisterRoutes "));
+        ASSERT_NULL(strstr(full, " Folder "));
+        free(first);
+        free(after);
+        free(full);
+        for (int d = 0; d < 2; d++) {
+            (void)cbm_remove_db_sidecars(db[d]);
+            (void)remove(db[d]);
+        }
+        th_cleanup(repo);
     }
-    int status = 0;
-    (void)waitpid(pid, &status, 0);
-    if (WIFSIGNALED(status)) {
-        char m[96];
-        snprintf(m, sizeof(m), "formatter killed by signal %d: a copy ran past its local buffer",
-                 WTERMSIG(status));
-        FAIL(m);
-    }
-    ASSERT_TRUE(WIFEXITED(status));
-    ASSERT_EQ(WEXITSTATUS(status), 0);
-#endif
     PASS();
 }
 
@@ -44673,6 +45073,7 @@ SUITE(pipeline) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     RUN_TEST(pipeline_publishes_parse_timeout_coverage);
 #endif
+    RUN_TEST(pipeline_repair_writes_references_like_a_full_build);
     RUN_TEST(pipeline_inc_c_family_fragments);
     RUN_TEST(pipeline_python_module_callers_sequential);
     RUN_TEST(pipeline_python_module_callers_parallel);
@@ -44834,7 +45235,11 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
+    RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
+    RUN_TEST(pipeline_kotlin_types_of_other_files);
+    RUN_TEST(pipeline_kotlin_surface_has_type_names);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_kotlin_stores_constructor_parameters);
@@ -45250,7 +45655,6 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_cpp_static_factory_unique_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_static_factory_shared_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_unresolvable_receiver_stays_unbound_issue1153);
-    RUN_TEST(pipeline_calls_args_overlong_argument_stops_cleanly);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the

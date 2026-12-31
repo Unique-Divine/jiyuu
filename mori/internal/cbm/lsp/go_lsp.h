@@ -65,10 +65,18 @@ typedef struct {
     bool is_nested;
     int min_args;
     int max_args;
-    /* C# types with parents only, as in CBMDefinition. */
+    /* C# types with parents, as in CBMDefinition. Kotlin: the packages of the file's
+     * star imports, separated by '|', when a type here has no full name. A type with a
+     * full name starts with '.' in a stored Kotlin definition. */
     const char *usings;
+    /* Kotlin only, as in CBMDefinition. */
+    const char *lambda_receiver;
+    const char *lambda_it;
     /* Kotlin secondary constructors only: "|"-separated parameter names. */
     const char *parameter_names;
+    /* The file from the root of the project. Not stored with the definition: whoever
+     * collects or loads definitions sets it. */
+    const char *file_path;
 } CBMLSPDef;
 
 // Parse source, build registry from defs + stdlib, run LSP.

@@ -54,7 +54,9 @@ async def serve_mcp(state: State, app: FastMCP, *, stop: asyncio.Event | None = 
                     log_level="warning",
                     proxy_headers=False,
                     server_header=False,
-                    timeout_graceful_shutdown=10,
+                    # Bridges hold their connections open, so this always runs
+                    # out. systemd may allow only two seconds in total.
+                    timeout_graceful_shutdown=1,
                 )
             )
 

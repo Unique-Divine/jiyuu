@@ -64,6 +64,7 @@ from telegram_mcp.session_store import (
     valid_name,
 )
 from telegram_mcp.client_identity import client_identity_kwargs
+from telegram_mcp.connection import TelegramConnectionError, format_connection_error
 from telegram_mcp.request_policy import (
     CLIENT_FLOOD_SLEEP_THRESHOLD,
     PolicyTelegramClient,
@@ -358,7 +359,9 @@ def _build_proxy_for_label(label: str) -> tuple[Optional[Any], Optional[Any]]:
     return proxy, None
 
 
-def _build_client(session: Any, label: str, profile: Profile | None = None) -> TelegramClient:
+def _build_client(
+    session: Any, label: str, profile: Profile | None = None
+) -> PolicyTelegramClient:
     """Construct a ``TelegramClient`` honoring per-label proxy configuration."""
     proxy, connection = _build_proxy_for_label(label)
     kwargs: dict[str, Any] = {}
@@ -375,7 +378,7 @@ def _build_client(session: Any, label: str, profile: Profile | None = None) -> T
     return PolicyTelegramClient(session, api_id, api_hash, **kwargs)
 
 
-def _discover_accounts() -> dict[str, TelegramClient]:
+def _discover_accounts() -> dict[str, PolicyTelegramClient]:
     """Scan env vars to build account label -> TelegramClient mapping.
 
     Detection rules:
@@ -392,7 +395,7 @@ def _discover_accounts() -> dict[str, TelegramClient]:
             for name, profile in STORED_PROFILES.items()
         }
 
-    accounts: dict[str, TelegramClient] = {}
+    accounts: dict[str, PolicyTelegramClient] = {}
 
     prefix_str = "TELEGRAM_SESSION_STRING_"
     prefix_name = "TELEGRAM_SESSION_NAME_"
@@ -425,7 +428,7 @@ def _discover_accounts() -> dict[str, TelegramClient]:
     return accounts
 
 
-clients: dict[str, TelegramClient] = _discover_accounts()
+clients: dict[str, PolicyTelegramClient] = _discover_accounts()
 
 
 def get_client(account: str | None = None) -> TelegramClient:
@@ -525,102 +528,27 @@ def with_account(readonly=False, json_results=False):
     return decorator
 
 
-_last_conn_verified: dict[int, float] = {}
-_CONN_VERIFY_INTERVAL: float = 30.0  # seconds between live pings
 _PROFILE_READ_TIMEOUT: float = 10.0
 
 
-class ConnectionClient(Protocol):
-    def is_connected(self) -> bool: ...
+async def ensure_connected(cl: TelegramClient | None = None) -> None:
+    """Wait until the client's connection owner says Telegram is answering.
 
-    def disconnect(self) -> Awaitable[None]: ...
-
-    async def connect(self) -> None: ...
-
-    async def is_user_authorized(self) -> bool: ...
-
-    def __call__(self, request: functions.help.GetNearestDcRequest, /) -> Awaitable[object]: ...
-
-
-class ProfileClient(ConnectionClient, Protocol):
-    async def get_me(self) -> object: ...
-
-
-async def _force_reconnect(cl: ConnectionClient):
-    """Force disconnect + reconnect regardless of is_connected() state."""
-    reconnect_logger = logging.getLogger("telegram_mcp")
-    reconnect_logger.warning("Forcing reconnect...")
-    try:
-        await asyncio.wait_for(cl.disconnect(), timeout=3.0)
-    except Exception:
-        pass
-    await asyncio.wait_for(cl.connect(), timeout=10.0)
-    if not await asyncio.wait_for(cl.is_user_authorized(), timeout=5.0):
-        raise RuntimeError(
-            "Telegram session is not authorized. Interactive login is disabled for MCP; "
-            "regenerate the session outside the server and reconnect the MCP client."
-        )
-    _last_conn_verified[id(cl)] = time.time()
-    reconnect_logger.warning("Forced reconnect successful")
-
-
-async def ensure_connected(cl: ConnectionClient | None = None):
-    """Verify Telegram connection is alive, reconnect if needed.
-
-    is_connected() can return True when the underlying TCP socket is dead.
-    We periodically send a lightweight request to verify the connection
-    actually works, and force-reconnect on any failure.
-
-    Accepts an explicit client; falls back to the default single-account
-    client when called without one.
+    Every request waits for the same owner, so this only makes a tool fail
+    before it does other work. See ``telegram_mcp.connection``.
     """
     if cl is None:
         cl = get_client()
-
-    key = id(cl)
-
-    if not cl.is_connected():
-        await _force_reconnect(cl)
-        return
-
-    # Skip verification if recently confirmed alive
-    now = time.time()
-    if now - _last_conn_verified.get(key, 0.0) < _CONN_VERIFY_INTERVAL:
-        return
-
-    # Verify with a lightweight Telegram API call. Raise waits instead of
-    # sleeping, or a short wait would hit the 5 s bound and force a reconnect.
-    try:
-        with raise_flood_waits():
-            await asyncio.wait_for(
-                cl(functions.help.GetNearestDcRequest()),
-                timeout=5.0,
-            )
-        _last_conn_verified[key] = now
-    except Exception as exc:
-        # A wait reply proves the connection works. Neither reconnect nor
-        # fail the tool that only needed a live connection.
-        if is_wait_error(exc):
-            _last_conn_verified[key] = now
-            return
-        await _force_reconnect(cl)
+    owner = getattr(cl, "owner", None)
+    if owner is not None:
+        await owner.ready()
 
 
-async def read_account_profile(cl: ProfileClient) -> User:
-    """Recover a stale connection once and bound this read-only profile lookup.
-
-    A flood wait raises instead of sleeping inside the timeout, and reaches
-    the caller without a reconnect.
-    """
+async def read_account_profile(cl: TelegramClient) -> User:
+    """Read the logged-in profile within a time limit. A flood wait raises."""
     await ensure_connected(cl)
-    try:
-        with raise_flood_waits():
-            me = await asyncio.wait_for(cl.get_me(), timeout=_PROFILE_READ_TIMEOUT)
-    except (ConnectionError, OSError, asyncio.TimeoutError):
-        await _force_reconnect(cl)
-        with raise_flood_waits():
-            me = await asyncio.wait_for(cl.get_me(), timeout=_PROFILE_READ_TIMEOUT)
-
+    with raise_flood_waits():
+        me = await asyncio.wait_for(cl.get_me(), timeout=_PROFILE_READ_TIMEOUT)
     if not isinstance(me, User):
         raise ValidationError("Telegram returned no authorized user profile.")
     return me
@@ -740,6 +668,9 @@ def log_and_format_error(
     if isinstance(error, (RequestLimited, RequestTimedOut)):
         logger.warning(f"{function_name}: {error}")
         return format_request_error(error)
+    if isinstance(error, TelegramConnectionError):
+        logger.warning(f"{function_name}: {error}")
+        return format_connection_error(error)
     if is_wait_error(error):
         try:
             limit = limit_from_error(
@@ -932,7 +863,7 @@ async def _warm_dialogs_for_lookup(client) -> Optional[RequestLimited]:
 
 
 async def resolve_entity(identifier: Union[int, str], client=None) -> Any:
-    """Resolve entity with automatic cache warming, marked-ID fallback, and reconnect.
+    """Resolve entity with automatic cache warming and marked-ID fallback.
 
     StringSession has no persistent entity cache. If get_entity() fails
     because the cache is cold (ValueError on PeerUser lookup for group IDs),
@@ -940,8 +871,6 @@ async def resolve_entity(identifier: Union[int, str], client=None) -> Any:
 
     If the value is a bare positive channel/chat ID, try Telethon's marked
     channel/chat ID variants before raising.
-
-    On ConnectionError, reconnects and retries once.
     """
     if client is None:
         client = get_client()
@@ -949,26 +878,14 @@ async def resolve_entity(identifier: Union[int, str], client=None) -> Any:
     last_error = None
     limited: Optional[RequestLimited] = None
     try:
+        return await client.get_entity(identifier)
+    except ValueError as error:
+        last_error = error
+        limited = await _warm_dialogs_for_lookup(client)
         try:
             return await client.get_entity(identifier)
         except ValueError as error:
             last_error = error
-            limited = await _warm_dialogs_for_lookup(client) or limited
-            try:
-                return await client.get_entity(identifier)
-            except ValueError as error:
-                last_error = error
-    except ConnectionError:
-        await ensure_connected(client)
-        try:
-            return await client.get_entity(identifier)
-        except ValueError as error:
-            last_error = error
-            limited = await _warm_dialogs_for_lookup(client) or limited
-            try:
-                return await client.get_entity(identifier)
-            except ValueError as error:
-                last_error = error
 
     for candidate in _marked_id_candidates(identifier):
         try:
@@ -989,7 +906,7 @@ async def resolve_entity(identifier: Union[int, str], client=None) -> Any:
 async def resolve_input_entity(identifier: Union[int, str], client=None) -> Any:
     """Like resolve_entity() but returns an InputPeer.
 
-    Uses the same cache warming, marked-ID fallback, and reconnect behavior.
+    Uses the same cache warming and marked-ID fallback.
     """
     if client is None:
         client = get_client()
@@ -997,26 +914,14 @@ async def resolve_input_entity(identifier: Union[int, str], client=None) -> Any:
     last_error = None
     limited: Optional[RequestLimited] = None
     try:
+        return await client.get_input_entity(identifier)
+    except ValueError as error:
+        last_error = error
+        limited = await _warm_dialogs_for_lookup(client)
         try:
             return await client.get_input_entity(identifier)
         except ValueError as error:
             last_error = error
-            limited = await _warm_dialogs_for_lookup(client) or limited
-            try:
-                return await client.get_input_entity(identifier)
-            except ValueError as error:
-                last_error = error
-    except ConnectionError:
-        await ensure_connected(client)
-        try:
-            return await client.get_input_entity(identifier)
-        except ValueError as error:
-            last_error = error
-            limited = await _warm_dialogs_for_lookup(client) or limited
-            try:
-                return await client.get_input_entity(identifier)
-            except ValueError as error:
-                last_error = error
 
     for candidate in _marked_id_candidates(identifier):
         try:

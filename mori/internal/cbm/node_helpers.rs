@@ -32,6 +32,26 @@ pub unsafe extern "C" fn cbm_node_text(
     }
 }
 
+/// The children in order. A lookup by index counts from the first child, so
+/// it is quadratic over a wide node, such as the flat error node of a file that
+/// does not parse. A cursor is not, but it allocates.
+///
+/// # Safety
+/// Keep the node's tree alive through the last use of the iterator and its nodes.
+unsafe fn each_child(node: RawNode) -> impl Iterator<Item = RawNode> {
+    const WIDE: u32 = 64;
+    // SAFETY: The caller provides the live tree.
+    unsafe {
+        let wide = node.child_count() > WIDE;
+        let by_cursor = wide.then(|| node.children());
+        let by_index = (!wide).then(|| node.indexed_children());
+        by_cursor
+            .into_iter()
+            .flatten()
+            .chain(by_index.into_iter().flatten())
+    }
+}
+
 /// # Safety
 /// `parent` points to a live node, `kind` is a C string, and `out` points
 /// to writable node storage.
@@ -44,8 +64,7 @@ pub unsafe extern "C" fn cbm_rust_find_child_by_kind(
     // SAFETY: The caller supplies the live node, the kind, and output storage.
     unsafe {
         let kind = CStr::from_ptr(kind);
-        let child = (*parent)
-            .indexed_children()
+        let child = each_child(*parent)
             .find(|child| child.is(kind))
             .unwrap_or(RawNode::NULL);
         out.write(child);
@@ -69,8 +88,7 @@ pub unsafe extern "C" fn cbm_find_children_by_kind(
     // SAFETY: The caller supplies the live node, kind, and output capacity.
     unsafe {
         let kind = CStr::from_ptr(kind);
-        for child in parent
-            .indexed_children()
+        for child in each_child(parent)
             .filter(|child| child.is(kind))
             .take(max as usize)
         {
