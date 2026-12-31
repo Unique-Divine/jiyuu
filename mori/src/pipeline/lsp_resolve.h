@@ -648,6 +648,23 @@ static inline bool cbm_pipeline_java_external_target(CBMLanguage lang, const CBM
            strchr(lsp->callee_qn, '.') != NULL;
 }
 
+/* A call that the LSP placed on a JVM library, from Java or from Kotlin
+ * (`check(ok)` -> `kotlin.check`). Without an exact node it gets no edge: a
+ * project function with the same last name is not its target. Kotlin nodes are
+ * named by path, so in a project that declares the package itself (the Kotlin
+ * library) the last name is the only join. A call that needs the LSP answer
+ * stays exact there too. */
+static inline bool cbm_pipeline_jvm_external_target(CBMLanguage lang, const CBMCall *call,
+                                                    const CBMResolvedCall *lsp,
+                                                    const CBMHashTable *declared_packages) {
+    if (cbm_pipeline_java_external_target(lang, lsp)) {
+        return true;
+    }
+    return lsp && cbm_pipeline_kotlin_external_target(lang, lsp->callee_qn) &&
+           (call->requires_lsp_resolution ||
+            !cbm_registry_names_declared_package(declared_packages, lsp->callee_qn));
+}
+
 /* Rust (#2053): true when the Rust LSP positively resolved a call to a
  * registered symbol that lives OUTSIDE the project — a std/core/alloc seed
  * method (`root.join()` on `root: &Path` -> std.path.Path.join) or a seeded

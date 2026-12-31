@@ -1277,7 +1277,7 @@ static const cbm_gbuf_node_t *calls_field_target(cbm_pipeline_ctx_t *ctx, const 
 }
 
 static bool calls_emit_lsp_target(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
-                                  const CBMResolvedCall *lsp, bool allow_tail, bool java_external,
+                                  const CBMResolvedCall *lsp, bool allow_tail, bool jvm_external,
                                   CBMLanguage lang, const CBMImportArray *imports,
                                   const cbm_gbuf_node_t *source_node, const char *module_qn,
                                   const char **imp_keys, const char **imp_vals, int imp_count,
@@ -1285,17 +1285,13 @@ static bool calls_emit_lsp_target(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
     if (!lsp) {
         return false;
     }
-    bool exact_external_target =
-        call->requires_lsp_resolution && cbm_pipeline_kotlin_external_target(lang, lsp->callee_qn);
-    /* A Java call on a JDK/library type binds its exact QN only: no tail
-     * match onto a same-named project method. MUST match pass_parallel.c. */
+    /* A call on a JVM library binds its exact QN only: no tail match onto a
+     * same-named project function. MUST match pass_parallel.c. */
     const cbm_gbuf_node_t *target_node =
-        java_external           ? cbm_pipeline_lsp_target_node_strict(ctx->gbuf, ctx->project_name,
-                                                                      lsp->callee_qn, false)
-        : exact_external_target ? cbm_pipeline_lsp_target_node_strict(ctx->gbuf, ctx->project_name,
-                                                                      lsp->callee_qn, allow_tail)
-                                : cbm_pipeline_lsp_target_node(ctx->gbuf, ctx->project_name,
-                                                               lsp->callee_qn, allow_tail);
+        jvm_external ? cbm_pipeline_lsp_target_node_strict(ctx->gbuf, ctx->project_name,
+                                                           lsp->callee_qn, allow_tail)
+                     : cbm_pipeline_lsp_target_node(ctx->gbuf, ctx->project_name, lsp->callee_qn,
+                                                    allow_tail);
     if (!target_node || source_node->id == target_node->id) {
         return false;
     }
@@ -1323,7 +1319,7 @@ static bool calls_emit_lsp_target(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
     return true;
 }
 
-/* Vendor receivers, Java library receivers and cross-language name guesses
+/* Vendor receivers, JVM library calls and cross-language name guesses
  * cannot bind project calls. Keep the registry policy shared with the
  * parallel resolver. `caller_test`: cbm_pipeline_caller_is_test of the
  * calling definition. */
@@ -1331,10 +1327,10 @@ static cbm_resolution_t calls_registry_resolution(cbm_pipeline_ctx_t *ctx, const
                                                   const char *module_qn, const char **imp_keys,
                                                   const char **imp_vals, int imp_count,
                                                   CBMLanguage lang, bool rust_external,
-                                                  bool php_vendor_call, bool java_external,
+                                                  bool php_vendor_call, bool jvm_external,
                                                   bool caller_test) {
     cbm_resolution_t res = {0};
-    if (!rust_external && !php_vendor_call && !java_external) {
+    if (!rust_external && !php_vendor_call && !jvm_external) {
         /* Python LEGB fallback first (MUST match pass_parallel.c). */
         res = cbm_registry_resolve_call_scoped(ctx->registry, call->callee_name, module_qn,
                                                imp_keys, imp_vals, imp_count, lang,
@@ -1406,11 +1402,11 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
      * Service/route classification below still runs. Mirrors pass_parallel.c. */
     bool php_vendor_call = cbm_pipeline_php_vendor_call(php_vendor, result, call) ||
                            cbm_pipeline_lsp_external_receiver(lsp);
-    /* A Java call on a JDK/library type is never bound to a project method
+    /* A Java or Kotlin call on a library is never bound to a project function
      * found by name (no tail match, no registry guess). MUST match
      * pass_parallel.c. */
-    bool java_external = cbm_pipeline_java_external_target(lang, lsp);
-    if (calls_emit_lsp_target(ctx, call, lsp, allow_tail, java_external, lang, imports, source_node,
+    bool jvm_external = cbm_pipeline_jvm_external_target(lang, call, lsp, cbm_pipeline_get_nsmap());
+    if (calls_emit_lsp_target(ctx, call, lsp, allow_tail, jvm_external, lang, imports, source_node,
                               module_qn, imp_keys, imp_vals, imp_count, route_mount, evidence)) {
         return SKIP_ONE;
     }
@@ -1510,7 +1506,7 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     cbm_resolution_t res = {0};
     if (swift_candidates >= 0) {
         res = calls_registry_resolution(ctx, call, module_qn, imp_keys, imp_vals, imp_count, lang,
-                                        rust_external, php_vendor_call, java_external,
+                                        rust_external, php_vendor_call, jvm_external,
                                         cbm_pipeline_caller_is_test(source_node, rel, lang));
     }
     /* `p->open(fd)`: the registry does not split a callee on the arrow, and a
