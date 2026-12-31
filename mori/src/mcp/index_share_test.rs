@@ -635,22 +635,51 @@ fn shared_index_can_be_updated_during_a_read() {
     });
 }
 
-/// The shared index matches the folder exactly, so the run after the import
-/// does not write the index again.
+/// Alice loses her index, and the next run takes the shared one.
+fn import_into_an_emptied_cache(team: &Team<'_>, route: &str) {
+    team.forget(&project(&team.alice));
+    let result = team.index(&team.alice, &[]);
+    assert_eq!(result["route"], route);
+    assert_eq!(result["adr_present"], true);
+}
+
+/// After an export that was asked for, the shared index matches the folder
+/// exactly, so the run after the import does not write the index again.
 #[test]
 fn index_imported_into_an_emptied_cache_can_be_updated_during_a_read() {
     shared(None, |team| {
-        team.index(&team.alice, &[]);
-        let database = team.database(&project(&team.alice));
-        for suffix in ["", ".adr.db"] {
-            let mut file = database.clone().into_os_string();
-            file.push(suffix);
-            fs::remove_file(file).unwrap();
-        }
-        let result = team.index(&team.alice, &[]);
-        assert_eq!(result["route"], "unchanged");
-        assert_eq!(result["adr_present"], true);
+        team.index(&team.alice, &[("persistence", json!(true))]);
+        import_into_an_emptied_cache(team, "unchanged");
         update_during_a_read(team, &team.alice);
+    });
+}
+
+/// The commit that adds the shared files is newer than the one they name. A
+/// run without other changes leaves them alone, so the run after the import
+/// repairs the Git data.
+#[test]
+fn shared_index_that_is_one_commit_behind_is_repaired() {
+    shared(None, |team| {
+        let name = project(&team.alice);
+        let files = ["graph.db.zst", "artifact.json"]
+            .map(|file| team.alice.join(".codebase-memory").join(file));
+        let read = || files.each_ref().map(|file| fs::read(file).unwrap());
+        let before = read();
+        team.index(&team.alice, &[]);
+        assert!(read() == before, "the shared files were written");
+        import_into_an_emptied_cache(team, "repair");
+        assert!(read() == before, "the shared files were written");
+        let repaired = team.content(&name);
+        team.forget(&name);
+        fs::remove_file(&files[0]).unwrap();
+        assert_eq!(team.index(&team.alice, &[])["route"], "full");
+        let mut problems = Vec::new();
+        for ((repaired, fresh), sql) in
+            repaired.iter().zip(team.content(&name)).zip(CONTENT)
+        {
+            problems.extend(differences(sql, repaired, &fresh));
+        }
+        assert!(problems.is_empty(), "\n{}", problems.join("\n"));
     });
 }
 

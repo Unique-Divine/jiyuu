@@ -1348,6 +1348,17 @@ TEST(pdf_links_incremental) {
                                                        "func Gone() {}\n");
     ASSERT_EQ(
         dm_step(repo, db, full_db, "missing file added", CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR), 0);
+    /* a word that is known only as a heading of an unchanged document: a
+     * repair does not load headings, and a heading is no reason to keep a row */
+    th_write_file(TH_PATH(repo, "README.md"), "# Shop\n\n## Devnet\n\n## JSON\n");
+    ASSERT_EQ(dm_index(repo, db, NULL), 0);
+    const char *words[2] = {DESIGN_P1,
+                            "It runs on Devnet/Mainnet. The answer uses JSON.stringify."};
+    tp_write_pdf(path, words, 2);
+    ASSERT_EQ(dm_step(repo, db, full_db, "heading words", CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR), 0);
+    ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw IN "
+                           "('Devnet/Mainnet', 'JSON.stringify')"),
+              0);
     th_cleanup(tmp);
     PASS();
 }
