@@ -2812,11 +2812,6 @@ void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_
  * binds RED if that ordering regresses. */
 void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_hook_fn hook,
                                                             void *userdata);
-/* The C code that src/pipeline/replace_generation.rs replaces. */
-bool cbm_pipeline_test_replacement_prepare_c(const char *path, cbm_replacement_prepare_t *prepared,
-                                             bool quarantine_invalid);
-bool cbm_pipeline_test_replacement_rollback_c(const char *path,
-                                              cbm_replacement_prepare_t *prepared);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 

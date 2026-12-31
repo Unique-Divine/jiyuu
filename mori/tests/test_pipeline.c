@@ -14823,105 +14823,125 @@ static bool list_replacement_files(const char *dir_path, char *out, size_t out_s
 }
 
 /* A database that cannot be read moves aside with its sidecars, and comes back
- * whole when publication fails. Both implementations start from the same files
- * and must leave the same files after each step. */
-TEST(pipeline_replacement_files_match_c) {
+ * whole when publication fails. The C code that src/pipeline/replace_generation.rs
+ * replaced gave the listings below, in its last run before it was removed. */
+TEST(pipeline_replacement_leaves_the_files_c_left) {
     /* A name ending in "/" is a directory that holds a file, which neither
      * link() nor the sidecar cleanup can move or remove. */
     static const struct {
         const char *files[REPLACEMENT_FILES];
         bool readable;
-        bool reoccupied;   /* something takes the database path before rollback */
+        bool reoccupied; /* something takes the database path before rollback */
+        bool ready;
         const char *moved; /* the backup when the live database is quarantined */
+        /* The files after each step, for a stage and for the live database. */
+        const char *prepared[2];
+        const char *after[2];
     } cases[] = {
-        {{NULL}, false, false, NULL},
-        {{"g.db"}, false, false, "g.db.corrupt"},
-        {{"g.db"}, false, true, "g.db.corrupt"},
-        {{"g.db", "g.db-wal", "g.db-shm", "g.db-journal"}, false, false, "g.db.corrupt"},
-        {{"g.db", "g.db.corrupt", "g.db.corrupt.1-wal", "g.db.corrupt.2-shm"},
-         false,
-         false,
-         "g.db.corrupt.3"},
-        {{"g.db", "g.db-wal/"}, false, false, NULL},
-        {{"g.db", "g.db-wal", "g.db-shm/"}, false, false, NULL},
-        {{"g.db/"}, false, false, NULL},
-        {{"g.db-wal", "g.db-shm"}, false, false, NULL},
-        {{"g.db-wal/"}, false, false, NULL},
-        {{NULL}, true, false, NULL},
-        {{"g.db-journal/"}, true, false, NULL},
-        {{"g.db.corrupt"}, true, false, NULL},
+        {.files = {NULL}, .ready = true, .prepared = {"", ""}, .after = {"", ""}},
+        {.files = {"g.db"},
+         .ready = true,
+         .moved = "g.db.corrupt",
+         .prepared = {"", "g.db.corrupt=g.db;"},
+         .after = {"", "g.db=g.db;"}},
+        {.files = {"g.db"},
+         .reoccupied = true,
+         .ready = true,
+         .moved = "g.db.corrupt",
+         .prepared = {"", "g.db.corrupt=g.db;"},
+         .after = {"g.db=newer;", "g.db=newer;g.db.corrupt=g.db;"}},
+        {.files = {"g.db", "g.db-wal", "g.db-shm", "g.db-journal"},
+         .ready = true,
+         .moved = "g.db.corrupt",
+         .prepared = {"", "g.db.corrupt=g.db;"},
+         .after = {"", "g.db=g.db;"}},
+        {.files = {"g.db", "g.db.corrupt", "g.db.corrupt.1-wal", "g.db.corrupt.2-shm"},
+         .ready = true,
+         .moved = "g.db.corrupt.3",
+         .prepared = {"g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db."
+                      "corrupt.2-shm=g.db.corrupt.2-shm;",
+                      "g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db."
+                      "corrupt.2-shm=g.db.corrupt.2-shm;g.db.corrupt.3=g.db;"},
+         .after = {"g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db.corrupt.2-"
+                   "shm=g.db.corrupt.2-shm;",
+                   "g.db=g.db;g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db."
+                   "corrupt.2-shm=g.db.corrupt.2-shm;"}},
+        {.files = {"g.db", "g.db-wal/"},
+         .prepared = {"g.db=g.db;g.db-wal=/;", "g.db=g.db;g.db-wal=/;"},
+         .after = {"g.db=g.db;g.db-wal=/;", "g.db=g.db;g.db-wal=/;"}},
+        {.files = {"g.db", "g.db-wal", "g.db-shm/"},
+         .prepared = {"g.db-shm=/;", "g.db=g.db;g.db-shm=/;g.db-wal=g.db-wal;"},
+         .after = {"g.db-shm=/;", "g.db=g.db;g.db-shm=/;g.db-wal=g.db-wal;"}},
+        {.files = {"g.db/"}, .prepared = {"g.db=/;", "g.db=/;"}, .after = {"g.db=/;", "g.db=/;"}},
+        {.files = {"g.db-wal", "g.db-shm"}, .ready = true, .prepared = {"", ""}, .after = {"", ""}},
+        {.files = {"g.db-wal/"},
+         .prepared = {"g.db-wal=/;", "g.db-wal=/;"},
+         .after = {"g.db-wal=/;", "g.db-wal=/;"}},
+        {.files = {NULL},
+         .readable = true,
+         .ready = true,
+         .prepared = {"g.db=#;", "g.db=#;"},
+         .after = {"g.db=#;", "g.db=#;"}},
+        {.files = {"g.db-journal/"},
+         .readable = true,
+         .prepared = {"g.db=#;g.db-journal=/;", "g.db=#;g.db-journal=/;"},
+         .after = {"g.db=#;g.db-journal=/;", "g.db=#;g.db-journal=/;"}},
+        {.files = {"g.db.corrupt"},
+         .readable = true,
+         .ready = true,
+         .prepared = {"g.db=#;g.db.corrupt=g.db.corrupt;", "g.db=#;g.db.corrupt=g.db.corrupt;"},
+         .after = {"g.db=#;g.db.corrupt=g.db.corrupt;", "g.db=#;g.db.corrupt=g.db.corrupt;"}},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "%s/cbm_replacement_XXXXXX", cbm_tmpdir());
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
-    int moved = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         for (int live = 0; live < 2; live++) {
-            char listing[2][2][REPLACEMENT_LISTING];
-            char backup[2][64];
-            bool ready[2];
-            bool restored[2];
-            bool quarantined[2];
-            bool pending[2];
-            for (int c = 0; c < 2; c++) {
-                char dir[320];
-                char db_path[400];
-                snprintf(dir, sizeof(dir), "%s/%zu-%d-%d", tmp, i, live, c);
-                snprintf(db_path, sizeof(db_path), "%s/g.db", dir);
-                ASSERT_EQ(th_mkdir_p(dir), 0);
-                if (cases[i].readable) {
-                    cbm_store_t *store = cbm_store_open_path(db_path);
-                    ASSERT_NOT_NULL(store);
-                    cbm_store_close(store);
-                }
-                for (int f = 0; f < REPLACEMENT_FILES && cases[i].files[f]; f++) {
-                    const char *name = cases[i].files[f];
-                    char path[512];
-                    snprintf(path, sizeof(path), "%s/%s%s", dir, name,
-                             name[strlen(name) - 1] == '/' ? "held" : "");
-                    if (name[strlen(name) - 1] == '/') {
-                        char held[512];
-                        snprintf(held, sizeof(held), "%s/%s", dir, name);
-                        ASSERT_EQ(th_mkdir_p(held), 0);
-                    }
-                    ASSERT_EQ(th_write_file(path, name), 0);
-                }
-
-                cbm_replacement_prepare_t prepared;
-                memset(&prepared, 0x7f, sizeof(prepared));
-                ready[c] = c ? cbm_pipeline_test_replacement_prepare_c(db_path, &prepared, live)
-                             : cbm_rust_replacement_prepare(db_path, &prepared, live);
-                ASSERT_TRUE(list_replacement_files(dir, listing[c][0], REPLACEMENT_LISTING));
-                quarantined[c] = prepared.quarantined;
-                const char *slash = strrchr(prepared.backup_path, '/');
-                snprintf(backup[c], sizeof(backup[c]), "%s", slash ? slash + 1 : "");
-                if (cases[i].reoccupied) {
-                    ASSERT_EQ(th_write_file(db_path, "newer"), 0);
-                }
-                restored[c] = c ? cbm_pipeline_test_replacement_rollback_c(db_path, &prepared)
-                                : cbm_rust_replacement_rollback(db_path, &prepared);
-                pending[c] = prepared.quarantined;
-                ASSERT_TRUE(list_replacement_files(dir, listing[c][1], REPLACEMENT_LISTING));
+            char dir[320];
+            char db_path[400];
+            char listing[REPLACEMENT_LISTING];
+            snprintf(dir, sizeof(dir), "%s/%zu-%d", tmp, i, live);
+            snprintf(db_path, sizeof(db_path), "%s/g.db", dir);
+            ASSERT_EQ(th_mkdir_p(dir), 0);
+            if (cases[i].readable) {
+                cbm_store_t *store = cbm_store_open_path(db_path);
+                ASSERT_NOT_NULL(store);
+                cbm_store_close(store);
             }
-            ASSERT_EQ(ready[0], ready[1]);
-            ASSERT_EQ(quarantined[0], quarantined[1]);
-            ASSERT_STR_EQ(backup[0], backup[1]);
-            ASSERT_STR_EQ(listing[0][0], listing[1][0]);
-            ASSERT_EQ(restored[0], restored[1]);
-            ASSERT_EQ(pending[0], pending[1]);
-            ASSERT_STR_EQ(listing[0][1], listing[1][1]);
+            for (int f = 0; f < REPLACEMENT_FILES && cases[i].files[f]; f++) {
+                const char *name = cases[i].files[f];
+                char path[512];
+                snprintf(path, sizeof(path), "%s/%s%s", dir, name,
+                         name[strlen(name) - 1] == '/' ? "held" : "");
+                if (name[strlen(name) - 1] == '/') {
+                    char held[512];
+                    snprintf(held, sizeof(held), "%s/%s", dir, name);
+                    ASSERT_EQ(th_mkdir_p(held), 0);
+                }
+                ASSERT_EQ(th_write_file(path, name), 0);
+            }
 
-            fprintf(stderr, "ANSWER %zu %d ready=%d prepared=[%s] restored=[%s]\n", i, live,
-                    ready[1], listing[1][0], listing[1][1]);
-            const char *expected = live && cases[i].moved ? cases[i].moved : "";
-            ASSERT_STR_EQ(backup[0], expected);
-            ASSERT_EQ(quarantined[0], expected[0] != '\0');
-            ASSERT_EQ(restored[0], !(quarantined[0] && cases[i].reoccupied));
-            moved += quarantined[0];
+            cbm_replacement_prepare_t prepared;
+            memset(&prepared, 0x7f, sizeof(prepared));
+            ASSERT_EQ(cbm_rust_replacement_prepare(db_path, &prepared, live), cases[i].ready);
+            const char *moved = live && cases[i].moved ? cases[i].moved : "";
+            const char *slash = strrchr(prepared.backup_path, '/');
+            ASSERT_STR_EQ(slash ? slash + 1 : "", moved);
+            ASSERT_EQ(prepared.quarantined, moved[0] != '\0');
+            ASSERT_TRUE(list_replacement_files(dir, listing, sizeof(listing)));
+            ASSERT_STR_EQ(listing, cases[i].prepared[live]);
+
+            if (cases[i].reoccupied) {
+                ASSERT_EQ(th_write_file(db_path, "newer"), 0);
+            }
+            bool blocked = moved[0] != '\0' && cases[i].reoccupied;
+            ASSERT_EQ(cbm_rust_replacement_rollback(db_path, &prepared), !blocked);
+            ASSERT_EQ(prepared.quarantined, blocked);
+            ASSERT_TRUE(list_replacement_files(dir, listing, sizeof(listing)));
+            ASSERT_STR_EQ(listing, cases[i].after[live]);
         }
     }
     th_rmtree(tmp);
-    ASSERT_EQ(moved, 4);
     PASS();
 }
 
@@ -42575,7 +42595,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
-    RUN_TEST(pipeline_replacement_files_match_c);
+    RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
 #endif
