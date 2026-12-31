@@ -2207,11 +2207,17 @@ struct cbm_script_span {
     int start;
     int end;
     bool is_function;
+    bool is_script;
     bool is_local; /* inside another one; set by script_spans_sort */
 };
 
 static bool lang_is_script(CBMLanguage lang) {
     return lang == CBM_LANG_JAVASCRIPT || lang == CBM_LANG_TYPESCRIPT || lang == CBM_LANG_TSX;
+}
+
+bool cbm_path_is_script(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return lang_is_script(cbm_language_for_filename(slash ? slash + SKIP_ONE : path));
 }
 
 static void script_span_push(const char *file, int start, int end, void *userdata) {
@@ -2239,7 +2245,8 @@ static void script_span_push(const char *file, int start, int end, void *userdat
                                  .qn = node->qualified_name,
                                  .start = start,
                                  .end = end,
-                                 .is_function = strcmp(node->label, "Function") == 0};
+                                 .is_function = strcmp(node->label, "Function") == 0,
+                                 .is_script = cbm_path_is_script(file)};
 }
 
 void cbm_script_spans_add(cbm_script_spans_t *spans, const cbm_gbuf_t *gbuf,
@@ -2248,10 +2255,16 @@ void cbm_script_spans_add(cbm_script_spans_t *spans, const cbm_gbuf_t *gbuf,
         (strcmp(node->label, "Function") != 0 && strcmp(node->label, "Method") != 0)) {
         return;
     }
-    const char *slash = strrchr(node->file_path, '/');
-    if (lang_is_script(cbm_language_for_filename(slash ? slash + SKIP_ONE : node->file_path))) {
-        spans->node = node;
-        cbm_gbuf_foreach_span(gbuf, node, script_span_push, spans);
+    int first = spans->count;
+    spans->node = node;
+    cbm_gbuf_foreach_span(gbuf, node, script_span_push, spans);
+    for (int i = first; i < spans->count; i++) {
+        if (spans->items[i].is_script) {
+            return;
+        }
+    }
+    while (spans->count > first) {
+        free(spans->items[--spans->count].own_file);
     }
 }
 
@@ -2279,7 +2292,8 @@ static void script_spans_sort(cbm_script_spans_t *spans) {
         if (strcmp(s->file, outer->file) != 0 || s->end > outer->end) {
             outer = s;
         } else {
-            s->is_local = s->is_function && s->start > outer->start && s->start < outer->end;
+            s->is_local =
+                s->is_script && s->is_function && s->start > outer->start && s->start < outer->end;
         }
     }
 }
