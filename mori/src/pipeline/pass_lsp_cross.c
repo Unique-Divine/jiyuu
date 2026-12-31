@@ -3222,44 +3222,79 @@ static void pxc_mark_reexport_targets(const CBMModuleDefIndex *idx, bool *select
     cbm_free(CBM_MEM_CLASS_EXTRACT, queued);
 }
 
-/* A selected class can have a parent in a package that the file does not import. Select
- * those parents with their members, and their parents in turn. */
-static int pxc_mark_parent_defs(const CBMModuleDefIndex *idx, bool *selected,
-                                const CBMLSPDef *all_defs) {
-    int *work = (int *)cbm_alloc(CBM_MEM_CLASS_EXTRACT, (size_t)idx->def_count * sizeof(int));
-    if (!work) {
+/* The selection of cbm_pxc_filter_defs_for_file while it follows the types of its rows. */
+typedef struct {
+    const CBMModuleDefIndex *idx;
+    const CBMLSPDef *all_defs;
+    bool *selected;
+    int *work; /* selected Kotlin rows, each once */
+    int count;
+    int added;
+} pxc_type_walk_t;
+
+/* Select the class with this full name and its members. */
+static void pxc_mark_class(pxc_type_walk_t *walk, const char *name, size_t len) {
+    char qn[CBM_SZ_1K];
+    if (len == 0 || len >= sizeof(qn)) {
+        return;
+    }
+    memcpy(qn, name, len);
+    qn[len] = '\0';
+    const pxc_module_entry_t *e = (const pxc_module_entry_t *)cbm_ht_get(walk->idx->class_ht, qn);
+    for (int j = 0; e && j < e->count; j++) {
+        int di = e->indices[j];
+        if (walk->selected[di]) {
+            continue;
+        }
+        walk->selected[di] = true;
+        walk->added++;
+        if (walk->all_defs[di].lang == CBM_LANG_KOTLIN) {
+            walk->work[walk->count++] = di;
+        }
+    }
+}
+
+/* The file can use a class of a package that it does not import: the type that a selected
+ * function returns or a selected class has as a visible property, and the parents of
+ * every class. The types of the classes found this way are not followed, or one call
+ * chain could load the whole project. */
+static int pxc_mark_type_defs(const CBMModuleDefIndex *idx, bool *selected,
+                              const CBMLSPDef *all_defs) {
+    pxc_type_walk_t walk = {.idx = idx, .all_defs = all_defs, .selected = selected};
+    walk.work = (int *)cbm_alloc(CBM_MEM_CLASS_EXTRACT, (size_t)idx->def_count * sizeof(int));
+    if (!walk.work) {
         return 0;
     }
-    int added = 0;
-    int n = 0;
     for (int i = 0; i < idx->def_count; i++) {
-        if (selected[i] && all_defs[i].lang == CBM_LANG_KOTLIN && all_defs[i].embedded_types) {
-            work[n++] = i;
+        if (selected[i] && all_defs[i].lang == CBM_LANG_KOTLIN) {
+            walk.work[walk.count++] = i;
         }
     }
-    for (int w = 0; w < n; w++) {
-        for (const char *base = all_defs[work[w]].embedded_types; *base;) {
-            char qn[CBM_SZ_1K];
+    int direct = walk.count;
+    for (int w = 0; w < walk.count; w++) {
+        const CBMLSPDef *def = &all_defs[walk.work[w]];
+        for (const char *base = def->embedded_types; base && *base;) {
             size_t len = strcspn(base, "|");
-            snprintf(qn, sizeof(qn), "%.*s", (int)len, base);
-            const pxc_module_entry_t *e =
-                len < sizeof(qn) ? (const pxc_module_entry_t *)cbm_ht_get(idx->class_ht, qn) : NULL;
-            for (int j = 0; e && j < e->count; j++) {
-                int di = e->indices[j];
-                if (selected[di]) {
-                    continue;
-                }
-                selected[di] = true;
-                added++;
-                if (all_defs[di].lang == CBM_LANG_KOTLIN && all_defs[di].embedded_types) {
-                    work[n++] = di;
-                }
-            }
+            pxc_mark_class(&walk, base, len);
             base += len + (base[len] == '|');
         }
+        if (w >= direct) {
+            continue;
+        }
+        if (def->return_types) {
+            pxc_mark_class(&walk, def->return_types, strlen(def->return_types));
+        }
+        for (const char *entry = def->field_defs; entry && *entry;) {
+            size_t len = strcspn(entry, "|");
+            size_t name = strcspn(entry, ":");
+            if (entry[0] != '-' && name < len) {
+                pxc_mark_class(&walk, entry + name + 1, len - name - 1);
+            }
+            entry += len + (entry[len] == '|');
+        }
     }
-    cbm_free(CBM_MEM_CLASS_EXTRACT, work);
-    return added;
+    cbm_free(CBM_MEM_CLASS_EXTRACT, walk.work);
+    return walk.added;
 }
 
 CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef *all_defs,
@@ -3293,7 +3328,7 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
         const char *namespace_key = pxc_namespace_index_key(caller_namespace);
         pxc_module_entry_t *e = (pxc_module_entry_t *)cbm_ht_get(idx->namespace_ht, namespace_key);
         total += pxc_mark_entry_defs(selected, e, all_defs, caller_lang);
-        total += pxc_mark_parent_defs(idx, selected, all_defs);
+        total += pxc_mark_type_defs(idx, selected, all_defs);
     }
     if (caller_lang == CBM_LANG_PYTHON) {
         pxc_mark_reexport_targets(idx, selected, all_defs, &total);
