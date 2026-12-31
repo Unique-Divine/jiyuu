@@ -719,6 +719,32 @@ bool cbm_node_is_test(const cbm_gbuf_node_t *n);
  * verdict of the node that the graph kept. `lang`: the language of its file. */
 void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CBMLanguage lang);
 
+/* The JavaScript and TypeScript functions that lie inside another function or
+ * method of their file. No other file can name them. Their qualified names do
+ * not show it (`file.describe`), so the line ranges decide. */
+typedef struct {
+    struct cbm_script_span *items;
+    int count;
+    int cap;
+    bool failed;
+} cbm_script_spans_t;
+
+/* Collect one definition; other languages and labels are skipped. The strings
+ * are borrowed until cbm_script_locals_finish. */
+void cbm_script_spans_add(cbm_script_spans_t *spans, const char *label, const char *file_path,
+                          const char *qualified_name, int start_line, int end_line);
+
+/* The local ones as a set (key = value = borrowed qualified name), NULL if
+ * memory ran out. Frees the collected spans. */
+CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans);
+
+CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf);
+
+/* Take these functions out of the short-name index, so that no name guess
+ * binds them. The exact map keeps them for their own file. The full index and
+ * the update call it with the complete graph, so both decide alike. */
+void cbm_registry_drop_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
+
 void cbm_pipeline_result_release(CBMFileResult *r, bool loaded);
 
 /* Log the store counters, close and delete the store, drop the latch. */

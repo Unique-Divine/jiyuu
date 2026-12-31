@@ -2060,6 +2060,57 @@ TEST(generated_member_registers_by_qn_only) {
     PASS();
 }
 
+TEST(script_local_function_is_found_in_its_own_file_only) {
+    static const struct {
+        const char *label, *name, *qn, *file;
+        int start, end;
+        CBMLanguage lang;
+        bool guessed;
+    } defs[] = {
+        {"Function", "Card", "p.card.Card", "src/card.tsx", 1, 11, CBM_LANG_TSX, true},
+        {"Function", "describe", "p.card.describe", "src/card.tsx", 2, 4, CBM_LANG_TSX, false},
+        {"Function", "deep", "p.card.deep", "src/card.tsx", 3, 3, CBM_LANG_TSX, false},
+        {"Function", "after", "p.card.after", "src/card.tsx", 12, 13, CBM_LANG_TSX, true},
+        /* A method is reached through its object, also in a local class. */
+        {"Method", "show", "p.card.Box.show", "src/card.tsx", 5, 6, CBM_LANG_TSX, true},
+        {"Method", "run", "p.job.Job.run", "src/job.js", 2, 9, CBM_LANG_JAVASCRIPT, true},
+        {"Function", "done", "p.job.done", "src/job.js", 3, 5, CBM_LANG_JAVASCRIPT, false},
+        /* Another file with the same lines, one line shared by two functions,
+         * and another language. */
+        {"Function", "other", "p.other.other", "src/other.ts", 3, 4, CBM_LANG_TYPESCRIPT, true},
+        {"Function", "left", "p.min.left", "src/min.js", 1, 1, CBM_LANG_JAVASCRIPT, true},
+        {"Function", "right", "p.min.right", "src/min.js", 1, 1, CBM_LANG_JAVASCRIPT, true},
+        {"Function", "outer", "p.a.outer", "src/a.c", 1, 9, CBM_LANG_C, true},
+        {"Function", "inner", "p.a.inner", "src/a.c", 2, 3, CBM_LANG_C, true},
+    };
+    enum { DEFS = sizeof(defs) / sizeof(defs[0]) };
+    cbm_registry_t *r = cbm_registry_new();
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", "/repo");
+    for (int i = DEFS - 1; i >= 0; i--) { /* the order must not matter */
+        cbm_registry_add_lang(r, defs[i].name, defs[i].qn, defs[i].label, defs[i].lang, false);
+        ASSERT_GT(cbm_gbuf_upsert_node(graph, defs[i].label, defs[i].name, defs[i].qn, defs[i].file,
+                                       defs[i].start, defs[i].end, "{}"),
+                  0);
+    }
+    cbm_registry_drop_script_locals(r, graph);
+    for (int i = 0; i < DEFS; i++) {
+        const char **qns = NULL;
+        int n = -1;
+        ASSERT_EQ(cbm_registry_find_by_name(r, defs[i].name, &qns, &n), 0);
+        ASSERT_EQ(n, defs[i].guessed ? 1 : 0);
+        ASSERT_TRUE(cbm_registry_exists(r, defs[i].qn));
+    }
+    cbm_resolution_t res = cbm_registry_resolve(r, "describe", "p.test", NULL, NULL, 0);
+    ASSERT_NULL(res.qualified_name);
+    res = cbm_registry_resolve(r, "describe", "p.card", NULL, NULL, 0);
+    ASSERT_STR_EQ(res.qualified_name, "p.card.describe");
+    cbm_registry_drop_script_locals(NULL, graph);
+    cbm_registry_drop_script_locals(r, NULL);
+    cbm_gbuf_free(graph);
+    cbm_registry_free(r);
+    PASS();
+}
+
 TEST(generated_member_mark_on_defs_and_nodes) {
     static const char *const record[] = {"generated", "record", NULL};
     static const char *const later[] = {"source", "openapi", "generated", "lombok", NULL};
@@ -3879,6 +3930,7 @@ SUITE(registry) {
     RUN_TEST(c_member_rule_covers_c_files_and_every_dot_h);
     RUN_TEST(java_call_never_binds_data_member);
     RUN_TEST(generated_member_registers_by_qn_only);
+    RUN_TEST(script_local_function_is_found_in_its_own_file_only);
     RUN_TEST(generated_member_mark_on_defs_and_nodes);
     RUN_TEST(dynamic_suppress_drops_weak_method_matches);
     RUN_TEST(dynamic_suppress_keeps_high_confidence_and_non_methods);

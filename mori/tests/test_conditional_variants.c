@@ -782,6 +782,34 @@ TEST(cv_incremental_variant_partners) {
     PASS();
 }
 
+/* A TypeScript function that moves into another function keeps its qualified
+ * name, but other files can no longer name it. A repair must read them again,
+ * in both directions. */
+TEST(cv_incremental_script_function_scope) {
+    char repo[300];
+    char dbdir[300];
+    static const char open_scope[] = "export function describe(label: string) {\n"
+                                     "  return label;\n}\n\n"
+                                     "export function Card() {\n  return describe('a');\n}\n";
+    static const char nested[] = "export function Card() {\n  function describe(label: string) {\n"
+                                 "    return label;\n  }\n  return describe('a');\n}\n";
+    static const cv_file_t files[] = {
+        {"src/card.ts", open_scope},
+        {"src/card.test.ts", "function check() {\n  describe('card');\n}\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "src/card.ts", nested, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, "cvinc.src.card.Card>cvinc.src.card.describe\n"));
+    ASSERT_NULL(strstr(sig, ".check>"));
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "src/card.ts", open_scope, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".check>cvinc.src.card.describe\n"));
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* C platform files: each variant keeps its own node, calls and variant_key
  * through a repair of either file. */
 TEST(cv_incremental_platform_files) {
@@ -844,5 +872,6 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_c_non_variants_keep_their_nodes);
     RUN_TEST(cv_no_cross_language_name_binding);
     RUN_TEST(cv_incremental_variant_partners);
+    RUN_TEST(cv_incremental_script_function_scope);
     RUN_TEST(cv_incremental_platform_files);
 }

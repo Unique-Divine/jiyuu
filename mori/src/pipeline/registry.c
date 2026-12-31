@@ -2122,6 +2122,113 @@ static void sort_name(const char *key, void *value, void *userdata) {
     free(entries);
 }
 
+struct cbm_script_span {
+    const char *file;
+    const char *qn;
+    int start;
+    int end;
+    bool is_function;
+};
+
+static bool lang_is_script(CBMLanguage lang) {
+    return lang == CBM_LANG_JAVASCRIPT || lang == CBM_LANG_TYPESCRIPT || lang == CBM_LANG_TSX;
+}
+
+void cbm_script_spans_add(cbm_script_spans_t *spans, const char *label, const char *file_path,
+                          const char *qualified_name, int start_line, int end_line) {
+    if (!label || !file_path || !qualified_name || spans->failed) {
+        return;
+    }
+    bool is_function = strcmp(label, "Function") == 0;
+    if (!is_function && strcmp(label, "Method") != 0) {
+        return;
+    }
+    const char *slash = strrchr(file_path, '/');
+    if (!lang_is_script(cbm_language_for_filename(slash ? slash + SKIP_ONE : file_path))) {
+        return;
+    }
+    if (spans->count == spans->cap) {
+        int cap = spans->cap ? spans->cap * PAIR_LEN : CBM_SZ_256;
+        struct cbm_script_span *grown = realloc(spans->items, (size_t)cap * sizeof(*grown));
+        if (!grown) {
+            spans->failed = true;
+            return;
+        }
+        spans->items = grown;
+        spans->cap = cap;
+    }
+    spans->items[spans->count++] =
+        (struct cbm_script_span){file_path, qualified_name, start_line, end_line, is_function};
+}
+
+/* By file, then the outer one first. */
+static int script_span_cmp(const void *a, const void *b) {
+    const struct cbm_script_span *x = a;
+    const struct cbm_script_span *y = b;
+    int c = strcmp(x->file, y->file);
+    if (c == 0) {
+        c = (x->start > y->start) - (x->start < y->start);
+    }
+    return c != 0 ? c : (y->end > x->end) - (y->end < x->end);
+}
+
+CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans) {
+    CBMHashTable *locals = spans->failed ? NULL : cbm_ht_create(CBM_SZ_256);
+    if (locals && spans->count > 0) {
+        qsort(spans->items, (size_t)spans->count, sizeof(*spans->items), script_span_cmp);
+        const struct cbm_script_span *outer = &spans->items[0];
+        for (int i = SKIP_ONE; i < spans->count; i++) {
+            const struct cbm_script_span *s = &spans->items[i];
+            if (strcmp(s->file, outer->file) != 0 || s->end > outer->end) {
+                outer = s;
+            } else if (s->is_function && (s->start > outer->start || s->end < outer->end)) {
+                cbm_ht_set(locals, s->qn, (void *)s->qn);
+            }
+        }
+    }
+    free(spans->items);
+    *spans = (cbm_script_spans_t){0};
+    return locals;
+}
+
+static void script_span_visit(const cbm_gbuf_node_t *node, void *userdata) {
+    cbm_script_spans_add(userdata, node->label, node->file_path, node->qualified_name,
+                         node->start_line, node->end_line);
+}
+
+CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf) {
+    cbm_script_spans_t spans = {0};
+    if (gbuf) {
+        cbm_gbuf_foreach_node(gbuf, script_span_visit, &spans);
+    }
+    return cbm_script_locals_finish(&spans);
+}
+
+static void drop_script_locals(const char *key, void *value, void *userdata) {
+    (void)key;
+    const CBMHashTable *locals = userdata;
+    qn_array_t *arr = value;
+    int kept = 0;
+    for (int i = 0; i < arr->count; i++) {
+        if (lang_is_script(arr->lang[i]) && cbm_ht_has(locals, arr->items[i])) {
+            continue;
+        }
+        arr->items[kept] = arr->items[i];
+        arr->is_test[kept] = arr->is_test[i];
+        arr->lang[kept] = arr->lang[i];
+        kept++;
+    }
+    arr->count = kept;
+}
+
+void cbm_registry_drop_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf) {
+    CBMHashTable *locals = r ? cbm_script_locals_of_gbuf(gbuf) : NULL;
+    if (locals && cbm_ht_count(locals) > 0) {
+        cbm_ht_foreach(r->by_name, drop_script_locals, locals);
+    }
+    cbm_ht_free(locals);
+}
+
 /* Several strategies take the first candidate that fits, or look at the first
  * 256. Files arrive in another order in a repair than in a full build. */
 void cbm_registry_sort_names(cbm_registry_t *r) {
