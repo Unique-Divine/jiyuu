@@ -1,4 +1,9 @@
-use super::{index_host_test::supervised, index_tools_test::Settings, *};
+use super::{
+    code_scope_test::stand_in,
+    index_host_test::{search, supervised},
+    index_tools_test::Settings,
+    *,
+};
 use crate::{
     index_supervision::worker::resources::hooks::cbm_index_supervisor_set_resource_hooks_for_testing as hooks,
     mcp_server::hooks::cbm_mcp_server_set_config,
@@ -10,8 +15,11 @@ unsafe extern "C" {
     fn cbm_log_set_level(level: i32);
     fn cbm_log_set_sink_ex(sink: Option<unsafe extern "C" fn(Text)>, mode: i32);
 }
-fn configured(run: impl FnOnce(&Server, &Settings, &Path, &Path)) {
-    supervised(&[], |cache| {
+fn configured(
+    env: &[(&str, &str)],
+    run: impl FnOnce(&Server, &Settings, &Path, &Path),
+) {
+    supervised(env, |cache| {
         let repo = TempDir::new();
         fs::write(repo.0.join("main.c"), "int main(void) { return 0; }\n")
             .unwrap();
@@ -50,7 +58,7 @@ fn trusted_duration() {
             1101
         }
     }
-    configured(|s, config, _, repo| {
+    configured(&[], |s, config, _, repo| {
         limit(config);
         let mut first = true;
         hooks(Some(clock), None, std::ptr::from_mut(&mut first).cast());
@@ -101,9 +109,21 @@ unsafe extern "C" fn release(line: Text) {
         RELEASED.get_or_init(|| FIFO.get().is_some_and(|f| fs::read(f).is_ok()));
     }
 }
+/// Once the exported index is stored, the export asks Git for the commit. This
+/// waits there until the test reads the pipe.
+const HELD_GIT: &str = r#"#!/bin/sh
+hold="$2/hold"
+if [ -f "$2/.codebase-memory/graph.db.zst" ] && [ -p "$hold" ]; then
+  : > "$hold"
+  rm -f "$hold"
+fi
+exec /usr/bin/git "$@"
+"#;
 #[test]
 fn published() {
-    configured(|s, config, cache, repo| {
+    let bin = TempDir::new();
+    let path_with_git = stand_in(&bin, "git", HELD_GIT);
+    configured(&[("PATH", &path_with_git)], |s, config, cache, repo| {
         let first = inner(
             &s.call("index_repository", json!({"repo_path":repo,"mode":"fast"})),
         );
@@ -117,9 +137,9 @@ fn published() {
         };
         fs::write(repo.join("extra.c"), "int extra(void) { return 1; }\n")
             .unwrap();
-        let dir = repo.join(".codebase-memory");
-        fs::create_dir_all(dir.join("graph.db.zst")).unwrap();
-        let fifo = dir.join("graph.db.zst.tmp");
+        // The description cannot replace a folder, so the export fails.
+        fs::create_dir_all(repo.join(".codebase-memory/artifact.json")).unwrap();
+        let fifo = repo.join("hold");
         // SAFETY: the FIFO path is live. Bound the child if the writer stalls.
         unsafe {
             assert_eq!(libc::mkfifo(path(&fifo).as_ptr(), 0o600), 0);
@@ -146,7 +166,7 @@ fn published() {
         unsafe {
             cbm_log_set_sink_ex(None, 0);
         }
-        assert_ne!(fs::metadata(state.db).unwrap().ino(), state.previous);
+        assert_ne!(fs::metadata(&state.db).unwrap().ino(), state.previous);
         assert!(state.crossed);
         assert_eq!(RELEASED.get(), Some(&true));
         check(
@@ -154,5 +174,13 @@ fn published() {
             &["Index database was published"],
             &["resource_limit_exceeded"],
         );
+        // The stopped export leaves the new index whole, and no half export.
+        let db = rusqlite::Connection::open(&state.db).unwrap();
+        let sound: String = db
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sound, "ok");
+        search(s, first["project"].as_str().unwrap(), "extra");
+        assert!(!repo.join(".codebase-memory/graph.db.zst").exists());
     });
 }
