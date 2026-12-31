@@ -1557,6 +1557,16 @@ static bool go_is_std_single(go_str_t name) {
     return go_word_in(name, std, sizeof(std) / sizeof(std[0]));
 }
 
+bool cbm_go_is_std_path(const char *path) {
+    /* The folders of the library that hold packages, but are none. */
+    static const char *const folders[] = {"archive", "compress", "container", "database",
+                                          "debug",   "go",       "index",     "text"};
+    size_t len = strcspn(path, "/");
+    go_str_t first = {path, len};
+    return go_is_std_single(first) ||
+           (path[len] && go_word_in(first, folders, sizeof(folders) / sizeof(folders[0])));
+}
+
 typedef enum {
     GO_QUAL_NONE = 0, /* names no package: plain text */
     GO_QUAL_SELF,     /* the documented file's own package */

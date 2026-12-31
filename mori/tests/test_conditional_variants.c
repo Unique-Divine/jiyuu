@@ -782,6 +782,72 @@ TEST(cv_incremental_variant_partners) {
     PASS();
 }
 
+/* A TypeScript function that moves into another function keeps its qualified
+ * name, but other files can no longer name it. A repair must read them again,
+ * in both directions. */
+TEST(cv_incremental_script_function_scope) {
+    char repo[300];
+    char dbdir[300];
+    static const char open_scope[] = "function describe(label: string) {\n"
+                                     "  return label;\n}\n\n"
+                                     "function Card() {\n  return describe('a');\n}\n";
+    static const char nested[] = "function Card() {\n  function describe(label: string) {\n"
+                                 "    return label;\n  }\n  return describe('a');\n}\n";
+    static const cv_file_t files[] = {
+        {"src/card.ts", open_scope},
+        {"src/util.ts", "export function helper() {}\n"},
+        /* The import makes `describe` a weak guess: it does not reach card.ts. */
+        {"src/card.test.ts", "import { helper } from './util';\n"
+                             "function check() {\n  helper();\n  describe('card');\n}\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "src/card.ts", nested, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, "cvinc.src.card.Card>cvinc.src.card.describe\n"));
+    ASSERT_NULL(strstr(sig, ".check>cvinc.src.card."));
+    /* Back out: the file gains a name that doc links can mean, so the update
+     * may index in full. Only the result matters here. */
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    ASSERT_TRUE(cv_write(repo, &files[0]) && cv_pipeline(repo, inc_db, NULL) &&
+                cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".check>cvinc.src.card.describe\n"));
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* `price` lies inside the first of two `setup` methods, which share one node.
+ * A repair of another file must still know that it is local. */
+TEST(cv_incremental_script_function_in_repeated_name) {
+    char repo[300];
+    char dbdir[300];
+#define USER(body)                   \
+    "import { pad } from './pad';\n" \
+    "function check() {\n  pad();\n" body "  price('card');\n}\n"
+    static const cv_file_t files[] = {
+        {"src/shop.ts", "export const a = {\n  setup() {\n"
+                        "    function price(label: string) {\n      return label;\n    }\n"
+                        "    return price('a');\n  },\n};\n"
+                        "export const b = {\n  setup() {\n    return 2;\n  },\n};\n"},
+        {"src/pad.ts", "export function pad() {\n  return 0;\n}\n"},
+        {"src/user.ts", USER("")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "src/user.ts", USER("  const k = 1;\n"), sig,
+                                     sizeof(sig)));
+#undef USER
+    ASSERT_NOT_NULL(strstr(sig, ".check>cvinc.src.pad.pad\n"));
+    ASSERT_NOT_NULL(strstr(sig, "cvinc.src.shop.setup>cvinc.src.shop.price\n"));
+    ASSERT_NULL(strstr(sig, ".check>cvinc.src.shop."));
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* C platform files: each variant keeps its own node, calls and variant_key
  * through a repair of either file. */
 TEST(cv_incremental_platform_files) {
@@ -844,5 +910,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_c_non_variants_keep_their_nodes);
     RUN_TEST(cv_no_cross_language_name_binding);
     RUN_TEST(cv_incremental_variant_partners);
+    RUN_TEST(cv_incremental_script_function_scope);
+    RUN_TEST(cv_incremental_script_function_in_repeated_name);
     RUN_TEST(cv_incremental_platform_files);
 }
