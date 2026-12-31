@@ -15741,6 +15741,69 @@ TEST(pipeline_delta_loads_match_c) {
     PASS();
 }
 
+typedef struct {
+    int fault; /* the step that fails, or -1 */
+    int files[3];
+    char trace[16];
+    int count;
+} related_trace_t;
+
+static void related_note(related_trace_t *trace, char what) {
+    if (trace->count < (int)sizeof(trace->trace) - 1) {
+        trace->trace[trace->count++] = what;
+    }
+}
+
+static int related_defines(void *data, int file) {
+    related_trace_t *trace = data;
+    related_note(trace, (char)('0' + file));
+    return trace->files[file];
+}
+
+static int related_step(void *data, cbm_related_step_t step) {
+    related_trace_t *trace = data;
+    related_note(trace, "LRTSEOWD"[step]);
+    return trace->fault == (int)step ? 7 : 0;
+}
+
+/* Every combination of the inputs, with each step failing once. */
+TEST(pipeline_related_steps_match_c) {
+    static const cbm_related_ops_t ops = {.defines = related_defines, .step = related_step};
+    static const int files[][3] = {{0, 0, 0}, {0, 1, 0}, {0, -1, 1}, {1, 0, 0}};
+    int whole_runs = 0;
+    int document_runs = 0;
+    for (size_t f = 0; f < sizeof(files) / sizeof(files[0]); f++) {
+        for (int purged = -1; purged <= 1; purged++) {
+            for (int changed = 0; changed <= 3; changed++) {
+                for (int fast = 0; fast < 2; fast++) {
+                    for (int fault = -1; fault <= CBM_RELATED_DOCUMENTS; fault++) {
+                        related_trace_t trace[2];
+                        bool whole[2];
+                        int rc[2];
+                        for (int side = 0; side < 2; side++) {
+                            trace[side] = (related_trace_t){.fault = fault};
+                            memcpy(trace[side].files, files[f], sizeof(files[f]));
+                            rc[side] = side == 0
+                                           ? cbm_rust_related_steps(&trace[0], &ops, purged,
+                                                                    changed, fast, &whole[0])
+                                           : cbm_pipeline_test_related_steps_c(
+                                                 &trace[1], &ops, purged, changed, fast, &whole[1]);
+                        }
+                        ASSERT_STR_EQ(trace[0].trace, trace[1].trace);
+                        ASSERT_EQ(rc[0], rc[1]);
+                        ASSERT_EQ(whole[0], whole[1]);
+                        whole_runs += strstr(trace[0].trace, "LRTSEOW") != NULL;
+                        document_runs += strstr(trace[0].trace, "LRD") != NULL;
+                    }
+                }
+            }
+        }
+    }
+    ASSERT_GT(whole_runs, 0);
+    ASSERT_GT(document_runs, 0);
+    PASS();
+}
+
 enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
 
 static int compare_names(const void *a, const void *b) {
@@ -44215,6 +44278,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_merge_candidates_matches_c);
     RUN_TEST(pipeline_delta_write_git_matches_c);
     RUN_TEST(pipeline_delta_loads_match_c);
+    RUN_TEST(pipeline_related_steps_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

@@ -1761,6 +1761,9 @@ mod index_route;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/relatedness.rs"]
+mod relatedness;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/replace_generation.rs"]
 mod replace_generation;

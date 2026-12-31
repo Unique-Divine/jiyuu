@@ -2387,6 +2387,31 @@ int cbm_delta_drop_edges_from_label(cbm_store_t *store, const char *project, con
  * properties the Git history pass writes. 0 on success. */
 int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files);
 
+/* The passes that a repair runs again over the staged graph. relatedness.rs
+ * decides which of them run. Keep the values aligned with Step there. */
+typedef enum {
+    CBM_RELATED_LOAD = 0,
+    CBM_RELATED_ROUTES = 1,
+    CBM_RELATED_DECORATOR_TAGS = 2,
+    CBM_RELATED_SIMILARITY = 3,
+    CBM_RELATED_SEMANTIC_EDGES = 4,
+    CBM_RELATED_OVERRIDES = 5,
+    CBM_RELATED_WRITE = 6,
+    CBM_RELATED_DOCUMENTS = 7,
+} cbm_related_step_t;
+typedef struct {
+    /* 1 if a changed file holds a definition, 0 if not, negative on an error. */
+    int (*defines)(void *data, int file);
+    int (*step)(void *data, cbm_related_step_t step);
+} cbm_related_ops_t;
+/* `whole` tells whether the passes ran over the whole graph. */
+int cbm_rust_related_steps(void *data, const cbm_related_ops_t *ops, int purged, int changed,
+                           bool fast, bool *whole);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_related_steps_c(void *data, const cbm_related_ops_t *ops, int purged,
+                                      int changed, bool fast, bool *whole);
+#endif
+
 /* Load the staged graph into `gbuf` for the similarity and semantic passes,
  * and write back the edges and vectors they made. 0 on success. */
 int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
