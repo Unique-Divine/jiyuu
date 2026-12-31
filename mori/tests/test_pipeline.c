@@ -32449,7 +32449,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":5', '\"v\":4'), '\"pv\":true,', '') "
+                           "'\"v\":6', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -32572,6 +32572,90 @@ TEST(pipeline_lua_anonymous_functions) {
     cbm_store_close(s);
     cbm_pipeline_free(p);
     teardown_lang_repo();
+    PASS();
+}
+
+/* What a stored Kotlin definition tells other files: a type with an import by name has its
+ * full name after a '.', and any other type stays as written beside the star imports. */
+TEST(pipeline_kotlin_surface_has_type_names) {
+    const char *files[] = {"Box.kt"};
+    const char *contents[] = {
+        "package app\n"
+        "import pets.Pet\n"
+        "import pets.Cat as C\n"
+        "import far.*\n"
+        "typealias Fill = Pet.() -> Unit\n"
+        "open class Box<T>(private val hid: Pet, val open: Dog, plain: Pet, vararg val many: Pet)"
+        " : Pet(), C.Inner {\n"
+        "    class Dog\n"
+        "    private val own: C = C()\n"
+        "    val bare = 1\n"
+        "    val String.ext: Pet? get() = null\n"
+        "    fun named(block: suspend Pet.(C) -> Unit): C.Inner? = null\n"
+        "    fun nested(block: (Dog) -> Unit) {}\n"
+        "    fun param(block: (T.() -> Unit)?) {}\n"
+        "    fun alias(block: Fill) {}\n"
+        "    fun other(block: Else) {}\n"
+        "}\n"};
+    static const struct {
+        const char *name;
+        const char *key;
+        const char *value; /* NULL: the row has no value */
+    } want[] = {
+        {"Box", "emb", ".pets.Pet|.pets.Cat.Inner"},
+        {"Box", "fd", "-hid:.pets.Pet|open:Dog"},
+        {"Box", "us", "far"},
+        {"own", "ret", ".pets.Cat"},
+        {"bare", "ret", NULL},
+        {"ext", "ret", ".pets.Pet"},
+        {"ext", "ext", "String"},
+        {"named", "ret", ".pets.Cat.Inner?"},
+        {"named", "lr", ".pets.Pet"},
+        {"named", "li", ".pets.Cat"},
+        {"nested", "lr", ""},
+        {"nested", "li", "Dog"},
+        {"param", "lr", "?"},
+        {"param", "li", NULL},
+        {"alias", "lr", ".pets.Pet"},
+        {"other", "lr", NULL},
+    };
+    ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    sqlite3_stmt *stmt = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(raw,
+                                 "SELECT json_extract(d.value, '$.' || ?2), "
+                                 "json_extract(d.value, '$.pv') FROM lsp_surface, "
+                                 "json_each(defs_json, '$.lsp') d "
+                                 "WHERE json_extract(d.value, '$.sn') = ?1",
+                                 -1, &stmt, NULL),
+              SQLITE_OK);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        sqlite3_reset(stmt);
+        sqlite3_bind_text(stmt, 1, want[i].name, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 2, want[i].key, -1, SQLITE_STATIC);
+        bool row = sqlite3_step(stmt) == SQLITE_ROW;
+        const char *got = row ? (const char *)sqlite3_column_text(stmt, 0) : NULL;
+        bool same = got && want[i].value ? strcmp(got, want[i].value) == 0 : got == want[i].value;
+        bool is_private = row && sqlite3_column_int(stmt, 1) != 0;
+        if (!row || !same || is_private != (strcmp(want[i].name, "own") == 0)) {
+            printf("  %s.%s: row %d, value %s, private %d\n", want[i].name, want[i].key, row,
+                   got ? got : "(null)", is_private);
+            wrong++;
+        }
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(raw);
+    teardown_lang_repo();
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
@@ -42771,6 +42855,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
+    RUN_TEST(pipeline_kotlin_surface_has_type_names);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
