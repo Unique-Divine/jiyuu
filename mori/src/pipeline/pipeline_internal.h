@@ -1857,10 +1857,6 @@ typedef struct {
 
 int cbm_rust_finish_live_noop(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_finish_live_noop_c(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops);
-#endif
-
 typedef struct cbm_source_commit cbm_source_commit_t;
 typedef struct {
     int persist_failed;
@@ -1908,8 +1904,38 @@ typedef struct {
     void (*mark)(cbm_stage_write_t *, const char *block);
 } cbm_stage_write_ops_t;
 
-bool cbm_rust_stage_write(cbm_stage_write_t *run, const cbm_stage_write_ops_t *ops,
-                          bool surfaces_in_place, bool doc_candidates_in_place, bool full_build);
+/* The store calls behind full-text search. Each returns a store status. `failed`
+ * runs before `rollback`, which may replace the store error. */
+typedef struct {
+    int (*rebuild)(cbm_stage_write_t *);
+    int (*begin)(cbm_stage_write_t *);
+    int (*refresh)(cbm_stage_write_t *);
+    int (*commit)(cbm_stage_write_t *);
+    void (*rollback)(cbm_stage_write_t *);
+    void (*unavailable)(cbm_stage_write_t *);
+    void (*failed)(cbm_stage_write_t *, const char *phase);
+} cbm_stage_fts_ops_t;
+int cbm_rust_stage_write_fts(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *ops,
+                             bool full_build);
+
+typedef bool (*cbm_stage_doc_links_replace_fn)(cbm_stage_write_t *, const cbm_doc_link_row_t *,
+                                               int count);
+bool cbm_rust_stage_write_doc_links(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows,
+                                    int count, bool layer_failed,
+                                    cbm_stage_doc_links_replace_fn replace);
+
+/* `finalize` takes over the stage file and its lock. `discard` removes both. */
+typedef struct {
+    bool (*open)(cbm_stage_write_t *);
+    cbm_stage_write_ops_t write;
+    void (*close)(cbm_stage_write_t *);
+    bool (*cancelled)(cbm_stage_write_t *);
+    int (*finalize)(cbm_stage_write_t *);
+    void (*discard)(cbm_stage_write_t *);
+} cbm_stage_publish_ops_t;
+int cbm_rust_stage_publish(cbm_stage_write_t *run, const cbm_stage_publish_ops_t *ops,
+                           bool surfaces_in_place, bool doc_candidates_in_place, bool full_build,
+                           int abort_preserve_db, int persist_failed);
 
 /* The store is closed before finalization. Preparing the destination may
  * quarantine the old generation, so late cancellation and rename failure
@@ -1947,6 +1973,31 @@ typedef bool (*cbm_index_exact_fn)(void *proof);
 typedef cbm_index_plan_result_t (*cbm_index_plan_fn)(void *proof);
 typedef int (*cbm_index_route_action_fn)(void *proof);
 /* C lends each proof and its callbacks for a synchronous Rust decision. */
+typedef struct cbm_live_generation cbm_live_generation_t;
+typedef struct {
+    int current_format;
+    bool (*exists)(cbm_live_generation_t *);
+    bool (*open)(cbm_live_generation_t *);
+    bool (*intact)(cbm_live_generation_t *);
+    int (*format)(cbm_live_generation_t *);
+    bool (*exact)(cbm_live_generation_t *);
+    void (*close)(cbm_live_generation_t *);
+} cbm_live_generation_ops_t;
+/* Whether the live database already answers this run. Any doubt is false. */
+bool cbm_rust_live_generation_current(cbm_live_generation_t *live,
+                                      const cbm_live_generation_ops_t *ops);
+
+typedef struct cbm_staged_generation cbm_staged_generation_t;
+typedef struct {
+    bool (*copy)(cbm_staged_generation_t *);
+    bool (*exists)(cbm_staged_generation_t *);
+    bool (*intact)(cbm_staged_generation_t *);
+    void (*full)(cbm_staged_generation_t *, const char *reason, bool warn);
+} cbm_staged_open_ops_t;
+/* Whether the staged copy can be repaired. `full` gets a static reason. */
+bool cbm_rust_staged_generation_open(cbm_staged_generation_t *stage,
+                                     const cbm_staged_open_ops_t *ops, bool final_existed);
+
 int cbm_rust_index_live_route(void *proof, bool live_pending, cbm_index_exact_fn exact,
                               cbm_index_route_action_fn noop, cbm_index_route_action_fn staged);
 cbm_index_route_t cbm_rust_index_staged_route(void *proof, bool force_full_on_mismatch,
@@ -2535,8 +2586,6 @@ int cbm_rust_staged_full_build(cbm_staged_run_t *run, bool frozen,
                                const cbm_staged_full_build_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_staged_full_build_c(cbm_staged_run_t *run, bool frozen,
-                                          const cbm_staged_full_build_ops_t *ops);
 /* Records the fault through fired when it runs. NULL disarms the fault. */
 void cbm_pipeline_test_fail_frozen_registry_once(bool *fired);
 #endif
@@ -2747,16 +2796,25 @@ void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_
  * binds RED if that ordering regresses. */
 void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_hook_fn hook,
                                                             void *userdata);
+/* The C routing code that src/pipeline/existing_generation.rs replaces. */
+bool cbm_pipeline_test_live_generation_current_c(cbm_live_generation_t *live,
+                                                 const cbm_live_generation_ops_t *ops);
+bool cbm_pipeline_test_staged_generation_open_c(cbm_staged_generation_t *stage,
+                                                const cbm_staged_open_ops_t *ops,
+                                                bool final_existed);
+/* The C stage writing code that src/pipeline/stage_publish.rs replaces. */
+int cbm_pipeline_test_stage_write_fts_c(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *ops,
+                                        bool full_build);
+bool cbm_pipeline_test_stage_write_doc_links_c(cbm_stage_write_t *run,
+                                               const cbm_doc_link_row_t *doc_rows, int n,
+                                               bool layer_failed,
+                                               cbm_stage_doc_links_replace_fn replace);
+int cbm_pipeline_test_stage_publish_c(cbm_stage_write_t *run, const cbm_stage_publish_ops_t *ops,
+                                      bool ok);
 bool cbm_pipeline_test_replacement_prepare_c(const char *path, cbm_replacement_prepare_t *prepared,
                                              bool quarantine_invalid);
 bool cbm_pipeline_test_replacement_rollback_c(const char *path,
                                               cbm_replacement_prepare_t *prepared);
-/* The C stage file code that src/pipeline/stage_files.rs replaces. Each side
- * keeps its own table of held locks. */
-size_t cbm_pipeline_test_stage_root_length_c(const char *path);
-char *cbm_pipeline_test_stage_create_c(const char *final_path);
-int cbm_pipeline_test_stage_discard_c(const char *stage_path);
-void cbm_pipeline_test_stage_sweep_c(const char *final_path);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 
