@@ -2412,6 +2412,21 @@ int cbm_pipeline_test_related_steps_c(void *data, const cbm_related_ops_t *ops, 
                                       int changed, bool fast, bool *whole);
 #endif
 
+/* src/pipeline/purge_folders.rs gives every folder around a deleted file that
+ * holds no file any more to `folder`: the first `len` bytes of `path`. False if
+ * `folder` fails. */
+typedef struct {
+    const char *(*file)(void *data, int file);
+    bool (*folder)(void *data, const char *path, size_t len);
+} cbm_folder_ops_t;
+bool cbm_rust_emptied_folders(void *data, const cbm_folder_ops_t *ops, const char *const *deleted,
+                              int deleted_count, int file_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_emptied_folders_c(void *data, const cbm_folder_ops_t *ops,
+                                         const char *const *deleted, int deleted_count,
+                                         int file_count);
+#endif
+
 /* Load the staged graph into `gbuf` for the similarity and semantic passes,
  * and write back the edges and vectors they made. 0 on success. */
 int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);

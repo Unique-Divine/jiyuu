@@ -5334,6 +5334,20 @@ static bool closure_load_image_components(void *data) {
     return run->hub_count >= 0;
 }
 
+static const char *closure_file_path(void *data, int file) {
+    return ((closure_run_t *)data)->files[file].rel_path;
+}
+
+static bool closure_purge_folder(void *data, const char *path, size_t len) {
+    closure_run_t *run = data;
+    const char *folder = cbm_arena_strndup(&run->decl_arena, path, len);
+    if (!folder) {
+        return false;
+    }
+    run->purge_paths[run->purge_count++] = folder;
+    return true;
+}
+
 static bool closure_build_purge_paths(void *data) {
     closure_run_t *run = data;
     /* Purge set = closure files + deleted files + the folders these leave
@@ -5356,30 +5370,36 @@ static bool closure_build_purge_paths(void *data) {
     for (int i = 0; i < run->deleted_count; i++) {
         run->purge_paths[run->changed_count + i] = run->deleted[i];
     }
-    for (int i = 0; i < run->deleted_count; i++) {
-        const char *rel = run->deleted[i];
+    static const cbm_folder_ops_t ops = {.file = closure_file_path, .folder = closure_purge_folder};
+    return cbm_rust_emptied_folders(run, &ops, (const char *const *)run->deleted,
+                                    run->deleted_count, run->file_count);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/purge_folders.rs replaces, for comparison. */
+bool cbm_pipeline_test_emptied_folders_c(void *data, const cbm_folder_ops_t *ops,
+                                         const char *const *deleted, int deleted_count,
+                                         int file_count) {
+    for (int i = 0; i < deleted_count; i++) {
+        const char *rel = deleted[i];
         for (const char *at = strchr(rel, '/'); at; at = strchr(at + SKIP_ONE, '/')) {
             size_t len = (size_t)(at - rel);
             bool used = false;
-            for (int j = run->changed_count + run->deleted_count; j < run->purge_count; j++) {
-                const char *folder = run->purge_paths[j]; /* already listed */
-                used = used || (strncmp(folder, rel, len) == 0 && !folder[len]);
+            for (int j = 0; j < i && !used; j++) { /* already listed */
+                used = strncmp(deleted[j], rel, len) == 0 && deleted[j][len] == '/';
             }
-            for (int j = 0; j < run->file_count && !used; j++) {
-                const char *other = run->files[j].rel_path;
+            for (int j = 0; j < file_count && !used; j++) {
+                const char *other = ops->file(data, j);
                 used = strncmp(other, rel, len) == 0 && other[len] == '/';
             }
-            if (!used) {
-                const char *dir = cbm_arena_strndup(&run->decl_arena, rel, len);
-                if (!dir) {
-                    return false;
-                }
-                run->purge_paths[run->purge_count++] = dir;
+            if (!used && !ops->folder(data, rel, len)) {
+                return false;
             }
         }
     }
     return true;
 }
+#endif
 
 static bool closure_snapshot_inbound(void *data) {
     closure_run_t *run = data;

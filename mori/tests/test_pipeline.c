@@ -15767,6 +15767,55 @@ static int related_step(void *data, cbm_related_step_t step) {
 }
 
 /* Every combination of the inputs, with each step failing once. */
+typedef struct {
+    const char *const *files;
+    int room; /* folders to accept before one fails */
+    char folders[256];
+} folder_trace_t;
+
+static const char *folder_file(void *data, int file) {
+    return ((folder_trace_t *)data)->files[file];
+}
+
+static bool folder_gone(void *data, const char *path, size_t len) {
+    folder_trace_t *trace = data;
+    size_t used = strlen(trace->folders);
+    snprintf(trace->folders + used, sizeof(trace->folders) - used, "%.*s|", (int)len, path);
+    return trace->room-- > 0;
+}
+
+TEST(pipeline_emptied_folders_match_c) {
+    static const cbm_folder_ops_t ops = {.file = folder_file, .folder = folder_gone};
+    /* Every subset is once deleted and once kept. */
+    static const char *const paths[] = {"a/b/c.py", "a/b/d/e.py",       "a/x.py", "ab/c.py",
+                                        "top.py",   "caf\xc3\xa9/f.py", "a//g.py"};
+    enum { PATHS = sizeof(paths) / sizeof(paths[0]) };
+    int found = 0;
+    for (int set = 0; set < (1 << (2 * PATHS)); set++) {
+        const char *deleted[PATHS];
+        const char *files[PATHS];
+        int nd = 0;
+        int nf = 0;
+        for (int p = 0; p < PATHS; p++) {
+            if (set >> p & 1) {
+                deleted[nd++] = paths[p];
+            }
+            if (set >> (PATHS + p) & 1) {
+                files[nf++] = paths[p];
+            }
+        }
+        for (int room = 1; room <= PATHS + 1; room += PATHS) {
+            folder_trace_t trace[2] = {{files, room, ""}, {files, room, ""}};
+            bool ok = cbm_rust_emptied_folders(&trace[0], &ops, deleted, nd, nf);
+            ASSERT_EQ(ok, cbm_pipeline_test_emptied_folders_c(&trace[1], &ops, deleted, nd, nf));
+            ASSERT_STR_EQ(trace[0].folders, trace[1].folders);
+            found += trace[0].folders[0] != '\0';
+        }
+    }
+    ASSERT_GT(found, 0);
+    PASS();
+}
+
 TEST(pipeline_related_steps_match_c) {
     static const cbm_related_ops_t ops = {.defines = related_defines, .step = related_step};
     static const int files[][3] = {{0, 0, 0}, {0, 1, 0}, {0, -1, 1}, {1, 0, 0}};
@@ -44278,6 +44327,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_merge_candidates_matches_c);
     RUN_TEST(pipeline_delta_write_git_matches_c);
     RUN_TEST(pipeline_delta_loads_match_c);
+    RUN_TEST(pipeline_emptied_folders_match_c);
     RUN_TEST(pipeline_related_steps_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
