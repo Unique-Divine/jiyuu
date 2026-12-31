@@ -1,6 +1,7 @@
 //! Build the resolved C# base lists and propagate open hierarchies.
 
 use super::{
+    ScratchCharge,
     dispatch::{Context, Lookup},
     entities::Entity,
     scope::files::File,
@@ -148,6 +149,7 @@ impl BaseLists<'_> {
 
     fn resolve_all(&self, entities: c_int) -> Option<()> {
         let mut listed = zeroes(entities as usize + 1)?;
+        let _listed_charge = ScratchCharge::new(&listed);
         for entity in 0..entities {
             let declarations = self.declarations(entity);
             let written: usize = declarations
@@ -199,8 +201,10 @@ impl BaseLists<'_> {
 fn mark_derived_open(openness: &Openness, entities: c_int) -> Option<()> {
     let count = entities as usize;
     let mut first = zeroes(count + 2)?;
+    let _first_charge = ScratchCharge::new(&first);
     let mut queue = Vec::new();
     queue.try_reserve_exact(count + 1).ok()?;
+    let _queue_charge = ScratchCharge::new(&queue);
     let mut edges = 0usize;
     for entity in 0..entities {
         let parents = openness.parents(entity);
@@ -210,6 +214,7 @@ fn mark_derived_open(openness: &Openness, entities: c_int) -> Option<()> {
         }
     }
     let mut derived = zeroes(edges + 1)?;
+    let _derived_charge = ScratchCharge::new(&derived);
 
     // Count each parent's derived types, then fill contiguous lists by index.
     for i in 2..first.len() {

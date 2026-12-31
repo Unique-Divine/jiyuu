@@ -7904,6 +7904,9 @@ static void cs_note_file_namespace(CBMExtractCtx *ctx, TSNode top) {
  * grammar does not know (a `ref partial struct` with members does it), leaving
  * the types after it parented straight under the compilation unit. Calling
  * those global would let them hide every imported type of the same name. */
+extern const char *mori_csharp_type_usings(CBMArena *arena, TSNode node, const char *source,
+                                           size_t source_len);
+
 static const char *cs_type_decl_namespace(CBMExtractCtx *ctx, TSNode node) {
     CBMArena *a = ctx->arena;
     const char *source = ctx->source;
@@ -8392,6 +8395,9 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
         }
     }
     def.base_classes = extract_base_classes(a, node, ctx->source, ctx->language);
+    if (def.decl_namespace && def.base_classes && ctx->source_len >= 0) {
+        def.usings = mori_csharp_type_usings(a, node, ctx->source, (size_t)ctx->source_len);
+    }
     // Go identity alias `type A = B` (#2033): keep the aliased type text so the
     // cross-file registries can set alias_of. A defined type `type A B` is a
     // type_spec and never gets here with this kind.

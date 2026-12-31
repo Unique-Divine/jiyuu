@@ -909,6 +909,19 @@ mod decision_tests {
                 err,
                 "begin,refresh,commit,failed commit,rollback",
             ),
+            // A cancelled step is not reported as a failure.
+            (
+                false,
+                [STORE_CANCELLED, ok, ok, ok],
+                STORE_CANCELLED,
+                "begin",
+            ),
+            (
+                false,
+                [ok, ok, STORE_CANCELLED, ok],
+                STORE_CANCELLED,
+                "begin,refresh,commit,rollback",
+            ),
         ] {
             let [begin, refresh, commit, rebuild] = statuses;
             let mut trace = Trace {
@@ -1017,6 +1030,7 @@ mod decision_tests {
             (true, false, false, FAILED, "open,close,discard,cancelled"),
             (true, false, true, PRESERVE, "open,close,discard,cancelled"),
             (false, true, false, FAILED, "open,discard,cancelled"),
+            (false, true, true, PRESERVE, "open,discard,cancelled"),
         ] {
             let mut trace = Trace {
                 open,

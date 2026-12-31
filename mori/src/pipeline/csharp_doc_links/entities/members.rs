@@ -2,6 +2,7 @@
 
 mod views;
 
+use super::super::ScratchCharge;
 use super::super::dispatch::declarations::Bind;
 use super::super::dispatch::member_candidates::MemberRef;
 use super::super::scope::{Member, Type};
@@ -187,6 +188,7 @@ impl Builder {
             .sum();
         let mut keys = Vec::new();
         keys.try_reserve_exact(total.max(1)).ok()?;
+        let _keys_charge = ScratchCharge::new(&keys);
         let rows: *mut MemberRef = self.reserve(total)?;
         for file_index in 0..self.files {
             let file = self.file(file_index);
