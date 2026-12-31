@@ -476,7 +476,7 @@ static inline bool cbm_pipeline_php_receiver_type_unindexed(const CBMResolvedCal
  *      (JVM callers only, see cbm_pipeline_lsp_allow_tail_match), a
  *      unique Class.method tail match may win; an occurrence-exact row may
  *      also reconcile Kotlin's package-vs-file top-level owner QNs when their
- *      bare caller leaves agree;
+ *      bare caller leaves agree, or when the row is from a constructor;
  *   3. ambiguous tails return NULL so the registry fallback stays in
  *      control.
  *
@@ -576,8 +576,12 @@ static inline const CBMResolvedCall *cbm_pipeline_find_lsp_resolution_in_graph(
         if (!caller_matches && site_rank == 2) {
             const char *resolved_caller = cbm_lsp_bare_segment(rc->caller_qn);
             const char *source_caller = cbm_lsp_bare_segment(call->enclosing_func_qn);
+            /* A Kotlin constructor or `init` block has no name of its own, so
+             * the extractor files its calls under the file. */
             caller_matches =
-                resolved_caller && source_caller && strcmp(resolved_caller, source_caller) == 0;
+                resolved_caller && source_caller &&
+                (strcmp(resolved_caller, source_caller) == 0 ||
+                 strcmp(resolved_caller, "<init>") == 0);
         }
         if (!caller_matches || !cbm_pipeline_invocation_leaf_matches(rc, call, site_rank)) {
             continue;
