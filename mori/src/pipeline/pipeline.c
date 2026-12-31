@@ -2224,51 +2224,6 @@ static void *gh_compute_thread_fn(void *arg) {
 
 /* ── Secret hygiene: config values that are secret material stay out ─── */
 
-#define INFRA_SLEN(lit) (sizeof(lit) - SKIP_ONE)
-
-/* A file of values, not declarations: .tfvars assigns Terraform variables,
- * .env the process environment -- where deployments keep their secrets. */
-static bool infra_values_file(const char *fp) {
-    const char *slash = strrchr(fp, '/');
-    const char *base = slash ? slash + SKIP_ONE : fp;
-    size_t n = strlen(base);
-    static const char *const suffixes[] = {".tfvars", ".tfvars.json", ".env"};
-    for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
-        size_t s = strlen(suffixes[i]);
-        if (n >= s && strcmp(base + n - s, suffixes[i]) == 0) {
-            return true;
-        }
-    }
-    return strcmp(base, ".env") == 0 || strncmp(base, ".env.", INFRA_SLEN(".env.")) == 0;
-}
-
-/* A manifest's data / stringData / binaryData hold configuration payload
- * (a Secret keeps its values there); a value under them never declares an
- * endpoint the service exposes. */
-static bool infra_payload_key(const char *key_path) {
-    if (!key_path) {
-        return false;
-    }
-    size_t first = strcspn(key_path, ".");
-    return (first == INFRA_SLEN("data") && strncmp(key_path, "data", first) == 0) ||
-           (first == INFRA_SLEN("stringData") && strncmp(key_path, "stringData", first) == 0) ||
-           (first == INFRA_SLEN("binaryData") && strncmp(key_path, "binaryData", first) == 0);
-}
-
-/* `url` as a route: scheme, host and path. Userinfo (`user:pass@`), the query
- * and the fragment are where credentials and tokens ride; none is part of
- * the endpoint. */
-static void infra_url_route_form(const char *url, char *out, size_t out_sz) {
-    const char *scheme_end = strstr(url, "://");
-    const char *host = scheme_end ? scheme_end + INFRA_SLEN("://") : url;
-    const char *path = host + strcspn(host, "/?#");
-    const char *at = memchr(host, '@', (size_t)(path - host));
-    const char *host_start = at ? at + SKIP_ONE : host;
-    size_t path_len = strcspn(path, "?#");
-    snprintf(out, out_sz, "%.*s%.*s%.*s", (int)(host - url), url, (int)(path - host_start),
-             host_start, (int)path_len, path);
-}
-
 /* Extract Route nodes from URL strings found in config files (YAML, HCL, TOML).
  * These are infrastructure-defined endpoints (Cloud Scheduler, Terraform). */
 /* Process infra bindings: topic→URL pairs from IaC configs.
@@ -2279,11 +2234,11 @@ static int process_one_infra_binding(cbm_gbuf_t *gbuf, const CBMInfraBinding *ib
                                      const char *rel_path) {
     /* Secret hygiene, as for config routes: a values file or a token-shaped
      * URL mints nothing; a kept URL loses its credentials and query. */
-    if (infra_values_file(rel_path) || cbm_is_secret_value(ib->target_url)) {
+    if (cbm_rust_infra_values_file(rel_path) || cbm_is_secret_value(ib->target_url)) {
         return 0;
     }
     char url[CBM_ROUTE_QN_SIZE];
-    infra_url_route_form(ib->target_url, url, sizeof(url));
+    cbm_rust_infra_route_form(ib->target_url, url, sizeof(url));
     char url_route_qn[CBM_ROUTE_QN_SIZE];
     snprintf(url_route_qn, sizeof(url_route_qn), "__route__infra__%s", url);
     int64_t url_route_id = cbm_gbuf_upsert_node(gbuf, "Route", url, url_route_qn, rel_path, 0, 0,
@@ -2345,6 +2300,70 @@ static void cbm_pipeline_process_infra_bindings(const cbm_pipeline_ctx_t *ctx, c
         snprintf(buf, sizeof(buf), "%d", bindings);
         cbm_log_info("pass.infra_bindings", "linked", buf);
     }
+}
+
+/* Create the infra Route node of a URL that is not denied, so it has a key. */
+static void upsert_infra_route(cbm_gbuf_t *gbuf, const CBMStringRef *sr, const char *fp) {
+    char url[CBM_ROUTE_QN_SIZE];
+    cbm_rust_infra_route_form(sr->value, url, sizeof(url));
+    char route_qn[CBM_ROUTE_QN_SIZE];
+    snprintf(route_qn, sizeof(route_qn), "__route__infra__%s", url);
+    char route_props[CBM_SZ_512];
+    snprintf(route_props, sizeof(route_props), "{\"source\":\"infra\",\"key_path\":\"%s\"}",
+             sr->key_path);
+    cbm_gbuf_upsert_node(gbuf, "Route", url, route_qn, fp, 0, 0, route_props);
+}
+
+/* infra_routes.rs has the rules. A secret never becomes a route. */
+static bool infra_url_denied(const CBMStringRef *sr) {
+    return cbm_rust_infra_url_denied(sr->value, sr->key_path) || cbm_is_secret_value(sr->value);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that infra_routes.rs replaces, for comparison. */
+#define INFRA_SLEN(lit) (sizeof(lit) - SKIP_ONE)
+
+/* A file of values, not declarations: .tfvars assigns Terraform variables,
+ * .env the process environment -- where deployments keep their secrets. */
+static bool infra_values_file(const char *fp) {
+    const char *slash = strrchr(fp, '/');
+    const char *base = slash ? slash + SKIP_ONE : fp;
+    size_t n = strlen(base);
+    static const char *const suffixes[] = {".tfvars", ".tfvars.json", ".env"};
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+        size_t s = strlen(suffixes[i]);
+        if (n >= s && strcmp(base + n - s, suffixes[i]) == 0) {
+            return true;
+        }
+    }
+    return strcmp(base, ".env") == 0 || strncmp(base, ".env.", INFRA_SLEN(".env.")) == 0;
+}
+
+/* A manifest's data / stringData / binaryData hold configuration payload
+ * (a Secret keeps its values there); a value under them never declares an
+ * endpoint the service exposes. */
+static bool infra_payload_key(const char *key_path) {
+    if (!key_path) {
+        return false;
+    }
+    size_t first = strcspn(key_path, ".");
+    return (first == INFRA_SLEN("data") && strncmp(key_path, "data", first) == 0) ||
+           (first == INFRA_SLEN("stringData") && strncmp(key_path, "stringData", first) == 0) ||
+           (first == INFRA_SLEN("binaryData") && strncmp(key_path, "binaryData", first) == 0);
+}
+
+/* `url` as a route: scheme, host and path. Userinfo (`user:pass@`), the query
+ * and the fragment are where credentials and tokens ride; none is part of
+ * the endpoint. */
+static void infra_url_route_form(const char *url, char *out, size_t out_sz) {
+    const char *scheme_end = strstr(url, "://");
+    const char *host = scheme_end ? scheme_end + INFRA_SLEN("://") : url;
+    const char *path = host + strcspn(host, "/?#");
+    const char *at = memchr(host, '@', (size_t)(path - host));
+    const char *host_start = at ? at + SKIP_ONE : host;
+    size_t path_len = strcspn(path, "?#");
+    snprintf(out, out_sz, "%.*s%.*s%.*s", (int)(host - url), url, (int)(path - host_start),
+             host_start, (int)path_len, path);
 }
 
 static bool is_infra_file(const char *fp) {
@@ -2426,29 +2445,6 @@ static bool is_exposed_endpoint_key(const char *key_path) {
     return false;
 }
 
-/* Try to create an infra Route node from one string_ref. */
-static void try_upsert_infra_route(cbm_gbuf_t *gbuf, const CBMStringRef *sr, const char *fp) {
-    if (sr->kind != CBM_STRREF_URL || !sr->value || !strstr(sr->value, "://")) {
-        return;
-    }
-    /* Only an endpoint this service exposes is a route it serves (#521). */
-    if (!is_exposed_endpoint_key(sr->key_path)) {
-        return;
-    }
-    char url[CBM_ROUTE_QN_SIZE];
-    infra_url_route_form(sr->value, url, sizeof(url));
-    char route_qn[CBM_ROUTE_QN_SIZE];
-    snprintf(route_qn, sizeof(route_qn), "__route__infra__%s", url);
-    char route_props[CBM_SZ_512];
-    if (sr->key_path) {
-        snprintf(route_props, sizeof(route_props), "{\"source\":\"infra\",\"key_path\":\"%s\"}",
-                 sr->key_path);
-    } else {
-        snprintf(route_props, sizeof(route_props), "{\"source\":\"infra\"}");
-    }
-    cbm_gbuf_upsert_node(gbuf, "Route", url, route_qn, fp, 0, 0, route_props);
-}
-
 /* A URL string_ref that does NOT denote a route the service serves: a value
  * containing whitespace is a command/sentence with an embedded URL (e.g. a
  * Docker healthcheck `curl --fail http://... || exit 1`); a NULL key_path is a
@@ -2471,7 +2467,7 @@ static bool route_sr_denied(const CBMStringRef *sr) {
 
 /* Could this file give cbm_pipeline_extract_infra_routes a Route? Reads the
  * text, so it can say yes without one, and never no with one. */
-bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel) {
+static bool may_declare_route_c(const char *repo_path, const char *rel) {
     if (!is_infra_file(rel) || is_ci_tooling_config(rel) || infra_values_file(rel)) {
         return false;
     }
@@ -2507,6 +2503,24 @@ bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel) {
     return found && !scheme[url];
 }
 
+unsigned cbm_pipeline_test_infra_rules(bool rust, const char *repo, const char *rel,
+                                       const char *value, const char *key_path, char *route,
+                                       size_t size) {
+    CBMStringRef ref = {.value = value, .key_path = key_path, .kind = CBM_STRREF_URL};
+    if (rust) {
+        cbm_rust_infra_route_form(value, route, size);
+        return (unsigned)cbm_rust_infra_values_file(rel) |
+               (unsigned)cbm_rust_infra_route_file(rel) << 1 |
+               (unsigned)infra_url_denied(&ref) << 2 |
+               (unsigned)cbm_pipeline_may_declare_route(repo, rel) << 3;
+    }
+    infra_url_route_form(value, route, size);
+    bool route_file = is_infra_file(rel) && !is_ci_tooling_config(rel) && !infra_values_file(rel);
+    return (unsigned)infra_values_file(rel) | (unsigned)route_file << 1 |
+           (unsigned)route_sr_denied(&ref) << 2 | (unsigned)may_declare_route_c(repo, rel) << 3;
+}
+#endif
+
 static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
                                               const cbm_file_info_t *files,
                                               CBMFileResult **result_cache, int file_count) {
@@ -2525,8 +2539,7 @@ static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm
     CBMHashTable *denied = cbm_ht_create(16);
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < file_count; i++) {
-            if (!is_infra_file(files[i].rel_path) || is_ci_tooling_config(files[i].rel_path) ||
-                infra_values_file(files[i].rel_path)) {
+            if (!cbm_rust_infra_route_file(files[i].rel_path)) {
                 continue;
             }
             bool loaded = false;
@@ -2541,14 +2554,15 @@ static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm
                     continue;
                 }
                 if (pass == 0) {
-                    if (denied && route_sr_denied(sr)) {
+                    if (denied && infra_url_denied(sr)) {
                         const char *key = cbm_arena_strdup(&denied_keys, sr->value);
                         if (key && !cbm_ht_has(denied, key)) {
                             cbm_ht_set(denied, key, (void *)1);
                         }
                     }
-                } else if (!denied || !cbm_ht_has(denied, sr->value)) {
-                    try_upsert_infra_route(gbuf, sr, files[i].rel_path);
+                } else if (!infra_url_denied(sr) && !(denied && cbm_ht_has(denied, sr->value))) {
+                    /* The table can lack a value: a result may load only now. */
+                    upsert_infra_route(gbuf, sr, files[i].rel_path);
                 }
             }
             cbm_pipeline_result_release((CBMFileResult *)r, loaded);
