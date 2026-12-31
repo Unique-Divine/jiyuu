@@ -501,7 +501,9 @@ static bool artifact_basis_tree_clean(void *data) {
 
 static int artifact_basis_rows(void *data, const cbm_file_hash_t **rows, int *count) {
     artifact_basis_t *basis = data;
-    basis->store = cbm_store_open_path(basis->db_path);
+    /* A normal open would put the index into WAL mode. The next update could
+     * then not replace it while another program reads it. */
+    basis->store = cbm_store_open_path_query(basis->db_path);
     if (!basis->store) {
         return 1;
     }
@@ -1202,7 +1204,8 @@ int cbm_artifact_test_export_c(void *data, cbm_artifact_step_fn step) {
  * is logged with the store's reason so a team ADR that did not arrive is
  * diagnosable instead of silently missing. */
 static void artifact_import_restore_adr(const char *cache_db_path) {
-    cbm_store_t *restore = cbm_store_open_path_existing(cache_db_path);
+    /* This only reads the index. A normal open would put it into WAL mode. */
+    cbm_store_t *restore = cbm_store_open_path_query(cache_db_path);
     if (!restore) {
         cbm_log_warn("artifact.import", "err", "adr_restore", "detail", "reopen_imported_db",
                      "path", cache_db_path);
@@ -1714,6 +1717,12 @@ int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_pa
     }
     cbm_store_free_file_hashes(run.rows, run.row_count);
     if (run.store) {
+        /* Opening the store put the index into WAL mode. In that mode the next
+         * update cannot replace it while another program reads it. */
+        if (cbm_store_seal_for_atomic_publish(run.store) != 0) {
+            cbm_log_warn("artifact.reconcile", "err", "leave_wal_mode", "detail",
+                         cbm_store_error(run.store));
+        }
         cbm_store_close(run.store);
     }
     if (rc != 0) {
