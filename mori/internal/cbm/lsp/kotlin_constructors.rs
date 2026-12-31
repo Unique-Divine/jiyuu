@@ -191,6 +191,8 @@ enum Known<'a> {
 
 struct Argument<'a> {
     name: Option<Vec<u8>>,
+    /// `*list` passes the items of an array, which only a `vararg` takes.
+    spread: bool,
     ty: Known<'a>,
 }
 
@@ -252,7 +254,8 @@ unsafe fn argument_type<'a>(
     value: BorrowedNode<'_>,
 ) -> Known<'a> {
     match value.kind().to_bytes() {
-        b"integer_literal" => Known::Integer,
+        b"integer_literal" | b"hex_literal" | b"bin_literal" => Known::Integer,
+        b"long_literal" => Known::Class(b"Long"),
         b"string_literal" | b"multiline_string_literal" => {
             Known::Class(b"String")
         }
@@ -346,7 +349,6 @@ unsafe fn arguments<'a>(
                     .map(|node| cbm_kotlin_type_node_text(ctx, node.as_raw()))
                     .filter(|name| !name.is_null())
                     .map(|name| CStr::from_ptr(name).to_bytes().to_vec());
-                // `*list` passes the items of an array.
                 let spread = argument.children().any(|child| {
                     matches!(
                         child.kind().to_bytes(),
@@ -360,13 +362,14 @@ unsafe fn arguments<'a>(
                     .map_or(Known::Nothing, |value| {
                         argument_type(ctx, view, value)
                     });
-                Argument { name, ty }
+                Argument { name, spread, ty }
             }
         })
         .collect();
     if trailing_lambda(call).is_some() {
         found.push(Argument {
             name: None,
+            spread: false,
             ty: Known::Lambda,
         });
     }
@@ -437,12 +440,17 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Fit {
     unsafe {
         let takes = cbm_kotlin_constructor_parameters(row);
         let count = c_int::try_from(arguments.len()).unwrap_or(c_int::MAX);
-        if count < takes.min || (takes.max >= 0 && count > takes.max) {
+        let vararg = takes.max < 0;
+        let spread = arguments.iter().any(|argument| argument.spread);
+        if !vararg && (spread || count > takes.max) {
+            return Fit::No;
+        }
+        if count < takes.min {
             return Fit::No;
         }
         let names = list(takes.names);
         let types = list(takes.types);
-        let mut result = if takes.max < 0 {
+        let mut result = if vararg {
             Fit::Types
         } else if arguments.len() < types.len() {
             Fit::Same
