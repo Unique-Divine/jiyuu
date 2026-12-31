@@ -296,6 +296,7 @@ pub(crate) struct CrossDefinition {
     pub(crate) nested: bool,
     _min_args: c_int,
     _max_args: c_int,
+    _member_args: u32,
     pub(crate) usings: Name,
     pub(crate) lambda_receiver: Name,
     pub(crate) lambda_it: Name,
