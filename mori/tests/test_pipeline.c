@@ -31442,12 +31442,13 @@ TEST(pipeline_go_grouped_types) {
  * folder of Prices.kt does not name its package. The padding files make the
  * second run a parallel one. */
 TEST(pipeline_kotlin_default_package) {
-    enum { FILES = 9, PADDING = 60 };
+    enum { FILES = 11, PADDING = 60 };
     const char *files[FILES + PADDING] = {"src/main/kotlin/shop/Prices.kt", "Main.kt",
                                           "other/Other.kt",
                                           "Imported.kt", "text/Text.kt",
                                           "text/Use.kt", "Starred.kt",
-                                          "Inner.kt", "build.gradle.kts"};
+                                          "Inner.kt", "build.gradle.kts",
+                                          "gate/Gate.kt", "Passed.kt"};
     const char *contents[FILES + PADDING] = {
         "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
         "class Pair(val left: Int)\n"
@@ -31484,8 +31485,15 @@ TEST(pipeline_kotlin_default_package) {
         "import text.*\n"
         "fun starred(s: String): String = s.trim()\n",
         "class Box { class Triple(val a: Int, val b: Int, val c: Int) }\n"
-        "object Lists { fun listOf(a: Int) {} }\n",
-        "fun mapOf(a: Any) {}\n"};
+        "object Lists {\n"
+        "    fun listOf(a: Int) {}\n"
+        "}\n",
+        "fun mapOf(a: Any) {}\n",
+        "package gate\n"
+        "object Gate {\n"
+        "    fun check(ok: Boolean) {}\n"
+        "}\n",
+        "import gate.Gate.check\nfun passed() { check(true) }\n"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -31503,7 +31511,9 @@ TEST(pipeline_kotlin_default_package) {
         cbm_store_t *s = cbm_store_open_path(db);
         ASSERT_NOT_NULL(s);
         const char *project = cbm_pipeline_project_name(p);
-        ASSERT_TRUE(cross_file_call_exists(s, project, "best", "maxOf"));
+        /* Only the types of the arguments tell this maxOf from the library's. */
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "best", "maxOf",
+                                                 "\"confidence\":0.75"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "both", "Pair"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "opened", "getOrNull"));
         /* The package's own String.trim comes before the library's. Its
@@ -31517,13 +31527,15 @@ TEST(pipeline_kotlin_default_package) {
         ASSERT_FALSE(cross_file_call_exists(s, project, "turned", "reversed"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "needed", "require"));
         /* The arguments decide between the project's error and the library's. */
-        ASSERT_TRUE(cross_file_call_exists(s, project, "reported", "error"));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "reported", "error",
+                                                 "\"confidence\":0.95"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "failed", "error"));
         /* A nested class, a member of an object and a function of a script need
          * more than their bare name in another file. */
         ASSERT_FALSE(cross_file_call_exists(s, project, "tripled", "Triple"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "listed", "listOf"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "mapped", "mapOf"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "passed", "check"));
         /* An explicit import comes before the default package. */
         ASSERT_FALSE(cross_file_call_exists(s, project, "imported", "maxOf"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));

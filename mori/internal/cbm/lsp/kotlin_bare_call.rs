@@ -8,7 +8,7 @@ use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
-use crate::kotlin_names::resolve_function;
+use crate::kotlin_names::{function_confidence, resolve_function};
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{KotlinContext, kotlin_resolve_class_name};
 use crate::native_scope::{
@@ -279,11 +279,8 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             return cbm_type_named(view.arena.cast(), class);
         }
 
-        let function = resolve_function(
-            ctx,
-            CStr::from_ptr(name),
-            argument_count(BorrowedNode::from_root(site)),
-        );
+        let arguments = argument_count(BorrowedNode::from_root(site));
+        let function = resolve_function(ctx, CStr::from_ptr(name), arguments);
         if !function.is_null() {
             cbm_kotlin_emit_bare_call(
                 ctx,
@@ -291,7 +288,12 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
                 function,
                 ffi_output::c_str(c"lsp_kt_top_level"),
                 ptr::null(),
-                0.95,
+                function_confidence(
+                    ctx,
+                    CStr::from_ptr(name),
+                    arguments,
+                    function,
+                ),
             );
             if !view.registry.is_null() {
                 let result = cbm_kotlin_bare_signature_return(

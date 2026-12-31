@@ -150,6 +150,9 @@ impl NameContext {
                             {
                                 return Some(qn);
                             }
+                            if let Some(qn) = self.member_qn(target) {
+                                return Some(qn);
+                            }
                         }
                         _ => {}
                     }
@@ -158,6 +161,28 @@ impl NameContext {
             }
         }
         None
+    }
+
+    /// The graph name of an imported member of an object: `a.K.check` is
+    /// `a.check` there.
+    unsafe fn member_qn(&self, target: *const c_char) -> Option<*const c_char> {
+        // SAFETY: The import target is a C string and the registry is live.
+        unsafe {
+            let path = CStr::from_ptr(target).to_bytes();
+            let mut parts = path.rsplitn(3, |&byte| byte == b'.');
+            let (name, _object, package) =
+                (parts.next()?, parts.next()?, parts.next()?);
+            let package = cbm_arena_strndup(
+                self.arena,
+                package.as_ptr().cast(),
+                package.len(),
+            );
+            let start = path.len() - name.len();
+            let qn = self.join(package, CStr::from_ptr(target.add(start)));
+            let function = cbm_registry_lookup_func(self.registry, qn);
+            (!function.is_null() && cbm_kotlin_function_name(function).nested)
+                .then_some(qn)
+        }
     }
 
     unsafe fn top_level_qn(&self, qn: *const c_char) -> Option<*const c_char> {
@@ -177,8 +202,7 @@ impl NameContext {
         name: &CStr,
         kind: Kind,
     ) -> *const c_char {
-        // SAFETY: The caller lends live import rows. The curated default
-        // import list is static and the native accessor supplies its length.
+        // SAFETY: The caller lends live import rows.
         unsafe {
             for package in self.wildcards() {
                 let candidate = self.join(package, name);
@@ -186,6 +210,15 @@ impl NameContext {
                     return candidate;
                 }
             }
+            self.library_name(name, kind)
+        }
+    }
+
+    /// The library's declaration that every Kotlin file sees by this name.
+    unsafe fn library_name(&self, name: &CStr, kind: Kind) -> *const c_char {
+        // SAFETY: The curated default import list is static and the native
+        // accessor supplies its length.
+        unsafe {
             let mut count = 0;
             let packages = cbm_kotlin_default_import_packages(&mut count);
             for index in 0..count.max(0) as usize {
@@ -455,6 +488,57 @@ pub(crate) unsafe fn resolve_function(
             return misfit;
         }
         scope.copy_name(scope.sole_function(name, |_, _| true))
+    }
+}
+
+/// Whether a library function with this name can take this many arguments.
+/// The registry does not know the parameters of library functions, so the ones
+/// with a fixed number are listed here.
+fn library_takes(name: &CStr, arguments: Option<c_int>) -> bool {
+    let (least, most) = match name.to_bytes() {
+        b"emptyArray" | b"emptyList" | b"emptyMap" | b"emptySequence"
+        | b"emptySet" | b"naturalOrder" | b"readLine" | b"readln"
+        | b"readlnOrNull" | b"reverseOrder" => (0, 0),
+        b"TODO" | b"println" => (0, 1),
+        b"arrayOfNulls" | b"error" | b"lazyOf" | b"print" | b"run"
+        | b"runCatching" | b"sequence" => (1, 1),
+        b"assert" | b"buildString" | b"check" | b"checkNotNull"
+        | b"generateSequence" | b"lazy" | b"require" | b"requireNotNull" => {
+            (1, 2)
+        }
+        b"compareValues" | b"repeat" | b"synchronized" | b"with" => (2, 2),
+        b"maxOf" | b"minOf" => (2, c_int::MAX),
+        _ => (0, c_int::MAX),
+    };
+    arguments.is_none_or(|count| (least..=most).contains(&count))
+}
+
+/// How sure it is that a bare name means this function. If the library has a
+/// function that takes as many arguments, only their types can decide, and
+/// nothing compares those. An import of the name settles it.
+///
+/// # Safety
+///
+/// The context is live and the function is a C string.
+pub(crate) unsafe fn function_confidence(
+    ctx: *mut KotlinContext,
+    name: &CStr,
+    arguments: Option<c_int>,
+    function: *const c_char,
+) -> f32 {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let scope = cbm_kotlin_name_context(ctx);
+        let library = scope.library_name(name, Kind::Function);
+        if library.is_null()
+            || CStr::from_ptr(library) == CStr::from_ptr(function)
+            || !library_takes(name, arguments)
+            || scope.imported_name(ctx, name, Kind::Function).is_some()
+        {
+            0.95
+        } else {
+            0.75
+        }
     }
 }
 
