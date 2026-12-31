@@ -8503,7 +8503,12 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     fence_fields_named_like_methods(ctx, methods_from, fields_from);
 
     // Extract class-level variables (field declarations not already Fields)
-    extract_class_variables(ctx, node, class_qn, spec, fields_from);
+    if (!cbm_kotlin_companion_name(ctx, node) ||
+        !ts_node_is_null(cbm_find_child_by_kind(node, "type_identifier"))) {
+        /* The properties of a companion without a name are not stored. They would compete, by name
+         * alone, with a function: `private val Key = Key("a")`. */
+        extract_class_variables(ctx, node, class_qn, spec, fields_from);
+    }
 
     if (ctx->language == CBM_LANG_PYTHON) {
         extract_py_field_types(ctx, node, class_qn);

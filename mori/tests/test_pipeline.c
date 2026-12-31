@@ -35049,6 +35049,7 @@ TEST(pipeline_kotlin_companion_calls) {
                                              "        fun make(): Int = helper()\n"
                                              "        fun both(n: Int): Int = n\n"
                                              "        private fun helper(): Int = 1\n"
+                                             "        private val limit = 3\n"
                                              "    }\n"
                                              "}\n"
                                              "class Other {\n"
@@ -35137,6 +35138,8 @@ TEST(pipeline_kotlin_companion_calls) {
         }
         /* The companion of an interface is out of reach here. The lookup by name still guesses. */
         ASSERT_EQ(count_lsp_calls(s, project, ".Plain.barePort", ".Port.Companion.port"), 0);
+        /* As a node, a property of a companion could take the call of a function with its name. */
+        ASSERT_EQ(count_nodes_named(s, project, "limit"), 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
