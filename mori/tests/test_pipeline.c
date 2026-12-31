@@ -15955,7 +15955,6 @@ TEST(pipeline_changed_names_match_c) {
     PASS();
 }
 
-/* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_path_names_match_c) {
     char repo[CBM_SZ_256];
     snprintf(repo, sizeof(repo), "%s", th_mktempdir("cbm-path-names"));
@@ -16051,6 +16050,7 @@ TEST(pipeline_path_names_match_c) {
     PASS();
 }
 
+/* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
         "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
