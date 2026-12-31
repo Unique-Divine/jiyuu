@@ -2522,6 +2522,7 @@ typedef struct {
 } closure_scan_file_t;
 extern bool mori_closure_kotlin_types(const char *stored, const char *fresh,
                                       void (*add)(void *ctx, const char *name), void *ctx);
+extern bool mori_closure_kotlin_type_scope_changed(const char *stored, const char *fresh);
 extern bool mori_closure_find_names(const closure_name_t *names, size_t name_count,
                                     closure_scan_file_t *files, size_t file_count, int workers);
 
@@ -4388,8 +4389,10 @@ static bool closure_partition_adds_names(closure_surface_plan_t *state,
     {
         rc = surface_added_names(rows->stored->defs_json, rows->fresh->defs_json, &added);
     }
-    return rc != 0 ||
-           (added && !closure_language_writes_names(cbm_language_for_filename(rows->path)));
+    CBMLanguage lang = cbm_language_for_filename(rows->path);
+    return rc != 0 || (added && !closure_language_writes_names(lang)) ||
+           (lang == CBM_LANG_KOTLIN && mori_closure_kotlin_type_scope_changed(
+                                           rows->stored->defs_json, rows->fresh->defs_json));
 }
 
 static bool closure_partition_scope_repairable(closure_surface_plan_t *state,

@@ -27,6 +27,8 @@ unsafe fn bytes<'a>(name: Name) -> &'a [u8] {
 #[derive(Clone, Copy)]
 struct Class<'a> {
     nested: bool,
+    /// Its file, or none if several files have a class of this name.
+    module: Option<&'a [u8]>,
     /// The file that alone sees a private class.
     private_in: Option<&'a [u8]>,
 }
@@ -58,6 +60,7 @@ impl<'a> Classes<'a> {
             }
             let class = Class {
                 nested: def.nested,
+                module: Some(module),
                 private_in: def.private.then_some(module),
             };
             match classes.entry(name) {
@@ -67,6 +70,8 @@ impl<'a> Classes<'a> {
                 Entry::Occupied(mut slot) => {
                     let known: &mut Class<'_> = slot.get_mut();
                     known.nested &= class.nested;
+                    known.module =
+                        known.module.filter(|_| known.module == class.module);
                     known.private_in = known.private_in.and(class.private_in);
                 }
             }
@@ -104,7 +109,12 @@ impl<'a> Classes<'a> {
             let class = self.registered(path, place);
             return Some(class.unwrap_or_else(|| path.to_vec()));
         }
+        let first = name.split(|&byte| byte == b'.').next()?;
         let within = |package: &[u8]| {
+            // Another file has to name the class around a nested one.
+            self.get(&[package, b".", first].concat(), place).filter(
+                |class| !class.nested || class.module == Some(place.module),
+            )?;
             self.registered(&[package, b".", name].concat(), place)
         };
         within(place.package).or_else(|| {
@@ -240,10 +250,12 @@ mod tests {
     fn names_follow_package_nesting_and_star_imports() {
         let open = |nested| Class {
             nested,
+            module: Some(b"A"),
             private_in: None,
         };
         let hidden = Class {
             nested: false,
+            module: Some(b"A"),
             private_in: Some(b"A"),
         };
         let classes = Classes(
@@ -253,6 +265,14 @@ mod tests {
                 ("far.Hid", open(false)),
                 ("far.Cat", open(false)),
                 ("far.Inner", open(true)),
+                ("app.Cat", open(true)),
+                (
+                    "app.Own",
+                    Class {
+                        module: Some(b"B"),
+                        ..open(true)
+                    },
+                ),
                 ("far.Two", open(false)),
                 ("off.Two", open(false)),
             ]
@@ -276,6 +296,8 @@ mod tests {
             (".java.util.UUID", Some("java.util.UUID")),
             ("Cat", Some("far.Cat")),
             ("Cat.Inner", Some("far.Inner")),
+            ("Inner", None),
+            ("Own", Some("app.Own")),
             (".far.Cat.Inner", Some("far.Inner")),
             ("Hid", Some("far.Hid")),
             ("Two", None),

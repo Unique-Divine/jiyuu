@@ -872,6 +872,48 @@ TEST(cv_incremental_kotlin_property_type) {
     PASS();
 }
 
+/* If a class becomes visible or hidden, `Dog` can mean another class in a file whose
+ * callers do not write `Dog`. A nested class needs the name of the class around it. */
+TEST(cv_incremental_kotlin_class_visibility) {
+    char repo[300];
+    char dbdir[300];
+#define DOG(package, before) \
+    "package " package "\n" before "class Dog {\n    fun eat(): Int = 1\n}\n"
+    static const cv_file_t files[] = {
+        {"use/Use.kt", "package use\nimport own.fetch\nfun run() = fetch().eat()\n"},
+        {"own/Fetch.kt", "package own\nimport x.*\nimport y.*\nfun fetch(): Dog = TODO()\n"},
+        {"own/Dog.kt", DOG("own", "private ")},
+        {"x/Dog.kt", DOG("x", "")},
+        {"y/Dog.kt", DOG("y", "private ")},
+        {"own/Base.kt", "package own\nopen class Base {\n    class Dog {\n"
+                        "        fun eat(): Int = 2\n    }\n}\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    static char sig[8192];
+    ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".run>cvinc.x.Dog.Dog.eat\n"));
+    static const struct {
+        const char *path, *content, *call; /* the new call, if a class is meant */
+    } edits[] = {
+        {"own/Dog.kt", DOG("own", ""), ".run>cvinc.own.Dog.Dog.eat\n"},
+        {"own/Dog.kt", DOG("own", "private "), ".run>cvinc.x.Dog.Dog.eat\n"},
+        {"y/Dog.kt", DOG("y", "internal "), NULL},
+        {"y/Dog.kt", DOG("y", "private "), ".run>cvinc.x.Dog.Dog.eat\n"},
+    };
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, edits[i].path, edits[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_TRUE(!edits[i].call || strstr(sig, edits[i].call));
+    }
+#undef DOG
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* An import by name goes before a class of the own package, also for a parent. */
 TEST(cv_incremental_kotlin_parent_of_same_name) {
     char repo[300];
@@ -975,6 +1017,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_variant_partners);
     RUN_TEST(cv_incremental_kotlin_builder_receiver);
     RUN_TEST(cv_incremental_kotlin_property_type);
+    RUN_TEST(cv_incremental_kotlin_class_visibility);
     RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
     RUN_TEST(cv_incremental_platform_files);
 }

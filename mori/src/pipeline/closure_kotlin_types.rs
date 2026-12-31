@@ -4,7 +4,7 @@
 //! `find().mate.eat()` needs the type of `mate`, but the graph stores no edge for the
 //! use of a property. So the file with this call is found by the word `mate`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 
 use serde_json::Value;
@@ -51,6 +51,54 @@ fn changed(stored: &str, fresh: &str) -> Option<BTreeSet<String>> {
     )
 }
 
+/// Whether a type of both surfaces is now visible in another way. Then a short name
+/// can mean another class in files that the callers of its users do not name.
+fn type_scope_changed(stored: &str, fresh: &str) -> Option<bool> {
+    let types = |surface: &str| {
+        let surface: Value = serde_json::from_str(surface).ok()?;
+        let mut types = BTreeMap::<String, BTreeSet<(bool, bool)>>::new();
+        for def in surface["lsp"].as_array()? {
+            if let Some("Class" | "Interface" | "Enum" | "Type") =
+                def["lb"].as_str()
+            {
+                types
+                    .entry(def["sn"].as_str()?.to_owned())
+                    .or_default()
+                    .insert((def["pv"] == true, def["in"] == true));
+            }
+        }
+        Some(types)
+    };
+    let (stored, fresh) = (types(stored)?, types(fresh)?);
+    Some(
+        stored.iter().any(|(name, scope)| {
+            fresh.get(name).is_some_and(|new| new != scope)
+        }),
+    )
+}
+
+/// True also when a surface cannot be read.
+///
+/// # Safety
+/// The caller lends two C strings.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_kotlin_type_scope_changed(
+    stored: *const c_char,
+    fresh: *const c_char,
+) -> bool {
+    // SAFETY: The caller lends both strings.
+    let (stored, fresh) = unsafe {
+        (
+            CStr::from_ptr(stored).to_str(),
+            CStr::from_ptr(fresh).to_str(),
+        )
+    };
+    let (Ok(stored), Ok(fresh)) = (stored, fresh) else {
+        return true;
+    };
+    type_scope_changed(stored, fresh).unwrap_or(true)
+}
+
 /// Give `add` the name of each Kotlin declaration whose type changed. False when a
 /// surface cannot be read.
 ///
@@ -92,6 +140,25 @@ mod tests {
 
     fn surface(defs: &[&str]) -> String {
         format!(r#"{{"v":7,"lang":12,"lsp":[{}]}}"#, defs.join(","))
+    }
+
+    #[test]
+    fn a_type_that_stays_can_change_its_scope() {
+        let dog = |label: &str, private: bool, nested: bool| {
+            surface(&[&format!(
+                r#"{{"sn":"Dog","lb":"{label}","pv":{private},"in":{nested}}}"#
+            )])
+        };
+        let changed = |a: &str, b: &str| type_scope_changed(a, b).unwrap();
+        let open = dog("Class", false, false);
+        let hidden = dog("Class", true, false);
+        assert!(changed(&hidden, &open) && changed(&open, &hidden));
+        assert!(changed(&open, &dog("Class", false, true)));
+        assert!(!changed(&open, &open) && !changed(&open, &surface(&[])));
+        // A function is found by the files that write its name.
+        let functions = [true, false].map(|p| dog("Function", p, false));
+        assert!(!changed(&functions[0], &functions[1]));
+        assert!(type_scope_changed("{", &open).is_none());
     }
 
     #[test]
