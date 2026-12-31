@@ -32136,6 +32136,79 @@ TEST(pipeline_lua_anonymous_functions) {
     PASS();
 }
 
+/* A new field in the rows of one language must not make other projects read
+ * all their files again. */
+TEST(pipeline_surface_version_is_per_language) {
+    static const struct {
+        CBMLanguage language;
+        int version;
+    } current[] = {{CBM_LANG_CSHARP, 5}, {CBM_LANG_KOTLIN, 4}, {CBM_LANG_GO, 4}};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
+        for (int version = 3; version <= 6; version++) {
+            char json[128];
+            snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
+                     (int)current[i].language);
+            cbm_lsp_python_namespace_t namespace_facts;
+            bool accepted =
+                cbm_lsp_surface_python_namespace_from_json(&arena, json, &namespace_facts) == 0;
+            if (accepted != (version == current[i].version)) {
+                printf("  language %d, version %d: accepted %d\n", (int)current[i].language,
+                       version, accepted);
+                wrong++;
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* An index from before the C# fields existed is read again in full. */
+TEST(pipeline_csharp_old_surface_rebuilds) {
+    const char *files[] = {"Box.A.cs", "Box.cs", "Use.cs"};
+    const char *contents[] = {"namespace Shop;\npublic class Box<T> { public Box(int n) {} }\n",
+                              "namespace Shop;\npublic class Box { public Box(int n) {} }\n",
+                              "namespace Shop;\npublic class Use { public void Plain() {} }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 3), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw,
+                           "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
+                           "'\"v\":5', '\"v\":4'), '\"tp\":1,', '') "
+                           "WHERE rel_path = 'Box.A.cs' AND instr(defs_json, '\"tp\":1') > 0",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(raw), 1);
+    sqlite3_close(raw);
+    write_temp_file(g_lang_tmpdir, "Use.cs",
+                    "namespace Shop;\n"
+                    "public class Use { public void Plain() { new Box(1); } }\n");
+
+    p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "full");
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_EQ(count_calls_with(s, project, ".Plain", ".Box.Box.Box", "cs_ctor"), 1);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
 TEST(pipeline_csharp_modern) {
     /* Port of TestCSharpModernFeatures */
     const char *files[] = {"Controller.cs", "Model.cs"};
@@ -42259,6 +42332,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
+    RUN_TEST(pipeline_surface_version_is_per_language);
+    RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);

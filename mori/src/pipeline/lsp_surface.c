@@ -40,9 +40,11 @@
  * a version-2 surface holds the raw result text and must be re-extracted.
  * 4: Go identity aliases carry their target in "al" (#2033); a version-3
  * surface has no alias targets and must be re-extracted.
- * 5: C# types carry their number of type parameters in "tp" and `partial` in
- * "pt" (#1946); a version-4 surface cannot tell `Box` from `Box<T>`. */
-enum { SURFACE_CODEC_VERSION = 5 };
+ * 5, C# files only: types carry their number of type parameters in "tp" and
+ * `partial` in "pt" (#1946). An index without C# files stays valid. */
+static uint32_t surface_codec_version(uint32_t language) {
+    return language == CBM_LANG_CSHARP ? 5 : 4;
+}
 
 /* Labels the incremental name registry serves that pxc_map_label does NOT
  * carry into the CBMLSPDef set. Their (name, qn, label) triple must still
@@ -200,8 +202,8 @@ static int surface_python_namespace_parse(CBMArena *scratch, yyjson_val *root,
     uint32_t version = 0, file_language = 0;
     yyjson_val *py = surface_unique_field(root, "py");
     if (!surface_py_uint(surface_unique_field(root, "v"), UINT32_MAX, &version) ||
-        version != SURFACE_CODEC_VERSION || !py ||
         !surface_py_uint(surface_unique_field(root, "lang"), CBM_LANG_COUNT - 1, &file_language) ||
+        version != surface_codec_version(file_language) || !py ||
         !yyjson_is_arr(surface_unique_field(root, "lsp"))) {
         return -1;
     }
@@ -460,7 +462,7 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
     if ((unsigned)language >= CBM_LANG_COUNT ||
-        !yyjson_mut_obj_add_int(doc, root, "v", SURFACE_CODEC_VERSION) ||
+        !yyjson_mut_obj_add_int(doc, root, "v", (int)surface_codec_version(language)) ||
         !yyjson_mut_obj_add_int(doc, root, "lang", (int)language) ||
         (result && result->namespace_name &&
          !yyjson_mut_obj_add_str(doc, root, "pkg", result->namespace_name))) {
@@ -490,8 +492,10 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
         yyjson_mut_obj_add_bool(doc, o, "ab", d->is_abstract);
         add_str_array_or_null(doc, o, "dec", d->decorators, -1);
         add_str_or_null(doc, o, "al", d->alias_target);
-        yyjson_mut_obj_add_int(doc, o, "tp", d->type_param_count);
-        yyjson_mut_obj_add_bool(doc, o, "pt", d->is_partial);
+        if (d->lang == CBM_LANG_CSHARP) {
+            yyjson_mut_obj_add_int(doc, o, "tp", d->type_param_count);
+            yyjson_mut_obj_add_bool(doc, o, "pt", d->is_partial);
+        }
         yyjson_mut_arr_add_val(lsp, o);
     }
     yyjson_mut_obj_add_val(doc, root, "lsp", lsp);
