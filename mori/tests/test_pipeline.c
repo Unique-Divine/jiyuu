@@ -19164,6 +19164,13 @@ TEST(pipeline_rust_hint_follows_module_paths) {
     PASS();
 }
 
+#define CS_GEAR               \
+    "namespace Shop.Gears;\n" \
+    "public class Gear { public Gear(int n) {} public int Turn() { return 1; } }\n"
+#define CS_USE_GEAR(method)                     \
+    "using Shop.Gears;\nnamespace Shop.Uses;\n" \
+    "public class Use { public void " method "() { var g = new Gear(1); g.Turn(); } }\n"
+
 TEST(pipeline_csharp_types_with_one_full_name) {
     /* #1946: `Box` and `Box<T>` share a full name, and so do the copies of a
      * helper in several projects. A call goes to the type with its number of
@@ -19267,6 +19274,16 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"lib/c/UseRota.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
                              "public class UseRota { public void Swapped() { "
                              "var r = new Rota(1); r.Turn(); } }\n"},
+        /* Folders with a dot in the name: `Lib/Core` is not `Lib.Core`. */
+        {"src/Lib/Parts/Gear.cs", CS_GEAR},
+        {"src/Lib.Core/Gear.cs", CS_GEAR},
+        {"src/Lib/Use.cs", CS_USE_GEAR("InLib")},
+        {"src/Lib/Core/Use.cs", CS_USE_GEAR("InLibCoreFolder")},
+        {"src/Lib.Core/Use.cs", CS_USE_GEAR("InLibCore")},
+        {"src/Lib.Core.Tests/Use.cs", CS_USE_GEAR("InTests")},
+        {"src/Lib/Kid.cs", "using Shop.Gears;\nnamespace Shop.Kids;\n"
+                           "public class Kid : Gear { public Kid() : base(1) {}\n"
+                           "    public void Inherits() { Turn(); } }\n"},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_twins_XXXXXX");
@@ -19308,6 +19325,11 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".Tick", ".src.Clock.Clock.Clock", "cs_ctor"},
         {".TwoUsings", ".A2.Kit.Kit.Kit", "cs_ctor"},
         {".Swapped", ".lib.a.Rota.Turn.Rota.Turn", "cs_method_typed"},
+        {".InLib", ".src.Lib.Parts.Gear.Gear.Turn", "cs_method_typed"},
+        {".InLibCoreFolder", ".src.Lib.Parts.Gear.Gear.Turn", "cs_method_typed"},
+        {".InLibCore", ".src.Lib.Core.Gear.Gear.Turn", "cs_method_typed"},
+        {".InTests", ".src.Lib.Core.Gear.Gear.Turn", "cs_method_typed"},
+        {".Inherits", ".src.Lib.Parts.Gear.Gear.Turn", "cs_inherited_method"},
     };
     int wrong = 0;
     for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {

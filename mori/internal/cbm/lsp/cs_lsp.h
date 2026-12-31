@@ -99,6 +99,8 @@ typedef struct {
 
     /* Module QN for this file (matches what the unified extractor records). */
     const char *module_qn;
+    /* The file from the root of the project, or NULL. */
+    const char *file_path;
 
     /* Output: resolved calls accumulate here. */
     CBMResolvedCallArray *resolved_calls;
@@ -173,9 +175,10 @@ CBMTypeRegistry *cbm_cs_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, i
 
 /* Cross-file resolve using a pre-built shared registry (Tier 2). */
 void cbm_run_cs_lsp_cross_with_registry(CBMArena *arena, const char *source, int source_len,
-                                        const char *module_qn, CBMTypeRegistry *reg,
-                                        const char **using_targets, int using_count,
-                                        TSTree *cached_tree, CBMResolvedCallArray *out);
+                                        const char *file_path, const char *module_qn,
+                                        CBMTypeRegistry *reg, const char **using_targets,
+                                        int using_count, TSTree *cached_tree,
+                                        CBMResolvedCallArray *out);
 
 /* Batch cross-file entry for one CGo call from the parallel pipeline. */
 typedef struct {
