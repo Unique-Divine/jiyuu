@@ -3564,41 +3564,6 @@ static bool staged_generation_open(staged_generation_t *stage) {
     return cbm_rust_staged_generation_open(stage, &ops, stage->route->pipeline->final_existed);
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-/* C comparators for src/pipeline/existing_generation.rs, over the same callbacks. */
-bool cbm_pipeline_test_live_generation_current_c(cbm_live_generation_t *live,
-                                                 const cbm_live_generation_ops_t *ops) {
-    if (!ops->exists(live) || !ops->open(live)) {
-        return false;
-    }
-    bool current = ops->intact(live);
-    if (current) {
-        current = ops->format(live) == ops->current_format && ops->exact(live);
-    }
-    ops->close(live);
-    return current;
-}
-
-bool cbm_pipeline_test_staged_generation_open_c(cbm_staged_generation_t *stage,
-                                                const cbm_staged_open_ops_t *ops,
-                                                bool final_existed) {
-    if (!ops->copy(stage)) {
-        /* An empty placeholder from a first index or failed backup is not a
-         * database. Reserve invalid_existing_db for a failed integrity check. */
-        ops->full(stage, final_existed ? "existing_db_backup_failed" : "no_existing_db", false);
-        return false;
-    }
-    if (!ops->exists(stage)) {
-        return false;
-    }
-    bool valid = ops->intact(stage);
-    if (!valid) {
-        ops->full(stage, "invalid_existing_db", true);
-    }
-    return valid;
-}
-#endif
-
 static int staged_generation_read_format(staged_generation_t *stage) {
     cbm_store_t *store = cbm_store_open_path_query(stage->db_path);
     int format = 0;
@@ -4182,79 +4147,6 @@ static int publish_staged_impl(char *stage_path, const cbm_pipeline_generation_t
     return rc;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-/* C comparators for src/pipeline/stage_publish.rs, over the same callbacks. */
-int cbm_pipeline_test_stage_write_fts_c(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *ops,
-                                        bool full_build) {
-    if (full_build) {
-        return ops->rebuild(run) == CBM_STORE_OK ? CBM_STORE_OK : CBM_STORE_ERR;
-    }
-
-    int rc = ops->begin(run);
-    bool began = rc == CBM_STORE_OK;
-    const char *phase = "begin";
-    if (began) {
-        phase = "refresh";
-        rc = ops->refresh(run);
-        if (rc == CBM_STORE_NOT_FOUND) {
-            ops->unavailable(run);
-            rc = CBM_STORE_OK;
-        }
-        if (rc == CBM_STORE_OK) {
-            phase = "commit";
-            rc = ops->commit(run);
-        }
-    }
-    if (rc == CBM_STORE_OK) {
-        return rc;
-    }
-    if (rc != CBM_STORE_CANCELLED) {
-        ops->failed(run, phase);
-    }
-    if (began) {
-        ops->rollback(run);
-    }
-    return rc;
-}
-
-bool cbm_pipeline_test_stage_write_doc_links_c(cbm_stage_write_t *run,
-                                               const cbm_doc_link_row_t *doc_rows, int n,
-                                               bool layer_failed,
-                                               cbm_stage_doc_links_replace_fn replace) {
-    if (!layer_failed) {
-        return replace(run, doc_rows, n);
-    }
-    cbm_doc_link_row_t *rows = (cbm_doc_link_row_t *)cbm_alloc(
-        CBM_MEM_CLASS_STORE, (size_t)(n + SKIP_ONE) * sizeof(*rows));
-    if (!rows) {
-        return false;
-    }
-    if (n > 0) {
-        memcpy(rows, doc_rows, (size_t)n * sizeof(*rows));
-    }
-    rows[n] = (cbm_doc_link_row_t){
-        .rel_path = "", .line = 0, .syntax = "", .raw = "doc-link layer failed", .reason = "error"};
-    bool ok = replace(run, rows, n + SKIP_ONE);
-    cbm_free(CBM_MEM_CLASS_STORE, rows); /* the array only: the strings are borrowed */
-    return ok;
-}
-
-/* `ok` stands for the result of the stage writes, which Rust already owned. */
-int cbm_pipeline_test_stage_publish_c(cbm_stage_write_t *run, const cbm_stage_publish_ops_t *ops,
-                                      bool ok) {
-    if (!ops->open(run)) {
-        ok = false;
-    } else {
-        ops->close(run);
-    }
-    if (ok) {
-        return ops->finalize(run);
-    }
-    ops->discard(run);
-    return ops->cancelled(run) ? CBM_PIPELINE_ABORT_PRESERVE_DB : CBM_PIPELINE_PERSIST_FAILED;
-}
-#endif
-
 int cbm_pipeline_publish_generation(const cbm_pipeline_generation_t *generation) {
     return publish_generation_impl(generation, NULL);
 }
@@ -4669,37 +4561,6 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
     cbm_clock_gettime(CLOCK_MONOTONIC, &dump.started);
     return cbm_rust_generation_dump(&dump, &ops, p->ignored_count, p->ignored_total);
 }
-
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-/* The order that src/pipeline/generation_dump.rs replaces. */
-int cbm_pipeline_test_generation_dump_c(cbm_generation_dump_t *dump,
-                                        const cbm_generation_dump_ops_t *ops, int ignored_stored,
-                                        int ignored_total) {
-    int rc = ops->prepare(dump);
-    if (rc != 0) {
-        ops->release(dump);
-        return rc;
-    }
-    rc = ops->manifest(dump);
-    if (rc != 0) {
-        ops->release(dump);
-        return rc;
-    }
-    ops->coverage(dump);
-    ops->count(dump);
-    rc = ops->publish(dump);
-    if (rc != 0) {
-        ops->release(dump);
-        return rc;
-    }
-    ops->report(dump);
-    if (ignored_total > ignored_stored) {
-        ops->report_capped(dump);
-    }
-    ops->release(dump);
-    return 0;
-}
-#endif
 
 int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result) {
     return mori_pipeline_githistory_apply(ctx->gbuf, ctx->project_name, result);
