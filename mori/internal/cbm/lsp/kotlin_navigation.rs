@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use crate::ffi_output::c_str;
-use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
@@ -26,6 +26,7 @@ use crate::native_hash_table::HashTable;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_method,
+    cbm_registry_lookup_type,
 };
 
 type Name = *const c_char;
@@ -229,6 +230,15 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 } else {
                     guess
                 };
+            }
+
+            // `Out.Dog()` makes a nested class.
+            let class = kt_join_dot(view.arena.cast(), owner, member);
+            if BorrowedNode::from_root(site).kind() == c"call_expression"
+                && !cbm_registry_lookup_type(view.registry, class).is_null()
+            {
+                emit(ctx, site, class, c"lsp_kt_constructor", 0.95);
+                return cbm_type_named(view.arena.cast(), class);
             }
 
             let companion =
