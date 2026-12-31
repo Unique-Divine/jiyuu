@@ -18752,8 +18752,8 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
     static const char *const files[][2] = {
         {"form/control.ts",
          "export function createControl() {\n" NESTED("register") NESTED("watch") NESTED("reset")
-             NESTED("trigger") NESTED("getState") NESTED("submit") NESTED(
-                 "other") "  return { register, watch, reset, trigger, getState, submit };\n}\n"},
+             NESTED("trigger") NESTED("getState") NESTED("submit") NESTED("other") NESTED("setAll")
+                 NESTED("setState") "  return { register };\n}\n"},
         {"form/use.ts", "import { createControl } from './control';\n"
                         "export function useForm<T>(): any {\n  return createControl();\n}\n"},
         {"app/typed.ts", USE_FORM "export function typed() {\n  const { register } = useForm<{\n"
@@ -18769,6 +18769,12 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
         {"app/renamed.ts", USE_FORM "let getState: any;\nexport function renamed() {\n"
                                     "  const { getState: other } = useForm();\n"
                                     "  getState = other;\n  getState('a');\n  other('a');\n}\n"},
+        {"app/array.ts", USE_FORM "export function array() {\n  const [map, {\n    setAll,\n"
+                                  "  }] = useForm();\n  setAll('a');\n}\n"},
+        {"app/state.ts", USE_FORM "import { useState } from 'react';\n"
+                                  "export function state() {\n  useForm();\n"
+                                  "  const [value, setState] = useState(0);\n"
+                                  "  setState('a');\n}\n"},
         {"app/callback.ts", USE_FORM "export function callback(submit: any) {\n  useForm();\n"
                                      "  submit('a');\n}\n"},
     };
@@ -18779,9 +18785,9 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
         const char *callee;
         int calls;
     } want[] = {
-        {".typed", ".register", 1},  {".variable", ".watch", 1},   {".parameter", ".reset", 1},
-        {".member", ".trigger", 1},  {".renamed", ".getState", 1}, {".renamed", ".other", 0},
-        {".callback", ".submit", 0},
+        {".typed", ".register", 1}, {".variable", ".watch", 1},   {".parameter", ".reset", 1},
+        {".member", ".trigger", 1}, {".renamed", ".getState", 1}, {".renamed", ".other", 0},
+        {".array", ".setAll", 1},   {".state", ".setState", 0},   {".callback", ".submit", 0},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
     for (int fillers = 0; fillers <= 52; fillers += 52) {
