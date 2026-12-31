@@ -17659,13 +17659,15 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"src/Rez.cs", "namespace Shop.Core;\n"
                        "public class Rez { public int Fail() { return 1; } }\n"},
         {"src/Rez.T.cs", "namespace Shop.Core;\npublic class Rez<T> : Rez { }\n"},
-        {"src/Out.T.cs", "namespace Shop.Core;\n"
-                         "public class Out<T> { public int Low() { return 1; } }\n"},
+        {"src/Out.T.cs",
+         "namespace Shop.Core;\n"
+         "public class Out<T> { public Out() {} public int Low() { return 1; } }\n"},
         {"src/Out.cs", "namespace Shop.Core;\npublic class Out : Out<int> { }\n"},
         {"src/UseRez.cs", "namespace Shop.Core;\n"
                           "public class UseRez {\n"
                           "    public void FromPlain(Rez<int> r) { r.Fail(); }\n"
                           "    public void FromMany(Out o) { o.Low(); }\n"
+                          "    public void Fresh() { new Out(); }\n"
                           "}\n"
                           "public class Child : Rez<int> { public void Inside() { Fail(); } }\n"},
         /* `Pin<T>` does not inherit from `Pin`. */
@@ -17735,6 +17737,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".FromPlain", ".src.Rez.Rez.Fail", "cs_method_inherited"},
         {".FromMany", ".src.Out.T.Out.Low", "cs_method_inherited"},
         {".Inside", ".src.Rez.Rez.Fail", "cs_inherited_method"},
+        {".Fresh", ".src.Out.Out", "cs_ctor_synthetic"},
         {".Tick", ".src.Clock.Clock.Clock", "cs_ctor"},
         {".TwoUsings", ".A2.Kit.Kit.Kit", "cs_ctor"},
         {".Swapped", ".lib.a.Rota.Turn.Rota.Turn", "cs_method_typed"},

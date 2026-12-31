@@ -192,13 +192,15 @@ unsafe fn lookup(
             })
         };
         let parts = std::iter::once(owner).chain(related(Relation::Part));
-        // `Box<T> : Box` has only the bare name of its base.
-        let extends_namesake = parts.clone().any(|part| {
-            parents(part.parents).any(|parent| {
-                Some(parent) == name(owner.short)
-                    || Some(parent) == name(part.qualified)
-            })
-        });
+        // `Box<T> : Box` has only the bare name of its base. A constructor,
+        // which has the name of the type, is not inherited.
+        let extends_namesake = Some(method) != name(owner.short)
+            && parts.clone().any(|part| {
+                parents(part.parents).any(|parent| {
+                    Some(parent) == name(owner.short)
+                        || Some(parent) == name(part.qualified)
+                })
+            });
         let namesakes = related(Relation::Namesake).filter(|_| extends_namesake);
         let result = search(registry, parts.chain(namesakes), method);
         if !result.is_null() {
