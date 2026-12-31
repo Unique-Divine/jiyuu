@@ -89,11 +89,12 @@ when the code is missing or unrecognized. The `errorMsg` field says
 
 Trading needs a Sai session. When the person asks you to connect Sai:
 
-1. Ask them to open the wallet menu on Sai Web Mainnet and select **Connect
-   Sai CLI / MCP** beside **Send to phone**. The button appears for the
-   selected, connected wallet with an active trading session. Ask them to
-   check the expiry and click **Copy session token**. If they can't use the
-   button, they can sign in with a Foundry keystore as described below.
+1. Ask them to open **Settings** from the wallet gear on Sai Web Mainnet.
+   Under **Trading connection**, find **Use on another device** and select
+   **Sai CLI / MCP**. The option needs a selected, connected wallet with an
+   active trading session. Ask them to check the expiry and click **Copy
+   session token**. If they can't use this option, they can sign in with a
+   Foundry keystore as described below.
 2. Ask the person to run the dialog's account-bound import command in their
    own terminal. For mainnet, it has this form with their wallet address in
    place of `ADDR`.

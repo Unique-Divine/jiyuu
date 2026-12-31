@@ -43,7 +43,7 @@ read [`graphql.md`](graphql.md).
 
 | Path | Description |
 |------|-------------|
-| [/](#get-) | API info. Lists all queries. |
+| [/](#get-) | API info. Lists all endpoints, including the `/v1/markets` catalog, volume, open interest, and candle routes. |
 | [/dexpal/v1/stats](#get-dexpalv1stats) | Detailed exchange statistics (volume 24h, OI, TVL, fees, etc.) |
 | [/dexpal/v1/referrals](#get-dexpalv1referrals) | DexPal referral reports |
 | [/dexpal/v1/markets/details](#get-dexpalv1marketsdetails) | Detailed market data for all trading pairs (volume 24h longs/shorts, OI, etc.) |
@@ -104,7 +104,7 @@ curl -s "https://sai-api.nibiru.fi/dexpal/v1/stats?date=2026-02-25" | jq .
 
 **Query parameters:**
 - `date` (optional): The date for which to retrieve statistics in `YYYY-MM-DD` format (UTC).
-  - Omitted or `date=today`: Returns live exchange statistics.
+  - Omitted, or today's date in UTC: Returns live exchange statistics. The word `today` is not accepted.
   - Past date: Returns historical aggregate statistics for that specific day.
   - Future date: Returns a `400 Bad Request` error.
   - Invalid format: Returns a `400 Bad Request` error.
@@ -207,26 +207,32 @@ curl -s https://sai-api.nibiru.fi/dexpal/v1/yield | jq .
 {
   "yield_opportunities": [
     {
-      "name": "SAI Liquidity Vault - nibi1m...kfej",
+      "name": "Sai Liquidity Vault",
       "type": "vault",
-      "description": "Provide liquidity to SAI perpetual futures trading and earn yield from trading fees and protocol revenue. Epoch-based withdrawals ensure stable liquidity.",
+      "description": "Provide liquidity to Sai perpetual futures trading. Vault share value reflects trading revenue and applied PnL.",
       "network": "nibiru",
-      "contract_address": "nibi1mrplvu3scplnrgns96kg0j8pk3l2p9c7eaz0qdedx0kt3vmcujyqrjkfej",
-      "accepted_deposits": ["stnibi", "usdc"],
-      "tvl": 356356.08,
-      "average_apy": 0.06,
-      "reward_token": "NUSD",
-      "reward_frequency": "per_block",
-      "min_deposit": 10,
-      "max_deposit": 1000000,
+      "contract_address": "nibi193m2a00pmdsvkcvugrfewqzhtq6k0srkjzvxp2sk357vlpspx5vqxu8d7p",
+      "accepted_deposits": ["USDC"],
+      "tvl": 100000.0,
+      "nominal_vault_value_usd": 120000.0,
+      "vault_custody_usd": 95000.0,
+      "lp_market_cap_usd": 100000.0,
+      "share_return_pct": 1.5,
+      "share_return_from": "2026-01-01T00:00:00Z",
+      "share_return_to": "2026-01-31T00:00:00Z",
+      "max_deposit": 50000.0,
+      "withdrawal_lockup_epochs": 3,
       "withdrawal_lockup_days": 9,
       "early_withdrawal_penalty": 0,
-      "date_listed": "2025-12-19T19:29:05.788346Z",
-      "details_link": "<URL of the vault page>"
+      "date_listed": "2025-08-25T14:17:03.21375Z",
+      "details_link": "https://sai.fun/buy-SLP/SLP-USDC"
     }
   ]
 }
 ```
+
+`share_return_pct` is the change in share price between `share_return_from` and
+`share_return_to`. It is not an annual rate.
 
 ### GET /health
 
