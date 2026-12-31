@@ -19,7 +19,8 @@ use crate::kotlin_member_lookup::{
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
 use crate::kotlin_names::{
-    callee, cbm_kotlin_function_name, is_class, own_extension,
+    call_return, callee, cbm_kotlin_function_name, is_class, member_for,
+    own_extension,
 };
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{
@@ -136,8 +137,13 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
         let arguments = argument_count(BorrowedNode::from_root(site));
         if receiver_kind == b"super_expression" {
             if !view.super_class.is_null() {
-                let target =
-                    qualified(callee(ctx, view.super_class, member, arguments));
+                let target = qualified(member_for(
+                    ctx,
+                    view.super_class,
+                    member,
+                    arguments,
+                    site,
+                ));
                 if !target.is_null() {
                     emit(ctx, site, target, c"lsp_kt_super", 0.75);
                 }
@@ -146,7 +152,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
         }
         if receiver_kind == b"this_expression" {
             if !view.class.is_null() {
-                let method = callee(ctx, view.class, member, arguments);
+                let method = callee(ctx, view.class, member, arguments, site);
                 let target = qualified(method);
                 if !target.is_null() {
                     emit(ctx, site, target, c"lsp_kt_this", 0.70);
@@ -176,7 +182,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             receiver.as_raw(),
         ));
         if !owner.is_null() && !view.registry.is_null() {
-            let mut method = callee(ctx, owner, member, arguments);
+            let mut method = callee(ctx, owner, member, arguments, site);
             let mut target = qualified(method);
             if method.is_null()
                 && !kotlin_lookup_method(ctx, owner, member).is_null()
@@ -223,7 +229,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                     }
                 }
                 emit(ctx, site, target, strategy, 0.90);
-                let declared = cbm_kotlin_bare_signature_return(method);
+                let declared = call_return(ctx, method, site);
                 if !declared.is_null() {
                     return declared;
                 }
