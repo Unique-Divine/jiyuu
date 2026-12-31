@@ -18228,6 +18228,31 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
+
+    /* Only the callers change, so the second run does not read the imports of
+     * src/post/ext.rs. It must not take its methods for those of the near type. */
+    write_temp_file(
+        tmp, "src/usebadger.rs",
+        "use crate::post::badger::Badger;\n"
+        "pub fn post_badger() -> u8 { let badger = crate::pool::take(); badger.dig() }\n"
+        "// edited\n");
+    write_temp_file(tmp, "src/usemail.rs",
+                    "use crate::mail::tag::Tag;\n"
+                    "pub fn mail_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"
+                    "// edited\n");
+    p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "repair");
+    project = cbm_pipeline_project_name(p);
+    s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(count_calls_with(s, project, ".post_badger", "", "field_type_hint"), 0);
+    ASSERT_EQ(hint_calls_into(s, project, ".mail_tag", "", ".mail.tag.Tag."), 1);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
     th_rmtree(tmp);
     PASS();
 }
