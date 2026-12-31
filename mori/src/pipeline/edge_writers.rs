@@ -6,8 +6,8 @@ use crate::delta_rows::Text;
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 
-/// The files that write an edge of file `?2`, or the name of a trait whose
-/// implementing files do.
+/// The files that write an edge of file `?2`, or the name of a type that the
+/// file defines, whose `impl` can write one from any file.
 const WRITERS: &str = "
  -- A method outside the file of its type (Go, C++) writes the edge of the
  -- type. Go matches a type with an interface by the methods of both.
@@ -54,7 +54,7 @@ pub(crate) struct Repair<'a> {
 
 /// The further files to read again, in the order in which they are found.
 /// `module` gives the qualified name of a file. `implementors` gives the files
-/// whose surface has an `impl` of a trait. `None` if anything cannot be read.
+/// whose surface has an `impl` of a type. `None` if anything cannot be read.
 pub(crate) fn edge_writers<'a>(
     db: &Connection,
     repair: &Repair<'a>,
@@ -183,7 +183,7 @@ mod tests {
             ),
         };
         let writers = edge_writers(db, &repair, &module, &|name| {
-            let paths: &[&str] = if name == b"Show" {
+            let paths: &[&str] = if name == b"S" {
                 &["i.rs", "gone.rs"]
             } else {
                 &[]

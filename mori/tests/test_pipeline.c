@@ -15979,15 +15979,16 @@ TEST(pipeline_edge_writers_match_c) {
         files[i].rel_path = (char *)names[i];
     }
     cbm_lsp_surface_row_t surfaces[] = {
-        {.rel_path = "impl.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.Show\"}]}"},
-        {.rel_path = "other.rs", .defs_json = "{\"lsp\":[{\"t\":\"shop.Show\"}]}"},
-        {.rel_path = "gone.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.Show\"}]}"},
+        {.rel_path = "impl.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "other.rs", .defs_json = "{\"lsp\":[{\"t\":\"shop.S\"}]}"},
+        {.rel_path = "gone.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
         {.rel_path = "plain.py", .defs_json = NULL},
     };
     enum { SURFACES = sizeof(surfaces) / sizeof(surfaces[0]) };
     static const char *const dependents[] = {NULL, "shape.rs", "gone.py"};
     int found = 0;
     int refused = 0;
+    int implementors = 0;
     for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
         cbm_store_t *store = cbm_store_open_memory();
         ASSERT_NOT_NULL(store);
@@ -16007,12 +16008,14 @@ TEST(pipeline_edge_writers_match_c) {
                 ASSERT_STR_EQ(out[0], out[1]);
                 refused += reason[0] != NULL;
                 found += !dependents[d] && out[0][0];
+                implementors += strstr(out[0], "impl.rs\n") != NULL;
             }
         }
         cbm_store_close(store);
     }
     /* Each kind of writer came up: types, impls, variants, routes and names. */
     ASSERT_GT(found, 8);
+    ASSERT_GT(implementors, 0);
     ASSERT_GT(refused, 0);
     PASS();
 }
