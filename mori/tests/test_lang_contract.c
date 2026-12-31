@@ -42,6 +42,7 @@ typedef struct {
     char dbpath[512];
     char *project;
     cbm_mcp_server_t *srv;
+    const char *name; /* project name to ask for; NULL: from the path */
 } LangProj;
 
 typedef struct {
@@ -72,7 +73,7 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
      * otherwise drop the previous heap name on the floor. Teardown frees the
      * last one. */
     free(lp->project);
-    lp->project = cbm_project_name_from_path(lp->tmpdir);
+    lp->project = lp->name ? strdup(lp->name) : cbm_project_name_from_path(lp->tmpdir);
     if (!lp->project) {
         return NULL;
     }
@@ -95,7 +96,7 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
         return NULL;
     }
     char args[700];
-    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", lp->tmpdir);
+    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\",\"name\":\"%s\"}", lp->tmpdir, lp->project);
     char *resp = cbm_mcp_handle_tool(lp->srv, "index_repository", args);
     if (resp) {
         free(resp);
@@ -106,9 +107,10 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
 /* Write each fixture file into a fresh temp project, index it via the MCP
  * production flow (discover -> extract -> registry -> resolve -> dump), and open
  * the resulting graph DB. Returns the store (NULL on any failure). */
-static cbm_store_t *lang_index_files_at(LangProj *lp, const char *dir_template,
+static cbm_store_t *lang_index_files_at(LangProj *lp, const char *dir_template, const char *name,
                                         const LangFile *files, int nfiles) {
     memset(lp, 0, sizeof(*lp));
+    lp->name = name;
     snprintf(lp->tmpdir, sizeof(lp->tmpdir), "%s", dir_template);
     if (!cbm_mkdtemp(lp->tmpdir)) {
         return NULL;
@@ -141,7 +143,7 @@ static cbm_store_t *lang_index_files_at(LangProj *lp, const char *dir_template,
 }
 
 static cbm_store_t *lang_index_files(LangProj *lp, const LangFile *files, int nfiles) {
-    return lang_index_files_at(lp, "/tmp/cbm_lc_XXXXXX", files, nfiles);
+    return lang_index_files_at(lp, "/tmp/cbm_lc_XXXXXX", NULL, files, nfiles);
 }
 
 /* Convenience: index a single fixture file. */
@@ -1871,8 +1873,37 @@ TEST(contract_edge_parallel_service_edges) {
     PASS();
 }
 
-/* Index the fixture padded to `total` files, in a project whose own name holds
- * "ServiceClient", and list its call edges outside the pad files. */
+/* Index the fixture padded to `total` files at `dir_template` as project `name`
+ * (NULL: named after the path), and give the one text that `sql` selects. */
+static bool padded_index_text(const char *dir_template, const char *name, const LangFile *fixture,
+                              int count, int total, const char *sql, char *out, size_t out_sz) {
+    enum { MOST = 60 };
+    static char pad_name[MOST][40];
+    static char pad_body[MOST][64];
+    LangFile files[MOST] = {0};
+    for (int i = 0; i < total; i++) {
+        if (i < count) {
+            files[i] = fixture[i];
+            continue;
+        }
+        snprintf(pad_name[i], sizeof(pad_name[i]), "pad/pad_%02d.py", i);
+        snprintf(pad_body[i], sizeof(pad_body[i]), "def pad_%02d():\n    return %d\n", i, i);
+        files[i] = (LangFile){pad_name[i], pad_body[i]};
+    }
+    LangProj lp;
+    cbm_store_t *store = lang_index_files_at(&lp, dir_template, name, files, total);
+    sqlite3_stmt *stmt = NULL;
+    bool ok = store &&
+              sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
+              sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0) != NULL;
+    snprintf(out, out_sz, "%s", ok ? (const char *)sqlite3_column_text(stmt, 0) : "");
+    sqlite3_finalize(stmt);
+    lang_cleanup(&lp, store);
+    return ok;
+}
+
+/* The call edges outside the pad files, in a project whose own name holds
+ * "ServiceClient". */
 static bool service_name_call_edges(int total, char *out, size_t out_sz) {
     static const LangFile fixture[] = {
         /* Only the project name holds the word. */
@@ -1888,35 +1919,14 @@ static bool service_name_call_edges(int total, char *out, size_t out_sz) {
         {"api/factory.py", "class CartServiceClientFactory:\n    def make(self, x):\n"
                            "        return x\n\n\n"
                            "def build(x):\n    return CartServiceClientFactory().make(x)\n"}};
-    enum { FIXTURE = sizeof(fixture) / sizeof(fixture[0]), MOST = 60 };
-    static char pad_name[MOST][40];
-    static char pad_body[MOST][64];
-    LangFile files[MOST] = {0};
-    for (int i = 0; i < total; i++) {
-        if (i < FIXTURE) {
-            files[i] = fixture[i];
-            continue;
-        }
-        snprintf(pad_name[i], sizeof(pad_name[i]), "pad/pad_%02d.py", i);
-        snprintf(pad_body[i], sizeof(pad_body[i]), "def pad_%02d():\n    return %d\n", i, i);
-        files[i] = (LangFile){pad_name[i], pad_body[i]};
-    }
-    LangProj lp;
-    cbm_store_t *store = lang_index_files_at(&lp, "/tmp/CartServiceClient_XXXXXX", files, total);
-    sqlite3_stmt *stmt = NULL;
-    bool ok = store &&
-              sqlite3_prepare_v2(cbm_store_get_db(store),
-                                 "SELECT group_concat(line, ' ') FROM (SELECT DISTINCT e.type || "
-                                 "':' || s.name || '>' || t.name AS line FROM edges e "
-                                 "JOIN nodes s ON s.id = e.source_id "
-                                 "JOIN nodes t ON t.id = e.target_id "
-                                 "WHERE e.type LIKE '%CALLS' ORDER BY line);",
-                                 -1, &stmt, NULL) == SQLITE_OK &&
-              sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0) != NULL;
-    snprintf(out, out_sz, "%s", ok ? (const char *)sqlite3_column_text(stmt, 0) : "");
-    sqlite3_finalize(stmt);
-    lang_cleanup(&lp, store);
-    return ok;
+    return padded_index_text("/tmp/CartServiceClient_XXXXXX", NULL, fixture,
+                             sizeof(fixture) / sizeof(fixture[0]), total,
+                             "SELECT group_concat(line, ' ') FROM (SELECT DISTINCT e.type || "
+                             "':' || s.name || '>' || t.name AS line FROM edges e "
+                             "JOIN nodes s ON s.id = e.source_id "
+                             "JOIN nodes t ON t.id = e.target_id "
+                             "WHERE e.type LIKE '%CALLS' ORDER BY line);",
+                             out, out_sz);
 }
 
 /* jiyuu#2026: from 50 files on, a call lost its edge when the callee's
@@ -1931,6 +1941,98 @@ TEST(contract_calls_keep_edges_in_service_named_project) {
     ASSERT_NOT_NULL(strstr(few, "CALLS:Buy>Charge"));
     ASSERT_NOT_NULL(strstr(few, "CALLS:build>make"));
     ASSERT_STR_EQ(many, few);
+    PASS();
+}
+
+#define GO_CART_CLIENT(pkg)                                             \
+    "package " pkg "\n\ntype CartServiceClient interface {\n"           \
+    "\tGetCart(id int) int\n}\n\ntype cartServiceClient struct{}\n\n"   \
+    "func (c *cartServiceClient) GetCart(id int) int { return id }\n\n" \
+    "func NewCartServiceClient() CartServiceClient { return &cartServiceClient{} }\n"
+#define GO_CART_CALL(pkg, dir, caller)                                           \
+    "package cmd\n\nimport " pkg " \"example.com/shop/" dir "\"\n\nfunc " caller \
+    "() int {\n\tclient := " pkg ".NewCartServiceClient()\n\treturn client.GetCart(2)\n}\n"
+#define GO_CART_STRUCT(pkg)                                  \
+    "package " pkg "\n\ntype CartServiceClient struct{}\n\n" \
+    "func (c *CartServiceClient) GetCart(id int) int { return id }\n"
+#define GO_CART_STRUCT_CALL(pkg)                                             \
+    "package cmd\n\nimport " pkg " \"example.com/shop/" pkg "\"\n\nfunc Buy" \
+    "(client *" pkg ".CartServiceClient) int { return client.GetCart(2) }\n"
+#define CART_PROTO(pkg)                                                     \
+    "syntax = \"proto3\";\npackage " pkg ";\nmessage Q { int32 id = 1; }\n" \
+    "service CartService {\n  rpc GetCart (Q) returns (Q);\n}\n"
+#define GO_MOD \
+    { "go.mod", "module example.com/shop\n\ngo 1.21\n" }
+
+/* Each call of a gRPC method with the .proto file that its route leads to, or
+ * with "-" when no file does. */
+static bool grpc_links(const char *name, const LangFile *files, int count, char *out,
+                       size_t out_sz) {
+    return padded_index_text(
+        "/tmp/cbm_grpc_XXXXXX", name, files, count, 60,
+        "SELECT group_concat(line, ' ') FROM (SELECT s.name || '>' || coalesce((SELECT "
+        "group_concat(h.file_path, '+') FROM edges x JOIN nodes h ON h.id = x.source_id "
+        "WHERE x.target_id = e.target_id AND x.type = 'HANDLES'), '-') AS line FROM edges e "
+        "JOIN nodes s ON s.id = e.source_id WHERE e.type = 'GRPC_CALLS' "
+        "AND s.name LIKE 'Buy%' ORDER BY line);",
+        out, out_sz);
+}
+
+/* jiyuu#2031: the route of a call through a generated client held the project
+ * and the folders, so it never was the route of the .proto file. */
+TEST(contract_grpc_client_meets_proto_route) {
+    char got[1024];
+    const LangFile go[] = {GO_MOD,
+                           {"pb/cart.pb.go", GO_CART_CLIENT("pb")},
+                           {"cmd/buy.go", GO_CART_CALL("pb", "pb", "Buy")},
+                           {"proto/cart.proto", CART_PROTO("shop")}};
+    ASSERT_TRUE(grpc_links(NULL, go, 4, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>proto/cart.proto");
+
+    /* A class written by hand and a message are no generated clients. */
+    const LangFile by_hand[] = {go[0], {"pb/cart.go", GO_CART_CLIENT("pb")}, go[2], go[3]};
+    ASSERT_TRUE(grpc_links(NULL, by_hand, 4, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+    const LangFile message[] = {go[0],
+                                {"pb/cart.pb.go", GO_CART_STRUCT("pb")},
+                                {"cmd/buy.go", GO_CART_STRUCT_CALL("pb")},
+                                go[3]};
+    ASSERT_TRUE(grpc_links(NULL, message, 4, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+    const LangFile beside_generated[] = {go[0],
+                                         go[1],
+                                         {"wrap/cart.go", GO_CART_STRUCT("wrap")},
+                                         {"cmd/buy.go", GO_CART_STRUCT_CALL("wrap")},
+                                         go[3]};
+    ASSERT_TRUE(grpc_links(NULL, beside_generated, 5, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+    PASS();
+}
+
+/* A .proto route has no package. A call must not reach the service of another
+ * package that has the same name. */
+TEST(contract_grpc_same_named_services_stay_apart) {
+    char got[1024];
+    const LangFile protos[] = {GO_MOD,
+                               {"a/av/cart.pb.go", GO_CART_CLIENT("av")},
+                               {"cmd/buy.go", GO_CART_CALL("av", "a/av", "Buy")},
+                               {"proto/a/cart.proto", CART_PROTO("a.v1")},
+                               {"proto/b/cart.proto", CART_PROTO("b.v1")}};
+    ASSERT_TRUE(grpc_links(NULL, protos, 5, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+
+    const LangFile clients[] = {GO_MOD,
+                                {"a/av/cart.pb.go", GO_CART_CLIENT("av")},
+                                {"b/bv/cart.pb.go", GO_CART_CLIENT("bv")},
+                                {"cmd/buy_a.go", GO_CART_CALL("av", "a/av", "BuyA")},
+                                {"cmd/buy_b.go", GO_CART_CALL("bv", "b/bv", "BuyB")},
+                                {"proto/a/cart.proto", CART_PROTO("a.v1")}};
+    ASSERT_TRUE(grpc_links(NULL, clients, 6, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "BuyA>- BuyB>-");
+
+    /* The service name is read from the full name without a leading New. */
+    ASSERT_TRUE(grpc_links("Newcbm_grpc", clients, 6, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "BuyA>- BuyB>-");
     PASS();
 }
 
@@ -2053,5 +2155,7 @@ SUITE(lang_contract) {
     RUN_TEST(contract_edge_depends_on);
     RUN_TEST(contract_edge_parallel_service_edges);
     RUN_TEST(contract_calls_keep_edges_in_service_named_project);
+    RUN_TEST(contract_grpc_client_meets_proto_route);
+    RUN_TEST(contract_grpc_same_named_services_stay_apart);
     RUN_TEST(contract_edge_file_changes_with);
 }
