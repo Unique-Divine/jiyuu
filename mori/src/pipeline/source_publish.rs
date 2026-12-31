@@ -61,7 +61,7 @@ struct Ops {
     link: unsafe extern "C" fn(*mut Publish),
 }
 
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_source_publish(
     run: *mut Publish,
     ops: *const Ops,
@@ -123,7 +123,6 @@ unsafe fn publish_then_link(
     }
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct LiveNoopOps {
     abort_preserve_db: c_int,
@@ -133,7 +132,6 @@ struct LiveNoopOps {
     export_artifact: Action,
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_finish_live_noop(
     run: *mut Publish,
@@ -149,18 +147,14 @@ unsafe extern "C" fn cbm_rust_finish_live_noop(
     }
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct SourceCommit {
     _opaque: [u8; 0],
 }
 
-#[cfg(feature = "native-engine-abi")]
 type CommitStatus = unsafe extern "C" fn(*mut SourceCommit) -> c_int;
-#[cfg(feature = "native-engine-abi")]
 type CommitAction = unsafe extern "C" fn(*mut SourceCommit);
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct SourceCommitOps {
     persist_failed: c_int,
@@ -173,10 +167,8 @@ struct SourceCommitOps {
     export_artifact: CommitStatus,
 }
 
-#[cfg(feature = "native-engine-abi")]
 type DestinationCheck = unsafe extern "C" fn(*mut SourceCommit) -> bool;
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct DestinationOps {
     abort_preserve_db: c_int,
@@ -190,7 +182,6 @@ struct DestinationOps {
     prepare_store: DestinationCheck,
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_prepare_publish_destination(
     run: *mut SourceCommit,
@@ -229,7 +220,6 @@ unsafe extern "C" fn cbm_rust_prepare_publish_destination(
     }
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_source_commit(
     run: *mut SourceCommit,
@@ -277,7 +267,7 @@ struct SourceRunOps {
 }
 
 /// Stage a source run, then publish or discard its generation.
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_source_run(
     run: *mut SourceRun,
     ops: *const SourceRunOps,
@@ -322,7 +312,7 @@ struct StagedRunOps {
 }
 
 /// Choose the index route and release the staged run's transient state.
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_staged_run(
     run: *mut StagedRun,
     ops: *const StagedRunOps,
@@ -354,7 +344,6 @@ unsafe extern "C" fn cbm_rust_staged_run(
     }
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct StagedFullBuildOps {
     not_found: c_int,
@@ -365,7 +354,6 @@ struct StagedFullBuildOps {
     finish: unsafe extern "C" fn(*mut StagedRun),
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_staged_full_build(
     run: *mut StagedRun,
@@ -388,7 +376,6 @@ unsafe extern "C" fn cbm_rust_staged_full_build(
     }
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct StagedCleanupOps {
     release_discovery: unsafe extern "C" fn(*mut StagedRun),
@@ -399,7 +386,6 @@ struct StagedCleanupOps {
     clear_override: unsafe extern "C" fn(*mut StagedRun),
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_staged_cleanup(
     run: *mut StagedRun,
@@ -423,7 +409,6 @@ unsafe extern "C" fn cbm_rust_staged_cleanup(
     }
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct StagedPrepareOps {
     not_found: c_int,
@@ -437,7 +422,6 @@ struct StagedPrepareOps {
     install_override: unsafe extern "C" fn(*mut StagedRun),
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_staged_prepare(
     run: *mut StagedRun,
@@ -466,7 +450,6 @@ unsafe extern "C" fn cbm_rust_staged_prepare(
     }
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct StagedIncrementalOps {
     force_full_reindex: c_int,
@@ -474,7 +457,6 @@ struct StagedIncrementalOps {
     mark_incremental: unsafe extern "C" fn(*mut StagedRun),
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_staged_incremental(
     run: *mut StagedRun,
@@ -496,7 +478,6 @@ unsafe extern "C" fn cbm_rust_staged_incremental(
     }
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct StagedDiscoveryOps {
     discover_limit: c_int,
@@ -508,7 +489,6 @@ struct StagedDiscoveryOps {
     cancelled: Stage,
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_staged_discovery(
     run: *mut StagedRun,
@@ -538,7 +518,6 @@ unsafe extern "C" fn cbm_rust_staged_discovery(
     }
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 struct StagedSnapshotOps {
     discover_limit: c_int,
@@ -549,7 +528,6 @@ struct StagedSnapshotOps {
     ordinary: Stage,
 }
 
-#[cfg(feature = "native-engine-abi")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_staged_snapshot(
     run: *mut StagedRun,
@@ -590,7 +568,7 @@ struct StagedGenerationOps {
 }
 
 /// Route an existing staged generation to incremental work or a full rebuild.
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+#[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_staged_generation(
     stage: *mut StagedGeneration,
     ops: *const StagedGenerationOps,
@@ -613,5 +591,141 @@ unsafe extern "C" fn cbm_rust_staged_generation(
             return ops.abort_preserve_db;
         }
         rc
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRESERVE: c_int = -5;
+    const NOT_FOUND: c_int = -1;
+
+    /// The steps that ran, the one that fails, and the last step's status.
+    #[derive(Default)]
+    struct Trace {
+        steps: String,
+        fails: char,
+        status: c_int,
+    }
+
+    /// Record one step and say whether it succeeds.
+    ///
+    /// # Safety
+    /// `run` points to a live [`Trace`] that nothing else borrows.
+    unsafe fn step<T>(run: *mut T, name: char) -> bool {
+        // SAFETY: the caller upholds it.
+        let trace = unsafe { &mut *run.cast::<Trace>() };
+        trace.steps.push(name);
+        trace.fails != name
+    }
+
+    /// Record the step whose status the run returns.
+    ///
+    /// # Safety
+    /// As for [`step`].
+    unsafe fn status<T>(run: *mut T, name: char) -> c_int {
+        // SAFETY: the caller upholds it.
+        unsafe {
+            step(run, name);
+            (*run.cast::<Trace>()).status
+        }
+    }
+
+    unsafe extern "C" fn discard(run: *mut Publish) {
+        // SAFETY: the test lends a live trace.
+        unsafe { step(run, 'D') };
+    }
+    unsafe extern "C" fn matches(run: *mut Publish) -> bool {
+        // SAFETY: the test lends a live trace.
+        unsafe { step(run, 'C') }
+    }
+    unsafe extern "C" fn probe(run: *mut Publish) -> bool {
+        // SAFETY: the test lends a live trace.
+        unsafe { step(run, 'P') }
+    }
+    unsafe extern "C" fn export(run: *mut Publish) -> c_int {
+        // SAFETY: the test lends a live trace.
+        unsafe { status(run, 'E') }
+    }
+
+    #[test]
+    fn a_noop_drops_its_placeholder_before_it_checks_anything() {
+        const OPS: LiveNoopOps = LiveNoopOps {
+            abort_preserve_db: PRESERVE,
+            discard_placeholder: discard,
+            source_matches: matches,
+            probe_destination: probe,
+            export_artifact: export,
+        };
+        for (fails, exported, rc, steps) in [
+            ('C', 17, PRESERVE, "DC"),
+            ('P', -19, PRESERVE, "DCP"),
+            (' ', 0, 0, "DCPE"),
+            (' ', -19, -19, "DCPE"),
+            (' ', 19, 19, "DCPE"),
+        ] {
+            let mut trace = Trace {
+                fails,
+                status: exported,
+                ..Trace::default()
+            };
+            let run = (&raw mut trace).cast();
+            // SAFETY: the trace outlives the call and matches the callbacks.
+            assert_eq!(unsafe { cbm_rust_finish_live_noop(run, &OPS) }, rc);
+            assert_eq!(trace.steps, steps);
+        }
+    }
+
+    unsafe extern "C" fn graph(run: *mut StagedRun) -> bool {
+        // SAFETY: the test lends a live trace.
+        unsafe { step(run, 'G') }
+    }
+    unsafe extern "C" fn registry(run: *mut StagedRun) -> bool {
+        // SAFETY: the test lends a live trace.
+        unsafe { step(run, 'R') }
+    }
+    unsafe extern "C" fn record_oom(run: *mut StagedRun) {
+        // SAFETY: the test lends a live trace.
+        unsafe { step(run, 'O') };
+    }
+    unsafe extern "C" fn build(run: *mut StagedRun) -> c_int {
+        // SAFETY: the test lends a live trace.
+        unsafe { status(run, 'B') }
+    }
+    unsafe extern "C" fn finish(run: *mut StagedRun) {
+        // SAFETY: the test lends a live trace.
+        unsafe { step(run, 'F') };
+    }
+
+    #[test]
+    fn only_a_frozen_build_stops_when_an_allocation_fails() {
+        const OPS: StagedFullBuildOps = StagedFullBuildOps {
+            not_found: NOT_FOUND,
+            allocate_graph: graph,
+            allocate_registry: registry,
+            record_frozen_oom: record_oom,
+            build,
+            finish,
+        };
+        for (frozen, fails, built, rc, steps) in [
+            (true, 'G', 0, NOT_FOUND, "GRO"),
+            (true, 'R', 0, NOT_FOUND, "GRO"),
+            (true, ' ', 0, 0, "GRBF"),
+            (false, 'G', 0, 0, "GRBF"),
+            (false, 'R', 0, 0, "GRBF"),
+            (false, ' ', 9, 9, "GRB"),
+        ] {
+            let mut trace = Trace {
+                fails,
+                status: built,
+                ..Trace::default()
+            };
+            let run = (&raw mut trace).cast();
+            // SAFETY: the trace outlives the call and matches the callbacks.
+            let ended = unsafe { cbm_rust_staged_full_build(run, frozen, &OPS) };
+            assert_eq!(ended, rc);
+            assert_eq!(trace.steps, steps);
+        }
     }
 }
