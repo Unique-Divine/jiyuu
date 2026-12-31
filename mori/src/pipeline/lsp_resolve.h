@@ -471,6 +471,18 @@ static inline bool cbm_pipeline_php_receiver_type_unindexed(const CBMResolvedCal
     return false;
 }
 
+/* Whether one of the two rows has the method of an interface, and the other the method of the
+ * one type that implements it. The pass over one file can know that type where the pass across
+ * files does not. Such rows do not contradict each other, and the more certain one counts. */
+static inline bool cbm_pipeline_interface_answers(const CBMResolvedCall *a,
+                                                  const CBMResolvedCall *b) {
+    const char *dispatch = "lsp_interface_dispatch";
+    const char *resolve = "lsp_interface_resolve";
+    return a->strategy && b->strategy &&
+           ((strcmp(a->strategy, dispatch) == 0 && strcmp(b->strategy, resolve) == 0) ||
+            (strcmp(a->strategy, resolve) == 0 && strcmp(b->strategy, dispatch) == 0));
+}
+
 /* Look up the highest-confidence LSP-resolved call entry whose caller QN
  * matches the textual call's enclosing function and whose callee QN
  * short-name matches the textual callee. Returns a pointer into `arr`
@@ -540,7 +552,8 @@ static inline const CBMResolvedCall *cbm_pipeline_find_lsp_resolution_in_graph(
             }
             continue;
         }
-        if (!cbm_pipeline_invocation_targets_equal(best_exact_caller->callee_qn, rc->callee_qn,
+        if (!cbm_pipeline_interface_answers(best_exact_caller, rc) &&
+            !cbm_pipeline_invocation_targets_equal(best_exact_caller->callee_qn, rc->callee_qn,
                                                    gbuf, project_name, allow_tail_match)) {
             exact_caller_ambiguous = true;
             continue;

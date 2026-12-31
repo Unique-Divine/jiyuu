@@ -3602,7 +3602,8 @@ static bool lsp_idx_keep_best(CBMHashTable *index, const char *key, CBMResolvedC
         }
         return cbm_ht_get(index, key) != NULL;
     }
-    if (!cbm_pipeline_invocation_targets_equal(existing->callee_qn, candidate->callee_qn, gbuf,
+    if (!cbm_pipeline_interface_answers(existing, candidate) &&
+        !cbm_pipeline_invocation_targets_equal(existing->callee_qn, candidate->callee_qn, gbuf,
                                                project_name, allow_tail_match)) {
         const char *stored_key = cbm_ht_get_key(index, key);
         if (stored_key) {

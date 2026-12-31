@@ -2090,7 +2090,7 @@ TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
         "line);",
         got, sizeof(got)));
     ASSERT_STR_EQ(got, "CALLS:Buy>pb.NewCartServiceClient CALLS:Look>pb.StockServiceClient.Get "
-                       "CALLS:shipHandler>pb.UnimplementedShipServiceServer.Ship "
+                       "CALLS:shipHandler>pb.ShipServiceServer.Ship "
                        "GRPC_CALLS:Buy>__grpc__CartService/GetCart "
                        "TRPC_CALLS:load>__trpc__createTRPCProxyClient");
     PASS();
@@ -2114,17 +2114,27 @@ TEST(contract_grpc_server_handler_never_calls_the_client) {
         {"pb/pack.pb.go",
          SERVICE("pack", "Pack") "\ntype UnimplementedPackServiceServer struct{}\n\n"
                                  "func (UnimplementedPackServiceServer) Pack(id int) int { "
-                                 "return 0 }\n"}};
+                                 "return 0 }\n"},
+        /* The same names in a file by hand, and a call on the generated type itself. */
+        {"desk/mail.go",
+         "package desk\n\nimport pb \"example.com/shop/pb\"\n\n"
+         "type MailServer interface {\n\tMail(id int) int\n}\n\n"
+         "type UnimplementedMailServer struct{}\n\n"
+         "func (UnimplementedMailServer) Mail(id int) int { return 0 }\n\n"
+         "func mailHandler(srv interface{}) int { return srv.(MailServer).Mail(1) }\n\n"
+         "func directHandler(s pb.UnimplementedPackServiceServer) int { return s.Pack(1) }\n"}};
 #undef SERVICE
     char got[1024];
     ASSERT_TRUE(same_in_a_small_project(
-        NULL, files, 4,
+        NULL, files, 5,
         "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT e.type || ':' || s.name || "
         "'>' || replace(t.qualified_name, e.project || '.', '') AS line FROM edges e JOIN nodes "
         "s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id WHERE s.name LIKE "
         "'%Handler' AND e.type LIKE '%CALLS' ORDER BY line);",
         got, sizeof(got)));
     ASSERT_STR_EQ(got, "CALLS:billHandler>pb.Desk.Bill "
+                       "CALLS:directHandler>pb.UnimplementedPackServiceServer.Pack "
+                       "CALLS:mailHandler>desk.UnimplementedMailServer.Mail "
                        "CALLS:packHandler>pb.PackServiceServer.Pack "
                        "CALLS:shipHandler>pb.ShipServiceServer.Ship");
     PASS();

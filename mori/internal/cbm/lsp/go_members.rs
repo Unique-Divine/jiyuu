@@ -115,12 +115,17 @@ fn is_client_of(interface: &CStr, name: &CStr) -> bool {
     })
 }
 
-/// Whether protoc generated `name` as the server that answers no call.
-fn is_unimplemented(name: &CStr) -> bool {
-    name.to_bytes()
-        .rsplit(|&byte| byte == b'.')
-        .next()
-        .is_some_and(|name| name.starts_with(b"Unimplemented"))
+/// Whether `name` has the name of the server that protoc generates for `interface` and that
+/// answers no call: `UnimplementedShipServer` for `ShipServer` in the same package.
+fn is_unimplemented(interface: &CStr, name: &CStr) -> bool {
+    let (interface, name) = (interface.to_bytes(), name.to_bytes());
+    let own = interface.iter().rposition(|&byte| byte == b'.');
+    let (package, server) = interface.split_at(own.map_or(0, |dot| dot + 1));
+    server.ends_with(b"Server")
+        && name
+            .strip_prefix(package)
+            .and_then(|name| name.strip_prefix(b"Unimplemented"))
+            == Some(server)
 }
 
 pub(super) fn concrete_interface_method<'file>(
@@ -167,8 +172,15 @@ pub(super) fn concrete_interface_method<'file>(
         return None;
     }
     let implementation = implementation?;
-    if client && is_unimplemented(implementation) {
-        return None; // generated code only: the real server is not known
+    // Code by hand can use that name too. In generated code, the client is in the same
+    // file, or the interface has the method `mustEmbedUnimplementedShipServer`.
+    if is_unimplemented(interface, implementation)
+        && (client
+            || file.names(methods).any(|method| {
+                method.to_bytes().starts_with(b"mustEmbedUnimplemented")
+            }))
+    {
+        return None; // the real server is not known
     }
     file.direct_method(implementation, member)
 }
