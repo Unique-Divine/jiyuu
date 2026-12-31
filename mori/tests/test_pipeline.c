@@ -34430,6 +34430,77 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
     PASS();
 }
 
+/* A member and an extension take two arguments each. The extension is the target only if the
+ * type of an argument rules the member out for certain: a type alias or a type parameter does not.
+ */
+TEST(pipeline_kotlin_argument_types_choose_extension) {
+    enum { FILES = 3, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Json.kt", "app/Ext.kt", "use/Use.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "interface Loader\n"
+        "class Mode\n"
+        "typealias Text = String\n"
+        "interface Format {\n"
+        "    fun decode(loader: Loader, text: String): Any\n"
+        "}\n"
+        "class Json : Format {\n"
+        "    override fun decode(loader: Loader, text: String): Any = text\n"
+        "    fun alias(text: Text, mode: Mode): Any = text\n"
+        "    fun <Element> generic(item: Element, mode: Mode): Any = mode\n"
+        "}\n",
+        "package app\n"
+        "fun Format.decode(text: String, mode: Mode): Any = text\n"
+        "fun Json.alias(text: String, mode: Mode): Any = text\n"
+        "fun Json.generic(text: String, mode: Mode): Any = text\n",
+        "package use\n"
+        "import app.*\n"
+        "fun byType(json: Json, mode: Mode): Any = json.decode(\"a\", mode)\n"
+        "fun byMember(json: Json, loader: Loader): Any = json.decode(loader, \"a\")\n"
+        "fun byAlias(json: Json, mode: Mode): Any = json.alias(\"a\", mode)\n"
+        "fun byGeneric(json: Json, mode: Mode): Any = json.generic(\"a\", mode)\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {{".byType", ".Ext.decode", 1},      {".byType", ".Json.decode", 0},
+                 {".byMember", ".Json.decode", 1},   {".byMember", ".Ext.decode", 0},
+                 {".byAlias", ".Json.alias", 1},     {".byAlias", ".Ext.alias", 0},
+                 {".byGeneric", ".Json.generic", 1}, {".byGeneric", ".Ext.generic", 0}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int typed = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            int any = count_calls_with(s, project, calls[i].caller, calls[i].callee, NULL);
+            if (typed != calls[i].edges || any != calls[i].edges) {
+                printf("  %s to %s with %d files: %d edges, %d typed, expected %d\n",
+                       calls[i].caller, calls[i].callee, counts[c], any, typed, calls[i].edges);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* Two packages have the same classes. A typed call goes to its own package,
  * also if the folder has another name. An import by name comes before the
  * class of the own package. Two `actual` classes of one package stay
@@ -45874,6 +45945,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
+    RUN_TEST(pipeline_kotlin_argument_types_choose_extension);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);
     RUN_TEST(pipeline_kotlin_constructor_choice);
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);

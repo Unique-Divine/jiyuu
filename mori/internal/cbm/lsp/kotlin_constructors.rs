@@ -12,7 +12,7 @@ use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_named};
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_expression_nodes::kt_type_qn_of;
-use crate::kotlin_member_lookup::kt_join_dot;
+use crate::kotlin_member_lookup::{cbm_kotlin_type_members, kt_join_dot};
 use crate::kotlin_primary_constructor::primary_constructor;
 use crate::kotlin_trailing_lambda::trailing_lambda;
 use crate::kotlin_type_imports::is_type_parameter;
@@ -22,6 +22,7 @@ use crate::kotlin_type_node::{
 use crate::native_tree::BorrowedNode;
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_alloc, cbm_arena_strndup,
+    cbm_registry_lookup_type,
 };
 use crate::registry_overloads::{
     cbm_registry_fallback, cbm_registry_visit_overloads,
@@ -422,7 +423,11 @@ unsafe fn list<'a, T>(items: *const *const T) -> &'a [*const T] {
 /// whose parameter takes nearly anything. Kotlin prefers the more specific parameter.
 type Score = (Fit, i32);
 
-unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Score {
+unsafe fn fit(
+    row: *const RegisteredFunc,
+    arguments: &[Argument<'_>],
+    known: &dyn Fn(Type) -> Known<'static>,
+) -> Score {
     // SAFETY: The registry owns the row with its names and types.
     unsafe {
         let takes = cbm_kotlin_constructor_parameters(row);
@@ -473,7 +478,7 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Score {
                 None => index.min(types.len().saturating_sub(1)),
             };
             let parameter =
-                types.get(place).map_or(Known::Nothing, |&ty| class_of(ty));
+                types.get(place).map_or(Known::Nothing, |&ty| known(ty));
             if same(parameter, argument.ty) {
                 evidence += 1;
                 continue;
@@ -493,6 +498,7 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Score {
 
 struct Search<'a> {
     arguments: &'a [Argument<'a>],
+    known: &'a dyn Fn(Type) -> Known<'static>,
     found: bool,
     best: Score,
 }
@@ -507,7 +513,7 @@ unsafe extern "C" fn visit(
     // SAFETY: The synchronous visitor lends the search and a live row.
     unsafe {
         let search = &mut *ctx.cast::<Search<'_>>();
-        let fit = fit(row, search.arguments);
+        let fit = fit(row, search.arguments, search.known);
         search.found = true;
         if fit > search.best {
             search.best = fit;
@@ -516,15 +522,17 @@ unsafe extern "C" fn visit(
     false
 }
 
-/// The best fit of the constructors with this name, and none if the class has none.
+/// The best fit of the constructors or methods with this name, and none if the class has none.
 unsafe fn best(
     registry: *const TypeRegistry,
     class: Name,
     name: Name,
     arguments: &[Argument<'_>],
+    known: &dyn Fn(Type) -> Known<'static>,
 ) -> Option<Score> {
     let mut search = Search {
         arguments,
+        known,
         found: false,
         best: (Fit::No, 0),
     };
@@ -573,7 +581,13 @@ pub(crate) unsafe fn constructor_target(
     unsafe {
         let view = cbm_kotlin_constructor_view(ctx);
         let fit_of = |name, arguments| {
-            best(view.registry, class, ffi_output::c_str(name), arguments)
+            best(
+                view.registry,
+                class,
+                ffi_output::c_str(name),
+                arguments,
+                &|ty| class_of(ty),
+            )
         };
         if fit_of(SECONDARY, &[]).is_none() {
             return certain(class);
@@ -605,6 +619,57 @@ pub(crate) unsafe fn constructor_target(
             qualified: if takes_secondary { method } else { class },
             confidence: if open { 0.65 } else { 0.95 },
         }
+    }
+}
+
+/// Whether the type of an argument rules out every method `class.name`, but not the
+/// extension. Only a value of a final class says enough about its type. A parameter
+/// counts only if it names a class for certain: the text `Text` can be an alias of
+/// `String`, and `Element` a type parameter.
+///
+/// # Safety
+///
+/// The context is live, the names are C strings, the registry owns the extension, and
+/// the call belongs to the tree of the context.
+pub(crate) unsafe fn only_extension_accepts(
+    ctx: *mut KotlinContext,
+    class: Name,
+    name: Name,
+    extension: *const RegisteredFunc,
+    call: BorrowedNode<'_>,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let view = cbm_kotlin_constructor_view(ctx);
+        // Only the types of the arguments are of interest here.
+        let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
+        if calls.is_null() {
+            return false;
+        }
+        let mut arguments = arguments(ctx, call);
+        cbm_kotlin_redirect_calls(ctx, calls);
+        for argument in &mut arguments {
+            if matches!(argument.ty, Known::Class(name) if !is_final(name)) {
+                argument.ty = Known::Nothing;
+            }
+        }
+        let known = |ty| match class_of(ty) {
+            Known::Class(name) if !is_final(name) => {
+                let row =
+                    cbm_registry_lookup_type(view.registry, kt_type_qn_of(ty));
+                if row.is_null()
+                    || !cbm_kotlin_type_members(row).alias_of.is_null()
+                {
+                    Known::Nothing
+                } else {
+                    Known::Class(name)
+                }
+            }
+            known => known,
+        };
+        best(view.registry, class, name, &arguments, &known)
+            .is_some_and(|score| score.0 < Fit::Types)
+            && fit(extension, &arguments, &known).0 >= Fit::Types
     }
 }
 

@@ -1413,16 +1413,20 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
 }
 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               bool interface, bool nested, const char **bases,
+                               bool interface, bool nested, bool alias, const char **bases,
                                const CBMHashTable *field_map);
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition *def,
                                const CBMType *signature);
 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               bool interface, bool nested, const char **bases,
+                               bool interface, bool nested, bool alias, const char **bases,
                                const CBMHashTable *field_map) {
-    CBMRegisteredType type = {.qualified_name = qualified, .short_name = name,
-                              .is_interface = interface, .is_nested = nested,
+    /* The index does not store what a `typealias` names, only that it is one. */
+    CBMRegisteredType type = {.qualified_name = qualified,
+                              .short_name = name,
+                              .alias_of = alias ? "" : NULL,
+                              .is_interface = interface,
+                              .is_nested = nested,
                               .embedded_types = bases};
     if (field_map) {
         const KtCrossFieldList *fields = cbm_ht_get((CBMHashTable *)field_map, qualified);

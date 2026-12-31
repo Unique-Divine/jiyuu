@@ -4,11 +4,12 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 
 use crate::kotlin_bare_call::cbm_kotlin_emit_bare_call;
+use crate::kotlin_constructors::only_extension_accepts;
 use crate::kotlin_expression_nodes::kotlin_lookup_method;
 use crate::kotlin_member_lookup::{ancestors, overload_for};
 use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_count, cbm_ht_get};
-use crate::native_tree::RawNode;
+use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_strdup, cbm_arena_strndup,
     cbm_registry_lookup_func, cbm_registry_lookup_method,
@@ -1126,7 +1127,7 @@ pub(crate) unsafe fn function_confidence(
     }
 }
 
-/// The method or extension that a call on `owner` with this many arguments
+/// The member or extension that a call on `owner` with this many arguments
 /// means. Null if the class has no method of this name, or none fits. If none
 /// fits, the call at `site` records the found one as rejected, so that the lookup
 /// by name does not bring it back.
@@ -1134,7 +1135,7 @@ pub(crate) unsafe fn function_confidence(
 /// # Safety
 ///
 /// The caller lends a live context and C strings.
-pub(crate) unsafe fn callee(
+pub(crate) unsafe fn member_for(
     ctx: *mut KotlinContext,
     owner: *const c_char,
     name: *const c_char,
@@ -1168,6 +1169,51 @@ pub(crate) unsafe fn callee(
     }
 }
 
+/// Like [`member_for`], but if the type of an argument rules the member out, an extension
+/// that takes it comes first. The member stays if there is none.
+///
+/// # Safety
+///
+/// The caller lends a live context, C strings and a call from its tree.
+pub(crate) unsafe fn callee(
+    ctx: *mut KotlinContext,
+    owner: *const c_char,
+    name: *const c_char,
+    arguments: Option<c_int>,
+    site: &RawNode,
+) -> *const RegisteredFunc {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let found = member_for(ctx, owner, name, arguments, site);
+        let (false, Some(count)) = (found.is_null(), arguments) else {
+            return found;
+        };
+        let member = cbm_kotlin_function_name(found);
+        if member.receiver.is_null() || !member.extension_of.is_null() {
+            return found;
+        }
+        let extension = own_extension(
+            ctx,
+            CStr::from_ptr(owner),
+            CStr::from_ptr(name),
+            count,
+        );
+        if !extension.is_null()
+            && only_extension_accepts(
+                ctx,
+                member.receiver,
+                name,
+                extension,
+                BorrowedNode::from_root(site),
+            )
+        {
+            extension
+        } else {
+            found
+        }
+    }
+}
+
 /// The project's own extension that a call `receiver.name(..)` with this many
 /// arguments means, when the library class `receiver` has a function with this
 /// name too. Kotlin looks at explicit imports, the file's own package and star
@@ -1185,10 +1231,17 @@ pub(crate) unsafe fn own_extension(
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
         let scope = cbm_kotlin_name_context(ctx);
+        // An extension of a parent is one of the class too.
+        let extends = |class: &CStr| {
+            let class = receiver_leaf(class.to_bytes());
+            class == receiver_leaf(receiver.to_bytes())
+                || ancestors(scope.registry, receiver)
+                    .iter()
+                    .any(|parent| class == receiver_leaf(parent.to_bytes()))
+        };
         let fits = |row: &FunctionName| {
             !row.extension_of.is_null()
-                && receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes())
-                    == receiver_leaf(receiver.to_bytes())
+                && extends(CStr::from_ptr(row.extension_of))
                 && row.takes(Some(arguments))
         };
         let named = |qn| scope.named(name, qn, fits);
