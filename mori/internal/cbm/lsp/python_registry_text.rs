@@ -2,6 +2,7 @@
 
 use std::alloc::Layout;
 use std::ffi::{CStr, c_char, c_int};
+use std::mem::offset_of;
 use std::ptr;
 
 use crate::ffi_output;
@@ -280,6 +281,8 @@ struct CrossDefinition {
     params: *const Name,
     param_count: c_int,
     interface: bool,
+    _type_param_count: u8,
+    _partial: bool,
     language: c_int,
     _namespace: Name,
     _trait: Name,
@@ -293,7 +296,19 @@ struct CrossDefinition {
     _nested: bool,
     _min_args: c_int,
     _max_args: c_int,
+    _usings: Name,
 }
+
+// `py_lsp.c` checks the same numbers for CBMLSPDef.
+const _: () = assert!(
+    size_of::<usize>() != 8
+        || (size_of::<CrossDefinition>() == 176
+            && offset_of!(CrossDefinition, param_count) == 80
+            && offset_of!(CrossDefinition, interface) == 84
+            && offset_of!(CrossDefinition, language) == 88
+            && offset_of!(CrossDefinition, decorators) == 120
+            && offset_of!(CrossDefinition, _usings) == 168)
+);
 
 type Registry = crate::native_type_registry::TypeRegistry;
 type KnownTypes = std::ffi::c_void;

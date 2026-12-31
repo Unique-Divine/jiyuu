@@ -1,16 +1,19 @@
 //! Resolve C# type names against the file context and the native registry.
 
+use std::cell::Cell;
+use std::cmp::Reverse;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{ptr, slice};
 
 use crate::go_eval::native::{TYPE_NAMED, Type};
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
-    cbm_arena_strndup, cbm_registry_lookup_type,
+    Arena, RegisteredType, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf,
+    cbm_arena_strdup, cbm_arena_strndup, cbm_registry_lookup_method,
+    cbm_registry_lookup_type,
 };
 
-const USING_NAMESPACE: c_int = 0;
-const USING_ALIAS: c_int = 2;
+pub(crate) const USING_NAMESPACE: c_int = 0;
+pub(crate) const USING_ALIAS: c_int = 2;
 const VISIBLE_NAMESPACE_LIMIT: usize = 128;
 const QUALIFIER_DEPTH_LIMIT: c_int = 8;
 
@@ -53,6 +56,27 @@ pub(crate) struct TypeCandidate {
     pub(crate) namespace: Name,
     pub(crate) parents: *const Name,
     index: c_int,
+    pub(crate) type_param_count: u8,
+    partial: bool,
+}
+
+impl TypeCandidate {
+    /// Whether two declarations with one full name can be the same type: parts
+    /// of a `partial` one, or versions of it in one folder that `#if` or the
+    /// project file chooses from.
+    pub(crate) fn is_same_type(&self, other: &Self) -> bool {
+        if self.type_param_count != other.type_param_count {
+            return false;
+        }
+        // SAFETY: The registry keeps the candidate names live.
+        let (a, b) = unsafe {
+            (
+                name(self.qualified).unwrap_or(c""),
+                name(other.qualified).unwrap_or(c""),
+            )
+        };
+        self.partial && other.partial || in_one_folder(a, b)
+    }
 }
 
 unsafe extern "C" {
@@ -64,6 +88,11 @@ unsafe extern "C" {
         visit: unsafe extern "C" fn(*mut c_void, TypeCandidate) -> bool,
         data: *mut c_void,
     );
+    pub(crate) fn cbm_cs_type_candidate(
+        row: *const RegisteredType,
+        index: c_int,
+    ) -> TypeCandidate;
+    fn cbm_cs_type_param_count(row: *const RegisteredType) -> u8;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
@@ -140,6 +169,52 @@ fn strip_generics(arena: *mut Arena, name: &CStr) -> *mut c_char {
     }
 }
 
+/// The number of type arguments of the name that `strip_generics` keeps: 1 for
+/// `Box<int>` and `Box<int>.Empty`, 2 for `Box<,>`, and none for `Box`.
+fn type_arg_count(raw: &CStr) -> u8 {
+    let mut depth = 0;
+    let mut count = 0_u8;
+    let bytes = raw.to_bytes().iter().copied();
+    for byte in bytes.skip_while(|&byte| byte != b'<') {
+        match byte {
+            b'<' | b'(' | b'[' => {
+                depth += 1;
+                count = count.max(1);
+            }
+            b'>' | b')' | b']' => depth -= 1,
+            b',' if depth == 1 => count = count.saturating_add(1),
+            _ => {}
+        }
+        if depth == 0 {
+            break;
+        }
+    }
+    count
+}
+
+/// How many leading parts two dotted names share.
+fn shared_parts(a: &CStr, b: &CStr) -> usize {
+    let dot = |byte: &u8| *byte == b'.';
+    a.to_bytes()
+        .split(dot)
+        .zip(b.to_bytes().split(dot))
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
+/// Whether two types are in files of one folder. Their names end with the file
+/// and the type. `Clock.cs` and `Clock.Net6.cs` differ in the number of parts.
+fn in_one_folder(a: &CStr, b: &CStr) -> bool {
+    let parts =
+        |name: &CStr| name.to_bytes().split(|&byte| byte == b'.').count();
+    let shared = shared_parts(a, b);
+    if parts(a) == parts(b) {
+        shared + 2 >= parts(a)
+    } else {
+        shared + 1 >= parts(a).min(parts(b))
+    }
+}
+
 /// The short name is a suffix of the same NUL-terminated string.
 pub(crate) fn name_parts(name: &CStr) -> (Option<usize>, &CStr) {
     let dot = name.to_bytes().iter().rposition(|&byte| byte == b'.');
@@ -155,6 +230,14 @@ struct TypeNames<'a> {
     view: &'a NameView,
     ctx: *mut CSharpContext,
     usings: &'a [Using],
+    /// The number of type arguments that a declaration must take, or `None`
+    /// when any number will do.
+    type_args: Cell<Option<u8>>,
+    /// Whether a declaration with another number was passed over.
+    passed_over: Cell<bool>,
+    /// Whether several types with the same full name are left, as near to the
+    /// file as each other.
+    undecided: Cell<bool>,
 }
 
 impl NameView {
@@ -196,13 +279,45 @@ pub(crate) unsafe fn visit_short_types<F: FnMut(TypeCandidate) -> bool>(
     }
 }
 
-impl TypeNames<'_> {
+impl<'a> TypeNames<'a> {
+    /// The view's context remains live for the borrow, and `raw` can carry type
+    /// arguments.
+    unsafe fn new(
+        ctx: *mut CSharpContext,
+        view: &'a NameView,
+        raw: &CStr,
+    ) -> Self {
+        Self {
+            view,
+            ctx,
+            // SAFETY: The caller keeps the context live.
+            usings: unsafe { view.usings() },
+            type_args: Cell::new(Some(type_arg_count(raw))),
+            passed_over: Cell::new(false),
+            undecided: Cell::new(false),
+        }
+    }
+
+    fn takes_type_args(&self, type_param_count: u8) -> bool {
+        let fits = self
+            .type_args
+            .get()
+            .is_none_or(|count| count == type_param_count);
+        if !fits {
+            self.passed_over.set(true);
+        }
+        fits
+    }
+
     fn registered(&self, name: Name) -> bool {
-        // SAFETY: The registry and any non-null name live for the lookup.
-        !self.view.registry.is_null()
-            && !name.is_null()
-            && !unsafe { cbm_registry_lookup_type(self.view.registry, name) }
-                .is_null()
+        if self.view.registry.is_null() || name.is_null() {
+            return false;
+        }
+        // SAFETY: The registry and the name live for the lookup.
+        unsafe {
+            let row = cbm_registry_lookup_type(self.view.registry, name);
+            !row.is_null() && self.takes_type_args(cbm_cs_type_param_count(row))
+        }
     }
 
     fn join(&self, prefix: Name, name: Name) -> Name {
@@ -282,27 +397,32 @@ impl TypeNames<'_> {
             cbm_arena_strndup(self.view.arena, bare.as_ptr(), end)
         });
 
-        let mut visible = [ptr::null(); VISIBLE_NAMESPACE_LIMIT];
+        // Each namespace with its level. The usings of one place share a level.
+        let mut visible = [(0, ptr::null()); VISIBLE_NAMESPACE_LIMIT];
         let mut count = 0;
-        let mut append = |namespace| {
+        let mut append = |level: usize, namespace| {
             if let Some(slot) = visible.get_mut(count) {
-                *slot = namespace;
+                *slot = (level, namespace);
                 count += 1;
             }
         };
+        let mut level = 0;
         for ns in self.enclosing_namespaces().take(VISIBLE_NAMESPACE_LIMIT) {
-            append(if qualifier.is_null() {
+            let namespace = if qualifier.is_null() {
                 ns.as_ptr()
             } else {
                 self.join(ns.as_ptr(), qualifier)
-            });
+            };
+            append(level, namespace);
+            level += 1;
         }
         if qualifier.is_null() {
             // Namespace-body usings precede the global namespace. Usings
             // declared in the compilation unit follow it.
             for in_namespace in [true, false] {
                 if !in_namespace {
-                    append(c"".as_ptr());
+                    append(level + 1, c"".as_ptr());
+                    level += 2;
                 }
                 for using in self.usings {
                     if using.kind == USING_NAMESPACE
@@ -310,19 +430,22 @@ impl TypeNames<'_> {
                         && unsafe { name(using.target) }
                             .is_some_and(|ns| !ns.is_empty())
                     {
-                        append(using.target);
+                        append(level, using.target);
                     }
                 }
             }
         } else {
-            append(qualifier);
+            append(level, qualifier);
         }
         if count == 0 {
             return ptr::null();
         }
 
-        let mut best = None;
-        let mut best_rank = count;
+        let module = unsafe { name(self.view.module) }.unwrap_or(c"");
+        // By level, distance from the file, and place among the namespaces.
+        type Key = (usize, Reverse<usize>, usize);
+        let mut best: Option<(Key, TypeCandidate)> = None;
+        let mut undecided = false;
         self.short_types(short, |candidate| {
             // SAFETY: The registry keeps the candidate names live.
             unsafe {
@@ -332,25 +455,59 @@ impl TypeNames<'_> {
                     return;
                 }
                 let namespace = CStr::from_ptr(candidate.namespace);
-                if let Some(rank) = visible[..best_rank]
+                let Some(rank) = visible[..count]
                     .iter()
-                    .position(|&visible| name(visible) == Some(namespace))
+                    .position(|&(_, visible)| name(visible) == Some(namespace))
+                else {
+                    return;
+                };
+                let level = visible[rank].0;
+                if best.is_some_and(|(key, _)| level > key.0)
+                    || !self.takes_type_args(candidate.type_param_count)
                 {
-                    best = Some(candidate.qualified);
-                    best_rank = rank;
+                    return;
+                }
+                // Several projects can declare one full name. The file means
+                // the declaration of its own project, which is the nearest.
+                let qualified = name(candidate.qualified).unwrap_or(c"");
+                let far = Reverse(shared_parts(module, qualified));
+                let key = (level, far, rank);
+                let Some((best_key, row)) = best else {
+                    best = Some((key, candidate));
+                    return;
+                };
+                let previous = name(row.qualified).unwrap_or(c"");
+                if key < best_key {
+                    best = Some((key, candidate));
+                    undecided = false;
+                } else if key == best_key && qualified != previous {
+                    undecided |= !row.is_same_type(&candidate);
+                    // The registry has the order in which the file system
+                    // lists the files.
+                    if qualified < previous {
+                        best = Some((key, candidate));
+                    }
                 }
             }
         });
-        if let Some(best) = best {
-            return best;
+        if let Some((_, best)) = best {
+            self.undecided.set(undecided);
+            return best.qualified;
         }
 
         // A qualified reference can name a nested type instead of a
         // top-level declaration. Bound recursion also covers cyclic aliases.
         if !qualifier.is_null() && depth < QUALIFIER_DEPTH_LIMIT {
             // SAFETY: The qualifier was copied into this file's arena above.
-            let owner =
-                self.resolve(unsafe { CStr::from_ptr(qualifier) }, depth + 1);
+            let owner = unsafe {
+                let qualifier = CStr::from_ptr(qualifier);
+                // A search without aliases stays one for the qualifier.
+                let names = Self {
+                    usings: self.usings,
+                    ..Self::new(self.ctx, self.view, qualifier)
+                };
+                names.resolve(qualifier, depth + 1)
+            };
             if !owner.is_null() {
                 let nested = self.join(owner, short.as_ptr());
                 if self.registered(nested) {
@@ -368,20 +525,23 @@ impl TypeNames<'_> {
         }
         // SAFETY: The context arena owns the dotted namespace string.
         let namespace = unsafe { name(self.namespace()) }.unwrap_or(c"");
-        let mut best: Option<(usize, TypeCandidate)> = None;
+        // `Box<int>` is a poor guess for a type `Box` without parameters.
+        let type_args = self.type_args.get();
+        let mut best: Option<((bool, usize), TypeCandidate)> = None;
         self.short_types(short, |candidate| {
             // SAFETY: The registry owns all non-null candidate names.
             if unsafe { name(candidate.short) } != Some(short) {
                 return;
             }
             let qualified = unsafe { name(candidate.qualified) }.unwrap_or(c"");
-            let score = namespace
+            let near = namespace
                 .to_bytes()
                 .iter()
                 .zip(qualified.to_bytes())
                 .take_while(|(ns, qn)| *ns == *qn)
                 .filter(|(ns, _)| **ns == b'.')
                 .count();
+            let score = (type_args == Some(candidate.type_param_count), near);
             // The native fallback breaks score ties on the index in the
             // candidate's own registry, including across overlay links.
             if best.is_none_or(|(previous, row)| {
@@ -421,8 +581,21 @@ impl TypeNames<'_> {
     }
 
     /// The type that the file's scopes and usings lead to, or null when only a
-    /// guess by short name is left.
+    /// guess by short name is left. A type with another number of type
+    /// parameters counts only when none fits.
     fn resolve_visible(&self, bare: &CStr, depth: c_int) -> Name {
+        self.passed_over.set(false);
+        let fitting = self.search_scopes(bare, depth);
+        if !fitting.is_null() || !self.passed_over.get() {
+            return fitting;
+        }
+        let type_args = self.type_args.take();
+        let any = self.search_scopes(bare, depth);
+        self.type_args.set(type_args);
+        any
+    }
+
+    fn search_scopes(&self, bare: &CStr, depth: c_int) -> Name {
         let builtin = predefined(bare);
         if !builtin.is_null() {
             return builtin;
@@ -481,6 +654,11 @@ impl TypeNames<'_> {
                 name(strip_generics(self.view.arena, target))
             });
             if suffix.is_empty() {
+                if let Some(target) = target
+                    && self.type_args.get().is_some()
+                {
+                    self.type_args.set(Some(type_arg_count(target)));
+                }
                 if let Some(target_bare) = target_bare {
                     if self.registered(target_bare.as_ptr()) {
                         return target_bare.as_ptr();
@@ -489,6 +667,10 @@ impl TypeNames<'_> {
                     if !declared.is_null() {
                         return declared;
                     }
+                }
+                // The next search accepts any number of type parameters.
+                if self.passed_over.get() && self.type_args.get().is_some() {
+                    return ptr::null();
                 }
                 return unsafe {
                     cbm_arena_strdup(self.view.arena, using.target)
@@ -514,8 +696,9 @@ impl TypeNames<'_> {
     }
 }
 
-/// Whether the file's scopes and usings lead to the type that `raw` names. When
-/// they do not, `cbm_cs_resolve_type_name` picks any class with that short name.
+/// Whether the file's scopes and usings lead to the one type that `raw` names.
+/// When they do not, `cbm_cs_resolve_type_name` picks any class with that short
+/// name, or one of several with the same full name.
 pub(crate) unsafe fn type_name_is_visible(
     ctx: *mut CSharpContext,
     raw: Name,
@@ -526,14 +709,155 @@ pub(crate) unsafe fn type_name_is_visible(
             return false;
         };
         let view = cbm_cs_name_view(ctx);
-        let names = TypeNames {
-            view: &view,
-            ctx,
-            usings: view.usings(),
-        };
+        let names = TypeNames::new(ctx, &view, raw);
         names.bare(raw).is_some_and(|bare| {
             !names.resolve_visible(bare, view.qualifier_depth).is_null()
+                && !names.undecided.get()
         })
+    }
+}
+
+/// The declaration that `raw` names in the list of parents of type `own`, or
+/// `None` when it leads to no type of the project or to several.
+pub(crate) unsafe fn resolve_parent(
+    ctx: *mut CSharpContext,
+    own: &CStr,
+    raw: &CStr,
+) -> Option<Name> {
+    // SAFETY: The caller lends the live context and both names.
+    unsafe {
+        let view = cbm_cs_name_view(ctx);
+        let names = TypeNames::new(ctx, &view, raw);
+        let mut bare = names.bare(raw)?;
+        // `Box<T> : Box` is left to the method lookup, which knows that a
+        // constructor is not inherited.
+        if name_parts(bare).1 == name_parts(own).1 {
+            return None;
+        }
+        // The namespace of the type comes first. After it, C# goes outwards
+        // scope by scope, and the search below does not follow that order for
+        // aliases and for usings inside a namespace. When another scope could
+        // go first, the parent stays unresolved.
+        let text = bare.to_bytes();
+        let first = text.split(|&byte| byte == b'.').next().unwrap_or(text);
+        let first_name =
+            name(cbm_arena_strndup(view.arena, bare.as_ptr(), first.len()))?;
+        let alias = names.usings.iter().find(|using| {
+            using.kind == USING_ALIAS
+                && name(using.local).map(CStr::to_bytes) == Some(first)
+        });
+        let declares = |namespace: &CStr| {
+            let mut found = false;
+            visit_short_types(view.registry, first_name, |row| {
+                found = name(row.short) == Some(first_name)
+                    && name(row.namespace) == Some(namespace);
+                !found
+            });
+            found
+        };
+        let mut enclosing = names.enclosing_namespaces();
+        let own_namespace = enclosing.next().is_some_and(declares);
+        if !own_namespace {
+            let imported = |inside: bool| {
+                names.usings.iter().filter(move |using| {
+                    using.kind == USING_NAMESPACE
+                        && using.in_namespace == inside
+                        && name(using.target).is_some_and(declares)
+                })
+            };
+            let inside = imported(true).count();
+            let outer = enclosing.any(declares)
+                || view.namespace_count > 0 && declares(c"");
+            // An alias goes before the namespaces that the file imports.
+            let unclear = if alias.is_some() {
+                inside > 0 || outer
+            } else {
+                inside > 1
+                    || inside == 1 && (outer || imported(false).count() > 0)
+            };
+            if unclear {
+                return None;
+            }
+            if let Some(alias) = alias {
+                let target = names.bare(name(alias.target)?)?;
+                let rest = bare.as_ptr().add(first.len());
+                bare = name(cbm_arena_sprintf(
+                    view.arena,
+                    c"%s%s".as_ptr(),
+                    target.as_ptr(),
+                    rest,
+                ))?;
+            }
+        }
+
+        let mut scopes = TypeNames::new(ctx, &view, raw);
+        // The list is stored without type arguments.
+        scopes.type_args.set(None);
+        if own_namespace {
+            // The search tries aliases before the namespace of the type.
+            scopes.usings = &[];
+        }
+        let found = scopes.search_scopes(bare, view.qualifier_depth);
+        let row = cbm_registry_lookup_type(view.registry, name(found)?.as_ptr());
+        if row.is_null() || scopes.undecided.get() {
+            return None;
+        }
+        // `Base` and `Base<T>` can both be meant.
+        let row = cbm_cs_type_candidate(row, -1);
+        let mut namesake = false;
+        visit_short_types(view.registry, name(row.short)?, |other| {
+            namesake = name(other.short) == name(row.short)
+                && name(other.namespace) == name(row.namespace)
+                && !row.namespace.is_null()
+                && other.type_param_count != row.type_param_count;
+            !namesake
+        });
+        (!namesake).then_some(row.qualified)
+    }
+}
+
+/// Whether another type with the full name of `qualified` is as near to the file
+/// and has the method too.
+pub(crate) unsafe fn equal_copy_has_method(
+    ctx: *mut CSharpContext,
+    qualified: Name,
+    method: Name,
+) -> bool {
+    // SAFETY: The registry owns the rows, and the context and name are live.
+    unsafe {
+        let view = cbm_cs_name_view(ctx);
+        let row = cbm_registry_lookup_type(view.registry, qualified);
+        if row.is_null() {
+            return false;
+        }
+        let row = cbm_cs_type_candidate(row, -1);
+        let (Some(own), Some(short), Some(namespace)) = (
+            name(row.qualified),
+            name(row.short),
+            name(row.namespace).filter(|namespace| !namespace.is_empty()),
+        ) else {
+            return false;
+        };
+        let module = name(view.module).unwrap_or(c"");
+        let near = shared_parts(module, own);
+        let mut found = false;
+        visit_short_types(view.registry, short, |candidate| {
+            found = name(candidate.short) == Some(short)
+                && name(candidate.namespace) == Some(namespace)
+                && candidate.type_param_count == row.type_param_count
+                && name(candidate.qualified).is_some_and(|other| {
+                    other != own && shared_parts(module, other) == near
+                })
+                && !row.is_same_type(&candidate)
+                && !cbm_registry_lookup_method(
+                    view.registry,
+                    candidate.qualified,
+                    method,
+                )
+                .is_null();
+            !found
+        });
+        found
     }
 }
 
@@ -549,14 +873,7 @@ pub(crate) unsafe extern "C" fn cbm_cs_resolve_type_name(
             return ptr::null();
         };
         let view = cbm_cs_name_view(ctx);
-        let usings = view.usings();
-        let depth = view.qualifier_depth;
-        TypeNames {
-            view: &view,
-            ctx,
-            usings,
-        }
-        .resolve(raw, depth)
+        TypeNames::new(ctx, &view, raw).resolve(raw, view.qualifier_depth)
     }
 }
 
@@ -583,4 +900,40 @@ pub(crate) unsafe extern "C" fn cbm_cs_strip_generic_args(
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_cs_predefined_alias(raw: Name) -> Name {
     unsafe { name(raw) }.map_or(ptr::null(), predefined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{in_one_folder, shared_parts, type_arg_count};
+
+    #[test]
+    fn counts_the_type_arguments_of_the_name_that_is_kept() {
+        for (raw, count) in [
+            (c"Box", 0),
+            (c"Box<int>", 1),
+            (c"Box<,>", 2),
+            (c"Box<int, Map<string, int>>?", 2),
+            (c"Box<(int, int)>", 1),
+            (c"Map<K, V>.Entry", 2),
+            (c"Shop.Map<K, V>.Entry<T>", 2),
+            (c"Box<int>[]", 1),
+        ] {
+            assert_eq!(type_arg_count(raw), count, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn one_folder_is_not_two_projects() {
+        assert!(in_one_folder(c"src.Sink.Unix.Sink", c"src.Sink.Mutex.Sink"));
+        assert!(in_one_folder(c"src.Clock.Clock", c"src.Clock.Net6.Clock"));
+        assert!(!in_one_folder(c"test.P1.Sink.Sink", c"test.P2.Sink.Sink"));
+        assert!(!in_one_folder(c"src.Sink.Sink", c"src.old.Sink.Sink"));
+    }
+
+    #[test]
+    fn counts_shared_leading_parts_and_not_letters() {
+        assert_eq!(shared_parts(c"app.test.One", c"app.test.Two"), 2);
+        assert_eq!(shared_parts(c"app.tests", c"app.test"), 1);
+        assert_eq!(shared_parts(c"", c"app"), 0);
+    }
 }

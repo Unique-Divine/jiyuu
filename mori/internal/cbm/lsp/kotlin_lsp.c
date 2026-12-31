@@ -96,7 +96,6 @@ const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *cl
 char *kt_join_dot(CBMArena *a, const char *prefix, const char *name);
 static const char *kt_short(const char *qn);
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node);
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
 
@@ -558,6 +557,8 @@ typedef struct {
     const CBMHashTable *cross_type_short;
     const char *module_qn;
     const char *project_name;
+    const CBMHashTable *nested_types;
+    const char *enclosing_class_qn;
 } CBMKotlinNameContext;
 
 typedef struct {
@@ -587,7 +588,7 @@ CBMKotlinNameContext cbm_kotlin_name_context(const KotlinLSPContext *ctx) {
     return (CBMKotlinNameContext){
         ctx->arena, ctx->registry, ctx->package_qn, ctx->import_locals, ctx->import_targets,
         ctx->import_kinds, ctx->import_count, ctx->cross_type_short, ctx->module_qn,
-        ctx->project_name,
+        ctx->project_name, ctx->nested_types, ctx->enclosing_class_qn,
     };
 }
 
@@ -673,6 +674,11 @@ const CBMRegisteredFunc *cbm_kotlin_synth_method(CBMArena *arena, const char *cl
     rf->short_name = cbm_arena_strdup(arena, method_name);
     rf->min_params = 0;
     return rf;
+}
+
+const char *cbm_kotlin_enclosing_class(const KotlinLSPContext *ctx);
+const char *cbm_kotlin_enclosing_class(const KotlinLSPContext *ctx) {
+    return ctx->enclosing_class_qn;
 }
 
 const CBMRegisteredFunc *kotlin_lookup_method(KotlinLSPContext *ctx, const char *class_qn,
@@ -836,6 +842,7 @@ typedef struct {
     const CBMType *it_type;
     int *depth;
     bool debug;
+    CBMScope **scope_slot;
 } KotlinExpressionContext;
 
 extern const CBMType *cbm_kotlin_infer_expression(KotlinLSPContext *ctx,
@@ -856,6 +863,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
     const KotlinExpressionContext view = {
         ctx->arena, ctx->source, ctx->source_len, ctx->registry, ctx->current_scope,
         ctx->this_type, ctx->super_type, ctx->it_type, &ctx->eval_depth, ctx->debug,
+        &ctx->current_scope,
     };
     return cbm_kotlin_infer_expression(ctx, &view, &node);
 }
@@ -1136,8 +1144,7 @@ void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *ow
 
 extern void cbm_kotlin_walk_top_level(
     KotlinLSPContext *ctx, CBMArena *arena, const char *package, const char **class_name,
-    const char **function, CBMScope **scope, const CBMType *const *this_type, bool debug,
-    const TSNode *root, const char *owner);
+    const char **function, CBMScope **scope, bool debug, const TSNode *root, const char *owner);
 void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, uint32_t index);
@@ -1145,8 +1152,8 @@ void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, 
 void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {
     cbm_ffi_ts_node_written(root);
     cbm_kotlin_walk_top_level(ctx, ctx->arena, ctx->package_qn, &ctx->enclosing_class_qn,
-                             &ctx->enclosing_func_qn, &ctx->current_scope, &ctx->this_type,
-                             ctx->debug, root, owner);
+                             &ctx->enclosing_func_qn, &ctx->current_scope, ctx->debug, root,
+                             owner);
 }
 
 void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {
@@ -1186,7 +1193,8 @@ static void kt_debug_dump_ast(TSNode node, const char *src, int depth) {
 
 extern void cbm_kotlin_process_file(
     KotlinLSPContext *ctx, CBMArena *arena, const char **package, const char *source,
-    int source_len, CBMTypeRegistry *registry, CBMArena *overlay_arena, const TSNode *root);
+    int source_len, CBMTypeRegistry *registry, CBMArena *overlay_arena, const void **nested_types,
+    const TSNode *root);
 
 void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root)) {
@@ -1199,14 +1207,8 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
     }
 
     cbm_kotlin_process_file(ctx, ctx->arena, &ctx->package_qn, ctx->source, ctx->source_len,
-                            (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena, &root);
-}
-
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav) {
-    /* Currently a stub — smart-cast is applied during if/when traversal. */
-    (void)ctx;
-    (void)call_or_nav;
-    return NULL;
+                            (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena,
+                            &ctx->nested_types, &root);
 }
 
 /* ── public entry point used by cbm.c dispatcher ──────────────────── */
@@ -1224,7 +1226,7 @@ void cbm_kotlin_log_repair(int source_len, const char *patched, int patched_len)
         fprintf(stderr, "[kotlin_lsp] preprocessed %d → %d bytes\n", source_len, patched_len);
         fprintf(stderr, "[kotlin_lsp] patched source:\n%s\n[end patched]\n", patched);
     } else {
-        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (no interface or .() patterns)\n");
+        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (nothing to repair)\n");
     }
 }
 

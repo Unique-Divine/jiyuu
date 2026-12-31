@@ -14771,262 +14771,272 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
 }
 #endif /* _WIN32 */
 
-/* Both routing decisions record their callbacks here. `yes` holds one answer
- * per bit, in the order of the callbacks. */
+enum { DELTA_PATHS = 401 }; /* three statements of at most 200 paths */
+
 typedef struct {
-    char calls[160];
-    unsigned yes;
-    int format;
-} route_trace_t;
-struct cbm_live_generation {
-    route_trace_t trace;
-};
-struct cbm_staged_generation {
-    route_trace_t trace;
-};
+    int (*snapshot)(cbm_store_t *, const char *, const char *const *, int,
+                    cbm_delta_saved_edge_t **, int *);
+    void (*free_snapshot)(cbm_delta_saved_edge_t *, int);
+    int (*purge)(cbm_store_t *, const char *, const char *const *, int);
+    int (*drop_edgeless)(cbm_store_t *, const char *, const char *);
+    int (*drop_unreferenced)(cbm_store_t *, const char *, const char *, const char *const *);
+} delta_rows_t;
 
-static bool route_answer(route_trace_t *trace, const char *call, unsigned bit) {
-    size_t used = strlen(trace->calls);
-    snprintf(trace->calls + used, sizeof(trace->calls) - used, "%s;", call);
-    return (trace->yes >> bit) & 1;
-}
-
-#define ROUTE_CHECK(type, name, bit)                  \
-    static bool route_##name(type *run) {             \
-        return route_answer(&run->trace, #name, bit); \
-    }
-ROUTE_CHECK(cbm_live_generation_t, live_exists, 0)
-ROUTE_CHECK(cbm_live_generation_t, live_open, 1)
-ROUTE_CHECK(cbm_live_generation_t, live_intact, 2)
-ROUTE_CHECK(cbm_live_generation_t, live_exact, 3)
-ROUTE_CHECK(cbm_staged_generation_t, staged_copy, 0)
-ROUTE_CHECK(cbm_staged_generation_t, staged_exists, 1)
-ROUTE_CHECK(cbm_staged_generation_t, staged_intact, 2)
-
-static int route_live_format(cbm_live_generation_t *run) {
-    (void)route_answer(&run->trace, "format", 0);
-    return run->trace.format;
-}
-
-static void route_live_close(cbm_live_generation_t *run) {
-    (void)route_answer(&run->trace, "close", 0);
-}
-
-static void route_staged_full(cbm_staged_generation_t *run, const char *reason, bool warn) {
-    (void)route_answer(&run->trace, reason, 0);
-    (void)route_answer(&run->trace, warn ? "warn" : "info", 0);
-}
-
-TEST(pipeline_live_generation_check_matches_c) {
-    static const cbm_live_generation_ops_t ops = {
-        .current_format = CBM_INDEX_FORMAT_VERSION,
-        .exists = route_live_exists,
-        .open = route_live_open,
-        .intact = route_live_intact,
-        .format = route_live_format,
-        .exact = route_live_exact,
-        .close = route_live_close,
-    };
-    int reused = 0;
-    for (unsigned yes = 0; yes < 16; yes++) {
-        for (int older = 0; older < 2; older++) {
-            cbm_live_generation_t rust = {
-                .trace = {.yes = yes, .format = CBM_INDEX_FORMAT_VERSION - older}};
-            cbm_live_generation_t c = rust;
-            bool current = cbm_rust_live_generation_current(&rust, &ops);
-            ASSERT_EQ(current, cbm_pipeline_test_live_generation_current_c(&c, &ops));
-            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
-            reused += current;
-        }
-    }
-    /* Only a generation that passes every check is reused. */
-    ASSERT_EQ(reused, 1);
-    PASS();
-}
-
-TEST(pipeline_staged_generation_open_matches_c) {
-    static const cbm_staged_open_ops_t ops = {
-        .copy = route_staged_copy,
-        .exists = route_staged_exists,
-        .intact = route_staged_intact,
-        .full = route_staged_full,
-    };
-    int usable = 0;
-    for (unsigned yes = 0; yes < 8; yes++) {
-        for (int final_existed = 0; final_existed < 2; final_existed++) {
-            cbm_staged_generation_t rust = {.trace = {.yes = yes}};
-            cbm_staged_generation_t c = rust;
-            bool opened = cbm_rust_staged_generation_open(&rust, &ops, final_existed);
-            ASSERT_EQ(opened, cbm_pipeline_test_staged_generation_open_c(&c, &ops, final_existed));
-            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
-            usable += opened;
-        }
-    }
-    ASSERT_EQ(usable, 2);
-    PASS();
-}
-
-/* Records each callback, so that two implementations can be compared. */
-struct cbm_stage_write {
-    char calls[256];
-    int begin, refresh, commit, rebuild;
-    bool open, written, cancelled, replaced;
-    int finalized;
+static const delta_rows_t DELTA_ROWS[] = {
+    {cbm_delta_snapshot_inbound, cbm_delta_free_snapshot, cbm_delta_purge, cbm_delta_drop_edgeless,
+     cbm_delta_drop_unreferenced},
+    {cbm_pipeline_test_delta_snapshot_inbound_c, cbm_pipeline_test_delta_free_snapshot_c,
+     cbm_pipeline_test_delta_purge_c, cbm_pipeline_test_delta_drop_edgeless_c,
+     cbm_pipeline_test_delta_drop_unreferenced_c},
 };
 
-static void stage_trace(cbm_stage_write_t *run, const char *call) {
-    size_t used = strlen(run->calls);
-    snprintf(run->calls + used, sizeof(run->calls) - used, "%s;", call);
-}
-
-#define STAGE_STATUS_OP(name, field)                  \
-    static int trace_##name(cbm_stage_write_t *run) { \
-        stage_trace(run, #name);                      \
-        return run->field;                            \
+/* 420 files with one function each. Every function calls the next one, and
+ * function 0 also has an edge of every kind that a run computes again. */
+static cbm_store_t *delta_rows_store(void) {
+    cbm_store_t *store = cbm_store_open_memory();
+    if (store &&
+        cbm_store_exec(
+            store, "INSERT INTO projects VALUES ('p','now','/p'),('q','now','/q');"
+                   "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<419)"
+                   " INSERT INTO nodes(id,project,label,name,qualified_name,file_path)"
+                   " SELECT i+1,'p','Function','f'||i,'p.f'||i,'f'||i||'.py' FROM n;"
+                   "INSERT INTO nodes(id,project,label,name,qualified_name,file_path) VALUES"
+                   " (501,'p','Route','r1','r1',''),(502,'p','Route','r2','r2',NULL),"
+                   " (503,'p','Route','r3','r3','owned.py'),(504,'p','Process','p1','p1',''),"
+                   " (505,'p','Process','p2','p2',''),(506,'q','Process','p3','p3',''),"
+                   " (507,'p','Function','caf\xc3\xa9','caf\xc3\xa9','caf\xc3\xa9.py');"
+                   "INSERT INTO edges(project,source_id,target_id,type,properties)"
+                   " SELECT 'p',id,id%420+1,'CALLS','{\"n\":'||id||'}' FROM nodes WHERE id<=420;"
+                   "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+                   " ('p',415,1,'SIMILAR_TO','{}'),('p',415,1,'SEMANTICALLY_RELATED','{}'),"
+                   " ('p',415,1,'FILE_CHANGES_WITH','{}'),('p',415,1,'DATA_FLOWS','{}'),"
+                   " ('p',415,1,'CONFIGURES','{\"strategy\":\"env_read\"}'),"
+                   " ('p',416,1,'CONFIGURES','{\"strategy\":\"key\"}'),('p',417,1,'USES',NULL),"
+                   " ('p',507,2,'USES','{\"name\":\"\xc3\xa9\"}'),('p',501,1,'HANDLES','{}'),"
+                   " ('p',418,504,'SPAWNS','{}'),('p',418,505,'CALLS','{}');") != CBM_STORE_OK) {
+        cbm_store_close(store);
+        store = NULL;
     }
-#define STAGE_NOTE_OP(name)                            \
-    static void trace_##name(cbm_stage_write_t *run) { \
-        stage_trace(run, #name);                       \
+    return store;
+}
+
+/* Every remaining node and edge as one string. The caller frees it. */
+static char *delta_rows_left(cbm_store_t *store) {
+    static const char sql[] =
+        "SELECT (SELECT group_concat(id) FROM (SELECT id FROM nodes ORDER BY id)) || ' | ' ||"
+        " (SELECT group_concat(id) FROM (SELECT id FROM edges ORDER BY id))";
+    sqlite3_stmt *stmt = NULL;
+    char *left = NULL;
+    if (sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        left = strdup((const char *)sqlite3_column_text(stmt, 0));
     }
-STAGE_STATUS_OP(rebuild, rebuild)
-STAGE_STATUS_OP(begin, begin)
-STAGE_STATUS_OP(refresh, refresh)
-STAGE_STATUS_OP(commit, commit)
-STAGE_STATUS_OP(finalize, finalized)
-STAGE_NOTE_OP(rollback)
-STAGE_NOTE_OP(unavailable)
-STAGE_NOTE_OP(close)
-STAGE_NOTE_OP(discard)
-
-static void trace_failed(cbm_stage_write_t *run, const char *phase) {
-    stage_trace(run, "failed");
-    stage_trace(run, phase);
+    sqlite3_finalize(stmt);
+    return left;
 }
 
-static bool trace_open(cbm_stage_write_t *run) {
-    stage_trace(run, "open");
-    return run->open;
-}
-
-static bool trace_cancelled(cbm_stage_write_t *run) {
-    return run->cancelled;
-}
-
-static bool trace_write(cbm_stage_write_t *run) {
-    return run->written;
-}
-
-static bool trace_write_fts(cbm_stage_write_t *run, bool full_build) {
-    (void)full_build;
-    return run->written;
-}
-
-static void trace_mark(cbm_stage_write_t *run, const char *block) {
-    (void)run;
-    (void)block;
-}
-
-static bool trace_replace(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows, int count) {
-    for (int i = 0; i < count; i++) {
-        char row[96];
-        snprintf(row, sizeof(row), "%s:%d:%s:%s:%s", rows[i].rel_path, rows[i].line, rows[i].syntax,
-                 rows[i].raw, rows[i].reason);
-        stage_trace(run, row);
+TEST(pipeline_delta_rows_match_c) {
+    static const char *const spawns[] = {"SPAWNS", "RUNS", NULL};
+    static const char *const none[] = {NULL};
+    static const int path_counts[] = {-1, 0, 1, 200, 201, DELTA_PATHS};
+    char names[DELTA_PATHS][16];
+    const char *paths[DELTA_PATHS];
+    for (int i = 0; i < DELTA_PATHS; i++) {
+        snprintf(names[i], sizeof(names[i]), "f%d.py", i);
+        paths[i] = names[i];
     }
-    return run->replaced;
-}
-
-TEST(pipeline_stage_fts_steps_match_c) {
-    static const cbm_stage_fts_ops_t ops = {
-        .rebuild = trace_rebuild,
-        .begin = trace_begin,
-        .refresh = trace_refresh,
-        .commit = trace_commit,
-        .rollback = trace_rollback,
-        .unavailable = trace_unavailable,
-        .failed = trace_failed,
-    };
-    static const int statuses[] = {CBM_STORE_OK, CBM_STORE_ERR, CBM_STORE_NOT_FOUND,
-                                   CBM_STORE_CANCELLED};
-    /* Each digit in base 4 picks the status of one step. */
-    for (int i = 0; i < 256; i++) {
-        for (int full = 0; full < 2; full++) {
-            cbm_stage_write_t rust = {.begin = statuses[i & 3],
-                                      .refresh = statuses[(i >> 2) & 3],
-                                      .commit = statuses[(i >> 4) & 3],
-                                      .rebuild = statuses[(i >> 6) & 3]};
-            cbm_stage_write_t c = rust;
-            ASSERT_EQ(cbm_rust_stage_write_fts(&rust, &ops, full),
-                      cbm_pipeline_test_stage_write_fts_c(&c, &ops, full));
-            ASSERT_STR_EQ(rust.calls, c.calls);
+    for (size_t c = 0; c < sizeof(path_counts) / sizeof(path_counts[0]); c++) {
+        cbm_delta_saved_edge_t *saved[2];
+        int count[2];
+        char *left[2][2];
+        int rc[2][8];
+        for (int side = 0; side < 2; side++) {
+            const delta_rows_t *rows = &DELTA_ROWS[side];
+            cbm_store_t *store = delta_rows_store();
+            ASSERT_NOT_NULL(store);
+            int *r = rc[side];
+            r[0] = rows->snapshot(store, "p", paths, path_counts[c], &saved[side], &count[side]);
+            r[1] = rows->purge(store, "p", paths, path_counts[c]);
+            left[side][0] = delta_rows_left(store);
+            r[2] = rows->drop_edgeless(store, "p", "Route");
+            r[3] = rows->drop_edgeless(store, "p", "Absent");
+            r[4] = rows->drop_unreferenced(store, "p", "Process", spawns);
+            r[5] = rows->drop_unreferenced(store, "p", "Process", none);
+            r[6] = rows->drop_unreferenced(store, "p", "Process", NULL);
+            left[side][1] = delta_rows_left(store);
+            /* A failing statement is -1, not a partial result. */
+            (void)cbm_store_exec(store, "DROP TABLE edges;");
+            r[7] = rows->drop_edgeless(store, "p", "Route");
+            cbm_store_close(store);
         }
-    }
-    cbm_stage_write_t failed = {.refresh = CBM_STORE_ERR};
-    ASSERT_EQ(cbm_rust_stage_write_fts(&failed, &ops, false), CBM_STORE_ERR);
-    ASSERT_STR_EQ(failed.calls, "begin;refresh;failed;refresh;rollback;");
-    cbm_stage_write_t cancelled = {.refresh = CBM_STORE_CANCELLED};
-    ASSERT_EQ(cbm_rust_stage_write_fts(&cancelled, &ops, false), CBM_STORE_CANCELLED);
-    ASSERT_STR_EQ(cancelled.calls, "begin;refresh;rollback;");
-    PASS();
-}
-
-TEST(pipeline_stage_doc_link_rows_match_c) {
-    static const cbm_doc_link_row_t rows[] = {
-        {.rel_path = "a.go", .line = 3, .syntax = "go", .raw = "b.T", .reason = "missing"},
-        {.rel_path = "b.go", .line = 7, .syntax = "go", .raw = "c.U", .reason = "external"},
-    };
-    for (int count = 0; count <= 2; count++) {
-        for (int bits = 0; bits < 4; bits++) {
-            cbm_stage_write_t rust = {.replaced = (bits & 1) != 0};
-            cbm_stage_write_t c = rust;
-            const cbm_doc_link_row_t *lent = count > 0 ? rows : NULL;
-            bool layer_failed = (bits & 2) != 0;
-            ASSERT_EQ(
-                cbm_rust_stage_write_doc_links(&rust, lent, count, layer_failed, trace_replace),
-                cbm_pipeline_test_stage_write_doc_links_c(&c, lent, count, layer_failed,
-                                                          trace_replace));
-            ASSERT_STR_EQ(rust.calls, c.calls);
-            ASSERT_EQ(strstr(rust.calls, ":0::doc-link layer failed:error;") != NULL, layer_failed);
+        for (int i = 0; i < 8; i++) {
+            ASSERT_EQ(rc[0][i], rc[1][i]);
+        }
+        ASSERT_EQ(rc[0][0], 0);
+        ASSERT_EQ(rc[0][4], 1);
+        ASSERT_EQ(rc[0][5], -1);
+        ASSERT_EQ(rc[0][7], -1);
+        ASSERT_EQ(count[0], count[1]);
+        ASSERT_EQ(count[0] > 0, path_counts[c] > 0);
+        for (int i = 0; i < count[0]; i++) {
+            ASSERT_STR_EQ(saved[0][i].source_qn, saved[1][i].source_qn);
+            ASSERT_STR_EQ(saved[0][i].target_qn, saved[1][i].target_qn);
+            ASSERT_STR_EQ(saved[0][i].type, saved[1][i].type);
+            ASSERT_STR_EQ(saved[0][i].props, saved[1][i].props);
+        }
+        for (int i = 0; i < 2; i++) {
+            ASSERT_NOT_NULL(left[0][i]);
+            ASSERT_STR_EQ(left[0][i], left[1][i]);
+            free(left[0][i]);
+            free(left[1][i]);
+        }
+        for (int side = 0; side < 2; side++) {
+            DELTA_ROWS[side].free_snapshot(saved[side], count[side]);
         }
     }
     PASS();
 }
 
-TEST(pipeline_stage_publish_outcomes_match_c) {
-    static const cbm_stage_publish_ops_t ops = {
-        .open = trace_open,
-        .write =
-            {
-                .hashes = trace_write,
-                .surfaces = trace_write,
-                .doc_candidates = trace_write,
-                .format = trace_write,
-                .coverage = trace_write,
-                .doc_links = trace_write,
-                .fts = trace_write_fts,
-                .advance = trace_write,
-                .integrity = trace_write,
-                .seal = trace_write,
-                .mark = trace_mark,
-            },
-        .close = trace_close,
-        .cancelled = trace_cancelled,
-        .finalize = trace_finalize,
-        .discard = trace_discard,
+typedef struct {
+    int (*strings[2])(cbm_store_t *, const char *, CBMArena *, const char ***);
+    int (*envjoin_base)(cbm_store_t *, const char *, cbm_envjoin_base_t *);
+    int (*holds_any)(cbm_store_t *, const char *, const char *const *, int);
+    int (*drop_edges)(cbm_store_t *, const char *, const char *, const char *);
+} delta_reads_t;
+
+static const delta_reads_t DELTA_READS[] = {
+    {{cbm_delta_build_decl_files, cbm_delta_image_components},
+     cbm_delta_envjoin_base,
+     cbm_delta_image_holds_any,
+     cbm_delta_drop_edges_from_label},
+    {{cbm_pipeline_test_delta_build_decl_files_c, cbm_pipeline_test_delta_image_components_c},
+     cbm_pipeline_test_delta_envjoin_base_c,
+     cbm_pipeline_test_delta_image_holds_any_c,
+     cbm_pipeline_test_delta_drop_edges_from_label_c},
+};
+
+/* 100 Dockerfile modules, images, readers and build files, so that every C
+ * array grows at least once, and rows that the queries must leave out. */
+static cbm_store_t *delta_reads_store(const char *extra) {
+    static const char sql[] =
+        "INSERT INTO projects VALUES ('p','now','/p'),('empty','now','/e');"
+        "CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n"
+        " WHERE i<99) SELECT i FROM n;"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties)"
+        " SELECT 1+i,'p','Module','m'||i,'m'||i,'d'||i||'/Dockerfile',"
+        " '{\"image_files\":[\"src'||i||'\"]}' FROM n"
+        " UNION ALL SELECT 201+i,'p','Image','i'||i,'z'||(99-i),'',"
+        " '{\"component\":\"c'||i||'\"}' FROM n"
+        " UNION ALL SELECT 401+i,'p','File','f'||i,'f'||i,'f'||i,'{\"declares_build\":true}' FROM n"
+        " UNION ALL SELECT 601+i,'p','EnvVar','K'||i,'env.'||i,'','{}' FROM n;"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (801,'p','Module','plain','plain','caf\xc3\xa9.py','{}'),"
+        " (802,'p','File','none','none',NULL,'{\"declares_build\":true}'),"
+        " (803,'p','File','no','no','no','{\"declares_build\":false}'),"
+        " (804,'p','Module','nofile','nofile',NULL,'{\"image_files\":[]}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties)"
+        " SELECT 'p',1+i,201+i,'USAGE','{\"ref\":\"image\"}' FROM n"
+        " UNION ALL SELECT 'p',801,601+i,'CONFIGURES','{\"strategy\":\"env_access\"}' FROM n"
+        " UNION ALL SELECT 'p',1+i,601+i,'CONFIGURES','{\"strategy\":\"env_read\"}' FROM n;"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('p',804,601,'CONFIGURES','{\"strategy\":\"env_access\"}'),"
+        " ('p',801,201,'USAGE','{}'),('p',801,202,'USAGE',NULL);";
+    cbm_store_t *store = cbm_store_open_memory();
+    if (store && (cbm_store_exec(store, sql) != CBM_STORE_OK ||
+                  (extra && cbm_store_exec(store, extra) != CBM_STORE_OK))) {
+        cbm_store_close(store);
+        store = NULL;
+    }
+    return store;
+}
+
+static bool delta_same_base(const cbm_envjoin_base_t *a, const cbm_envjoin_base_t *b) {
+    bool same = a->set_count == b->set_count && a->img_count == b->img_count &&
+                a->reader_count == b->reader_count;
+    for (int i = 0; same && i < a->set_count; i++) {
+        same = a->sets[i].node == b->sets[i].node &&
+               strcmp(a->sets[i].path, b->sets[i].path) == 0 &&
+               strcmp(a->sets[i].props, b->sets[i].props) == 0;
+    }
+    for (int i = 0; same && i < a->img_count; i++) {
+        same = a->imgs[i].owner == b->imgs[i].owner && a->imgs[i].image == b->imgs[i].image &&
+               strcmp(a->imgs[i].props, b->imgs[i].props) == 0;
+    }
+    for (int i = 0; same && i < a->reader_count; i++) {
+        same = a->readers[i].reader == b->readers[i].reader &&
+               strcmp(a->readers[i].file, b->readers[i].file) == 0 &&
+               strcmp(a->readers[i].key, b->readers[i].key) == 0;
+    }
+    return same;
+}
+
+TEST(pipeline_delta_reads_match_c) {
+    static const struct {
+        const char *project;
+        const char *extra;
+        int strings[2]; /* declared builds, components */
+        int rows[4];    /* envjoin_base, sets, images, readers */
+        int holds;
+        int dropped;
+    } cases[] = {
+        {"p", NULL, {100, 100}, {0, 101, 100, 101}, 1, 201},
+        {"empty", NULL, {0, 0}, {0, 0, 0, 0}, 0, 0},
+        /* A row that is not JSON ends the first list without an error. */
+        {"p",
+         "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties)"
+         " VALUES (900,'p','File','bad','bad','bad','{');",
+         {100, 100},
+         {0, 101, 100, 101},
+         1,
+         201},
+        {"p", "DROP TABLE edges;", {100, 100}, {-1, 0, 0, 0}, 1, -1},
+        {"p", "DROP TABLE edges; DROP TABLE nodes;", {-1, -1}, {-1, 0, 0, 0}, -1, -1},
     };
-    for (int bits = 0; bits < 16; bits++) {
-        cbm_stage_write_t rust = {.open = (bits & 1) != 0,
-                                  .written = (bits & 2) != 0,
-                                  .cancelled = (bits & 4) != 0,
-                                  .finalized = (bits & 8) ? CBM_PIPELINE_PERSIST_FAILED : 0};
-        cbm_stage_write_t c = rust;
-        ASSERT_EQ(cbm_rust_stage_publish(&rust, &ops, false, false, true,
-                                         CBM_PIPELINE_ABORT_PRESERVE_DB,
-                                         CBM_PIPELINE_PERSIST_FAILED),
-                  cbm_pipeline_test_stage_publish_c(&c, &ops, c.written));
-        ASSERT_STR_EQ(rust.calls, c.calls);
-        /* Finalization owns the stage, so nothing discards it twice. */
-        ASSERT_NEQ(strstr(rust.calls, "finalize;") != NULL, strstr(rust.calls, "discard;") != NULL);
+    static const char *const held[] = {"absent", "src7/main.py"};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        CBMArena arena[2];
+        const char **found[2][2];
+        cbm_envjoin_base_t base[2];
+        int got[2][8];
+        for (int side = 0; side < 2; side++) {
+            const delta_reads_t *reads = &DELTA_READS[side];
+            const char *project = cases[c].project;
+            cbm_store_t *store = delta_reads_store(cases[c].extra);
+            ASSERT_NOT_NULL(store);
+            cbm_arena_init(&arena[side]);
+            int *g = got[side];
+            for (int i = 0; i < 2; i++) {
+                g[i] = reads->strings[i](store, project, &arena[side], &found[side][i]);
+            }
+            g[2] = reads->envjoin_base(store, project, &base[side]);
+            g[3] = reads->holds_any(store, project, held, 2);
+            g[4] = reads->holds_any(store, project, held, 1);
+            g[5] = reads->holds_any(store, project, held, 0);
+            g[6] = reads->drop_edges(store, project, "CONFIGURES", "Module");
+            g[7] = reads->drop_edges(store, project, "CONFIGURES", "Module");
+            cbm_store_close(store);
+        }
+        for (int i = 0; i < 8; i++) {
+            ASSERT_EQ(got[0][i], got[1][i]);
+        }
+        ASSERT_EQ(got[0][2], cases[c].rows[0]);
+        ASSERT_EQ(got[0][3], cases[c].holds);
+        ASSERT_EQ(got[0][5], 0);
+        ASSERT_EQ(got[0][6], cases[c].dropped);
+        for (int i = 0; i < 2; i++) {
+            ASSERT_EQ(got[0][i], cases[c].strings[i]);
+            for (int k = 0; k < got[0][i]; k++) {
+                ASSERT_STR_EQ(found[0][i][k], found[1][i][k]);
+            }
+        }
+        ASSERT_EQ(base[0].set_count, cases[c].rows[1]);
+        ASSERT_EQ(base[0].img_count, cases[c].rows[2]);
+        ASSERT_EQ(base[0].reader_count, cases[c].rows[3]);
+        ASSERT_TRUE(delta_same_base(&base[0], &base[1]));
+        for (int side = 0; side < 2; side++) {
+            cbm_envjoin_base_free(&base[side]);
+            cbm_arena_destroy(&arena[side]);
+        }
     }
     PASS();
 }
@@ -15037,8 +15047,8 @@ static int compare_names(const void *a, const void *b) {
     return strcmp(a, b);
 }
 
-/* List a directory as "name=contents;", with "/" for a directory and the size
- * for anything longer than a marker. */
+/* List a directory as "name=contents;", with "/" for a directory and "#" for
+ * anything longer than a marker. */
 static bool list_replacement_files(const char *dir_path, char *out, size_t out_size) {
     char names[32][64];
     int count = 0;
@@ -15065,7 +15075,7 @@ static bool list_replacement_files(const char *dir_path, char *out, size_t out_s
         if (info.is_symlink) {
             snprintf(contents, sizeof(contents), "@");
         } else if (info.is_regular) {
-            snprintf(contents, sizeof(contents), "%lld", (long long)info.size);
+            snprintf(contents, sizeof(contents), "#");
             FILE *file = info.size < 24 ? cbm_fopen(path, "rb") : NULL;
             if (file) {
                 size_t got = fread(contents, 1, sizeof(contents) - 1, file);
@@ -15083,103 +15093,125 @@ static bool list_replacement_files(const char *dir_path, char *out, size_t out_s
 }
 
 /* A database that cannot be read moves aside with its sidecars, and comes back
- * whole when publication fails. Both implementations start from the same files
- * and must leave the same files after each step. */
-TEST(pipeline_replacement_files_match_c) {
+ * whole when publication fails. The C code that src/pipeline/replace_generation.rs
+ * replaced gave the listings below, in its last run before it was removed. */
+TEST(pipeline_replacement_leaves_the_files_c_left) {
     /* A name ending in "/" is a directory that holds a file, which neither
      * link() nor the sidecar cleanup can move or remove. */
     static const struct {
         const char *files[REPLACEMENT_FILES];
         bool readable;
-        bool reoccupied;   /* something takes the database path before rollback */
+        bool reoccupied; /* something takes the database path before rollback */
+        bool ready;
         const char *moved; /* the backup when the live database is quarantined */
+        /* The files after each step, for a stage and for the live database. */
+        const char *prepared[2];
+        const char *after[2];
     } cases[] = {
-        {{NULL}, false, false, NULL},
-        {{"g.db"}, false, false, "g.db.corrupt"},
-        {{"g.db"}, false, true, "g.db.corrupt"},
-        {{"g.db", "g.db-wal", "g.db-shm", "g.db-journal"}, false, false, "g.db.corrupt"},
-        {{"g.db", "g.db.corrupt", "g.db.corrupt.1-wal", "g.db.corrupt.2-shm"},
-         false,
-         false,
-         "g.db.corrupt.3"},
-        {{"g.db", "g.db-wal/"}, false, false, NULL},
-        {{"g.db", "g.db-wal", "g.db-shm/"}, false, false, NULL},
-        {{"g.db/"}, false, false, NULL},
-        {{"g.db-wal", "g.db-shm"}, false, false, NULL},
-        {{"g.db-wal/"}, false, false, NULL},
-        {{NULL}, true, false, NULL},
-        {{"g.db-journal/"}, true, false, NULL},
-        {{"g.db.corrupt"}, true, false, NULL},
+        {.files = {NULL}, .ready = true, .prepared = {"", ""}, .after = {"", ""}},
+        {.files = {"g.db"},
+         .ready = true,
+         .moved = "g.db.corrupt",
+         .prepared = {"", "g.db.corrupt=g.db;"},
+         .after = {"", "g.db=g.db;"}},
+        {.files = {"g.db"},
+         .reoccupied = true,
+         .ready = true,
+         .moved = "g.db.corrupt",
+         .prepared = {"", "g.db.corrupt=g.db;"},
+         .after = {"g.db=newer;", "g.db=newer;g.db.corrupt=g.db;"}},
+        {.files = {"g.db", "g.db-wal", "g.db-shm", "g.db-journal"},
+         .ready = true,
+         .moved = "g.db.corrupt",
+         .prepared = {"", "g.db.corrupt=g.db;"},
+         .after = {"", "g.db=g.db;"}},
+        {.files = {"g.db", "g.db.corrupt", "g.db.corrupt.1-wal", "g.db.corrupt.2-shm"},
+         .ready = true,
+         .moved = "g.db.corrupt.3",
+         .prepared = {"g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db."
+                      "corrupt.2-shm=g.db.corrupt.2-shm;",
+                      "g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db."
+                      "corrupt.2-shm=g.db.corrupt.2-shm;g.db.corrupt.3=g.db;"},
+         .after = {"g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db.corrupt.2-"
+                   "shm=g.db.corrupt.2-shm;",
+                   "g.db=g.db;g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db."
+                   "corrupt.2-shm=g.db.corrupt.2-shm;"}},
+        {.files = {"g.db", "g.db-wal/"},
+         .prepared = {"g.db=g.db;g.db-wal=/;", "g.db=g.db;g.db-wal=/;"},
+         .after = {"g.db=g.db;g.db-wal=/;", "g.db=g.db;g.db-wal=/;"}},
+        {.files = {"g.db", "g.db-wal", "g.db-shm/"},
+         .prepared = {"g.db-shm=/;", "g.db=g.db;g.db-shm=/;g.db-wal=g.db-wal;"},
+         .after = {"g.db-shm=/;", "g.db=g.db;g.db-shm=/;g.db-wal=g.db-wal;"}},
+        {.files = {"g.db/"}, .prepared = {"g.db=/;", "g.db=/;"}, .after = {"g.db=/;", "g.db=/;"}},
+        {.files = {"g.db-wal", "g.db-shm"}, .ready = true, .prepared = {"", ""}, .after = {"", ""}},
+        {.files = {"g.db-wal/"},
+         .prepared = {"g.db-wal=/;", "g.db-wal=/;"},
+         .after = {"g.db-wal=/;", "g.db-wal=/;"}},
+        {.files = {NULL},
+         .readable = true,
+         .ready = true,
+         .prepared = {"g.db=#;", "g.db=#;"},
+         .after = {"g.db=#;", "g.db=#;"}},
+        {.files = {"g.db-journal/"},
+         .readable = true,
+         .prepared = {"g.db=#;g.db-journal=/;", "g.db=#;g.db-journal=/;"},
+         .after = {"g.db=#;g.db-journal=/;", "g.db=#;g.db-journal=/;"}},
+        {.files = {"g.db.corrupt"},
+         .readable = true,
+         .ready = true,
+         .prepared = {"g.db=#;g.db.corrupt=g.db.corrupt;", "g.db=#;g.db.corrupt=g.db.corrupt;"},
+         .after = {"g.db=#;g.db.corrupt=g.db.corrupt;", "g.db=#;g.db.corrupt=g.db.corrupt;"}},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "%s/cbm_replacement_XXXXXX", cbm_tmpdir());
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
-    int moved = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         for (int live = 0; live < 2; live++) {
-            char listing[2][2][REPLACEMENT_LISTING];
-            char backup[2][64];
-            bool ready[2];
-            bool restored[2];
-            bool quarantined[2];
-            bool pending[2];
-            for (int c = 0; c < 2; c++) {
-                char dir[320];
-                char db_path[400];
-                snprintf(dir, sizeof(dir), "%s/%zu-%d-%d", tmp, i, live, c);
-                snprintf(db_path, sizeof(db_path), "%s/g.db", dir);
-                ASSERT_EQ(th_mkdir_p(dir), 0);
-                if (cases[i].readable) {
-                    cbm_store_t *store = cbm_store_open_path(db_path);
-                    ASSERT_NOT_NULL(store);
-                    cbm_store_close(store);
-                }
-                for (int f = 0; f < REPLACEMENT_FILES && cases[i].files[f]; f++) {
-                    const char *name = cases[i].files[f];
-                    char path[512];
-                    snprintf(path, sizeof(path), "%s/%s%s", dir, name,
-                             name[strlen(name) - 1] == '/' ? "held" : "");
-                    if (name[strlen(name) - 1] == '/') {
-                        char held[512];
-                        snprintf(held, sizeof(held), "%s/%s", dir, name);
-                        ASSERT_EQ(th_mkdir_p(held), 0);
-                    }
-                    ASSERT_EQ(th_write_file(path, name), 0);
-                }
-
-                cbm_replacement_prepare_t prepared;
-                memset(&prepared, 0x7f, sizeof(prepared));
-                ready[c] = c ? cbm_pipeline_test_replacement_prepare_c(db_path, &prepared, live)
-                             : cbm_rust_replacement_prepare(db_path, &prepared, live);
-                ASSERT_TRUE(list_replacement_files(dir, listing[c][0], REPLACEMENT_LISTING));
-                quarantined[c] = prepared.quarantined;
-                const char *slash = strrchr(prepared.backup_path, '/');
-                snprintf(backup[c], sizeof(backup[c]), "%s", slash ? slash + 1 : "");
-                if (cases[i].reoccupied) {
-                    ASSERT_EQ(th_write_file(db_path, "newer"), 0);
-                }
-                restored[c] = c ? cbm_pipeline_test_replacement_rollback_c(db_path, &prepared)
-                                : cbm_rust_replacement_rollback(db_path, &prepared);
-                pending[c] = prepared.quarantined;
-                ASSERT_TRUE(list_replacement_files(dir, listing[c][1], REPLACEMENT_LISTING));
+            char dir[320];
+            char db_path[400];
+            char listing[REPLACEMENT_LISTING];
+            snprintf(dir, sizeof(dir), "%s/%zu-%d", tmp, i, live);
+            snprintf(db_path, sizeof(db_path), "%s/g.db", dir);
+            ASSERT_EQ(th_mkdir_p(dir), 0);
+            if (cases[i].readable) {
+                cbm_store_t *store = cbm_store_open_path(db_path);
+                ASSERT_NOT_NULL(store);
+                cbm_store_close(store);
             }
-            ASSERT_EQ(ready[0], ready[1]);
-            ASSERT_EQ(quarantined[0], quarantined[1]);
-            ASSERT_STR_EQ(backup[0], backup[1]);
-            ASSERT_STR_EQ(listing[0][0], listing[1][0]);
-            ASSERT_EQ(restored[0], restored[1]);
-            ASSERT_EQ(pending[0], pending[1]);
-            ASSERT_STR_EQ(listing[0][1], listing[1][1]);
+            for (int f = 0; f < REPLACEMENT_FILES && cases[i].files[f]; f++) {
+                const char *name = cases[i].files[f];
+                char path[512];
+                snprintf(path, sizeof(path), "%s/%s%s", dir, name,
+                         name[strlen(name) - 1] == '/' ? "held" : "");
+                if (name[strlen(name) - 1] == '/') {
+                    char held[512];
+                    snprintf(held, sizeof(held), "%s/%s", dir, name);
+                    ASSERT_EQ(th_mkdir_p(held), 0);
+                }
+                ASSERT_EQ(th_write_file(path, name), 0);
+            }
 
-            const char *expected = live && cases[i].moved ? cases[i].moved : "";
-            ASSERT_STR_EQ(backup[0], expected);
-            ASSERT_EQ(quarantined[0], expected[0] != '\0');
-            ASSERT_EQ(restored[0], !(quarantined[0] && cases[i].reoccupied));
-            moved += quarantined[0];
+            cbm_replacement_prepare_t prepared;
+            memset(&prepared, 0x7f, sizeof(prepared));
+            ASSERT_EQ(cbm_rust_replacement_prepare(db_path, &prepared, live), cases[i].ready);
+            const char *moved = live && cases[i].moved ? cases[i].moved : "";
+            const char *slash = strrchr(prepared.backup_path, '/');
+            ASSERT_STR_EQ(slash ? slash + 1 : "", moved);
+            ASSERT_EQ(prepared.quarantined, moved[0] != '\0');
+            ASSERT_TRUE(list_replacement_files(dir, listing, sizeof(listing)));
+            ASSERT_STR_EQ(listing, cases[i].prepared[live]);
+
+            if (cases[i].reoccupied) {
+                ASSERT_EQ(th_write_file(db_path, "newer"), 0);
+            }
+            bool blocked = moved[0] != '\0' && cases[i].reoccupied;
+            ASSERT_EQ(cbm_rust_replacement_rollback(db_path, &prepared), !blocked);
+            ASSERT_EQ(prepared.quarantined, blocked);
+            ASSERT_TRUE(list_replacement_files(dir, listing, sizeof(listing)));
+            ASSERT_STR_EQ(listing, cases[i].after[live]);
         }
     }
     th_rmtree(tmp);
-    ASSERT_EQ(moved, 4);
     PASS();
 }
 
@@ -17695,6 +17727,169 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     PASS();
 }
 
+TEST(pipeline_csharp_types_with_one_full_name) {
+    /* #1946: `Box` and `Box<T>` share a full name, and so do the copies of a
+     * helper in several projects. A call goes to the type with its number of
+     * type arguments, in the project of the caller. The wrong one comes first by
+     * name. A caller in a project without a copy cannot tell the copies apart. */
+    static const char *const files[][2] = {
+        {"src/Box.A.cs",
+         "namespace Shop.Core;\n"
+         "public class Box<T> { public Box(int n) {} public int Go() { return 1; }\n"
+         "    public static Box<T> Empty; }\n"},
+        {"src/Box.cs", "namespace Shop.Core;\n"
+                       "public class Box { public Box(int n) {} public int Go() { return 2; } }\n"},
+        {"src/UseBox.cs", "namespace Shop.Core;\n"
+                          "public class UseBox {\n"
+                          "    public void Plain() { var a = new Box(1); a.Go(); }\n"
+                          "    public void Many() { var a = new Box<int>(1); a.Go(); }\n"
+                          "    public void Param(Box<string> b) { b.Go(); }\n"
+                          "    public void Static() { Box<int>.Empty.Go(); }\n"
+                          "}\n"},
+        /* The project file imports Shop.Core here, which Mori does not read. */
+        {"app/Guess.cs", "namespace Elsewhere;\n"
+                         "public class Guess { public void Implicit(Box<int> b) { b.Go(); } }\n"},
+        /* `Bag` has no constructor, so the one of `Bag<T>` must not stand in. */
+        {"src/Bag.A.cs", "namespace Shop.Core;\n"
+                         "public class Bag<T> { public Bag() {} }\n"},
+        {"src/Bag.cs", "namespace Shop.Core;\n"
+                       "public class Bag { public int Size() { return 1; } }\n"},
+        {"src/UseBag.cs", "namespace Shop.Core;\n"
+                          "public class UseBag { public void Default() { new Bag(); } }\n"},
+        {"test/P1/Sink.cs",
+         "namespace Shop.Support;\n"
+         "public class Sink { public Sink(int n) {} public int Put() { return 1; } }\n"},
+        {"test/P2/Sink.cs",
+         "namespace Shop.Support;\n"
+         "public class Sink { public Sink(int n) {} public int Put() { return 2; }\n"
+         "    public int Flush() { return 3; } }\n"},
+        {"test/P2/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P2;\n"
+                                 "public class SinkTests { public void OwnCopy() { "
+                                 "var s = new Sink(1); s.Put(); } }\n"},
+        {"test/P3/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P3;\n"
+                                 "public class SinkTests { public void NoCopy() { "
+                                 "var s = new Sink(1); s.Put(); }\n"
+                                 "    public void OneHasIt(Sink s) { s.Flush(); } }\n"},
+        /* The build picks one of two versions in one folder. */
+        {"src/Lock.Mutex.cs", "#if MUTEX\nnamespace Shop.Core;\n"
+                              "public class Lock { public Lock(int n) {} }\n#endif\n"},
+        {"src/Lock.Posix.cs", "#if !MUTEX\nnamespace Shop.Core;\n"
+                              "public class Lock { public Lock(int n) {} }\n#endif\n"},
+        {"src/UseLock.cs", "namespace Shop.Core;\n"
+                           "public class UseLock { public void Versions() { new Lock(1); } }\n"},
+        {"lib/a/Policy.cs", "namespace Shop.Rules;\n"
+                            "public partial class Policy { public Policy(int n) {} }\n"},
+        {"lib/b/Policy.Run.cs", "namespace Shop.Rules;\n"
+                                "public partial class Policy { public int Run() { return 1; } }\n"},
+        {"lib/c/UsePolicy.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
+                               "public class UsePolicy { public void Parts() { "
+                               "var p = new Policy(1); p.Run(); } }\n"},
+        /* A type can inherit from the one with another number of type parameters. */
+        {"src/Rez.cs", "namespace Shop.Core;\n"
+                       "public class Rez { public int Fail() { return 1; } }\n"},
+        {"src/Rez.T.cs", "namespace Shop.Core;\npublic class Rez<T> : Rez { }\n"},
+        {"src/Out.T.cs",
+         "namespace Shop.Core;\n"
+         "public class Out<T> { public Out() {} public int Low() { return 1; } }\n"},
+        {"src/Out.cs", "namespace Shop.Core;\npublic class Out : Out<int> { }\n"},
+        {"src/UseRez.cs", "namespace Shop.Core;\n"
+                          "public class UseRez {\n"
+                          "    public void FromPlain(Rez<int> r) { r.Fail(); }\n"
+                          "    public void FromMany(Out o) { o.Low(); }\n"
+                          "    public void Fresh() { new Out(); }\n"
+                          "}\n"
+                          "public class Child : Rez<int> { public void Inside() { Fail(); } }\n"},
+        /* `Pin<T>` does not inherit from `Pin`. */
+        {"src/Pin.cs", "namespace Shop.Core;\n"
+                       "public class Pin { public int Pull() { return 1; } }\n"},
+        {"src/Pin.T.cs", "namespace Shop.Core;\npublic class Pin<T> { }\n"},
+        {"src/UsePin.cs", "namespace Shop.Core;\n"
+                          "public class UsePin { public void NoBase(Pin<int> p) { p.Pull(); } }\n"},
+        /* Two versions of a type whose file names have a different length. */
+        {"src/Clock.cs", "#if !NET6\nnamespace Shop.Core;\n"
+                         "public class Clock { public Clock(int n) {} }\n#endif\n"},
+        {"src/Clock.Net6.cs", "#if NET6\nnamespace Shop.Core;\n"
+                              "public class Clock { public Clock(int n) {} }\n#endif\n"},
+        {"src/UseClock.cs", "namespace Shop.Core;\n"
+                            "public class UseClock { public void Tick() { new Clock(1); } }\n"},
+        /* Two usings lead to a `Kit`. The project of the caller has the second. */
+        {"test/A1/Kit.cs", "namespace Shop.A1.Support;\n"
+                           "public class Kit { public Kit(int n) {} }\n"},
+        {"test/A2/Kit.cs", "namespace Shop.A2.Support;\n"
+                           "public class Kit { public Kit(int n) {} }\n"},
+        {"test/A2/KitTests.cs",
+         "using Shop.A1.Support;\nusing Shop.A2.Support;\n"
+         "namespace Shop.Checks;\n"
+         "public class KitTests { public void TwoUsings() { new Kit(1); } }\n"},
+        /* The same with the parts the other way round: the names decide, not
+         * the order in which the file system lists the folders. */
+        {"lib/b/Rota.cs", "namespace Shop.Rules;\n"
+                          "public partial class Rota { public Rota(int n) {} }\n"},
+        {"lib/a/Rota.Turn.cs", "namespace Shop.Rules;\n"
+                               "public partial class Rota { public int Turn() { return 1; } }\n"},
+        {"lib/c/UseRota.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
+                             "public class UseRota { public void Swapped() { "
+                             "var r = new Rota(1); r.Turn(); } }\n"},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_twins_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/cs_twins.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *project = cbm_pipeline_project_name(p);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+
+    static const char *const right[][3] = {
+        {".Plain", ".src.Box.Box.Box", "cs_ctor"},
+        {".Plain", ".src.Box.Box.Go", "cs_method_typed"},
+        {".Many", ".src.Box.A.Box.Box", "cs_ctor"},
+        {".Static", ".src.Box.A.Box.Go", "cs_static_typed"},
+        {".Many", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Param", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Implicit", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Default", ".src.Bag.Bag", "cs_ctor_synthetic"},
+        {".OwnCopy", ".P2.Sink.Sink.Sink", "cs_ctor"},
+        {".OwnCopy", ".P2.Sink.Sink.Put", "cs_method_typed"},
+        {".Versions", ".Lock.Lock", "cs_ctor"},
+        {".OneHasIt", ".P2.Sink.Sink.Flush", "\"confidence\":0.95"},
+        {".Parts", ".lib.a.Policy.Policy.Policy", "cs_ctor"},
+        {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_inherited"},
+        {".Swapped", ".lib.b.Rota.Rota.Rota", "cs_ctor"},
+        {".FromPlain", ".src.Rez.Rez.Fail", "cs_method_inherited"},
+        {".FromMany", ".src.Out.T.Out.Low", "cs_method_inherited"},
+        {".Inside", ".src.Rez.Rez.Fail", "cs_inherited_method"},
+        {".Fresh", ".src.Out.Out", "cs_ctor_synthetic"},
+        {".Tick", ".src.Clock.Clock.Clock", "cs_ctor"},
+        {".TwoUsings", ".A2.Kit.Kit.Kit", "cs_ctor"},
+        {".Swapped", ".lib.a.Rota.Turn.Rota.Turn", "cs_method_typed"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
+        if (count_calls_with(s, project, right[i][0], right[i][1], right[i][2]) != 1) {
+            printf("  %s -> %s: no %s edge\n", right[i][0], right[i][1], right[i][2]);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoBase", "", "\"confidence\":0.95"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"cs_ctor\""), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"confidence\":0.95"), 0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
 TEST(pipeline_csharp_constructor_needs_visible_type) {
     /* #1811: the resolver does not read global usings of other files, so it can
      * only guess `Discount` in Cart.cs by its short name. The guess must not
@@ -18042,6 +18237,95 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
         {"src/rack/child.rs",
          "use super::Tray;\n"
          "pub fn super_tray() -> u8 { let tray = crate::pool::take(); tray.tilt() }\n"},
+        /* `#[path]` mounts shop_native.rs as shop::native. The unrelated native.rs
+         * files say nothing about it. */
+        {"src/a_wrong.rs",
+         "pub struct Badge { n: u8 }\nimpl Badge { pub fn show(&self) -> u8 { 1 } }\n"
+         "pub struct Rail { n: u8 }\nimpl Rail { pub fn ride(&self) -> u8 { 1 } }\n"
+         "pub struct Stamp { n: u8 }\nimpl Stamp { pub fn mark(&self) -> u8 { 1 } }\n"
+         "pub struct Valve { n: u8 }\nimpl Valve { pub fn poll(&self) -> u8 { 1 } }\n"},
+        {"src/net/native.rs", "pub fn socket() {}\n"},
+        {"src/shop_native.rs",
+         "pub struct Badge { n: u8 }\nimpl Badge { pub fn show(&self) -> u8 { 2 } }\n"},
+        {"src/useshop.rs",
+         "use crate::shop::native::Badge;\n"
+         "pub fn shop_badge() -> u8 { let badge = crate::pool::take(); badge.show() }\n"},
+        {"src/lane/lane_native.rs",
+         "pub struct Rail { n: u8 }\nimpl Rail { pub fn ride(&self) -> u8 { 2 } }\n"},
+        {"src/lane/deep/native.rs", "pub fn dig() {}\n"},
+        {"src/lane/walk.rs",
+         "use super::native::Rail;\n"
+         "pub fn lane_rail() -> u8 { let rail = crate::pool::take(); rail.ride() }\n"},
+        /* Two files fit the import. The nearest one is meant. */
+        {"src/bart/tins.rs",
+         "pub struct Jar { n: u8 }\nimpl Jar { pub fn open(&self) -> u8 { 1 } }\n"},
+        {"src/cart/tins.rs",
+         "pub struct Jar { n: u8 }\nimpl Jar { pub fn open(&self) -> u8 { 2 } }\n"},
+        {"src/cart/inner/pack.rs",
+         "use super::super::tins::Jar;\n"
+         "pub fn cart_jar() -> u8 { let jar = crate::pool::take(); jar.open() }\n"},
+        {"src/ask/deep/form.rs",
+         "pub struct Query { n: u8 }\nimpl Query { pub fn text(&self) -> u8 { 1 } }\n"},
+        {"src/web/form.rs",
+         "pub struct Query { n: u8 }\nimpl Query { pub fn text(&self) -> u8 { 2 } }\n"},
+        {"src/useform.rs",
+         "use crate::form::Query;\n"
+         "pub fn web_query() -> u8 { let query = crate::pool::take(); query.text() }\n"},
+        /* The methods are in another file than the type, or than its alias. */
+        {"src/stamp.rs", "mod labels;\npub struct Stamp { n: u8 }\n"},
+        {"src/stamp/labels.rs",
+         "use super::Stamp;\nimpl Stamp { pub fn mark(&self) -> u8 { 2 } }\n"},
+        {"src/usestamp.rs",
+         "use crate::stamp::Stamp;\n"
+         "pub fn far_stamp() -> u8 { let stamp = crate::pool::take(); stamp.mark() }\n"},
+        {"src/plant/server.rs", "pub type Valve = super::valve::Valve<u8>;\n"},
+        {"src/plant/valve.rs", "pub struct Valve<T> { n: T }\n"
+                               "impl<T> Valve<T> { pub fn poll(&self) -> u8 { 2 } }\n"},
+        /* Two files have methods for types of one name. The import in each decides. */
+        {"src/tag.rs", "pub struct Tag { n: u8 }\n"},
+        {"src/mail/tag.rs",
+         "pub struct Tag { n: u8 }\nimpl Tag { pub fn read(&self) -> u8 { 1 } }\n"},
+        {"src/mail/aprint.rs",
+         "use crate::tag::Tag;\nimpl Tag { pub fn read(&self) -> u8 { 2 } }\n"},
+        {"src/usemail.rs",
+         "use crate::mail::tag::Tag;\n"
+         "pub fn mail_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"},
+        {"src/useroot.rs",
+         "use crate::tag::Tag;\n"
+         "pub fn root_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"},
+        /* The methods in post/ext.rs are for a type of another crate. */
+        {"src/post/badger.rs", "pub struct Badger { n: u8 }\n"},
+        {"src/post/ext.rs", "use dep::Badger;\npub trait Show { fn dig(&self) -> u8; }\n"
+                            "impl Show for Badger { fn dig(&self) -> u8 { 1 } }\n"},
+        {"src/usebadger.rs",
+         "use crate::post::badger::Badger;\n"
+         "pub fn post_badger() -> u8 { let badger = crate::pool::take(); badger.dig() }\n"},
+        /* The alias can stand for any type. */
+        {"src/wire/mod.rs", "pub type Conn = dep::Conn;\npub mod pool;\n"},
+        {"src/wire/pool.rs",
+         "pub struct Conn { n: u8 }\nimpl Conn { pub fn dial(&self) -> u8 { 1 } }\n"},
+        {"src/wire/call.rs",
+         "use super::Conn;\n"
+         "pub fn alias_conn() -> u8 { let conn = crate::pool::take(); conn.dial() }\n"},
+        /* `java_native` is another module than the mounted `native`. */
+        {"src/lane/java_native.rs",
+         "pub struct Sled { n: u8 }\nimpl Sled { pub fn pull(&self) -> u8 { 1 } }\n"},
+        {"src/lane/backend/real.rs",
+         "pub struct Sled { n: u8 }\nimpl Sled { pub fn pull(&self) -> u8 { 2 } }\n"},
+        {"src/lane/tow.rs",
+         "use super::native::Sled;\n"
+         "pub fn lane_sled() -> u8 { let sled = crate::pool::take(); sled.pull() }\n"},
+        {"src/plant/jobs.rs",
+         "use super::server::Valve;\n"
+         "pub fn alias_valve() -> u8 { let valve = crate::pool::take(); valve.poll() }\n"},
+        /* A module that re-exports a type of another crate. */
+        {"src/porch/prelude.rs", "pub use lenses::Lens;\n"},
+        {"src/optic.rs",
+         "pub struct Lens { n: u8 }\nimpl Lens { pub fn focus(&self) -> u8 { 1 } }\n"
+         "pub struct Dial { n: u8 }\nimpl Dial { pub fn focus(&self) -> u8 { 1 } }\n"},
+        {"src/uselens.rs",
+         "use crate::prelude::Lens;\n"
+         "pub fn other_lens() -> u8 { let lens = crate::pool::take(); lens.focus() }\n"},
         {"jv/one/Cask.java", "package cellar;\npublic class Cask { public int tap() { return 1; }\n"
                              "    public int tap(int n) { return n; } }\n"},
         {"jv/two/Cask.java",
@@ -18100,12 +18384,15 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".callIface", ".IRadar.Sweep", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".callPart", ".Crate.Pack", "field_type_hint"), 1);
     static const char *const same_package[][2] = {
-        {".tankOwn", ".mp.common.Tank."},    {".tankNamed", ".mp.common.Tank."},
-        {".tankStar", ".mp.common.Tank."},   {".tankOver", ".mp.common.Tank."},
-        {".mount_latch", ".gate.Latch."},    {".mount_pin", ".hinge_impl.Pin."},
-        {".nest_bolt", ".src.nest.Bolt."},   {".super_tray", ".rack.mod.Tray."},
-        {".dep_bolt", ".dep.src.lib.Bolt."}, {".caskOwn", ".jv.one.Cask."},
-        {".caskStar", ".jv.one.Cask."},
+        {".tankOwn", ".mp.common.Tank."},     {".tankNamed", ".mp.common.Tank."},
+        {".tankStar", ".mp.common.Tank."},    {".tankOver", ".mp.common.Tank."},
+        {".mount_latch", ".gate.Latch."},     {".mount_pin", ".hinge_impl.Pin."},
+        {".nest_bolt", ".src.nest.Bolt."},    {".super_tray", ".rack.mod.Tray."},
+        {".dep_bolt", ".dep.src.lib.Bolt."},  {".caskOwn", ".jv.one.Cask."},
+        {".caskStar", ".jv.one.Cask."},       {".shop_badge", ".shop_native.Badge."},
+        {".lane_rail", ".lane_native.Rail."}, {".cart_jar", ".cart.tins.Jar."},
+        {".web_query", ".web.form.Query."},   {".far_stamp", ".stamp.labels.Stamp."},
+        {".mail_tag", ".mail.tag.Tag."},      {".root_tag", ".mail.aprint.Tag."},
     };
     for (size_t i = 0; i < sizeof(same_package) / sizeof(same_package[0]); i++) {
         if (hint_calls_into(s, project, same_package[i][0], "", same_package[i][1]) != 1) {
@@ -18117,6 +18404,15 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".tankNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".caskNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".gone_clasp", "", "field_type_hint"), 0);
+    static const char *const unknown[] = {".other_lens", ".alias_valve", ".alias_conn",
+                                          ".post_badger", ".lane_sled"};
+    for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
+        if (count_calls_with(s, project, unknown[i], "", "field_type_hint") != 0) {
+            printf("  field hint caller %s: a target without evidence\n", unknown[i]);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
     ASSERT_EQ(
         count_calls_with(s, project, ".prelude_strut", ".other.Strut.brace", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".renamed_wedge", "", "field_type_hint"), 0);
@@ -18124,6 +18420,31 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".bin_mallet", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".it_wedge", ".src.kit.Wedge.drive", "field_type_hint"),
               0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+
+    /* Only the callers change, so the second run does not read the imports of
+     * src/post/ext.rs. It must not take its methods for those of the near type. */
+    write_temp_file(
+        tmp, "src/usebadger.rs",
+        "use crate::post::badger::Badger;\n"
+        "pub fn post_badger() -> u8 { let badger = crate::pool::take(); badger.dig() }\n"
+        "// edited\n");
+    write_temp_file(tmp, "src/usemail.rs",
+                    "use crate::mail::tag::Tag;\n"
+                    "pub fn mail_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"
+                    "// edited\n");
+    p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "repair");
+    project = cbm_pipeline_project_name(p);
+    s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(count_calls_with(s, project, ".post_badger", "", "field_type_hint"), 0);
+    ASSERT_EQ(hint_calls_into(s, project, ".mail_tag", "", ".mail.tag.Tag."), 1);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
@@ -18750,6 +19071,64 @@ static int rust_assoc_call_free_namesake_case(int pad_files) {
     cbm_pipeline_free(p);
     th_rmtree(tmp);
     PASS();
+}
+
+/* `From<Io>` and `From<Access>` for one type share a node, so a call to it is a
+ * guess. One form, or `cfg` twins of one form, still decide. */
+static int rust_several_impls_case(int pad_files) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_rust_from_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    write_temp_file(tmp, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+    write_temp_file(tmp, "src/error.rs",
+                    "pub struct Io;\n"
+                    "pub struct Access;\n"
+                    "pub struct Many;\n"
+                    "impl From<Io> for Many { fn from(_: Io) -> Self { Many } }\n"
+                    "impl From<Access> for Many { fn from(_: Access) -> Self { Many } }\n"
+                    "pub struct One;\n"
+                    "impl From<Io> for One { fn from(_: Io) -> Self { One } }\n"
+                    "pub struct Twin;\n"
+                    "#[cfg(windows)]\n"
+                    "impl From<Io> for Twin { fn from(_: Io) -> Self { Twin } }\n"
+                    "#[cfg(unix)]\n"
+                    "impl From<Io> for Twin { fn from(_: Io) -> Self { Twin } }\n");
+    write_temp_file(tmp, "src/main.rs",
+                    "mod error;\n"
+                    "use crate::error::{Io, Many, One, Twin};\n"
+                    "fn many() -> Many { Many::from(Io) }\n"
+                    "fn one() -> One { One::from(Io) }\n"
+                    "fn twin() -> Twin { Twin::from(Io) }\n"
+                    "fn main() { many(); one(); twin(); }\n");
+    /* The second round updates the index after an edit of the caller alone. */
+    for (int round = 0; round < 2; round++) {
+        cbm_pipeline_t *p = NULL;
+        cbm_store_t *s = rust_fixture_run(tmp, pad_files, "rust_from.db", &p);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+
+        ASSERT_EQ(count_calls_with(s, project, ".many", ".Many.from", "\"confidence\":0.55"), 1);
+        ASSERT_EQ(count_calls_with(s, project, ".one", ".One.from", "\"confidence\":0.95"), 1);
+        ASSERT_EQ(count_calls_with(s, project, ".twin", ".Twin.from", "\"confidence\":0.95"), 1);
+
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        char caller[512];
+        snprintf(caller, sizeof(caller), "%s/src/main.rs", tmp);
+        ASSERT_EQ(th_append_file(caller, "\n// touched\n"), 0);
+    }
+    th_rmtree(tmp);
+    PASS();
+}
+
+TEST(pipeline_rust_several_impls_stay_weak) {
+    return rust_several_impls_case(0);
+}
+
+TEST(pipeline_rust_several_impls_stay_weak_parallel) {
+    return rust_several_impls_case(52);
 }
 
 TEST(pipeline_rust_assoc_call_never_binds_free_namesake) {
@@ -32025,6 +32404,192 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* The calls in a constructor, an `init` block and an `else` branch reach the
+ * type of their receiver in another file. By name alone, load could be either.
+ * The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_constructor_calls) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Repo.kt", "app/Service.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "class Repo { fun load(): Int = 1\n fun open(): Int = 1\n fun read(): Int = 1 }\n"
+        "class Other { fun load(): Int = 2\n fun open(): Int = 2\n fun read(): Int = 2 }\n",
+        "package app\n"
+        "class Service {\n"
+        "    constructor(repo: Repo) { repo.load() }\n"
+        "}\n"
+        "class Started {\n"
+        "    init { Repo().open() }\n"
+        "}\n"
+        "fun pick(x: Boolean, a: Other, b: Repo): Int = if (x) a.load() else b.read()\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, "app.Service", ".Repo.load", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, "app.Service", ".Other.load", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, "app.Service", ".Repo.open", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, "app.Service", ".Other.open", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, ".pick", ".Other.load", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".pick", ".Repo.read", typed));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* Two packages have the same classes. A typed call goes to its own package,
+ * also if the folder has another name. An import by name comes before the
+ * class of the own package. Two `actual` classes of one package stay
+ * ambiguous. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_same_class_in_packages) {
+    enum { FILES = 7, PADDING = 60 };
+#define PETS "class Dog { fun speak() {} }\nclass Den { fun speak() {} }\n"
+#define SIZES "class Tank { fun size(): Int = 1 }\nclass Vat { fun size(): Int = 1 }\n"
+    const char *files[FILES + PADDING] = {"f1/A.kt",      "f2/A.kt",         "odd/Name.kt",
+                                          "jvm/Tank.kt", "native/Tank.kt", "use/Tanks.kt",
+                                          "f1/Imported.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package f1\n" PETS "fun one(d: Dog) { d.speak() }\n",
+        "package f2\n" PETS "fun two(d: Dog) { d.speak() }\n",
+        "package shop.pets\n" PETS "class Out {\n    class Dog { fun speak() {} }\n}\n"
+        "fun three(d: Dog) { d.speak() }\n",
+        "package mill\n" SIZES, "package mill\n" SIZES,
+        "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n",
+        "package f1\nimport f2.Dog\nfun imported(d: Dog) { d.speak() }\n"};
+#undef PETS
+#undef SIZES
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, ".one", "f1.A.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".two", "f2.A.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".three", "odd.Name.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".imported", "f2.A.Dog.speak", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, ".tanks", ".size", typed));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* The pass over one file repairs its source if it has the word "interface". It must not
+ * change the return type of `test`: the grammar would then end the class early, and the
+ * two passes would name the class app.Prop and app.Check.Prop. The padding files make the
+ * second run a parallel one. */
+TEST(pipeline_kotlin_nested_class_after_source_repair) {
+    enum { PADDING = 60 };
+    const char *files[1 + PADDING] = {"Check.kt"};
+    const char *contents[1 + PADDING] = {"package app\n"
+                                         "class Check {\n"
+                                         "    fun visit() { Prop().visit() }\n"
+                                         "    inner class Param {\n"
+                                         "        fun test(t: Int?, no: Boolean): Boolean {\n"
+                                         "            t ?: return false\n"
+                                         "            val yes = run {\n"
+                                         "                t > 1\n"
+                                         "            }\n"
+                                         "            return (yes && !no) || (!yes && no)\n"
+                                         "        }\n"
+                                         "    }\n"
+                                         "    // Not an interface.\n"
+                                         "    inner class Prop {\n"
+                                         "        fun visit() {}\n"
+                                         "    }\n"
+                                         "}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[1 + i] = names[i];
+        contents[1 + i] = "package pad\n";
+    }
+    static const int counts[] = {1, 1 + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(1, count_calls_with(s, cbm_pipeline_project_name(p), "Check.visit", "Prop.visit",
+                                      "\"strategy\":\"lsp_kt_method\""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* The pass over one file has no type for `Out.Dog(1)` in Out itself, but the pass over the
+ * project has. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_property_of_own_nested_class) {
+    enum { PADDING = 60 };
+    const char *files[1 + PADDING] = {"Out.kt"};
+    const char *contents[1 + PADDING] = {"package app\n"
+                                         "class Out {\n"
+                                         "    val d = Out.Dog(1)\n"
+                                         "    fun go() { d.speak() }\n"
+                                         "    class Dog(val n: Int) { fun speak() {} }\n"
+                                         "}\n"
+                                         "class Cat { fun speak() {} }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[1 + i] = names[i];
+        contents[1 + i] = "package pad\n";
+    }
+    static const int counts[] = {1, 1 + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(1, count_calls_with(s, cbm_pipeline_project_name(p), "Out.go", "Dog.speak",
+                                      "\"strategy\":\"lsp_kt_method\""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
  * other.check, and println(1) is no call of the extension Any?.println. The
@@ -32285,6 +32850,79 @@ TEST(pipeline_lua_anonymous_functions) {
     }
 
     cbm_store_free_nodes(funcs, fc);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
+/* A new field in the rows of one language must not make other projects read
+ * all their files again. */
+TEST(pipeline_surface_version_is_per_language) {
+    static const struct {
+        CBMLanguage language;
+        int version;
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 5}, {CBM_LANG_GO, 4}};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
+        for (int version = 3; version <= 6; version++) {
+            char json[128];
+            snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
+                     (int)current[i].language);
+            cbm_lsp_python_namespace_t namespace_facts;
+            bool accepted =
+                cbm_lsp_surface_python_namespace_from_json(&arena, json, &namespace_facts) == 0;
+            if (accepted != (version == current[i].version)) {
+                printf("  language %d, version %d: accepted %d\n", (int)current[i].language,
+                       version, accepted);
+                wrong++;
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* An index from before the C# fields existed is read again in full. */
+TEST(pipeline_csharp_old_surface_rebuilds) {
+    const char *files[] = {"Box.A.cs", "Box.cs", "Use.cs"};
+    const char *contents[] = {"namespace Shop;\npublic class Box<T> { public Box(int n) {} }\n",
+                              "namespace Shop;\npublic class Box { public Box(int n) {} }\n",
+                              "namespace Shop;\npublic class Use { public void Plain() {} }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 3), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw,
+                           "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
+                           "'\"v\":6', '\"v\":5'), '\"tp\":1,', '') "
+                           "WHERE rel_path = 'Box.A.cs' AND instr(defs_json, '\"tp\":1') > 0",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(raw), 1);
+    sqlite3_close(raw);
+    write_temp_file(g_lang_tmpdir, "Use.cs",
+                    "namespace Shop;\n"
+                    "public class Use { public void Plain() { new Box(1); } }\n");
+
+    p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "full");
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_EQ(count_calls_with(s, project, ".Plain", ".Box.Box.Box", "cs_ctor"), 1);
     cbm_store_close(s);
     cbm_pipeline_free(p);
     teardown_lang_repo();
@@ -42413,6 +43051,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_csharp_types_with_one_full_name);
+    RUN_TEST(pipeline_surface_version_is_per_language);
+    RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
@@ -42427,6 +43068,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_rust_call_never_binds_another_language);
     RUN_TEST(pipeline_rust_call_never_binds_another_language_parallel);
     RUN_TEST(pipeline_rust_grouped_import_resolves_assoc_call_issue2922);
+    RUN_TEST(pipeline_rust_several_impls_stay_weak);
+    RUN_TEST(pipeline_rust_several_impls_stay_weak_parallel);
     RUN_TEST(pipeline_rust_assoc_call_never_binds_free_namesake);
     RUN_TEST(pipeline_rust_assoc_call_never_binds_free_namesake_parallel);
     RUN_TEST(pipeline_rust_generic_impl_method_sources_its_calls);
@@ -42585,6 +43228,10 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_type_classification);
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
+    RUN_TEST(pipeline_kotlin_constructor_calls);
+    RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
+    RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
@@ -42999,12 +43646,9 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
-    RUN_TEST(pipeline_live_generation_check_matches_c);
-    RUN_TEST(pipeline_staged_generation_open_matches_c);
-    RUN_TEST(pipeline_stage_fts_steps_match_c);
-    RUN_TEST(pipeline_stage_doc_link_rows_match_c);
-    RUN_TEST(pipeline_stage_publish_outcomes_match_c);
-    RUN_TEST(pipeline_replacement_files_match_c);
+    RUN_TEST(pipeline_delta_rows_match_c);
+    RUN_TEST(pipeline_delta_reads_match_c);
+    RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
 #endif

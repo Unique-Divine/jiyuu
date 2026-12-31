@@ -5,7 +5,7 @@ use std::ptr;
 
 use crate::go_eval::native::Type;
 use crate::kotlin_ast_signature::{cbm_kotlin_ast_signature, child_kind};
-use crate::kotlin_class_fields::cbm_kotlin_class_fields;
+use crate::kotlin_class_fields::class_fields;
 use crate::kotlin_declarations::{Declaration, name_child};
 use crate::kotlin_destructuring::cbm_kotlin_bind_destructuring;
 use crate::kotlin_dsl_receiver::cbm_kotlin_method_dsl_receiver;
@@ -62,6 +62,16 @@ unsafe extern "C" {
         signature: Type,
         decorators: *mut Name,
     );
+}
+
+/// The registry row with the fields that a subclass in the same file can see.
+/// The name is no Kotlin identifier, so no lookup from source can find it.
+pub(crate) unsafe fn inherited_fields_name(
+    arena: *mut Arena,
+    class: Name,
+) -> Name {
+    // SAFETY: The caller lends a live arena and a NUL-terminated name.
+    unsafe { kt_join_dot(arena.cast(), class, c"<inherited>".as_ptr()) }
 }
 
 unsafe fn short_name(qualified: Name) -> Name {
@@ -125,12 +135,28 @@ impl DeclarationView {
             if is_class {
                 row.interface =
                     cbm_kotlin_type_declaration_is_interface(ctx, node.as_raw());
-                row.fields = cbm_kotlin_class_fields(
-                    ctx,
-                    self.arena,
-                    node.as_raw(),
-                    &mut row.field_types,
-                );
+                // The parents of a class do not see its nested classes, but its
+                // properties do.
+                *self.class = qualified;
+                let (fields, inherited) = class_fields(ctx, self.arena, node);
+                *self.class = parent;
+                row.fields = fields.names;
+                row.field_types = fields.types;
+                if !inherited.names.is_null() {
+                    let name = inherited_fields_name(self.arena, qualified);
+                    cbm_kotlin_add_ast_type(
+                        ctx,
+                        &ClassRow {
+                            qualified: name,
+                            short: short_name(name),
+                            bases: ptr::null_mut(),
+                            fields: inherited.names,
+                            field_types: inherited.types,
+                            interface: false,
+                            object: false,
+                        },
+                    );
+                }
             }
             cbm_kotlin_add_ast_type(ctx, &row);
 
