@@ -56,6 +56,10 @@ unsafe extern "C" {
         row: *const RegisteredFunc,
         arguments: c_int,
     ) -> bool;
+    fn cbm_kotlin_member_takes(
+        row: *const RegisteredFunc,
+        arguments: c_int,
+    ) -> bool;
     fn cbm_kotlin_type_is_nested(
         registry: *const TypeRegistry,
         qn: *const c_char,
@@ -90,6 +94,18 @@ enum Kind {
 impl FunctionName {
     /// Whether another file can call this row by its bare name with this many
     /// arguments. Without a call, any number fits.
+    /// Whether a row with a receiver is a top-level extension of the file itself.
+    unsafe fn is_extension(&self) -> bool {
+        // SAFETY: The registry owns both names, and the caller checked the receiver.
+        unsafe {
+            !self.qualified.is_null()
+                && CStr::from_ptr(self.qualified)
+                    .to_bytes()
+                    .strip_prefix(CStr::from_ptr(self.receiver).to_bytes())
+                    .is_none_or(|rest| !rest.starts_with(b"."))
+        }
+    }
+
     unsafe fn takes(&self, arguments: Option<c_int>) -> bool {
         // SAFETY: The registry keeps the row alive.
         !self.nested
@@ -403,8 +419,10 @@ impl NameContext {
         }
     }
 
-    /// Whether a class in the registry has a method with this name.
-    unsafe fn has_method(&self, name: &CStr) -> bool {
+    /// Whether a class in the registry has a method with this name that takes the
+    /// arguments. A top-level extension of this file has a receiver here too, but its full
+    /// name does not start with it.
+    unsafe fn has_method(&self, name: &CStr, arguments: Option<c_int>) -> bool {
         let mut registry = self.registry;
         // SAFETY: The caller keeps the registry chain and function strings live.
         unsafe {
@@ -415,6 +433,10 @@ impl NameContext {
                     !row.receiver.is_null()
                         && !row.short.is_null()
                         && CStr::from_ptr(row.short) == name
+                        && !row.is_extension()
+                        && arguments.is_none_or(|count| {
+                            cbm_kotlin_function_takes(row.function, count)
+                        })
                 }) {
                     return true;
                 }
@@ -422,6 +444,23 @@ impl NameContext {
             }
         }
         false
+    }
+
+    /// Whether the file itself declares a top-level extension with this full name.
+    unsafe fn declares_extension(&self, qn: *const c_char) -> bool {
+        // SAFETY: The caller keeps the registry and function strings live. Its first part
+        // holds the file's own rows.
+        unsafe {
+            (0..cbm_kotlin_registry_functions(self.registry).count).any(
+                |index| {
+                    let row = cbm_kotlin_registry_function(self.registry, index);
+                    !row.receiver.is_null()
+                        && !row.qualified.is_null()
+                        && CStr::from_ptr(row.qualified) == CStr::from_ptr(qn)
+                        && row.is_extension()
+                },
+            )
+        }
     }
 
     /// The only top-level function with this name that `accept` takes.
@@ -951,9 +990,10 @@ const LIBRARY_RECEIVERS: [&CStr; 4] = [
 ];
 
 /// Whether a call without a receiver can mean this function. The resolver does not know the
-/// object in every lambda: `append(..)` in `buildString` is no `QueryBuilder.append`. So if a
-/// method has the name too, an extension needs an object of its class around the call, or an
-/// import by its name.
+/// object in every lambda, and a method of that object comes before an extension, imported
+/// or not: `append(..)` in `buildString` is no `QueryBuilder.append`. So if a method has the
+/// name too, the call stays open. The library's methods give way to an import by name, since
+/// the object is not often one of those.
 ///
 /// # Safety
 ///
@@ -961,29 +1001,37 @@ const LIBRARY_RECEIVERS: [&CStr; 4] = [
 pub(crate) unsafe fn needs_no_other_receiver(
     ctx: *mut KotlinContext,
     name: &CStr,
+    arguments: Option<c_int>,
     function: *const c_char,
-    around: [*const c_char; 2],
+    around: &Around<'_>,
 ) -> bool {
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
         let scope = cbm_kotlin_name_context(ctx);
-        if !scope.is_registered(function, Kind::Function)
-            || scope.imported_name(ctx, name, Kind::Function).is_some()
-        {
+        // Without a row here it is a method that an import names. The pass over one file
+        // takes the file's own extensions, so this one has to give their type too.
+        let Some(row) = scope.named(name, function, |_| true) else {
+            return true;
+        };
+        if scope.declares_extension(function) {
             return true;
         }
+        if cbm_kotlin_member_takes(row.function, arguments.unwrap_or(-1))
+            && (around.other)()
+        {
+            return false;
+        }
         let fits = |row: &FunctionName| {
-            row.extension_of.is_null() || extends_any(&scope, row, &around)
+            row.extension_of.is_null() || extends_any(&scope, row, &around.known)
         };
-        // Without a row here it is a method that an import names.
-        scope.named(name, function, fits).is_some()
-            || scope.named(name, function, |_| true).is_none()
+        scope.imported_name(ctx, name, Kind::Function).is_some()
+            || scope.named(name, function, fits).is_some()
             || !(STRING_BUILDER_METHODS.contains(&name)
                 || LIBRARY_RECEIVERS.iter().any(|class| {
                     !kotlin_lookup_method(ctx, class.as_ptr(), name.as_ptr())
                         .is_null()
                 })
-                || scope.has_method(name))
+                || scope.has_method(name, arguments))
     }
 }
 

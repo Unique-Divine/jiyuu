@@ -65,6 +65,9 @@ typedef struct {
     bool is_nested;
     int min_args;
     int max_args;
+    /* Kotlin extensions only: the argument counts that a method of the same name takes in
+     * some class of the project, one bit for each. The last bit stands for all from 31. */
+    uint32_t member_args;
     /* C# types with parents only, as in CBMDefinition. */
     const char *usings;
     /* Kotlin secondary constructors only: "|"-separated parameter names. */

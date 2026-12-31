@@ -345,21 +345,19 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
 
         let arguments = argument_count(BorrowedNode::from_root(site));
         let call = BorrowedNode::from_root(site);
-        let function = called_function(
-            ctx,
-            CStr::from_ptr(name),
-            arguments,
-            &Around {
-                known: [this_qn, view.enclosing_class],
-                other: &|| has_other_receiver(call),
-            },
-        );
+        let around = Around {
+            known: [this_qn, view.enclosing_class],
+            other: &|| has_other_receiver(call),
+        };
+        let function =
+            called_function(ctx, CStr::from_ptr(name), arguments, &around);
         if !function.is_null()
             && needs_no_other_receiver(
                 ctx,
                 CStr::from_ptr(name),
+                arguments,
                 function,
-                [this_qn, view.enclosing_class],
+                &around,
             )
         {
             // After `import a.show as display`, the call has another name than its target.

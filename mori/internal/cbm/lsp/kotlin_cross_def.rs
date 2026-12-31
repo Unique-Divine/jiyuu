@@ -38,6 +38,7 @@ pub(crate) struct Definition {
     max_args: c_int,
     primary: Name,
     parameter_names: Name,
+    member_args: u32,
 }
 
 unsafe extern "C" {

@@ -33790,12 +33790,13 @@ TEST(pipeline_kotlin_function_imports) {
  * the resolver gives no answer. An extension counts only with a receiver around the call. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_several_functions_fit) {
-    enum { FILES = 15, PADDING = 60 };
+    enum { FILES = 20, PADDING = 60 };
     const char *files[FILES + PADDING] = {
-        "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",    "app/aa/OwnStar.kt",
-        "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",    "app/ws/Creator.kt",
-        "app/use/Socket.kt",  "app/own/Checks.kt",     "app/own/Use.kt",     "app/pub/Codecs.kt",
-        "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt"};
+        "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
+        "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
+        "app/use/Socket.kt",  "app/own/Checks.kt",     "app/own/Use.kt",      "app/pub/Codecs.kt",
+        "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt", "app/plug/Host.kt",
+        "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
         "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
@@ -33825,7 +33826,22 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "fun outer() {\n    fun check() { assertEquals(1, 2) }\n}\n",
         "package app.use\nimport app.db.*\nimport app.db.assertEquals\nimport "
         "kotlin.test.assertEquals\n"
-        "fun Session.outer() {\n    fun check() { assertEquals(1, 2) }\n}\n"};
+        "fun Session.outer() {\n    fun check() { assertEquals(1, 2) }\n}\n",
+        "package app.plug\nclass Host\nfun Host.install(a: Int) {}\nfun Host.start(a: Int) {}\n",
+        "package app.plug.build\nclass Builder {\n    fun install(a: Int) {}\n"
+        "    fun start(a: Int, b: Int) {}\n}\n"
+        "fun host(block: Builder.() -> Unit) {}\n"
+        "class Door { fun open(a: Int) {} }\ninterface Cache { fun reader(): Int }\n"
+        "class MemCache : Cache { override fun reader(): Int = 1 }\n",
+        "package app.use\nimport app.plug.*\nimport app.plug.build.host\n"
+        "fun memberFirst() { host { install(1) } }\nfun otherCount() { host { start(1) } }\n"
+        "fun Host.noBlock() { install(1) }\n"
+        "fun Host.inBlock() { host { install(1) } }\n",
+        "package app.use\nimport app.plug.install\nimport app.plug.build.host\n"
+        "fun namedImport() { host { install(1) } }\n",
+        "package app.use\nimport app.plug.*\nimport app.plug.build.*\n"
+        "private fun Host.open(a: Int): MemCache = MemCache()\n"
+        "fun keepsType() { host { open(1).reader() } }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -33844,7 +33860,13 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".makes", ".Creator.Sockets", 1},
                  {".makesInFile", ".Creator.Sockets", 1},
                  {".constructsInFile", ".Creator.Sockets", 0},
-                 {".constructs", ".Creator.Sockets", 0}};
+                 {".constructs", ".Creator.Sockets", 0},
+                 {".memberFirst", ".Host.install", 0},
+                 {".otherCount", ".Host.start", 1},
+                 {".noBlock", ".Host.install", 1},
+                 {".inBlock", ".Host.install", 0},
+                 {".namedImport", ".Host.install", 0},
+                 {".keepsType", ".MemCache.reader", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
