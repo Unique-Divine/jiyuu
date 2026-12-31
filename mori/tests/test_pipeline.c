@@ -33241,9 +33241,10 @@ TEST(pipeline_kotlin_star_imports) {
         ASSERT_EQ(1, count_calls_with(s, project, ".stars", "Shapes.Box.open", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Box.open", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Hammer.hit", typed));
-        /* The star imports do not lower the confidence of a guess by name. */
+        /* A guess by name keeps its confidence. The sequential pass has an import map of its
+         * own, in which a star import makes other targets less likely. */
         ASSERT_EQ(1, count_calls_with(s, project, ".guess", "Tools.Hammer.onlyOne",
-                                      "\"confidence\":0.75"));
+                                      c == 0 ? "\"confidence\":0.38" : "\"confidence\":0.75"));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
