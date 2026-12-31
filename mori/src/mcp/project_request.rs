@@ -153,6 +153,21 @@ impl<'a> Request<'a> {
     /// replaces a database without a WAL, and writing switches it back to WAL.
     /// An in-memory store is its own writer.
     pub(crate) fn writer(&self, reader: Store<'a>) -> Option<Store<'a>> {
+        self.reopen(reader, store_api::open_path)
+    }
+
+    /// A store that can write the decision record, which has a file of its
+    /// own. The index stays read-only, because WAL mode would stop the next
+    /// update while another program reads the index.
+    pub(crate) fn record_writer(&self, reader: Store<'a>) -> Option<Store<'a>> {
+        self.reopen(reader, store_api::open_path_query)
+    }
+
+    fn reopen(
+        &self,
+        reader: Store<'a>,
+        open: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+    ) -> Option<Store<'a>> {
         // SAFETY: The reader is live, and the path dies with it, so copy it.
         let path = unsafe { optional(store_api::db_path(reader.as_ptr())) }
             .map(CStr::to_owned);
@@ -162,7 +177,7 @@ impl<'a> Request<'a> {
         drop(reader);
         self.forget_cached_store();
         // SAFETY: C reads the path and returns a handle this guard owns.
-        let handle = unsafe { store_api::open_path(c_str(&path)) };
+        let handle = unsafe { open(c_str(&path)) };
         ptr::NonNull::new(handle).map(|handle| Store {
             handle,
             owned: true,
