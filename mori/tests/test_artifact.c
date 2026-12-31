@@ -177,7 +177,7 @@ TEST(artifact_import_rejects_size_mismatch) {
 
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    int rc = cbm_artifact_import(g_repo, import_db);
+    int rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_NEQ(rc, 0); /* must reject the mismatch, not import on the doctored size */
 
     cleanup_dir(g_tmpdir);
@@ -206,7 +206,7 @@ TEST(artifact_export_fast_roundtrip) {
     /* Import to a new path */
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    rc = cbm_artifact_import(g_repo, import_db);
+    rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_EQ(rc, 0);
 
     /* Verify imported DB has correct data */
@@ -239,7 +239,7 @@ TEST(artifact_export_roundtrip_keeps_adr) {
 
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
 
     /* The imported project starts with the team's ADR (restored into the
      * destination sidecar by import). */
@@ -304,7 +304,7 @@ TEST(artifact_export_without_adr_does_not_resurrect_legacy_row) {
 
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
 
     cbm_store_t *dst = cbm_store_open_path(import_db);
     ASSERT_NOT_NULL(dst);
@@ -343,7 +343,7 @@ TEST(artifact_import_does_not_clobber_local_adr) {
      * Windows cannot rename over an existing file. Remove the destination graph DB
      * (keeping the sidecar + its marker) to match production. */
     remove_graph_db_keep_sidecar(import_db);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
 
     /* Local B is preserved — the import did not overwrite it with shared A. */
     cbm_store_t *dst = cbm_store_open_path(import_db);
@@ -390,7 +390,7 @@ TEST(artifact_import_restores_adr_when_local_absent) {
     /* Import only runs when the graph DB is missing; remove it (keep the marked
      * sidecar) so the rename succeeds on Windows too. */
     remove_graph_db_keep_sidecar(import_db);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
 
     /* The shared ADR "A" is restored despite the pre-existing marker. */
     cbm_store_t *dst = cbm_store_open_path(import_db);
@@ -428,7 +428,7 @@ TEST(artifact_import_logs_failed_adr_restore) {
     ASSERT_EQ(cbm_mkdir(adr_dir), 0);
 
     capture_logs_start();
-    int rc = cbm_artifact_import(g_repo, import_db);
+    int rc = cbm_artifact_import(g_repo, import_db, NULL);
     const char *logs = capture_logs_end();
 
     ASSERT_EQ(rc, 0); /* the graph DB is installed; the restore stays best-effort */
@@ -459,7 +459,7 @@ TEST(artifact_export_best_roundtrip) {
     /* Import and verify */
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    rc = cbm_artifact_import(g_repo, import_db);
+    rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_EQ(rc, 0);
 
     cbm_store_t *s = cbm_store_open_path(import_db);
@@ -792,8 +792,8 @@ TEST(artifact_metadata_matches_c) {
     ASSERT_EQ(refused, 2);
 
     static const char *const stored[] = {
-        "{\"schema_version\":2,\"original_size\":1000,\"commit\":\"ab\","
-        "\"reconcile_basis\":\"git-clean-head\"}",
+        ("{\"schema_version\":2,\"original_size\":1000,\"commit\":\"ab\","
+         "\"reconcile_basis\":\"git-clean-head\"}"),
         "{\"schema_version\":2.0,\"original_size\":1e3,\"commit\":\"\"}",
         "{\"schema_version\":-3,\"original_size\":18446744073709551615}",
         "{\"schema_version\":4294967298,\"original_size\":18446744073709551616}",
@@ -923,7 +923,7 @@ TEST(artifact_schema_version_mismatch) {
     /* Import should fail */
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    int rc = cbm_artifact_import(g_repo, import_db);
+    int rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_NEQ(rc, 0);
 
     cleanup_dir(g_tmpdir);
@@ -936,7 +936,7 @@ TEST(artifact_import_missing) {
     /* Import from repo without artifact should fail gracefully */
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    int rc = cbm_artifact_import(g_repo, import_db);
+    int rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_NEQ(rc, 0);
 
     cleanup_dir(g_tmpdir);
@@ -1034,9 +1034,9 @@ TEST(artifact_roundtrip_non_ascii_paths) {
     ASSERT_TRUE(cbm_mkdir_p(cache_dir, 0755));
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", cache_dir);
-    ASSERT_EQ(cbm_artifact_import(repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(repo, import_db, NULL), 0);
     /* Re-import replaces the existing cache db (the second-session path). */
-    ASSERT_EQ(cbm_artifact_import(repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(repo, import_db, NULL), 0);
 
     cbm_store_t *s = cbm_store_open_path(import_db);
     ASSERT_NOT_NULL(s);
@@ -1174,8 +1174,8 @@ TEST(artifact_export_refuses_symlinked_artifact_dir) {
 TEST(artifact_null_safety) {
     ASSERT_NEQ(cbm_artifact_export(NULL, "/tmp", "p", 0), 0);
     ASSERT_NEQ(cbm_artifact_export("/tmp/x.db", NULL, "p", 0), 0);
-    ASSERT_NEQ(cbm_artifact_import(NULL, "/tmp/x.db"), 0);
-    ASSERT_NEQ(cbm_artifact_import("/tmp", NULL), 0);
+    ASSERT_NEQ(cbm_artifact_import(NULL, "/tmp/x.db", NULL), 0);
+    ASSERT_NEQ(cbm_artifact_import("/tmp", NULL, NULL), 0);
     ASSERT_FALSE(cbm_artifact_exists(NULL));
     ASSERT_NULL(cbm_artifact_commit(NULL));
     ASSERT_EQ(cbm_artifact_reconcile_hashes(NULL, "/tmp/x.db", "p"), -1);
@@ -1262,7 +1262,7 @@ TEST(artifact_fast_export_snapshots_live_wal_store) {
 
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported_wal.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
 
     cbm_store_t *imp = cbm_store_open_path(import_db);
     ASSERT_NOT_NULL(imp);
@@ -1593,7 +1593,7 @@ TEST(artifact_reconcile_restamps_unchanged) {
     /* Import A's artifact into a fresh cache DB for B. */
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Pin a.rs's row to a sentinel so "changed rows stay foreign" is a
      * deterministic assertion instead of an mtime-granularity race. */
@@ -1644,7 +1644,7 @@ TEST(artifact_reconcile_skips_untracked_rows) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Simulate the exporter having indexed gen.rs: insert a foreign-mtime row. */
     const int64_t foreign_mtime = 12345;
@@ -1679,7 +1679,7 @@ TEST(artifact_reconcile_skips_untrusted_metadata) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Snapshot one foreign mtime, then strip the trust marker. */
     cbm_store_t *s = cbm_store_open_path(dbB);
@@ -1724,7 +1724,7 @@ TEST(artifact_reconcile_skips_unknown_commit) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Rewrite artifact.json: keep the marker but point commit at a hex-valid
      * SHA that does not exist locally -> the object-existence gate fails. */
@@ -1754,7 +1754,7 @@ TEST(artifact_reconcile_skips_non_hex_commit) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* A commit field carrying shell metacharacters must never reach a command
      * string: is_hex_oid is the hard gate in front of every interpolation. */
@@ -1787,7 +1787,7 @@ TEST(artifact_reconcile_skips_without_git) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Disable the repo by renaming .git (portable; `rm -rf` is not a cmd.exe
      * builtin). Marker + commit still present, but every git call now fails. */
