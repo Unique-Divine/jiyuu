@@ -671,6 +671,9 @@ mod index_limits_test;
 #[path = "index_share_test.rs"]
 mod index_share_test;
 
+#[path = "update_during_queries_test.rs"]
+mod update_during_queries_test;
+
 #[path = "index_recovery_test.rs"]
 mod index_recovery_test;
 
