@@ -52,15 +52,16 @@ pub(crate) struct Repair<'a> {
     pub(crate) dependents: &'a [&'a [u8]],
 }
 
+/// Gives the files whose surface has an `impl` of the type with a file and a name.
+type Implementors<'r, 'a> = &'r dyn Fn(&[u8], &[u8]) -> Vec<&'a [u8]>;
+
 /// The further files to read again, in the order in which they are found.
-/// `module` gives the qualified name of a file. `implementors` gives the files
-/// whose surface has an `impl` of the type with that file and name. `None` if
-/// anything cannot be read.
+/// `module` gives the qualified name of a file. `None` if anything cannot be read.
 pub(crate) fn edge_writers<'a>(
     db: &Connection,
     repair: &Repair<'a>,
     module: &dyn Fn(&[u8]) -> Option<Vec<u8>>,
-    implementors: &dyn Fn(&[u8], &[u8]) -> Vec<&'a [u8]>,
+    implementors: Implementors<'_, 'a>,
 ) -> Option<Vec<&'a [u8]>> {
     // `a.ts` and `a.md` share the name of their module, `a.c` and `a.h` those
     // of their functions as well. The graph has one node for both files.
