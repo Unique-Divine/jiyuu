@@ -16307,6 +16307,106 @@ TEST(pipeline_infra_routes_match_c) {
     PASS();
 }
 
+TEST(pipeline_unresolved_calls_match_c) {
+    enum { MISSING = 1100, CALLS = 700, ROUNDS = 400 };
+    CBMResolvedCall *missing = calloc(MISSING, sizeof(*missing));
+    CBMCall *calls = calloc(CALLS, sizeof(*calls));
+    CBMCallEvidence *evidence = calloc(CALLS, sizeof(*evidence));
+    char *longest = malloc(140001);
+    ASSERT_TRUE(missing && calls && evidence && longest);
+    memset(longest, 'x', 140000);
+    longest[140000] = '\0';
+    char *half = longest + 80000; /* 60,000 bytes: two fit, three do not */
+    static const char *const names[] = {"shop.pay",    "pay",       "Shop::pay", "p->pay",
+                                        "shop.tax",    "a.b(int)",  "",          "x. pay",
+                                        "caf\xc3\xa9", "bad\xff.z", "q\"\\",     "tab\there"};
+    enum { NAMES = sizeof(names) / sizeof(names[0]) };
+    static const char *const strategies[] = {"lsp_unresolved", "lsp_unresolved", "lsp_unresolved",
+                                             "lsp_direct", NULL};
+    int none = 0;
+    int cut = 0;
+    int full = 0;
+    int edges = 0;
+    int candidates = 0;
+    uint32_t seed = 7;
+    for (int round = 0; round < ROUNDS; round++) {
+        /* Few places, so that both lists meet and repeat each other. */
+        int missing_count = round % 40 == 0 ? MISSING : (int)(next_below(&seed, 12));
+        int call_count = round % 40 == 0 ? CALLS : (int)(next_below(&seed, 16));
+        uint32_t places = round % 40 == 0 ? 900 : 4;
+        for (int i = 0; i < missing_count; i++) {
+            uint32_t start = next_below(&seed, places);
+            uint32_t odd = next_below(&seed, 60);
+            missing[i] = (CBMResolvedCall){
+                .kind = odd == 1 ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION,
+                .caller_qn = odd == 2 ? NULL : names[next_below(&seed, NAMES)],
+                .callee_qn = odd == 3   ? NULL
+                             : odd == 4 ? longest
+                                        : names[next_below(&seed, NAMES)],
+                .strategy = strategies[next_below(&seed, 5)],
+                .reason = odd < 12   ? half
+                          : odd < 40 ? names[next_below(&seed, NAMES)]
+                                     : NULL,
+                .site_start_byte = start,
+                .site_end_byte = start + next_below(&seed, 2),
+                .source_origin = odd % 9 ? CBM_SOURCE_ORIGIN_RAW : CBM_SOURCE_ORIGIN_PREPROCESSED};
+        }
+        for (int i = 0; i < call_count; i++) {
+            uint32_t start = next_below(&seed, places);
+            uint32_t odd = next_below(&seed, 60);
+            calls[i] = (CBMCall){.callee_name = odd == 1 ? NULL : names[next_below(&seed, NAMES)],
+                                 .enclosing_func_qn = odd % 4 == 0 ? NULL
+                                                      : odd == 5   ? half
+                                                                 : names[next_below(&seed, NAMES)],
+                                 .start_line = (int)(next_below(&seed, 3)),
+                                 .site_start_byte = start,
+                                 .site_end_byte = start + next_below(&seed, 2),
+                                 .source_origin = odd % 9 ? CBM_SOURCE_ORIGIN_RAW
+                                                          : CBM_SOURCE_ORIGIN_PREPROCESSED};
+            evidence[i] = (CBMCallEvidence){
+                .calls_emitted = next_below(&seed, 4) == 0,
+                .candidate_qn = next_below(&seed, 3) ? NULL : names[next_below(&seed, NAMES)]};
+        }
+        CBMFileResult result = {.resolved_calls = {.items = missing, .count = missing_count},
+                                .calls = {.items = calls, .count = call_count}};
+        const CBMCallEvidence *given = round % 7 ? evidence : NULL;
+        char *detail[2];
+        bool ok[2];
+        for (int rust = 0; rust < 2; rust++) {
+            ok[rust] = cbm_pipeline_test_unresolved(rust, &result, given, &detail[rust]);
+        }
+        ASSERT_EQ(ok[0], ok[1]);
+        ASSERT_EQ(detail[0] != NULL, detail[1] != NULL);
+        if (detail[0]) {
+            ASSERT_STR_EQ(detail[0], detail[1]);
+            bool is_cut = strstr(detail[0], "\"truncated\"") != NULL;
+            cut += is_cut;
+            full += !is_cut;
+            candidates += strstr(detail[0], "\"candidate\"") != NULL;
+        }
+        none += ok[0] && !detail[0];
+        if (given && detail[0]) {
+            /* Without the evidence, calls with an edge stay in the list. */
+            char *all;
+            ASSERT_TRUE(cbm_pipeline_test_unresolved(false, &result, NULL, &all));
+            edges += strlen(all) > strlen(detail[0]);
+            cbm_pipeline_test_unresolved_free(all);
+        }
+        cbm_pipeline_test_unresolved_free(detail[0]);
+        cbm_pipeline_test_unresolved_free(detail[1]);
+    }
+    free(longest);
+    free(evidence);
+    free(calls);
+    free(missing);
+    ASSERT_GT(none, 0);
+    ASSERT_GT(cut, 0);
+    ASSERT_GT(full, 0);
+    ASSERT_GT(edges, 0);
+    ASSERT_GT(candidates, 0);
+    PASS();
+}
+
 /* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
@@ -46570,6 +46670,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_path_names_match_c);
     RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_infra_routes_match_c);
+    RUN_TEST(pipeline_unresolved_calls_match_c);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the
