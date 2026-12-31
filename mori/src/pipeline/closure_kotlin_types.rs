@@ -191,6 +191,11 @@ mod tests {
         assert_eq!(names(&[&dog], &[&property(".a.Cat", false)]), ["mate"]);
         assert_eq!(names(&[&dog], &[&property(".a.Dog", true)]), ["mate"]);
         assert_eq!(names(&[&dog], &[]), ["mate"]);
+        let put = |least: i32| {
+            format!(r#"{{"sn":"put","lb":"Method","amin":{least},"amax":2}}"#)
+        };
+        assert!(names(&[&put(2)], &[&put(2)]).is_empty());
+        assert_eq!(names(&[&put(2)], &[&put(1)]), ["put"]);
         let hidden = property(".a.Dog", true);
         assert!(names(&[&hidden], &[&property(".a.Cat", true)]).is_empty());
 

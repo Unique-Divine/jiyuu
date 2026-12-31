@@ -34511,6 +34511,190 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
     PASS();
 }
 
+/* The type of a name that Mori works out can be wrong, so it must not rule out a function.
+ * A type that the source writes can. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
+    static const struct {
+        const char *local, *parameter;
+        int edges;
+    } values[] = {
+        {"val x = n == 1", "Boolean", 1},
+        {"val x = n != 1", "Boolean", 1},
+        {"val x = s === t", "Boolean", 1},
+        {"val x = n < 1", "Boolean", 1},
+        {"val x = n >= 1", "Boolean", 1},
+        {"val x = s == t", "Boolean", 1},
+        {"val x = f && f", "Boolean", 1},
+        {"val x = n == 1 && f", "Boolean", 1},
+        {"val x = !f", "Boolean", 1},
+        {"val x = n in 1..2", "Boolean", 1},
+        {"val x = q is String", "Boolean", 1},
+        {"val x = n + 1", "Int", 1},
+        {"val x = n + 1L", "Long", 1},
+        {"val x = l + 1", "Long", 1},
+        {"val x = n * 1.5", "Double", 1},
+        {"val x = s + 1", "String", 1},
+        {"val x = c + 1", "Char", 1},
+        {"val x = c - c", "Int", 1},
+        {"val x = -n", "Int", 1},
+        {"val x = o ?: 1", "Int", 1},
+        {"val x = p ?: s", "String", 1},
+        {"val x = if (f) n else 1", "Int", 1},
+        {"val x = q as String", "String", 1},
+        {"val x = q as? String", "String?", 1},
+        {"val x = n.toLong()", "Long", 1},
+        {"val x = s.length", "Int", 1},
+        {"val x = s.isEmpty()", "Boolean", 1},
+        {"val x = s[0]", "Char", 1},
+        {"val x = 1..n", "IntRange", 1},
+        {"val x = n shl 2", "Int", 1},
+        {"val x = n.compareTo(1)", "Int", 1},
+        {"val x = \"a$n\"", "String", 1},
+        {"val x = o!!", "Int", 1},
+        {"val x = when (n) { 1 -> s else -> t }", "String", 1},
+        {"val x = try { s.toInt() } catch (e: Exception) { 0 }", "Int", 1},
+        {"val x = 1", "Long", 1},
+        {"val x = v", "IntArray", 1},
+        {"val x = m.sum()", "Long", 1},
+        {"val x = m.sumOf { it }", "Long", 1},
+        {"val x = maxOf(l, l)", "Long", 1},
+        {"val x = (n == 1)", "Boolean", 1},
+        {"val x: Boolean = n == 1", "Boolean", 1},
+        {"var x = 0L", "Long", 1},
+        {"val x: Int = n", "String", 0},
+        {"val x = \"a\"", "Int", 0},
+        {"val x: Long = l", "Boolean", 0},
+    };
+    enum { VALUES = sizeof(values) / sizeof(values[0]), FILES = 8, PADDING = 60 };
+    static char uses[VALUES * 512];
+    size_t used = (size_t)snprintf(uses, sizeof(uses), "package use\nimport app.*\n");
+    for (int i = 0; i < VALUES; i++) {
+        used += (size_t)snprintf(uses + used, sizeof(uses) - used,
+                                 "class U%d {\n"
+                                 "    fun run(n: Int, l: Long, s: String, t: String, f: Boolean, "
+                                 "q: Any, c: Char, o: Int?,\n"
+                                 "        p: String?, m: List<Long>, vararg v: Int) = go {\n"
+                                 "        %s\n"
+                                 "        take%d(x)\n"
+                                 "    }\n"
+                                 "    private fun Scope.take%d(a: %s) {}\n"
+                                 "}\n",
+                                 i, values[i].local, i, i, values[i].parameter);
+        ASSERT_LT(used, sizeof(uses));
+    }
+    const char *files[FILES + PADDING] = {"app/Go.kt",       "use/Values.kt", "app/Sink.kt",
+                                          "app/P.java",      "jvm/Text.kt",   "use/Calls.kt",
+                                          "core/SpecRef.kt", "run/Make.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "interface Scope\n"
+        "fun go(block: Scope.() -> Unit) {}\n",
+        uses,
+        "package app\n"
+        "class Foo\n"
+        "class Lis\n"
+        "expect class Text\n"
+        "class Sink {\n"
+        "    fun a(vararg k: String, n: Int = 0) {}\n"
+        "    fun b(n: Int, vararg k: String, on: Boolean = false) {}\n"
+        "    fun c(vararg k: String, l: Lis) {}\n"
+        "    fun e(vararg k: Int, name: String) {}\n"
+        "    fun text(k: Text) {}\n"
+        "    fun own() { a(\"x\", \"y\") }\n"
+        "}\n"
+        "open class Base { fun put(k: String) {} }\n"
+        "class Kid : Base() { fun put(k: Foo) {} }\n"
+        "class JavaKid : P() { fun put(k: Foo) {} }\n",
+        "package app;\n"
+        "public class P { public void put(String k) {} }\n",
+        "package app\n"
+        "actual typealias Text = String\n",
+        "package use\n"
+        "import app.*\n"
+        "fun two(s: Sink) { s.a(\"x\", \"y\") }\n"
+        "fun named(s: Sink) { s.a(\"x\", \"y\", n = 1) }\n"
+        "fun middle(s: Sink) { s.b(1, \"x\", \"y\") }\n"
+        "fun typed(s: Sink, k: Lis) { s.c(\"x\", \"y\", l = k) }\n"
+        "fun numbers(s: Sink) { s.e(1, 2, name = \"z\") }\n"
+        "fun wrong(s: Sink) { s.e(\"a\", name = \"z\") }\n"
+        "fun expected(s: Sink) { s.text(\"a\") }\n"
+        "fun parent(k: Kid) { k.put(\"a\") }\n"
+        "fun javaParent(k: JavaKid) { k.put(\"a\") }\n",
+        "package core\n"
+        "sealed interface SpecRef\n"
+        "open class Spec\n"
+        "class Nested\n"
+        "class Case { val desc: Desc = TODO() }\n"
+        "class Desc { fun isPrefixOf(d: Desc): Boolean = true }\n"
+        "class Other { fun isPrefixOf(d: Other): Boolean = true }\n",
+        "package run\n"
+        "import core.*\n"
+        "class Maker {\n"
+        "    fun make(spec: Spec, ref: SpecRef): List<Case> = TODO()\n"
+        "    fun make(nested: Nested, parent: Case): Case = TODO()\n"
+        "}\n"
+        "class Run {\n"
+        "    private val m = Maker()\n"
+        "    fun find(c: Case, ref: SpecRef) {\n"
+        "        val spec = unknown(ref).get()\n"
+        "        m.make(spec, ref).first { it.desc.isPrefixOf(c.desc) }\n"
+        "    }\n"
+        "}\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {{".two", ".Sink.a", 1},       {".named", ".Sink.a", 1},
+                 {".middle", ".Sink.b", 1},    {".typed", ".Sink.c", 1},
+                 {".numbers", ".Sink.e", 1},   {".wrong", ".Sink.e", 0},
+                 {".Sink.own", ".Sink.a", 1},  {".expected", ".Sink.text", 1},
+                 {".parent", ".Base.put", 1},  {".parent", ".Kid.put", 0},
+                 {".javaParent", ".P.put", 1}, {".Run.find", ".Desc.isPrefixOf", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (int i = 0; i < VALUES; i++) {
+            char caller[32];
+            char callee[32];
+            snprintf(caller, sizeof(caller), ".U%d.run", i);
+            snprintf(callee, sizeof(callee), ".take%d", i);
+            int found = count_lsp_calls(s, project, caller, callee);
+            if (found != values[i].edges) {
+                printf("  %s for %s with %d files: %d edges, expected %d\n", values[i].local,
+                       values[i].parameter, counts[c], found, values[i].edges);
+                wrong++;
+            }
+        }
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].edges) {
+                printf("  %s to %s with %d files: %d edges, expected %d\n", calls[i].caller,
+                       calls[i].callee, counts[c], found, calls[i].edges);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A member and an extension take two arguments each. The extension is the target only if the
  * type of an argument rules the member out for certain: a type alias or a type parameter does not.
  */
@@ -46069,6 +46253,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
+    RUN_TEST(pipeline_kotlin_guessed_types_rule_out_nothing);
     RUN_TEST(pipeline_kotlin_argument_types_choose_extension);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);
     RUN_TEST(pipeline_kotlin_constructor_choice);
