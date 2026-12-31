@@ -8,7 +8,9 @@ use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
-use crate::kotlin_names::{function_confidence, resolve_function};
+use crate::kotlin_names::{
+    function_confidence, imports_other, resolve_function,
+};
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{KotlinContext, kotlin_resolve_class_name};
 use crate::native_scope::{
@@ -189,6 +191,7 @@ fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
         b"kotlin.lazyOf" => c"kotlin.Lazy",
         b"kotlin.runCatching" => c"kotlin.Result",
         b"kotlin.to" => c"kotlin.Pair",
+        b"kotlin.error" | b"kotlin.TODO" => c"kotlin.Nothing",
         _ => return None,
     })
 }
@@ -304,6 +307,12 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
                 }
             }
             if let Some(result) = stdlib_return(CStr::from_ptr(function)) {
+                // An import of this name hides the library's `error`.
+                if result == c"kotlin.Nothing"
+                    && imports_other(ctx, CStr::from_ptr(name), function)
+                {
+                    return cbm_type_unknown();
+                }
                 return cbm_type_named(
                     view.arena.cast(),
                     ffi_output::c_str(result),
