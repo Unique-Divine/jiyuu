@@ -119,6 +119,12 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
 
 void cbm_pxc_free_module_def_index(CBMModuleDefIndex *idx);
 
+/* The module of the file that declares `member_qn`, as the length of its prefix
+ * in that QN, or 0 when no indexed module does. *out_namespace gets the package
+ * or namespace that the file declares, or NULL. */
+size_t cbm_pxc_declaring_module(const CBMModuleDefIndex *idx, const CBMLSPDef *all_defs,
+                                const char *member_qn, const char **out_namespace);
+
 /* Return a malloc'd CBMLSPDef[] containing all defs whose
  * def_module_qn matches own_module OR any of imp_qns. For Java/Kotlin
  * callers, also include defs from the same declared package/namespace:
