@@ -1,6 +1,6 @@
 //! Walk Kotlin `when` entries in their lexical scopes.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
 use crate::go_eval::native::Type;
@@ -47,28 +47,35 @@ unsafe extern "C" fn cbm_kotlin_bind_when_entry(
     }
     // SAFETY: The entry borrows the caller's live tree.
     let entry = unsafe { BorrowedNode::from_root(entry) };
-    for condition in entry.named_children().filter(|child| {
-        matches!(
-            child.kind().to_bytes(),
-            b"_when_condition" | b"when_condition" | b"type_test"
-        )
-    }) {
-        let Some(ty) = first_descendant(condition, c"type", 3)
-            .or_else(|| first_descendant(condition, c"user_type", 3))
-        else {
-            continue;
-        };
-        // SAFETY: The type node and subject borrow the live context, and the
-        // scope retains arena-owned values.
-        unsafe {
-            let narrowed = cbm_kotlin_parse_type_node(ctx, arena, ty.as_raw());
-            if !cbm_type_is_unknown(narrowed) {
-                cbm_scope_bind(
-                    scope,
-                    cbm_arena_strdup(arena, subject_name),
-                    narrowed,
-                );
-            }
+    // With `is A, is B` or `!is A` the type is still open.
+    let mut conditions = entry
+        .named_children()
+        .filter(|child| child.kind() == c"when_condition");
+    let (Some(condition), None) = (conditions.next(), conditions.next()) else {
+        return;
+    };
+    let Some(test) = child_kind(condition, c"type_test") else {
+        return;
+    };
+    let Some(ty) = first_descendant(test, c"type", 2)
+        .or_else(|| first_descendant(test, c"user_type", 2))
+    else {
+        return;
+    };
+    // SAFETY: The nodes and the subject borrow the live context, and the scope
+    // retains arena-owned values.
+    unsafe {
+        let text = cbm_kotlin_type_node_text(ctx, test.as_raw());
+        if text.is_null() || CStr::from_ptr(text).to_bytes().starts_with(b"!") {
+            return;
+        }
+        let narrowed = cbm_kotlin_parse_type_node(ctx, arena, ty.as_raw());
+        if !cbm_type_is_unknown(narrowed) {
+            cbm_scope_bind(
+                scope,
+                cbm_arena_strdup(arena, subject_name),
+                narrowed,
+            );
         }
     }
 }
