@@ -1,14 +1,16 @@
 //! Infer Kotlin expression types and emit operator and reference occurrences.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::{Write, stderr};
 use std::ptr::null;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
+use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
 use crate::kotlin_call_dispatch::cbm_kotlin_eval_call_expression;
+use crate::kotlin_declarations::name_child;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_binary_operator_method,
     cbm_kotlin_callable_reference_has_ambiguous_parent,
@@ -18,8 +20,8 @@ use crate::kotlin_expression_nodes::{
     kotlin_resolve_function_name, kt_materialized_constructor_qn, kt_type_qn_of,
 };
 use crate::kotlin_type_node::{
-    KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
-    kotlin_resolve_class_name,
+    KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
+    cbm_kotlin_type_node_text, kotlin_resolve_class_name,
 };
 use crate::native_scope::{
     Scope, cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
@@ -46,9 +48,16 @@ struct ExpressionContext {
     it_type: Type,
     depth: *mut c_int,
     debug: bool,
+    scope_slot: *mut *mut c_void,
 }
 
 unsafe extern "C" {
+    fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
+    fn cbm_scope_bind(scope: *mut c_void, name: Name, ty: Type);
+    fn cbm_kotlin_walk_bind_property(
+        ctx: *mut KotlinContext,
+        property: &RawNode,
+    );
     fn cbm_type_is_unknown(ty: Type) -> bool;
     fn kotlin_lookup_property_type(
         ctx: *mut KotlinContext,
@@ -92,9 +101,9 @@ fn descendant<'tree>(
 }
 
 fn last_child(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
-    node.named_child_count()
-        .checked_sub(1)
-        .and_then(|index| node.named_child(index))
+    node.named_children()
+        .filter(|child| !child.kind().to_bytes().ends_with(b"comment"))
+        .last()
 }
 
 unsafe fn type_name<'a>(ty: Type) -> Option<&'a CStr> {
@@ -109,6 +118,31 @@ unsafe fn type_name<'a>(ty: Type) -> Option<&'a CStr> {
 unsafe fn type_is_nothing(ty: Type) -> bool {
     // SAFETY: The caller lends a type whose name lives in the arena.
     unsafe { type_name(ty) == Some(c"kotlin.Nothing") }
+}
+
+/// The value of an `if` or a `when` has a known type when all branches agree.
+/// A branch that leaves the expression with `return` or `throw` does not count.
+/// The caller infers all types first, because that also records the calls.
+unsafe fn common_type(branches: &[Type]) -> Type {
+    // SAFETY: The caller lends types whose names live in the arena.
+    unsafe {
+        let mut common: Option<Type> = None;
+        for &ty in branches {
+            let Some(name) = type_name(ty) else {
+                return cbm_type_unknown();
+            };
+            match common {
+                Some(known) if type_name(known) == Some(name) => {}
+                Some(known) if !type_is_nothing(known) => {
+                    if !type_is_nothing(ty) {
+                        return cbm_type_unknown();
+                    }
+                }
+                _ => common = Some(ty),
+            }
+        }
+        common.unwrap_or_else(|| cbm_type_unknown())
+    }
 }
 
 unsafe fn debug_name<'a>(name: Name) -> std::borrow::Cow<'a, str> {
@@ -145,8 +179,6 @@ impl ExpressionContext {
         }
     }
 
-    /// The value of an `if` has a known type when both branches agree, or when
-    /// one of them leaves the expression with `return` or `throw`.
     unsafe fn if_type(
         &self,
         ctx: *mut KotlinContext,
@@ -160,14 +192,64 @@ impl ExpressionContext {
             else {
                 return cbm_type_unknown();
             };
-            let types =
-                [then, otherwise].map(|branch| self.infer(ctx, Some(branch)));
-            match types.map(|ty| type_name(ty)) {
-                [Some(a), Some(b)] if a == b => types[0],
-                [Some(_), Some(_)] if type_is_nothing(types[0]) => types[1],
-                [Some(_), Some(_)] if type_is_nothing(types[1]) => types[0],
-                _ => cbm_type_unknown(),
+            common_type(
+                &[then, otherwise].map(|branch| self.branch_type(ctx, branch)),
+            )
+        }
+    }
+
+    /// A branch that is a block has the type of its last expression. That
+    /// expression can use names from the block, and they hide the same names
+    /// outside.
+    unsafe fn branch_type(
+        &self,
+        ctx: *mut KotlinContext,
+        block: BorrowedNode<'_>,
+    ) -> Type {
+        let is_block = |node: BorrowedNode<'_>| {
+            matches!(
+                node.kind().to_bytes(),
+                b"block" | b"control_structure_body" | b"statements"
+            )
+        };
+        if !is_block(block) {
+            // SAFETY: The branch borrows the live context's tree.
+            return unsafe { self.infer(ctx, Some(block)) };
+        }
+        let Some(value) = last_child(block) else {
+            // SAFETY: The unknown type is static.
+            return unsafe { cbm_type_unknown() };
+        };
+        if is_block(value) {
+            // SAFETY: The statements borrow the same live tree.
+            return unsafe { self.branch_type(ctx, value) };
+        }
+        // SAFETY: The slot is the live context's current scope. It gets its
+        // old value back before the borrowed tree and arena end.
+        unsafe {
+            let outer = *self.scope_slot;
+            let scope = cbm_scope_push(self.arena, outer);
+            *self.scope_slot = scope;
+            for statement in block.named_children() {
+                match statement.kind().to_bytes() {
+                    b"property_declaration" => {
+                        cbm_kotlin_walk_bind_property(ctx, statement.as_raw());
+                    }
+                    b"function_declaration" => {
+                        if let Some(name) = name_child(statement) {
+                            cbm_scope_bind(
+                                scope,
+                                cbm_kotlin_type_node_text(ctx, name.as_raw()),
+                                cbm_type_unknown(),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
             }
+            let ty = cbm_kotlin_eval_expression_type(ctx, value.as_raw());
+            *self.scope_slot = outer;
+            ty
         }
     }
 
@@ -298,18 +380,27 @@ impl ExpressionContext {
                         return self.if_type(ctx, node);
                     }
                     if kind == b"when_expression" {
-                        for child in (0..node.named_child_count())
-                            .filter_map(|i| node.named_child(i))
+                        let outer = *self.scope_slot;
+                        if let Some(subject) = child_kind(node, c"when_subject")
+                            && child_kind(subject, c"variable_declaration")
+                                .is_some()
                         {
-                            if child.kind() == c"when_entry" {
-                                let ty = self.infer(ctx, last_child(child));
-                                if !cbm_type_is_unknown(ty)
-                                    && !type_is_nothing(ty)
-                                {
-                                    return ty;
-                                }
-                            }
+                            // Only the entries see `x` in `when (val x = ..)`.
+                            *self.scope_slot = cbm_scope_push(self.arena, outer);
+                            cbm_kotlin_walk_bind_property(ctx, subject.as_raw());
                         }
+                        let branches: Vec<Type> = node
+                            .named_children()
+                            .filter(|child| child.kind() == c"when_entry")
+                            .map(|entry| {
+                                last_child(entry).map_or_else(
+                                    || cbm_type_unknown(),
+                                    |branch| self.branch_type(ctx, branch),
+                                )
+                            })
+                            .collect();
+                        *self.scope_slot = outer;
+                        return common_type(&branches);
                     }
                     if node.named_child_count() == 1 {
                         self.infer(ctx, node.named_child(0))

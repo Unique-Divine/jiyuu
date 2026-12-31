@@ -564,7 +564,10 @@ TEST(ktlsp_if_value_type) {
                          "fun cast(x: Any) { val y = if (x is Dog) x.pup() else return }\n"
                          "fun fails(a: Boolean) { val y = if (a) Dog() else throw E(); y.speak() }\n"
                          "fun other(n: Int) { val y = when (n) { 0 -> return\n else -> Dog() }\n"
-                         " y.speak() }\n";
+                         " y.speak() }\n"
+                         "fun agree(n: Int) { val y = when (n) { 0 -> Dog()\n 1 -> null\n"
+                         " else -> Dog() }\n y?.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun agree", "y?.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun same", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun leaves", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun first", "y.speak()", "test.Main.Dog.speak"));
@@ -573,17 +576,98 @@ TEST(ktlsp_if_value_type) {
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun cast", "x.pup()", "test.Main.Dog.pup"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun fails", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun other", "y.speak()", "test.Main.Dog.speak"));
-    /* Two types: neither branch may decide. */
+    /* A block has the type of its last expression, and its own names hide others. */
+    const char *blocks = "class Dog { fun speak() {} }\n"
+                         "class Cat { fun speak() {} }\n"
+                         "fun fail(): Nothing = throw E()\n"
+                         "fun whens(n: Int) { val y = when { n > 1 -> { println(n)\n Dog() }\n"
+                         " else -> Dog() }\n y.speak() }\n"
+                         "fun ifs(n: Int) { val y = if (n > 1) { println(n)\n Dog() // last\n"
+                         " } else { Dog() }\n y.speak() }\n"
+                         "fun locals(n: Int, d: Cat) { val y = when (n) { 0 -> { val d = Dog()\n d }\n"
+                         " else -> Dog() }\n y.speak()\n d.speak() }\n"
+                         "fun errors(n: Int) { val y = when (n) { 0 -> Dog()\n"
+                         " else -> error(\"no\") }\n y.speak() }\n"
+                         "fun todos(n: Int) { val y = if (n > 1) Dog() else TODO()\n y.speak() }\n"
+                         "fun fails(n: Int) { val y = when (n) { 0 -> fail()\n else -> { println(n)\n"
+                         " return }\n 1 -> Dog() }\n y.speak() }\n"
+                         "fun braces(n: Int) { val y = when (n) { 0 -> { error(\"x\") }\n"
+                         " else -> Dog() // two\n }\n y.speak() }\n"
+                         "fun middle(n: Int) { val y = when (n) { 0 -> { if (n > 3) return; Dog() }\n"
+                         " else -> Dog() }\n y.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun braces", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun middle", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun whens", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun ifs", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun locals", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun locals", "d.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun errors", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun todos", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun fails", "y.speak()", "test.Main.Dog.speak"));
+    /* Two types, or an unknown one: no branch may decide. */
     CBMFileResult *r = extract_kotlin(
         "class Dog { fun speak() {} }\n"
         "class Cat { fun speak() {} }\n"
-        "fun run(a: Boolean) { val y = if (a) Dog() else Cat(); y.speak() }\n");
+        "fun run(a: Boolean) { val y = if (a) Dog() else Cat(); y.speak() }\n"
+        "fun whens(n: Int) { val y = when (n) { 0 -> Dog()\n else -> Cat() }\n y.speak() }\n"
+        "fun unknown(n: Int) { val y = when (n) { 0 -> Dog()\n else -> make() }\n y.speak() }\n"
+        "fun nested(a: Boolean, n: Int) { val y = if (a) Dog() else when (n) { 0 -> Dog()\n"
+        " else -> Cat() }\n y.speak() }\n"
+        "fun hidden(n: Int, d: Dog) { val y = when (n) { 0 -> { val d = Cat()\n d }\n"
+        " else -> Dog() }\n y.speak() }\n"
+        "fun leaves(n: Int) { val y = when (n) { 0 -> Dog()\n else -> { if (n > 3) return;"
+        " Cat() } }\n y.speak() }\n"
+        "class Own { fun error(s: String): Cat = Cat()\n"
+        " fun go(n: Int) { val y = when (n) { 0 -> Dog()\n else -> error(\"x\") }\n y.speak() } }\n"
+        "fun TODO(): Cat = Cat()\n"
+        "fun top(n: Int) { val y = when (n) { 0 -> Dog()\n else -> TODO() }\n y.speak() }\n"
+        "fun tries() { val y = try { Dog() } catch (e: Exception) { Cat() }\n y.speak() }\n");
     ASSERT_NOT_NULL(r);
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const char *callee = r->resolved_calls.items[i].callee_qn;
         ASSERT_TRUE(!callee || !strstr(callee, ".speak"));
     }
     cbm_free_result(r);
+    /* An imported function with such a name is not the library's. */
+    static const char *const imports[] = {"import other.error\n", "import other.fail as error\n"};
+    for (int k = 0; k < 2; k++) {
+        char source[512];
+        snprintf(source, sizeof(source),
+                 "package app\n%sclass Dog { fun speak(): Int = 1 }\n"
+                 "fun go(n: Int) { val y = when (n) { 0 -> Dog()\n else -> error(\"x\") }\n"
+                 " y.speak() }\n",
+                 imports[k]);
+        ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", "y.speak()", "app.Dog.speak"));
+    }
+    ASSERT_TRUE(ktlsp_call_reaches("package app\nimport kotlin.error\n"
+                                   "class Dog { fun speak(): Int = 1 }\n"
+                                   "fun go(n: Int) { val y = when (n) { 0 -> Dog()\n"
+                                   " else -> error(\"x\") }\n y.speak() }\n",
+                                   "fun go", "y.speak()", "app.Dog.speak"));
+    /* The variable in the subject of a `when` hides one outside, in the entries only. */
+    const char *subject = "class Dog { fun speak(): Int = 1 }\n"
+                          "class Cat { fun speak(): Int = 2 }\n"
+                          "fun plain(d: Cat) { val y = when (val d = Dog()) { else -> d }\n"
+                          " y.speak()\n d.speak() }\n"
+                          "fun block(d: Cat) { val y = when (val d = Dog()) {\n"
+                          " else -> { println(1)\n d } }\n y.speak() }\n"
+                          "fun inside(d: Cat) {\n    when (val d = Dog()) {\n"
+                          "        else -> d.speak()\n    }\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun plain", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun plain", "d.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun block", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun inside", "d.speak()", "test.Main.Dog.speak"));
+    /* A branch of unknown type does not hide the calls in the later ones. */
+    const char *later = "class Dog { fun speak(): Int = 1 }\n"
+                        "class Cat { fun speak(): Int = 2 }\n"
+                        "fun whens(n: Int, d: Dog, c: Cat) {\n"
+                        "    when { n > 1 -> unknown()\n n > 2 -> d.speak()\n"
+                        " else -> c.speak() }.also { println(it) }\n}\n"
+                        "fun ifs(n: Int, d: Dog) {\n"
+                        "    (if (n > 1) unknown() else d.speak()).toString()\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(later, "fun whens", "d.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(later, "fun whens", "c.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(later, "fun ifs", "d.speak()", "test.Main.Dog.speak"));
     PASS();
 }
 
