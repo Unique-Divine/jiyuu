@@ -222,8 +222,8 @@ struct cbm_pipeline {
     atomic_int cancelled_storage;
     atomic_int *cancelled;
     bool persistence; /* write .codebase-memory/graph.db.zst after indexing */
-    bool imported;    /* see cbm_pipeline_set_imported */
     bool git_only;    /* see cbm_pipeline_note_git_only */
+    bool described;   /* the shared files describe the index that a Git repair replaces */
     cbm_index_resource_policy_t resource_policy;
     cbm_index_resource_violation_t resource_violation;
     bool background; /* reserve CPU headroom when no user is waiting */
@@ -954,10 +954,6 @@ void cbm_pipeline_set_persistence(cbm_pipeline_t *p, bool enabled) {
     if (p) {
         p->persistence = enabled;
     }
-}
-
-void cbm_pipeline_set_imported(cbm_pipeline_t *p, bool imported) {
-    p->imported = imported;
 }
 
 void cbm_pipeline_note_git_only(cbm_pipeline_t *p) {
@@ -5283,13 +5279,17 @@ static int seal_staging_db(const char *staging_path) {
     return rc;
 }
 
-/* The index in the checkout still describes the files. Its commit is older, and
- * the next import asks Git what changed since then. */
-static bool export_is_needless(const cbm_pipeline_t *p) {
-    if (!p->imported || !p->route || !cbm_artifact_is_current(p->repo_path)) {
+/* The shared files still describe the index. After a repair of the Git data
+ * their commit is older, and the next import asks Git what changed since. */
+static bool export_is_needless(const cbm_pipeline_t *p, const char *final_path) {
+    if (p->route && strcmp(p->route, "unchanged") == 0) {
+        return cbm_artifact_describes(final_path, p->repo_path, p->project_name);
+    }
+    if (!p->described || !p->route || strcmp(p->route, "repair") != 0) {
         return false;
     }
-    return strcmp(p->route, "unchanged") == 0 || (p->git_only && strcmp(p->route, "repair") == 0);
+    cbm_rust_shared_index_moved(final_path);
+    return true;
 }
 
 static int export_after_publish(cbm_pipeline_t *p, const char *final_path) {
@@ -5310,8 +5310,8 @@ static int export_after_publish(cbm_pipeline_t *p, const char *final_path) {
         return rc;
     }
     if (p->repo_path && cbm_artifact_exists(p->repo_path)) {
-        if (export_is_needless(p)) {
-            cbm_log_info("artifact.export_skipped", "reason", "imported_and_unchanged");
+        if (export_is_needless(p, final_path)) {
+            cbm_log_info("artifact.export_skipped", "reason", "still_describes_the_index");
             return 0;
         }
         (void)cbm_artifact_export(final_path, p->repo_path, p->project_name, CBM_ARTIFACT_FAST);
@@ -5338,6 +5338,10 @@ static void source_publish_discard_placeholder(cbm_source_publish_t *run) {
 }
 
 static bool source_publish_carry_links(cbm_source_publish_t *run) {
+    /* The last look at the index before it is replaced. */
+    cbm_pipeline_t *p = run->pipeline;
+    p->described =
+        p->git_only && cbm_artifact_describes(run->final_path, p->repo_path, p->project_name);
     return cbm_cross_repo_carry_links(run->final_path, run->staging_path,
                                       run->pipeline->project_name) == CBM_STORE_OK;
 }
