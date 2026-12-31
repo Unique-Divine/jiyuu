@@ -7,7 +7,7 @@ default_suites := (
     " index_policy" +
     " pipeline_frozen ts_lsp c_lsp diagrams enrichment" +
     " edge_structural importance" +
-    " configlink config_passes" +
+    " configlink config_passes artifact" +
     " git_passes" +
     " doc_links_md doc_mentions_msbuild doc_mentions_perl semantic" +
     " doc_mentions_rs doc_mentions_jvm doc_mentions" +
