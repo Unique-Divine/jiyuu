@@ -2743,6 +2743,147 @@ static bool fth_same_owner(const char *a_qn, const fth_type_t *a, const char *b_
            a->name_len == b->name_len && strncmp(a->name, b->name, a->name_len) == 0;
 }
 
+/* What the file's import of `name` resolved to, or NULL. */
+static const char *fth_import_value(const fth_file_t *file, const char *name) {
+    for (int i = 0; i < file->imp_count; i++) {
+        if (file->imp_keys[i] && file->imp_vals[i] && strcmp(file->imp_keys[i], name) == 0) {
+            return file->imp_vals[i];
+        }
+    }
+    return NULL;
+}
+
+/* The length of the directory of the nearest Cargo.toml above `rel`. */
+static size_t fth_crate_dir_len(const resolve_ctx_t *rc, const char *rel) {
+    size_t len = strlen(rel);
+    while (len > 0) {
+        while (len > 0 && rel[len - SKIP_ONE] != '/') {
+            len--;
+        }
+        char manifest[CBM_SZ_1K];
+        int written = snprintf(manifest, sizeof(manifest), "%.*sCargo.toml", (int)len, rel);
+        if (written < 0 || (size_t)written >= sizeof(manifest)) {
+            return 0;
+        }
+        char *qn = cbm_pipeline_fqn_compute(rc->project_name, manifest, "__file__");
+        bool found = qn && cbm_gbuf_find_by_qn(rc->main_gbuf, qn);
+        free(qn);
+        if (found) {
+            return len;
+        }
+        if (len > 0) {
+            len--;
+        }
+    }
+    return 0;
+}
+
+/* How a Rust import that starts with `crate`, `self` or `super` can lead to a
+ * type when its path leads to no file. `#[path = "mcp/request.rs"] mod request;`
+ * mounts a file at another place in the module tree, and the graph does not hold
+ * inline modules or the attribute. */
+typedef struct {
+    const char *path;        /* after those words, with dots (`request.Arguments`) */
+    size_t crate_len;        /* the caller's crate, as a prefix of its path */
+    char parent[CBM_SZ_512]; /* for `super::Type`: the caller's folder module */
+} fth_rust_import_t;
+
+/* Tests, examples, benchmarks and extra binaries are crates of their own beside
+ * the library: `crate` means their root file. The length of such a folder at the
+ * start of `path`, which is relative to the Cargo.toml, or 0. */
+static size_t fth_own_root_dir_len(const char *path) {
+    static const char *const dirs[] = {"tests/", "examples/", "benches/", "src/bin/"};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        if (strncmp(path, dirs[i], strlen(dirs[i])) == 0) {
+            return strlen(dirs[i]);
+        }
+    }
+    return 0;
+}
+
+typedef enum { FTH_OTHER_PACKAGE, FTH_OTHER_ROOT, FTH_SAME_CRATE } fth_crate_t;
+
+static fth_crate_t fth_compare_crates(const resolve_ctx_t *rc, const fth_file_t *file,
+                                      const fth_rust_import_t *import, const char *path) {
+    size_t len = import->crate_len;
+    if (strncmp(path, file->rel, len) != 0 || fth_crate_dir_len(rc, path) != len) {
+        return FTH_OTHER_PACKAGE;
+    }
+    size_t root = fth_own_root_dir_len(file->rel + len);
+    bool same =
+        root == fth_own_root_dir_len(path + len) && strncmp(path + len, file->rel + len, root) == 0;
+    return same ? FTH_SAME_CRATE : FTH_OTHER_ROOT;
+}
+
+/* Whether the file is in the library, whose modules are the package's other
+ * files. A binary beside it can only be trusted where the path matches. */
+static bool fth_in_library(const resolve_ctx_t *rc, const fth_file_t *file, size_t crate_len) {
+    const char *path = file->rel + crate_len;
+    if (strcmp(path, "src/main.rs") != 0) {
+        return fth_own_root_dir_len(path) == 0;
+    }
+    char lib[CBM_SZ_1K];
+    int written = snprintf(lib, sizeof(lib), "%.*ssrc/lib.rs", (int)crate_len, file->rel);
+    char *qn = written > 0 && (size_t)written < sizeof(lib)
+                   ? cbm_pipeline_fqn_compute(rc->project_name, lib, "__file__")
+                   : NULL;
+    bool found = !qn || cbm_gbuf_find_by_qn(rc->main_gbuf, qn);
+    free(qn);
+    return !found;
+}
+
+/* Fill `out` when the file imports `type_name` by such a path; `dotted` holds
+ * the text of out->path. */
+static bool fth_rust_import(const resolve_ctx_t *rc, const fth_file_t *file, const char *type_name,
+                            char *dotted, size_t size, fth_rust_import_t *out) {
+    const char *path = NULL;
+    for (int i = 0; file->lang == CBM_LANG_RUST && i < file->imports->count; i++) {
+        const CBMImport *imp = &file->imports->items[i];
+        if (imp->local_name && imp->module_path && strcmp(imp->local_name, type_name) == 0) {
+            path = imp->module_path;
+        }
+    }
+    static const char *const roots[] = {"crate::", "self::", "super::"};
+    enum { ROOTS = sizeof(roots) / sizeof(roots[0]) };
+    const char *rest = path;
+    for (int i = 0; path && i < ROOTS;) {
+        size_t len = strlen(roots[i]);
+        if (strncmp(rest, roots[i], len) == 0) {
+            rest += len;
+            i = 0;
+        } else {
+            i++;
+        }
+    }
+    if (rest == path) {
+        return false;
+    }
+    size_t used = 0;
+    for (const char *p = rest; *p; p++) {
+        if (used + SKIP_ONE >= size) {
+            return false;
+        }
+        bool separator = p[0] == ':' && p[SKIP_ONE] == ':';
+        dotted[used++] = separator ? '.' : *p;
+        p += separator;
+    }
+    dotted[used] = '\0';
+    out->path = dotted;
+    out->crate_len = fth_crate_dir_len(rc, file->rel);
+    out->parent[0] = '\0';
+    const char *slash = strrchr(file->rel, '/');
+    if (slash && strcmp(slash, "/mod.rs") != 0 &&
+        strncmp(path, "super::", strlen("super::")) == 0 && rest == path + strlen("super::") &&
+        !strchr(dotted, '.')) {
+        int written = snprintf(out->parent, sizeof(out->parent), "%.*s/mod.rs",
+                               (int)(slash - file->rel), file->rel);
+        if (written < 0 || (size_t)written >= sizeof(out->parent)) {
+            out->parent[0] = '\0';
+        }
+    }
+    return true;
+}
+
 /* Whether an import of the file names the type that owns `qn`. */
 static bool fth_imports_owner(const fth_file_t *file, const char *qn, const fth_type_t *type,
                               const char *type_name) {
@@ -2795,11 +2936,10 @@ static bool fth_sees_type(const fth_file_t *file, const fth_type_t *type, const 
  * definition in it: then no type that the import does not lead to can be meant.
  * An import that leads to a module may still re-export the type. */
 static bool fth_import_settles(const fth_file_t *file, const char *type_name) {
-    for (int i = 0; i < file->imp_count; i++) {
-        if (file->imp_keys[i] && file->imp_vals[i] && strcmp(file->imp_keys[i], type_name) == 0) {
-            const char *leaf = strrchr(file->imp_vals[i], '.');
-            return leaf && strcmp(leaf + SKIP_ONE, type_name) == 0;
-        }
+    const char *value = fth_import_value(file, type_name);
+    if (value) {
+        const char *leaf = strrchr(value, '.');
+        return leaf && strcmp(leaf + SKIP_ONE, type_name) == 0;
     }
     for (int i = 0; i < file->imports->count; i++) {
         const char *local = file->imports->items[i].local_name;
@@ -2811,16 +2951,23 @@ static bool fth_import_settles(const fth_file_t *file, const char *type_name) {
 }
 
 /* Choose among `cands` the member of the one type `type_name` that the call can
- * mean. An owner in the caller's file comes first, then one that the file
- * imports by name, then one that it sees through a package, then the only owner
- * of that name that the caller's language can call. Returns false when no
- * candidate has such an owner. Sets *out to NULL when several types are left or
- * an import names another one. The candidates are in QN order, and only the
- * nodes of one type are chosen by it (#1935). */
+ * mean. An owner in the caller's file comes first, then the one in the folder
+ * module that `super::` names, then one that the file imports by name, then the
+ * only one in the crate of a Rust import that leads to no file, then one that it sees through a
+ * package, then the only owner of that name that the caller's language can call. Returns false when
+ * no candidate has such an owner. Sets *out to NULL when several types are left or an import names
+ * another one. The candidates are in QN order, and only the nodes of one type are chosen by it
+ * (#1935). */
 static bool fth_pick_owner(const resolve_ctx_t *rc, const fth_file_t *file, const char **cands,
                            int cand_count, int64_t source_id, const char *type_name,
                            const char **out) {
-    enum { OWN_FILE, IMPORTED, VISIBLE, ANYWHERE, RANKS };
+    enum { OWN_FILE, PARENT, IMPORTED, OWN_CRATE, VISIBLE, ANYWHERE, RANKS };
+    char dotted[CBM_SZ_512];
+    fth_rust_import_t rust;
+    bool in_crate = fth_rust_import(rc, file, type_name, dotted, sizeof(dotted), &rust);
+    /* A type of the crate root needs no module, so its import says too little. */
+    bool lost = in_crate && strchr(rust.path, '.') && !fth_import_value(file, type_name);
+    bool in_library = lost && fth_in_library(rc, file, rust.crate_len);
     const char *match[RANKS] = {NULL};
     fth_type_t match_type[RANKS] = {{0}};
     bool several[RANKS] = {false};
@@ -2836,10 +2983,20 @@ static bool fth_pick_owner(const resolve_ctx_t *rc, const fth_file_t *file, cons
             continue;
         }
         const fth_type_t type = fth_declared_type(rc, file->lang, qn);
-        int rank = node->file_path && strcmp(node->file_path, file->rel) == 0 ? OWN_FILE
-                   : fth_imports_owner(file, qn, &type, type_name)            ? IMPORTED
-                   : fth_sees_type(file, &type, type_name)                    ? VISIBLE
-                                                                              : ANYWHERE;
+        const char *path = node->file_path ? node->file_path : "";
+        fth_crate_t crate =
+            in_crate ? fth_compare_crates(rc, file, &rust, path) : FTH_OTHER_PACKAGE;
+        if (crate == FTH_OTHER_ROOT) {
+            continue;
+        }
+        bool lost_here = lost && crate == FTH_SAME_CRATE;
+        int rank = strcmp(path, file->rel) == 0                                       ? OWN_FILE
+                   : in_crate && path[0] && strcmp(path, rust.parent) == 0            ? PARENT
+                   : lost_here && cbm_pipeline_import_path_names_owner(qn, rust.path) ? IMPORTED
+                   : fth_imports_owner(file, qn, &type, type_name)                    ? IMPORTED
+                   : lost_here && in_library                                          ? OWN_CRATE
+                   : fth_sees_type(file, &type, type_name)                            ? VISIBLE
+                                                                                      : ANYWHERE;
         if (!match[rank]) {
             match[rank] = qn;
             match_type[rank] = type;

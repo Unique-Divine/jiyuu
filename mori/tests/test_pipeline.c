@@ -17693,7 +17693,11 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     write_temp_file(tmp, "Cargo.toml", "[package]\nname = \"hint\"\nversion = \"0.1.0\"\n");
     write_temp_file(tmp, "src/pool.rs", "pub fn take<T>() -> T { unimplemented!() }\n");
     write_temp_file(tmp, "src/lib.rs",
-                    "pub mod alpha;\npub mod omega;\npub mod pool;\npub mod zeta;\n");
+                    "pub mod alpha;\npub mod omega;\npub mod pool;\npub mod zeta;\n"
+                    "#[path = \"mounted/gate.rs\"]\npub mod gate;\n"
+                    "#[path = \"mounted/hinge_impl.rs\"]\npub mod hinge;\n"
+                    "pub mod first;\npub mod usemount;\npub mod nest;\npub mod usenest;\npub mod "
+                    "rack;\npub mod kit;\n");
     const hint_lang_t *of_case[CASES] = {NULL};
     for (int i = 0; i < CASES; i++) {
         const hint_case_t *c = &cases[i];
@@ -17769,6 +17773,54 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
                          "val tank = take(); return tank.drain() }\n"},
         {"mp/a/None.kt", "package use\nfun tankNone(): Int { val tank = take(); "
                          "return tank.drain() }\n"},
+        /* Two Rust modules that `#[path]` mounts, and a wrong type before each. */
+        {"src/first.rs",
+         "pub struct Latch { n: u8 }\nimpl Latch { pub fn click(&self) -> u8 { 1 } }\n"
+         "pub struct Knob { n: u8 }\nimpl Knob { pub fn swing(&self) -> u8 { 1 } }\n"},
+        {"src/mounted/gate.rs",
+         "pub struct Latch { n: u8 }\nimpl Latch { pub fn click(&self) -> u8 { 2 } }\n"},
+        {"src/mounted/hinge_impl.rs",
+         "pub struct Pin { n: u8 }\nimpl Pin { pub fn swing(&self) -> u8 { 2 } }\n"},
+        {"src/usemount.rs",
+         "use crate::gate::Latch;\nuse crate::hinge::Pin;\n"
+         "pub fn mount_latch() -> u8 { let latch = crate::pool::take(); latch.click() }\n"
+         "pub fn mount_pin() -> u8 { let pin = crate::pool::take(); pin.swing() }\n"},
+        /* A type in an inline module, and types of the same names in another crate. */
+        {"src/nest.rs", "pub mod inner { pub struct Bolt { n: u8 } impl Bolt { pub fn slide(&self) "
+                        "-> u8 { 2 } } }\n"},
+        {"src/usenest.rs",
+         "use crate::nest::inner::Bolt;\nuse crate::gone::Clasp;\n"
+         "pub fn nest_bolt() -> u8 { let bolt = crate::pool::take(); bolt.slide() }\n"
+         "pub fn gone_clasp() -> u8 { let clasp = crate::pool::take(); clasp.slide() }\n"},
+        /* `crate` in an integration test or in a binary is not the library. The path
+         * can name a module of both, or one that no file has. */
+        {"src/kit.rs",
+         "pub struct Wedge { n: u8 }\nimpl Wedge { pub fn drive(&self) -> u8 { 1 } }\n"
+         "pub struct Mallet { n: u8 }\nimpl Mallet { pub fn knock(&self) -> u8 { 1 } }\n"},
+        {"tests/kit/mod.rs",
+         "pub struct Wedge { n: u8 }\nimpl Wedge { pub fn drive(&self) -> u8 { 2 } }\n"},
+        {"tests/it.rs", "mod kit;\nuse crate::kit::Wedge;\nuse crate::fake::Mallet;\n"
+                        "pub fn it_wedge() -> u8 { let wedge = take(); wedge.drive() }\n"
+                        "pub fn it_mallet() -> u8 { let mallet = take(); mallet.knock() }\n"},
+        {"src/main.rs", "use crate::fake::Mallet;\n"
+                        "pub fn bin_mallet() -> u8 { let mallet = take(); mallet.knock() }\n"},
+        /* In crate dep, `crate` is dep, by its own Cargo.toml. */
+        {"dep/src/far.rs", "use crate::mounted::Bolt;\n"
+                           "pub fn dep_bolt() -> u8 { let bolt = take(); bolt.slide() }\n"},
+        {"dep/Cargo.toml", "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n"},
+        {"dep/src/lib.rs",
+         "pub struct Bolt { n: u8 }\nimpl Bolt { pub fn slide(&self) -> u8 { 1 } }\n"
+         "pub struct Clasp { n: u8 }\nimpl Clasp { pub fn slide(&self) -> u8 { 1 } }\n"
+         "pub struct Pin { n: u8 }\nimpl Pin { pub fn swing(&self) -> u8 { 1 } }\n"},
+        /* `super` in rack/child.rs is rack/mod.rs, not the rack.rs beside the folder. */
+        {"src/rack.rs",
+         "pub struct Tray { n: u8 }\nimpl Tray { pub fn lift(&self) -> u8 { 1 } }\n"},
+        {"src/rack/mod.rs",
+         "mod child;\npub struct Tray { n: u8 }\nimpl Tray { pub fn tilt(&self) -> u8 { 2 } }\n"
+         "pub struct Shim { n: u8 }\nimpl Shim { pub fn tilt(&self) -> u8 { 2 } }\n"},
+        {"src/rack/child.rs",
+         "use super::Tray;\n"
+         "pub fn super_tray() -> u8 { let tray = crate::pool::take(); tray.tilt() }\n"},
         {"jv/one/Cask.java", "package cellar;\npublic class Cask { public int tap() { return 1; }\n"
                              "    public int tap(int n) { return n; } }\n"},
         {"jv/two/Cask.java",
@@ -17827,9 +17879,12 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".callIface", ".IRadar.Sweep", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".callPart", ".Crate.Pack", "field_type_hint"), 1);
     static const char *const same_package[][2] = {
-        {".tankOwn", ".mp.common.Tank."},  {".tankNamed", ".mp.common.Tank."},
-        {".tankStar", ".mp.common.Tank."}, {".tankOver", ".mp.common.Tank."},
-        {".caskOwn", ".jv.one.Cask."},     {".caskStar", ".jv.one.Cask."},
+        {".tankOwn", ".mp.common.Tank."},    {".tankNamed", ".mp.common.Tank."},
+        {".tankStar", ".mp.common.Tank."},   {".tankOver", ".mp.common.Tank."},
+        {".mount_latch", ".gate.Latch."},    {".mount_pin", ".hinge_impl.Pin."},
+        {".nest_bolt", ".src.nest.Bolt."},   {".super_tray", ".rack.mod.Tray."},
+        {".dep_bolt", ".dep.src.lib.Bolt."}, {".caskOwn", ".jv.one.Cask."},
+        {".caskStar", ".jv.one.Cask."},
     };
     for (size_t i = 0; i < sizeof(same_package) / sizeof(same_package[0]); i++) {
         if (hint_calls_into(s, project, same_package[i][0], "", same_package[i][1]) != 1) {
@@ -17840,6 +17895,11 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(wrong, 0);
     ASSERT_EQ(count_calls_with(s, project, ".tankNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".caskNone", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".gone_clasp", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".it_mallet", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".bin_mallet", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".it_wedge", ".src.kit.Wedge.drive", "field_type_hint"),
+              0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
