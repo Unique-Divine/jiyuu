@@ -17,6 +17,8 @@ pub(crate) struct Stored<'a> {
     /// The mark of a member that no source line declares.
     pub(crate) generated: Option<&'a [u8]>,
     pub(crate) is_test: bool,
+    /// Every place of a function that its files define several times, as JSON.
+    pub(crate) variants: Option<&'a [u8]>,
 }
 
 /// `name` without the project in front.
@@ -81,6 +83,9 @@ pub(crate) fn properties(project: &[u8], node: &Stored<'_>) -> Vec<u8> {
     if node.is_test {
         props = with_member(&props, "is_test", b"true");
     }
+    if let Some(variants) = node.variants {
+        props = with_member(&props, "variants", variants);
+    }
     props
 }
 
@@ -94,7 +99,8 @@ pub(crate) fn properties(project: &[u8], node: &Stored<'_>) -> Vec<u8> {
 /// keeps a call to a Rust method with several implementations weak, the last
 /// what a method lookup in a base class needs. A generated member keeps its
 /// mark, so that it stays out of the index of short names, and a test keeps its
-/// verdict, so that it ranks below other code.
+/// verdict, so that it ranks below other code. A function keeps all its
+/// places, because another function can lie inside any of them.
 const PROXIES: &str = r#"SELECT id, label, name, qualified_name, file_path,
     CASE WHEN label IN ('Module','Variable')
         AND instr(properties, '"http_client"') > 0
@@ -127,7 +133,10 @@ const PROXIES: &str = r#"SELECT id, label, name, qualified_name, file_path,
     THEN CAST(json_extract(properties, '$.parent_class') AS TEXT) END,
     CASE WHEN label = 'Method' AND instr(properties, '"generated"') > 0
     THEN CAST(json_extract(properties, '$.generated') AS TEXT) END,
-    instr(properties, '"is_test":true') > 0
+    instr(properties, '"is_test":true') > 0,
+    CASE WHEN label IN ('Function','Method')
+        AND instr(properties, '"variants":[') > 0
+    THEN CAST(json_extract(properties, '$.variants') AS TEXT) END
     FROM nodes WHERE project = ?1 AND label NOT IN
         ('Macro','Comment','Section','Branch','Commit','Tag')
     ORDER BY id"#;
@@ -190,6 +199,7 @@ pub(crate) fn preseed(
             parent_class: bytes(row, 8)?,
             generated: bytes(row, 9)?,
             is_test: row.get::<_, Option<bool>>(10)?.unwrap_or_default(),
+            variants: bytes(row, 11)?,
         };
         let proxy = Proxy {
             id: row.get(0)?,
@@ -226,6 +236,7 @@ mod tests {
         parent_class: None,
         generated: None,
         is_test: false,
+        variants: None,
     };
 
     fn props(node: Stored<'_>) -> String {
@@ -289,6 +300,13 @@ mod tests {
                 ..PLAIN
             }),
             r#"{"is_test":true}"#
+        );
+        assert_eq!(
+            props(Stored {
+                variants: Some(br#"[{"start_line":1}]"#),
+                ..PLAIN
+            }),
+            r#"{"variants":[{"start_line":1}]}"#
         );
     }
 

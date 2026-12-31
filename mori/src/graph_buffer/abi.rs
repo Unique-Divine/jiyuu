@@ -255,12 +255,14 @@ unsafe extern "C" fn cbm_gbuf_foreach_span(
     data: *mut c_void,
 ) {
     let Some(visit) = visit else { return };
-    if g.is_null() || n.is_null() {
+    if n.is_null() {
         return;
     }
     // SAFETY: copied span records reference stable paths. Parsed paths live through each call.
     unsafe {
-        if let Some(v) = (*g).variants.get(&(*n).qualified_name)
+        if let Some(v) = g
+            .as_ref()
+            .and_then(|g| g.variants.get(&(*n).qualified_name))
             && v.count > 0
         {
             let copy = v.slice().to_vec();

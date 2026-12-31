@@ -15087,6 +15087,11 @@ TEST(pipeline_delta_preseed_matches_c) {
         " (16,'shop','Method','from','shop.AppError.from','e.rs',1,1,"
         "'{\"several_impls\":\"From<IoError>\",\"parent_class\":\"shop.AppError\"}'),"
         " (17,'shop','Function','from','shop.from','e.rs',1,1,'{\"several_impls\":\"From<A>\"}'),"
+        " (18,'shop','Function','setup','shop.s.setup','s.ts',9,9,"
+        "'{\"is_test\":true,\"variants\":[{\"file_path\":\"s.ts\",\"start_line\":2,"
+        "\"end_line\":7},{\"file_path\":\"s.ts\",\"start_line\":9,\"end_line\":9}]}'),"
+        " (19,'shop','Class','Two','shop.s.Two','s.ts',1,1,"
+        "'{\"variants\":[{\"file_path\":\"s.ts\",\"start_line\":1,\"end_line\":1}]}'),"
         " (90,'far','Function','f','far.f','f.py',1,1,'{}');";
     static const char *const extra[] = {
         "",
@@ -15121,6 +15126,8 @@ TEST(pipeline_delta_preseed_matches_c) {
         bool owner =
             strstr(nodes[0].text, "{\"parent_class\":\"shop.order.Order\",\"is_test\":true}");
         bool macro = strstr(nodes[0].text, "shop.M|");
+        bool places = strstr(nodes[0].text, "|9|9|{\"is_test\":true,\"variants\":[{") &&
+                      strstr(nodes[0].text, "|shop.s.Two|s.ts|1|1|{}\n");
         if (!same_nodes) {
             fprintf(stderr, "case %zu\nRust:\n%sC:\n%s", c, nodes[0].text, nodes[1].text);
         }
@@ -15130,6 +15137,7 @@ TEST(pipeline_delta_preseed_matches_c) {
         ASSERT_TRUE(same_nodes);
         ASSERT_EQ(max_id[0], expected[c]);
         ASSERT_EQ(owner, c == 0);
+        ASSERT_EQ(places, c == 0);
         ASSERT_FALSE(macro);
     }
     PASS();
@@ -18584,7 +18592,7 @@ static int assert_go_bare_init_edges(cbm_store_t *s, const char *project) {
 }
 
 /* R45 (follow-up to #1915): a bare Go `init` never binds a package init or,
- * by name alone, an init method (cbm_go_suppress_bare_init_bind). */
+ * by name alone, an init method (cbm_go_suppress_bare_bind). */
 TEST(pipeline_go_bare_init_binds_nothing) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_bare_init_XXXXXX");
@@ -18859,6 +18867,160 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     cbm_store_close(s);
     cbm_pipeline_free(p);
     th_rmtree(tmp);
+    PASS();
+}
+
+/* Two nested JavaScript functions named `accept` come first for `listener.accept()`.
+ * The receiver's name still finds the method of Listener. */
+TEST(pipeline_hint_goes_before_nested_script_functions) {
+#define LAYOUT(name)                                                                      \
+    "export function " name "() {\n  function accept(a) {\n    return a;\n  }\n  return " \
+    "accept(1);\n}\n"
+#define RUST_TYPE(name) \
+    "pub struct " name ";\nimpl " name " {\n    pub fn accept(&self) -> u32 { 1 }\n}\n"
+#define JAVA_TYPE(name) \
+    "package net;\npublic class " name " {\n    public int accept() { return 1; }\n}\n"
+    static const char *const files[][2] = {
+        {"app/layout.js", LAYOUT("useLayout")},
+        {"app/other.js", LAYOUT("useOther")},
+        {"net/conn.rs", RUST_TYPE("Listener")},
+        {"net/other.rs", RUST_TYPE("Service")},
+        {"app/run.rs",
+         "pub fn serve() {\n    let listener = build!();\n    listener.accept();\n}\n"},
+        {"net/Listener.java", JAVA_TYPE("Listener")},
+        {"net/Service.java", JAVA_TYPE("Service")},
+        {"app/Run.java", "package app;\nimport ext.Box;\npublic class Run {\n    int start() {\n"
+                         "        var listener = Box.make();\n        return listener.accept();\n"
+                         "    }\n}\n"},
+    };
+#undef LAYOUT
+#undef RUST_TYPE
+#undef JAVA_TYPE
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_hint_js_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    /* More than 50 files: only pass_parallel.c has the hint. */
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[64];
+        snprintf(name, sizeof(name), "pad/filler%d.js", i);
+        snprintf(body, sizeof(body), "export function pad%d() {}\n", i);
+        write_temp_file(tmp, name, body);
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/hint.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_EQ(count_calls_with(s, project, ".serve", ".Listener.accept", "field_type_hint"), 1);
+    ASSERT_EQ(count_calls_with(s, project, ".start", ".Listener.accept", "field_type_hint"), 1);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* A function inside another one can leave it as a property. A file that takes a property of
+ * that name out of an object keeps its weak match, another file does not. */
+TEST(pipeline_unpacked_names_keep_nested_script_functions) {
+#define NESTED(name) "  function " name "(a) {\n    return a;\n  }\n"
+#define USE_FORM "import { useForm } from '../form/use';\n"
+    static const char *const files[][2] = {
+        {"form/control.ts",
+         "export function createControl() {\n" NESTED("register") NESTED("watch") NESTED("reset")
+             NESTED("trigger") NESTED("getState") NESTED("submit") NESTED("other") NESTED("setAll")
+                 NESTED("setState") "  return { register };\n}\n"},
+        {"form/use.ts", "import { createControl } from './control';\n"
+                        "export function useForm<T>(): any {\n  return createControl();\n}\n"},
+        {"app/typed.ts", USE_FORM "export function typed() {\n  const { register } = useForm<{\n"
+                                  "    a: string;\n  }>();\n  register('a');\n}\n"},
+        {"app/variable.ts", USE_FORM "export function variable() {\n  const methods = useForm();\n"
+                                     "  const { watch = null } = methods;\n  watch('a');\n}\n"},
+        {"app/parameter.ts", USE_FORM "export const parameter = ({ reset }: any) => {\n"
+                                      "  useForm();\n  reset('a');\n};\n"},
+        {"app/member.ts", USE_FORM "let trigger: any;\nexport function member() {\n"
+                                   "  trigger('a');\n}\nexport function setup() {\n"
+                                   "  const methods = useForm();\n"
+                                   "  trigger = methods.trigger;\n}\n"},
+        {"app/renamed.ts", USE_FORM "let getState: any;\nexport function renamed() {\n"
+                                    "  const { getState: other } = useForm();\n"
+                                    "  getState = other;\n  getState('a');\n  other('a');\n}\n"},
+        {"app/array.ts", USE_FORM "export function array() {\n  const [map, {\n    setAll,\n"
+                                  "  }] = useForm();\n  setAll('a');\n}\n"},
+        {"app/state.ts", USE_FORM "import { useState } from 'react';\n"
+                                  "export function state() {\n  useForm();\n"
+                                  "  const [value, setState] = useState(0);\n"
+                                  "  setState('a');\n}\n"},
+        {"app/quoted.ts", USE_FORM "export function quoted() {\n"
+                                   "  const { 'watch': watch } = useForm();\n  watch('a');\n}\n"},
+        {"app/reference.ts", USE_FORM "export function reference() {\n"
+                                      "  const { reset } = useForm();\n"
+                                      "  return { onClick: reset };\n}\n"},
+        {"app/global.ts", USE_FORM "export function global() {\n  useForm();\n"
+                                   "  return { onClick: reset };\n}\n"},
+        /* Two scripts in one file, and the second takes out another name. */
+        {"app/twice.svelte", "<script context=\"module\">\n" USE_FORM
+                             "export function twice() {\n  const { register } = useForm();\n"
+                             "  register('a');\n}\n</script>\n<script>\n" USE_FORM
+                             "const { focus } = useForm();\n</script>\n<p>x</p>\n"},
+        {"app/callback.ts", USE_FORM "export function callback(submit: any) {\n  useForm();\n"
+                                     "  submit('a');\n}\n"},
+    };
+#undef NESTED
+#undef USE_FORM
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int calls;
+    } want[] = {
+        {".typed", ".register", 1}, {".variable", ".watch", 1},   {".parameter", ".reset", 1},
+        {".member", ".trigger", 1}, {".renamed", ".getState", 1}, {".renamed", ".other", 0},
+        {".array", ".setAll", 1},   {".state", ".setState", 0},   {".callback", ".submit", 0},
+        {".twice", ".register", 1}, {".quoted", ".watch", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_unpacked_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.ts", i);
+            snprintf(body, sizeof(body), "export function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/unpacked.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int calls = count_calls_with(s, project, want[i].caller, want[i].callee, NULL);
+            if (calls != want[i].calls) {
+                printf("  %d fillers: %s -> %s: %d\n", fillers, want[i].caller, want[i].callee,
+                       calls);
+            }
+            ASSERT_EQ(calls, want[i].calls);
+        }
+        ASSERT_EQ(named_edge_count(s, project, "USAGE", "reference", "reset"), 1);
+        ASSERT_EQ(named_edge_count(s, project, "USAGE", "global", "reset"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
     PASS();
 }
 
@@ -44766,6 +44928,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
+    RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);

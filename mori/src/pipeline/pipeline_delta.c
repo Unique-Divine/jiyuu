@@ -675,16 +675,12 @@ static char *delta_generated_props(const char *props, const char *generated) {
     return out;
 }
 
-/* `props` (a JSON object) with the extractor's test verdict added as
- * `"is_test":true` (CBM_MEM_CLASS_OTHER; the caller frees), NULL on allocation
- * failure. The incremental registry seed reads the verdict back
- * (cbm_node_is_test) so a re-resolved caller ranks a test definition below
- * real code exactly as the full build does; an absent key reads as false. */
-static char *delta_test_props(const char *props) {
-    static const char member[] = "\"is_test\":true";
+/* `props` (a JSON object) with `member` added at its end (CBM_MEM_CLASS_OTHER;
+ * the caller frees), NULL on allocation failure. */
+static char *delta_with_member(const char *props, const char *member) {
     size_t pl = props ? strlen(props) : 0;
     bool has_members = pl > PAIR_LEN && props[0] == '{' && props[pl - SKIP_ONE] == '}';
-    size_t cap = pl + sizeof(member) + CBM_SZ_4;
+    size_t cap = pl + strlen(member) + CBM_SZ_8;
     char *out = (char *)cbm_alloc(CBM_MEM_CLASS_OTHER, cap);
     if (!out) {
         return NULL;
@@ -791,7 +787,10 @@ int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *projec
             " CASE WHEN label = 'Method'"
             " AND instr(properties, '\"" CBM_PROP_GENERATED "\"') > 0"
             " THEN json_extract(properties, '$." CBM_PROP_GENERATED "') END,"
-            " instr(properties, '\"is_test\":true') > 0"
+            " instr(properties, '\"is_test\":true') > 0,"
+            " CASE WHEN label IN ('Function','Method')"
+            " AND instr(properties, '\"variants\":[') > 0"
+            " THEN '\"variants\":' || json_extract(properties, '$.variants') END"
             " FROM nodes"
             " WHERE project = ?1 AND label NOT IN"
             " ('Macro','Comment','Section','Branch','Commit','Tag')"
@@ -822,10 +821,17 @@ int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *projec
         const char *props = owner_props ? owner_props : (client_props ? client_props : "{}");
         char *generated_props = delta_generated_props(props, generated);
         const char *seed_props = generated_props ? generated_props : props;
-        char *test_props = is_test ? delta_test_props(seed_props) : NULL;
-        if (is_test && !test_props) {
+        char *test_props = is_test ? delta_with_member(seed_props, "\"is_test\":true") : NULL;
+        seed_props = test_props ? test_props : seed_props;
+        /* Every place of a function that its files define several times:
+         * another function can lie inside any of them. */
+        const char *variants = (const char *)sqlite3_column_text(stmt, 11);
+        char *variant_props = variants ? delta_with_member(seed_props, variants) : NULL;
+        if ((is_test && !test_props) || (variants && !variant_props)) {
             /* A proxy without its verdict would rank as production code;
              * the run cannot be trusted, as with an id mismatch below. */
+            cbm_free(CBM_MEM_CLASS_OTHER, variant_props);
+            cbm_free(CBM_MEM_CLASS_OTHER, test_props);
             cbm_free(CBM_MEM_CLASS_OTHER, generated_props);
             cbm_free(CBM_MEM_CLASS_OTHER, owner_props);
             sqlite3_finalize(stmt);
@@ -835,7 +841,8 @@ int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *projec
         /* Pin the gbuf id to the database id: proxies ARE their rows. */
         cbm_gbuf_set_next_id(gbuf, id);
         int64_t got = cbm_gbuf_upsert_node(gbuf, label, name, qn, fp ? fp : "", start_line,
-                                           end_line, test_props ? test_props : seed_props);
+                                           end_line, variant_props ? variant_props : seed_props);
+        cbm_free(CBM_MEM_CLASS_OTHER, variant_props);
         cbm_free(CBM_MEM_CLASS_OTHER, test_props);
         cbm_free(CBM_MEM_CLASS_OTHER, generated_props);
         cbm_free(CBM_MEM_CLASS_OTHER, owner_props);
