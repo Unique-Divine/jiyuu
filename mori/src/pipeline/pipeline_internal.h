@@ -1857,10 +1857,6 @@ typedef struct {
 
 int cbm_rust_finish_live_noop(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_finish_live_noop_c(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops);
-#endif
-
 typedef struct cbm_source_commit cbm_source_commit_t;
 typedef struct {
     int persist_failed;
@@ -2590,8 +2586,6 @@ int cbm_rust_staged_full_build(cbm_staged_run_t *run, bool frozen,
                                const cbm_staged_full_build_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-int cbm_pipeline_test_staged_full_build_c(cbm_staged_run_t *run, bool frozen,
-                                          const cbm_staged_full_build_ops_t *ops);
 /* Records the fault through fired when it runs. NULL disarms the fault. */
 void cbm_pipeline_test_fail_frozen_registry_once(bool *fired);
 #endif
@@ -2821,12 +2815,6 @@ bool cbm_pipeline_test_replacement_prepare_c(const char *path, cbm_replacement_p
                                              bool quarantine_invalid);
 bool cbm_pipeline_test_replacement_rollback_c(const char *path,
                                               cbm_replacement_prepare_t *prepared);
-/* The C stage file code that src/pipeline/stage_files.rs replaces. Each side
- * keeps its own table of held locks. */
-size_t cbm_pipeline_test_stage_root_length_c(const char *path);
-char *cbm_pipeline_test_stage_create_c(const char *final_path);
-int cbm_pipeline_test_stage_discard_c(const char *stage_path);
-void cbm_pipeline_test_stage_sweep_c(const char *final_path);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 
