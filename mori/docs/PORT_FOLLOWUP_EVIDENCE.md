@@ -47,3 +47,67 @@ closure stacks. [Closure execution #1410](https://github.com/Unique-Divine/jiyuu
   against the pinned C source at `8bdd8fc20327fcfea4d920138fef77a3b00ca1ef`.
   Standalone issue #502 is already closed.
   [PR #1408](https://github.com/Unique-Divine/jiyuu/pull/1408) · [Driver review #1320](https://github.com/Unique-Divine/jiyuu/pull/1320)
+
+## Perl Calls With One and Two Workers
+
+Indexing with two workers drops the Perl `render` and `greet` calls. Rust and
+C drop the same two edges, so this is shared behavior and not a port
+regression. [#1291](https://github.com/Unique-Divine/jiyuu/issues/1291) owns the
+fix. Stark job `j-44243ea1` asked for this comparison.
+
+An earlier session compared 31 files indexed sequentially with 51 files indexed
+by two workers, which changed the corpus and the worker mode together. The runs
+below add the same 51 files indexed sequentially. Each cell applies to both
+implementations.
+
+| Files | `CBM_WORKERS` | Logged Mode | `render` | `greet` | All `CALLS` |
+| --- | --- | --- | --- | --- | --- |
+| 31 | 2 | sequential | 1 | 1 | 120 |
+| 31 | 1 | sequential | 1 | 1 | 120 |
+| 51 | 1 | sequential | 1 | 1 | 120 |
+| 51 | 2 | parallel | 0 | 0 | 118 |
+
+In every row, Rust and C produced the same set of `CALLS` source and target
+pairs. On the 51 files, the sequential and parallel sets differ only by the two
+Perl edges.
+
+- **Rust:** Jiyuu `d62c494b73b48e36646dabf66fe0b8cd5a8740da`, debug build with
+  feature `c-backend`.
+- **C:** the frozen reference at `8bdd8fc20327fcfea4d920138fef77a3b00ca1ef`,
+  binary SHA-256
+  `b49899d315d9958633775ad331870a76d40ff8c8feb8aded00c21a0c9cd859b3`.
+- **31 files:** every path in `tests/fixtures/resolver/expected.tsv`, tree hash
+  `17ee7aa62ba95a4c5f0f271d91d7f2ef750ca576b752ea7fec1bb054b2c7c072`.
+- **51 files:** the same files plus `padding_31.py` to `padding_50.py`, tree hash
+  `524ff199b7ebeb6ea503e934e73672b88830e2ff2e07d27d93fe81e0bce40978`. File
+  `padding_N.py` holds `def padding_N():`, then `pass` indented by four spaces,
+  and ends with a newline.
+
+Test `resolver_occurrences_reach_the_graph` builds both corpora, runs rows 1, 3
+and 4 on both binaries and prints the Perl counts. It fails if Rust and C
+disagree. From `mori/`, after `just grammars`:
+
+```bash
+reference=/absolute/path/to/reference
+python3 scripts/c_reference_cache.py ensure linux-x64 "$reference"
+cd jiyuu-mori
+MORI_C_REFERENCE_BIN="$reference/codebase-memory-mcp" cargo test --locked \
+  --features c-backend --test resolver_acceptance -- --nocapture
+```
+
+Each run above used an empty cache and runtime directory and this command:
+
+```bash
+CBM_WORKERS=1 CBM_PROFILE=1 CBM_LOG_LEVEL=info CBM_CACHE_DIR="$run/cache" \
+  CBM_RUNTIME_DIR="$run/rt" "$binary" cli --quiet index_repository \
+  --repo_path "$corpus" --name test --mode full
+```
+
+`CBM_PROFILE=1` keeps the worker log. The logged mode is the `pipeline.mode` line
+in `$run/cache/logs/.worker-log-*`.
+
+To recompute a tree hash, run this in the corpus directory:
+
+```bash
+find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum
+```
