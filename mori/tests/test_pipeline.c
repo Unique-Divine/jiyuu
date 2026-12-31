@@ -24,11 +24,13 @@
 #include "git/git_context.h"
 #include "foundation/dump_verify.h"
 #include "foundation/sha256.h"
+#include "foundation/str_util.h"
 #include "foundation/compat_fs.h"
 #include "foundation/log.h"
 #include "foundation/win_utf8.h" // cbm_utf8_to_wide (Windows pipeline_test_set_mtime); no-op elsewhere
 #include "discover/userconfig.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
@@ -17700,6 +17702,384 @@ TEST(pipeline_csharp_constructor_needs_visible_type) {
     ASSERT_EQ(count_calls_with(s, project, ".Checks", ".CartTests.Discount.Discount", "cs_ctor"),
               1);
     ASSERT_EQ(count_calls_with(s, project, ".Vendor", ".Widget.Widget", "cs_ctor"), 0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* CALLS edges from `caller_suffix` to `callee_suffix` whose target QN also has
+ * `part` (NULL = any). */
+static int hint_calls_into(cbm_store_t *s, const char *project, const char *caller_suffix,
+                           const char *callee_suffix, const char *part) {
+    cbm_edge_t *edges = NULL;
+    int edge_count = 0;
+    cbm_store_find_edges_by_type(s, project, "CALLS", &edges, &edge_count);
+    int hits = 0;
+    for (int i = 0; i < edge_count; i++) {
+        cbm_node_t src = {0};
+        cbm_node_t tgt = {0};
+        if (cbm_store_find_node_by_id(s, edges[i].source_id, &src) == CBM_STORE_OK &&
+            cbm_store_find_node_by_id(s, edges[i].target_id, &tgt) == CBM_STORE_OK &&
+            cbm_str_ends_with(src.qualified_name, caller_suffix) &&
+            cbm_str_ends_with(tgt.qualified_name, callee_suffix) &&
+            (!part || strstr(tgt.qualified_name, part))) {
+            hits++;
+        }
+        cbm_node_free_fields(&src);
+        cbm_node_free_fields(&tgt);
+    }
+    cbm_store_free_edges(edges, edge_count);
+    return hits;
+}
+
+/* One caller per row. `{T}` is the row's own type name, so rows cannot affect
+ * each other. The type sits in modules alpha and zeta unless `one` is set; then
+ * only zeta has it, and another type has the method too. */
+typedef struct {
+    const char *lang;
+    const char *type;
+    const char *head;  /* imports of the caller */
+    const char *owner; /* the module whose type the call means, or NULL */
+    const char *own;   /* caller's file, when it is one that defines the type */
+    bool one;
+} hint_case_t;
+
+typedef struct {
+    const char *lang;
+    const char *type_path;
+    const char *type_body;
+    const char *call_path;
+    const char *call_body;
+} hint_lang_t;
+
+/* Replace {T} type, {v} variable, {M} module, {N} namespace and {c} caller. */
+static void hint_expand(char *out, size_t size, const char *text, const char *type,
+                        const char *module) {
+    size_t used = 0;
+    out[0] = '\0';
+    for (const char *p = text; *p && used + SKIP_ONE < size; p++) {
+        char piece[CBM_SZ_64] = {*p, '\0'};
+        if (p[0] == '{' && p[1] && p[2] == '}') {
+            const char *value = p[1] == 'M' || p[1] == 'N' ? module : type;
+            snprintf(piece, sizeof(piece), "%s%s", p[1] == 'c' ? "call" : "", value);
+            if (p[1] == 'v') {
+                piece[0] = (char)tolower((unsigned char)piece[0]);
+            } else if (p[1] == 'N') {
+                piece[0] = (char)toupper((unsigned char)piece[0]);
+            }
+            p += 2;
+        }
+        used += (size_t)snprintf(out + used, size - used, "%s", piece);
+    }
+}
+
+static void hint_append(const char *root, const char *path, const char *body, const char *type,
+                        const char *module) {
+    char rel[CBM_SZ_256];
+    char full[CBM_SZ_1K];
+    char text[CBM_SZ_1K];
+    hint_expand(rel, sizeof(rel), path, type, module);
+    hint_expand(text, sizeof(text), body, type, module);
+    snprintf(full, sizeof(full), "%s/%s", root, rel);
+    FILE *f = fopen(full, "ab");
+    if (!f) {
+        write_temp_file(root, rel, "");
+        f = fopen(full, "ab");
+    }
+    if (f) {
+        fputs(text, f);
+        fclose(f);
+    }
+}
+
+TEST(pipeline_parallel_field_hint_picks_visible_owner) {
+    /* #1935: a variable `app` hints type App, and two modules define one. The
+     * wrong type sorts first in every `zeta` row. */
+    static const hint_lang_t langs[] = {
+        {"rs", "src/{M}.rs",
+         "pub struct {T} { n: u8 }\nimpl {T} { pub fn act{T}(&self) -> u8 { self.n } }\n",
+         "src/use{T}.rs", "pub fn {c}() -> u8 { let {v} = crate::pool::take(); {v}.act{T}() }\n"},
+        {"kt", "kt/{M}/{T}.kt", "package shop.{M}\nclass {T} { fun act{T}(): Int = 1 }\n",
+         "kt/use/{T}Use.kt", "fun {c}(): Int { val {v} = take(); return {v}.act{T}() }\n"},
+        {"java", "java/{M}/{T}.java",
+         "package store.{M};\npublic class {T} { public int act{T}() { return 1; } }\n",
+         "java/use/{T}Use.java",
+         "public class {T}Use { public int {c}() { var {v} = Pool.take(); return {v}.act{T}(); } "
+         "}\n"},
+        {"cs", "cs/{M}.cs",
+         "namespace {N} { public class {T} { public int act{T}() { return 1; } } }\n",
+         "cs/{T}Use.cs",
+         "namespace Use{T} { public class {T}Use { public int {c}() { var {v} = Pool.Take(); "
+         "return {v}.act{T}(); } } }\n"},
+        {"sol", "sol/{M}.sol",
+         "contract {T} { function act{T}() public returns (uint) { return 1; } }\n",
+         "sol/{T}Use.sol",
+         "contract {T}Use { {T} {v}; function {c}() public returns (uint) { return "
+         "{v}.act{T}(); } }\n"},
+    };
+    static const hint_case_t cases[] = {
+        {"rs", "Rszeta", "use crate::zeta::{T};\n", "zeta", NULL, false},
+        {"rs", "Rsalpha", "use crate::alpha::{T};\n", "alpha", NULL, false},
+        {"rs", "Rsgroup", "use crate::{zeta::{T}, pool::take};\n", "zeta", NULL, false},
+        {"rs", "Rsglob", "use crate::zeta::*;\n", "zeta", NULL, false},
+        {"rs", "Rsreexport", "pub use crate::zeta::{T};\n", "zeta", NULL, false},
+        {"rs", "Rsmodule", "", "zeta", "src/zeta.rs", false},
+        {"rs", "Rsnone", "", NULL, NULL, false},
+        {"rs", "Rssingle", "", "zeta", NULL, true},
+        {"rs", "Rsvendor", "use vendor::ui::{T};\n", NULL, NULL, false},
+        {"rs", "Rsvendorone", "use vendor::ui::{T};\n", NULL, NULL, true},
+        {"kt", "Ktzeta", "package use\nimport shop.zeta.{T}\n", "zeta", NULL, false},
+        {"kt", "Ktalpha", "package use\nimport shop.alpha.{T}\n", "alpha", NULL, false},
+        {"kt", "Ktnone", "package use\n", NULL, NULL, false},
+        {"kt", "Ktsingle", "package use\n", "zeta", NULL, true},
+        {"java", "Javazeta", "package use;\nimport store.zeta.{T};\n", "zeta", NULL, false},
+        {"java", "Javaalpha", "package use;\nimport store.alpha.{T};\n", "alpha", NULL, false},
+        {"java", "Javanone", "package use;\n", NULL, NULL, false},
+        {"java", "Javasingle", "package use;\n", "zeta", NULL, true},
+        {"cs", "Cszeta", "using Zeta;\n", "zeta", NULL, false},
+        {"cs", "Csalpha", "using Alpha;\n", "alpha", NULL, false},
+        {"cs", "Csmodule", "", "zeta", "cs/zeta.cs", false},
+        {"cs", "Csnone", "", NULL, NULL, false},
+        {"cs", "Cssingle", "", "zeta", NULL, true},
+        {"sol", "Solzeta", "import {{T}} from \"./zeta.sol\";\n", "zeta", NULL, false},
+        {"sol", "Solalpha", "import {{T}} from \"./alpha.sol\";\n", "alpha", NULL, false},
+        {"sol", "Solnone", "", NULL, NULL, false},
+        {"sol", "Solsingle", "", "zeta", NULL, true},
+        {"sol", "Solmodule", "", "zeta", "sol/zeta.sol", false},
+    };
+    enum { LANGS = sizeof(langs) / sizeof(langs[0]), CASES = sizeof(cases) / sizeof(cases[0]) };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_fth_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    write_temp_file(tmp, "Cargo.toml", "[package]\nname = \"hint\"\nversion = \"0.1.0\"\n");
+    write_temp_file(tmp, "src/pool.rs", "pub fn take<T>() -> T { unimplemented!() }\n");
+    write_temp_file(tmp, "src/lib.rs",
+                    "pub mod alpha;\npub mod omega;\npub mod pool;\npub mod zeta;\n"
+                    "#[path = \"mounted/gate.rs\"]\npub mod gate;\n"
+                    "#[path = \"mounted/hinge_impl.rs\"]\npub mod hinge;\n"
+                    "pub mod first;\npub mod usemount;\npub mod nest;\npub mod usenest;\npub mod "
+                    "rack;\npub mod kit;\n");
+    const hint_lang_t *of_case[CASES] = {NULL};
+    for (int i = 0; i < CASES; i++) {
+        const hint_case_t *c = &cases[i];
+        for (int l = 0; l < LANGS; l++) {
+            if (strcmp(langs[l].lang, c->lang) == 0) {
+                of_case[i] = &langs[l];
+            }
+        }
+        const hint_lang_t *lang = of_case[i];
+        ASSERT_NOT_NULL(lang);
+        hint_append(tmp, lang->type_path, lang->type_body, c->type, "zeta");
+        if (!c->one) {
+            hint_append(tmp, lang->type_path, lang->type_body, c->type, "alpha");
+        } else {
+            /* Another type with the same method gives the hint a choice. */
+            char other[CBM_SZ_1K];
+            char *t;
+            snprintf(other, sizeof(other), "%s", lang->type_body);
+            while ((t = strstr(other, "{T} {")) != NULL) {
+                memcpy(t, "Oth", sizeof("Oth") - SKIP_ONE);
+            }
+            hint_append(tmp, lang->type_path, other, c->type, "omega");
+        }
+        const char *caller = c->own ? c->own : lang->call_path;
+        hint_append(tmp, caller, c->head, c->type, "");
+        hint_append(tmp, caller, lang->call_body, c->type, "");
+    }
+    /* A class and its interface are one choice: the class. So are the parts of a
+     * partial class. */
+    write_temp_file(tmp, "cs/Depot.cs",
+                    "namespace Data {\n"
+                    "    public interface IDepot { int Fetch(); }\n"
+                    "    public class Depot : IDepot { public int Fetch() { return 1; } }\n"
+                    "    public interface IRadar { int Sweep(); }\n"
+                    "    public partial class Crate { public int Pack() { return 1; } }\n"
+                    "}\n");
+    write_temp_file(tmp, "cs/Crate.Sized.cs",
+                    "namespace Data {\n"
+                    "    public partial class Crate { public int Pack(int n) { return n; } }\n"
+                    "}\n");
+    write_temp_file(tmp, "cs/Other.cs",
+                    "namespace Misc { public class Other {\n"
+                    "    public int Fetch() { return 3; }\n"
+                    "    public int Sweep() { return 3; }\n"
+                    "    public int Pack() { return 3; }\n"
+                    "} }\n");
+    write_temp_file(tmp, "cs/PairUse.cs",
+                    "namespace App { public class PairUse {\n"
+                    "    public void callPair() { var depot = Pool.Take(); depot.Fetch(); }\n"
+                    "    public void callIface() { var radar = Pool.Take(); radar.Sweep(); }\n"
+                    "    public void callPart() { var crate = Pool.Take(); crate.Pack(); }\n"
+                    "} }\n");
+    /* A multiplatform Kotlin class is one type in each of its source sets. A
+     * second package with the same class makes it two, unless the caller is in
+     * one of the packages or imports it. */
+    static const char *const sets[][2] = {
+        {"mp/common/Tank.kt", "package mill\nexpect class Tank { fun drain(): Int\n"
+                              "    fun drain(n: Int): Int }\n"},
+        {"mp/jvm/Tank.kt", "package mill\nactual class Tank { actual fun drain(): Int = 1\n"
+                           "    actual fun drain(n: Int): Int = n }\n"},
+        {"mp/native/Tank.kt", "package mill\nactual class Tank { actual fun drain(): Int = 2\n"
+                              "    actual fun drain(n: Int): Int = n }\n"},
+        {"mp/farm/Tank.kt", "package farm\nclass Tank { fun drain(): Int = 3 }\n"},
+        {"mp/js/Tank.kt", "package mill\nfun drain(): Int = 5\n"},
+        {"mp/farm/Pump.kt", "package farm\nclass Pump { fun drain(): Int = 4 }\n"},
+        {"mp/a/Own.kt", "package mill\nfun tankOwn(): Int { val tank = take(); "
+                        "return tank.drain() }\n"},
+        {"mp/a/Named.kt", "package use\nimport mill.Tank\nfun tankNamed(): Int { "
+                          "val tank = take(); return tank.drain() }\n"},
+        {"mp/a/Star.kt", "package use\nimport mill.*\nfun tankStar(): Int { "
+                         "val tank = take(); return tank.drain() }\n"},
+        {"mp/a/Over.kt", "package farm\nimport mill.Tank\nfun tankOver(): Int { "
+                         "val tank = take(); return tank.drain() }\n"},
+        {"mp/a/None.kt", "package use\nfun tankNone(): Int { val tank = take(); "
+                         "return tank.drain() }\n"},
+        /* Two Rust modules that `#[path]` mounts, and a wrong type before each. */
+        {"src/first.rs",
+         "pub struct Latch { n: u8 }\nimpl Latch { pub fn click(&self) -> u8 { 1 } }\n"
+         "pub struct Knob { n: u8 }\nimpl Knob { pub fn swing(&self) -> u8 { 1 } }\n"},
+        {"src/mounted/gate.rs",
+         "pub struct Latch { n: u8 }\nimpl Latch { pub fn click(&self) -> u8 { 2 } }\n"},
+        {"src/mounted/hinge_impl.rs",
+         "pub struct Pin { n: u8 }\nimpl Pin { pub fn swing(&self) -> u8 { 2 } }\n"},
+        {"src/usemount.rs",
+         "use crate::gate::Latch;\nuse crate::hinge::Pin;\n"
+         "pub fn mount_latch() -> u8 { let latch = crate::pool::take(); latch.click() }\n"
+         "pub fn mount_pin() -> u8 { let pin = crate::pool::take(); pin.swing() }\n"},
+        /* A type in an inline module, and types of the same names in another crate. */
+        {"src/nest.rs", "pub mod inner { pub struct Bolt { n: u8 } impl Bolt { pub fn slide(&self) "
+                        "-> u8 { 2 } } }\n"},
+        {"src/usenest.rs",
+         "use crate::nest::inner::Bolt;\nuse crate::gone::Clasp;\n"
+         "use crate::gone::BorrowedWedge as Wedge;\n"
+         "pub fn renamed_wedge() -> u8 { let wedge = crate::pool::take(); wedge.drive() }\n"
+         "pub fn nest_bolt() -> u8 { let bolt = crate::pool::take(); bolt.slide() }\n"
+         "pub fn gone_clasp() -> u8 { let clasp = crate::pool::take(); clasp.slide() }\n"},
+        /* `crate` in an integration test or in a binary is not the library. The path
+         * can name a module of both, or one that no file has. */
+        {"src/kit.rs",
+         "pub struct Wedge { n: u8 }\nimpl Wedge { pub fn drive(&self) -> u8 { 1 } }\n"
+         "pub struct Mallet { n: u8 }\nimpl Mallet { pub fn knock(&self) -> u8 { 1 } }\n"},
+        {"tests/kit/mod.rs",
+         "pub struct Wedge { n: u8 }\nimpl Wedge { pub fn drive(&self) -> u8 { 2 } }\n"},
+        {"tests/it.rs", "mod kit;\nuse crate::kit::Wedge;\nuse crate::fake::Mallet;\n"
+                        "pub fn it_wedge() -> u8 { let wedge = take(); wedge.drive() }\n"
+                        "pub fn it_mallet() -> u8 { let mallet = take(); mallet.knock() }\n"},
+        {"src/main.rs", "use crate::fake::Mallet;\n"
+                        "pub fn bin_mallet() -> u8 { let mallet = take(); mallet.knock() }\n"},
+        /* In crate dep, `crate` is dep, by its own Cargo.toml. */
+        {"dep/src/far.rs", "use crate::mounted::Bolt;\n"
+                           "pub fn dep_bolt() -> u8 { let bolt = take(); bolt.slide() }\n"},
+        {"dep/Cargo.toml", "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n"},
+        /* `prelude` re-exports a type of crate dep; the crate has another one. */
+        {"src/prelude.rs", "pub use dep::Strut;\n"},
+        {"src/other.rs",
+         "pub struct Strut { n: u8 }\nimpl Strut { pub fn brace(&self) -> u8 { 1 } }\n"},
+        {"src/useprelude.rs",
+         "use crate::prelude::Strut;\n"
+         "pub fn prelude_strut() -> u8 { let strut = crate::pool::take(); strut.brace() }\n"},
+        {"dep/src/strut.rs",
+         "pub struct Strut { n: u8 }\nimpl Strut { pub fn brace(&self) -> u8 { 2 } }\n"},
+        {"dep/src/lib.rs",
+         "mod strut;\npub use strut::Strut;\n"
+         "pub struct Bolt { n: u8 }\nimpl Bolt { pub fn slide(&self) -> u8 { 1 } }\n"
+         "pub struct Clasp { n: u8 }\nimpl Clasp { pub fn slide(&self) -> u8 { 1 } }\n"
+         "pub struct Pin { n: u8 }\nimpl Pin { pub fn swing(&self) -> u8 { 1 } }\n"},
+        /* `super` in rack/child.rs is rack/mod.rs, not the rack.rs beside the folder. */
+        {"src/rack.rs",
+         "pub struct Tray { n: u8 }\nimpl Tray { pub fn lift(&self) -> u8 { 1 } }\n"},
+        {"src/rack/mod.rs",
+         "mod child;\npub struct Tray { n: u8 }\nimpl Tray { pub fn tilt(&self) -> u8 { 2 } }\n"
+         "pub struct Shim { n: u8 }\nimpl Shim { pub fn tilt(&self) -> u8 { 2 } }\n"},
+        {"src/rack/child.rs",
+         "use super::Tray;\n"
+         "pub fn super_tray() -> u8 { let tray = crate::pool::take(); tray.tilt() }\n"},
+        {"jv/one/Cask.java", "package cellar;\npublic class Cask { public int tap() { return 1; }\n"
+                             "    public int tap(int n) { return n; } }\n"},
+        {"jv/two/Cask.java",
+         "package attic;\npublic class Cask { public int tap() { return 2; } }\n"},
+        {"jv/three/CaskOwn.java", "package cellar;\npublic class CaskOwn { public int caskOwn() { "
+                                  "var cask = Pool.take(); return cask.tap(); } }\n"},
+        {"jv/three/CaskStar.java", "package use;\nimport cellar.*;\npublic class CaskStar { "
+                                   "public int caskStar() { var cask = Pool.take(); "
+                                   "return cask.tap(); } }\n"},
+        {"jv/three/CaskNone.java", "package use;\npublic class CaskNone { public int caskNone() { "
+                                   "var cask = Pool.take(); return cask.tap(); } }\n"},
+    };
+    for (size_t i = 0; i < sizeof(sets) / sizeof(sets[0]); i++) {
+        write_temp_file(tmp, sets[i][0], sets[i][1]);
+    }
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[64];
+        snprintf(name, sizeof(name), "pad/p%d.py", i);
+        snprintf(body, sizeof(body), "def pad%d():\n    return %d\n", i, i);
+        write_temp_file(tmp, name, body);
+    }
+
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/fth.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *project = cbm_pipeline_project_name(p);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+
+    int wrong = 0;
+    for (int i = 0; i < CASES; i++) {
+        const hint_case_t *c = &cases[i];
+        char caller[CBM_SZ_64];
+        char method[CBM_SZ_64];
+        snprintf(caller, sizeof(caller), ".call%s", c->type);
+        snprintf(method, sizeof(method), ".act%s", c->type);
+        bool right;
+        if (c->owner) {
+            char owner[CBM_SZ_64];
+            snprintf(owner, sizeof(owner), ".%s.", c->owner);
+            right = hint_calls_into(s, project, caller, method, owner) == 1 &&
+                    hint_calls_into(s, project, caller, method, NULL) == 1;
+        } else {
+            right = count_calls_with(s, project, caller, method, "field_type_hint") == 0;
+        }
+        if (!right) {
+            printf("  field hint case %s: wrong target\n", c->type);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(count_calls_with(s, project, ".callPair", ".Depot.Fetch", "field_type_hint"), 1);
+    ASSERT_EQ(count_calls_with(s, project, ".callIface", ".IRadar.Sweep", "field_type_hint"), 1);
+    ASSERT_EQ(count_calls_with(s, project, ".callPart", ".Crate.Pack", "field_type_hint"), 1);
+    static const char *const same_package[][2] = {
+        {".tankOwn", ".mp.common.Tank."},    {".tankNamed", ".mp.common.Tank."},
+        {".tankStar", ".mp.common.Tank."},   {".tankOver", ".mp.common.Tank."},
+        {".mount_latch", ".gate.Latch."},    {".mount_pin", ".hinge_impl.Pin."},
+        {".nest_bolt", ".src.nest.Bolt."},   {".super_tray", ".rack.mod.Tray."},
+        {".dep_bolt", ".dep.src.lib.Bolt."}, {".caskOwn", ".jv.one.Cask."},
+        {".caskStar", ".jv.one.Cask."},
+    };
+    for (size_t i = 0; i < sizeof(same_package) / sizeof(same_package[0]); i++) {
+        if (hint_calls_into(s, project, same_package[i][0], "", same_package[i][1]) != 1) {
+            printf("  field hint caller %s: wrong target\n", same_package[i][0]);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(count_calls_with(s, project, ".tankNone", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".caskNone", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".gone_clasp", "", "field_type_hint"), 0);
+    ASSERT_EQ(
+        count_calls_with(s, project, ".prelude_strut", ".other.Strut.brace", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".renamed_wedge", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".it_mallet", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".bin_mallet", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".it_wedge", ".src.kit.Wedge.drive", "field_type_hint"),
+              0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
@@ -41826,6 +42206,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
+    RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file_parallel);
