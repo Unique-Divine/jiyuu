@@ -2806,6 +2806,11 @@ static bool py_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRe
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+/* Rust steps over an array of these rows. A new field also needs a line in
+ * CrossDefinition of python_registry_text.rs. */
+_Static_assert(sizeof(CBMLSPDef) == 21 * sizeof(void *) || sizeof(void *) != 8,
+               "CBMLSPDef differs from CrossDefinition in python_registry_text.rs");
+
 bool cbm_py_lsp_test_register_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                    int def_count) {
     return py_register_lsp_defs(arena, NULL, reg, defs, def_count, NULL);

@@ -296,6 +296,12 @@ typedef struct {
     /* Call matching: defaulted parameters, indexed in declaration order. */
     uint64_t param_default_mask;
     uint8_t selector_param_count;
+    /* Kotlin only: how other files can reach the declaration, and how many
+     * arguments a function takes. max_args is -1 with a `vararg`. */
+    bool is_private;
+    bool is_nested; /* not at the top level of the file */
+    int16_t min_args;
+    int16_t max_args;
     const char *call_selector;
     /* C# only: declared namespace of a TOP-LEVEL type, "" for the global
      * namespace (proven only by a clean parse), NULL for nested types, an
