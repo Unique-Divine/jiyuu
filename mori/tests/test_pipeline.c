@@ -13927,7 +13927,7 @@ static imported_generation_t import_artifact_generation(const char *repo_path,
                                                         const char *import_path,
                                                         const char *project) {
     imported_generation_t result = {
-        .rc = cbm_artifact_import(repo_path, import_path),
+        .rc = cbm_artifact_import(repo_path, import_path, NULL),
         .before_nodes = -1,
         .after_nodes = -1,
     };
@@ -14034,7 +14034,7 @@ TEST(pipeline_existing_artifact_refreshes_after_default_forced_full_reindex) {
         cbm_store_close(live_store);
     }
 
-    int import_rc = cbm_artifact_import(tmp, imported_path);
+    int import_rc = cbm_artifact_import(tmp, imported_path, NULL);
     int artifact_before = -1;
     int artifact_after = -1;
     cbm_store_t *artifact_store = import_rc == 0 ? cbm_store_open_path(imported_path) : NULL;
@@ -15738,6 +15738,267 @@ TEST(pipeline_delta_loads_match_c) {
         ASSERT_EQ(stored[0][1], c != 2);
         ASSERT_FALSE(stored[0][2]);
     }
+    PASS();
+}
+
+typedef struct {
+    int fault; /* the step that fails, or -1 */
+    int files[3];
+    char trace[16];
+    int count;
+} related_trace_t;
+
+static void related_note(related_trace_t *trace, char what) {
+    if (trace->count < (int)sizeof(trace->trace) - 1) {
+        trace->trace[trace->count++] = what;
+    }
+}
+
+static int related_defines(void *data, int file) {
+    related_trace_t *trace = data;
+    related_note(trace, (char)('0' + file));
+    return trace->files[file];
+}
+
+static int related_step(void *data, cbm_related_step_t step) {
+    related_trace_t *trace = data;
+    related_note(trace, "LRTSEOWD"[step]);
+    return trace->fault == (int)step ? 7 : 0;
+}
+
+typedef struct {
+    const char *const *files;
+    int room; /* folders to accept before one fails */
+    char folders[256];
+} folder_trace_t;
+
+static const char *folder_file(void *data, int file) {
+    return ((folder_trace_t *)data)->files[file];
+}
+
+static bool folder_gone(void *data, const char *path, size_t len) {
+    folder_trace_t *trace = data;
+    size_t used = strlen(trace->folders);
+    snprintf(trace->folders + used, sizeof(trace->folders) - used, "%.*s|", (int)len, path);
+    return trace->room-- > 0;
+}
+
+TEST(pipeline_emptied_folders_match_c) {
+    static const cbm_folder_ops_t ops = {.file = folder_file, .folder = folder_gone};
+    /* Every subset is once deleted and once kept. */
+    static const char *const paths[] = {"a/b/c.py", "a/b/d/e.py",       "a/x.py", "ab/c.py",
+                                        "top.py",   "caf\xc3\xa9/f.py", "a//g.py"};
+    enum { PATHS = sizeof(paths) / sizeof(paths[0]) };
+    int found = 0;
+    for (int set = 0; set < (1 << (2 * PATHS)); set++) {
+        const char *deleted[PATHS];
+        const char *files[PATHS];
+        int nd = 0;
+        int nf = 0;
+        for (int p = 0; p < PATHS; p++) {
+            if (set >> p & 1) {
+                deleted[nd++] = paths[p];
+            }
+            if (set >> (PATHS + p) & 1) {
+                files[nf++] = paths[p];
+            }
+        }
+        for (int room = 1; room <= PATHS + 1; room += PATHS) {
+            folder_trace_t trace[2] = {{files, room, ""}, {files, room, ""}};
+            bool ok = cbm_rust_emptied_folders(&trace[0], &ops, deleted, nd, nf);
+            ASSERT_EQ(ok, cbm_pipeline_test_emptied_folders_c(&trace[1], &ops, deleted, nd, nf));
+            ASSERT_STR_EQ(trace[0].folders, trace[1].folders);
+            found += trace[0].folders[0] != '\0';
+        }
+    }
+    ASSERT_GT(found, 0);
+    PASS();
+}
+
+/* Every combination of the inputs, with each step failing once. */
+TEST(pipeline_related_steps_match_c) {
+    static const cbm_related_ops_t ops = {.defines = related_defines, .step = related_step};
+    static const int files[][3] = {{0, 0, 0}, {0, 1, 0}, {0, -1, 1}, {1, 0, 0}};
+    int whole_runs = 0;
+    int document_runs = 0;
+    for (size_t f = 0; f < sizeof(files) / sizeof(files[0]); f++) {
+        for (int purged = -1; purged <= 1; purged++) {
+            for (int changed = 0; changed <= 3; changed++) {
+                for (int fast = 0; fast < 2; fast++) {
+                    for (int fault = -1; fault <= CBM_RELATED_DOCUMENTS; fault++) {
+                        related_trace_t trace[2];
+                        bool whole[2];
+                        int rc[2];
+                        for (int side = 0; side < 2; side++) {
+                            trace[side] = (related_trace_t){.fault = fault};
+                            memcpy(trace[side].files, files[f], sizeof(files[f]));
+                            rc[side] = side == 0
+                                           ? cbm_rust_related_steps(&trace[0], &ops, purged,
+                                                                    changed, fast, &whole[0])
+                                           : cbm_pipeline_test_related_steps_c(
+                                                 &trace[1], &ops, purged, changed, fast, &whole[1]);
+                        }
+                        ASSERT_STR_EQ(trace[0].trace, trace[1].trace);
+                        ASSERT_EQ(rc[0], rc[1]);
+                        ASSERT_EQ(whole[0], whole[1]);
+                        whole_runs += strstr(trace[0].trace, "LRTSEOW") != NULL;
+                        document_runs += strstr(trace[0].trace, "LRD") != NULL;
+                    }
+                }
+            }
+        }
+    }
+    ASSERT_GT(whole_runs, 0);
+    ASSERT_GT(document_runs, 0);
+    PASS();
+}
+
+/* Every path, once changed and once deleted, with a readable index, without
+ * its edges, without its nodes and without GraphQL files. */
+TEST(pipeline_repair_refusals_match_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Resource','web','shop.web','held.yaml','{}'),"
+        " (2,'shop','Resource','db','shop.db','compose.yaml','{\"ecosystem\":\"compose\"}'),"
+        " (3,'shop','Function','t','shop.t','site.yml','{\"source\":\"ansible\"}'),"
+        " (4,'shop','File','prod','shop.prod','prod.txt','{}'),"
+        " (5,'shop','File','test','shop.test','test.txt','{}'),"
+        " (6,'shop','File','plain','shop.plain','plain.txt','{}'),"
+        " (7,'far','Resource','x','far.x','plain.txt','{}'),"
+        " (8,'shop','Resource','n','shop.n','null.yaml',NULL),"
+        " (9,'shop','Class','U','shop.U','api/user.graphql','{}'),"
+        " (10,'shop','Module','s','shop.s','api/root.graphql',"
+        "'{\"graphql_schema_query\":\"Q\"}'),"
+        " (11,'shop','Module','o','shop.o','web/ops.graphql','{}'),"
+        " (12,'shop','Method','User','shop.api.queryResolver.User','api/user.go','{}'),"
+        " (13,'shop','Method','Get','shop.api.cache.Get','api/cache.go','{}'),"
+        " (14,'shop','Method','Any','shop.api.x.Any','api/a.resolvers.go','{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,4,'IMPORTS','{\"local_name\":\"valuesFile\"}'),"
+        " ('shop',1,5,'IMPORTS','{\"local_name\":\"values\"}'),"
+        " ('shop',1,6,'IMPORTS','{\"local_name\":\"valuesOther\"}'),"
+        " ('shop',2,6,'CALLS','{\"local_name\":\"values\"}');";
+    static const char *const broken[] = {"", "DROP TABLE edges;", "DROP TABLE nodes;",
+                                         "DELETE FROM nodes WHERE file_path LIKE '%.graphql';"};
+    static const char *const files[][2] = {
+        {"chart/Chart.yaml", "name: c\n"},
+        {"chart/values.yaml", "a: 1\n"},
+        {"chart/templates/deep/x.txt", "x\n"},
+        {"chart/sub/Chart.yml", "name: s\n"},
+        {"chart/sub/values-prod.yaml", "a: 1\n"},
+        {"chart/templates/own/Chart.yaml", "name: o\n"},
+        {"chart/templates/own/x.txt", "x\n"},
+        {"werf/werf.yaml", "project: w\n"},
+        {"werf/.helm/templates/x.txt", "x\n"},
+        {"stack/docker-compose.yml", "services: {}\n"},
+        {"stack/.env", "A=1\n"},
+        {"lone/.env", "A=1\n"},
+        {"lone/skaffold.yaml", "a: 1\n"},
+        {"k/kustomization.yaml", "resources: []\n"},
+        {"k/Kustomization", "resources: []\n"},
+        {"m/manifest.yaml", "apiVersion: v1\nkind: Service\n"},
+        {"m/manifest.txt", "apiVersion: v1\nkind: Service\n"},
+        {"m/plain.yml", "a: 1\n"},
+        {"m/tasks.yml", "- name: t\n  command: x\n"},
+        {"m/empty.yaml", ""},
+        {"caf\xc3\xa9/manifest.yml", "apiVersion: v1\n"},
+        {"roles/web/defaults/main.yml", "a: 1\n"},
+        {"x/roles/web/vars/main.yaml", "a: 1\n"},
+        {"myroles/web/vars/main.yml", "a: 1\n"},
+        {"roles/vars/main.yml", "a: 1\n"},
+        {"a/main.tf", ""},
+        {"a/x.tofu", ""},
+        {"a/x.tfvars", ""},
+        {"a/x.hcl", ""},
+        {"a.tf/x.py", ""},
+        {"held.yaml", "a: 1\n"},
+        {"compose.yaml", "a: 1\n"},
+        {"site.yml", "a: 1\n"},
+        {"prod.txt", ""},
+        {"test.txt", ""},
+        {"plain.txt", ""},
+        {"null.yaml", "a: 1\n"},
+        {"api/user.graphql", "type User { id: ID }\n"},
+        {"api/root.graphql", "schema { query: Q }\n"},
+        {"api/new.graphql", "type New { id: ID }\n"},
+        {"web/ops.graphql", "query Q { user { id } }\n"},
+        {"api/user.go", "package api\n"},
+        {"api/cache.go", "package api\n\nfunc (c *cache) Get() {}\n"},
+        {"api/more.go", "package api\n\nfunc (r *moreResolver) Get() {}\n"},
+        {"api/plain.go", "package api\n\nfunc Get() {}\n"},
+        {"api/a.resolvers.go", "package api\n"},
+        {"off/gqlgen.yml", "resolver: [\n"},
+        /* Gone between the scan and the repair. */
+        {"gone.yaml", NULL},
+        {"api/gone.go", NULL},
+        {"api/gone.graphql", NULL},
+        {"gone/gqlgen.yml", NULL},
+        {"mark/resolver.go", "package mark\n\nfunc (c *cache) Get() {}\n"},
+        {"mark/empty.resolvers.go", "package mark\n"},
+        {"gen/x.go", "package gen\n\nfunc (r *xResolver) Get() {}\n"},
+        {"web/x.go", "package web\n\nfunc (r *xResolver) Get() {}\n"},
+        {"gqlgen.yml", "schema:\n  - api/*.graphql\nresolver:\n  layout: follow-schema\n"
+                       "  dir: gen\n  package: gen\n"},
+    };
+    enum {
+        FILES = sizeof(files) / sizeof(files[0]),
+        NEW = 5, /* the last files, from mark/ on, are on disk only */
+    };
+    static const char *const reasons[] = {
+        "k8s_bundle_input_changed", "helm_chart_changed",        "helm_values_changed",
+        "helm_template_changed",    "compose_env_changed",       "helm_release_values_changed",
+        "k8s_lookup_failed",        "k8s_manifest_changed",      "graphql_store_error",
+        "graphql_schema_changed",   "graphql_config_changed",    "graphql_resolver_changed",
+        "terraform_input_changed",  "ansible_role_vars_changed", "ansible_lookup_failed",
+        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent"};
+    enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    for (int i = 0; i < FILES; i++) {
+        if (files[i][1]) {
+            ASSERT_EQ(th_write_file(TH_PATH(repo, files[i][0]), files[i][1]), 0);
+        }
+    }
+    cbm_file_hash_t stored[FILES] = {0};
+    cbm_file_info_t on_disk[FILES] = {0};
+    for (int i = 0; i < FILES; i++) {
+        stored[i].rel_path = files[i][0];
+        on_disk[i].rel_path = (char *)files[i][0];
+    }
+    int refused[REASONS] = {0};
+    int accepted = 0;
+    for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
+        cbm_store_t *store = cbm_store_open_memory();
+        ASSERT_NOT_NULL(store);
+        ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+        ASSERT_EQ(cbm_store_exec(store, broken[b]), CBM_STORE_OK);
+        for (int rule = 0; rule < CBM_TEST_REFUSALS; rule++) {
+            for (int i = 0; i < FILES; i++) {
+                for (int changed = 0; changed <= 2; changed++) {
+                    char *paths[] = {(char *)"plain.py", (char *)files[i][0]};
+                    const char *reason[2];
+                    for (int rust = 0; rust < 2; rust++) {
+                        reason[rust] = cbm_pipeline_test_refuse(
+                            rust, (cbm_test_refusal_t)rule, store, "shop", repo, paths, changed,
+                            2 - changed, stored, FILES - NEW, on_disk, FILES);
+                    }
+                    ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
+                    for (int r = 0; r < REASONS && reason[0]; r++) {
+                        refused[r] += strcmp(reason[0], reasons[r]) == 0;
+                    }
+                    accepted += reason[0] == NULL;
+                }
+            }
+        }
+        cbm_store_close(store);
+    }
+    for (int r = 0; r < REASONS; r++) {
+        ASSERT_GT(refused[r], 0); /* every reason came up */
+    }
+    ASSERT_GT(accepted, 0);
+    th_rmtree(repo);
     PASS();
 }
 
@@ -18424,6 +18685,146 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     cbm_store_close(s);
     cbm_pipeline_free(p);
     th_rmtree(tmp);
+    PASS();
+}
+
+/* #1955: `#[path]` says which file a module is, whatever other files are called. */
+TEST(pipeline_rust_hint_follows_module_paths) {
+    static const char *const files[][2] = {
+        {"Cargo.toml", "[package]\nname = \"mounts\"\nversion = \"0.1.0\"\n"},
+        {"src/lib.rs",
+         "#[path = \"far/real_req.rs\"]\nmod req;\nmod app;\nmod hall;\nmod hub;\nmod rt;\nmod "
+         "kinds;\nmod rival;\nmod mail;\nmod net;\nmod pool;\n"
+         "mod returns;\nmod ship;\nmod uses;\n"},
+        {"src/pool.rs", "pub fn take<T>() -> T { unimplemented!() }\n"},
+        {"src/far/real_req.rs", "pub struct Args;\nimpl Args { pub fn pack(&self) {} }\n"},
+        {"src/far/next_req.rs", "pub struct Args;\nimpl Args { pub fn pack(&self) {} }\n"},
+        {"src/mail/mod.rs", "mod req;\n"},
+        {"src/mail/req.rs", "pub struct Args;\nimpl Args { pub fn pack(&self) {} }\n"},
+        /* A module mounted inside a mounted module. */
+        {"src/ship.rs", "#[path = \"ship_parcel_log.rs\"]\npub mod parcel_log;\n"},
+        {"src/ship_parcel_log.rs",
+         "#[path = \"ship_parcel_log_write.rs\"]\npub(crate) mod writer;\n"},
+        {"src/ship_parcel_log_write.rs", "pub struct Log;\nimpl Log { pub fn finish(&self) {} }\n"},
+        {"src/returns.rs", "pub struct Log;\nimpl Log { pub fn finish(&self) {} }\n"},
+        /* A mounted module beside a file with the joined name. */
+        {"src/net/mod.rs", "#[path = \"imp/live.rs\"]\npub mod coil;\nmod net_coil;\nmod wire;\n"},
+        {"src/net/imp/live.rs", "pub struct Coil;\nimpl Coil { pub fn wind(&self) {} }\n"},
+        {"src/net/net_coil.rs", "pub struct Coil;\nimpl Coil { pub fn wind(&self) {} }\n"},
+        {"src/net/wire.rs", "use super::coil::Coil;\n"
+                            "pub fn run_coil() { let coil = crate::pool::take(); coil.wind() }\n"},
+        /* An alias in another file stands for the type. */
+        {"src/app/mod.rs", "mod next;\nmod server;\nmod state;\nmod watch;\n"},
+        {"src/app/server.rs", "use super::state;\npub type State = state::State<u8>;\n"},
+        {"src/app/state.rs",
+         "pub struct State<T>(T);\nimpl<T> State<T> { pub fn tick(&self) {} }\n"},
+        {"src/app/next.rs",
+         "pub struct State<T>(T);\nimpl<T> State<T> { pub fn tick(&self) {} }\n"},
+        {"src/app/watch.rs",
+         "use super::server::State;\n"
+         "pub fn run_state() { let state = crate::pool::take(); state.tick() }\n"},
+        /* An inline module, and a mounted one that only re-exports. */
+        {"src/kinds.rs", "pub mod inner { pub struct Lamp;\n"
+                         "impl Lamp { pub fn glow(&self) {} } }\n"
+                         "#[path = \"kinds_front.rs\"]\npub mod front;\nmod tool;\n"},
+        {"src/kinds_front.rs", "pub use super::tool::Drill;\n"},
+        {"src/kinds/tool.rs", "pub struct Drill;\nimpl Drill { pub fn spin(&self) {} }\n"},
+        /* A re-export of a child, with the `impl` in another file. */
+        {"src/hub/mod.rs", "mod handle;\npub(crate) use handle::Grip;\nmod worker;\n"},
+        {"src/hub/handle.rs", "pub struct Grip;\n"},
+        {"src/hub/worker.rs", "use crate::hub::Grip;\nimpl Grip { pub fn hold(&self) {} }\n"},
+        /* One in a macro cannot be followed, but the name is unique. */
+        {"src/rt/mod.rs", "mod reel;\ncfg_rt! { pub(crate) use reel::Spool; }\n"},
+        {"src/rt/reel.rs", "pub struct Spool;\nimpl Spool { pub fn roll(&self) {} }\n"},
+        {"src/rival.rs", "pub struct Lamp;\nimpl Lamp { pub fn glow(&self) {} }\n"
+                         "pub struct Drill;\nimpl Drill { pub fn spin(&self) {} }\n"
+                         "pub struct Grip;\nimpl Grip { pub fn hold(&self) {} }\n"
+                         "pub struct Other;\nimpl Other { pub fn roll(&self) {} }\n"},
+        {"src/hall.rs", "use crate::hub::Grip;\nuse crate::kinds::front::Drill;\n"
+                        "use crate::kinds::inner::Lamp;\nuse crate::rt::Spool;\n"
+                        "pub fn run_lamp() { let lamp = crate::pool::take(); lamp.glow() }\n"
+                        "pub fn run_drill() { let drill = crate::pool::take(); drill.spin() }\n"
+                        "pub fn run_grip() { let grip = crate::pool::take(); grip.hold() }\n"
+                        "pub fn run_spool() { let spool = crate::pool::take(); spool.roll() }\n"},
+        {"src/uses.rs", "use crate::req::Args;\nuse crate::ship::parcel_log::writer::Log;\n"
+                        "pub fn run_args() { let args = crate::pool::take(); args.pack() }\n"
+                        "pub fn run_log() { let log = crate::pool::take(); log.finish() }\n"},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_mounts_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[96];
+        snprintf(name, sizeof(name), "pad/filler%d.rs", i);
+        snprintf(body, sizeof(body), "pub fn filler%d() -> u32 { %d }\n", i, i);
+        write_temp_file(tmp, name, body);
+    }
+    char db[512];
+    snprintf(db, sizeof(db), "%s/mounts.db", tmp);
+    int wrong = 0;
+    for (int run = 0; run < 5; run++) {
+        if (run == 1) {
+            char lib[CBM_SZ_512];
+            snprintf(lib, sizeof(lib), "%s", files[1][1]);
+            memcpy(strstr(lib, "real_req"), "next_req", strlen("next_req"));
+            write_temp_file(tmp, "src/lib.rs", lib);
+        }
+        if (run == 2) {
+            write_temp_file(tmp, "src/app/server.rs",
+                            "use super::next as state;\npub type State = state::State<u8>;\n");
+        }
+        if (run == 3) {
+            /* A second crate root with another file for `crate::req`. */
+            write_temp_file(tmp, "src/main.rs", "#[path = \"far/real_req.rs\"]\nmod req;\n");
+        } else if (run == 4) {
+            char root[512];
+            snprintf(root, sizeof(root), "%s/src/main.rs", tmp);
+            ASSERT_EQ(remove(root), 0);
+        }
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        const char *reason = NULL;
+        const char *route = cbm_pipeline_route(p, &reason);
+        if (run > 0 &&
+            (strcmp(route, "full") != 0 || !reason ||
+             strcmp(reason, run < 3 ? "doc_scope_changed" : "rust_module_path_changed") != 0)) {
+            printf("  run %d: %s, %s\n", run, route, reason ? reason : "-");
+            wrong++;
+        }
+        const char *project = cbm_pipeline_project_name(p);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *const want[][3] = {
+            {".run_args", run ? ".next_req.Args.pack" : ".real_req.Args.pack", ".pack"},
+            {".run_log", ".ship_parcel_log_write.Log.finish", ".finish"},
+            {".run_coil", ".live.Coil.wind", ".wind"},
+            {".run_lamp", ".kinds.Lamp.glow", ".glow"},
+            {".run_grip", ".hub.worker.Grip.hold", ".hold"},
+            {".run_spool", ".reel.Spool.roll", ".roll"},
+            {".run_drill", ".tool.Drill.spin", ".spin"},
+            {".run_state", run >= 2 ? ".next.State.tick" : ".state.State.tick", ".tick"},
+        };
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int right = count_calls_with(s, project, want[i][0], want[i][1], "field_type_hint");
+            int all = count_calls_with(s, project, want[i][0], want[i][2], NULL);
+            bool clear = run != 3 || i != 0;
+            if (right != (int)clear || all != 1) {
+                printf("  run %d, %s: %d right of %d\n", run, want[i][0], right, all);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+    }
+    th_rmtree(tmp);
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
@@ -33204,6 +33605,297 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     PASS();
 }
 
+/* With several star imports, each package still gives its types. A type that is
+ * imported by name comes before one from a star import. The padding files make
+ * the second run a parallel one. */
+TEST(pipeline_kotlin_star_imports) {
+    enum { FILES = 7, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "shapes/Shapes.kt", "shapes/Other.kt", "tools/Tools.kt",      "use/Stars.kt",
+        "use/Named.kt",     "use/External.kt", "shapes/BaseReader.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.shapes\nclass Box { fun open(): Int = 1 }\n",
+        "package app.shapes\nclass Crate { fun open(): Int = 2\n fun hit(): Int = 2 }\n"
+        "object Log { fun check(a: Boolean) {}\n fun mix(a: Int): Int = 1 }\n"
+        "class Pen {\n    companion object { fun listOf(a: Int): Int = 1 }\n}\n"
+        "class Suite : Lid<List<String>> {\n"
+        "    object Wrench : Lid<List<String>> { override fun open(): Int = 4 }\n"
+        "}\n"
+        "interface Lid<T> { fun open(): Int }\n"
+        "interface Reader { fun <T> read(d: List<T>): Int }\n",
+        "package app.tools\nclass Hammer { fun hit(): Int = 1\n fun onlyOne(): Int = 1 }\n"
+        "class Box { fun open(): Int = 3 }\n"
+        "fun show(a: Int): Int = 1\nfun println(a: Any?, b: Int) {}\nfun Wrench(a: Int): Box = "
+        "Box()\n",
+        "package app.use\nimport kotlin.math.*\nimport app.shapes.*\n"
+        "fun stars(b: Box) { b.open() }\nfun guess(x: Lost) { x.onlyOne() }\n",
+        "package app.use\nimport app.shapes.*\nimport app.tools.*\nimport app.tools.Box\n"
+        "fun named(b: Box, h: Hammer) {\n    b.open()\n    h.hit()\n}\n"
+        "fun top() { show(1) }\n"
+        "fun nested() {\n    check(true)\n    mix(1)\n    listOf(1)\n}\n"
+        "fun factory() { Wrench(1).open() }\n"
+        "fun count() { println(\"x\") }\n",
+        "package app.use\nimport app.tools.*\nimport app.shapes.*\nimport org.lib.show\n"
+        "fun external() { show(1) }\n"
+        "class Own : BaseReader()\n"
+        "fun exact(l: List<Int>) { val x = Own()\n x.read(l) }\n"
+        "fun longer(l: List<Int>) { val x = Own()\n x.read(l, 1) }\n",
+        "package app.shapes\n"
+        "abstract class BaseReader : Reader {\n"
+        "    open fun <T> read(d: List<T>, old: T? = null): Int = 1\n}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, ".stars", "Shapes.Box.open", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Box.open", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Hammer.hit", typed));
+        /* Only the top-level names of a package, and an import by name comes first. */
+        const char *strong = "\"strategy\":\"lsp_kt_";
+        ASSERT_EQ(1, count_calls_with(s, project, ".top", "Tools.show", strong));
+        ASSERT_EQ(0, count_calls_with(s, project, ".nested", "", strong));
+        ASSERT_EQ(1, count_calls_with(s, project, ".factory", "Tools.Wrench", strong));
+        /* The type of a result from another file is not known yet, so this should be 1:
+         * https://github.com/Unique-Divine/jiyuu/issues/2043 */
+        ASSERT_EQ(0, count_calls_with(s, project, ".factory", "Tools.Box.open", strong));
+        ASSERT_EQ(0, count_calls_with(s, project, ".count", "println", strong));
+        ASSERT_EQ(0, count_calls_with(s, project, ".external", "show", strong));
+        /* A method that needs no default value comes first, even from a parent class. */
+        ASSERT_EQ(1, count_calls_with(s, project, ".exact", "Other.Reader.read", strong));
+        ASSERT_EQ(1, count_calls_with(s, project, ".longer", "BaseReader.read", strong));
+        /* A guess by name keeps its confidence. The sequential pass has an import map of its
+         * own, in which a star import makes other targets less likely. */
+        ASSERT_EQ(1, count_calls_with(s, project, ".guess", "Tools.Hammer.onlyOne",
+                                      c == 0 ? "\"confidence\":0.38" : "\"confidence\":0.75"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* An override inherits the default values of its parent and cannot state them. */
+TEST(pipeline_kotlin_override_inherits_defaults) {
+    const char *files[] = {"a/Base.kt", "b/Use.kt"};
+    const char *contents[] = {
+        "package a\n"
+        "abstract class Base {\n"
+        "    abstract fun join(o: Base, kind: Int = 1, on: String? = null): Int\n"
+        "}\n"
+        "open class Table : Base() {\n"
+        "    override fun join(o: Base, kind: Int, on: String?): Int = 1\n"
+        "}\n"
+        "fun near(t: Table) { t.join(t) }\n",
+        "package b\nimport a.Table\nobject Users : Table()\n"
+        "fun far(t: Table) { t.join(t, 2) }\n"
+        "fun child(t: Table) { Users.join(t) }\n"
+        "fun tooMany(t: Table) { t.join(t, 1, \"a\", 2) }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    const char *typed = "\"strategy\":\"lsp_kt_";
+    ASSERT_EQ(1, count_calls_with(s, project, ".near", ".Table.join", typed));
+    ASSERT_EQ(1, count_calls_with(s, project, ".far", ".Table.join", typed));
+    ASSERT_EQ(1, count_calls_with(s, project, ".child", ".Table.join", typed));
+    ASSERT_EQ(0, count_calls_with(s, project, ".tooMany", ".join", typed));
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
+/* Classes with a second constructor. The graph has it as the method Box.Box, and the class
+ * stands for the primary one. The number of arguments decides, then their names, then types
+ * that are certain. The interface matters: with one in the file, the pass over one file
+ * repairs its source, and the other pass alone has to know the target. */
+TEST(pipeline_kotlin_constructor_choice) {
+#define BOXES                                                                          \
+    "interface Lid\n"                                                                  \
+    "open class Old { constructor(n: Int, m: Int) }\n"                                 \
+    "open class Box(val d: List<Int>) : Lid {\n"                                       \
+    "    constructor(a: Int, b: Int) : this(listOf(a, b))\n"                           \
+    "    fun own(): Any = Box(d)\n"                                                    \
+    "    fun ownTwo(): Any = Box(1, 2)\n"                                              \
+    "    inner class In { fun inner(): Any = Box(d) }\n"                               \
+    "    companion object { fun make(l: List<Int>): Any = Box(l) }\n"                  \
+    "}\n"                                                                              \
+    "class Sub(d: List<Int>) : Box(d) {\n"                                             \
+    "    fun inherited(): Any = Box(d)\n"                                              \
+    "}\n"                                                                              \
+    "class New : Old(1, 2) {\n"                                                        \
+    "    fun parent(): Any = Old(3, 4)\n"                                              \
+    "}\n"                                                                              \
+    "class Gen<T>(val d: List<T>) {\n"                                                 \
+    "    constructor(a: T, b: T) : this(listOf(a, b))\n"                               \
+    "    fun generic(): Any = Gen(d)\n"                                                \
+    "}\n"                                                                              \
+    "class Opt(val n: Int, val m: Int = 1) {\n"                                        \
+    "    constructor(a: String, b: String, c: String) : this(1)\n"                     \
+    "}\n"                                                                              \
+    "class Var(vararg val xs: Int) {\n"                                                \
+    "    constructor(s: String) : this(1)\n"                                           \
+    "}\n"                                                                              \
+    "class Run(val n: Int) {\n"                                                        \
+    "    constructor(n: Int, f: () -> Unit) : this(n)\n"                               \
+    "}\n"                                                                              \
+    "class Same(val d: List<Int>) {\n"                                                 \
+    "    fun Same(n: Int): Int = n\n"                                                  \
+    "    fun real(): Int = Same(1)\n"                                                  \
+    "}\n"                                                                              \
+    "class Zero(val d: List<Int>) {\n"                                                 \
+    "    constructor() : this(listOf(1))\n"                                            \
+    "    fun none(): Any = Zero()\n"                                                   \
+    "}\n"                                                                              \
+    "open class Top\n"                                                                 \
+    "class Leaf : Top()\n"                                                             \
+    "class Any1(val a: Any) { constructor(n: Int) : this(n as Any) }\n"                \
+    "class Top1(val a: Top) { constructor(b: Leaf) : this(Top()) }\n"                  \
+    "class Var1(vararg val xs: Int) { constructor(n: Int) : this(n, n) }\n"            \
+    "class Opt1(val n: Int, val m: Int = 1) { constructor(n: Int) : this(n, 2) }\n"    \
+    "class Key(val c: Array<Top>) {\n"                                                 \
+    "    constructor(first: Top, vararg more: Top) : this(arrayOf(first))\n"           \
+    "}\n"                                                                              \
+    "class Part(val t: Top, val n: Int) {\n"                                           \
+    "    constructor(lid: Lid, n: Int) : this(Top(), n)\n"                             \
+    "}\n"                                                                              \
+    "class Bag<T>(val d: List<T>) { constructor(vararg xs: T) : this(xs.toList()) }\n" \
+    "class Id<T : Any>(val t: Bag<T>, id: T?) {\n"                                     \
+    "    constructor(id: T, t: Bag<T>) : this(t, id)\n"                                \
+    "}\n"                                                                              \
+    "class Keys(val c: Array<Top>, name: String? = null) {\n"                          \
+    "    constructor(first: Top, vararg more: Top, name: String? = null) :\n"          \
+    "        this(arrayOf(first), name)\n"                                             \
+    "}\n"                                                                              \
+    "fun Box.extension(): Any = Box(d)\n"                                              \
+    "fun applied(b: Box) { b.apply { Box(d) } }\n"
+#define CALLERS                                     \
+    "fun outside(l: List<Int>): Any = Box(l)\n"     \
+    "fun outsideTwo(): Any = Box(1, 2)\n"           \
+    "fun onlySecond(): Any = Old(1, 2)\n"           \
+    "fun default(): Any = Opt(1)\n"                 \
+    "fun full(): Any = Opt(1, 2)\n"                 \
+    "fun three(): Any = Opt(\"a\", \"b\", \"c\")\n" \
+    "fun many(): Any = Var(1, 2, 3)\n"              \
+    "fun text(): Any = Var(\"a\")\n"                \
+    "fun number(): Any = Var(1)\n"                  \
+    "fun named(): Any = Var(s = \"a\".trim())\n"    \
+    "fun lambda(): Any = Run(1) { }\n"              \
+    "fun plain(): Any = Run(1)\n"                   \
+    "fun anyInt(): Any = Any1(1)\n"                  \
+    "fun anyText(): Any = Any1(\"x\")\n"             \
+    "fun leaf(): Any = Top1(Leaf())\n"               \
+    "fun top(): Any = Top1(Top())\n"                 \
+    "fun one(): Any = Var1(1)\n"                     \
+    "fun unknown(): Any = Var1(missing())\n"         \
+    "fun spread(a: IntArray): Any = Var1(*a)\n"      \
+    "fun exact(): Any = Opt1(1)\n"                   \
+    "fun part(t: Top): Any = Part(t, missing())\n"   \
+    "fun partOpen(): Any = Part(missing(), 1)\n"     \
+    "fun bag(): Any = Bag(missing())\n"              \
+    "fun id(t: Leaf, b: Lid): Any = Id(t, b)\n"      \
+    "fun keys(n: String): Any = Keys(missing(), name = n)\n" \
+    "fun key(t: Top): Any = Key(t)\n"
+    enum { FILES = 4 };
+    const char *files[FILES] = {"f1/A.kt", "f1/Use.kt", "f2/A.kt", "f2/Use.kt"};
+    const char *contents[FILES] = {"package f1\n" BOXES, "package f1\n" CALLERS,
+                                   "package f2\n" BOXES, "package f2\n" CALLERS};
+#undef BOXES
+#undef CALLERS
+    static const struct {
+        const char *caller, *class;
+        bool second; /* for `real`, a method with the name of the class */
+    } calls[] = {{".Box.own", "Box", false},       {".Box.ownTwo", "Box", true},
+                 {".inherited", "Box", false},     {".parent", "Old", true},
+                 {".generic", "Gen", false},       {".extension", "Box", false},
+                 {".applied", "Box", false},       {".Use.outside", "Box", false},
+                 {".Use.outsideTwo", "Box", true}, {".Use.onlySecond", "Old", true},
+                 {".Use.default", "Opt", false},   {".Use.full", "Opt", false},
+                 {".Use.three", "Opt", true},      {".Use.many", "Var", false},
+                 {".Use.text", "Var", true},       {".Use.number", "Var", false},
+                 {".Use.named", "Var", true},      {".Use.lambda", "Run", true},
+                 {".Use.plain", "Run", false},     {".none", "Zero", true},
+                 {".Use.anyInt", "Any1", true},    {".Use.anyText", "Any1", false},
+                 {".Use.leaf", "Top1", true},      {".Use.top", "Top1", false},
+                 {".Use.one", "Var1", true},       {".Use.unknown", "Var1", true},
+                 {".Use.spread", "Var1", false},   {".Use.exact", "Opt1", true},
+                 {".Use.part", "Part", false},     {".Use.partOpen", "Part", true},
+                 {".Use.bag", "Bag", false},       {".Use.id", "Id", true},
+                 {".Use.keys", "Keys", true},      {".Use.key", "Key", true},
+                 {".real", "Same", true}};
+    int wrong = 0;
+    for (int packages = 1; packages <= 2; packages++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, 2 * packages), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            char class[64];
+            char second[64];
+            snprintf(class, sizeof(class), ".A.%s", calls[i].class);
+            snprintf(second, sizeof(second), "%s.%s", class, calls[i].class);
+            int to_class = count_calls_with(s, project, calls[i].caller, class, NULL);
+            int to_second =
+                count_calls_with(s, project, calls[i].caller, second, "\"strategy\":\"lsp_kt_");
+            int to_any = count_calls_with(s, project, calls[i].caller, second, NULL);
+            int expected = calls[i].second ? packages : 0;
+            /* A call from another file that means the class should reach it, too. Today it gets
+             * only a weak guess by name, because the search for the node of a
+             * target knows only callables:
+             * https://github.com/Unique-Divine/jiyuu/issues/2035 */
+            if (!calls[i].second && strncmp(calls[i].caller, ".Use.", 5) == 0) {
+                const char *guess = packages == 1
+                                        ? "\"confidence\":0.55,\"strategy\":\"suffix_match\""
+                                        : "\"confidence\":0.41,\"strategy\":\"suffix_match\"";
+                ASSERT_EQ(0, to_class);
+                ASSERT_EQ(packages, to_any);
+                ASSERT_EQ(to_any, count_calls_with(s, project, calls[i].caller, second, guess));
+                continue;
+            }
+            if (to_class != packages - expected || to_second != expected || to_any != expected) {
+                printf("  %s with %d packages: %d to the class, %d (%d typed) to the second\n",
+                       calls[i].caller, packages, to_class, to_any, to_second);
+                wrong++;
+            }
+        }
+        /* The graph gives the calls in the inner class and in the companion to the file. */
+        ASSERT_EQ(packages, count_calls_with(s, project, ".A.kt.__file__", ".A.Box", NULL));
+        ASSERT_EQ(0, count_calls_with(s, project, ".A.kt.__file__", ".A.Box.Box", NULL));
+        /* Both constructors can take a value of an unknown type, so this is a guess. */
+        ASSERT_EQ(packages, count_calls_with(s, project, ".unknown", ".A.Var1.Var1",
+                                             "\"confidence\":0.65"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The pass over one file repairs its source if it has the word "interface". It must not
  * change the return type of `test`: the grammar would then end the class early, and the
  * two passes would name the class app.Prop and app.Check.Prop. The padding files make the
@@ -33430,7 +34122,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":5', '\"v\":4'), '\"pv\":true,', '') "
+                           "'\"v\":6', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -33562,7 +34254,7 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 5}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 6}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
@@ -33626,6 +34318,74 @@ TEST(pipeline_csharp_old_surface_rebuilds) {
     cbm_store_close(s);
     cbm_pipeline_free(p);
     teardown_lang_repo();
+    PASS();
+}
+
+/* Another file sees which constructor a call means only through these entries. */
+TEST(pipeline_kotlin_stores_constructor_parameters) {
+    const char *files[] = {"A.kt"};
+    const char *contents[] = {
+        "package app\n"
+        "class All<T>(val d: Dog?, private val n: Int = 1, t: T, f: () -> Unit,\n"
+        "             vararg xs: List<String>) {\n"
+        "    constructor(one: Int, two: a.b.Dog = Dog()) : this(two, one, two, {})\n"
+        "}\n"
+        "class Empty()\n"
+        "class Bare\n"
+        "class Second {\n"
+        "    constructor(n: Int)\n"
+        "}\n"
+        "interface Face\n"};
+    static const struct {
+        const char *name, *label, *key, *value;
+    } rows[] = {{"All", "Class", "$.fd", "d:Dog|-=n:Int|~t:?|~f:?|~*xs:List"},
+                {"All", "Method", "$.pn", "one|two"},
+                {"Empty", "Class", "$.fd", ""},
+                {"Bare", "Class", "$.fd", ""},
+                {"Second", "Class", "$.fd", NULL},
+                {"Second", "Method", "$.pn", "n"},
+                /* An interface has none. That is no harm: only a class with a second
+                 * constructor gives a choice. */
+                {"Face", "Class", "$.fd", ""}};
+    ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    sqlite3_stmt *query = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(raw,
+                                 "SELECT json_extract(d.value, ?3) FROM lsp_surface, "
+                                 "json_each(defs_json, '$.lsp') d "
+                                 "WHERE json_extract(d.value, '$.sn') = ?1 "
+                                 "AND json_extract(d.value, '$.lb') = ?2",
+                                 -1, &query, NULL),
+              SQLITE_OK);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        sqlite3_reset(query);
+        sqlite3_bind_text(query, 1, rows[i].name, -1, SQLITE_STATIC);
+        sqlite3_bind_text(query, 2, rows[i].label, -1, SQLITE_STATIC);
+        sqlite3_bind_text(query, 3, rows[i].key, -1, SQLITE_STATIC);
+        bool found = sqlite3_step(query) == SQLITE_ROW;
+        const char *value = found ? (const char *)sqlite3_column_text(query, 0) : NULL;
+        bool same =
+            value && rows[i].value ? strcmp(value, rows[i].value) == 0 : value == rows[i].value;
+        if (!found || !same) {
+            printf("  %s %s %s: %s\n", rows[i].label, rows[i].name, rows[i].key,
+                   !found  ? "no row"
+                   : value ? value
+                           : "null");
+            wrong++;
+        }
+    }
+    sqlite3_finalize(query);
+    sqlite3_close(raw);
+    teardown_lang_repo();
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
@@ -43754,8 +44514,10 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
+    RUN_TEST(pipeline_kotlin_stores_constructor_parameters);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
+    RUN_TEST(pipeline_rust_hint_follows_module_paths);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file_parallel);
@@ -43930,6 +44692,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_star_imports);
+    RUN_TEST(pipeline_kotlin_override_inherits_defaults);
+    RUN_TEST(pipeline_kotlin_constructor_choice);
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
     RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
@@ -44355,6 +45120,9 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_merge_candidates_matches_c);
     RUN_TEST(pipeline_delta_write_git_matches_c);
     RUN_TEST(pipeline_delta_loads_match_c);
+    RUN_TEST(pipeline_emptied_folders_match_c);
+    RUN_TEST(pipeline_related_steps_match_c);
+    RUN_TEST(pipeline_repair_refusals_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
