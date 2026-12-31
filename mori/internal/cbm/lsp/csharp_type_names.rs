@@ -724,7 +724,7 @@ pub(crate) unsafe fn resolve_parent(
     unsafe {
         let view = cbm_cs_name_view(ctx);
         let names = TypeNames::new(ctx, &view, raw);
-        let bare = names.bare(raw)?;
+        let mut bare = names.bare(raw)?;
         // `Box<T> : Box` is left to the method lookup, which knows that a
         // constructor is not inherited.
         if name_parts(bare).1 == name_parts(own).1 {
@@ -733,16 +733,52 @@ pub(crate) unsafe fn resolve_parent(
         // The list is stored without type arguments.
         names.type_args.set(None);
 
-        // A nested type sees the types nested around it first.
-        let module = name(view.module).unwrap_or(c"").count_bytes();
-        let mut outer = own;
-        while let Some(end) = name_parts(outer).0.filter(|&end| end > module) {
-            let owner = cbm_arena_strndup(view.arena, outer.as_ptr(), end);
-            let nested = names.join(owner, bare.as_ptr());
-            if names.registered(nested) {
-                return Some(nested);
+        // The namespace of the type comes first. After it, C# goes outwards
+        // scope by scope, and the search below does not follow that order for
+        // aliases and for usings inside a namespace. When one of these fits,
+        // the name must fit nowhere else.
+        let text = bare.to_bytes();
+        let first = text.split(|&byte| byte == b'.').next().unwrap_or(text);
+        let alias = names.usings.iter().find(|using| {
+            using.kind == USING_ALIAS
+                && name(using.local).map(CStr::to_bytes) == Some(first)
+        });
+        let declares = |namespace: &CStr| {
+            let mut found = false;
+            visit_short_types(view.registry, bare, |row| {
+                found = name(row.short) == Some(bare)
+                    && name(row.namespace) == Some(namespace);
+                !found
+            });
+            found
+        };
+        let mut enclosing = names.enclosing_namespaces();
+        if !enclosing.next().is_some_and(declares) {
+            let imported = |inside: bool| {
+                names.usings.iter().filter(move |using| {
+                    using.kind == USING_NAMESPACE
+                        && using.in_namespace == inside
+                        && name(using.target).is_some_and(declares)
+                })
+            };
+            let inside = imported(true).count();
+            let outside = imported(false).count()
+                + enclosing.filter(|&outer| declares(outer)).count()
+                + usize::from(view.namespace_count > 0 && declares(c""));
+            let close = inside + usize::from(alias.is_some());
+            if close > 1 || close == 1 && outside > 0 {
+                return None;
             }
-            outer = name(owner)?;
+            if let Some(alias) = alias {
+                let target = names.bare(name(alias.target)?)?;
+                let rest = bare.as_ptr().add(first.len());
+                bare = name(cbm_arena_sprintf(
+                    view.arena,
+                    c"%s%s".as_ptr(),
+                    target.as_ptr(),
+                    rest,
+                ))?;
+            }
         }
 
         let found = names.search_scopes(bare, view.qualifier_depth);

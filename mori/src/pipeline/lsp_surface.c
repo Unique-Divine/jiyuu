@@ -46,7 +46,7 @@
  * its folder.
  * 5, C# files only: types carry their number of type parameters in "tp" and
  * `partial` in "pt" (#1946).
- * 6, C# files only: types with parents carry the file's `using` lines in "us".
+ * 6, C# files only: types with parents carry the `using` lines they see in "us".
  * An index without files of these two languages stays valid. */
 static uint32_t surface_codec_version(uint32_t language) {
     switch (language) {

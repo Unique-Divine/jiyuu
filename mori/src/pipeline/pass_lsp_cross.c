@@ -401,31 +401,6 @@ static const char *pxc_join_base_qns(CBMArena *arena, const char *const *bases,
     return pxc_join_pipe(arena, resolved);
 }
 
-/* The `using` lines of a C# file as CBMLSPDef.usings holds them. */
-static const char *pxc_csharp_usings(CBMArena *arena, const CBMImportArray *imports) {
-    const char **lines =
-        (const char **)cbm_arena_alloc(arena, (size_t)(imports->count + 1) * sizeof(*lines));
-    if (!lines) {
-        return NULL;
-    }
-    int count = 0;
-    for (int i = 0; i < imports->count; i++) {
-        const char *local = imports->items[i].local_name;
-        const char *path = imports->items[i].module_path;
-        if (!path || !path[0]) {
-            continue;
-        }
-        const char *dot = strrchr(path, '.');
-        bool alias = local && local[0] && strcmp(local, dot ? dot + 1 : path) != 0;
-        const char *line = alias ? cbm_arena_sprintf(arena, "%s=%s", local, path) : path;
-        if (line) {
-            lines[count++] = line;
-        }
-    }
-    lines[count] = NULL;
-    return pxc_join_pipe(arena, lines);
-}
-
 static bool pxc_is_jvm_lang(CBMLanguage lang);
 
 /* Leaf of the BASE QN: a callable identity suffix (#2061) never contains
@@ -580,6 +555,7 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     if (lang == CBM_LANG_CSHARP && cbm_label_is_type_like(src->label)) {
         dst->namespace_name =
             src->decl_namespace ? cbm_arena_strdup(arena, src->decl_namespace) : NULL;
+        dst->usings = src->usings ? cbm_arena_strdup(arena, src->usings) : NULL;
     }
     dst->is_interface = (strcmp(label, "Interface") == 0 || strcmp(label, "Protocol") == 0);
     /* The Rust Go registrar splits return types on '|', so a Go result
@@ -1212,17 +1188,12 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
                                         files[fi].language, fr, true, &bs.imp_keys, &bs.imp_vals,
                                         &bs.imp_count);
         }
-        const char *usings =
-            files[fi].language == CBM_LANG_CSHARP ? pxc_csharp_usings(arena, &fr->imports) : NULL;
         for (int di = 0; di < fr->defs.count; di++) {
             if (pxc_build_lsp_def(arena, &fr->defs.items[di], def_modules[fi], namespace_name,
                                   files[fi].language, &defs[idx], bs.reg ? &bs : NULL) == 0) {
                 if (files[fi].language == CBM_LANG_KOTLIN &&
                     cbm_str_ends_with(files[fi].rel_path, ".kts")) {
                     defs[idx].is_private = true; /* no other file sees a script's */
-                }
-                if (defs[idx].embedded_types) {
-                    defs[idx].usings = usings;
                 }
                 idx++;
             }

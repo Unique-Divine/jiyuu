@@ -65,8 +65,7 @@ typedef struct {
     bool is_nested;
     int min_args;
     int max_args;
-    /* C# types with parents only: the file's `using` lines, "|"-separated,
-     * "Alias=Target" for an alias. */
+    /* C# types with parents only, as in CBMDefinition. */
     const char *usings;
 } CBMLSPDef;
 

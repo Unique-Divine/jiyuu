@@ -44,7 +44,7 @@ unsafe extern "C" {
     fn cbm_cs_type_is_interface(row: *const RegisteredType) -> bool;
     fn cs_namespace_push(ctx: *mut CSharpContext, namespace: Name);
     fn cs_namespace_pop(ctx: *mut CSharpContext);
-    fn cbm_cs_add_using_scoped(
+    pub(crate) fn cbm_cs_add_using_scoped(
         ctx: *mut CSharpContext,
         kind: c_int,
         local: Name,

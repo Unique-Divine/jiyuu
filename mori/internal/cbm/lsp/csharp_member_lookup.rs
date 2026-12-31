@@ -72,6 +72,64 @@ impl Relation {
     }
 }
 
+/// A type and the others with its full name.
+struct Family {
+    owner: TypeCandidate,
+    /// In the order of `Relation` and then of their names. The registry's order
+    /// is that in which the file system lists the files.
+    others: [Option<TypeCandidate>; WALK_LIMIT],
+}
+
+impl Family {
+    /// The registry lends the rows for as long as the family is in use.
+    unsafe fn of(registry: *const TypeRegistry, owner: TypeCandidate) -> Self {
+        let mut others = [None; WALK_LIMIT];
+        let mut count = 0;
+        // SAFETY: The registry owns all names of its rows.
+        unsafe {
+            if let Some(namespace) =
+                name(owner.namespace).filter(|ns| !ns.is_empty())
+                && let Some(short) = name(owner.short)
+            {
+                let key = |other: &TypeCandidate| {
+                    (Relation::between(&owner, other), name(other.qualified))
+                };
+                visit_short_types(registry, short, |candidate| {
+                    if name(candidate.short) == Some(short)
+                        && name(candidate.namespace) == Some(namespace)
+                        && name(candidate.qualified).is_some()
+                        && name(candidate.qualified) != name(owner.qualified)
+                    {
+                        let at = others[..count].partition_point(|other| {
+                            other.as_ref().map(key) < Some(key(&candidate))
+                        });
+                        if at < WALK_LIMIT {
+                            count = WALK_LIMIT.min(count + 1);
+                            others[at..count].rotate_right(1);
+                            others[at] = Some(candidate);
+                        }
+                    }
+                    true
+                });
+            }
+        }
+        Self { owner, others }
+    }
+
+    fn related(
+        &self,
+        relation: Relation,
+    ) -> impl Iterator<Item = TypeCandidate> + Clone + '_ {
+        self.others.iter().flatten().copied().filter(move |other| {
+            Relation::between(&self.owner, other) == relation
+        })
+    }
+
+    fn parts(&self) -> impl Iterator<Item = TypeCandidate> + Clone + '_ {
+        std::iter::once(self.owner).chain(self.related(Relation::Part))
+    }
+}
+
 /// Look for a method in the types themselves and then in their parents.
 unsafe fn search(
     registry: *const TypeRegistry,
@@ -113,27 +171,38 @@ unsafe fn search(
             }
             visited[count] = parent;
             count += 1;
-            let result = cbm_registry_lookup_method(
-                registry,
-                parent.as_ptr(),
-                method.as_ptr(),
-            );
-            if !result.is_null() {
-                return result;
-            }
             let declaration =
                 cbm_registry_lookup_type(registry, parent.as_ptr());
-            if !declaration.is_null() {
-                let declaration = cbm_cs_type_candidate(declaration, -1);
-                let first = pending;
-                for parent in
-                    parents(declaration.parents).take(WALK_LIMIT - pending)
-                {
+            if declaration.is_null() {
+                let result = cbm_registry_lookup_method(
+                    registry,
+                    parent.as_ptr(),
+                    method.as_ptr(),
+                );
+                if !result.is_null() {
+                    return result;
+                }
+                continue;
+            }
+            // A parent can be `partial` too, with parts in several files.
+            let family =
+                Family::of(registry, cbm_cs_type_candidate(declaration, -1));
+            let first = pending;
+            for part in family.parts() {
+                let result = cbm_registry_lookup_method(
+                    registry,
+                    part.qualified,
+                    method.as_ptr(),
+                );
+                if !result.is_null() {
+                    return result;
+                }
+                for parent in parents(part.parents).take(WALK_LIMIT - pending) {
                     frontier[pending] = parent;
                     pending += 1;
                 }
-                frontier[first..pending].reverse();
             }
+            frontier[first..pending].reverse();
         }
         ptr::null()
     }
@@ -159,42 +228,8 @@ unsafe fn lookup(
             return ptr::null();
         }
         let owner = cbm_cs_type_candidate(owner, -1);
-
-        // In the order of `Relation` and then of their names. The registry's
-        // order is that in which the file system lists the files.
-        let mut others = [None; WALK_LIMIT];
-        let mut count = 0;
-        if let Some(namespace) =
-            name(owner.namespace).filter(|ns| !ns.is_empty())
-            && let Some(short) = name(owner.short)
-        {
-            let key = |other: &TypeCandidate| {
-                (Relation::between(&owner, other), name(other.qualified))
-            };
-            visit_short_types(registry, short, |candidate| {
-                if name(candidate.short) == Some(short)
-                    && name(candidate.namespace) == Some(namespace)
-                    && name(candidate.qualified).is_some()
-                    && name(candidate.qualified) != name(owner.qualified)
-                {
-                    let at = others[..count].partition_point(|other| {
-                        other.as_ref().map(key) < Some(key(&candidate))
-                    });
-                    if at < WALK_LIMIT {
-                        count = WALK_LIMIT.min(count + 1);
-                        others[at..count].rotate_right(1);
-                        others[at] = Some(candidate);
-                    }
-                }
-                true
-            });
-        }
-        let related = |relation| {
-            others.into_iter().flatten().filter(move |other| {
-                Relation::between(&owner, other) == relation
-            })
-        };
-        let parts = std::iter::once(owner).chain(related(Relation::Part));
+        let family = Family::of(registry, owner);
+        let parts = family.parts();
         // `Box<T> : Box` has only the bare name of its base. A constructor,
         // which has the name of the type, is not inherited.
         let extends_namesake = Some(method) != name(owner.short)
@@ -204,12 +239,14 @@ unsafe fn lookup(
                         || Some(parent) == name(part.qualified)
                 })
             });
-        let namesakes = related(Relation::Namesake).filter(|_| extends_namesake);
+        let namesakes = family
+            .related(Relation::Namesake)
+            .filter(|_| extends_namesake);
         let result = search(registry, parts.chain(namesakes), method);
         if !result.is_null() {
             return result;
         }
-        let result = search(registry, related(Relation::Copy), method);
+        let result = search(registry, family.related(Relation::Copy), method);
         if !result.is_null() {
             return result;
         }

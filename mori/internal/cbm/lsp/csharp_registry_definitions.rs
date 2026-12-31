@@ -6,10 +6,10 @@ use std::ptr;
 use crate::csharp_expression_types::{
     cbm_cs_expression_view, cbm_cs_function_signature,
 };
-use crate::csharp_file_bodies::copy_into_arena;
+use crate::csharp_file_bodies::{cbm_cs_add_using_scoped, copy_into_arena};
 use crate::csharp_type_names::{
-    CSharpContext, Name, USING_ALIAS, USING_NAMESPACE, cbm_cs_predefined_alias,
-    cbm_cs_resolve_type_name, name, resolve_parent,
+    CSharpContext, Name, USING_ALIAS, USING_NAMESPACE, cbm_cs_normalize_name,
+    cbm_cs_predefined_alias, cbm_cs_resolve_type_name, name, resolve_parent,
 };
 use crate::go_eval::native::{
     TYPE_FUNC, Type, cbm_type_func, cbm_type_named, cbm_type_unknown,
@@ -99,13 +99,6 @@ unsafe extern "C" {
         registry: *mut TypeRegistry,
         index: c_int,
         parents: *const Name,
-    );
-    fn cs_lsp_add_using(
-        ctx: *mut CSharpContext,
-        kind: c_int,
-        local: Name,
-        target: Name,
-        global: bool,
     );
     fn cbm_cs_new_cross_registry(arena: *mut Arena) -> *mut TypeRegistry;
     fn cbm_cs_seal_registry(registry: *mut TypeRegistry);
@@ -468,6 +461,8 @@ unsafe fn declaration_context(
         }
         let usings = name(def.usings).unwrap_or(c"").to_bytes();
         for using in usings.split(|&byte| byte == b'|') {
+            let inside = using.strip_prefix(b"+");
+            let using = inside.unwrap_or(using);
             let equals = using.iter().position(|&byte| byte == b'=');
             let (kind, local, target) = match equals {
                 Some(at) => (USING_ALIAS, &using[..at], &using[at + 1..]),
@@ -479,8 +474,15 @@ unsafe fn declaration_context(
             let copy = |text: &[u8]| {
                 cbm_arena_strndup(arena, text.as_ptr().cast(), text.len())
             };
-            let (local, target) = (copy(local), copy(target));
-            cs_lsp_add_using(ctx, kind, local, target, false);
+            let target = cbm_cs_normalize_name(arena, copy(target));
+            cbm_cs_add_using_scoped(
+                ctx,
+                kind,
+                copy(local),
+                target,
+                false,
+                inside.is_some(),
+            );
         }
         ctx
     }
@@ -578,7 +580,8 @@ unsafe extern "C" fn cbm_cs_build_cross_registry(
                 {
                     let row = cbm_cs_type_row_count(registry);
                     add_cross(arena, registry, &def, label);
-                    // Without a namespace, its file did not parse cleanly.
+                    // A nested type has no namespace here, nor has a type in a
+                    // file that did not parse cleanly.
                     if cbm_cs_type_row_count(registry) > row
                         && !def.embedded.is_null()
                         && !def.namespace.is_null()
