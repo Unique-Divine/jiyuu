@@ -4066,36 +4066,15 @@ static int publish_generation_impl(const cbm_pipeline_generation_t *generation,
                                          CBM_PIPELINE_ABORT_PRESERVE_DB);
 }
 
-/* Write the generation's doc_link_unresolved rows (plus the error marker when
- * the doc-link layer failed). */
-static int publish_doc_links(cbm_store_t *store, const cbm_pipeline_generation_t *generation) {
-    if (!generation->doc_links_failed) {
-        return cbm_store_doc_links_replace(store, generation->project, generation->doc_link_rows,
-                                           generation->doc_link_row_count);
-    }
-    cbm_log_error("doc_links.error", "phase", "publish", "reason", "layer_failed", "project",
-                  generation->project);
-    int n = generation->doc_link_row_count;
-    cbm_doc_link_row_t *rows = (cbm_doc_link_row_t *)cbm_alloc(
-        CBM_MEM_CLASS_STORE, (size_t)(n + SKIP_ONE) * sizeof(*rows));
-    if (!rows) {
-        return CBM_STORE_ERR;
-    }
-    if (n > 0) {
-        memcpy(rows, generation->doc_link_rows, (size_t)n * sizeof(*rows));
-    }
-    rows[n] = (cbm_doc_link_row_t){
-        .rel_path = "", .line = 0, .syntax = "", .raw = "doc-link layer failed", .reason = "error"};
-    int rc = cbm_store_doc_links_replace(store, generation->project, rows, n + SKIP_ONE);
-    cbm_free(CBM_MEM_CLASS_STORE, rows); /* the array only: the strings are borrowed */
-    return rc;
-}
-
 struct cbm_stage_write {
     cbm_store_t *store;
     const cbm_pipeline_generation_t *generation;
     struct timespec started;
     bool cancelled;
+    char *stage_path;
+    bool full_build;
+    bool destination_known_healthy;
+    cbm_pipeline_t *frozen;
 };
 
 static bool stage_write_hashes(cbm_stage_write_t *run) {
@@ -4145,8 +4124,20 @@ static bool stage_write_coverage(cbm_stage_write_t *run) {
     return ok;
 }
 
+static bool stage_replace_doc_links(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows,
+                                    int count) {
+    return cbm_store_doc_links_replace(run->store, run->generation->project, rows, count) ==
+           CBM_STORE_OK;
+}
+
 static bool stage_write_doc_links(cbm_stage_write_t *run) {
-    return publish_doc_links(run->store, run->generation) == CBM_STORE_OK;
+    const cbm_pipeline_generation_t *g = run->generation;
+    if (g->doc_links_failed) {
+        cbm_log_error("doc_links.error", "phase", "publish", "reason", "layer_failed", "project",
+                      g->project);
+    }
+    return cbm_rust_stage_write_doc_links(run, g->doc_link_rows, g->doc_link_row_count,
+                                          g->doc_links_failed, stage_replace_doc_links);
 }
 
 static bool staged_generation_cancelled(void *opaque) {
@@ -4154,42 +4145,49 @@ static bool staged_generation_cancelled(void *opaque) {
     return cancelled && atomic_load(cancelled);
 }
 
+static int stage_fts_rebuild(cbm_stage_write_t *run) {
+    return cbm_store_fts_rebuild(run->store, NULL, 0);
+}
+
+static int stage_fts_begin(cbm_stage_write_t *run) {
+    return cbm_store_begin(run->store);
+}
+
+static int stage_fts_refresh(cbm_stage_write_t *run) {
+    return cbm_store_fts_refresh_closure(run->store, staged_generation_cancelled,
+                                         run->generation->cancelled);
+}
+
+static int stage_fts_commit(cbm_stage_write_t *run) {
+    return cbm_store_commit(run->store);
+}
+
+static void stage_fts_rollback(cbm_stage_write_t *run) {
+    cbm_store_rollback(run->store);
+}
+
+static void stage_fts_unavailable(cbm_stage_write_t *run) {
+    cbm_log_warn("delta.fts_insert_unavailable", "project", run->generation->project);
+}
+
+static void stage_fts_failed(cbm_stage_write_t *run, const char *phase) {
+    cbm_log_error("publish.fts_failed", "project", run->generation->project, "phase", phase,
+                  "error", cbm_store_error(run->store));
+}
+
 static bool stage_write_fts(cbm_stage_write_t *run, bool full_build) {
-    cbm_store_t *store = run->store;
-    const cbm_pipeline_generation_t *generation = run->generation;
-    if (full_build) {
-        return cbm_store_fts_rebuild(store, NULL, 0) == CBM_STORE_OK;
-    }
-
-    int rc = cbm_store_begin(store);
-    bool began = rc == CBM_STORE_OK;
-    const char *phase = "begin";
-    if (began) {
-        phase = "refresh";
-        rc = cbm_store_fts_refresh_closure(store, staged_generation_cancelled,
-                                           generation->cancelled);
-        if (rc == CBM_STORE_NOT_FOUND) {
-            cbm_log_warn("delta.fts_insert_unavailable", "project", generation->project);
-            rc = CBM_STORE_OK;
-        }
-        if (rc == CBM_STORE_OK) {
-            phase = "commit";
-            rc = cbm_store_commit(store);
-        }
-    }
-    if (rc == CBM_STORE_OK) {
-        return true;
-    }
-
+    static const cbm_stage_fts_ops_t ops = {
+        .rebuild = stage_fts_rebuild,
+        .begin = stage_fts_begin,
+        .refresh = stage_fts_refresh,
+        .commit = stage_fts_commit,
+        .rollback = stage_fts_rollback,
+        .unavailable = stage_fts_unavailable,
+        .failed = stage_fts_failed,
+    };
+    int rc = cbm_rust_stage_write_fts(run, &ops, full_build);
     run->cancelled = rc == CBM_STORE_CANCELLED;
-    if (!run->cancelled) {
-        cbm_log_error("publish.fts_failed", "project", generation->project, "phase", phase,
-                      "error", cbm_store_error(store));
-    }
-    if (began) {
-        cbm_store_rollback(store);
-    }
-    return false;
+    return rc == CBM_STORE_OK;
 }
 
 static bool stage_write_advance(cbm_stage_write_t *run) {
@@ -4204,48 +4202,149 @@ static bool stage_write_seal(cbm_stage_write_t *run) {
     return cbm_store_seal_for_atomic_publish(run->store) == CBM_STORE_OK;
 }
 
+static bool stage_publish_open(cbm_stage_write_t *run) {
+    /* The private stage keeps WAL and the store's NORMAL sync level for the
+     * writes. Sealing raises it to FULL for the final checkpoint. */
+    run->store = cbm_store_open_path(run->stage_path);
+    if (!run->store) {
+        return false;
+    }
+    cbm_log_info("pipeline.stage_publish", "implementation", "rust", "kind",
+                 run->full_build ? "dump" : "patched");
+    return true;
+}
+
+static void stage_publish_close(cbm_stage_write_t *run) {
+    cbm_store_close(run->store);
+}
+
+static bool stage_publish_cancelled(cbm_stage_write_t *run) {
+    return run->cancelled;
+}
+
+static int stage_publish_finalize(cbm_stage_write_t *run) {
+    return finalize_staged_impl(run->stage_path, run->generation->final_db_path,
+                                run->generation->cancelled, run->destination_known_healthy,
+                                run->frozen);
+}
+
+static void stage_publish_discard(cbm_stage_write_t *run) {
+    discard_generation_frozen(run->stage_path, run->frozen);
+}
+
 /* Own stage_path until finalization takes over the stage file and its lock.
  * Closure repair refreshes FTS after all node mutations. */
 static int publish_staged_impl(char *stage_path, const cbm_pipeline_generation_t *generation,
                                bool full_build, bool destination_known_healthy,
                                cbm_pipeline_t *frozen) {
-    static const cbm_stage_write_ops_t ops = {
-        .hashes = stage_write_hashes,
-        .surfaces = stage_write_surfaces,
-        .doc_candidates = stage_write_doc_candidates,
-        .format = stage_write_format,
-        .coverage = stage_write_coverage,
-        .doc_links = stage_write_doc_links,
-        .fts = stage_write_fts,
-        .advance = stage_write_advance,
-        .integrity = stage_write_integrity,
-        .seal = stage_write_seal,
-        .mark = stage_write_mark,
+    static const cbm_stage_publish_ops_t ops = {
+        .open = stage_publish_open,
+        .write =
+            {
+                .hashes = stage_write_hashes,
+                .surfaces = stage_write_surfaces,
+                .doc_candidates = stage_write_doc_candidates,
+                .format = stage_write_format,
+                .coverage = stage_write_coverage,
+                .doc_links = stage_write_doc_links,
+                .fts = stage_write_fts,
+                .advance = stage_write_advance,
+                .integrity = stage_write_integrity,
+                .seal = stage_write_seal,
+                .mark = stage_write_mark,
+            },
+        .close = stage_publish_close,
+        .cancelled = stage_publish_cancelled,
+        .finalize = stage_publish_finalize,
+        .discard = stage_publish_discard,
     };
-    cbm_stage_write_t run = {.generation = generation};
+    cbm_stage_write_t run = {
+        .generation = generation,
+        .stage_path = stage_path,
+        .full_build = full_build,
+        .destination_known_healthy = destination_known_healthy,
+        .frozen = frozen,
+    };
     cbm_clock_gettime(CLOCK_MONOTONIC, &run.started);
-    /* The private stage keeps WAL and the store's NORMAL sync level for the
-     * writes. Sealing raises it to FULL for the final checkpoint. */
-    run.store = cbm_store_open_path(stage_path);
-    bool ok = false;
-    if (run.store) {
-        cbm_log_info("pipeline.stage_publish", "implementation", "rust", "kind",
-                     full_build ? "dump" : "patched");
-        ok = cbm_rust_stage_write(&run, &ops, generation->surfaces_in_place,
-                                  generation->doc_candidates_in_place, full_build);
-        cbm_store_close(run.store);
-    }
-    int rc;
-    if (ok) {
-        rc = finalize_staged_impl(stage_path, generation->final_db_path, generation->cancelled,
-                                  destination_known_healthy, frozen);
-    } else {
-        discard_generation_frozen(stage_path, frozen);
-        rc = run.cancelled ? CBM_PIPELINE_ABORT_PRESERVE_DB : CBM_PIPELINE_PERSIST_FAILED;
-    }
+    int rc = cbm_rust_stage_publish(&run, &ops, generation->surfaces_in_place,
+                                    generation->doc_candidates_in_place, full_build,
+                                    CBM_PIPELINE_ABORT_PRESERVE_DB, CBM_PIPELINE_PERSIST_FAILED);
     free(stage_path);
     return rc;
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* C comparators for src/pipeline/stage_publish.rs, over the same callbacks. */
+int cbm_pipeline_test_stage_write_fts_c(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *ops,
+                                        bool full_build) {
+    if (full_build) {
+        return ops->rebuild(run) == CBM_STORE_OK ? CBM_STORE_OK : CBM_STORE_ERR;
+    }
+
+    int rc = ops->begin(run);
+    bool began = rc == CBM_STORE_OK;
+    const char *phase = "begin";
+    if (began) {
+        phase = "refresh";
+        rc = ops->refresh(run);
+        if (rc == CBM_STORE_NOT_FOUND) {
+            ops->unavailable(run);
+            rc = CBM_STORE_OK;
+        }
+        if (rc == CBM_STORE_OK) {
+            phase = "commit";
+            rc = ops->commit(run);
+        }
+    }
+    if (rc == CBM_STORE_OK) {
+        return rc;
+    }
+    if (rc != CBM_STORE_CANCELLED) {
+        ops->failed(run, phase);
+    }
+    if (began) {
+        ops->rollback(run);
+    }
+    return rc;
+}
+
+bool cbm_pipeline_test_stage_write_doc_links_c(cbm_stage_write_t *run,
+                                               const cbm_doc_link_row_t *doc_rows, int n,
+                                               bool layer_failed,
+                                               cbm_stage_doc_links_replace_fn replace) {
+    if (!layer_failed) {
+        return replace(run, doc_rows, n);
+    }
+    cbm_doc_link_row_t *rows = (cbm_doc_link_row_t *)cbm_alloc(
+        CBM_MEM_CLASS_STORE, (size_t)(n + SKIP_ONE) * sizeof(*rows));
+    if (!rows) {
+        return false;
+    }
+    if (n > 0) {
+        memcpy(rows, doc_rows, (size_t)n * sizeof(*rows));
+    }
+    rows[n] = (cbm_doc_link_row_t){
+        .rel_path = "", .line = 0, .syntax = "", .raw = "doc-link layer failed", .reason = "error"};
+    bool ok = replace(run, rows, n + SKIP_ONE);
+    cbm_free(CBM_MEM_CLASS_STORE, rows); /* the array only: the strings are borrowed */
+    return ok;
+}
+
+/* `ok` stands for the result of the stage writes, which Rust already owned. */
+int cbm_pipeline_test_stage_publish_c(cbm_stage_write_t *run, const cbm_stage_publish_ops_t *ops,
+                                      bool ok) {
+    if (!ops->open(run)) {
+        ok = false;
+    } else {
+        ops->close(run);
+    }
+    if (ok) {
+        return ops->finalize(run);
+    }
+    ops->discard(run);
+    return ops->cancelled(run) ? CBM_PIPELINE_ABORT_PRESERVE_DB : CBM_PIPELINE_PERSIST_FAILED;
+}
+#endif
 
 int cbm_pipeline_publish_generation(const cbm_pipeline_generation_t *generation) {
     return publish_generation_impl(generation, NULL);

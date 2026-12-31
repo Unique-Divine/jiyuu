@@ -1908,8 +1908,38 @@ typedef struct {
     void (*mark)(cbm_stage_write_t *, const char *block);
 } cbm_stage_write_ops_t;
 
-bool cbm_rust_stage_write(cbm_stage_write_t *run, const cbm_stage_write_ops_t *ops,
-                          bool surfaces_in_place, bool doc_candidates_in_place, bool full_build);
+/* The store calls behind full-text search. Each returns a store status. `failed`
+ * runs before `rollback`, which may replace the store error. */
+typedef struct {
+    int (*rebuild)(cbm_stage_write_t *);
+    int (*begin)(cbm_stage_write_t *);
+    int (*refresh)(cbm_stage_write_t *);
+    int (*commit)(cbm_stage_write_t *);
+    void (*rollback)(cbm_stage_write_t *);
+    void (*unavailable)(cbm_stage_write_t *);
+    void (*failed)(cbm_stage_write_t *, const char *phase);
+} cbm_stage_fts_ops_t;
+int cbm_rust_stage_write_fts(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *ops,
+                             bool full_build);
+
+typedef bool (*cbm_stage_doc_links_replace_fn)(cbm_stage_write_t *, const cbm_doc_link_row_t *,
+                                               int count);
+bool cbm_rust_stage_write_doc_links(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows,
+                                    int count, bool layer_failed,
+                                    cbm_stage_doc_links_replace_fn replace);
+
+/* `finalize` takes over the stage file and its lock. `discard` removes both. */
+typedef struct {
+    bool (*open)(cbm_stage_write_t *);
+    cbm_stage_write_ops_t write;
+    void (*close)(cbm_stage_write_t *);
+    bool (*cancelled)(cbm_stage_write_t *);
+    int (*finalize)(cbm_stage_write_t *);
+    void (*discard)(cbm_stage_write_t *);
+} cbm_stage_publish_ops_t;
+int cbm_rust_stage_publish(cbm_stage_write_t *run, const cbm_stage_publish_ops_t *ops,
+                           bool surfaces_in_place, bool doc_candidates_in_place, bool full_build,
+                           int abort_preserve_db, int persist_failed);
 
 /* The store is closed before finalization. Preparing the destination may
  * quarantine the old generation, so late cancellation and rename failure
@@ -2747,6 +2777,15 @@ void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_
  * binds RED if that ordering regresses. */
 void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_hook_fn hook,
                                                             void *userdata);
+/* The C stage writing code that src/pipeline/stage_publish.rs replaces. */
+int cbm_pipeline_test_stage_write_fts_c(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *ops,
+                                        bool full_build);
+bool cbm_pipeline_test_stage_write_doc_links_c(cbm_stage_write_t *run,
+                                               const cbm_doc_link_row_t *doc_rows, int n,
+                                               bool layer_failed,
+                                               cbm_stage_doc_links_replace_fn replace);
+int cbm_pipeline_test_stage_publish_c(cbm_stage_write_t *run, const cbm_stage_publish_ops_t *ops,
+                                      bool ok);
 bool cbm_pipeline_test_replacement_prepare_c(const char *path, cbm_replacement_prepare_t *prepared,
                                              bool quarantine_invalid);
 bool cbm_pipeline_test_replacement_rollback_c(const char *path,
