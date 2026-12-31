@@ -1417,27 +1417,33 @@ static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_target_node_policy(
         }
         match = cand;
     }
-    if (match && tail_ambiguous) {
-        /* Several packages have this Class.method. The callee's own package
-         * decides, unless it has more than one, as with `actual` classes. */
-        const CBMHashTable *packages = cbm_pipeline_get_nsmap();
-        match = NULL;
-        for (int i = 0; packages && i < hit_count; i++) {
+    /* The declared package decides if several nodes fit, or if the only one that ends in the
+     * callee's last two parts is in another package: `app.tools.show` is the node
+     * `app.tools.T.show` in the file T.kt, and the file app/other/tools.kt has a node
+     * `app.other.tools.show`. More than one node in the package, as with `actual` functions,
+     * decides nothing. */
+    const CBMHashTable *packages = cbm_pipeline_get_nsmap();
+    bool ambiguous = match ? tail_ambiguous : callable_ambiguous;
+    if (packages && (ambiguous ||
+                     (match && !cbm_pipeline_node_in_callee_package(match, callee_qn, packages)))) {
+        const cbm_gbuf_node_t *own = NULL;
+        bool several = false;
+        for (int i = 0; i < hit_count && !several; i++) {
             const cbm_gbuf_node_t *cand = hits[i];
             if (!cand || !cand->label || !cand->qualified_name ||
                 (strcmp(cand->label, "Function") != 0 && strcmp(cand->label, "Method") != 0) ||
                 !cbm_pipeline_node_in_callee_package(cand, callee_qn, packages)) {
                 continue;
             }
-            if (match && match->id != cand->id) {
-                return NULL;
-            }
-            match = cand;
+            several = own && own->id != cand->id;
+            own = cand;
         }
-        return match;
+        if (own && !several) {
+            return own;
+        }
     }
     if (match) {
-        return match;
+        return tail_ambiguous ? NULL : match;
     }
     if (!allow_unique_callable_fallback) {
         return NULL;

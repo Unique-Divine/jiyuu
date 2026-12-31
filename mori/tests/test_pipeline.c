@@ -33505,6 +33505,74 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* Three packages have a function `show`, and the import decides. The file other/tools.kt has a
+ * graph name that ends in `tools.show` too. The padding files make the second run a parallel one.
+ */
+TEST(pipeline_kotlin_function_imports) {
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "app/alpha/Show.kt", "app/tools/Show.kt", "app/zeta/Show.kt", "app/other/tools.kt",
+        "app/use/Alpha.kt",  "app/use/Tools.kt",  "app/use/Zeta.kt",  "app/use/Alias.kt",
+        "app/use/Star.kt",   "app/use/Stars.kt",  "app/tools/Own.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.alpha\nfun show(a: Int): Int = 1\nfun Int.mark(): Int = 1\n",
+        "package app.tools\nfun show(a: Int): Int = 2\nfun Int.mark(): Int = 2\n",
+        "package app.zeta\nfun show(a: Int): Int = 3\nfun Int.mark(): Int = 3\n",
+        "package app.other\nfun show(a: Int): Int = 4\n",
+        "package app.use\nimport app.alpha.show\nfun byAlpha(): Int = show(1)\n",
+        "package app.use\nimport app.tools.show\nimport app.tools.mark\n"
+        "fun byTools(): Int = show(1)\nfun markTools(i: Int): Int = i.mark()\n",
+        "package app.use\nimport app.zeta.show\nimport app.zeta.mark\n"
+        "fun byZeta(): Int = show(1)\nfun markZeta(i: Int): Int = i.mark()\n",
+        "package app.use\nimport app.tools.show as display\nfun byAlias(): Int = display(1)\n",
+        "package app.use\nimport app.tools.*\nfun byStar(): Int = show(1)\n",
+        "package app.use\nimport kotlin.math.*\nimport app.zeta.*\n"
+        "fun byStars(): Int = show(1)\nfun markStars(i: Int): Int = i.mark()\n",
+        "package app.tools\nfun byOwn(): Int = show(1)\nfun markOwn(i: Int): Int = i.mark()\n"};
+    static const struct {
+        const char *caller, *callee;
+    } calls[] = {{".byAlpha", ".alpha.Show.show"}, {".byTools", ".tools.Show.show"},
+                 {".byZeta", ".zeta.Show.show"},   {".byAlias", ".tools.Show.show"},
+                 {".byStar", ".tools.Show.show"},  {".byStars", ".zeta.Show.show"},
+                 {".byOwn", ".tools.Show.show"},   {".markTools", ".tools.Show.mark"},
+                 {".markZeta", ".zeta.Show.mark"}, {".markStars", ".zeta.Show.mark"},
+                 {".markOwn", ".tools.Show.mark"}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int typed = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            const char *leaf = strrchr(calls[i].callee, '.');
+            int any = count_calls_with(s, project, calls[i].caller, leaf, NULL);
+            if (typed != 1 || any != 1) {
+                printf("  %s with %d files: %d of %d edges go to %s\n", calls[i].caller, counts[c],
+                       typed, any, calls[i].callee);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The calls in a constructor, an `init` block and an `else` branch reach the
  * type of their receiver in another file. By name alone, load could be either.
  * The padding files make the second run a parallel one. */
@@ -44691,6 +44759,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
+    RUN_TEST(pipeline_kotlin_function_imports);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);
