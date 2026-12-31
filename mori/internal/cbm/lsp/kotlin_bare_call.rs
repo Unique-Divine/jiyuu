@@ -13,11 +13,13 @@ use crate::kotlin_expression_nodes::{
 };
 use crate::kotlin_names::{
     Around, call_return, called_function, callee, cannot_take,
-    function_confidence, imports_other, is_class, is_function_like_class,
-    is_plain_function_as_likely, needs_no_other_receiver,
+    function_confidence, imports_other, is_class, is_extension_of,
+    is_function_like_class, is_plain_function_as_likely,
+    needs_no_other_receiver,
 };
 use crate::kotlin_trailing_lambda::{
-    UNDECIDED, argument_count, around_library_builders,
+    KnownBlock, UNDECIDED, argument_count, around_library_builders,
+    outer_objects,
 };
 use crate::kotlin_type_node::{KotlinContext, kotlin_resolve_class_name};
 use crate::native_scope::{
@@ -37,6 +39,7 @@ struct CallView {
     scope: *const c_void,
     this_type: Type,
     enclosing_class: Name,
+    known_blocks: *const KnownBlock,
 }
 
 #[repr(C)]
@@ -202,12 +205,13 @@ fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
 
 /// Whether an object can be the receiver of this call that the resolver does not know:
 /// in a lambda, in an object expression, in a nested class, or in a local function of an
-/// extension.
-fn has_other_receiver(call: BorrowedNode<'_>) -> bool {
+/// extension. The object is known in the `known` lambdas nearest to the call.
+fn has_other_receiver(call: BorrowedNode<'_>, mut known: usize) -> bool {
     let (mut classes, mut functions) = (0, 0);
     let mut node = call;
     while let Some(parent) = node.parent() {
         match parent.kind().to_bytes() {
+            b"lambda_literal" if known > 0 => known -= 1,
             b"lambda_literal" | b"object_literal" | b"anonymous_function" => {
                 return true;
             }
@@ -308,6 +312,29 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         let is_constructor = !constructor.is_null()
             && !view.registry.is_null()
             && is_class(ctx, constructor);
+        let call = BorrowedNode::from_root(site);
+        let arguments = argument_count(call);
+        let outer = outer_objects(view.known_blocks);
+        let mut known = vec![this_qn, view.enclosing_class];
+        known.extend(&outer);
+        let around = Around {
+            known: &known,
+            other: &|| has_other_receiver(call, outer.len()),
+        };
+        // An object further out comes after an extension of the nearest one.
+        if !is_constructor && !outer.is_empty() && !(around.other)() {
+            let function =
+                called_function(ctx, CStr::from_ptr(name), arguments, &around);
+            if !is_extension_of(ctx, CStr::from_ptr(name), function, this_qn) {
+                for &object in &outer {
+                    if let Some(result) =
+                        dispatch_receiver(ctx, site, object, name)
+                    {
+                        return result;
+                    }
+                }
+            }
+        }
         if !is_constructor
             && !view.enclosing_class.is_null()
             && (this_qn.is_null()
@@ -359,12 +386,6 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             return cbm_type_named(view.arena.cast(), class);
         }
 
-        let arguments = argument_count(BorrowedNode::from_root(site));
-        let call = BorrowedNode::from_root(site);
-        let around = Around {
-            known: [this_qn, view.enclosing_class],
-            other: &|| has_other_receiver(call),
-        };
         let function =
             called_function(ctx, CStr::from_ptr(name), arguments, &around);
         if !function.is_null() && cannot_take(ctx, function, arguments) {

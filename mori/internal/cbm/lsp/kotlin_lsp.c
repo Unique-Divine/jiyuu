@@ -975,7 +975,16 @@ typedef struct {
     const CBMScope *scope;
     const CBMType *this_type;
     const char *enclosing_class;
+    const void *known_blocks;
 } KotlinBareCallView;
+
+const void *cbm_kotlin_swap_known_blocks(KotlinLSPContext *ctx, const void *blocks);
+
+const void *cbm_kotlin_swap_known_blocks(KotlinLSPContext *ctx, const void *blocks) {
+    const void *previous = ctx->known_blocks;
+    ctx->known_blocks = blocks;
+    return previous;
+}
 
 typedef struct {
     const CBMType *returns;
@@ -1031,7 +1040,8 @@ const CBMType *cbm_kotlin_eval_identifier_call(KotlinLSPContext *ctx, const TSNo
     cbm_ffi_ts_node_written(call);
     cbm_ffi_ts_node_written(callee);
     const KotlinBareCallView view = {ctx->arena, ctx->registry, ctx->current_scope,
-                                    ctx->this_type, ctx->enclosing_class_qn};
+                                    ctx->this_type, ctx->enclosing_class_qn,
+                                    ctx->known_blocks};
     return cbm_kotlin_eval_bare_call(ctx, &view, call, kt_node_text(ctx, *callee));
 }
 
