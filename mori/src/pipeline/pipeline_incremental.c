@@ -1546,6 +1546,7 @@ static void registry_seed_from_gbuf(cbm_registry_t *registry, const cbm_gbuf_t *
         }
     }
     cbm_gbuf_foreach_node(gbuf, registry_visitor, &seed);
+    cbm_registry_mark_script_locals(registry, gbuf);
     if (seed.lang_by_path) {
         cbm_ht_free(seed.lang_by_path);
     }
@@ -2680,6 +2681,10 @@ static void closure_names_add_definition(closure_names_t *names, const char *lab
 typedef struct {
     CBMHashTable *stored; /* qualified names of the changed files before */
     CBMHashTable *fresh;  /* and now */
+    /* Functions inside another function, before and now. Wrapping a function
+     * keeps its qualified name, but takes the name away from other files. */
+    CBMHashTable *stored_locals;
+    CBMHashTable *fresh_locals;
     closure_names_t *names;
     cbm_store_t *store;
     const char *project;
@@ -2726,7 +2731,10 @@ static void closure_names_visit_fresh(const cbm_gbuf_node_t *node, void *userdat
     if (!surface_name_set_put(walk->fresh, node->qualified_name)) {
         walk->names->failed = true;
     }
-    if (!closure_name_stored(walk, node)) {
+    bool scope_changed = cbm_ht_has(walk->stored, node->qualified_name) &&
+                         cbm_ht_has(walk->stored_locals, node->qualified_name) !=
+                             cbm_ht_has(walk->fresh_locals, node->qualified_name);
+    if (scope_changed || !closure_name_stored(walk, node)) {
         closure_names_add_definition(walk->names, node->label, node->name, node->qualified_name);
     }
 }
@@ -2776,7 +2784,11 @@ static int closure_probe_surfaces(cbm_pipeline_t *p, const char *project,
                                   cbm_pipeline_worker_count(p));
     }
     if (rc == 0) {
+        walk->fresh_locals = cbm_script_locals_of_gbuf(probe_gbuf);
+        walk->names->failed |= !walk->fresh_locals;
         cbm_gbuf_foreach_node(probe_gbuf, closure_names_visit_fresh, walk);
+        cbm_ht_free(walk->fresh_locals); /* borrows the probe's names */
+        walk->fresh_locals = NULL;
         char **def_modules =
             (char **)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)probe_count * sizeof(char *));
         int *def_starts =
@@ -4342,17 +4354,27 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
     int delta = run->n_changed + run->n_deleted;
     cbm_node_t **nodes = calloc((size_t)delta + SKIP_ONE, sizeof(*nodes));
     int *node_counts = calloc((size_t)delta + SKIP_ONE, sizeof(*node_counts));
+    cbm_script_spans_t spans = {0};
     bool ready = walk.stored && walk.fresh && nodes && node_counts;
     for (int i = 0; ready && i < delta; i++) {
         ready = cbm_store_find_nodes_by_file(run->store, run->project, run->changed_paths[i],
                                              &nodes[i], &node_counts[i]) == CBM_STORE_OK;
         for (int j = 0; ready && j < node_counts[i]; j++) {
-            if (nodes[i][j].qualified_name) {
-                cbm_ht_set(walk.stored, nodes[i][j].qualified_name,
-                           (void *)nodes[i][j].qualified_name);
+            const cbm_node_t *n = &nodes[i][j];
+            if (n->qualified_name) {
+                cbm_ht_set(walk.stored, n->qualified_name, (void *)n->qualified_name);
             }
+            const cbm_gbuf_node_t node = {.label = (char *)n->label,
+                                          .qualified_name = (char *)n->qualified_name,
+                                          .file_path = (char *)n->file_path,
+                                          .start_line = n->start_line,
+                                          .end_line = n->end_line,
+                                          .properties_json = (char *)n->properties_json};
+            cbm_script_spans_add(&spans, NULL, &node);
         }
     }
+    walk.stored_locals = cbm_script_locals_finish(&spans);
+    ready = ready && walk.stored_locals;
     int probe_rc =
         !ready ? CBM_NOT_FOUND
         : run->n_changed > 0
@@ -4372,6 +4394,7 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
     free(nodes);
     free(node_counts);
     cbm_ht_free(walk.stored);
+    cbm_ht_free(walk.stored_locals);
     surface_name_set_free(walk.fresh);
     if (probe_rc != 0) {
         if (probe_rc == CBM_PIPELINE_ABORT_PRESERVE_DB) {
