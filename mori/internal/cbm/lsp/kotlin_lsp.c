@@ -835,6 +835,7 @@ typedef struct {
     const CBMType *it_type;
     int *depth;
     bool debug;
+    CBMScope **scope_slot;
 } KotlinExpressionContext;
 
 extern const CBMType *cbm_kotlin_infer_expression(KotlinLSPContext *ctx,
@@ -855,6 +856,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
     const KotlinExpressionContext view = {
         ctx->arena, ctx->source, ctx->source_len, ctx->registry, ctx->current_scope,
         ctx->this_type, ctx->super_type, ctx->it_type, &ctx->eval_depth, ctx->debug,
+        &ctx->current_scope,
     };
     return cbm_kotlin_infer_expression(ctx, &view, &node);
 }

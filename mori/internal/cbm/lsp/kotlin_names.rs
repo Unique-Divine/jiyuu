@@ -403,6 +403,34 @@ impl NameContext {
     }
 }
 
+/// Whether the file imports this name, alias or not, from somewhere else than
+/// the target.
+///
+/// # Safety
+///
+/// The context is live, and the target is a C string.
+pub(crate) unsafe fn imports_other(
+    ctx: *mut KotlinContext,
+    name: &CStr,
+    target: *const c_char,
+) -> bool {
+    // SAFETY: The import index returns rows from the live context.
+    unsafe {
+        let names = cbm_kotlin_name_context(ctx);
+        let mut row = kt_import_first(ctx, name.as_ptr());
+        while row >= 0 {
+            let imported = *names.targets.add(row as usize);
+            if !imported.is_null()
+                && CStr::from_ptr(imported) != CStr::from_ptr(target)
+            {
+                return true;
+            }
+            row = kt_import_next(ctx, name.as_ptr(), row);
+        }
+        false
+    }
+}
+
 /// `shop.Cart` without its last name `Cart`.
 fn parent<'a>(qn: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     qn.strip_suffix(name)?.strip_suffix(b".")
