@@ -892,8 +892,8 @@ static bool specifier_names_indexed_package(const CBMHashTable *indexed_packages
  *
  * Separator normalization mirrors the map builder's: PHP writes `\`, some
  * grammars `::` or `/`. NULL disables the check. */
-static bool specifier_names_declared_package(const CBMHashTable *declared_packages,
-                                             const char *module_path) {
+bool cbm_registry_names_declared_package(const CBMHashTable *declared_packages,
+                                         const char *module_path) {
     if (!declared_packages || !module_path || !module_path[0]) {
         return false;
     }
@@ -1038,7 +1038,7 @@ bool cbm_suppress_external_import_shadow(const char *callee_name, const char *st
         }
         if (specifier_is_relative(imp->module_path) ||
             specifier_names_indexed_package(indexed_packages, imp->module_path) ||
-            specifier_names_declared_package(declared_packages, imp->module_path)) {
+            cbm_registry_names_declared_package(declared_packages, imp->module_path)) {
             return false; /* an in-tree binding for this name — never suppress */
         }
         external_binding = true;
