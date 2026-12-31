@@ -74,6 +74,9 @@ int cbm_rust_artifact_rename(const char *database, const char *project, const ch
  * and schema_version is compatible. */
 bool cbm_artifact_exists(const char *repo_path);
 
+/* Its description has the format that this version writes. */
+bool cbm_artifact_is_current(const char *repo_path);
+
 /* Get the git commit hash from artifact metadata. Caller must free().
  * Returns NULL if artifact doesn't exist or has no commit field. */
 char *cbm_artifact_commit(const char *repo_path);
