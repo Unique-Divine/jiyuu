@@ -555,6 +555,7 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     if (lang == CBM_LANG_CSHARP && cbm_label_is_type_like(src->label)) {
         dst->namespace_name =
             src->decl_namespace ? cbm_arena_strdup(arena, src->decl_namespace) : NULL;
+        dst->usings = src->usings ? cbm_arena_strdup(arena, src->usings) : NULL;
     }
     dst->is_interface = (strcmp(label, "Interface") == 0 || strcmp(label, "Protocol") == 0);
     /* The Rust Go registrar splits return types on '|', so a Go result
