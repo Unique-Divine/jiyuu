@@ -258,12 +258,20 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             return result;
         }
         // The receiver is that of a builder which does not show it. When the class of
-        // the builder has the method too, no target is certain.
-        if !this_qn.is_null()
-            && *this_qn.cast::<u8>() == UNDECIDED
-            && !method(ctx, this_qn.add(1), name).1.is_null()
-        {
-            return cbm_type_unknown();
+        // the builder has the method too, no target is certain. Both are reported then:
+        // the pass over one file knows only the class around the call, and two targets
+        // for one call leave it open.
+        if !this_qn.is_null() && *this_qn.cast::<u8>() == UNDECIDED {
+            let builder = this_qn.add(1);
+            if !method(ctx, builder, name).1.is_null() {
+                if !view.enclosing_class.is_null()
+                    && !method(ctx, view.enclosing_class, name).1.is_null()
+                {
+                    dispatch_receiver(ctx, site, builder, name);
+                    dispatch_receiver(ctx, site, view.enclosing_class, name);
+                }
+                return cbm_type_unknown();
+            }
         }
 
         let constructor = kotlin_resolve_class_name(ctx, name);

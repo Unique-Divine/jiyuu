@@ -1004,7 +1004,7 @@ TEST(ktlsp_lambda_builder_without_object) {
         {"class Use { fun with(p: Page, block: Cell.() -> Unit) {}\n"
          " fun run(p: Page) { with(p) { speak() } } }",
          "Cell"},
-        {"class Use { fun speak() {}\n fun run(b: Both) { b.fill { speak() } } }", NULL},
+        {"class Use { fun speak() {}\n fun run(b: Both) { b.fill { speak() } } }", "both"},
         {"class Use { fun speak() {}\n fun run(o: Only) { o.fill { speak() } } }", "Use"},
     };
     int wrong = 0;
@@ -1018,11 +1018,14 @@ TEST(ktlsp_lambda_builder_without_object) {
                   count_resolved(r, "run", "Row.append") + count_resolved(r, "run", "Row.put");
         bool want_cell = cases[i].right && strcmp(cases[i].right, "Cell") == 0;
         bool want_row = cases[i].right && strcmp(cases[i].right, "Row") == 0;
-        int own = count_resolved(r, "run", "Use.speak") + count_resolved(r, "run", "Both.speak") +
-                  count_resolved(r, "run", "Use.add");
-        bool want_own = cases[i].right && strcmp(cases[i].right, "Use") == 0;
-        if (cell != want_cell || row != want_row || own != want_own) {
-            printf("  %s: Cell.speak %d, Row.speak %d, own %d\n", cases[i].code, cell, row, own);
+        int own = count_resolved(r, "run", "Use.speak") + count_resolved(r, "run", "Use.add");
+        int other = count_resolved(r, "run", "Both.speak");
+        /* Two targets for one call leave it open. */
+        bool want_both = cases[i].right && strcmp(cases[i].right, "both") == 0;
+        bool want_own = want_both || (cases[i].right && strcmp(cases[i].right, "Use") == 0);
+        if (cell != want_cell || row != want_row || own != want_own || other != want_both) {
+            printf("  %s: Cell.speak %d, Row.speak %d, own %d, other %d\n", cases[i].code, cell,
+                   row, own, other);
             wrong++;
         }
         cbm_free_result(r);
