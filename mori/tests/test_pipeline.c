@@ -35021,6 +35021,130 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
     PASS();
 }
 
+/* The functions of a companion object carry the name of their class, and a call through
+ * the class means them. */
+TEST(pipeline_kotlin_companion_calls) {
+    enum { FILES = 3, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/cfg/Types.kt", "app/use/Use.kt",
+                                          "app/use/Import.kt"};
+    const char *contents[FILES + PADDING] = {"package app.cfg\n"
+                                             "open class Base {\n"
+                                             "    companion object {\n"
+                                             "        fun base(): Int = 1\n"
+                                             "    }\n"
+                                             "}\n"
+                                             "interface Port {\n"
+                                             "    companion object {\n"
+                                             "        fun port(): Int = 1\n"
+                                             "    }\n"
+                                             "}\n"
+                                             "class Plain : Base(), Port {\n"
+                                             "    fun own(): Int = 1\n"
+                                             "    fun both(n: Int): Int = n\n"
+                                             "    fun bare(): Int = make()\n"
+                                             "    fun bareOwn(): Int = both(1)\n"
+                                             "    fun bareBase(): Int = base()\n"
+                                             "    fun barePort(): Int = port()\n"
+                                             "    companion object {\n"
+                                             "        fun make(): Int = helper()\n"
+                                             "        fun both(n: Int): Int = n\n"
+                                             "        private fun helper(): Int = 1\n"
+                                             "    }\n"
+                                             "}\n"
+                                             "class Other {\n"
+                                             "    companion object {\n"
+                                             "        fun make(): Int = 2\n"
+                                             "    }\n"
+                                             "}\n"
+                                             "class Named {\n"
+                                             "    companion object Factory {\n"
+                                             "        fun build(): Int = 1\n"
+                                             "    }\n"
+                                             "}\n"
+                                             "open class Maker {\n"
+                                             "    fun produce(): Int = 1\n"
+                                             "}\n"
+                                             "class Inherits {\n"
+                                             "    companion object : Maker()\n"
+                                             "}\n",
+                                             "package app.use\n"
+                                             "import app.cfg.Inherits\n"
+                                             "import app.cfg.Named\n"
+                                             "import app.cfg.Other\n"
+                                             "import app.cfg.Plain\n"
+                                             "fun short(): Int = Plain.make()\n"
+                                             "fun full(): Int = Plain.Companion.make()\n"
+                                             "fun other(): Int = Other.make()\n"
+                                             "fun named(): Int = Named.build()\n"
+                                             "fun namedFull(): Int = Named.Factory.build()\n"
+                                             "fun value(p: Plain): Int = p.both(1)\n"
+                                             "fun type(): Int = Plain.both(1)\n"
+                                             "fun missing(): Int = Plain.own()\n"
+                                             "fun inherited(): Int = Inherits.produce()\n",
+                                             "package app.use\n"
+                                             "import app.cfg.Plain.Companion.make\n"
+                                             "import app.cfg.Named.Factory.build as construct\n"
+                                             "fun imported(): Int = make()\n"
+                                             "fun renamed(): Int = construct()\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {{".Plain.bare", ".Plain.Companion.make", 1},
+                 {".Plain.bareOwn", ".Types.Plain.both", 1},
+                 {".Plain.bareOwn", ".Plain.Companion.both", 0},
+                 {".Plain.bareBase", ".Base.Companion.base", 1},
+                 {".Plain.Companion.make", ".Plain.Companion.helper", 1},
+                 {".short", ".Plain.Companion.make", 1},
+                 {".short", ".Other.Companion.make", 0},
+                 {".full", ".Plain.Companion.make", 1},
+                 {".other", ".Other.Companion.make", 1},
+                 {".named", ".Named.Factory.build", 1},
+                 {".namedFull", ".Named.Factory.build", 1},
+                 {".value", ".Types.Plain.both", 1},
+                 {".value", ".Plain.Companion.both", 0},
+                 {".type", ".Plain.Companion.both", 1},
+                 {".type", ".Types.Plain.both", 0},
+                 {".missing", ".Plain.own", 0},
+                 {".inherited", ".Maker.produce", 1},
+                 {".imported", ".Plain.Companion.make", 1},
+                 {".renamed", ".Named.Factory.build", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int typed = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            int any = count_calls_with(s, project, calls[i].caller, calls[i].callee, NULL);
+            if (typed != calls[i].edges || any != calls[i].edges) {
+                printf("  %s with %d files: %d edges, %d typed, expected %d\n", calls[i].caller,
+                       counts[c], any, typed, calls[i].edges);
+                wrong++;
+            }
+        }
+        /* The companion of an interface is out of reach here. The lookup by name still guesses. */
+        ASSERT_EQ(count_lsp_calls(s, project, ".Plain.barePort", ".Port.Companion.port"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The type of a name that Mori works out can be wrong, so it must not rule out a function.
  * A type that the source writes can. The padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
@@ -35902,7 +36026,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":8', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":9', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -36251,12 +36375,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 8}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 9}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 8; version++) {
+        for (int version = 3; version <= 9; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -46796,6 +46920,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
+    RUN_TEST(pipeline_kotlin_companion_calls);
     RUN_TEST(pipeline_kotlin_guessed_types_rule_out_nothing);
     RUN_TEST(pipeline_kotlin_argument_types_choose_extension);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);

@@ -443,6 +443,10 @@ static const char *pxc_jvm_def_qn(CBMArena *arena, const CBMDefinition *src,
     if (!namespace_name || !namespace_name[0]) {
         return cbm_arena_strdup(arena, src->qualified_name); /* a copy, see above */
     }
+    if (src->companion_of) {
+        /* `app.Plain.Companion`: without its class, all companions of a package are one. */
+        namespace_name = cbm_arena_sprintf(arena, "%s.%s", namespace_name, src->companion_of);
+    }
     if (strcmp(label, "Method") == 0 || strcmp(label, "Function") == 0 ||
         strcmp(label, "Constructor") == 0) {
         if (src->parent_class && src->parent_class[0]) {
@@ -630,7 +634,10 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     memset(dst, 0, sizeof(*dst));
     if (pxc_is_jvm_lang(lang) && namespace_name && namespace_name[0]) {
         dst->qualified_name = pxc_jvm_def_qn(arena, src, namespace_name, label);
-        dst->receiver_type = pxc_jvm_type_qn(arena, namespace_name, src->parent_class);
+        const char *scope =
+            src->companion_of ? cbm_arena_sprintf(arena, "%s.%s", namespace_name, src->companion_of)
+                              : namespace_name;
+        dst->receiver_type = pxc_jvm_type_qn(arena, scope, src->parent_class);
     } else {
         dst->qualified_name = cbm_arena_strdup(arena, src->qualified_name);
         dst->receiver_type = src->parent_class ? cbm_arena_strdup(arena, src->parent_class) : NULL;
@@ -722,6 +729,7 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
         dst->is_abstract = src->is_abstract;
     }
     if (lang == CBM_LANG_KOTLIN) {
+        dst->companion_of = src->companion_of ? cbm_arena_strdup(arena, src->companion_of) : NULL;
         pxc_kotlin_types(arena, src, dst);
     }
     return 0;

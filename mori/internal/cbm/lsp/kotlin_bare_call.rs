@@ -6,6 +6,7 @@ use std::ptr;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::is_extension;
+use crate::kotlin_companion::visible_companions;
 use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
@@ -316,6 +317,20 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
                 dispatch_receiver(ctx, site, view.enclosing_class, name)
         {
             return result;
+        }
+
+        if !is_constructor {
+            for companion in visible_companions(
+                view.arena.cast(),
+                view.registry,
+                view.enclosing_class,
+            ) {
+                if let Some(result) =
+                    dispatch_receiver(ctx, site, companion, name)
+                {
+                    return result;
+                }
+            }
         }
 
         let class = kotlin_resolve_class_name(ctx, name);
