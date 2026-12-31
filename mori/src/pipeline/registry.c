@@ -1996,6 +1996,12 @@ bool cbm_node_props_generated(const char *properties_json) {
     return properties_json && strstr(properties_json, "\"" CBM_PROP_GENERATED "\":\"") != NULL;
 }
 
+double cbm_call_confidence(const char *target_properties_json, double confidence) {
+    bool several = target_properties_json &&
+                   strstr(target_properties_json, "\"" CBM_PROP_SEVERAL_IMPLS "\":\"") != NULL;
+    return several && confidence > CONF_SUFFIX_MATCH ? CONF_SUFFIX_MATCH : confidence;
+}
+
 /* ── Lookup ──────────────────────────────────────────────────────── */
 
 bool cbm_registry_exists(const cbm_registry_t *r, const char *qn) {

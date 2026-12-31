@@ -3,10 +3,8 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::{ptr, slice};
 
-use crate::go_eval::native::Type;
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_declarations::name_child;
-use crate::kotlin_function_parameters::cbm_kotlin_bind_function_parameters;
 use crate::kotlin_member_lookup::kt_join_dot;
 use crate::kotlin_property_delegate::cbm_kotlin_register_property_delegate;
 use crate::kotlin_type_declaration::cbm_kotlin_type_declaration_qn;
@@ -27,10 +25,6 @@ unsafe extern "C" {
     fn cbm_kotlin_walk_bind_property(
         ctx: *mut KotlinContext,
         property: &RawNode,
-    );
-    fn cbm_kotlin_visit_block_statements(
-        ctx: *mut KotlinContext,
-        block: &RawNode,
     );
     fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
     fn cbm_scope_pop(scope: *mut c_void) -> *mut c_void;
@@ -53,7 +47,6 @@ struct Walk {
     class: *mut *const c_char,
     function: *mut *const c_char,
     scope: *mut *mut c_void,
-    this_type: *const Type,
     debug: bool,
 }
 
@@ -153,11 +146,14 @@ impl Walk {
                         }
                         let old_class = *self.class;
                         *self.class = class;
+                        // A property ends with its class.
+                        *self.scope = cbm_scope_push(self.arena, *self.scope);
                         if let Some(body) = child_kind(node, c"class_body")
                             .or_else(|| child_kind(node, c"enum_class_body"))
                         {
                             self.visit(body, class);
                         }
+                        *self.scope = cbm_scope_pop(*self.scope);
                         *self.class = old_class;
                     }
                     b"companion_object" => {
@@ -190,37 +186,17 @@ impl Walk {
                         *self.function = old_function;
                     }
                     b"secondary_constructor" | b"anonymous_initializer" => {
-                        let old_function = *self.function;
-                        *self.function = kt_join_dot(
+                        let function = kt_join_dot(
                             self.arena.cast(),
                             prefix,
                             c"<init>".as_ptr(),
                         );
-                        if node.kind() == c"secondary_constructor" {
-                            *self.scope =
-                                cbm_scope_push(self.arena, *self.scope);
-                            cbm_kotlin_bind_function_parameters(
-                                self.ctx,
-                                self.arena,
-                                *self.scope,
-                                *self.this_type,
-                                node.as_raw(),
-                            );
-                            // The pinned grammar hides the block node.
-                            if let Some(body) = child_kind(node, c"statements") {
-                                cbm_kotlin_visit_block_statements(
-                                    self.ctx,
-                                    body.as_raw(),
-                                );
-                            }
-                            *self.scope = cbm_scope_pop(*self.scope);
-                        } else {
-                            cbm_kotlin_resolve_call_child(
-                                self.ctx,
-                                node.as_raw(),
-                            );
-                        }
-                        *self.function = old_function;
+                        cbm_kotlin_visit_function_body(
+                            self.ctx,
+                            node.as_raw(),
+                            function,
+                            owner,
+                        );
                     }
                     _ => {}
                 }
@@ -240,7 +216,6 @@ unsafe extern "C" fn cbm_kotlin_walk_top_level(
     class: *mut *const c_char,
     function: *mut *const c_char,
     scope: *mut *mut c_void,
-    this_type: *const Type,
     debug: bool,
     root: &RawNode,
     owner: *const c_char,
@@ -253,7 +228,6 @@ unsafe extern "C" fn cbm_kotlin_walk_top_level(
             class,
             function,
             scope,
-            this_type,
             debug,
         };
         // SAFETY: The tree and slots remain live through recursive visits.

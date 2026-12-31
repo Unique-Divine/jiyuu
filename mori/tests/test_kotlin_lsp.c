@@ -586,6 +586,77 @@ TEST(ktlsp_if_value_type) {
     PASS();
 }
 
+TEST(ktlsp_primary_constructor_parameters) {
+    const char *source = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "class Kept(val f: Fox) { init { f.speak() } }\n"
+                         "class Plain(f: Fox) { init { f.speak() } }\n"
+                         "class Next(f: Owl) { init { f.speak() } }\n"
+                         "class Hidden(f: Fox) { init { val f = Owl()\n f.speak() } }\n"
+                         "class Second(val f: Fox) {\n"
+                         "    constructor(n: Int) : this(Fox()) { f.speak() }\n"
+                         "    constructor(o: Owl) : this(o.speak())\n"
+                         "}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Kept", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Plain", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Next", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Hidden", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Second", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "o: Owl", "o.speak()", "test.Main.Owl.speak"));
+    /* A plain parameter ends with the init blocks, and it wins over a property. */
+    const char *hidden = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "val f: Owl = Owl()\n"
+                         "class Method(f: Fox) { fun go() { f.speak() } }\n"
+                         "class Second(f: Fox) { constructor(n: Int) : this(Fox()) { f.speak() } }\n"
+                         "class Argument(val f: Fox) { constructor() : this(f.speak()) }\n"
+                         "class Both(f: Fox) { val f: Owl = Owl()\n init { f.speak() } }\n"
+                         "class Own(f: Fox) { val f: Owl = Owl()\n fun go() { f.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Method", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Second", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Argument", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Both", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Own", "f.speak()", "test.Main.Owl.speak"));
+    const char *parent = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "open class Base { val f: Owl = Owl() }\n"
+                         "class Method(f: Fox) : Base() { fun go() { f.speak() } }\n"
+                         "class Init : Base() { init { f.speak() } }\n"
+                         "class Hidden(f: Fox) : Base() { init { f.speak() } }\n"
+                         "open class Kept(val f: Owl)\n"
+                         "class Child(f: Fox) : Kept(Owl()) { fun go() { f.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Method", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Init", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Hidden", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Child", "f.speak()", "test.Main.Owl.speak"));
+    /* A private property does not reach a subclass. */
+    const char *hides = "class Fox { fun speak(): Int = 1 }\n"
+                        "class Owl { fun speak(): Int = 2 }\n"
+                        "val f: Owl = Owl()\n"
+                        "open class Base(private val f: Fox)\n"
+                        "class Method : Base(Fox()) { fun go() { f.speak() } }\n"
+                        "class Init : Base(Fox()) { init { f.speak() } }\n"
+                        "open class Body { private val f: Fox = Fox() }\n"
+                        "class Child : Body() { fun go() { f.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(hides, "class Method", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hides, "class Init", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hides, "class Child", "f.speak()", "test.Main.Owl.speak"));
+    /* A property ends with its class. */
+    const char *leak = "class Fox { fun speak(): Int = 1 }\n"
+                       "class A { val f = Fox() }\n"
+                       "class B { init { f.speak() } }\n";
+    CBMFileResult *r = extract_kotlin(leak);
+    ASSERT_NOT_NULL(r);
+    int rows = 0;
+    for (int i = 0; i < r->resolved_calls.count; i++) {
+        const char *callee = r->resolved_calls.items[i].callee_qn;
+        rows += callee && strstr(callee, ".speak") != NULL;
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(rows, 0);
+    PASS();
+}
+
 TEST(ktlsp_secondary_constructor_body) {
     const char *source = "class Repo { fun load() {} }\n"
                          "class Cache { fun load() {} }\n"
@@ -2425,26 +2496,26 @@ TEST(ktlsp_cross_signature_type_regression) {
 }
 
 TEST(ktlsp_expression_classification_regression) {
-    const char source[] =
-        "fun classify(left: Int, right: Int) {\n"
-        "    val sum = left + right\n"
-        "    val order = left < right\n"
-        "    val equal = left == right\n"
-        "    val identical = left === right\n"
-        "    val range = left..<right\n"
-        "    val negated = -left\n"
-        "    counter++\n"
-        "    val text = \"expression\"\n"
-        "    val nil = null\n"
-        "    val read = box[0]\n"
-        "    box[1] = 1\n"
-        "    consume(picked)\n"
-        "    consume(deepArg + right)\n"
-        "    val direct = ::render\n"
-        "    val bound = holder::render\n"
-        "    val alias = ::local\n"
-        "    val choice = if (true) ::branch else ::render\n"
-        "}\n";
+    const char source[] = "fun classify(left: Int, right: Int) {\n"
+                          "    val sum = left + right\n"
+                          "    val order = left < right\n"
+                          "    val equal = left == right\n"
+                          "    val identical = left === right\n"
+                          "    val range = left..<right\n"
+                          "    val negated = -left\n"
+                          "    counter++\n"
+                          "    val text = \"expression\"\n"
+                          "    val nil = null\n"
+                          "    val read = box[0]\n"
+                          "    box[1] = 1\n"
+                          "    consume(picked)\n"
+                          "    consume(deepArg + right)\n"
+                          "    val direct = ::render\n"
+                          "    val bound = holder::render\n"
+                          "    val typed = Holder::render\n"
+                          "    val alias = ::local\n"
+                          "    val choice = if (true) ::branch else ::render\n"
+                          "}\n";
     int len = (int)(sizeof(source) - 1);
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -2505,6 +2576,7 @@ TEST(ktlsp_expression_classification_regression) {
         {"deepArg", ARGUMENT, NULL, false},
         {"::render", REFERENCE, "demo.render", false},
         {"holder::render", REFERENCE, "demo.Holder.render", false},
+        {"Holder::render", REFERENCE, "demo.Holder.render", false},
         {"::local", REFERENCE, "demo.render", false},
         {"::branch", REFERENCE, NULL, false},
     };
@@ -2553,6 +2625,13 @@ TEST(ktlsp_expression_classification_regression) {
             break;
         }
     }
+    /* A variable of the type's name hides the type, even when its own type is unknown. */
+    cbm_scope_bind(ctx.current_scope, "Holder", cbm_type_unknown());
+    const uint32_t typed = (uint32_t)(strstr(source, "Holder::render") - source);
+    TSNode shadowed = ts_node_named_descendant_for_byte_range(
+        root, typed, typed + (uint32_t)strlen("Holder::render"));
+    ASSERT_NULL(
+        cbm_kotlin_exact_callable_reference_target(&ctx, ctx.current_scope, &registry, &shadowed));
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
@@ -4363,7 +4442,14 @@ TEST(ktlsp_statement_dispatch_regression) {
             ASSERT_EQ(reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION,
                       actual->kind);
             ASSERT_TRUE(actual->confidence == (method ? 0.90f : 0.95f));
-            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            const char *text = method                                           ? "x.work"
+                               : reference                                      ? "target"
+                               : strcmp(cases[i].targets[j], "demo.first") == 0 ? "first()"
+                                                                                : "second()";
+            const char *site = strstr(source, text);
+            ASSERT_NOT_NULL(site);
+            ASSERT_EQ((uint32_t)(site - source), actual->site_start_byte);
+            ASSERT_EQ((uint32_t)(site - source + strlen(text)), actual->site_end_byte);
         }
         ts_tree_delete(tree);
     }
@@ -5103,6 +5189,9 @@ TEST(ktlsp_class_registration_occurrences) {
         "    val local = nested\n"
         "    local.label()\n"
         "    alone.label()\n"
+        "}\n"
+        "fun makeRemote() {\n"
+        "    val constructor = ::Remote\n"
         "}\n";
     /* Preserve the C AST registry and raw call order, including both constructor rows. */
     static const struct {
@@ -5115,6 +5204,8 @@ TEST(ktlsp_class_registration_occurrences) {
         const char *field_type;
     } expected_types[] = {
         {"demo.Label", "Label", true, false, NULL, NULL, NULL},
+        /* Rust adds this row: the properties that a subclass can see. */
+        {"demo.Outer.<inherited>", "<inherited>", false, false, NULL, "text", "demo.String"},
         {"demo.Outer", "Outer", false, false, "demo.Label", "text", "demo.String"},
         {"demo.Outer.Nested", "Nested", false, false, NULL, NULL, NULL},
         {"demo.Outer.Alone", "Alone", false, true, NULL, NULL, NULL},
@@ -5127,24 +5218,23 @@ TEST(ktlsp_class_registration_occurrences) {
         const char *params[3];
         const char *returns;
     } expected_functions[] = {
-        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Int", NULL},
+        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Int", NULL}, NULL},
+        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Boolean", NULL}, NULL},
+        {"demo.Outer.label", "label", "demo.Outer", {NULL}, "demo.String"},
+        {"demo.Outer.Nested.label", "label", "demo.Outer.Nested", {NULL}, "demo.String"},
+        {"demo.Outer.Alone.label", "label", "demo.Outer.Alone", {NULL}, "demo.String"},
+        {"demo.Outer.Tools.build", "build", "demo.Outer.Tools", {NULL}, "demo.Outer"},
+        {"demo.inspect", "inspect", NULL, {"Outer.Nested", "remote.Remote", NULL}, NULL},
+        {"demo.nestedTarget",
+         "nestedTarget",
+         NULL,
+         {"demo.Outer.Nested", "demo.Outer.Alone", NULL},
          NULL},
-        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Boolean", NULL},
-         NULL},
-        {"demo.Outer.label", "label", "demo.Outer", {NULL},
-         "demo.String"},
-        {"demo.Outer.Nested.label", "label", "demo.Outer.Nested", {NULL},
-         "demo.String"},
-        {"demo.Outer.Alone.label", "label", "demo.Outer.Alone", {NULL},
-         "demo.String"},
-        {"demo.Outer.Tools.build", "build", "demo.Outer.Tools", {NULL},
-         "demo.Outer"},
-        {"demo.inspect", "inspect", NULL, {"Outer.Nested", "remote.Remote", NULL},
-         NULL},
-        {"demo.nestedTarget", "nestedTarget", NULL, {"demo.Outer.Nested", "demo.Outer.Alone", NULL},
-         NULL},
+        {"demo.makeRemote", "makeRemote", NULL, {NULL}, NULL},
     };
     static const KotlinExpectedCall expected_local[] = {
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
+         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
          0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
@@ -5161,22 +5251,26 @@ TEST(ktlsp_class_registration_occurrences) {
          0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
     };
     static const KotlinExpectedCall expected_cross[] = {
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref",
-         0.95f, 496, 501, CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
-        {"demo.inspect", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 506, 514, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.label", "lsp_kt_method",
-         0.90f, 506, 522, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "remote.Remote.label", "lsp_kt_method",
-         0.90f, 596, 610, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method",
-         0.90f, 711, 724, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static",
-         0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any", 0.65f, 126, 143,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref", 0.95f, 496, 501,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
+        {"demo.inspect", "demo.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "remote.Remote.label", "lsp_kt_method", 0.90f, 596, 610,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 711, 724,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 729, 742,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.makeRemote", "remote.Remote.Remote", "lsp_kt_constructor_ref", 0.95f, 788, 794,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -5241,8 +5335,15 @@ TEST(ktlsp_class_registration_occurrences) {
 
     CBMLSPDef defs[] = {
         {.qualified_name = "remote.Remote", .short_name = "Remote", .label = "Class"},
-        {.qualified_name = "remote.Remote.label", .short_name = "label", .label = "Method",
-         .receiver_type = "remote.Remote", .return_types = "String"},
+        {.qualified_name = "remote.Remote.label",
+         .short_name = "label",
+         .label = "Method",
+         .receiver_type = "remote.Remote",
+         .return_types = "String"},
+        {.qualified_name = "remote.Remote.Remote",
+         .short_name = "Remote",
+         .label = "Method",
+         .receiver_type = "remote.Remote"},
     };
     cbm_run_kotlin_lsp_cross(&arena, source, sizeof(source) - 1, "demo.Main", defs,
                             sizeof(defs) / sizeof(defs[0]), NULL, NULL, 0, tree, &cross);
@@ -5873,6 +5974,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_secondary_constructor_body);
     RUN_TEST(ktlsp_if_value_type);
+    RUN_TEST(ktlsp_primary_constructor_parameters);
     RUN_TEST(ktlsp_smartcast_as);
     RUN_TEST(ktlsp_when_smartcast);
     RUN_TEST(ktlsp_safe_call);
