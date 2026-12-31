@@ -26,9 +26,13 @@ const NAMES: [(&str, &str); 6] = [
 
 /// Columns that hold JSON, and the fields in it that hold qualified names. A
 /// field without a name stands for the items of a list.
-const FIELDS: [(&str, &str, &[&str]); 5] = [
-    ("nodes", "properties", &["parent_class"]),
-    ("edges", "properties", &["handler"]),
+pub(crate) const FIELDS: [(&str, &str, &[&str]); 5] = [
+    (
+        "nodes",
+        "properties",
+        &["parent_class", "variant_key", "production"],
+    ),
+    ("edges", "properties", &["handler", "service", "production"]),
     ("index_coverage", "detail", &["caller", "candidate"]),
     ("observed_paths", "path_json", &[""]),
     // As lsp_surface.c writes them. Fields emb, fd and dl hold several names,
@@ -49,6 +53,10 @@ const SPARE: i64 = 32 << 20;
 /// A larger file is not searched for the names, and the index not renamed.
 const LARGEST: u64 = 64 << 20;
 
+/// Mori cuts some names at 255 bytes. With a longer project the cut could be in
+/// the project's name, and the rest of it would not be found.
+const LONGEST: usize = 200;
+
 /// The project of the files that Mori could not read in full.
 const MISSED: &str = "::missed";
 
@@ -60,6 +68,7 @@ enum Outcome {
     /// The program, a path or a name of Mori's own uses one of the names. Mori
     /// resolves some calls differently in that case, and a package can be
     /// called like the project, so the renamed index might not equal a new one.
+    /// Also if a name is too long, or if the old one is left after the change.
     Clash,
     /// One of the names is not one that Mori gives a project.
     Invalid,
@@ -105,12 +114,14 @@ fn rename(
     if !valid(&old) || !valid(new) {
         return Ok(Outcome::Invalid);
     }
-    if clashes(&db, &old)?
+    if old.len().max(new.len()) > LONGEST
+        || clashes(&db, &old)?
         || clashes(&db, new)?
         || program_says(&db, folder, [&old, new])?
     {
         return Ok(Outcome::Clash);
     }
+    let in_paths = has_word(root, old.as_bytes()) || in_paths(&db, &old)?;
     // The import throws the file away after any error, so no log is needed to
     // undo the change. The import writes the file to disk before it installs
     // it.
@@ -141,6 +152,16 @@ fn rename(
             )?;
         }
     }
+    // Some routes are called after a class, as in `__grpc__shop.Pay/charge`.
+    change.execute(
+        "UPDATE nodes SET \
+         name = CASE WHEN substr(name, 1, length(?1) + 1) = ?1 || '.' \
+           THEN ?2 || substr(name, length(?1) + 1) ELSE name END, \
+         qualified_name = replace(qualified_name, '__' || ?1 || '.', '__' || ?2 || '.') \
+         WHERE label = 'Route' AND substr(qualified_name, 1, 2) = '__' \
+         AND instr(qualified_name, '__' || ?1 || '.')",
+        [old.as_str(), new],
+    )?;
     rename_projects(&change, &old, new, root)?;
     for (table, column, fields) in FIELDS {
         if has(&change, table, column)? {
@@ -148,7 +169,107 @@ fn rename(
         }
     }
     change.commit()?;
-    Ok(Outcome::Renamed)
+    // A field that is missing from the lists above would leave a wrong graph.
+    Ok(if still_named(&db, &old, new, in_paths)? {
+        Outcome::Clash
+    } else {
+        Outcome::Renamed
+    })
+}
+
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Columns that cannot hold a name of Mori's. All others are searched, also
+/// those of tables that this version does not know.
+const NOT_SEARCHED: [(&str, &str); 3] = [
+    // Text that people wrote.
+    ("project_summaries", "summary"),
+    // Packed numbers, where a short name can stand by chance.
+    ("node_vectors", "vector"),
+    ("token_vectors", "vector"),
+];
+
+/// Whether the old name is left anywhere. The files do not have it as a word,
+/// so Mori wrote it.
+fn still_named(
+    db: &Connection,
+    old: &str,
+    new: &str,
+    in_paths: bool,
+) -> Result<bool> {
+    // The import fills the search table again after the renaming.
+    let mut columns = db.prepare(
+        "SELECT m.name, c.name FROM sqlite_master m JOIN pragma_table_info(m.name) c \
+         WHERE m.type = 'table' AND m.name NOT LIKE 'nodes\\_fts%' ESCAPE '\\'",
+    )?;
+    let mut columns = columns.query([])?;
+    while let Some(row) = columns.next()? {
+        let (table, column): (String, String) = (row.get(0)?, row.get(1)?);
+        if NOT_SEARCHED.contains(&(table.as_str(), column.as_str())) {
+            continue;
+        }
+        let (table, column) = (quoted(&table), quoted(&column));
+        let mut values = db.prepare(&format!(
+            "SELECT {column} FROM {table} WHERE instr({column}, ?1) \
+             AND typeof({column}) IN ('text', 'blob')"
+        ))?;
+        let mut values = values.query([old])?;
+        while let Some(row) = values.next()? {
+            let value = row.get_ref(0)?.as_bytes()?;
+            if has_name(value, old.as_bytes(), new.as_bytes(), in_paths) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `old` stands in `value` as a word that is not part of `new`. If a
+/// folder or file is called the same, `in_paths` is true. Then the name of a
+/// file below it has the word behind `/`, `.` or `-`, and there it is right.
+fn has_name(value: &[u8], old: &[u8], new: &[u8], in_paths: bool) -> bool {
+    let letter = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    let mut at = 0;
+    while at + old.len() <= value.len() {
+        let (before, rest) = value.split_at(at);
+        // The new name can hold the old one.
+        if new.len() > old.len() && rest.starts_with(new) {
+            at += new.len();
+            continue;
+        }
+        let starts = before.ends_with(b"__")
+            || before.ends_with(b"\\t")
+            || before.ends_with(b"\\n")
+            || !before.last().is_some_and(|byte| {
+                letter(byte) || in_paths && matches!(byte, b'/' | b'.' | b'-')
+            });
+        if starts
+            && rest.starts_with(old)
+            && !rest.get(old.len()).is_some_and(letter)
+        {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}
+
+/// Whether a path of the project, or its folder on the exporting machine, has
+/// the name as a word.
+fn in_paths(db: &Connection, name: &str) -> Result<bool> {
+    let mut paths = db.prepare(
+        "SELECT rel_path FROM file_hashes WHERE instr(rel_path, ?1) \
+         UNION ALL SELECT root_path FROM projects WHERE instr(root_path, ?1)",
+    )?;
+    let mut paths = paths.query([name])?;
+    while let Some(row) = paths.next()? {
+        if has_word(row.get_ref(0)?.as_bytes()?, name.as_bytes()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn clashes(db: &Connection, name: &str) -> Result<bool> {
@@ -232,10 +353,9 @@ fn rename_projects(
         let names = [&from, &to];
         db.execute("UPDATE projects SET name = ?2 WHERE name = ?1", names)?;
         for table in &tables {
+            let table = quoted(table);
             db.execute(
-                &format!(
-                    "UPDATE \"{table}\" SET project = ?2 WHERE project = ?1"
-                ),
+                &format!("UPDATE {table} SET project = ?2 WHERE project = ?1"),
                 names,
             )?;
         }
@@ -303,9 +423,10 @@ fn rename_fields(
 }
 
 /// Whether a name can start after `before`, which ends in the character ahead
-/// of it. A tab is written as `\t`.
+/// of it. A tab is written as `\t`, and a route starts like `__grpc__`.
 fn starts_name(before: &[u8]) -> bool {
     matches!(before, [] | [.., b'|' | b':'] | [.., b'\\', b't'])
+        || matches!(before, [b'_', b'_', .., b'_', b'_'])
 }
 
 /// `json` with the project `old` called `new` in the given fields. All other
@@ -480,6 +601,83 @@ mod tests {
         assert_eq!(change(r#"["app.a","b"]"#, &[""]), r#"["app-core.a","b"]"#);
     }
 
+    #[test]
+    fn a_name_that_is_left_is_found() {
+        let found = |value: &str, old: &str, new: &str, in_paths| {
+            has_name(value.as_bytes(), old.as_bytes(), new.as_bytes(), in_paths)
+        };
+        for value in [
+            "app",
+            "app.pay",
+            "app::missed",
+            "key:app",
+            "__route__new__app.Pay/charge",
+            r#"{"later":"app.pay"}"#,
+            r#"{"later":["x","app"]}"#,
+            r#"{"dl":"c1\napp.pay\tx"}"#,
+        ] {
+            assert!(found(value, "app", "app-core", true), "{value}");
+            assert!(found(value, "app", "app-core", false), "{value}");
+        }
+        // Right only below a folder or file that is called the same.
+        for value in ["lib/app/pay.py", "new.lib.app.pay", "my-app.pay"] {
+            assert!(!found(value, "app", "new", true), "{value}");
+            assert!(found(value, "app", "new", false), "{value}");
+        }
+        for value in ["", "apps.pay", "xapp.pay", "app_x", "x_app"] {
+            assert!(!found(value, "app", "new", false), "{value}");
+        }
+        // One name can hold the other.
+        for (value, old, new, expected) in [
+            ("app-core.pay", "app", "app-core", false),
+            ("app.d-app.pay", "app", "app.d-app", false),
+            ("app.pay", "app", "app.d-app", true),
+            ("my-app.pay", "app", "my-app", false),
+            ("app.pay", "app.d-app", "app", false),
+            ("app.d-app.pay", "app.d-app", "app", true),
+        ] {
+            assert_eq!(found(value, old, new, false), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_an_unknown_place_is_refused() {
+        for (sql, expected) in [
+            ("", Outcome::Renamed),
+            (
+                r#"UPDATE nodes SET properties = '{"later":"app.x"}'"#,
+                Outcome::Clash,
+            ),
+            (
+                r#"CREATE TABLE "a "" b" ("c "" d" TEXT);
+                   INSERT INTO "a "" b" VALUES ('app.x')"#,
+                Outcome::Clash,
+            ),
+            (
+                "CREATE TABLE later (data BLOB);
+                 INSERT INTO later VALUES (CAST('app.x' AS BLOB))",
+                Outcome::Clash,
+            ),
+            (
+                "CREATE TABLE node_vectors (vector BLOB);
+                 INSERT INTO node_vectors VALUES (CAST('app' AS BLOB))",
+                Outcome::Renamed,
+            ),
+            (
+                "CREATE TABLE project_summaries (summary TEXT);
+                 INSERT INTO project_summaries VALUES ('What app sells')",
+                Outcome::Renamed,
+            ),
+        ] {
+            let path = index("app", &["lib/app/x.py"]);
+            Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+            let outcome =
+                rename(&path, "b", b"/bob", Path::new("/no/such"), |_| true);
+            assert_eq!(outcome.unwrap(), expected, "{sql}");
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
     fn index(name: &str, files: &[&str]) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!(
             "mori-rename-{}-{:?}.db",
@@ -492,7 +690,7 @@ mod tests {
             "CREATE TABLE projects (name TEXT PRIMARY KEY, root_path TEXT);
              CREATE TABLE file_hashes (project TEXT REFERENCES projects(name), rel_path TEXT);
              CREATE TABLE nodes (project TEXT, label TEXT, name TEXT, qualified_name TEXT, file_path TEXT, properties TEXT);
-             INSERT INTO nodes VALUES ('app-1','Function','len','builtins.len','<python-builtins>','{}');",
+             INSERT INTO nodes VALUES ('other','Function','len','builtins.len','<python-builtins>','{}');",
         )
         .unwrap();
         db.execute("INSERT INTO projects VALUES (?1, '/alice')", [name])
@@ -515,6 +713,9 @@ mod tests {
             ("a", "b", &["b"], Outcome::Clash),
             ("builtins", "b", &["x.py"], Outcome::Clash),
             ("a", "builtins", &["x.py"], Outcome::Clash),
+            ("a", &"n".repeat(200), &["x.py"], Outcome::Renamed),
+            ("a", &"n".repeat(201), &["x.py"], Outcome::Clash),
+            (&"n".repeat(201), "a", &["x.py"], Outcome::Clash),
         ] {
             let path = index(old, files);
             let outcome =
@@ -630,7 +831,12 @@ mod tests {
              INSERT INTO nodes VALUES
                ('app','Project','app','app','','{}'),
                ('app::missed','Project','app','app::missed','','{}'),
-               ('app','Function','f','app.x.f','x.py','{"parent_class":"app.x"}');"#,
+               ('app','Function','f','app.x.f','x.py','{"parent_class":"app.x"}'),
+               ('app','Function','g','app.x_win.g','x_win.c','{"variant_key":"app.x.g"}'),
+               ('app','Route','app.x.S/m','__grpc__app.x.S/m','','{}'),
+               ('app','Route','In','__route__ensemble__app.x.P.In','','{"production":"app.x.P"}');
+             CREATE TABLE "a "" b" (project TEXT);
+             INSERT INTO "a "" b" VALUES ('app');"#,
         )
         .unwrap();
         let outcome =
@@ -650,8 +856,15 @@ mod tests {
                 "app.d-app app.d-app app.d-app {}",
                 "app.d-app::missed app.d-app app.d-app::missed {}",
                 r#"app.d-app f app.d-app.x.f {"parent_class":"app.d-app.x"}"#,
+                r#"app.d-app g app.d-app.x_win.g {"variant_key":"app.d-app.x.g"}"#,
+                "app.d-app app.d-app.x.S/m __grpc__app.d-app.x.S/m {}",
+                r#"app.d-app In __route__ensemble__app.d-app.x.P.In {"production":"app.d-app.x.P"}"#,
             ]
         );
+        let quoted: String = db
+            .query_row(r#"SELECT project FROM "a "" b""#, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(quoted, "app.d-app");
         drop(db);
         std::fs::remove_file(&path).unwrap();
     }
