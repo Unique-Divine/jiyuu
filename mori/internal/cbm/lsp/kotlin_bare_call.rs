@@ -9,7 +9,7 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
 use crate::kotlin_names::{
-    function_confidence, imports_other, resolve_function,
+    callee, function_confidence, imports_other, resolve_function,
 };
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{KotlinContext, kotlin_resolve_class_name};
@@ -132,7 +132,12 @@ unsafe fn dispatch_receiver(
     }
     // SAFETY: The assigned receiver, call site and context are live.
     unsafe {
-        let (row, qn) = method(ctx, owner, name);
+        let arguments = argument_count(BorrowedNode::from_root(site));
+        let row = callee(ctx, owner, name, arguments);
+        if row.is_null() {
+            return None;
+        }
+        let qn = cbm_kotlin_registered_func_qn(row);
         if qn.is_null() {
             return None;
         }

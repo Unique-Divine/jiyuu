@@ -1,6 +1,6 @@
 //! Extract signatures from Kotlin function and constructor declarations.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{mem, ptr};
 
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_unknown};
@@ -131,6 +131,47 @@ unsafe fn parameter_types(
         );
         types
     }
+}
+
+/// The smallest and the largest number of arguments that a function takes. The
+/// largest is -1 with a `vararg`, and the smallest is -1 if nothing is known.
+///
+/// # Safety
+///
+/// The declaration belongs to the context's tree.
+pub(crate) unsafe fn argument_range(
+    ctx: *mut KotlinContext,
+    function: BorrowedNode<'_>,
+) -> (c_int, c_int) {
+    let Some(params) = child_kind(function, c"function_value_parameters") else {
+        return (-1, -1);
+    };
+    let (mut min, mut max) = (0, 0);
+    let (mut optional, mut vararg) = (false, false);
+    for child in params.children() {
+        match child.kind().to_bytes() {
+            b"parameter_modifiers" => {
+                // SAFETY: The modifiers belong to the context's tree.
+                let text =
+                    unsafe { cbm_kotlin_type_node_text(ctx, child.as_raw()) };
+                optional = !text.is_null()
+                    && unsafe { CStr::from_ptr(text) }
+                        .to_bytes()
+                        .windows(6)
+                        .any(|word| word == b"vararg");
+                vararg |= optional;
+            }
+            b"parameter" => {
+                min += c_int::from(!optional);
+                max += 1;
+                optional = false;
+            }
+            b"=" => min -= 1,
+            b"ERROR" => return (-1, -1),
+            _ => {}
+        }
+    }
+    (min, if vararg { -1 } else { max })
 }
 
 /// # Safety

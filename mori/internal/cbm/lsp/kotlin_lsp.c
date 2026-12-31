@@ -608,6 +608,11 @@ bool cbm_kotlin_function_takes(const CBMRegisteredFunc *row, int arguments) {
            (arguments >= row->min_args && (row->max_args < 0 || arguments <= row->max_args));
 }
 
+bool cbm_kotlin_knows_arguments(const CBMRegisteredFunc *row);
+bool cbm_kotlin_knows_arguments(const CBMRegisteredFunc *row) {
+    return (row->flags & CBM_FUNC_FLAG_KOTLIN_ARGS) != 0;
+}
+
 bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn);
 bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn) {
     const CBMRegisteredType *type = cbm_registry_lookup_type(reg, qn);
@@ -734,7 +739,8 @@ extern void cbm_kotlin_register_ast_declaration(KotlinLSPContext *ctx,
     const KotlinDeclarationView *view, const TSNode *node, KtTopLevelDeclaration kind);
 void cbm_kotlin_add_ast_type(KotlinLSPContext *ctx, const KotlinClassRow *row);
 void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const char *qualified,
-    const char *owner, const CBMType *signature, const char **decorators);
+    const char *owner, const CBMType *signature, const char **decorators, int min_args,
+    int max_args);
 
 void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNode *node,
                                                KtTopLevelDeclaration kind) {
@@ -759,13 +765,17 @@ void cbm_kotlin_add_ast_type(KotlinLSPContext *ctx, const KotlinClassRow *row) {
 }
 
 void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const char *qualified,
-    const char *owner, const CBMType *signature, const char **decorators) {
+    const char *owner, const CBMType *signature, const char **decorators, int min_args,
+    int max_args) {
     CBMRegisteredFunc func = {
         .qualified_name = qualified,
         .short_name = name,
         .receiver_type = owner,
         .signature = signature,
         .decorator_qns = decorators,
+        .min_args = min_args,
+        .max_args = max_args,
+        .flags = min_args < 0 ? 0 : CBM_FUNC_FLAG_KOTLIN_ARGS,
     };
     cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, func);
 }
@@ -786,16 +796,19 @@ const CBMType *cbm_kotlin_eval_expression_type(KotlinLSPContext *ctx, const TSNo
 
 void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
                                        const char *qualified_name, const char *receiver,
-                                       const CBMType *signature);
+                                       const CBMType *signature, int min_args, int max_args);
 
 void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
                                        const char *qualified_name, const char *receiver,
-                                       const CBMType *signature) {
+                                       const CBMType *signature, int min_args, int max_args) {
     CBMRegisteredFunc function = {
         .short_name = short_name,
         .qualified_name = qualified_name,
         .receiver_type = receiver,
         .signature = signature,
+        .min_args = min_args,
+        .max_args = max_args,
+        .flags = min_args < 0 ? 0 : CBM_FUNC_FLAG_KOTLIN_ARGS,
     };
     cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, function);
 }
@@ -1290,7 +1303,9 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
         .namespace_qn = d->namespace_name, .module = d->def_module_qn,
         .returns = d->return_types, .bases = d->embedded_types, .params = d->signature_param_types,
         .param_count = d->signature_param_count, .interface = d->is_interface,
-        .nested = d->is_nested, .min_args = d->min_args, .max_args = d->max_args,
+        .nested = d->is_nested, .min_args = d->min_args,
+        /* Only Kotlin files record the range. A Java method takes any number. */
+        .max_args = d->lang == CBM_LANG_KOTLIN ? d->max_args : -1,
     };
 }
 

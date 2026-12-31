@@ -552,6 +552,34 @@ TEST(ktlsp_else_branch_calls) {
     PASS();
 }
 
+/* A call goes to the method, overload or extension that takes its arguments. */
+TEST(ktlsp_member_takes_arguments) {
+    const char *source = "open class Base { fun size(a: Int): Int = 1 }\n"
+                         "class Store : Base() {\n"
+                         "    fun load(key: String, kind: Int): Int = 1\n"
+                         "    fun save(key: String, kind: Int = 1) {}\n"
+                         "    fun all(vararg keys: String) {}\n"
+                         "    fun each(run: (Int) -> Unit) {}\n"
+                         "    fun size(): Int = 1\n"
+                         "    fun one(key: String) {}\n"
+                         "}\n"
+                         "fun Store.load(key: String): Int = 2\n"
+                         "fun go(s: Store) {\n"
+                         "    s.load(\"a\")\n    s.load(\"a\", 1)\n    s.save(\"a\")\n"
+                         "    s.all(\"a\", \"b\")\n    s.each { }\n    s.size(1)\n"
+                         "    s.one()\n}\n"
+                         "fun Store.inside() { load(\"b\") }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\")", "test.Main.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\", 1)", "test.Main.Store.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.save(\"a\")", "test.Main.Store.save"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.all(\"a\"", "test.Main.Store.all"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.each { }", "test.Main.Store.each"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.size(1)", "test.Main.Base.size"));
+    ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", "s.one()", "test.Main.Store.one"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "Store.inside", "load(\"b\")", "test.Main.load"));
+    PASS();
+}
+
 /* A class name means the nested class of the nearest class around, then an
  * import by name, then the package. The parents of a class do not see its own
  * nested classes. */
@@ -6171,6 +6199,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_smartcast_is);
     RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_secondary_constructor_body);
+    RUN_TEST(ktlsp_member_takes_arguments);
     RUN_TEST(ktlsp_nested_class_names);
     RUN_TEST(ktlsp_if_value_type);
     RUN_TEST(ktlsp_primary_constructor_parameters);
