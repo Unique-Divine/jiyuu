@@ -1513,8 +1513,10 @@ static int register_and_link_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *d
      * (helpers.c) — see pass_definitions.c for the per-label rationale, for
      * the generated member registered by qualified name only, and for the
      * test verdict (the extractor's, its file rule, the test-double path
-     * rule), judged on the path the def's node stores. */
-    if (cbm_label_is_registry_symbol(def->label)) {
+     * rule), judged on the path the def's node stores, and for a name that a
+     * folder took. */
+    if (cbm_label_is_registry_symbol(def->label) &&
+        !cbm_pipeline_node_is_dir_container(cbm_gbuf_find_by_qn(ctx->gbuf, def->qualified_name))) {
         if (cbm_def_props_generated(def->extra_props)) {
             cbm_registry_add_qn_only(ctx->registry, def->qualified_name, def->label);
         } else {
@@ -2023,9 +2025,8 @@ static const char *find_route_path_in_args(const CBMCall *call, const char **out
 }
 
 /* Append the call's args (and, for CALLS, its line) to props and close the
- * brace. Shared with the sequential pass, whose service edges must carry the
- * same bytes (pass_calls.c emit_http_async_edge). */
-void cbm_pipeline_close_call_props(char *props, int n, const CBMCall *call, bool with_line) {
+ * brace. */
+static void close_call_props(char *props, int n, const CBMCall *call, bool with_line) {
     if (n > 0 && (size_t)n < CBM_SZ_2K - PP_ESC_SPACE) {
         size_t pos = append_args_json(props, CBM_SZ_2K, (size_t)n, call);
         if (with_line && call->start_line > 0 && pos < CBM_SZ_2K - PP_LINE_MARGIN) {
@@ -2041,10 +2042,9 @@ void cbm_pipeline_close_call_props(char *props, int n, const CBMCall *call, bool
     }
 }
 
-/* Build props JSON, append args, close brace, emit edge. */
-static bool finalize_and_emit(cbm_gbuf_t *gbuf, int64_t src_id, int64_t tgt_id,
-                              const char *edge_type, char *props, int n, const CBMCall *call) {
-    cbm_pipeline_close_call_props(props, n, call, strcmp(edge_type, "CALLS") == 0);
+bool cbm_pipeline_emit_call_edge(cbm_gbuf_t *gbuf, int64_t src_id, int64_t tgt_id,
+                                 const char *edge_type, char *props, int n, const CBMCall *call) {
+    close_call_props(props, n, call, strcmp(edge_type, "CALLS") == 0);
     return cbm_gbuf_insert_edge(gbuf, src_id, tgt_id, edge_type, props) > 0 &&
            strcmp(edge_type, "CALLS") == 0;
 }
@@ -2100,7 +2100,7 @@ static void emit_http_async_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t
     if (broker) {
         n += snprintf(props + n, sizeof(props) - (size_t)n, ",\"broker\":\"%s\"", broker);
     }
-    finalize_and_emit(gbuf, source->id, route_id, edge_type, props, n, call);
+    cbm_pipeline_emit_call_edge(gbuf, source->id, route_id, edge_type, props, n, call);
 }
 
 /* Emit CONFIGURES edge. */
@@ -2120,7 +2120,7 @@ static void emit_config_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
     char props[CBM_SZ_2K];
     int n = snprintf(props, sizeof(props), "{\"callee\":\"%s\",\"key\":\"%s\",\"confidence\":%.2f",
                      esc_c, esc_k, res->confidence);
-    finalize_and_emit(gbuf, source->id, target->id, "CONFIGURES", props, n, call);
+    cbm_pipeline_emit_call_edge(gbuf, source->id, target->id, "CONFIGURES", props, n, call);
 }
 
 /* Emit normal CALLS edge. */
@@ -2139,7 +2139,7 @@ static bool emit_normal_calls_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *sour
                      "{\"callee\":\"%s\",\"confidence\":%.2f,\"strategy\":\"%s\",\"candidates\":%d",
                      esc_c, cbm_call_confidence(target->properties_json, res->confidence),
                      res->strategy ? res->strategy : "unknown", res->candidate_count);
-    return finalize_and_emit(gbuf, source->id, target->id, "CALLS", props, n, call);
+    return cbm_pipeline_emit_call_edge(gbuf, source->id, target->id, "CALLS", props, n, call);
 }
 
 /* Classify a resolved call by library identity and emit the appropriate edge. */

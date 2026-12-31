@@ -875,11 +875,13 @@ bool cbm_pipeline_http_client_call_url(const cbm_gbuf_t *gbuf, const char *proje
                                        const char **imp_vals, int imp_count, const CBMCall *call,
                                        char *out, size_t out_sz);
 
-/* Finish a call edge's props: `props` is a CBM_SZ_2K buffer holding `n` bytes
- * of an unclosed JSON object. Appends the call's ,"args":[...] (and, when
- * `with_line`, its ,"line":N), then the closing brace. The one formatter
- * behind both passes' HTTP_CALLS / ASYNC_CALLS props (pass_parallel.c). */
-void cbm_pipeline_close_call_props(char *props, int n, const CBMCall *call, bool with_line);
+/* Insert the edge of a call. `props` is a CBM_SZ_2K buffer with the `n` bytes
+ * of an unclosed JSON object. This appends the arguments and, for CALLS, the
+ * line, and closes it. Both call passes use it, so that a repair, which always
+ * takes the parallel pass, writes the edges of a full build. Returns whether
+ * it inserted a CALLS edge (pass_parallel.c). */
+bool cbm_pipeline_emit_call_edge(cbm_gbuf_t *gbuf, int64_t src_id, int64_t tgt_id,
+                                 const char *edge_type, char *props, int n, const CBMCall *call);
 
 /* Go 1.22 ServeMux registrations may name a method and a host before the path
  * ("POST /v1/x", "GET api.example.com/v1/x", #2537). For a Go `Handle` /
@@ -2597,12 +2599,6 @@ void cbm_pipeline_set_before_dump_hook_for_tests(cbm_pipeline_t *p,
 void cbm_pipeline_set_rename_hook_for_tests(cbm_pipeline_t *p,
                                             int (*hook)(const char *, const char *, void *),
                                             void *ctx);
-
-/* Test seam: the sequential CALLS pass's args formatter (pass_calls.c), so a
- * test can hand it an argument longer than its formatting buffer and read the
- * props it leaves behind. `props` is a NUL-terminated JSON object of `cap`
- * bytes; the formatter appends its "args" array in place. */
-void cbm_pipeline_calls_append_args_for_tests(char *props, size_t cap, const CBMCall *call);
 
 /* Synchronous thread-local seam for deterministic cross-repo cancellation
  * tests. The callback runs immediately after a CROSS_* edge is committed and
