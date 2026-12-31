@@ -19284,6 +19284,14 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"src/Lib/Kid.cs", "using Shop.Gears;\nnamespace Shop.Kids;\n"
                            "public class Kid : Gear { public Kid() : base(1) {}\n"
                            "    public void Inherits() { Turn(); } }\n"},
+        /* Equally far from both, which are no two versions in one folder. */
+        {"src/Lib/Core/Cogs.cs", "namespace Shop.Cogs;\n"
+                                 "public class Cog { public Cog(int n) {} public void Go() {} }\n"},
+        {"src/Lib.Core/Cog.cs", "namespace Shop.Cogs;\n"
+                                "public class Cog { public Cog(int n) {} public void Go() {} }\n"},
+        {"far/Far.cs", "using Shop.Cogs;\nnamespace Shop.Fars;\n"
+                       "public class Far { public void NoFolder() { "
+                       "var c = new Cog(1); c.Go(); } }\n"},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_twins_XXXXXX");
@@ -19342,6 +19350,8 @@ TEST(pipeline_csharp_types_with_one_full_name) {
     ASSERT_EQ(count_calls_with(s, project, ".NoBase", "", "\"confidence\":0.95"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"cs_ctor\""), 0);
     ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"confidence\":0.95"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoFolder", "", "\"cs_ctor\""), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoFolder", "", "\"confidence\":0.95"), 0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
