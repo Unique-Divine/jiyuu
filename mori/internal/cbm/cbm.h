@@ -348,6 +348,12 @@ typedef struct {
  * it (pipeline.h cbm_def_props_generated). */
 #define CBM_PROP_GENERATED "generated"
 
+/* extra_props key of a Rust method whose type implements one generic trait
+ * several times in this file, as in `From<A>` and `From<B>`. The methods share
+ * a qualified name and thus a node, so a call to it may mean another one. The
+ * value is the trait as written. */
+#define CBM_PROP_SEVERAL_IMPLS "several_impls"
+
 /* Argument captured from a call expression */
 typedef struct {
     const char *expr;      // raw expression text ("payload.info", "MY_URL", "'hello'")

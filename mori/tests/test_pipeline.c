@@ -19041,6 +19041,64 @@ static int rust_assoc_call_free_namesake_case(int pad_files) {
     PASS();
 }
 
+/* `From<Io>` and `From<Access>` for one type share a node, so a call to it is a
+ * guess. One form, or `cfg` twins of one form, still decide. */
+static int rust_several_impls_case(int pad_files) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_rust_from_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    write_temp_file(tmp, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+    write_temp_file(tmp, "src/error.rs",
+                    "pub struct Io;\n"
+                    "pub struct Access;\n"
+                    "pub struct Many;\n"
+                    "impl From<Io> for Many { fn from(_: Io) -> Self { Many } }\n"
+                    "impl From<Access> for Many { fn from(_: Access) -> Self { Many } }\n"
+                    "pub struct One;\n"
+                    "impl From<Io> for One { fn from(_: Io) -> Self { One } }\n"
+                    "pub struct Twin;\n"
+                    "#[cfg(windows)]\n"
+                    "impl From<Io> for Twin { fn from(_: Io) -> Self { Twin } }\n"
+                    "#[cfg(unix)]\n"
+                    "impl From<Io> for Twin { fn from(_: Io) -> Self { Twin } }\n");
+    write_temp_file(tmp, "src/main.rs",
+                    "mod error;\n"
+                    "use crate::error::{Io, Many, One, Twin};\n"
+                    "fn many() -> Many { Many::from(Io) }\n"
+                    "fn one() -> One { One::from(Io) }\n"
+                    "fn twin() -> Twin { Twin::from(Io) }\n"
+                    "fn main() { many(); one(); twin(); }\n");
+    /* The second round updates the index after an edit of the caller alone. */
+    for (int round = 0; round < 2; round++) {
+        cbm_pipeline_t *p = NULL;
+        cbm_store_t *s = rust_fixture_run(tmp, pad_files, "rust_from.db", &p);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+
+        ASSERT_EQ(count_calls_with(s, project, ".many", ".Many.from", "\"confidence\":0.55"), 1);
+        ASSERT_EQ(count_calls_with(s, project, ".one", ".One.from", "\"confidence\":0.95"), 1);
+        ASSERT_EQ(count_calls_with(s, project, ".twin", ".Twin.from", "\"confidence\":0.95"), 1);
+
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        char caller[512];
+        snprintf(caller, sizeof(caller), "%s/src/main.rs", tmp);
+        ASSERT_EQ(th_append_file(caller, "\n// touched\n"), 0);
+    }
+    th_rmtree(tmp);
+    PASS();
+}
+
+TEST(pipeline_rust_several_impls_stay_weak) {
+    return rust_several_impls_case(0);
+}
+
+TEST(pipeline_rust_several_impls_stay_weak_parallel) {
+    return rust_several_impls_case(52);
+}
+
 TEST(pipeline_rust_assoc_call_never_binds_free_namesake) {
     return rust_assoc_call_free_namesake_case(0);
 }
@@ -42792,6 +42850,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_rust_call_never_binds_another_language);
     RUN_TEST(pipeline_rust_call_never_binds_another_language_parallel);
     RUN_TEST(pipeline_rust_grouped_import_resolves_assoc_call_issue2922);
+    RUN_TEST(pipeline_rust_several_impls_stay_weak);
+    RUN_TEST(pipeline_rust_several_impls_stay_weak_parallel);
     RUN_TEST(pipeline_rust_assoc_call_never_binds_free_namesake);
     RUN_TEST(pipeline_rust_assoc_call_never_binds_free_namesake_parallel);
     RUN_TEST(pipeline_rust_generic_impl_method_sources_its_calls);
