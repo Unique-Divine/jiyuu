@@ -11,13 +11,19 @@ use std::ptr;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_named};
 use crate::kotlin_ast_signature::child_kind;
-use crate::kotlin_expression_nodes::kt_type_qn_of;
+use crate::kotlin_bare_call::stdlib_return;
+use crate::kotlin_expression_nodes::{
+    kotlin_resolve_function_name, kt_type_qn_of,
+};
 use crate::kotlin_member_lookup::{
     cbm_kotlin_lookup_property_type, kt_join_dot,
 };
+use crate::kotlin_names::is_class;
 use crate::kotlin_primary_constructor::primary_constructor;
 use crate::kotlin_trailing_lambda::trailing_lambda;
-use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_type_node_text};
+use crate::kotlin_type_node::{
+    KotlinContext, cbm_kotlin_type_node_text, kotlin_resolve_class_name,
+};
 use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup};
 use crate::native_tree::BorrowedNode;
 use crate::native_type_registry::{
@@ -188,8 +194,8 @@ struct Argument<'a> {
     ty: Known<'a>,
 }
 
-/// The library types that no other class extends.
-fn is_basic(name: &[u8]) -> bool {
+/// A library class that no other class extends. A value of another class never fits it.
+fn is_final(name: &[u8]) -> bool {
     matches!(
         name,
         b"Boolean"
@@ -199,9 +205,24 @@ fn is_basic(name: &[u8]) -> bool {
             | b"Float"
             | b"Int"
             | b"Long"
+            | b"Pair"
             | b"Short"
             | b"String"
-    )
+            | b"Triple"
+    ) || name.ends_with(b"Array")
+}
+
+/// What a value of a final class can also be passed as. A name such as `T` or `K1` can be a
+/// type parameter, which the stored types do not mark.
+fn is_open(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"?" | b"Any"
+            | b"CharSequence"
+            | b"Comparable"
+            | b"Number"
+            | b"Serializable"
+    ) || (name.len() <= 2 && name.first().is_some_and(u8::is_ascii_uppercase))
 }
 
 fn last_part(name: &[u8]) -> &[u8] {
@@ -238,6 +259,22 @@ unsafe fn argument_type<'a>(
         b"boolean_literal" => Known::Class(b"Boolean"),
         b"character_literal" => Known::Class(b"Char"),
         b"lambda_literal" | b"annotated_lambda" => Known::Lambda,
+        // SAFETY: The value belongs to the tree of the context.
+        b"infix_expression" => unsafe {
+            let operator = value
+                .named_children()
+                .nth(1)
+                .map_or(ptr::null_mut(), |node| {
+                    cbm_kotlin_type_node_text(ctx, node.as_raw())
+                });
+            if !operator.is_null() && CStr::from_ptr(operator) == c"to" {
+                Known::Class(b"Pair")
+            } else {
+                Known::Nothing
+            }
+        },
+        // SAFETY: As above. The class name lives in the registry or the arena.
+        b"call_expression" => unsafe { made_by(ctx, value) },
         // SAFETY: The context keeps its scope, its registry and their types alive.
         b"simple_identifier" => unsafe {
             let name = cbm_kotlin_type_node_text(ctx, value.as_raw());
@@ -254,6 +291,37 @@ unsafe fn argument_type<'a>(
             }
         },
         _ => Known::Nothing,
+    }
+}
+
+/// The class that a call such as `Dog(1)` or `listOf(1)` makes.
+unsafe fn made_by<'a>(
+    ctx: *mut KotlinContext,
+    call: BorrowedNode<'_>,
+) -> Known<'a> {
+    // SAFETY: The call belongs to the tree of the live context.
+    unsafe {
+        let name = child_kind(call, c"simple_identifier")
+            .map_or(ptr::null_mut(), |node| {
+                cbm_kotlin_type_node_text(ctx, node.as_raw())
+            });
+        if name.is_null() {
+            return Known::Nothing;
+        }
+        let class = kotlin_resolve_class_name(ctx, name);
+        if !class.is_null() && is_class(ctx, class) {
+            return Known::Class(last_part(CStr::from_ptr(class).to_bytes()));
+        }
+        let function = kotlin_resolve_function_name(ctx, name);
+        if function.is_null() {
+            return Known::Nothing;
+        }
+        stdlib_return(CStr::from_ptr(function))
+            // `TODO()` fits every parameter.
+            .filter(|&class| class != c"kotlin.Nothing")
+            .map_or(Known::Nothing, |class| {
+                Known::Class(last_part(class.to_bytes()))
+            })
     }
 }
 
@@ -278,9 +346,17 @@ unsafe fn arguments<'a>(
                     .map(|node| cbm_kotlin_type_node_text(ctx, node.as_raw()))
                     .filter(|name| !name.is_null())
                     .map(|name| CStr::from_ptr(name).to_bytes().to_vec());
+                // `*list` passes the items of an array.
+                let spread = argument.children().any(|child| {
+                    matches!(
+                        child.kind().to_bytes(),
+                        b"*" | b"spread_expression"
+                    )
+                });
                 let ty = argument
                     .named_children()
                     .last()
+                    .filter(|_| !spread)
                     .map_or(Known::Nothing, |value| {
                         argument_type(ctx, view, value)
                     });
@@ -297,28 +373,49 @@ unsafe fn arguments<'a>(
     found
 }
 
+/// Whether a parameter can take an argument, as far as their types are known.
 fn accepts(parameter: Known<'_>, argument: Known<'_>) -> bool {
     let Known::Class(parameter) = parameter else {
         return true;
     };
-    !is_basic(parameter)
-        || match argument {
-            Known::Nothing => true,
-            Known::Integer => {
-                matches!(parameter, b"Byte" | b"Int" | b"Long" | b"Short")
-            }
-            Known::Lambda => false,
-            Known::Class(name) => name == parameter,
+    match argument {
+        Known::Nothing => true,
+        Known::Integer => {
+            is_open(parameter)
+                || matches!(parameter, b"Byte" | b"Int" | b"Long" | b"Short")
         }
+        Known::Lambda => !is_final(parameter),
+        Known::Class(name) => {
+            name == parameter
+                || if is_final(name) {
+                    is_open(parameter)
+                } else {
+                    !is_final(parameter)
+                }
+        }
+    }
 }
 
-/// How well a constructor fits: not at all, by its number of arguments and their names,
-/// or by their known types too.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
+/// Whether an argument has the type of the parameter itself, not only one that fits.
+fn same(parameter: Known<'_>, argument: Known<'_>) -> bool {
+    matches!(parameter, Known::Class(_))
+        && (parameter == argument
+            || (argument == Known::Integer && parameter == Known::Class(b"Int")))
+}
+
+/// How well a constructor fits, from the worst to the best.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 enum Fit {
     No,
+    /// By the number of arguments and their names.
     Count,
+    /// No known type of an argument rules it out.
     Types,
+    /// Every argument is known to have the type of its parameter. A constructor with a
+    /// `vararg` stays below this, because Kotlin prefers one without it.
+    Same,
+    /// And no parameter needs its default value.
+    Exact,
 }
 
 unsafe fn list<'a, T>(items: *const *const T) -> &'a [*const T] {
@@ -345,11 +442,22 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Fit {
         }
         let names = list(takes.names);
         let types = list(takes.types);
-        let mut result = Fit::Types;
+        let mut result = if takes.max < 0 {
+            Fit::Types
+        } else if arguments.len() < types.len() {
+            Fit::Same
+        } else {
+            Fit::Exact
+        };
         for (index, argument) in arguments.iter().enumerate() {
             let place = match &argument.name {
                 // The parameters of a Java constructor have no names.
-                Some(_) if names.is_empty() => continue,
+                Some(_) if names.is_empty() => {
+                    if result > Fit::Types {
+                        result = Fit::Types;
+                    }
+                    continue;
+                }
                 Some(name) => {
                     let Some(place) = names.iter().position(|&own| {
                         CStr::from_ptr(own).to_bytes() == name.as_slice()
@@ -372,6 +480,8 @@ unsafe fn fit(row: *const RegisteredFunc, arguments: &[Argument<'_>]) -> Fit {
                 types.get(place).map_or(Known::Nothing, |&ty| class_of(ty));
             if !accepts(parameter, argument.ty) {
                 result = Fit::Count;
+            } else if !same(parameter, argument.ty) && result > Fit::Types {
+                result = Fit::Types;
             }
         }
         result
@@ -433,8 +543,8 @@ unsafe fn best(
 }
 
 /// What a call that constructs this class targets: the class itself, or `app.Box.Box`
-/// for a secondary constructor. The number of arguments and their names decide, then
-/// the types that are certain. If both kinds fit alike, the class is the target.
+/// for a secondary constructor. The one that fits better decides, see [`Fit`]. If both
+/// kinds fit alike, the class is the target.
 ///
 /// # Safety
 ///
@@ -466,5 +576,49 @@ pub(crate) unsafe fn constructor_target(
         } else {
             kt_join_dot(view.arena.cast(), class, short)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Known::{Class, Integer, Lambda, Nothing};
+    use super::{accepts, same};
+
+    #[test]
+    fn known_types_rule_out_a_parameter() {
+        for (parameter, argument, fits) in [
+            ("Int", Integer, true),
+            ("String", Integer, false),
+            ("Dog", Integer, false),
+            ("T", Integer, true),
+            ("?", Class(b"Int"), true),
+            ("Any", Class(b"String"), true),
+            ("List", Class(b"String"), false),
+            ("Array", Class(b"Column"), false),
+            ("Column", Class(b"Array"), false),
+            // A class can extend another one, or be an alias of it.
+            ("Animal", Class(b"Dog"), true),
+            ("Int", Class(b"List"), false),
+            ("Int", Lambda, false),
+            ("Handler", Lambda, true),
+            ("Int", Nothing, true),
+        ] {
+            assert_eq!(
+                accepts(Class(parameter.as_bytes()), argument),
+                fits,
+                "{parameter}"
+            );
+        }
+        assert!(accepts(Nothing, Integer));
+    }
+
+    #[test]
+    fn only_a_known_type_is_the_same() {
+        assert!(same(Class(b"Dog"), Class(b"Dog")));
+        assert!(same(Class(b"Int"), Integer));
+        assert!(!same(Class(b"Long"), Integer));
+        assert!(!same(Class(b"Animal"), Class(b"Dog")));
+        assert!(!same(Class(b"Dog"), Nothing));
+        assert!(!same(Nothing, Nothing));
     }
 }

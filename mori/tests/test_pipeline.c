@@ -32582,6 +32582,15 @@ TEST(pipeline_kotlin_constructor_choice) {
     "    constructor() : this(listOf(1))\n"                                           \
     "    fun none(): Any = Zero()\n"                                                  \
     "}\n"                                                                             \
+    "open class Top\n"                                                                \
+    "class Leaf : Top()\n"                                                            \
+    "class Any1(val a: Any) { constructor(n: Int) : this(n as Any) }\n"               \
+    "class Top1(val a: Top) { constructor(b: Leaf) : this(Top()) }\n"                 \
+    "class Var1(vararg val xs: Int) { constructor(n: Int) : this(n, n) }\n"           \
+    "class Opt1(val n: Int, val m: Int = 1) { constructor(n: Int) : this(n, 2) }\n"   \
+    "class Key(val c: Array<Top>) {\n"                                                \
+    "    constructor(first: Top, vararg more: Top) : this(arrayOf(first))\n"          \
+    "}\n"                                                                             \
     "class Out { class Dog(val n: Int) { constructor(a: Int, b: Int) : this(a) } }\n" \
     "fun Box.extension(): Any = Box(d)\n"                                             \
     "fun applied(b: Box) { b.apply { Box(d) } }\n"
@@ -32599,7 +32608,16 @@ TEST(pipeline_kotlin_constructor_choice) {
     "fun lambda(): Any = Run(1) { }\n"              \
     "fun plain(): Any = Run(1)\n"                   \
     "fun nested(): Any = Out.Dog(1)\n"              \
-    "fun nestedTwo(): Any = Out.Dog(1, 2)\n"
+    "fun nestedTwo(): Any = Out.Dog(1, 2)\n"          \
+    "fun anyInt(): Any = Any1(1)\n"                  \
+    "fun anyText(): Any = Any1(\"x\")\n"             \
+    "fun leaf(): Any = Top1(Leaf())\n"               \
+    "fun top(): Any = Top1(Top())\n"                 \
+    "fun one(): Any = Var1(1)\n"                     \
+    "fun unknown(): Any = Var1(\"1\".toInt())\n"     \
+    "fun spread(a: IntArray): Any = Var1(*a)\n"      \
+    "fun exact(): Any = Opt1(1)\n"                   \
+    "fun key(t: Top): Any = Key(t)\n"
     enum { FILES = 4 };
     const char *files[FILES] = {"f1/A.kt", "f1/Use.kt", "f2/A.kt", "f2/Use.kt"};
     const char *contents[FILES] = {"package f1\n" BOXES, "package f1\n" CALLERS,
@@ -32621,7 +32639,11 @@ TEST(pipeline_kotlin_constructor_choice) {
                  {".named", "Var", true},         {".lambda", "Run", true},
                  {".plain", "Run", false},        {".nested", "Out.Dog", false},
                  {".nestedTwo", "Out.Dog", true}, {".none", "Zero", true},
-                 {".real", "Same", true}};
+                 {".anyInt", "Any1", true},       {".anyText", "Any1", false},
+                 {".leaf", "Top1", true},         {".top", "Top1", false},
+                 {".one", "Var1", true},          {".unknown", "Var1", false},
+                 {".spread", "Var1", false},      {".exact", "Opt1", true},
+                 {".key", "Key", true},           {".real", "Same", true}};
     int wrong = 0;
     for (int packages = 1; packages <= 2; packages++) {
         ASSERT_EQ(setup_lang_repo(files, contents, 2 * packages), 0);

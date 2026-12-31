@@ -153,7 +153,7 @@ unsafe fn dispatch_receiver(
     }
 }
 
-fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
+pub(crate) fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
     Some(match qn.to_bytes() {
         b"kotlin.collections.listOf" => c"kotlin.collections.List",
         b"kotlin.collections.listOfNotNull" => c"kotlin.collections.List",
