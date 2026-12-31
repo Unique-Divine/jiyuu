@@ -2062,6 +2062,30 @@ TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
     PASS();
 }
 
+/* A small project keeps the calls of a generated file to the types of other files. */
+TEST(contract_small_project_types_calls_of_generated_files) {
+    const LangFile files[] = {
+        GO_MOD,
+        {"types/evidence.pb.go", "package types\n\ntype Evidence struct{ N int }\n\n"
+                                 "func (m *Evidence) Size() int { return m.N }\n\n"
+                                 "type EvidenceList struct{ N int }\n\n"
+                                 "func (m *EvidenceList) Size() int { return m.N }\n"},
+        {"types/vote.pb.go", "package types\n\ntype Vote struct{ N int }\n\n"
+                             "func (m *Vote) Size() int { return m.N }\n"},
+        {"types/block.pb.go",
+         "package types\n\ntype Block struct {\n\tEvidence EvidenceList\n\tVoteB *Vote\n}\n\n"
+         "func (m *Block) Measure() int { return m.Evidence.Size() + m.VoteB.Size() }\n"}};
+    char got[1024];
+    ASSERT_TRUE(padded_index_text(
+        "/tmp/cbm_svc_XXXXXX", NULL, files, 4, 4,
+        "SELECT group_concat(name, ' ') FROM (SELECT replace(t.qualified_name, e.project || '.', "
+        "'') AS name FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = "
+        "e.target_id WHERE s.name = 'Measure' AND e.type = 'CALLS' ORDER BY name);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "types.EvidenceList.Size types.Vote.Size");
+    PASS();
+}
+
 /* A .proto route has no package. A call must not reach the service of another
  * package that has the same name. */
 TEST(contract_grpc_same_named_services_stay_apart) {
@@ -2211,5 +2235,6 @@ SUITE(lang_contract) {
     RUN_TEST(contract_grpc_client_meets_proto_route);
     RUN_TEST(contract_grpc_same_named_services_stay_apart);
     RUN_TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files);
+    RUN_TEST(contract_small_project_types_calls_of_generated_files);
     RUN_TEST(contract_edge_file_changes_with);
 }
