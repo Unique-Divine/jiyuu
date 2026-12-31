@@ -740,7 +740,7 @@ fn orphaned_stage_sweeps_match_c() {
         "other.db.stage.aB3xyZ.bak",
         "x.stage.y.db.stage.aB3xyZ",
     ];
-    let mut run = |bin: PathBuf, side: &str| {
+    let run = |bin: PathBuf, side: &str| {
         let mut session = IndexSession::with_bin(bin, fixture.0.join(side));
         let cache = session.root.join("cache");
         for name in dead.iter().chain(&kept) {
