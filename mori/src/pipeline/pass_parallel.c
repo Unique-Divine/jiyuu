@@ -2832,6 +2832,41 @@ static bool fth_in_library(const resolve_ctx_t *rc, const fth_file_t *file, size
     return !found;
 }
 
+/* Whether the crate has a file for the last module of the import. A type that
+ * this file does not define is one that it re-exports, perhaps from another
+ * crate, so the other types of that name in this crate say nothing. */
+static bool fth_module_has_file(const resolve_ctx_t *rc, const fth_file_t *file,
+                                const fth_rust_import_t *import) {
+    const char *end = strrchr(import->path, '.');
+    const char *module = end;
+    while (module > import->path && module[-1] != '.') {
+        module--;
+    }
+    char tails[PAIR_LEN][CBM_SZ_256];
+    int len = (int)(end - module);
+    snprintf(tails[0], sizeof(tails[0]), "%.*s.rs", len, module);
+    snprintf(tails[1], sizeof(tails[1]), "%.*s/mod.rs", len, module);
+    for (int t = 0; t < PAIR_LEN; t++) {
+        const char *slash = strrchr(tails[t], '/');
+        const cbm_gbuf_node_t **nodes = NULL;
+        int count = 0;
+        cbm_gbuf_find_by_name(rc->main_gbuf, slash ? slash + SKIP_ONE : tails[t], &nodes, &count);
+        size_t tail_len = strlen(tails[t]);
+        for (int i = 0; i < count; i++) {
+            const char *path = nodes[i]->file_path;
+            size_t path_len = path ? strlen(path) : 0;
+            if (path_len < tail_len || strcmp(path + path_len - tail_len, tails[t]) != 0 ||
+                (path_len > tail_len && path[path_len - tail_len - SKIP_ONE] != '/')) {
+                continue;
+            }
+            if (fth_compare_crates(rc, file, import, path) != FTH_OTHER_PACKAGE) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /* Fill `out` when the file imports `type_name` by such a path; `dotted` holds
  * the text of out->path. */
 static bool fth_rust_import(const resolve_ctx_t *rc, const fth_file_t *file, const char *type_name,
@@ -2971,7 +3006,8 @@ static bool fth_pick_owner(const resolve_ctx_t *rc, const fth_file_t *file, cons
     bool in_crate = fth_rust_import(rc, file, type_name, dotted, sizeof(dotted), &rust);
     /* A type of the crate root needs no module, so its import says too little. */
     bool lost = in_crate && strchr(rust.path, '.') && !fth_import_value(file, type_name);
-    bool in_library = lost && fth_in_library(rc, file, rust.crate_len);
+    bool only_in_crate =
+        lost && fth_in_library(rc, file, rust.crate_len) && !fth_module_has_file(rc, file, &rust);
     const char *match[RANKS] = {NULL};
     fth_type_t match_type[RANKS] = {{0}};
     bool several[RANKS] = {false};
@@ -2998,7 +3034,7 @@ static bool fth_pick_owner(const resolve_ctx_t *rc, const fth_file_t *file, cons
                    : in_crate && path[0] && strcmp(path, rust.parent) == 0            ? PARENT
                    : lost_here && cbm_pipeline_import_path_names_owner(qn, rust.path) ? IMPORTED
                    : fth_imports_owner(file, qn, &type, type_name)                    ? IMPORTED
-                   : lost_here && in_library                                          ? OWN_CRATE
+                   : lost_here && only_in_crate                                       ? OWN_CRATE
                    : fth_sees_type(file, &type, type_name)                            ? VISIBLE
                                                                                       : ANYWHERE;
         if (!match[rank]) {

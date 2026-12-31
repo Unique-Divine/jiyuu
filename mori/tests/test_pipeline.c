@@ -17810,7 +17810,17 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
         {"dep/src/far.rs", "use crate::mounted::Bolt;\n"
                            "pub fn dep_bolt() -> u8 { let bolt = take(); bolt.slide() }\n"},
         {"dep/Cargo.toml", "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n"},
+        /* `prelude` re-exports a type of crate dep; the crate has another one. */
+        {"src/prelude.rs", "pub use dep::Strut;\n"},
+        {"src/other.rs",
+         "pub struct Strut { n: u8 }\nimpl Strut { pub fn brace(&self) -> u8 { 1 } }\n"},
+        {"src/useprelude.rs",
+         "use crate::prelude::Strut;\n"
+         "pub fn prelude_strut() -> u8 { let strut = crate::pool::take(); strut.brace() }\n"},
+        {"dep/src/strut.rs",
+         "pub struct Strut { n: u8 }\nimpl Strut { pub fn brace(&self) -> u8 { 2 } }\n"},
         {"dep/src/lib.rs",
+         "mod strut;\npub use strut::Strut;\n"
          "pub struct Bolt { n: u8 }\nimpl Bolt { pub fn slide(&self) -> u8 { 1 } }\n"
          "pub struct Clasp { n: u8 }\nimpl Clasp { pub fn slide(&self) -> u8 { 1 } }\n"
          "pub struct Pin { n: u8 }\nimpl Pin { pub fn swing(&self) -> u8 { 1 } }\n"},
@@ -17898,6 +17908,8 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".tankNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".caskNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".gone_clasp", "", "field_type_hint"), 0);
+    ASSERT_EQ(
+        count_calls_with(s, project, ".prelude_strut", ".other.Strut.brace", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".renamed_wedge", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".it_mallet", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".bin_mallet", "", "field_type_hint"), 0);
