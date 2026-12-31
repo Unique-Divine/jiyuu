@@ -622,8 +622,6 @@ bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn) {
 typedef struct {
     CBMArena *arena;
     CBMTypeRegistry *registry;
-    const CBMScope *scope;
-    const char *enclosing_class;
     const char *source;
     int source_len;
 } KotlinConstructorView;
@@ -635,11 +633,19 @@ typedef struct {
     int max_args;
 } KotlinParameters;
 
+/* Set where the resolved calls go, and return where they went before. With NULL an
+ * expression can be typed without a second report of the calls in it. */
+CBMResolvedCallArray *cbm_kotlin_redirect_calls(KotlinLSPContext *ctx, CBMResolvedCallArray *to);
+CBMResolvedCallArray *cbm_kotlin_redirect_calls(KotlinLSPContext *ctx, CBMResolvedCallArray *to) {
+    CBMResolvedCallArray *before = ctx->resolved_calls;
+    ctx->resolved_calls = to;
+    return before;
+}
+
 KotlinConstructorView cbm_kotlin_constructor_view(const KotlinLSPContext *ctx);
 KotlinConstructorView cbm_kotlin_constructor_view(const KotlinLSPContext *ctx) {
     return (KotlinConstructorView){ctx->arena, (CBMTypeRegistry *)ctx->registry,
-                                   ctx->current_scope, ctx->enclosing_class_qn, ctx->source,
-                                   ctx->source_len};
+                                   ctx->source, ctx->source_len};
 }
 
 /* A row without a known range, as a Java constructor, takes any number of arguments. */

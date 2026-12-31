@@ -32614,7 +32614,7 @@ TEST(pipeline_kotlin_constructor_choice) {
     "fun leaf(): Any = Top1(Leaf())\n"               \
     "fun top(): Any = Top1(Top())\n"                 \
     "fun one(): Any = Var1(1)\n"                     \
-    "fun unknown(): Any = Var1(\"1\".toInt())\n"     \
+    "fun unknown(): Any = Var1(missing())\n"         \
     "fun spread(a: IntArray): Any = Var1(*a)\n"      \
     "fun exact(): Any = Opt1(1)\n"                   \
     "fun key(t: Top): Any = Key(t)\n"
@@ -32641,7 +32641,7 @@ TEST(pipeline_kotlin_constructor_choice) {
                  {".nestedTwo", "Out.Dog", true}, {".none", "Zero", true},
                  {".anyInt", "Any1", true},       {".anyText", "Any1", false},
                  {".leaf", "Top1", true},         {".top", "Top1", false},
-                 {".one", "Var1", true},          {".unknown", "Var1", false},
+                 {".one", "Var1", true},          {".unknown", "Var1", true},
                  {".spread", "Var1", false},      {".exact", "Opt1", true},
                  {".key", "Key", true},           {".real", "Same", true}};
     int wrong = 0;
@@ -32674,6 +32674,9 @@ TEST(pipeline_kotlin_constructor_choice) {
                 wrong++;
             }
         }
+        /* Both constructors can take a value of an unknown type, so this is a guess. */
+        ASSERT_EQ(packages, count_calls_with(s, project, ".unknown", ".A.Var1.Var1",
+                                             "\"confidence\":0.65"));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();

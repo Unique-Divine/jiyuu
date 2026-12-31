@@ -565,6 +565,7 @@ TEST(ktlsp_member_takes_arguments) {
                          "    fun one(key: String) {}\n"
                          "}\n"
                          "fun Store.load(key: String): Int = 2\n"
+                         "fun Store.save(key: String) {}\n"
                          "fun go(s: Store) {\n"
                          "    s.load(\"a\")\n    s.load(\"a\", 1)\n    s.save(\"a\")\n"
                          "    s.all(\"a\", \"b\")\n    s.each { }\n    s.size(1)\n"

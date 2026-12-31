@@ -11,20 +11,13 @@ use std::ptr;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_named};
 use crate::kotlin_ast_signature::child_kind;
-use crate::kotlin_bare_call::stdlib_return;
-use crate::kotlin_expression_nodes::{
-    kotlin_resolve_function_name, kt_type_qn_of,
-};
-use crate::kotlin_member_lookup::{
-    cbm_kotlin_lookup_property_type, kt_join_dot,
-};
-use crate::kotlin_names::is_class;
+use crate::kotlin_expression_nodes::kt_type_qn_of;
+use crate::kotlin_member_lookup::kt_join_dot;
 use crate::kotlin_primary_constructor::primary_constructor;
 use crate::kotlin_trailing_lambda::trailing_lambda;
 use crate::kotlin_type_node::{
-    KotlinContext, cbm_kotlin_type_node_text, kotlin_resolve_class_name,
+    KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
-use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup};
 use crate::native_tree::BorrowedNode;
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_alloc, cbm_arena_strndup,
@@ -42,8 +35,6 @@ pub(crate) const SECONDARY: &CStr = c"<init>";
 struct View {
     arena: *mut Arena,
     registry: *mut TypeRegistry,
-    scope: *const c_void,
-    enclosing_class: Name,
     source: Name,
     source_len: c_int,
 }
@@ -58,6 +49,10 @@ struct Parameters {
 }
 
 unsafe extern "C" {
+    fn cbm_kotlin_redirect_calls(
+        ctx: *mut KotlinContext,
+        to: *mut c_void,
+    ) -> *mut c_void;
     fn cbm_kotlin_constructor_view(ctx: *const KotlinContext) -> View;
     fn cbm_kotlin_constructor_parameters(
         row: *const RegisteredFunc,
@@ -246,91 +241,47 @@ unsafe fn class_of<'a>(ty: Type) -> Known<'a> {
     }
 }
 
-/// The type of an argument, from the literal or the name alone. A full evaluation would
-/// report the calls inside of the argument twice.
+/// The type of an argument.
+///
+/// # Safety
+///
+/// The value belongs to the tree of the live context.
 unsafe fn argument_type<'a>(
     ctx: *mut KotlinContext,
-    view: &View,
     value: BorrowedNode<'_>,
 ) -> Known<'a> {
     match value.kind().to_bytes() {
         b"integer_literal" | b"hex_literal" | b"bin_literal" => Known::Integer,
         b"long_literal" => Known::Class(b"Long"),
-        b"string_literal" | b"multiline_string_literal" => {
-            Known::Class(b"String")
-        }
-        b"boolean_literal" => Known::Class(b"Boolean"),
-        b"character_literal" => Known::Class(b"Char"),
         b"lambda_literal" | b"annotated_lambda" => Known::Lambda,
-        // SAFETY: The value belongs to the tree of the context.
-        b"infix_expression" => unsafe {
-            let operator = value
-                .named_children()
-                .nth(1)
-                .map_or(ptr::null_mut(), |node| {
-                    cbm_kotlin_type_node_text(ctx, node.as_raw())
-                });
-            if !operator.is_null() && CStr::from_ptr(operator) == c"to" {
-                Known::Class(b"Pair")
-            } else {
-                Known::Nothing
-            }
+        // SAFETY: The caller lends the value and its context.
+        b"infix_expression" if unsafe { is_pair(ctx, value) } => {
+            Known::Class(b"Pair")
+        }
+        // SAFETY: As above. The type lives in the arena or in the registry.
+        _ => match unsafe {
+            class_of(cbm_kotlin_eval_expression_type(ctx, value.as_raw()))
+        } {
+            // `null` and `TODO()` fit more than one parameter.
+            Known::Class(b"Nothing" | b"Any") => Known::Nothing,
+            known => known,
         },
-        // SAFETY: As above. The class name lives in the registry or the arena.
-        b"call_expression" => unsafe { made_by(ctx, value) },
-        // SAFETY: The context keeps its scope, its registry and their types alive.
-        b"simple_identifier" => unsafe {
-            let name = cbm_kotlin_type_node_text(ctx, value.as_raw());
-            if name.is_null() {
-                Known::Nothing
-            } else if cbm_scope_contains(view.scope.cast(), name) {
-                class_of(cbm_scope_lookup(view.scope.cast(), name))
-            } else {
-                class_of(cbm_kotlin_lookup_property_type(
-                    view.registry,
-                    view.enclosing_class,
-                    name,
-                ))
-            }
-        },
-        _ => Known::Nothing,
     }
 }
 
-/// The class that a call such as `Dog(1)` or `listOf(1)` makes.
-unsafe fn made_by<'a>(
-    ctx: *mut KotlinContext,
-    call: BorrowedNode<'_>,
-) -> Known<'a> {
-    // SAFETY: The call belongs to the tree of the live context.
-    unsafe {
-        let name = child_kind(call, c"simple_identifier")
-            .map_or(ptr::null_mut(), |node| {
-                cbm_kotlin_type_node_text(ctx, node.as_raw())
-            });
-        if name.is_null() {
-            return Known::Nothing;
+/// Whether the expression is `a to b`.
+unsafe fn is_pair(ctx: *mut KotlinContext, value: BorrowedNode<'_>) -> bool {
+    value.named_children().nth(1).is_some_and(|operator| {
+        // SAFETY: The operator belongs to the tree of the context.
+        unsafe {
+            let text = cbm_kotlin_type_node_text(ctx, operator.as_raw());
+            !text.is_null() && CStr::from_ptr(text) == c"to"
         }
-        let class = kotlin_resolve_class_name(ctx, name);
-        if !class.is_null() && is_class(ctx, class) {
-            return Known::Class(last_part(CStr::from_ptr(class).to_bytes()));
-        }
-        let function = kotlin_resolve_function_name(ctx, name);
-        if function.is_null() {
-            return Known::Nothing;
-        }
-        stdlib_return(CStr::from_ptr(function))
-            // `TODO()` fits every parameter.
-            .filter(|&class| class != c"kotlin.Nothing")
-            .map_or(Known::Nothing, |class| {
-                Known::Class(last_part(class.to_bytes()))
-            })
-    }
+    })
 }
 
 unsafe fn arguments<'a>(
     ctx: *mut KotlinContext,
-    view: &View,
     call: BorrowedNode<'_>,
 ) -> Vec<Argument<'a>> {
     let suffix = child_kind(call, c"call_suffix").unwrap_or(call);
@@ -359,9 +310,7 @@ unsafe fn arguments<'a>(
                     .named_children()
                     .last()
                     .filter(|_| !spread)
-                    .map_or(Known::Nothing, |value| {
-                        argument_type(ctx, view, value)
-                    });
+                    .map_or(Known::Nothing, |value| argument_type(ctx, value));
                 Argument { name, spread, ty }
             }
         })
@@ -550,9 +499,16 @@ unsafe fn best(
     search.found.then_some(search.best)
 }
 
+/// The target of a call that constructs a class, and how certain it is.
+pub(crate) struct Target {
+    pub(crate) qualified: Name,
+    pub(crate) confidence: f32,
+}
+
 /// What a call that constructs this class targets: the class itself, or `app.Box.Box`
 /// for a secondary constructor. The one that fits better decides, see [`Fit`]. If both
-/// kinds fit alike, the class is the target.
+/// kinds fit alike, the class is the target. If they do so only because the type of an
+/// argument is not known, it is the secondary one, but not with certainty.
 ///
 /// # Safety
 ///
@@ -561,28 +517,48 @@ pub(crate) unsafe fn constructor_target(
     ctx: *mut KotlinContext,
     class: Name,
     call: BorrowedNode<'_>,
-) -> Name {
+) -> Target {
+    let certain = |qualified| Target {
+        qualified,
+        confidence: 0.95,
+    };
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
         let view = cbm_kotlin_constructor_view(ctx);
-        let arguments = arguments(ctx, &view, call);
+        let fit_of = |name, arguments| {
+            best(view.registry, class, ffi_output::c_str(name), arguments)
+        };
+        if fit_of(SECONDARY, &[]).is_none() {
+            return certain(class);
+        }
+        // Only the type of this call is of interest if nothing takes its target.
+        // This also keeps the work on nested calls small.
+        let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
+        if calls.is_null() {
+            return certain(class);
+        }
+        let arguments = arguments(ctx, call);
+        cbm_kotlin_redirect_calls(ctx, calls);
+
+        let secondary = fit_of(SECONDARY, &arguments);
+        let primary = fit_of(PRIMARY, &arguments);
         let qualified = CStr::from_ptr(class).to_bytes();
         let short = class.add(qualified.len() - last_part(qualified).len());
-        let secondary = best(
-            view.registry,
-            class,
-            ffi_output::c_str(SECONDARY),
-            &arguments,
-        );
-        let Some(secondary) = secondary else {
-            return class;
-        };
-        let primary =
-            best(view.registry, class, ffi_output::c_str(PRIMARY), &arguments);
-        if primary.is_some_and(|primary| primary >= secondary) {
-            class
+        let method = kt_join_dot(view.arena.cast(), class, short);
+        if primary.is_none() || secondary > primary {
+            certain(method)
+        } else if secondary == Some(Fit::Types)
+            && primary == secondary
+            && arguments
+                .iter()
+                .any(|argument| argument.ty == Known::Nothing)
+        {
+            Target {
+                qualified: method,
+                confidence: 0.65,
+            }
         } else {
-            kt_join_dot(view.arena.cast(), class, short)
+            certain(class)
         }
     }
 }

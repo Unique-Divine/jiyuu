@@ -153,7 +153,7 @@ unsafe fn dispatch_receiver(
     }
 }
 
-pub(crate) fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
+fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
     Some(match qn.to_bytes() {
         b"kotlin.collections.listOf" => c"kotlin.collections.List",
         b"kotlin.collections.listOfNotNull" => c"kotlin.collections.List",
@@ -292,13 +292,15 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
 
         let class = kotlin_resolve_class_name(ctx, name);
         if !class.is_null() && !view.registry.is_null() && is_class(ctx, class) {
+            let target =
+                constructor_target(ctx, class, BorrowedNode::from_root(site));
             cbm_kotlin_emit_bare_call(
                 ctx,
                 site,
-                constructor_target(ctx, class, BorrowedNode::from_root(site)),
+                target.qualified,
                 ffi_output::c_str(c"lsp_kt_constructor"),
                 ptr::null(),
-                0.95,
+                target.confidence,
             );
             return cbm_type_named(view.arena.cast(), class);
         }

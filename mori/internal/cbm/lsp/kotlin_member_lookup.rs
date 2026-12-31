@@ -148,7 +148,7 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
 
 struct ArgumentFit {
     arguments: c_int,
-    /// Skip a method that could take one argument more.
+    /// Skip an extension, and a method that could take one argument more.
     exact: bool,
     method: *const RegisteredFunc,
 }
@@ -166,7 +166,9 @@ unsafe extern "C" fn fit_overload(
         if fit.method.is_null()
             && cbm_kotlin_knows_arguments(row)
             && cbm_kotlin_function_takes(row, fit.arguments)
-            && !(fit.exact && cbm_kotlin_function_takes(row, fit.arguments + 1))
+            && !(fit.exact
+                && (cbm_kotlin_function_takes(row, fit.arguments + 1)
+                    || !cbm_kotlin_function_name(row).extension_of.is_null()))
         {
             fit.method = row;
         }
