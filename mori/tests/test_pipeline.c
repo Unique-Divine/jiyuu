@@ -15741,6 +15741,267 @@ TEST(pipeline_delta_loads_match_c) {
     PASS();
 }
 
+typedef struct {
+    int fault; /* the step that fails, or -1 */
+    int files[3];
+    char trace[16];
+    int count;
+} related_trace_t;
+
+static void related_note(related_trace_t *trace, char what) {
+    if (trace->count < (int)sizeof(trace->trace) - 1) {
+        trace->trace[trace->count++] = what;
+    }
+}
+
+static int related_defines(void *data, int file) {
+    related_trace_t *trace = data;
+    related_note(trace, (char)('0' + file));
+    return trace->files[file];
+}
+
+static int related_step(void *data, cbm_related_step_t step) {
+    related_trace_t *trace = data;
+    related_note(trace, "LRTSEOWD"[step]);
+    return trace->fault == (int)step ? 7 : 0;
+}
+
+typedef struct {
+    const char *const *files;
+    int room; /* folders to accept before one fails */
+    char folders[256];
+} folder_trace_t;
+
+static const char *folder_file(void *data, int file) {
+    return ((folder_trace_t *)data)->files[file];
+}
+
+static bool folder_gone(void *data, const char *path, size_t len) {
+    folder_trace_t *trace = data;
+    size_t used = strlen(trace->folders);
+    snprintf(trace->folders + used, sizeof(trace->folders) - used, "%.*s|", (int)len, path);
+    return trace->room-- > 0;
+}
+
+TEST(pipeline_emptied_folders_match_c) {
+    static const cbm_folder_ops_t ops = {.file = folder_file, .folder = folder_gone};
+    /* Every subset is once deleted and once kept. */
+    static const char *const paths[] = {"a/b/c.py", "a/b/d/e.py",       "a/x.py", "ab/c.py",
+                                        "top.py",   "caf\xc3\xa9/f.py", "a//g.py"};
+    enum { PATHS = sizeof(paths) / sizeof(paths[0]) };
+    int found = 0;
+    for (int set = 0; set < (1 << (2 * PATHS)); set++) {
+        const char *deleted[PATHS];
+        const char *files[PATHS];
+        int nd = 0;
+        int nf = 0;
+        for (int p = 0; p < PATHS; p++) {
+            if (set >> p & 1) {
+                deleted[nd++] = paths[p];
+            }
+            if (set >> (PATHS + p) & 1) {
+                files[nf++] = paths[p];
+            }
+        }
+        for (int room = 1; room <= PATHS + 1; room += PATHS) {
+            folder_trace_t trace[2] = {{files, room, ""}, {files, room, ""}};
+            bool ok = cbm_rust_emptied_folders(&trace[0], &ops, deleted, nd, nf);
+            ASSERT_EQ(ok, cbm_pipeline_test_emptied_folders_c(&trace[1], &ops, deleted, nd, nf));
+            ASSERT_STR_EQ(trace[0].folders, trace[1].folders);
+            found += trace[0].folders[0] != '\0';
+        }
+    }
+    ASSERT_GT(found, 0);
+    PASS();
+}
+
+/* Every combination of the inputs, with each step failing once. */
+TEST(pipeline_related_steps_match_c) {
+    static const cbm_related_ops_t ops = {.defines = related_defines, .step = related_step};
+    static const int files[][3] = {{0, 0, 0}, {0, 1, 0}, {0, -1, 1}, {1, 0, 0}};
+    int whole_runs = 0;
+    int document_runs = 0;
+    for (size_t f = 0; f < sizeof(files) / sizeof(files[0]); f++) {
+        for (int purged = -1; purged <= 1; purged++) {
+            for (int changed = 0; changed <= 3; changed++) {
+                for (int fast = 0; fast < 2; fast++) {
+                    for (int fault = -1; fault <= CBM_RELATED_DOCUMENTS; fault++) {
+                        related_trace_t trace[2];
+                        bool whole[2];
+                        int rc[2];
+                        for (int side = 0; side < 2; side++) {
+                            trace[side] = (related_trace_t){.fault = fault};
+                            memcpy(trace[side].files, files[f], sizeof(files[f]));
+                            rc[side] = side == 0
+                                           ? cbm_rust_related_steps(&trace[0], &ops, purged,
+                                                                    changed, fast, &whole[0])
+                                           : cbm_pipeline_test_related_steps_c(
+                                                 &trace[1], &ops, purged, changed, fast, &whole[1]);
+                        }
+                        ASSERT_STR_EQ(trace[0].trace, trace[1].trace);
+                        ASSERT_EQ(rc[0], rc[1]);
+                        ASSERT_EQ(whole[0], whole[1]);
+                        whole_runs += strstr(trace[0].trace, "LRTSEOW") != NULL;
+                        document_runs += strstr(trace[0].trace, "LRD") != NULL;
+                    }
+                }
+            }
+        }
+    }
+    ASSERT_GT(whole_runs, 0);
+    ASSERT_GT(document_runs, 0);
+    PASS();
+}
+
+/* Every path, once changed and once deleted, with a readable index, without
+ * its edges, without its nodes and without GraphQL files. */
+TEST(pipeline_repair_refusals_match_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Resource','web','shop.web','held.yaml','{}'),"
+        " (2,'shop','Resource','db','shop.db','compose.yaml','{\"ecosystem\":\"compose\"}'),"
+        " (3,'shop','Function','t','shop.t','site.yml','{\"source\":\"ansible\"}'),"
+        " (4,'shop','File','prod','shop.prod','prod.txt','{}'),"
+        " (5,'shop','File','test','shop.test','test.txt','{}'),"
+        " (6,'shop','File','plain','shop.plain','plain.txt','{}'),"
+        " (7,'far','Resource','x','far.x','plain.txt','{}'),"
+        " (8,'shop','Resource','n','shop.n','null.yaml',NULL),"
+        " (9,'shop','Class','U','shop.U','api/user.graphql','{}'),"
+        " (10,'shop','Module','s','shop.s','api/root.graphql',"
+        "'{\"graphql_schema_query\":\"Q\"}'),"
+        " (11,'shop','Module','o','shop.o','web/ops.graphql','{}'),"
+        " (12,'shop','Method','User','shop.api.queryResolver.User','api/user.go','{}'),"
+        " (13,'shop','Method','Get','shop.api.cache.Get','api/cache.go','{}'),"
+        " (14,'shop','Method','Any','shop.api.x.Any','api/a.resolvers.go','{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,4,'IMPORTS','{\"local_name\":\"valuesFile\"}'),"
+        " ('shop',1,5,'IMPORTS','{\"local_name\":\"values\"}'),"
+        " ('shop',1,6,'IMPORTS','{\"local_name\":\"valuesOther\"}'),"
+        " ('shop',2,6,'CALLS','{\"local_name\":\"values\"}');";
+    static const char *const broken[] = {"", "DROP TABLE edges;", "DROP TABLE nodes;",
+                                         "DELETE FROM nodes WHERE file_path LIKE '%.graphql';"};
+    static const char *const files[][2] = {
+        {"chart/Chart.yaml", "name: c\n"},
+        {"chart/values.yaml", "a: 1\n"},
+        {"chart/templates/deep/x.txt", "x\n"},
+        {"chart/sub/Chart.yml", "name: s\n"},
+        {"chart/sub/values-prod.yaml", "a: 1\n"},
+        {"chart/templates/own/Chart.yaml", "name: o\n"},
+        {"chart/templates/own/x.txt", "x\n"},
+        {"werf/werf.yaml", "project: w\n"},
+        {"werf/.helm/templates/x.txt", "x\n"},
+        {"stack/docker-compose.yml", "services: {}\n"},
+        {"stack/.env", "A=1\n"},
+        {"lone/.env", "A=1\n"},
+        {"lone/skaffold.yaml", "a: 1\n"},
+        {"k/kustomization.yaml", "resources: []\n"},
+        {"k/Kustomization", "resources: []\n"},
+        {"m/manifest.yaml", "apiVersion: v1\nkind: Service\n"},
+        {"m/manifest.txt", "apiVersion: v1\nkind: Service\n"},
+        {"m/plain.yml", "a: 1\n"},
+        {"m/tasks.yml", "- name: t\n  command: x\n"},
+        {"m/empty.yaml", ""},
+        {"caf\xc3\xa9/manifest.yml", "apiVersion: v1\n"},
+        {"roles/web/defaults/main.yml", "a: 1\n"},
+        {"x/roles/web/vars/main.yaml", "a: 1\n"},
+        {"myroles/web/vars/main.yml", "a: 1\n"},
+        {"roles/vars/main.yml", "a: 1\n"},
+        {"a/main.tf", ""},
+        {"a/x.tofu", ""},
+        {"a/x.tfvars", ""},
+        {"a/x.hcl", ""},
+        {"a.tf/x.py", ""},
+        {"held.yaml", "a: 1\n"},
+        {"compose.yaml", "a: 1\n"},
+        {"site.yml", "a: 1\n"},
+        {"prod.txt", ""},
+        {"test.txt", ""},
+        {"plain.txt", ""},
+        {"null.yaml", "a: 1\n"},
+        {"api/user.graphql", "type User { id: ID }\n"},
+        {"api/root.graphql", "schema { query: Q }\n"},
+        {"api/new.graphql", "type New { id: ID }\n"},
+        {"web/ops.graphql", "query Q { user { id } }\n"},
+        {"api/user.go", "package api\n"},
+        {"api/cache.go", "package api\n\nfunc (c *cache) Get() {}\n"},
+        {"api/more.go", "package api\n\nfunc (r *moreResolver) Get() {}\n"},
+        {"api/plain.go", "package api\n\nfunc Get() {}\n"},
+        {"api/a.resolvers.go", "package api\n"},
+        {"off/gqlgen.yml", "resolver: [\n"},
+        /* Gone between the scan and the repair. */
+        {"gone.yaml", NULL},
+        {"api/gone.go", NULL},
+        {"api/gone.graphql", NULL},
+        {"gone/gqlgen.yml", NULL},
+        {"mark/resolver.go", "package mark\n\nfunc (c *cache) Get() {}\n"},
+        {"mark/empty.resolvers.go", "package mark\n"},
+        {"gen/x.go", "package gen\n\nfunc (r *xResolver) Get() {}\n"},
+        {"web/x.go", "package web\n\nfunc (r *xResolver) Get() {}\n"},
+        {"gqlgen.yml", "schema:\n  - api/*.graphql\nresolver:\n  layout: follow-schema\n"
+                       "  dir: gen\n  package: gen\n"},
+    };
+    enum {
+        FILES = sizeof(files) / sizeof(files[0]),
+        NEW = 5, /* the last files, from mark/ on, are on disk only */
+    };
+    static const char *const reasons[] = {
+        "k8s_bundle_input_changed", "helm_chart_changed",        "helm_values_changed",
+        "helm_template_changed",    "compose_env_changed",       "helm_release_values_changed",
+        "k8s_lookup_failed",        "k8s_manifest_changed",      "graphql_store_error",
+        "graphql_schema_changed",   "graphql_config_changed",    "graphql_resolver_changed",
+        "terraform_input_changed",  "ansible_role_vars_changed", "ansible_lookup_failed",
+        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent"};
+    enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    for (int i = 0; i < FILES; i++) {
+        if (files[i][1]) {
+            ASSERT_EQ(th_write_file(TH_PATH(repo, files[i][0]), files[i][1]), 0);
+        }
+    }
+    cbm_file_hash_t stored[FILES] = {0};
+    cbm_file_info_t on_disk[FILES] = {0};
+    for (int i = 0; i < FILES; i++) {
+        stored[i].rel_path = files[i][0];
+        on_disk[i].rel_path = (char *)files[i][0];
+    }
+    int refused[REASONS] = {0};
+    int accepted = 0;
+    for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
+        cbm_store_t *store = cbm_store_open_memory();
+        ASSERT_NOT_NULL(store);
+        ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+        ASSERT_EQ(cbm_store_exec(store, broken[b]), CBM_STORE_OK);
+        for (int rule = 0; rule < CBM_TEST_REFUSALS; rule++) {
+            for (int i = 0; i < FILES; i++) {
+                for (int changed = 0; changed <= 2; changed++) {
+                    char *paths[] = {(char *)"plain.py", (char *)files[i][0]};
+                    const char *reason[2];
+                    for (int rust = 0; rust < 2; rust++) {
+                        reason[rust] = cbm_pipeline_test_refuse(
+                            rust, (cbm_test_refusal_t)rule, store, "shop", repo, paths, changed,
+                            2 - changed, stored, FILES - NEW, on_disk, FILES);
+                    }
+                    ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
+                    for (int r = 0; r < REASONS && reason[0]; r++) {
+                        refused[r] += strcmp(reason[0], reasons[r]) == 0;
+                    }
+                    accepted += reason[0] == NULL;
+                }
+            }
+        }
+        cbm_store_close(store);
+    }
+    for (int r = 0; r < REASONS; r++) {
+        ASSERT_GT(refused[r], 0); /* every reason came up */
+    }
+    ASSERT_GT(accepted, 0);
+    th_rmtree(repo);
+    PASS();
+}
+
 enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
 
 static int compare_names(const void *a, const void *b) {
@@ -44775,6 +45036,9 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_merge_candidates_matches_c);
     RUN_TEST(pipeline_delta_write_git_matches_c);
     RUN_TEST(pipeline_delta_loads_match_c);
+    RUN_TEST(pipeline_emptied_folders_match_c);
+    RUN_TEST(pipeline_related_steps_match_c);
+    RUN_TEST(pipeline_repair_refusals_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

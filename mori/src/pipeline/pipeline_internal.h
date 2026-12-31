@@ -2431,6 +2431,98 @@ int cbm_delta_drop_edges_from_label(cbm_store_t *store, const char *project, con
  * properties the Git history pass writes. 0 on success. */
 int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files);
 
+/* The passes that a repair runs again over the staged graph. relatedness.rs
+ * decides which of them run. Keep the values aligned with Step there. */
+typedef enum {
+    CBM_RELATED_LOAD = 0,
+    CBM_RELATED_ROUTES = 1,
+    CBM_RELATED_DECORATOR_TAGS = 2,
+    CBM_RELATED_SIMILARITY = 3,
+    CBM_RELATED_SEMANTIC_EDGES = 4,
+    CBM_RELATED_OVERRIDES = 5,
+    CBM_RELATED_WRITE = 6,
+    CBM_RELATED_DOCUMENTS = 7,
+} cbm_related_step_t;
+typedef struct {
+    /* 1 if a changed file holds a definition, 0 if not, negative on an error. */
+    int (*defines)(void *data, int file);
+    int (*step)(void *data, cbm_related_step_t step);
+} cbm_related_ops_t;
+/* `whole` tells whether the passes ran over the whole graph. */
+int cbm_rust_related_steps(void *data, const cbm_related_ops_t *ops, int purged, int changed,
+                           bool fast, bool *whole);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_related_steps_c(void *data, const cbm_related_ops_t *ops, int purged,
+                                      int changed, bool fast, bool *whole);
+#endif
+
+/* src/pipeline/purge_folders.rs gives every folder around a deleted file that
+ * holds no file any more to `folder`: the first `len` bytes of `path`. False if
+ * `folder` fails. */
+typedef struct {
+    const char *(*file)(void *data, int file);
+    bool (*folder)(void *data, const char *path, size_t len);
+} cbm_folder_ops_t;
+bool cbm_rust_emptied_folders(void *data, const cbm_folder_ops_t *ops, const char *const *deleted,
+                              int deleted_count, int file_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_emptied_folders_c(void *data, const cbm_folder_ops_t *ops,
+                                         const char *const *deleted, int deleted_count,
+                                         int file_count);
+#endif
+
+/* src/pipeline/repair_refusals.rs says why a repair cannot take a change, or
+ * NULL. The first `changed` of `count` paths are changed or new files, and the
+ * others are deleted. `ask` answers its questions about the project on disk.
+ * The numbers match `Ask` there. */
+enum {
+    CBM_REFUSAL_EXISTS,
+    CBM_REFUSAL_WERF_CHART,
+    CBM_REFUSAL_HELM_VALUES,
+    CBM_REFUSAL_KUSTOMIZATION,
+    CBM_REFUSAL_COMPOSE_BESIDE,
+    CBM_REFUSAL_MANIFEST,
+    CBM_REFUSAL_TASK_LIST,
+    CBM_REFUSAL_GRAPHQL_FILE,
+    CBM_REFUSAL_GO_FILE,
+    CBM_REFUSAL_GQLGEN_CONFIG,
+    CBM_REFUSAL_SCHEMA,
+    CBM_REFUSAL_METHOD,
+    CBM_REFUSAL_RESOLVER_METHOD,
+};
+typedef bool (*cbm_refusal_ask_fn)(void *data, int what, const char *text);
+/* Writes the resolver folder of a gqlgen config, with its last slash. */
+typedef bool (*cbm_refusal_package_fn)(void *data, const char *config, char *folder, size_t size);
+/* `known` holds the stored paths and then those of the files on disk. */
+const char *cbm_rust_refuse_graphql(cbm_store_t *store, const char *project, void *data,
+                                    cbm_refusal_ask_fn ask, cbm_refusal_package_fn package,
+                                    const char *const *paths, int count, const char *const *known,
+                                    int stored_count, int file_count);
+const char *cbm_rust_refuse_kubernetes(cbm_store_t *store, const char *project, void *data,
+                                       cbm_refusal_ask_fn ask, const char *const *paths,
+                                       int changed, int count);
+const char *cbm_rust_refuse_terraform(const char *const *paths, int count);
+const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, void *data,
+                                    cbm_refusal_ask_fn ask, const char *const *paths, int changed,
+                                    int count);
+const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
+                                              const char *const *paths, int count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef enum {
+    CBM_TEST_REFUSE_KUBERNETES,
+    CBM_TEST_REFUSE_GRAPHQL,
+    CBM_TEST_REFUSE_TERRAFORM,
+    CBM_TEST_REFUSE_ANSIBLE,
+    CBM_TEST_REFUSE_ANSIBLE_DEPENDENT,
+    CBM_TEST_REFUSALS,
+} cbm_test_refusal_t;
+const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_store_t *store,
+                                     const char *project, const char *repo_path, char **paths,
+                                     int changed, int deleted, const cbm_file_hash_t *stored,
+                                     int stored_count, const cbm_file_info_t *files,
+                                     int file_count);
+#endif
+
 /* Load the staged graph into `gbuf` for the similarity and semantic passes,
  * and write back the edges and vectors they made. 0 on success. */
 int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);

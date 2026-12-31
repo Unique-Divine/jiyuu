@@ -3094,6 +3094,7 @@ static bool closure_dir_has_compose(const char *repo_path, const char *rel, cons
     return found;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The nearest directory at or above `rel`'s that holds a Chart.yaml, or is a
  * werf `.helm` chart, into out ("" for the repository root); false when none
  * is. */
@@ -3255,7 +3256,49 @@ static const char *closure_terraform_decline(char **paths, int n) {
     }
     return NULL;
 }
+#endif
 
+/* Read repo_path/rel whole (bounded); NULL when absent, unreadable or too
+ * large to be a schema or resolver file worth scanning. */
+enum { CLOSURE_GQL_SCAN_MAX = 16 * 1024 * 1024 };
+
+static char *closure_gql_read(const char *repo_path, const char *rel, size_t *len) {
+    char path[CBM_SZ_4K];
+    int n = snprintf(path, sizeof(path), "%s/%s", repo_path ? repo_path : "", rel);
+    FILE *f = n > 0 && (size_t)n < sizeof(path) ? cbm_fopen(path, "rb") : NULL;
+    if (!f) {
+        return NULL;
+    }
+    char *buf = NULL;
+    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (size >= 0 && size <= CLOSURE_GQL_SCAN_MAX && fseek(f, 0, SEEK_SET) == 0) {
+        buf = malloc((size_t)size + SKIP_ONE);
+        *len = buf ? fread(buf, SKIP_ONE, (size_t)size, f) : 0;
+        if (buf) {
+            buf[*len] = '\0';
+        }
+    }
+    (void)fclose(f);
+    return buf;
+}
+
+/* One integer from a store query binding (project, rel); -1 on error. */
+static int closure_gql_store_count(cbm_store_t *store, const char *sql, const char *project,
+                                   const char *rel) {
+    sqlite3 *db = store ? cbm_store_get_db(store) : NULL;
+    sqlite3_stmt *st = NULL;
+    int count = CBM_NOT_FOUND;
+    if (db && sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &st, NULL) == SQLITE_OK &&
+        sqlite3_bind_text(st, SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK &&
+        (!rel || sqlite3_bind_text(st, PAIR_LEN, rel, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK) &&
+        sqlite3_step(st) == SQLITE_ROW) {
+        count = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    return count;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* What a closure plan must know about GraphQL in the project: the gqlgen
  * resolver packages (directories holding `*.resolvers.go` or `resolver.go`,
  * plus every gqlgen config's resolver package). Directories keep their
@@ -3317,46 +3360,6 @@ static void closure_gql_facts_free(closure_gql_facts_t *f) {
         free(f->dirs[i]);
     }
     free(f->dirs);
-}
-
-/* Read repo_path/rel whole (bounded); NULL when absent, unreadable or too
- * large to be a schema or resolver file worth scanning. */
-enum { CLOSURE_GQL_SCAN_MAX = 16 * 1024 * 1024 };
-
-static char *closure_gql_read(const char *repo_path, const char *rel, size_t *len) {
-    char path[CBM_SZ_4K];
-    int n = snprintf(path, sizeof(path), "%s/%s", repo_path ? repo_path : "", rel);
-    FILE *f = n > 0 && (size_t)n < sizeof(path) ? cbm_fopen(path, "rb") : NULL;
-    if (!f) {
-        return NULL;
-    }
-    char *buf = NULL;
-    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-    if (size >= 0 && size <= CLOSURE_GQL_SCAN_MAX && fseek(f, 0, SEEK_SET) == 0) {
-        buf = malloc((size_t)size + SKIP_ONE);
-        *len = buf ? fread(buf, SKIP_ONE, (size_t)size, f) : 0;
-        if (buf) {
-            buf[*len] = '\0';
-        }
-    }
-    (void)fclose(f);
-    return buf;
-}
-
-/* One integer from a store query binding (project, rel); -1 on error. */
-static int closure_gql_store_count(cbm_store_t *store, const char *sql, const char *project,
-                                   const char *rel) {
-    sqlite3 *db = store ? cbm_store_get_db(store) : NULL;
-    sqlite3_stmt *st = NULL;
-    int count = CBM_NOT_FOUND;
-    if (db && sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &st, NULL) == SQLITE_OK &&
-        sqlite3_bind_text(st, SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK &&
-        (!rel || sqlite3_bind_text(st, PAIR_LEN, rel, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK) &&
-        sqlite3_step(st) == SQLITE_ROW) {
-        count = sqlite3_column_int(st, 0);
-    }
-    sqlite3_finalize(st);
-    return count;
 }
 
 /* The schema nodes the route pass reads from a GraphQL file: types, fields
@@ -3493,7 +3496,9 @@ static const char *closure_graphql_decline(cbm_store_t *store, const char *proje
     closure_gql_facts_free(&facts);
     return reason;
 }
+#endif
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* A role's defaults/ or vars/ main.yml (.yaml): the lists a kube task's loop
  * reads (pass_ansible.c, an_role_list) -- a roles/<name> component before. */
 static bool closure_ansible_role_vars(const char *rel) {
@@ -3601,6 +3606,7 @@ static const char *closure_ansible_dependent_decline(cbm_store_t *store, const c
     }
     return NULL;
 }
+#endif
 
 /* The env join (envjoin.rs) reads each image's files from its
  * Dockerfile's Module, stored with the ignore patterns of its context: an
@@ -3719,29 +3725,6 @@ static const char *closure_python_namespace_decline(const char *stored_json,
 extern bool mori_closure_swift_metadata_current(bool metadata_current,
                                                 const cbm_file_hash_t *stored, int stored_count,
                                                 const cbm_file_hash_t *fresh, int fresh_count);
-
-/* closure_graphql_decline over the completed closure. On a decline the
- * plan's file list is released. */
-static const char *closure_graphql_decline_plan(cbm_store_t *store, const char *project,
-                                                const char *repo_path, closure_plan_t *plan,
-                                                const cbm_file_hash_t *stored, int stored_count,
-                                                const cbm_file_info_t *files, int file_count) {
-    char **planned = calloc((size_t)plan->count + SKIP_ONE, sizeof(*planned));
-    for (int i = 0; planned && i < plan->count; i++) {
-        planned[i] = plan->files[i].rel_path;
-    }
-    const char *decline = planned ? closure_graphql_decline(store, project, repo_path, planned,
-                                                            plan->count, stored, stored_count,
-                                                            files, file_count)
-                                  : "alloc";
-    free(planned);
-    if (decline) {
-        free(plan->files);
-        plan->files = NULL;
-        plan->count = 0;
-    }
-    return decline;
-}
 
 /* Matches ManifestDelta in closure_plan.rs. Output paths borrow the input rows. */
 typedef struct {
@@ -3912,24 +3895,189 @@ static const char *closure_plan_check_doc_scope(closure_plan_run_t *run) {
     return NULL;
 }
 
+/* Answers the questions of repair_refusals.rs about the project on disk. */
+static bool refusal_ask(void *data, int what, const char *text) {
+    const char *repo_path = data;
+    const char *slash = strrchr(text, '/');
+    const char *base = slash ? slash + SKIP_ONE : text;
+    switch (what) {
+    case CBM_REFUSAL_WERF_CHART:
+        return cbm_werf_helm_dir(repo_path, text);
+    case CBM_REFUSAL_HELM_VALUES:
+        return cbm_helm_values_name(text);
+    case CBM_REFUSAL_KUSTOMIZATION:
+        return cbm_is_kustomize_file(text);
+    case CBM_REFUSAL_COMPOSE_BESIDE:
+        return closure_dir_has_compose(repo_path, text, base);
+    case CBM_REFUSAL_GRAPHQL_FILE:
+        return cbm_language_for_filename(text) == CBM_LANG_GRAPHQL;
+    case CBM_REFUSAL_GO_FILE:
+        return cbm_language_for_filename(text) == CBM_LANG_GO;
+    case CBM_REFUSAL_GQLGEN_CONFIG:
+        return cbm_gqlgen_is_config_path(text);
+    case CBM_REFUSAL_SCHEMA:
+    case CBM_REFUSAL_METHOD:
+    case CBM_REFUSAL_RESOLVER_METHOD: {
+        size_t len = 0;
+        char *all = closure_gql_read(repo_path, text, &len);
+        bool found = all && (what == CBM_REFUSAL_SCHEMA
+                                 ? cbm_graphql_text_defines_schema(all, len)
+                                 : cbm_go_text_has_method(
+                                       all, len, what == CBM_REFUSAL_METHOD ? NULL : "Resolver"));
+        free(all);
+        return found;
+    }
+    case CBM_REFUSAL_EXISTS:
+    case CBM_REFUSAL_MANIFEST:
+    case CBM_REFUSAL_TASK_LIST:
+        break;
+    default:
+        return false;
+    }
+    char path[CBM_SZ_4K];
+    snprintf(path, sizeof(path), "%s/%s", repo_path, text);
+    if (what == CBM_REFUSAL_EXISTS) {
+        return cbm_file_exists(path);
+    }
+    FILE *f = cbm_fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    if (what == CBM_REFUSAL_MANIFEST) {
+        enum { K8S_PEEK = 4096 };
+        char head[K8S_PEEK + SKIP_ONE];
+        head[fread(head, SKIP_ONE, K8S_PEEK, f)] = '\0';
+        (void)fclose(f);
+        return cbm_is_k8s_manifest(base, head);
+    }
+    (void)fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    (void)fseek(f, 0, SEEK_SET);
+    char *all = size > 0 && size <= cbm_max_file_bytes()
+                    ? cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)size + SKIP_ONE)
+                    : NULL;
+    size_t got = all ? fread(all, SKIP_ONE, (size_t)size, f) : 0;
+    (void)fclose(f);
+    if (all) {
+        all[got] = '\0';
+    }
+    bool list = all && cbm_ansible_is_sequence(all);
+    cbm_free(CBM_MEM_CLASS_OTHER, all);
+    return list;
+}
+
+/* The resolver folder of a gqlgen config, for repair_refusals.rs. */
+static bool refusal_package(void *data, const char *config, char *folder, size_t size) {
+    cbm_gqlgen_config_t cfg;
+    if (cbm_gqlgen_config_load(data, config, &cfg) != 0) {
+        return false;
+    }
+    bool found = cfg.resolver_pkg && strlen(cfg.resolver_pkg) < size;
+    if (found) {
+        snprintf(folder, size, "%s", cfg.resolver_pkg);
+    }
+    cbm_gqlgen_config_free(&cfg);
+    return found;
+}
+
+static const char *refuse_graphql(cbm_store_t *store, const char *project, const char *repo_path,
+                                  const char *const *paths, int count,
+                                  const cbm_file_hash_t *stored, int stored_count,
+                                  const cbm_file_info_t *files, int file_count) {
+    const char **known = calloc((size_t)stored_count + file_count + SKIP_ONE, sizeof(*known));
+    if (!known) {
+        return "alloc";
+    }
+    for (int i = 0; i < stored_count; i++) {
+        known[i] = stored[i].rel_path;
+    }
+    for (int i = 0; i < file_count; i++) {
+        known[stored_count + i] = files[i].rel_path;
+    }
+    const char *reason =
+        cbm_rust_refuse_graphql(store, project, (void *)repo_path, refusal_ask, refusal_package,
+                                paths, count, known, stored_count, file_count);
+    free(known);
+    return reason;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The rules of repair_refusals.rs in Rust or in C, for comparison. */
+const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_store_t *store,
+                                     const char *project, const char *repo_path, char **paths,
+                                     int changed, int deleted, const cbm_file_hash_t *stored,
+                                     int stored_count, const cbm_file_info_t *files,
+                                     int file_count) {
+    const char *const *list = (const char *const *)paths;
+    int count = changed + deleted;
+    switch (rule) {
+    case CBM_TEST_REFUSE_KUBERNETES:
+        return rust ? cbm_rust_refuse_kubernetes(store, project, (void *)repo_path, refusal_ask,
+                                                 list, changed, count)
+                    : closure_k8s_decline(store, project, repo_path, paths, changed, deleted);
+    case CBM_TEST_REFUSE_GRAPHQL:
+        return rust ? refuse_graphql(store, project, repo_path, list, count, stored, stored_count,
+                                     files, file_count)
+                    : closure_graphql_decline(store, project, repo_path, paths, count, stored,
+                                              stored_count, files, file_count);
+    case CBM_TEST_REFUSE_TERRAFORM:
+        return rust ? cbm_rust_refuse_terraform(list, count)
+                    : closure_terraform_decline(paths, count);
+    case CBM_TEST_REFUSE_ANSIBLE:
+        return rust ? cbm_rust_refuse_ansible(store, project, (void *)repo_path, refusal_ask, list,
+                                              changed, count)
+                    : closure_ansible_decline(store, project, repo_path, paths, changed, deleted);
+    default:
+        return rust ? cbm_rust_refuse_ansible_dependent(store, project, list, count)
+                    : closure_ansible_dependent_decline(store, project, paths, count);
+    }
+}
+#endif
+
+/* refuse_graphql over the completed closure. On a decline the
+ * plan's file list is released. */
+static const char *closure_graphql_decline_plan(cbm_store_t *store, const char *project,
+                                                const char *repo_path, closure_plan_t *plan,
+                                                const cbm_file_hash_t *stored, int stored_count,
+                                                const cbm_file_info_t *files, int file_count) {
+    char **planned = calloc((size_t)plan->count + SKIP_ONE, sizeof(*planned));
+    for (int i = 0; planned && i < plan->count; i++) {
+        planned[i] = plan->files[i].rel_path;
+    }
+    const char *decline =
+        planned ? refuse_graphql(store, project, repo_path, (const char *const *)planned,
+                                 plan->count, stored, stored_count, files, file_count)
+                : "alloc";
+    free(planned);
+    if (decline) {
+        free(plan->files);
+        plan->files = NULL;
+        plan->count = 0;
+    }
+    return decline;
+}
+
 static const char *closure_plan_check_k8s(closure_plan_run_t *run) {
-    return closure_k8s_decline(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
-                               run->changed_paths, run->n_changed, run->n_deleted);
+    return cbm_rust_refuse_kubernetes(
+        run->store, run->project, (void *)cbm_pipeline_repo_path(run->pipeline), refusal_ask,
+        (const char *const *)run->changed_paths, run->n_changed, run->n_changed + run->n_deleted);
 }
 
 static const char *closure_plan_check_terraform(closure_plan_run_t *run) {
-    return closure_terraform_decline(run->changed_paths, run->n_changed + run->n_deleted);
+    return cbm_rust_refuse_terraform((const char *const *)run->changed_paths,
+                                     run->n_changed + run->n_deleted);
 }
 
 static const char *closure_plan_check_graphql(closure_plan_run_t *run) {
-    return closure_graphql_decline(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
-                                   run->changed_paths, run->n_changed + run->n_deleted, run->stored,
-                                   run->stored_count, run->files, run->file_count);
+    return refuse_graphql(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
+                          (const char *const *)run->changed_paths, run->n_changed + run->n_deleted,
+                          run->stored, run->stored_count, run->files, run->file_count);
 }
 
 static const char *closure_plan_check_ansible(closure_plan_run_t *run) {
-    return closure_ansible_decline(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
-                                   run->changed_paths, run->n_changed, run->n_deleted);
+    return cbm_rust_refuse_ansible(
+        run->store, run->project, (void *)cbm_pipeline_repo_path(run->pipeline), refusal_ask,
+        (const char *const *)run->changed_paths, run->n_changed, run->n_changed + run->n_deleted);
 }
 
 static const char *closure_plan_check_stem_marks(closure_plan_run_t *run) {
@@ -4803,18 +4951,19 @@ static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
 
 static const char *closure_plan_check_infra_dependents(closure_plan_run_t *run) {
     /* These get their edges from a pass over all files of their kind. */
-    if (closure_k8s_decline(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
-                            run->dependents, run->dependent_count, 0)) {
+    if (cbm_rust_refuse_kubernetes(
+            run->store, run->project, (void *)cbm_pipeline_repo_path(run->pipeline), refusal_ask,
+            (const char *const *)run->dependents, run->dependent_count, run->dependent_count)) {
         return "k8s_dependent";
     }
-    if (closure_terraform_decline(run->dependents, run->dependent_count)) {
+    if (cbm_rust_refuse_terraform((const char *const *)run->dependents, run->dependent_count)) {
         return "terraform_dependent";
     }
     if (closure_infra_routes(run, run->dependents, run->dependent_count, run->dependent_count)) {
         return "infra_route_dependent";
     }
-    return closure_ansible_dependent_decline(run->store, run->project, run->dependents,
-                                             run->dependent_count);
+    return cbm_rust_refuse_ansible_dependent(
+        run->store, run->project, (const char *const *)run->dependents, run->dependent_count);
 }
 
 static void closure_member_trace(const closure_plan_run_t *run, char step, const char *path) {
@@ -5414,6 +5563,20 @@ static bool closure_load_image_components(void *data) {
     return run->hub_count >= 0;
 }
 
+static const char *closure_file_path(void *data, int file) {
+    return ((closure_run_t *)data)->files[file].rel_path;
+}
+
+static bool closure_purge_folder(void *data, const char *path, size_t len) {
+    closure_run_t *run = data;
+    const char *folder = cbm_arena_strndup(&run->decl_arena, path, len);
+    if (!folder) {
+        return false;
+    }
+    run->purge_paths[run->purge_count++] = folder;
+    return true;
+}
+
 static bool closure_build_purge_paths(void *data) {
     closure_run_t *run = data;
     /* Purge set = closure files + deleted files + the folders these leave
@@ -5436,30 +5599,36 @@ static bool closure_build_purge_paths(void *data) {
     for (int i = 0; i < run->deleted_count; i++) {
         run->purge_paths[run->changed_count + i] = run->deleted[i];
     }
-    for (int i = 0; i < run->deleted_count; i++) {
-        const char *rel = run->deleted[i];
+    static const cbm_folder_ops_t ops = {.file = closure_file_path, .folder = closure_purge_folder};
+    return cbm_rust_emptied_folders(run, &ops, (const char *const *)run->deleted,
+                                    run->deleted_count, run->file_count);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/purge_folders.rs replaces, for comparison. */
+bool cbm_pipeline_test_emptied_folders_c(void *data, const cbm_folder_ops_t *ops,
+                                         const char *const *deleted, int deleted_count,
+                                         int file_count) {
+    for (int i = 0; i < deleted_count; i++) {
+        const char *rel = deleted[i];
         for (const char *at = strchr(rel, '/'); at; at = strchr(at + SKIP_ONE, '/')) {
             size_t len = (size_t)(at - rel);
             bool used = false;
-            for (int j = run->changed_count + run->deleted_count; j < run->purge_count; j++) {
-                const char *folder = run->purge_paths[j]; /* already listed */
-                used = used || (strncmp(folder, rel, len) == 0 && !folder[len]);
+            for (int j = 0; j < i && !used; j++) { /* already listed */
+                used = strncmp(deleted[j], rel, len) == 0 && deleted[j][len] == '/';
             }
-            for (int j = 0; j < run->file_count && !used; j++) {
-                const char *other = run->files[j].rel_path;
+            for (int j = 0; j < file_count && !used; j++) {
+                const char *other = ops->file(data, j);
                 used = strncmp(other, rel, len) == 0 && other[len] == '/';
             }
-            if (!used) {
-                const char *dir = cbm_arena_strndup(&run->decl_arena, rel, len);
-                if (!dir) {
-                    return false;
-                }
-                run->purge_paths[run->purge_count++] = dir;
+            if (!used && !ops->folder(data, rel, len)) {
+                return false;
             }
         }
     }
     return true;
 }
+#endif
 
 static bool closure_snapshot_inbound(void *data) {
     closure_run_t *run = data;
@@ -6157,80 +6326,152 @@ static int closure_patch_git(void *data) {
     return closure_patch_result(run, 'G', rc);
 }
 
-/* One definition changes the word weights, and with them the vectors, scores,
- * and document candidates of all others, so a repair that touched one runs
- * these passes again over the whole staged graph. The stored properties hold
- * all they read. Without one, only the changed documents need new candidates. */
+typedef struct {
+    closure_run_t *run;
+    cbm_pipeline_ctx_t ctx;
+    struct timespec started;
+} closure_related_t;
+
+static int closure_related_defines(void *data, int file) {
+    closure_run_t *run = ((closure_related_t *)data)->run;
+    bool stored = false;
+    return cbm_delta_file_defines(run->staging, run->project, run->purge_paths[file], &stored);
+}
+
+static int closure_related_load(closure_related_t *related) {
+    closure_run_t *run = related->run;
+    int rc = related->ctx.gbuf
+                 ? cbm_delta_load_related(run->staging, run->project, related->ctx.gbuf)
+                 : CBM_NOT_FOUND;
+    cbm_log_info("pass.timing", "pass", "delta_related_load", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(related->started)));
+    return rc;
+}
+
+static int closure_related_routes(closure_related_t *related) {
+    cbm_gbuf_t *gbuf = related->ctx.gbuf;
+    int64_t first_new_id = cbm_gbuf_next_id(gbuf);
+    cbm_pipeline_create_route_nodes(gbuf);
+    return cbm_delta_write_routes(related->run->staging, related->run->project, gbuf, first_new_id);
+}
+
+static int closure_related_write(closure_related_t *related) {
+    struct timespec writing;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &writing);
+    int rc =
+        cbm_delta_write_related(related->run->staging, related->run->project, related->ctx.gbuf);
+    cbm_log_info("pass.timing", "pass", "delta_related_write", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(writing)));
+    return rc;
+}
+
+static int closure_related_documents(closure_related_t *related) {
+    closure_run_t *run = related->run;
+    const cbm_semantic_docs_t docs = {
+        .paths = run->purge_paths,
+        .stored = run->purge_stored,
+        .changed_count = run->changed_count,
+        .path_count = run->changed_count + run->deleted_count,
+    };
+    run->doc_candidates_merged = cbm_pipeline_pass_semantic_docs(&related->ctx, &docs);
+    if (!run->doc_candidates_merged) {
+        return 0;
+    }
+    int count = 0;
+    const cbm_doc_candidate_t *rows = cbm_pipeline_doc_candidates(run->pipeline, &count);
+    return cbm_delta_merge_doc_candidates(run->staging, run->project, run->purge_paths,
+                                          run->changed_count, rows, count);
+}
+
+static int closure_related_step(void *data, cbm_related_step_t step) {
+    closure_related_t *related = data;
+    switch (step) {
+    case CBM_RELATED_LOAD:
+        return closure_related_load(related);
+    case CBM_RELATED_ROUTES:
+        return closure_related_routes(related);
+    case CBM_RELATED_DECORATOR_TAGS:
+        (void)mori_pipeline_pass_decorator_tags(related->ctx.gbuf, related->run->project);
+        return 0;
+    case CBM_RELATED_SIMILARITY:
+        return cbm_pipeline_pass_similarity(&related->ctx);
+    case CBM_RELATED_SEMANTIC_EDGES:
+        return cbm_pipeline_pass_semantic_edges(&related->ctx);
+    case CBM_RELATED_OVERRIDES:
+        (void)cbm_pipeline_override_explicit(&related->ctx);
+        return 0;
+    case CBM_RELATED_WRITE:
+        return closure_related_write(related);
+    case CBM_RELATED_DOCUMENTS:
+        return closure_related_documents(related);
+    }
+    return CBM_NOT_FOUND;
+}
+
 static int closure_patch_relatedness(void *data) {
     closure_run_t *run = data;
-    struct timespec started;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &started);
-    int defines = run->purged_definitions;
-    for (int i = 0; i < run->changed_count && defines == 0; i++) {
-        bool stored = false;
-        defines = cbm_delta_file_defines(run->staging, run->project, run->purge_paths[i], &stored);
-    }
-    cbm_pipeline_ctx_t ctx = {
-        .project_name = run->project,
-        .repo_path = cbm_pipeline_repo_path(run->pipeline),
-        .gbuf = cbm_gbuf_new(run->project, cbm_pipeline_repo_path(run->pipeline)),
-        .cancelled = cbm_pipeline_cancelled_ptr(run->pipeline),
-        .pipeline = run->pipeline,
-        .mode = cbm_pipeline_get_mode(run->pipeline),
+    static const cbm_related_ops_t ops = {
+        .defines = closure_related_defines,
+        .step = closure_related_step,
     };
-    int rc = defines >= 0 && ctx.gbuf ? cbm_delta_load_related(run->staging, run->project, ctx.gbuf)
-                                      : CBM_NOT_FOUND;
-    cbm_log_info("pass.timing", "pass", "delta_related_load", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(started)));
-    if (rc == 0) {
-        /* A Route can join two files, and some have no edge that would bring
-         * them back with the file. */
-        int64_t first_new_id = cbm_gbuf_next_id(ctx.gbuf);
-        cbm_pipeline_create_route_nodes(ctx.gbuf);
-        rc = cbm_delta_write_routes(run->staging, run->project, ctx.gbuf, first_new_id);
-    }
-    if (rc == 0 && defines) {
-        (void)mori_pipeline_pass_decorator_tags(ctx.gbuf, run->project);
-        if (ctx.mode != CBM_MODE_FAST) {
-            rc = cbm_pipeline_pass_similarity(&ctx);
-        }
-        if (rc == 0) { /* does nothing in FAST mode without candidates */
-            rc = cbm_pipeline_pass_semantic_edges(&ctx);
-        }
-        if (rc == 0) {
-            /* A method and the one it overrides can be in two files. */
-            (void)cbm_pipeline_override_explicit(&ctx);
-            struct timespec writing;
-            cbm_clock_gettime(CLOCK_MONOTONIC, &writing);
-            rc = cbm_delta_write_related(run->staging, run->project, ctx.gbuf);
-            cbm_log_info("pass.timing", "pass", "delta_related_write", "elapsed_ms",
-                         itoa_buf((int)elapsed_ms(writing)));
-        }
-    } else if (rc == 0) {
-        const cbm_semantic_docs_t docs = {
-            .paths = run->purge_paths,
-            .stored = run->purge_stored,
-            .changed_count = run->changed_count,
-            .path_count = run->changed_count + run->deleted_count,
-        };
-        run->doc_candidates_merged = cbm_pipeline_pass_semantic_docs(&ctx, &docs);
-        if (run->doc_candidates_merged) {
-            int count = 0;
-            const cbm_doc_candidate_t *rows = cbm_pipeline_doc_candidates(run->pipeline, &count);
-            rc = cbm_delta_merge_doc_candidates(run->staging, run->project, run->purge_paths,
-                                                run->changed_count, rows, count);
-        }
-    }
-    cbm_gbuf_free(ctx.gbuf);
+    closure_related_t related = {
+        .run = run,
+        .ctx =
+            {
+                .project_name = run->project,
+                .repo_path = cbm_pipeline_repo_path(run->pipeline),
+                .gbuf = cbm_gbuf_new(run->project, cbm_pipeline_repo_path(run->pipeline)),
+                .cancelled = cbm_pipeline_cancelled_ptr(run->pipeline),
+                .pipeline = run->pipeline,
+                .mode = cbm_pipeline_get_mode(run->pipeline),
+            },
+    };
+    cbm_clock_gettime(CLOCK_MONOTONIC, &related.started);
+    bool whole = false;
+    int rc = cbm_rust_related_steps(&related, &ops, run->purged_definitions, run->changed_count,
+                                    related.ctx.mode == CBM_MODE_FAST, &whole);
+    cbm_gbuf_free(related.ctx.gbuf);
     if (rc != 0) {
         cbm_log_error("delta.err", "phase", "relatedness");
     } else {
         cbm_log_info("pass.timing", "pass", "delta_relatedness", "scope",
-                     defines ? "all" : "documents", "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(started)));
+                     whole ? "all" : "documents", "elapsed_ms",
+                     itoa_buf((int)elapsed_ms(related.started)));
     }
     return closure_patch_result(run, 'V', rc);
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C decision that src/pipeline/relatedness.rs replaces, for comparison. */
+int cbm_pipeline_test_related_steps_c(void *data, const cbm_related_ops_t *ops, int purged,
+                                      int changed, bool fast, bool *whole) {
+    int defines = purged;
+    for (int i = 0; i < changed && defines == 0; i++) {
+        defines = ops->defines(data, i);
+    }
+    *whole = defines != 0;
+    int rc = defines >= 0 ? ops->step(data, CBM_RELATED_LOAD) : CBM_NOT_FOUND;
+    if (rc == 0) {
+        rc = ops->step(data, CBM_RELATED_ROUTES);
+    }
+    if (rc == 0 && defines) {
+        (void)ops->step(data, CBM_RELATED_DECORATOR_TAGS);
+        if (!fast) {
+            rc = ops->step(data, CBM_RELATED_SIMILARITY);
+        }
+        if (rc == 0) {
+            rc = ops->step(data, CBM_RELATED_SEMANTIC_EDGES);
+        }
+        if (rc == 0) {
+            (void)ops->step(data, CBM_RELATED_OVERRIDES);
+            rc = ops->step(data, CBM_RELATED_WRITE);
+        }
+    } else if (rc == 0) {
+        rc = ops->step(data, CBM_RELATED_DOCUMENTS);
+    }
+    return rc;
+}
+#endif
 
 /* After patching and restoring inbound edges, scoring sees the complete graph. */
 static int closure_patch_complexity(void *data) {
