@@ -684,7 +684,8 @@ TEST(ktlsp_nested_class_names) {
     PASS();
 }
 
-/* Only one positive `is` tells the type of the name in the branch. */
+/* A test casts the name where its outcome is certain. Several positive tests
+ * give the nearest common parent, unless the declared type says more. */
 TEST(ktlsp_open_type_tests) {
     static const char *const tests[][2] = {
         {"when (p) { is Dog -> p.speak() }", "test.Main.Dog.speak"},
@@ -696,6 +697,21 @@ TEST(ktlsp_open_type_tests) {
         {"when (val x = p) { !is Dog -> x.speak() }", "test.Main.Pet.speak"},
         {"if (p is Dog) { p.speak() }", "test.Main.Dog.speak"},
         {"if (p !is Dog) { p.speak() }", "test.Main.Pet.speak"},
+        {"if (p is Dog && a) { p.speak() }", "test.Main.Dog.speak"},
+        {"if (a && (p is Dog)) { p.speak() }", "test.Main.Dog.speak"},
+        {"if (p is Dog || a) { p.speak() }", "test.Main.Pet.speak"},
+        {"if (p !is Dog) { } else { p.speak() }", "test.Main.Dog.speak"},
+        {"if (p !is Dog && a) { } else { p.speak() }", "test.Main.Pet.speak"},
+        {"if (d is Pet) { d.speak() }", "test.Main.Dog.speak"},
+        {"when { p is Dog -> p.speak() }", "test.Main.Dog.speak"},
+        {"when { p is Dog && a -> p.speak() }", "test.Main.Dog.speak"},
+        {"when { p !is Dog -> 1\n else -> p.speak() }", "test.Main.Dog.speak"},
+        {"when (p) { !is Dog -> 1\n else -> p.speak() }", "test.Main.Dog.speak"},
+        {"when (p) { is Dog -> 1\n else -> p.speak() }", "test.Main.Pet.speak"},
+        {"when (o) { is Dog, is Cat -> o.speak() }", "test.Main.Pet.speak"},
+        {"when (o) { is Dog, !is Cat -> o.speak() }", NULL},
+        {"when (o) { is Dog, is Rock -> o.speak() }", NULL},
+        {"when (d) { is Dog, is Cat -> d.speak() }", "test.Main.Dog.speak"},
     };
     for (size_t k = 0; k < sizeof(tests) / sizeof(tests[0]); k++) {
         char source[1024];
@@ -703,10 +719,18 @@ TEST(ktlsp_open_type_tests) {
                  "open class Pet { open fun speak(): Int = 1 }\n"
                  "class Dog : Pet() { override fun speak(): Int = 2 }\n"
                  "class Cat : Pet() { override fun speak(): Int = 3 }\n"
-                 "fun go(p: Pet) { %s }\n",
+                 "class Rock { fun speak(): Int = 4 }\n"
+                 "fun go(p: Pet, o: Any, d: Dog, a: Boolean) { %s }\n",
                  tests[k][0]);
-        const char *call = strstr(tests[k][0], "x.speak()") ? "x.speak()" : "p.speak()";
-        ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", call, tests[k][1]));
+        char call[] = "p.speak()";
+        call[0] = strstr(tests[k][0], ".speak()")[-1];
+        if (tests[k][1]) {
+            ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", call, tests[k][1]));
+            continue;
+        }
+        ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", call, "test.Main.Dog.speak"));
+        ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", call, "test.Main.Cat.speak"));
+        ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", call, "test.Main.Rock.speak"));
     }
     PASS();
 }
@@ -3991,6 +4015,14 @@ TEST(ktlsp_if_smart_cast_regression) {
         {"holder.x is demo.Item", true, false},
         {"true", true, false},
         {"x is demo.Item", false, false},
+        {"x !is demo.Item", false, true},
+        {"(x is demo.Item)", true, true},
+        {"x is demo.Item && ready", true, true},
+        {"x is demo.Item && ready", false, false},
+        {"x is demo.Item || ready", true, false},
+        {"x !is demo.Item || ready", false, true},
+        {"!(x is demo.Item)", true, false},
+        {"!(x is demo.Item)", false, true},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -4048,7 +4080,7 @@ TEST(ktlsp_when_smart_cast_regression) {
         {"x", "else -> 0", NULL},
         {"lookup()", "is demo.Item -> 1", NULL},
         {"x", "is demo.First, is demo.Last -> 1", NULL},
-        {"x", "is demo.Item, is demo.Item -> 1", NULL},
+        {"x", "is demo.Item, is demo.Item -> 1", "demo.Item"},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);

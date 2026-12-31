@@ -19,7 +19,7 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_unary_operator_method, direct_token, kotlin_lookup_method,
     kotlin_resolve_function_name, kt_materialized_constructor_qn, kt_type_qn_of,
 };
-use crate::kotlin_member_lookup::ancestors;
+use crate::kotlin_member_lookup::common_parent;
 use crate::kotlin_names::is_class;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
@@ -199,24 +199,19 @@ impl ExpressionContext {
     unsafe fn common_type(&self, branches: &[Type]) -> Type {
         // SAFETY: The names live in the arena, and the registry is live.
         unsafe {
-            let mut types = branches.iter().filter(|&&ty| !type_is_nothing(ty));
-            let Some(&first) = types.next().or(branches.first()) else {
+            let types = branches.iter().filter(|&&ty| !type_is_nothing(ty));
+            let Some(&first) = types.clone().next().or(branches.first()) else {
                 return cbm_type_unknown();
             };
             let names: Option<Vec<&CStr>> =
                 types.map(|&ty| type_name(ty)).collect();
-            let (Some(name), Some(others)) = (type_name(first), names) else {
+            let Some(names) = names else {
                 return cbm_type_unknown();
             };
-            if others.iter().all(|&other| other == name) {
+            if names.iter().all(|&name| name == names[0]) {
                 return first;
             }
-            let mut common = ancestors(self.registry, name);
-            for other in others {
-                let shared = ancestors(self.registry, other);
-                common.retain(|class| shared.contains(class));
-            }
-            common.first().map_or_else(
+            common_parent(self.registry, &names).map_or_else(
                 || cbm_type_unknown(),
                 |class| cbm_type_named(self.arena.cast(), class.as_ptr()),
             )
