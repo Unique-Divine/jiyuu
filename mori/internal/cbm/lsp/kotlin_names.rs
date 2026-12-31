@@ -92,8 +92,6 @@ enum Kind {
 }
 
 impl FunctionName {
-    /// Whether another file can call this row by its bare name with this many
-    /// arguments. Without a call, any number fits.
     /// Whether a row with a receiver is a top-level extension of the file itself.
     unsafe fn is_extension(&self) -> bool {
         // SAFETY: The registry owns both names, and the caller checked the receiver.
@@ -106,6 +104,8 @@ impl FunctionName {
         }
     }
 
+    /// Whether another file can call this row by its bare name with this many
+    /// arguments. Without a call, any number fits.
     unsafe fn takes(&self, arguments: Option<c_int>) -> bool {
         // SAFETY: The registry keeps the row alive.
         !self.nested

@@ -1088,7 +1088,8 @@ static uint32_t pxc_argument_counts(const CBMLSPDef *def) {
     if (def->lang != CBM_LANG_KOTLIN) {
         return UINT32_MAX; /* only Kotlin files record the range */
     }
-    uint32_t least = UINT32_MAX << (def->min_args < 31 ? def->min_args : 31);
+    int first = def->min_args < 0 ? 0 : def->min_args;
+    uint32_t least = UINT32_MAX << (first < 31 ? first : 31);
     bool open_end = def->max_args < 0 || def->max_args >= 31;
     return open_end ? least : least & ((UINT32_C(1) << (def->max_args + 1)) - 1);
 }

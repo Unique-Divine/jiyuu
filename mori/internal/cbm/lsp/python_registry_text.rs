@@ -296,6 +296,7 @@ struct CrossDefinition {
     _nested: bool,
     _min_args: c_int,
     _max_args: c_int,
+    _member_args: u32,
     _usings: Name,
     _parameter_names: Name,
 }
