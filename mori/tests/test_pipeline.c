@@ -33952,14 +33952,15 @@ TEST(pipeline_kotlin_function_imports) {
  * the resolver gives no answer. An extension counts only with a receiver around the call. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_several_functions_fit) {
-    enum { FILES = 24, PADDING = 60 };
+    enum { FILES = 26, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
         "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
         "app/use/Socket.kt",  "app/own/Checks.kt",     "app/own/Use.kt",      "app/pub/Codecs.kt",
         "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt", "app/plug/Host.kt",
         "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt",
-        "app/one/Codec.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt"};
+        "app/one/Types.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt",
+        "app/one/Own.kt",     "app/use/OneByName.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
         "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
@@ -34014,7 +34015,9 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "fun Client.request(b: Request.() -> Unit): Int = 1\n"
         "fun request(b: Request.() -> Unit): Request = Request()\n",
         "package app.use\nimport app.net.*\n"
-        "fun plainAfterExtension() { unknown { request { }.build() } }\n"};
+        "fun plainAfterExtension() { unknown { request { }.build() } }\n",
+        "package app.one\nfun classInOwnPackage() { Codec(1) }\n",
+        "package app.use\nimport app.one.Codec\nfun classByName() { Codec(1) }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -34041,8 +34044,10 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".noObject", ".Host.start", 0},
                  {".namedImport", ".Host.install", 0},
                  {".keepsType", ".MemCache.reader", 1},
-                 {".classInOneFile", ".one.Codec.Codec", 1},
-                 {".functionInOneFile", ".one.Codec.Codec", 1},
+                 {".classInOneFile", ".one.Types.Codec", 1},
+                 {".classInOwnPackage", ".one.Types.Codec", 1},
+                 {".classByName", ".one.Types.Codec", 1},
+                 {".functionInOneFile", ".one.Types.Codec", 1},
                  {".plainAfterExtension", ".Net.request", 1},
                  {".plainAfterExtension", ".Request.build", 1}};
     char names[PADDING][32];
