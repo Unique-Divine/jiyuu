@@ -1135,8 +1135,7 @@ void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *ow
 
 extern void cbm_kotlin_walk_top_level(
     KotlinLSPContext *ctx, CBMArena *arena, const char *package, const char **class_name,
-    const char **function, CBMScope **scope, const CBMType *const *this_type, bool debug,
-    const TSNode *root, const char *owner);
+    const char **function, CBMScope **scope, bool debug, const TSNode *root, const char *owner);
 void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, uint32_t index);
@@ -1144,8 +1143,8 @@ void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, 
 void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {
     cbm_ffi_ts_node_written(root);
     cbm_kotlin_walk_top_level(ctx, ctx->arena, ctx->package_qn, &ctx->enclosing_class_qn,
-                             &ctx->enclosing_func_qn, &ctx->current_scope, &ctx->this_type,
-                             ctx->debug, root, owner);
+                             &ctx->enclosing_func_qn, &ctx->current_scope, ctx->debug, root,
+                             owner);
 }
 
 void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {

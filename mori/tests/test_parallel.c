@@ -3519,6 +3519,118 @@ TEST(parallel_csharp_parse_damaged_namespace_is_not_global) {
     PASS();
 }
 
+/* jiyuu#1968: the parent, its parent and the caller are in different files. In the second
+ * group, another project has a type of the same full name with a method of its own. In the
+ * third the parent is partial, and in the fourth a `using` alias names it. */
+TEST(parallel_csharp_parent_in_another_file) {
+    static const char *rels[] = {"k/Top.cs",       "k/Base.cs",    "k/Child.cs",  "k/Use.cs",
+                                 "one/Dup.cs",     "one/Base1.cs", "two/Dup.cs",  "one/UseDup.cs",
+                                 "k/Unrelated.cs", "p/Tops.cs",    "p/PartA.cs",  "p/PartB.cs",
+                                 "p/Kids.cs",      "p/UseKids.cs", "q/Lib1.cs",   "q/Other1.cs",
+                                 "q/Same.cs",      "q/Renamed.cs", "q/Inside.cs", "q/UseAlias.cs"};
+    static const char *srcs[] = {
+        "namespace Lib.Deep; public class Top { public int High() { return 1; } }\n",
+        "using Lib.Deep;\nnamespace K; public class Base : Top { public int Own() { return 1; } "
+        "}\n",
+        "namespace K; public class Child : Base { }\n",
+        "namespace K; public class Use {\n"
+        "    public void A(Child c) { c.Own(); }\n"
+        "    public void B(Child c) { c.High(); }\n"
+        "}\n",
+        "namespace M; public class Dup : Base1 { }\n",
+        "namespace M; public class Base1 { public int Run() { return 1; } }\n",
+        "namespace M; public class Dup { public int Run() { return 2; } }\n",
+        "namespace M; public class UseDup { public void Go(Dup d) { d.Run(); } }\n",
+        "namespace Z; public class Unrelated {\n"
+        "    public int Own() { return 3; }\n"
+        "    public int High() { return 3; }\n"
+        "}\n",
+        "namespace P;\n"
+        "public class Top { public int Both() { return 1; } }\n"
+        "public class Late { public int Deep() { return 1; } }\n",
+        "namespace P; public partial class Split : Top { }\n"
+        "public partial class Joined { }\n",
+        "namespace P;\n"
+        "public partial class Split { public int Both() { return 2; } public int Only() { return "
+        "2; } }\n"
+        "public partial class Joined : Late { }\n",
+        "namespace P; public class Kid : Split { } public class Kid2 : Joined { }\n",
+        "namespace P; public class UseKids {\n"
+        "    public void A(Kid k) { k.Both(); }\n"
+        "    public void B(Kid k) { k.Only(); }\n"
+        "    public void C(Kid2 k) { k.Deep(); }\n"
+        "}\n",
+        "namespace Lib1; public class Far1 { public int Go() { return 1; } }\n",
+        "namespace Other1; public class Far1 { public int Go() { return 2; } }\n",
+        "using Lib1;\nusing Far1 = Other1.Far1;\nnamespace Q; public class Same : Far1 { }\n",
+        "using Lib1;\nusing Short = Other1.Far1;\nnamespace Q; public class Renamed : Short { }\n",
+        "namespace Q { using Other1; public class Inside : Far1 { } }\n",
+        "namespace Q; public class UseAlias {\n"
+        "    public void A(Same s) { s.Go(); }\n"
+        "    public void B(Renamed r) { r.Go(); }\n"
+        "    public void C(Inside i) { i.Go(); }\n"
+        "}\n",
+    };
+    enum { N_FILES = sizeof(rels) / sizeof(rels[0]) };
+    static const struct {
+        const char *caller;
+        const char *target;
+        bool expected;
+    } edges[] = {
+        {"Use.A", "cbm_cs_parent.k.Base.Base.Own", true},
+        {"Use.A", "cbm_cs_parent.k.Unrelated.Unrelated.Own", false},
+        {"Use.B", "cbm_cs_parent.k.Top.Top.High", true},
+        {"Use.B", "cbm_cs_parent.k.Unrelated.Unrelated.High", false},
+        {"UseDup.Go", "cbm_cs_parent.one.Base1.Base1.Run", true},
+        {"UseDup.Go", "cbm_cs_parent.two.Dup.Dup.Run", false},
+        {"UseKids.A", "cbm_cs_parent.p.PartB.Split.Both", true},
+        {"UseKids.A", "cbm_cs_parent.p.Tops.Top.Both", false},
+        {"UseKids.B", "cbm_cs_parent.p.PartB.Split.Only", true},
+        {"UseKids.C", "cbm_cs_parent.p.Tops.Late.Deep", true},
+        {"UseAlias.A", "cbm_cs_parent.q.Other1.Far1.Go", true},
+        {"UseAlias.A", "cbm_cs_parent.q.Lib1.Far1.Go", false},
+        {"UseAlias.B", "cbm_cs_parent.q.Other1.Far1.Go", true},
+        {"UseAlias.B", "cbm_cs_parent.q.Lib1.Far1.Go", false},
+        {"UseAlias.C", "cbm_cs_parent.q.Other1.Far1.Go", true},
+        {"UseAlias.C", "cbm_cs_parent.q.Lib1.Far1.Go", false},
+    };
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cbm_par_cs_parent_XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("mkdtemp failed");
+    }
+    char paths[N_FILES][512];
+    cbm_file_info_t files[N_FILES] = {0};
+    for (int i = 0; i < N_FILES; i++) {
+        snprintf(paths[i], sizeof(paths[i]), "%s/%s", tmpdir, rels[i]);
+        if (th_write_file(paths[i], srcs[i]) != 0) {
+            th_rmtree(tmpdir);
+            FAIL("failed to write C# parent fixture");
+        }
+        files[i].path = paths[i];
+        files[i].rel_path = (char *)rels[i];
+        files[i].language = CBM_LANG_CSHARP;
+    }
+
+    g_harness_cs_registry = true;
+    cbm_gbuf_t *graph = run_parallel("cbm_cs_parent", tmpdir, files, N_FILES, 2);
+    g_harness_cs_registry = false;
+    ASSERT_NOT_NULL(graph);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); i++) {
+        if (has_edge_from_callable_to_qn(graph, edges[i].caller, edges[i].target, "CALLS") !=
+            edges[i].expected) {
+            printf("  %s -> %s: expected %d\n", edges[i].caller, edges[i].target,
+                   edges[i].expected);
+            wrong++;
+        }
+    }
+    cbm_gbuf_free(graph);
+    th_rmtree(tmpdir);
+    ASSERT_EQ(0, wrong);
+    PASS();
+}
+
 /* #2121, the issue's own two files: C# spells its built-in types as lower-case
  * keywords, so `int.TryParse(...)` calls the BCL, never the project's only
  * TryParse. The LSP's answer (System.Int32.TryParse) has no graph node, so the
@@ -6422,6 +6534,7 @@ SUITE(parallel) {
     RUN_TEST(parallel_csharp_same_name_class_binds_by_namespace);
     RUN_TEST(parallel_csharp_nested_type_and_global_namespace_binding);
     RUN_TEST(parallel_csharp_parse_damaged_namespace_is_not_global);
+    RUN_TEST(parallel_csharp_parent_in_another_file);
     RUN_TEST(parallel_csharp_keyword_receiver_no_name_guess_issue2121);
     RUN_TEST(parallel_kotlin_library_call_does_not_use_project_name);
     RUN_TEST(parallel_kotlin_library_project_keeps_its_calls);
