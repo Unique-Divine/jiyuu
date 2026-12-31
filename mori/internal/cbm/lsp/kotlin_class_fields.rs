@@ -19,8 +19,6 @@ unsafe extern "C" {
     fn cbm_type_is_unknown(ty: Type) -> bool;
 }
 
-const MAX_FIELDS: usize = 63;
-
 struct Field {
     name: *const c_char,
     ty: Type,
@@ -196,7 +194,6 @@ pub(crate) unsafe fn class_fields(
                     .flat_map(BorrowedNode::named_children)
                     .filter_map(|node| body_field(ctx, arena, node)),
             )
-            .take(MAX_FIELDS)
             .collect();
         (
             field_list(arena, fields.iter()),

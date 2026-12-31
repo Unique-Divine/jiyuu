@@ -618,6 +618,10 @@ mod kotlin_member_lookup;
 mod kotlin_method_returns;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_inherited_properties.rs"]
+mod kotlin_inherited_properties;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_names.rs"]
 mod kotlin_names;
 

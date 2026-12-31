@@ -1,8 +1,9 @@
 //! Resolve Kotlin class and function names against imports and registry rows.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 
+use crate::kotlin_member_lookup::cbm_kotlin_type_members;
 use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_get};
 use crate::native_type_registry::{
@@ -400,6 +401,70 @@ impl NameContext {
 
     unsafe fn has_package(&self) -> bool {
         !self.package.is_null() && unsafe { *self.package != 0 }
+    }
+}
+
+/// The class that a parent's name means inside `owner`: a class nested in the
+/// owner or around it comes before one of the package. Aliases are followed.
+///
+/// # Safety
+///
+/// The context is live, and a non-null owner is a C string.
+pub(crate) unsafe fn visible_class(
+    ctx: *mut KotlinContext,
+    owner: *const c_char,
+    parent: &CStr,
+) -> *const c_char {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let names = cbm_kotlin_name_context(ctx);
+        let package = if names.has_package() {
+            CStr::from_ptr(names.package).to_bytes()
+        } else {
+            b""
+        };
+        let mut class = parent.as_ptr();
+        // An alias can name another one, but valid code has no long chain.
+        for _ in 0..8 {
+            let full = CStr::from_ptr(class).to_bytes();
+            let short = full
+                .strip_prefix(package)
+                .and_then(|rest| rest.strip_prefix(b"."))
+                .unwrap_or(full);
+            let mut around = if owner.is_null() {
+                package
+            } else {
+                CStr::from_ptr(owner).to_bytes()
+            };
+            loop {
+                let mut name = around.to_vec();
+                if !name.is_empty() {
+                    name.push(b'.');
+                }
+                name.extend_from_slice(short);
+                if let Ok(name) = CString::new(name)
+                    && names.is_registered(name.as_ptr(), Kind::Class)
+                {
+                    class = cbm_arena_strdup(names.arena, name.as_ptr());
+                    break;
+                }
+                if around.len() <= package.len() {
+                    break;
+                }
+                let end = around.iter().rposition(|&byte| byte == b'.');
+                around = &around[..end.unwrap_or(0)];
+            }
+            let row = cbm_registry_lookup_type(names.registry, class);
+            if row.is_null() {
+                break;
+            }
+            let alias = cbm_kotlin_type_members(row).alias_of;
+            if alias.is_null() {
+                break;
+            }
+            class = alias;
+        }
+        class
     }
 }
 

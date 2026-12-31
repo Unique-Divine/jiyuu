@@ -8,6 +8,8 @@ use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_expression_nodes::{
     kotlin_lookup_method, kotlin_resolve_function_name, kt_type_qn_of,
 };
+use crate::kotlin_inheritance::cbm_kotlin_inheritance;
+use crate::kotlin_inherited_properties::bind_parents;
 use crate::kotlin_lambda::cbm_kotlin_process_lambda;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
@@ -18,6 +20,7 @@ use crate::native_type_registry::{
 };
 
 unsafe extern "C" {
+    fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
     fn cbm_kotlin_resolve_outer_call(ctx: *mut KotlinContext, call: &RawNode);
     fn cbm_kotlin_resolve_call_child(ctx: *mut KotlinContext, child: &RawNode);
     fn cbm_kotlin_navigation_member_text(
@@ -169,6 +172,26 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
                 call.indexed_children().find(|child| child.is_named())
         {
             let receiver = receiver_type(ctx, arena, registry, callee);
+            // The grammar reads the body of `object : Base() { .. }` as a lambda.
+            let outer = *scope;
+            if callee.kind() == c"object_literal" {
+                *scope = cbm_scope_push(arena, outer);
+                let owner = if (*this_type).is_null() {
+                    ptr::null()
+                } else {
+                    kt_type_qn_of(*this_type)
+                };
+                let parents =
+                    cbm_kotlin_inheritance(ctx, arena, callee.as_raw(), true);
+                bind_parents(
+                    ctx,
+                    arena,
+                    registry,
+                    *scope,
+                    owner,
+                    parents.cast_const(),
+                );
+            }
             cbm_kotlin_process_lambda(
                 ctx,
                 arena,
@@ -178,6 +201,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
                 receiver,
                 lambda.as_raw(),
             );
+            *scope = outer;
         }
     }
 }

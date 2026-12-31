@@ -641,6 +641,24 @@ TEST(ktlsp_primary_constructor_parameters) {
     ASSERT_TRUE(ktlsp_call_reaches(hides, "class Method", "f.speak()", "test.Main.Owl.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(hides, "class Init", "f.speak()", "test.Main.Owl.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(hides, "class Child", "f.speak()", "test.Main.Owl.speak"));
+    /* A parent can be nested, named by an alias, or belong to an object expression. */
+    const char *nested = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "val f: Owl = Owl()\n"
+                         "class Out {\n    open class Base {\n        val f = Fox()\n    }\n\n"
+                         "    class Sibling : Base() {\n        fun go() {\n"
+                         "            f.speak()\n        }\n    }\n}\n"
+                         "class Dotted : Out.Base() {\n    fun go() {\n        f.speak()\n    }\n}\n"
+                         "open class Plain {\n    val f = Fox()\n}\n"
+                         "typealias Al = Plain\n"
+                         "class Named : Al() {\n    fun go() {\n        f.speak()\n    }\n}\n"
+                         "class Holder {\n    val o = object : Plain() { fun go() { f.speak() } }\n}\n"
+                         "class Next {\n    fun go() {\n        f.speak()\n    }\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Sibling", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Dotted", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Named", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Holder", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Next", "f.speak()", "test.Main.Owl.speak"));
     /* A property ends with its class. */
     const char *leak = "class Fox { fun speak(): Int = 1 }\n"
                        "class A { val f = Fox() }\n"
@@ -2911,7 +2929,7 @@ TEST(ktlsp_class_field_regression) {
          {"kotlin.String", "kotlin.Boolean", "kotlin.Int", "kotlin.String", NULL}},
         {"class Duplicate(val value: String) {\n    val value: Int = 0\n}\n",
          2, {"value", "value"}, {"kotlin.String", "kotlin.Int"}},
-        {wide, 63, {NULL}, {NULL}},
+        {wide, 66, {NULL}, {NULL}},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
