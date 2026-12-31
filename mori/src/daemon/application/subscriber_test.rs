@@ -107,6 +107,8 @@ fn final_session() {
             subscribers(app, root, 1);
             assert_eq!(w.cancelled(), 0);
             second.cancel();
+            // The requests return before the job thread cancels the worker.
+            wait(|| w.cancelled() == 1);
             wait(|| one.is_finished() && two.is_finished());
             assert_eq!(one.join().unwrap(), (CANCELLED, None));
             assert_eq!(two.join().unwrap(), (CANCELLED, None));
