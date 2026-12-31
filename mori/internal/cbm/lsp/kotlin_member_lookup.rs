@@ -106,13 +106,7 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
                 method_name,
             );
             if !direct.is_null() {
-                let qn = cbm_kotlin_registered_func_qn(direct);
-                let is_member = !qn.is_null()
-                    && CStr::from_ptr(qn)
-                        .to_bytes()
-                        .strip_prefix(current.to_bytes())
-                        .is_some_and(|suffix| suffix.starts_with(b"."));
-                if !is_member {
+                if !is_member(direct, current) {
                     let member = cbm_registry_lookup_func(
                         registry,
                         kt_join_dot(arena, current_qn, method_name),
@@ -146,9 +140,26 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
     ptr::null()
 }
 
-struct ArgumentFit {
+struct ArgumentFit<'a> {
+    class: &'a CStr,
     arguments: c_int,
+    /// Skip an extension, and a method that could take one argument more.
+    exact: bool,
     method: *const RegisteredFunc,
+}
+
+/// Whether the row is declared in this class. The row of an extension has the class as
+/// its receiver too, but is named after the package.
+unsafe fn is_member(row: *const RegisteredFunc, class: &CStr) -> bool {
+    // SAFETY: The caller lends a live row, which owns its name.
+    unsafe {
+        let qualified = cbm_kotlin_registered_func_qn(row);
+        !qualified.is_null()
+            && CStr::from_ptr(qualified)
+                .to_bytes()
+                .strip_prefix(class.to_bytes())
+                .is_some_and(|rest| rest.starts_with(b"."))
+    }
 }
 
 unsafe extern "C" fn fit_overload(
@@ -160,10 +171,13 @@ unsafe extern "C" fn fit_overload(
 ) -> bool {
     // SAFETY: The synchronous visitor lends the fit and a live row.
     unsafe {
-        let fit = &mut *ctx.cast::<ArgumentFit>();
+        let fit = &mut *ctx.cast::<ArgumentFit<'_>>();
         if fit.method.is_null()
             && cbm_kotlin_knows_arguments(row)
             && cbm_kotlin_function_takes(row, fit.arguments)
+            && !(fit.exact
+                && (cbm_kotlin_function_takes(row, fit.arguments + 1)
+                    || !is_member(row, fit.class)))
         {
             fit.method = row;
         }
@@ -173,7 +187,8 @@ unsafe extern "C" fn fit_overload(
 
 /// The method that takes this many arguments: the found one, or else an
 /// overload in its class or in the parents of `owner`. Null if none does. A
-/// method whose parameters are unknown takes any number.
+/// method whose parameters are unknown takes any number. If the found one could
+/// take more, an overload with exactly this many parameters comes first.
 ///
 /// # Safety
 ///
@@ -187,16 +202,23 @@ pub(crate) unsafe fn overload_for(
 ) -> *const RegisteredFunc {
     // SAFETY: The caller lends the registry and the method.
     unsafe {
-        if cbm_kotlin_function_takes(found, arguments) {
+        let takes = cbm_kotlin_function_takes(found, arguments);
+        if takes
+            && (!cbm_kotlin_knows_arguments(found)
+                || !cbm_kotlin_function_takes(found, arguments + 1))
+        {
             return found;
         }
         let mut fit = ArgumentFit {
+            class: owner,
             arguments,
+            exact: takes,
             method: ptr::null(),
         };
         let receiver = cbm_kotlin_function_name(found).receiver;
         let own = (!receiver.is_null()).then(|| CStr::from_ptr(receiver));
         for class in own.into_iter().chain(ancestors(registry, owner)) {
+            fit.class = class;
             let mut layer = registry;
             while !layer.is_null() && fit.method.is_null() {
                 cbm_registry_visit_overloads(
@@ -209,7 +231,11 @@ pub(crate) unsafe fn overload_for(
                 layer = cbm_registry_fallback(layer);
             }
         }
-        fit.method
+        if fit.method.is_null() && takes {
+            found
+        } else {
+            fit.method
+        }
     }
 }
 

@@ -622,8 +622,6 @@ bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn) {
 typedef struct {
     CBMArena *arena;
     CBMTypeRegistry *registry;
-    const CBMScope *scope;
-    const char *enclosing_class;
     const char *source;
     int source_len;
 } KotlinConstructorView;
@@ -635,11 +633,19 @@ typedef struct {
     int max_args;
 } KotlinParameters;
 
+/* Set where the resolved calls go, and return where they went before. With NULL an
+ * expression can be typed without a second report of the calls in it. */
+CBMResolvedCallArray *cbm_kotlin_redirect_calls(KotlinLSPContext *ctx, CBMResolvedCallArray *to);
+CBMResolvedCallArray *cbm_kotlin_redirect_calls(KotlinLSPContext *ctx, CBMResolvedCallArray *to) {
+    CBMResolvedCallArray *before = ctx->resolved_calls;
+    ctx->resolved_calls = to;
+    return before;
+}
+
 KotlinConstructorView cbm_kotlin_constructor_view(const KotlinLSPContext *ctx);
 KotlinConstructorView cbm_kotlin_constructor_view(const KotlinLSPContext *ctx) {
-    return (KotlinConstructorView){ctx->arena,         (CBMTypeRegistry *)ctx->registry,
-                                   ctx->current_scope, ctx->enclosing_class_qn,
-                                   ctx->source,        ctx->source_len};
+    return (KotlinConstructorView){ctx->arena, (CBMTypeRegistry *)ctx->registry,
+                                   ctx->source, ctx->source_len};
 }
 
 /* A row without a known range, as a Java constructor, takes any number of arguments. */
@@ -1358,11 +1364,19 @@ typedef struct {
 
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index);
 
+/* A Java constructor is known by its name alone: it is that of its class. */
+static bool kt_is_constructor(const CBMLSPDef *def) {
+    if (def->lang == CBM_LANG_KOTLIN || !def->receiver_type || !def->short_name) {
+        return def->parameter_names != NULL;
+    }
+    return strcmp(kt_short(def->receiver_type), def->short_name) == 0;
+}
+
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) {
     const CBMLSPDef *d = &defs[index];
     return (KotlinCrossDefinition){
         .qualified = d->qualified_name,
-        .name = d->short_name,
+        .name = kt_is_constructor(d) ? "<init>" : d->short_name,
         .label = d->label,
         .receiver = d->receiver_type,
         .extension_of = d->extension_of,

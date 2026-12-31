@@ -5,7 +5,7 @@ use std::ptr;
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
-use crate::kotlin_constructors::{constructor_target, is_stored_constructor};
+use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
@@ -82,9 +82,6 @@ unsafe fn method(
         } else {
             cbm_kotlin_registered_func_qn(row)
         };
-        if !qn.is_null() && is_stored_constructor(qn, name) {
-            return (ptr::null(), ptr::null());
-        }
         (row, qn)
     }
 }
@@ -136,7 +133,7 @@ unsafe fn dispatch_receiver(
             return None;
         }
         let qn = cbm_kotlin_registered_func_qn(row);
-        if qn.is_null() || is_stored_constructor(qn, name) {
+        if qn.is_null() {
             return None;
         }
         cbm_kotlin_emit_bare_call(
@@ -295,13 +292,15 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
 
         let class = kotlin_resolve_class_name(ctx, name);
         if !class.is_null() && !view.registry.is_null() && is_class(ctx, class) {
+            let target =
+                constructor_target(ctx, class, BorrowedNode::from_root(site));
             cbm_kotlin_emit_bare_call(
                 ctx,
                 site,
-                constructor_target(ctx, class, BorrowedNode::from_root(site)),
+                target.qualified,
                 ffi_output::c_str(c"lsp_kt_constructor"),
                 ptr::null(),
-                0.95,
+                target.confidence,
             );
             return cbm_type_named(view.arena.cast(), class);
         }

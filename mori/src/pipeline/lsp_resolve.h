@@ -1466,6 +1466,7 @@ static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_call_target_node(const cbm
     const cbm_gbuf_node_t *node =
         cbm_pipeline_lsp_target_node(gbuf, project_name, lsp->callee_qn, allow_tail_match);
     if (node && lsp->strategy && strcmp(lsp->strategy, "lsp_kt_constructor") == 0 &&
+        strcmp(node->label, "Method") == 0 &&
         cbm_pipeline_qn_is_constructor(node->qualified_name) &&
         !cbm_pipeline_qn_is_constructor(lsp->callee_qn)) {
         return NULL;

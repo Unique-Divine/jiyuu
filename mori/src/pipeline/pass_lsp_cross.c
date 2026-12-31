@@ -587,14 +587,18 @@ static bool pxc_kotlin_short_property(const char *entries) {
 /* Gives the types of a Kotlin definition the names that other files can read. */
 static void pxc_kotlin_types(CBMArena *arena, const CBMDefinition *src, CBMLSPDef *dst) {
     const char *imports = src->usings;
-    bool open = pxc_kotlin_short_property(src->primary_constructor);
+    bool open = pxc_kotlin_short_property(src->constructor_parameters);
     dst->return_types =
         pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->declared_type), imports, &open);
     dst->lambda_receiver =
         pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->lambda_receiver), imports, &open);
     dst->lambda_it =
         pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->lambda_it), imports, &open);
-    dst->field_defs = cbm_arena_strdup(arena, src->primary_constructor);
+    if (strcmp(src->label, "Method") == 0) {
+        dst->parameter_names = cbm_arena_strdup(arena, src->constructor_parameters);
+    } else {
+        dst->field_defs = cbm_arena_strdup(arena, src->constructor_parameters);
+    }
     for (int i = 0; i < dst->signature_param_count; i++) {
         dst->signature_param_types[i] =
             pxc_kotlin_type(arena, dst->signature_param_types[i], imports, &open);
@@ -691,13 +695,6 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     dst->is_nested = src->is_nested;
     dst->min_args = src->min_args;
     dst->max_args = src->max_args;
-    if (lang == CBM_LANG_KOTLIN) {
-        /* A secondary constructor has the name of its class. */
-        const char *owner = src->parent_class ? strrchr(src->parent_class, '.') : NULL;
-        if (owner && strcmp(owner + 1, dst->short_name) == 0 && strcmp(src->label, "Method") == 0) {
-            dst->parameter_names = pxc_join_pipe(arena, src->param_names);
-        }
-    }
     dst->alias_target = (lang == CBM_LANG_GO && src->alias_target)
                             ? cbm_arena_strdup(arena, src->alias_target)
                             : NULL;

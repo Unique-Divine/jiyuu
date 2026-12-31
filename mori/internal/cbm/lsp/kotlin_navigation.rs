@@ -245,7 +245,13 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                     class,
                     BorrowedNode::from_root(site),
                 );
-                emit(ctx, site, target, c"lsp_kt_constructor", 0.95);
+                emit(
+                    ctx,
+                    site,
+                    target.qualified,
+                    c"lsp_kt_constructor",
+                    target.confidence,
+                );
                 return cbm_type_named(view.arena.cast(), class);
             }
 

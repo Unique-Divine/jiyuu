@@ -1,4 +1,4 @@
-//! The parameters of a Kotlin primary constructor, for callers in other files.
+//! The parameters of Kotlin constructors, for callers in other files.
 
 use std::ffi::c_char;
 
@@ -93,7 +93,37 @@ pub(crate) fn primary_constructor(
     Some(entries.join(&b'|'))
 }
 
-/// The same for the definition of the class. Null for none.
+/// The names of the parameters of a secondary constructor, joined by `|`.
+fn secondary_constructor(node: BorrowedNode<'_>, source: &[u8]) -> Vec<u8> {
+    let names: Vec<_> = child_kind(node, c"function_value_parameters")
+        .into_iter()
+        .flat_map(BorrowedNode::named_children)
+        .filter(|child| child.kind() == c"parameter")
+        .filter_map(|parameter| child_kind(parameter, c"simple_identifier"))
+        .filter_map(|name| name.text(source))
+        .collect();
+    names.join(&b'|')
+}
+
+/// # Safety
+///
+/// The arena is live, and the source has this many bytes.
+unsafe fn stored(
+    arena: *mut Arena,
+    source: *const c_char,
+    source_len: usize,
+    text: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> *const c_char {
+    // SAFETY: The caller lends the source. The arena copies the text.
+    unsafe {
+        let source = std::slice::from_raw_parts(source.cast(), source_len);
+        text(source).map_or(std::ptr::null(), |text| {
+            cbm_arena_strndup(arena, text.as_ptr().cast(), text.len())
+        })
+    }
+}
+
+/// [`primary_constructor`] for the definition of the class. Null for none.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_kotlin_primary_constructor(
     arena: *mut Arena,
@@ -101,17 +131,29 @@ unsafe extern "C" fn mori_kotlin_primary_constructor(
     source: *const c_char,
     source_len: usize,
 ) -> *const c_char {
-    // SAFETY: The caller lends the live tree and its source. The arena copies the text.
+    // SAFETY: The caller lends the live tree, its source and the arena.
     unsafe {
-        let source = std::slice::from_raw_parts(source.cast(), source_len);
         let class = BorrowedNode::from_root(&class);
-        let imports = Imports::of(class, source);
-        primary_constructor(class, source, Some(&imports)).map_or(
-            std::ptr::null(),
-            |text| {
-                cbm_arena_strndup(arena, text.as_ptr().cast(), text.len())
-                    .cast_const()
-            },
-        )
+        stored(arena, source, source_len, |source| {
+            let imports = Imports::of(class, source);
+            primary_constructor(class, source, Some(&imports))
+        })
+    }
+}
+
+/// [`secondary_constructor`] for its definition.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_kotlin_secondary_constructor(
+    arena: *mut Arena,
+    constructor: RawNode,
+    source: *const c_char,
+    source_len: usize,
+) -> *const c_char {
+    // SAFETY: The caller lends the live tree, its source and the arena.
+    unsafe {
+        let constructor = BorrowedNode::from_root(&constructor);
+        stored(arena, source, source_len, |source| {
+            Some(secondary_constructor(constructor, source))
+        })
     }
 }

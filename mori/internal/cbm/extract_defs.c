@@ -4142,13 +4142,17 @@ static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition
     def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
 }
 
-extern const char *mori_kotlin_primary_constructor(CBMArena *arena, TSNode node, const char *source,
-                                                   size_t source_len);
+extern const char *mori_kotlin_secondary_constructor(CBMArena *arena, TSNode node,
+                                                     const char *source, size_t source_len);
+extern const char *mori_kotlin_primary_constructor(CBMArena *arena, TSNode node,
+                                                   const char *source, size_t source_len);
 
 /* The parameters, their modifiers and their defaults are siblings:
  * `(` parameter_modifiers parameter `=` expression `,` parameter `)`. */
 static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
                                  CBMDefinition *def) {
+    TSNode function = ts_node_parent(params);
+    TSNode modifiers = cbm_find_child_by_kind(function, "modifiers");
     bool optional = false; /* the next parameter is a vararg */
     bool vararg = false;
     uint32_t count = ts_node_child_count(params);
@@ -4165,6 +4169,14 @@ static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
             optional = false;
         } else if (strcmp(kind, "=") == 0) {
             def->min_args--;
+        }
+    }
+    /* An override inherits default values and cannot state them. */
+    uint32_t modifier_count = ts_node_is_null(modifiers) ? 0 : ts_node_child_count(modifiers);
+    for (uint32_t i = 0; i < modifier_count; i++) {
+        const char *text = cbm_node_text(a, ts_node_child(modifiers, i), source);
+        if (text && strcmp(text, "override") == 0) {
+            def->min_args = 0;
         }
     }
     if (vararg) {
@@ -4193,7 +4205,7 @@ static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def
                                   &def->receiver);
     } else if (cbm_label_is_type_like(def->label)) {
         if (strcmp(def->label, "Class") == 0) {
-            def->primary_constructor =
+            def->constructor_parameters =
                 mori_kotlin_primary_constructor(ctx->arena, node, ctx->source, len);
         }
         def->parent_types = mori_kotlin_parents(ctx->arena, node, ctx->source, len);
@@ -5550,6 +5562,11 @@ static bool is_signature_non_parameter(TSNode param, const char *source, CBMLang
         return true;
     }
 
+    /* The Kotlin grammar puts `vararg` and default values beside their parameter. */
+    if (lang == CBM_LANG_KOTLIN) {
+        return strcmp(pk, "parameter") != 0;
+    }
+
     /* In C-family declarations `(void)` means zero parameters.  The grammar
      * exposes `void` as a named primitive_type child rather than a parameter. */
     if ((lang == CBM_LANG_C || lang == CBM_LANG_CPP || lang == CBM_LANG_CUDA ||
@@ -5633,6 +5650,12 @@ static char *resolve_signature_param_type_text(CBMArena *a, TSNode param, const 
             if (type_text && type_text[0]) {
                 return type_text;
             }
+        }
+    }
+    if (lang == CBM_LANG_KOTLIN) {
+        TSNode nullable = cbm_find_child_by_kind(param, "nullable_type");
+        if (!ts_node_is_null(nullable)) {
+            return cbm_node_text(a, nullable, source);
         }
     }
     return resolve_param_type_text(a, param, source, lang);
@@ -8926,6 +8949,11 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
     if (ctx->language == CBM_LANG_RUST &&
         strcmp(ts_node_type(child), "function_signature_item") == 0) {
         def.is_abstract = true;
+    }
+    if (ctx->language == CBM_LANG_KOTLIN && ctx->source_len >= 0 &&
+        strcmp(ts_node_type(child), "secondary_constructor") == 0) {
+        def.constructor_parameters = mori_kotlin_secondary_constructor(
+            a, child, ctx->source, (size_t)ctx->source_len);
     }
 
     TSNode params = find_function_params(child, ctx->language);

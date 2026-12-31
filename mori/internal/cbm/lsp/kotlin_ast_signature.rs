@@ -155,7 +155,8 @@ unsafe fn parameter_names(
 }
 
 /// The smallest and the largest number of arguments that a function takes. The
-/// largest is -1 with a `vararg`, and the smallest is -1 if nothing is known.
+/// largest is -1 with a `vararg`, and the smallest is -1 if nothing is known. An
+/// override inherits default values and cannot state them, so its smallest is 0.
 ///
 /// # Safety
 ///
@@ -192,7 +193,19 @@ pub(crate) unsafe fn argument_range(
             _ => {}
         }
     }
-    (min, if vararg { -1 } else { max })
+    let overrides =
+        child_kind(function, c"modifiers").is_some_and(|modifiers| {
+            modifiers.children().any(|modifier| {
+                // SAFETY: The modifier belongs to the context's tree.
+                let text =
+                    unsafe { cbm_kotlin_type_node_text(ctx, modifier.as_raw()) };
+                !text.is_null() && unsafe { CStr::from_ptr(text) } == c"override"
+            })
+        });
+    (
+        if overrides { 0 } else { min },
+        if vararg { -1 } else { max },
+    )
 }
 
 /// # Safety
