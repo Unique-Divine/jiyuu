@@ -2540,26 +2540,26 @@ TEST(ktlsp_cross_signature_type_regression) {
 }
 
 TEST(ktlsp_expression_classification_regression) {
-    const char source[] =
-        "fun classify(left: Int, right: Int) {\n"
-        "    val sum = left + right\n"
-        "    val order = left < right\n"
-        "    val equal = left == right\n"
-        "    val identical = left === right\n"
-        "    val range = left..<right\n"
-        "    val negated = -left\n"
-        "    counter++\n"
-        "    val text = \"expression\"\n"
-        "    val nil = null\n"
-        "    val read = box[0]\n"
-        "    box[1] = 1\n"
-        "    consume(picked)\n"
-        "    consume(deepArg + right)\n"
-        "    val direct = ::render\n"
-        "    val bound = holder::render\n"
-        "    val alias = ::local\n"
-        "    val choice = if (true) ::branch else ::render\n"
-        "}\n";
+    const char source[] = "fun classify(left: Int, right: Int) {\n"
+                          "    val sum = left + right\n"
+                          "    val order = left < right\n"
+                          "    val equal = left == right\n"
+                          "    val identical = left === right\n"
+                          "    val range = left..<right\n"
+                          "    val negated = -left\n"
+                          "    counter++\n"
+                          "    val text = \"expression\"\n"
+                          "    val nil = null\n"
+                          "    val read = box[0]\n"
+                          "    box[1] = 1\n"
+                          "    consume(picked)\n"
+                          "    consume(deepArg + right)\n"
+                          "    val direct = ::render\n"
+                          "    val bound = holder::render\n"
+                          "    val typed = Holder::render\n"
+                          "    val alias = ::local\n"
+                          "    val choice = if (true) ::branch else ::render\n"
+                          "}\n";
     int len = (int)(sizeof(source) - 1);
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -2620,6 +2620,7 @@ TEST(ktlsp_expression_classification_regression) {
         {"deepArg", ARGUMENT, NULL, false},
         {"::render", REFERENCE, "demo.render", false},
         {"holder::render", REFERENCE, "demo.Holder.render", false},
+        {"Holder::render", REFERENCE, "demo.Holder.render", false},
         {"::local", REFERENCE, "demo.render", false},
         {"::branch", REFERENCE, NULL, false},
     };
@@ -2668,6 +2669,13 @@ TEST(ktlsp_expression_classification_regression) {
             break;
         }
     }
+    /* A variable of the type's name hides the type, even when its own type is unknown. */
+    cbm_scope_bind(ctx.current_scope, "Holder", cbm_type_unknown());
+    const uint32_t typed = (uint32_t)(strstr(source, "Holder::render") - source);
+    TSNode shadowed = ts_node_named_descendant_for_byte_range(
+        root, typed, typed + (uint32_t)strlen("Holder::render"));
+    ASSERT_NULL(
+        cbm_kotlin_exact_callable_reference_target(&ctx, ctx.current_scope, &registry, &shadowed));
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
@@ -4478,7 +4486,14 @@ TEST(ktlsp_statement_dispatch_regression) {
             ASSERT_EQ(reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION,
                       actual->kind);
             ASSERT_TRUE(actual->confidence == (method ? 0.90f : 0.95f));
-            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            const char *text = method                                           ? "x.work"
+                               : reference                                      ? "target"
+                               : strcmp(cases[i].targets[j], "demo.first") == 0 ? "first()"
+                                                                                : "second()";
+            const char *site = strstr(source, text);
+            ASSERT_NOT_NULL(site);
+            ASSERT_EQ((uint32_t)(site - source), actual->site_start_byte);
+            ASSERT_EQ((uint32_t)(site - source + strlen(text)), actual->site_end_byte);
         }
         ts_tree_delete(tree);
     }
@@ -5218,6 +5233,9 @@ TEST(ktlsp_class_registration_occurrences) {
         "    val local = nested\n"
         "    local.label()\n"
         "    alone.label()\n"
+        "}\n"
+        "fun makeRemote() {\n"
+        "    val constructor = ::Remote\n"
         "}\n";
     /* Preserve the C AST registry and raw call order, including both constructor rows. */
     static const struct {
@@ -5244,22 +5262,19 @@ TEST(ktlsp_class_registration_occurrences) {
         const char *params[3];
         const char *returns;
     } expected_functions[] = {
-        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Int", NULL},
+        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Int", NULL}, NULL},
+        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Boolean", NULL}, NULL},
+        {"demo.Outer.label", "label", "demo.Outer", {NULL}, "demo.String"},
+        {"demo.Outer.Nested.label", "label", "demo.Outer.Nested", {NULL}, "demo.String"},
+        {"demo.Outer.Alone.label", "label", "demo.Outer.Alone", {NULL}, "demo.String"},
+        {"demo.Outer.Tools.build", "build", "demo.Outer.Tools", {NULL}, "demo.Outer"},
+        {"demo.inspect", "inspect", NULL, {"Outer.Nested", "remote.Remote", NULL}, NULL},
+        {"demo.nestedTarget",
+         "nestedTarget",
+         NULL,
+         {"demo.Outer.Nested", "demo.Outer.Alone", NULL},
          NULL},
-        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Boolean", NULL},
-         NULL},
-        {"demo.Outer.label", "label", "demo.Outer", {NULL},
-         "demo.String"},
-        {"demo.Outer.Nested.label", "label", "demo.Outer.Nested", {NULL},
-         "demo.String"},
-        {"demo.Outer.Alone.label", "label", "demo.Outer.Alone", {NULL},
-         "demo.String"},
-        {"demo.Outer.Tools.build", "build", "demo.Outer.Tools", {NULL},
-         "demo.Outer"},
-        {"demo.inspect", "inspect", NULL, {"Outer.Nested", "remote.Remote", NULL},
-         NULL},
-        {"demo.nestedTarget", "nestedTarget", NULL, {"demo.Outer.Nested", "demo.Outer.Alone", NULL},
-         NULL},
+        {"demo.makeRemote", "makeRemote", NULL, {NULL}, NULL},
     };
     static const KotlinExpectedCall expected_local[] = {
         {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
@@ -5280,24 +5295,26 @@ TEST(ktlsp_class_registration_occurrences) {
          0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
     };
     static const KotlinExpectedCall expected_cross[] = {
-        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
-         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref",
-         0.95f, 496, 501, CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
-        {"demo.inspect", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 506, 514, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.label", "lsp_kt_method",
-         0.90f, 506, 522, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "remote.Remote.label", "lsp_kt_method",
-         0.90f, 596, 610, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method",
-         0.90f, 711, 724, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static",
-         0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any", 0.65f, 126, 143,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref", 0.95f, 496, 501,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
+        {"demo.inspect", "demo.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "remote.Remote.label", "lsp_kt_method", 0.90f, 596, 610,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 711, 724,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 729, 742,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.makeRemote", "remote.Remote.Remote", "lsp_kt_constructor_ref", 0.95f, 788, 794,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -5362,8 +5379,15 @@ TEST(ktlsp_class_registration_occurrences) {
 
     CBMLSPDef defs[] = {
         {.qualified_name = "remote.Remote", .short_name = "Remote", .label = "Class"},
-        {.qualified_name = "remote.Remote.label", .short_name = "label", .label = "Method",
-         .receiver_type = "remote.Remote", .return_types = "String"},
+        {.qualified_name = "remote.Remote.label",
+         .short_name = "label",
+         .label = "Method",
+         .receiver_type = "remote.Remote",
+         .return_types = "String"},
+        {.qualified_name = "remote.Remote.Remote",
+         .short_name = "Remote",
+         .label = "Method",
+         .receiver_type = "remote.Remote"},
     };
     cbm_run_kotlin_lsp_cross(&arena, source, sizeof(source) - 1, "demo.Main", defs,
                             sizeof(defs) / sizeof(defs[0]), NULL, NULL, 0, tree, &cross);
