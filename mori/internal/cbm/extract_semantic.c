@@ -260,7 +260,7 @@ static void try_emit_assignment_write(CBMExtractCtx *ctx, TSNode node, const cha
     bool is_member = false;
     char *name = resolve_lhs_write_name(ctx, left, &is_member);
     if (name && name[0] && !cbm_is_keyword(name, ctx->language)) {
-        CBMReadWrite rw;
+        CBMReadWrite rw = {0};
         rw.var_name = name;
         rw.is_write = true;
         rw.enclosing_func_qn = func_qn;
@@ -340,7 +340,7 @@ void handle_readwrites(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
             bool is_member = false;
             char *name = resolve_lhs_write_name(ctx, left, &is_member);
             if (name && name[0] && !cbm_is_keyword(name, ctx->language)) {
-                CBMReadWrite rw;
+                CBMReadWrite rw = {0};
                 rw.var_name = name;
                 rw.is_write = true;
                 rw.enclosing_func_qn = state->enclosing_func_qn;

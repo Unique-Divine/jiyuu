@@ -1729,6 +1729,7 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
     cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
     cbm_pipeline_set_nsmap(namespace_map);
 
+    cbm_registry_mark_script_locals(ctx->registry, ctx->gbuf);
     cbm_registry_sort_names(ctx->registry);
     cbm_registry_build_swift_owners(ctx->registry, ctx->gbuf, ctx->repo_path, ctx->excluded_dirs,
                                     ctx->excluded_count);
@@ -3980,7 +3981,9 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * AFTER the field-type hint so the hint may still re-pick a compatible
          * candidate first, and BEFORE the empty-resolution fallbacks below so a
          * vetoed call still reaches route/HTTP classification. */
-        if (cbm_registry_name_guess_vetoed(rc->registry, lang, &res)) {
+        if (cbm_registry_name_guess_vetoed(rc->registry, lang, &res) ||
+            (!call->callee_is_unpacked &&
+             cbm_registry_script_local_vetoed(rc->registry, module_qn, &res))) {
             res = (cbm_resolution_t){0};
         }
         atomic_fetch_add_explicit(&rc->time_ns_rc_hint, extract_now_ns() - _rc_t0,
@@ -4050,9 +4053,9 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
              cbm_python_import_binding_contradicts(&result->imports, call->callee_name,
                                                    res.qualified_name, rc->main_gbuf,
                                                    rc->project_name, rel)) ||
-            cbm_suppress_external_import_shadow(call->callee_name, res.strategy, &result->imports,
-                                                imp_keys, imp_count, cbm_pipeline_get_pkgmap(),
-                                                cbm_pipeline_get_nsmap()) ||
+            cbm_suppress_external_import_call(lang == CBM_LANG_GO, call->callee_name, &res,
+                                              &result->imports, imp_keys, imp_count,
+                                              rc->main_gbuf) ||
             /* MUST match pass_calls.c exactly. */
             (lang == CBM_LANG_PHP && cbm_suppress_weak_member_match(true, true, res.strategy) &&
              cbm_pipeline_php_receiver_type_unindexed(&result->resolved_calls, call,
@@ -4259,8 +4262,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
             continue;
         }
         if (target_node && source_node->id != target_node->id &&
-            cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, call->is_method, call->callee_name,
-                                           res.strategy, target_node->label)) {
+            cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, call->is_method, call->callee_name,
+                                      res.strategy, target_node->label)) {
             /* Same guard as pass_calls.c — a bare Go `init` is a local name,
              * never a package init or a method found by name alone. */
             continue;
@@ -4426,7 +4429,8 @@ static void resolve_file_usages(resolve_ctx_t *rc, resolve_worker_state_t *ws,
                                                    imp_keys, imp_vals, imp_count)
                     : cbm_registry_resolve_ref(rc->registry, usage->ref_name, module_qn, imp_keys,
                                                imp_vals, imp_count, lang,
-                                               cbm_pipeline_caller_is_test(src, rel, lang));
+                                               cbm_pipeline_caller_is_test(src, rel, lang),
+                                               usage->name_is_unpacked);
             if (!res.qualified_name || res.qualified_name[0] == '\0') {
                 continue;
             }
@@ -4452,10 +4456,10 @@ static void resolve_file_usages(resolve_ctx_t *rc, resolve_worker_state_t *ws,
             if (tgt && cbm_suppress_bare_field_ref(lang, usage->is_member_access, tgt->label)) {
                 continue;
             }
-            /* A bare Go `init` names a local (cbm_go_suppress_bare_init_bind).
+            /* A bare Go `init` names a local (cbm_go_suppress_bare_bind).
              * Mirrors the sequential twin (pass_usages.c). */
-            if (tgt && cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, usage->is_member_access,
-                                                      usage->ref_name, res.strategy, tgt->label)) {
+            if (tgt && cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, usage->is_member_access,
+                                                 usage->ref_name, res.strategy, tgt->label)) {
                 continue;
             }
             if (usage->semantic_reference_blocked && (usage->semantic_reference_local_shadow ||
@@ -4565,9 +4569,9 @@ static void resolve_file_rw(resolve_ctx_t *rc, resolve_worker_state_t *ws, CBMFi
             }
             continue;
         }
-        cbm_resolution_t res =
-            cbm_registry_resolve_ref(rc->registry, rw->var_name, module_qn, imp_keys, imp_vals,
-                                     imp_count, lang, cbm_pipeline_caller_is_test(src, rel, lang));
+        cbm_resolution_t res = cbm_registry_resolve_ref(
+            rc->registry, rw->var_name, module_qn, imp_keys, imp_vals, imp_count, lang,
+            cbm_pipeline_caller_is_test(src, rel, lang), rw->name_is_unpacked);
         if (!res.qualified_name || res.qualified_name[0] == '\0') {
             continue;
         }
@@ -4587,10 +4591,10 @@ static void resolve_file_rw(resolve_ctx_t *rc, resolve_worker_state_t *ws, CBMFi
         if (cbm_suppress_bare_field_ref(lang, rw->is_member_access, tgt->label)) {
             continue;
         }
-        /* A bare Go `init` names a local (cbm_go_suppress_bare_init_bind).
+        /* A bare Go `init` names a local (cbm_go_suppress_bare_bind).
          * Mirrors the sequential twin (pass_usages.c). */
-        if (cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, rw->is_member_access, rw->var_name,
-                                           res.strategy, tgt->label)) {
+        if (cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, rw->is_member_access, rw->var_name,
+                                      res.strategy, tgt->label)) {
             continue;
         }
         const char *etype = rw->is_write ? "WRITES" : "READS";
