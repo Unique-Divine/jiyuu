@@ -70,6 +70,8 @@ typedef struct {
     int *use_count;
     const char ***glob_modules;
     int *glob_count;
+    const void **scope;
+    const char *module;
 } RustImportTable;
 
 RustImportTable cbm_rust_import_table(RustLSPContext *ctx) {
@@ -80,6 +82,8 @@ RustImportTable cbm_rust_import_table(RustLSPContext *ctx) {
         .use_count = &ctx->use_count,
         .glob_modules = &ctx->glob_module_qns,
         .glob_count = &ctx->glob_count,
+        .scope = &ctx->use_scope,
+        .module = ctx->module_qn,
     };
 }
 
@@ -93,8 +97,16 @@ extern const char *cbm_rust_resolve_use(RustLSPContext *ctx, const char *local_n
 
 int cbm_rust_use_first_row(RustLSPContext *ctx, const char *local_name);
 int cbm_rust_use_first_row(RustLSPContext *ctx, const char *local_name) {
-    return cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names, ctx->use_count,
-                               local_name);
+    int row = cbm_name_rows_lookup(&ctx->use_rows, ctx->use_scope, local_name);
+    if (row < 0 && ctx->use_scope)
+        row = cbm_name_rows_lookup(&ctx->use_rows, NULL, local_name);
+    return row;
+}
+
+/* Index a new row under the current inline module. false when memory ran out. */
+bool cbm_rust_use_add_row(RustLSPContext *ctx, const char *local_name, int row);
+bool cbm_rust_use_add_row(RustLSPContext *ctx, const char *local_name, int row) {
+    return cbm_name_rows_add(ctx->arena, &ctx->use_rows, ctx->use_scope, local_name, row);
 }
 
 
@@ -770,6 +782,7 @@ typedef struct {
     const char **self_type;
     const char **self_trait;
     int *bound_count;
+    const void **use_scope;
 } RustFileView;
 
 RustFileView cbm_rust_file_view(RustLSPContext *ctx) {
@@ -782,6 +795,7 @@ RustFileView cbm_rust_file_view(RustLSPContext *ctx) {
         .self_type = &ctx->self_type_qn,
         .self_trait = &ctx->self_trait_qn,
         .bound_count = &ctx->type_param_bound_count,
+        .use_scope = &ctx->use_scope,
     };
 }
 

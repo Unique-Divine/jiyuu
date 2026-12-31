@@ -503,6 +503,55 @@ TEST(ktlsp_smartcast_is) {
     PASS();
 }
 
+/* The first `call` after `after` in the source resolves to `callee`. */
+static bool ktlsp_call_reaches(const char *source, const char *after, const char *call,
+                               const char *callee) {
+    const char *site = strstr(source, after);
+    site = site ? strstr(site, call) : NULL;
+    CBMFileResult *r = extract_kotlin(source);
+    bool found = false;
+    for (int i = 0; site && r && i < r->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &r->resolved_calls.items[i];
+        if (row->site_start_byte == (uint32_t)(site - source) &&
+            row->site_end_byte == row->site_start_byte + strlen(call)) {
+            found = row->callee_qn && strcmp(row->callee_qn, callee) == 0;
+            if (!found) {
+                break;
+            }
+        }
+    }
+    if (!found) {
+        printf("\n  %s after %s does not reach %s\n", call, after, callee);
+    }
+    cbm_free_result(r);
+    return found;
+}
+
+TEST(ktlsp_else_branch_calls) {
+    const char *source = "class Dog { fun speak() {} }\n"
+                         "class Cat { fun speak() {} }\n"
+                         "fun block(x: Boolean, d: Dog, c: Cat) {\n"
+                         "    if (x) { d.speak() } else { c.speak() }\n"
+                         "}\n"
+                         "fun value(x: Boolean, d: Dog, c: Cat) = if (x) d.speak() else c.speak()\n"
+                         "fun chain(x: Any) {\n"
+                         "    if (x is Dog) { x.speak() } else if (x is Cat) { x.speak() }\n"
+                         "}\n"
+                         "fun empty(x: Boolean, c: Cat) { if (x) else c.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun block", "d.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun block", "c.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun value", "c.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "x is Dog", "x.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "x is Cat", "x.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun empty", "c.speak()", "test.Main.Cat.speak"));
+    /* The cast holds only in the branch where the test passed. */
+    const char *scoped = "class Dog { fun speak() {} }\n"
+                         "class Cat { fun speak() {} }\n"
+                         "fun run(x: Cat) { if (x is Dog) { } else { x.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(scoped, "else", "x.speak()", "test.Main.Cat.speak"));
+    PASS();
+}
+
 TEST(ktlsp_smartcast_as) {
     CBMFileResult *r = extract_kotlin("class Animal { fun speak() {} }\n"
                                       "fun handle(x: Any) { (x as Animal).speak() }\n");
@@ -3898,10 +3947,10 @@ TEST(ktlsp_if_expression_regression) {
         const char *statement;
         bool invalidates_alias;
         int call_count;
-        const char *targets[3];
+        const char *targets[4];
     } cases[] = {
         {"if (gate()) {\n first()\n second()\n } else { ignored() }",
-         false, 3, {"demo.first", "demo.second", "demo.gate"}},
+         false, 4, {"demo.first", "demo.second", "demo.ignored", "demo.gate"}},
         {"if (x is demo.Item) { x.work() }",
          false, 1, {"demo.Item.work"}},
         {"if (gate()) {}", false, 1, {"demo.gate"}},
@@ -5797,6 +5846,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_super_call);
     RUN_TEST(ktlsp_interface_dispatch);
     RUN_TEST(ktlsp_smartcast_is);
+    RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_smartcast_as);
     RUN_TEST(ktlsp_when_smartcast);
     RUN_TEST(ktlsp_safe_call);
