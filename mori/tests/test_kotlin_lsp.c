@@ -552,6 +552,54 @@ TEST(ktlsp_else_branch_calls) {
     PASS();
 }
 
+TEST(ktlsp_if_value_type) {
+    const char *source = "class Dog { fun speak() {}\n fun pup(): Dog = this }\n"
+                         "class Cat { fun speak() {} }\n"
+                         "fun same(a: Boolean) { val y = if (a) Dog() else Dog(); y.speak() }\n"
+                         "fun leaves(a: Boolean) { val y = if (a) Dog() else return; y.speak() }\n"
+                         "fun first(a: Boolean) { val y = if (a) return else Dog(); y.speak() }\n"
+                         "fun orNull(a: Boolean) { val y = if (a) Dog() else null; y?.speak() }\n"
+                         "fun nullOr(a: Boolean) { val y = if (a) { null } else Dog(); y!!.speak() }\n"
+                         "fun cast(x: Any) { val y = if (x is Dog) x.pup() else return }\n"
+                         "fun fails(a: Boolean) { val y = if (a) Dog() else throw E(); y.speak() }\n"
+                         "fun other(n: Int) { val y = when (n) { 0 -> return\n else -> Dog() }\n"
+                         " y.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun same", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun leaves", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun first", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun orNull", "y?.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun nullOr", "y!!.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun cast", "x.pup()", "test.Main.Dog.pup"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun fails", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun other", "y.speak()", "test.Main.Dog.speak"));
+    /* Two types: neither branch may decide. */
+    CBMFileResult *r = extract_kotlin(
+        "class Dog { fun speak() {} }\n"
+        "class Cat { fun speak() {} }\n"
+        "fun run(a: Boolean) { val y = if (a) Dog() else Cat(); y.speak() }\n");
+    ASSERT_NOT_NULL(r);
+    for (int i = 0; i < r->resolved_calls.count; i++) {
+        const char *callee = r->resolved_calls.items[i].callee_qn;
+        ASSERT_TRUE(!callee || !strstr(callee, ".speak"));
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(ktlsp_secondary_constructor_body) {
+    const char *source = "class Repo { fun load() {} }\n"
+                         "class Cache { fun load() {} }\n"
+                         "class Service {\n"
+                         "    constructor(repo: Repo) { repo.load() }\n"
+                         "    constructor(cache: Cache, repo: Repo) : this(repo) {\n"
+                         "        cache.load()\n"
+                         "    }\n"
+                         "}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "(repo: Repo)", "repo.load()", "test.Main.Repo.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "this(repo)", "cache.load()", "test.Main.Cache.load"));
+    PASS();
+}
+
 TEST(ktlsp_smartcast_as) {
     CBMFileResult *r = extract_kotlin("class Animal { fun speak() {} }\n"
                                       "fun handle(x: Any) { (x as Animal).speak() }\n");
@@ -5847,6 +5895,8 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_interface_dispatch);
     RUN_TEST(ktlsp_smartcast_is);
     RUN_TEST(ktlsp_else_branch_calls);
+    RUN_TEST(ktlsp_secondary_constructor_body);
+    RUN_TEST(ktlsp_if_value_type);
     RUN_TEST(ktlsp_smartcast_as);
     RUN_TEST(ktlsp_when_smartcast);
     RUN_TEST(ktlsp_safe_call);

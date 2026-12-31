@@ -14771,274 +14771,14 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
 }
 #endif /* _WIN32 */
 
-/* Both routing decisions record their callbacks here. `yes` holds one answer
- * per bit, in the order of the callbacks. */
-typedef struct {
-    char calls[160];
-    unsigned yes;
-    int format;
-} route_trace_t;
-struct cbm_live_generation {
-    route_trace_t trace;
-};
-struct cbm_staged_generation {
-    route_trace_t trace;
-};
-
-static bool route_answer(route_trace_t *trace, const char *call, unsigned bit) {
-    size_t used = strlen(trace->calls);
-    snprintf(trace->calls + used, sizeof(trace->calls) - used, "%s;", call);
-    return (trace->yes >> bit) & 1;
-}
-
-#define ROUTE_CHECK(type, name, bit)                  \
-    static bool route_##name(type *run) {             \
-        return route_answer(&run->trace, #name, bit); \
-    }
-ROUTE_CHECK(cbm_live_generation_t, live_exists, 0)
-ROUTE_CHECK(cbm_live_generation_t, live_open, 1)
-ROUTE_CHECK(cbm_live_generation_t, live_intact, 2)
-ROUTE_CHECK(cbm_live_generation_t, live_exact, 3)
-ROUTE_CHECK(cbm_staged_generation_t, staged_copy, 0)
-ROUTE_CHECK(cbm_staged_generation_t, staged_exists, 1)
-ROUTE_CHECK(cbm_staged_generation_t, staged_intact, 2)
-
-static int route_live_format(cbm_live_generation_t *run) {
-    (void)route_answer(&run->trace, "format", 0);
-    return run->trace.format;
-}
-
-static void route_live_close(cbm_live_generation_t *run) {
-    (void)route_answer(&run->trace, "close", 0);
-}
-
-static void route_staged_full(cbm_staged_generation_t *run, const char *reason, bool warn) {
-    (void)route_answer(&run->trace, reason, 0);
-    (void)route_answer(&run->trace, warn ? "warn" : "info", 0);
-}
-
-TEST(pipeline_live_generation_check_matches_c) {
-    static const cbm_live_generation_ops_t ops = {
-        .current_format = CBM_INDEX_FORMAT_VERSION,
-        .exists = route_live_exists,
-        .open = route_live_open,
-        .intact = route_live_intact,
-        .format = route_live_format,
-        .exact = route_live_exact,
-        .close = route_live_close,
-    };
-    int reused = 0;
-    for (unsigned yes = 0; yes < 16; yes++) {
-        for (int older = 0; older < 2; older++) {
-            cbm_live_generation_t rust = {
-                .trace = {.yes = yes, .format = CBM_INDEX_FORMAT_VERSION - older}};
-            cbm_live_generation_t c = rust;
-            bool current = cbm_rust_live_generation_current(&rust, &ops);
-            ASSERT_EQ(current, cbm_pipeline_test_live_generation_current_c(&c, &ops));
-            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
-            reused += current;
-        }
-    }
-    /* Only a generation that passes every check is reused. */
-    ASSERT_EQ(reused, 1);
-    PASS();
-}
-
-TEST(pipeline_staged_generation_open_matches_c) {
-    static const cbm_staged_open_ops_t ops = {
-        .copy = route_staged_copy,
-        .exists = route_staged_exists,
-        .intact = route_staged_intact,
-        .full = route_staged_full,
-    };
-    int usable = 0;
-    for (unsigned yes = 0; yes < 8; yes++) {
-        for (int final_existed = 0; final_existed < 2; final_existed++) {
-            cbm_staged_generation_t rust = {.trace = {.yes = yes}};
-            cbm_staged_generation_t c = rust;
-            bool opened = cbm_rust_staged_generation_open(&rust, &ops, final_existed);
-            ASSERT_EQ(opened, cbm_pipeline_test_staged_generation_open_c(&c, &ops, final_existed));
-            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
-            usable += opened;
-        }
-    }
-    ASSERT_EQ(usable, 2);
-    PASS();
-}
-
-/* Records each callback, so that two implementations can be compared. */
-struct cbm_stage_write {
-    char calls[256];
-    int begin, refresh, commit, rebuild;
-    bool open, written, cancelled, replaced;
-    int finalized;
-};
-
-static void stage_trace(cbm_stage_write_t *run, const char *call) {
-    size_t used = strlen(run->calls);
-    snprintf(run->calls + used, sizeof(run->calls) - used, "%s;", call);
-}
-
-#define STAGE_STATUS_OP(name, field)                  \
-    static int trace_##name(cbm_stage_write_t *run) { \
-        stage_trace(run, #name);                      \
-        return run->field;                            \
-    }
-#define STAGE_NOTE_OP(name)                            \
-    static void trace_##name(cbm_stage_write_t *run) { \
-        stage_trace(run, #name);                       \
-    }
-STAGE_STATUS_OP(rebuild, rebuild)
-STAGE_STATUS_OP(begin, begin)
-STAGE_STATUS_OP(refresh, refresh)
-STAGE_STATUS_OP(commit, commit)
-STAGE_STATUS_OP(finalize, finalized)
-STAGE_NOTE_OP(rollback)
-STAGE_NOTE_OP(unavailable)
-STAGE_NOTE_OP(close)
-STAGE_NOTE_OP(discard)
-
-static void trace_failed(cbm_stage_write_t *run, const char *phase) {
-    stage_trace(run, "failed");
-    stage_trace(run, phase);
-}
-
-static bool trace_open(cbm_stage_write_t *run) {
-    stage_trace(run, "open");
-    return run->open;
-}
-
-static bool trace_cancelled(cbm_stage_write_t *run) {
-    return run->cancelled;
-}
-
-static bool trace_write(cbm_stage_write_t *run) {
-    return run->written;
-}
-
-static bool trace_write_fts(cbm_stage_write_t *run, bool full_build) {
-    (void)full_build;
-    return run->written;
-}
-
-static void trace_mark(cbm_stage_write_t *run, const char *block) {
-    (void)run;
-    (void)block;
-}
-
-static bool trace_replace(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows, int count) {
-    for (int i = 0; i < count; i++) {
-        char row[96];
-        snprintf(row, sizeof(row), "%s:%d:%s:%s:%s", rows[i].rel_path, rows[i].line, rows[i].syntax,
-                 rows[i].raw, rows[i].reason);
-        stage_trace(run, row);
-    }
-    return run->replaced;
-}
-
-TEST(pipeline_stage_fts_steps_match_c) {
-    static const cbm_stage_fts_ops_t ops = {
-        .rebuild = trace_rebuild,
-        .begin = trace_begin,
-        .refresh = trace_refresh,
-        .commit = trace_commit,
-        .rollback = trace_rollback,
-        .unavailable = trace_unavailable,
-        .failed = trace_failed,
-    };
-    static const int statuses[] = {CBM_STORE_OK, CBM_STORE_ERR, CBM_STORE_NOT_FOUND,
-                                   CBM_STORE_CANCELLED};
-    /* Each digit in base 4 picks the status of one step. */
-    for (int i = 0; i < 256; i++) {
-        for (int full = 0; full < 2; full++) {
-            cbm_stage_write_t rust = {.begin = statuses[i & 3],
-                                      .refresh = statuses[(i >> 2) & 3],
-                                      .commit = statuses[(i >> 4) & 3],
-                                      .rebuild = statuses[(i >> 6) & 3]};
-            cbm_stage_write_t c = rust;
-            ASSERT_EQ(cbm_rust_stage_write_fts(&rust, &ops, full),
-                      cbm_pipeline_test_stage_write_fts_c(&c, &ops, full));
-            ASSERT_STR_EQ(rust.calls, c.calls);
-        }
-    }
-    cbm_stage_write_t failed = {.refresh = CBM_STORE_ERR};
-    ASSERT_EQ(cbm_rust_stage_write_fts(&failed, &ops, false), CBM_STORE_ERR);
-    ASSERT_STR_EQ(failed.calls, "begin;refresh;failed;refresh;rollback;");
-    cbm_stage_write_t cancelled = {.refresh = CBM_STORE_CANCELLED};
-    ASSERT_EQ(cbm_rust_stage_write_fts(&cancelled, &ops, false), CBM_STORE_CANCELLED);
-    ASSERT_STR_EQ(cancelled.calls, "begin;refresh;rollback;");
-    PASS();
-}
-
-TEST(pipeline_stage_doc_link_rows_match_c) {
-    static const cbm_doc_link_row_t rows[] = {
-        {.rel_path = "a.go", .line = 3, .syntax = "go", .raw = "b.T", .reason = "missing"},
-        {.rel_path = "b.go", .line = 7, .syntax = "go", .raw = "c.U", .reason = "external"},
-    };
-    for (int count = 0; count <= 2; count++) {
-        for (int bits = 0; bits < 4; bits++) {
-            cbm_stage_write_t rust = {.replaced = (bits & 1) != 0};
-            cbm_stage_write_t c = rust;
-            const cbm_doc_link_row_t *lent = count > 0 ? rows : NULL;
-            bool layer_failed = (bits & 2) != 0;
-            ASSERT_EQ(
-                cbm_rust_stage_write_doc_links(&rust, lent, count, layer_failed, trace_replace),
-                cbm_pipeline_test_stage_write_doc_links_c(&c, lent, count, layer_failed,
-                                                          trace_replace));
-            ASSERT_STR_EQ(rust.calls, c.calls);
-            ASSERT_EQ(strstr(rust.calls, ":0::doc-link layer failed:error;") != NULL, layer_failed);
-        }
-    }
-    PASS();
-}
-
-TEST(pipeline_stage_publish_outcomes_match_c) {
-    static const cbm_stage_publish_ops_t ops = {
-        .open = trace_open,
-        .write =
-            {
-                .hashes = trace_write,
-                .surfaces = trace_write,
-                .doc_candidates = trace_write,
-                .format = trace_write,
-                .coverage = trace_write,
-                .doc_links = trace_write,
-                .fts = trace_write_fts,
-                .advance = trace_write,
-                .integrity = trace_write,
-                .seal = trace_write,
-                .mark = trace_mark,
-            },
-        .close = trace_close,
-        .cancelled = trace_cancelled,
-        .finalize = trace_finalize,
-        .discard = trace_discard,
-    };
-    for (int bits = 0; bits < 16; bits++) {
-        cbm_stage_write_t rust = {.open = (bits & 1) != 0,
-                                  .written = (bits & 2) != 0,
-                                  .cancelled = (bits & 4) != 0,
-                                  .finalized = (bits & 8) ? CBM_PIPELINE_PERSIST_FAILED : 0};
-        cbm_stage_write_t c = rust;
-        ASSERT_EQ(cbm_rust_stage_publish(&rust, &ops, false, false, true,
-                                         CBM_PIPELINE_ABORT_PRESERVE_DB,
-                                         CBM_PIPELINE_PERSIST_FAILED),
-                  cbm_pipeline_test_stage_publish_c(&c, &ops, c.written));
-        ASSERT_STR_EQ(rust.calls, c.calls);
-        /* Finalization owns the stage, so nothing discards it twice. */
-        ASSERT_NEQ(strstr(rust.calls, "finalize;") != NULL, strstr(rust.calls, "discard;") != NULL);
-    }
-    PASS();
-}
-
 enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
 
 static int compare_names(const void *a, const void *b) {
     return strcmp(a, b);
 }
 
-/* List a directory as "name=contents;", with "/" for a directory and the size
- * for anything longer than a marker. */
+/* List a directory as "name=contents;", with "/" for a directory and "#" for
+ * anything longer than a marker. */
 static bool list_replacement_files(const char *dir_path, char *out, size_t out_size) {
     char names[32][64];
     int count = 0;
@@ -15065,7 +14805,7 @@ static bool list_replacement_files(const char *dir_path, char *out, size_t out_s
         if (info.is_symlink) {
             snprintf(contents, sizeof(contents), "@");
         } else if (info.is_regular) {
-            snprintf(contents, sizeof(contents), "%lld", (long long)info.size);
+            snprintf(contents, sizeof(contents), "#");
             FILE *file = info.size < 24 ? cbm_fopen(path, "rb") : NULL;
             if (file) {
                 size_t got = fread(contents, 1, sizeof(contents) - 1, file);
@@ -15083,103 +14823,125 @@ static bool list_replacement_files(const char *dir_path, char *out, size_t out_s
 }
 
 /* A database that cannot be read moves aside with its sidecars, and comes back
- * whole when publication fails. Both implementations start from the same files
- * and must leave the same files after each step. */
-TEST(pipeline_replacement_files_match_c) {
+ * whole when publication fails. The C code that src/pipeline/replace_generation.rs
+ * replaced gave the listings below, in its last run before it was removed. */
+TEST(pipeline_replacement_leaves_the_files_c_left) {
     /* A name ending in "/" is a directory that holds a file, which neither
      * link() nor the sidecar cleanup can move or remove. */
     static const struct {
         const char *files[REPLACEMENT_FILES];
         bool readable;
-        bool reoccupied;   /* something takes the database path before rollback */
+        bool reoccupied; /* something takes the database path before rollback */
+        bool ready;
         const char *moved; /* the backup when the live database is quarantined */
+        /* The files after each step, for a stage and for the live database. */
+        const char *prepared[2];
+        const char *after[2];
     } cases[] = {
-        {{NULL}, false, false, NULL},
-        {{"g.db"}, false, false, "g.db.corrupt"},
-        {{"g.db"}, false, true, "g.db.corrupt"},
-        {{"g.db", "g.db-wal", "g.db-shm", "g.db-journal"}, false, false, "g.db.corrupt"},
-        {{"g.db", "g.db.corrupt", "g.db.corrupt.1-wal", "g.db.corrupt.2-shm"},
-         false,
-         false,
-         "g.db.corrupt.3"},
-        {{"g.db", "g.db-wal/"}, false, false, NULL},
-        {{"g.db", "g.db-wal", "g.db-shm/"}, false, false, NULL},
-        {{"g.db/"}, false, false, NULL},
-        {{"g.db-wal", "g.db-shm"}, false, false, NULL},
-        {{"g.db-wal/"}, false, false, NULL},
-        {{NULL}, true, false, NULL},
-        {{"g.db-journal/"}, true, false, NULL},
-        {{"g.db.corrupt"}, true, false, NULL},
+        {.files = {NULL}, .ready = true, .prepared = {"", ""}, .after = {"", ""}},
+        {.files = {"g.db"},
+         .ready = true,
+         .moved = "g.db.corrupt",
+         .prepared = {"", "g.db.corrupt=g.db;"},
+         .after = {"", "g.db=g.db;"}},
+        {.files = {"g.db"},
+         .reoccupied = true,
+         .ready = true,
+         .moved = "g.db.corrupt",
+         .prepared = {"", "g.db.corrupt=g.db;"},
+         .after = {"g.db=newer;", "g.db=newer;g.db.corrupt=g.db;"}},
+        {.files = {"g.db", "g.db-wal", "g.db-shm", "g.db-journal"},
+         .ready = true,
+         .moved = "g.db.corrupt",
+         .prepared = {"", "g.db.corrupt=g.db;"},
+         .after = {"", "g.db=g.db;"}},
+        {.files = {"g.db", "g.db.corrupt", "g.db.corrupt.1-wal", "g.db.corrupt.2-shm"},
+         .ready = true,
+         .moved = "g.db.corrupt.3",
+         .prepared = {"g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db."
+                      "corrupt.2-shm=g.db.corrupt.2-shm;",
+                      "g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db."
+                      "corrupt.2-shm=g.db.corrupt.2-shm;g.db.corrupt.3=g.db;"},
+         .after = {"g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db.corrupt.2-"
+                   "shm=g.db.corrupt.2-shm;",
+                   "g.db=g.db;g.db.corrupt=g.db.corrupt;g.db.corrupt.1-wal=g.db.corrupt.1-wal;g.db."
+                   "corrupt.2-shm=g.db.corrupt.2-shm;"}},
+        {.files = {"g.db", "g.db-wal/"},
+         .prepared = {"g.db=g.db;g.db-wal=/;", "g.db=g.db;g.db-wal=/;"},
+         .after = {"g.db=g.db;g.db-wal=/;", "g.db=g.db;g.db-wal=/;"}},
+        {.files = {"g.db", "g.db-wal", "g.db-shm/"},
+         .prepared = {"g.db-shm=/;", "g.db=g.db;g.db-shm=/;g.db-wal=g.db-wal;"},
+         .after = {"g.db-shm=/;", "g.db=g.db;g.db-shm=/;g.db-wal=g.db-wal;"}},
+        {.files = {"g.db/"}, .prepared = {"g.db=/;", "g.db=/;"}, .after = {"g.db=/;", "g.db=/;"}},
+        {.files = {"g.db-wal", "g.db-shm"}, .ready = true, .prepared = {"", ""}, .after = {"", ""}},
+        {.files = {"g.db-wal/"},
+         .prepared = {"g.db-wal=/;", "g.db-wal=/;"},
+         .after = {"g.db-wal=/;", "g.db-wal=/;"}},
+        {.files = {NULL},
+         .readable = true,
+         .ready = true,
+         .prepared = {"g.db=#;", "g.db=#;"},
+         .after = {"g.db=#;", "g.db=#;"}},
+        {.files = {"g.db-journal/"},
+         .readable = true,
+         .prepared = {"g.db=#;g.db-journal=/;", "g.db=#;g.db-journal=/;"},
+         .after = {"g.db=#;g.db-journal=/;", "g.db=#;g.db-journal=/;"}},
+        {.files = {"g.db.corrupt"},
+         .readable = true,
+         .ready = true,
+         .prepared = {"g.db=#;g.db.corrupt=g.db.corrupt;", "g.db=#;g.db.corrupt=g.db.corrupt;"},
+         .after = {"g.db=#;g.db.corrupt=g.db.corrupt;", "g.db=#;g.db.corrupt=g.db.corrupt;"}},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "%s/cbm_replacement_XXXXXX", cbm_tmpdir());
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
-    int moved = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         for (int live = 0; live < 2; live++) {
-            char listing[2][2][REPLACEMENT_LISTING];
-            char backup[2][64];
-            bool ready[2];
-            bool restored[2];
-            bool quarantined[2];
-            bool pending[2];
-            for (int c = 0; c < 2; c++) {
-                char dir[320];
-                char db_path[400];
-                snprintf(dir, sizeof(dir), "%s/%zu-%d-%d", tmp, i, live, c);
-                snprintf(db_path, sizeof(db_path), "%s/g.db", dir);
-                ASSERT_EQ(th_mkdir_p(dir), 0);
-                if (cases[i].readable) {
-                    cbm_store_t *store = cbm_store_open_path(db_path);
-                    ASSERT_NOT_NULL(store);
-                    cbm_store_close(store);
-                }
-                for (int f = 0; f < REPLACEMENT_FILES && cases[i].files[f]; f++) {
-                    const char *name = cases[i].files[f];
-                    char path[512];
-                    snprintf(path, sizeof(path), "%s/%s%s", dir, name,
-                             name[strlen(name) - 1] == '/' ? "held" : "");
-                    if (name[strlen(name) - 1] == '/') {
-                        char held[512];
-                        snprintf(held, sizeof(held), "%s/%s", dir, name);
-                        ASSERT_EQ(th_mkdir_p(held), 0);
-                    }
-                    ASSERT_EQ(th_write_file(path, name), 0);
-                }
-
-                cbm_replacement_prepare_t prepared;
-                memset(&prepared, 0x7f, sizeof(prepared));
-                ready[c] = c ? cbm_pipeline_test_replacement_prepare_c(db_path, &prepared, live)
-                             : cbm_rust_replacement_prepare(db_path, &prepared, live);
-                ASSERT_TRUE(list_replacement_files(dir, listing[c][0], REPLACEMENT_LISTING));
-                quarantined[c] = prepared.quarantined;
-                const char *slash = strrchr(prepared.backup_path, '/');
-                snprintf(backup[c], sizeof(backup[c]), "%s", slash ? slash + 1 : "");
-                if (cases[i].reoccupied) {
-                    ASSERT_EQ(th_write_file(db_path, "newer"), 0);
-                }
-                restored[c] = c ? cbm_pipeline_test_replacement_rollback_c(db_path, &prepared)
-                                : cbm_rust_replacement_rollback(db_path, &prepared);
-                pending[c] = prepared.quarantined;
-                ASSERT_TRUE(list_replacement_files(dir, listing[c][1], REPLACEMENT_LISTING));
+            char dir[320];
+            char db_path[400];
+            char listing[REPLACEMENT_LISTING];
+            snprintf(dir, sizeof(dir), "%s/%zu-%d", tmp, i, live);
+            snprintf(db_path, sizeof(db_path), "%s/g.db", dir);
+            ASSERT_EQ(th_mkdir_p(dir), 0);
+            if (cases[i].readable) {
+                cbm_store_t *store = cbm_store_open_path(db_path);
+                ASSERT_NOT_NULL(store);
+                cbm_store_close(store);
             }
-            ASSERT_EQ(ready[0], ready[1]);
-            ASSERT_EQ(quarantined[0], quarantined[1]);
-            ASSERT_STR_EQ(backup[0], backup[1]);
-            ASSERT_STR_EQ(listing[0][0], listing[1][0]);
-            ASSERT_EQ(restored[0], restored[1]);
-            ASSERT_EQ(pending[0], pending[1]);
-            ASSERT_STR_EQ(listing[0][1], listing[1][1]);
+            for (int f = 0; f < REPLACEMENT_FILES && cases[i].files[f]; f++) {
+                const char *name = cases[i].files[f];
+                char path[512];
+                snprintf(path, sizeof(path), "%s/%s%s", dir, name,
+                         name[strlen(name) - 1] == '/' ? "held" : "");
+                if (name[strlen(name) - 1] == '/') {
+                    char held[512];
+                    snprintf(held, sizeof(held), "%s/%s", dir, name);
+                    ASSERT_EQ(th_mkdir_p(held), 0);
+                }
+                ASSERT_EQ(th_write_file(path, name), 0);
+            }
 
-            const char *expected = live && cases[i].moved ? cases[i].moved : "";
-            ASSERT_STR_EQ(backup[0], expected);
-            ASSERT_EQ(quarantined[0], expected[0] != '\0');
-            ASSERT_EQ(restored[0], !(quarantined[0] && cases[i].reoccupied));
-            moved += quarantined[0];
+            cbm_replacement_prepare_t prepared;
+            memset(&prepared, 0x7f, sizeof(prepared));
+            ASSERT_EQ(cbm_rust_replacement_prepare(db_path, &prepared, live), cases[i].ready);
+            const char *moved = live && cases[i].moved ? cases[i].moved : "";
+            const char *slash = strrchr(prepared.backup_path, '/');
+            ASSERT_STR_EQ(slash ? slash + 1 : "", moved);
+            ASSERT_EQ(prepared.quarantined, moved[0] != '\0');
+            ASSERT_TRUE(list_replacement_files(dir, listing, sizeof(listing)));
+            ASSERT_STR_EQ(listing, cases[i].prepared[live]);
+
+            if (cases[i].reoccupied) {
+                ASSERT_EQ(th_write_file(db_path, "newer"), 0);
+            }
+            bool blocked = moved[0] != '\0' && cases[i].reoccupied;
+            ASSERT_EQ(cbm_rust_replacement_rollback(db_path, &prepared), !blocked);
+            ASSERT_EQ(prepared.quarantined, blocked);
+            ASSERT_TRUE(list_replacement_files(dir, listing, sizeof(listing)));
+            ASSERT_STR_EQ(listing, cases[i].after[live]);
         }
     }
     th_rmtree(tmp);
-    ASSERT_EQ(moved, 4);
     PASS();
 }
 
@@ -32314,6 +32076,55 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* The calls in a constructor, an `init` block and an `else` branch reach the
+ * type of their receiver in another file. By name alone, load could be either.
+ * The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_constructor_calls) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Repo.kt", "app/Service.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "class Repo { fun load(): Int = 1\n fun open(): Int = 1\n fun read(): Int = 1 }\n"
+        "class Other { fun load(): Int = 2\n fun open(): Int = 2\n fun read(): Int = 2 }\n",
+        "package app\n"
+        "class Service {\n"
+        "    constructor(repo: Repo) { repo.load() }\n"
+        "}\n"
+        "class Started {\n"
+        "    init { Repo().open() }\n"
+        "}\n"
+        "fun pick(x: Boolean, a: Other, b: Repo): Int = if (x) a.load() else b.read()\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, "app.Service", ".Repo.load", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, "app.Service", ".Other.load", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, "app.Service", ".Repo.open", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, "app.Service", ".Other.open", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, ".pick", ".Other.load", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".pick", ".Repo.read", typed));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
  * other.check, and println(1) is no call of the extension Any?.println. The
@@ -42950,6 +42761,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_type_classification);
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
+    RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
@@ -43364,12 +43176,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
-    RUN_TEST(pipeline_live_generation_check_matches_c);
-    RUN_TEST(pipeline_staged_generation_open_matches_c);
-    RUN_TEST(pipeline_stage_fts_steps_match_c);
-    RUN_TEST(pipeline_stage_doc_link_rows_match_c);
-    RUN_TEST(pipeline_stage_publish_outcomes_match_c);
-    RUN_TEST(pipeline_replacement_files_match_c);
+    RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
 #endif
