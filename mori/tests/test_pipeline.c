@@ -33919,18 +33919,22 @@ TEST(pipeline_kotlin_types_of_other_files) {
         "package pets\n"
         "open class Pet : Animal() {\n    fun bark() {}\n}\n"
         "class Cat {\n    fun meow() {}\n    class Tail {\n        fun wag() {}\n    }\n}\n",
-        "package far\nclass Fox {\n    fun yip() {}\n}\n",
+        "package far\nclass Fox {\n    fun yip() {}\n}\nclass Own {\n    fun mine() {}\n}\n"
+        "class Cat {\n    fun meow() {}\n}\n",
         "package shop\n"
         "import pets.Pet\nimport pets.Cat as C\nimport far.*\nimport lib.*\n"
         "class Shop(val first: Pet, private val hidden: Pet) {\n"
         "    fun pet(): Pet = first\n    fun cat(): C? = null\n    fun tail(): C.Tail = C.Tail()\n"
         "    fun fox(): Fox = Fox()\n    fun own(): Own = Own()\n    fun lib(): Out = Out()\n}\n"
-        "open class Pup : Pet()\n",
+        "open class Pup : Pet()\n"
+        "fun make(a: Int): Own = Own()\nfun aliased(): C = C()\n",
         "package shop\nclass Own {\n    fun mine() {}\n}\nclass Pet {\n    fun wrong() {}\n}\n",
-        "package use\nimport shop.Shop\nimport shop.Pup\n"
+        "package use\nimport shop.Shop\nimport shop.Pup\nimport shop.make\nimport shop.aliased\n"
         "fun a1(s: Shop) { s.pet().bark() }\nfun a2(s: Shop) { s.cat()?.meow() }\n"
         "fun a3(s: Shop) { s.tail().wag() }\nfun a4(s: Shop) { s.fox().yip() }\n"
         "fun a5(s: Shop) { s.own().mine() }\nfun a6(s: Shop) { s.first.bark() }\n"
+        "fun a8() { make(1).mine() }\nfun a9() {\n    val m = make(1)\n    m.mine()\n}\n"
+        "fun c1() { aliased().meow() }\n"
         "fun a7(p: Pup) { p.bark() }\nfun b1(s: Shop) { s.lib().mine() }\n"
         "fun b2(s: Shop) { s.pet().wrong() }\nfun b3(s: Shop) { s.hidden.bark() }\n",
         "package use;\nimport shop.Pup;\nclass JUse extends Pup {\n    void j1() { bark(); }\n}\n"};
@@ -33939,10 +33943,21 @@ TEST(pipeline_kotlin_types_of_other_files) {
         const char *callee;
         int typed;
     } calls[] = {
-        {".a1", "Pet.bark", 1}, {".a2", "Cat.meow", 1},  {".a3", "Tail.wag", 1},
-        {".a4", "Fox.yip", 1},  {".a5", "Own.mine", 1},  {".a6", "Pet.bark", 1},
-        {".a7", "Pet.bark", 1}, {".b1", "Own.mine", 0},  {".b2", "Pet.wrong", 0},
-        {".b3", "Pet.bark", 0}, {".j1", "Pet.bark", -1},
+        {".a1", "Pet.bark", 1},
+        {".a2", "pets.Pets.Cat.meow", 1},
+        {".a3", "Tail.wag", 1},
+        {".a4", "Fox.yip", 1},
+        {".a5", "shop.Own.Own.mine", 1},
+        {".a6", "Pet.bark", 1},
+        {".a7", "Pet.bark", 1},
+        {".b1", "Own.mine", 0},
+        {".b2", "Pet.wrong", 0},
+        /* A class of the package goes before a star import, an import by name before both. */
+        {".a8", "shop.Own.Own.mine", 1},
+        {".a9", "shop.Own.Own.mine", 1},
+        {".c1", "pets.Pets.Cat.meow", 1},
+        {".b3", "Pet.bark", 0},
+        {".j1", "Pet.bark", -1},
     };
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
