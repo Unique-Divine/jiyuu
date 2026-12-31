@@ -1211,6 +1211,54 @@ TEST(cv_incremental_script_function_scope) {
     PASS();
 }
 
+/* The same without any import in the calling file, where the guess is a strong one. */
+TEST(cv_incremental_script_function_scope_without_import) {
+    char repo[300];
+    char dbdir[300];
+#define OPEN "function price(a: string) {\n  return a;\n}\nfunction setup() {\n  price('a');\n}\n"
+#define NESTED                                                                               \
+    "function setup() {\n  function price(a: string) {\n    return a;\n  }\n  price('a');\n" \
+    "  return price;\n}\n"
+#define USER(line) "function check() {\n" line "  price('b');\n}\n"
+    static const cv_file_t files[] = {
+        {"src/shop.ts", OPEN},
+        {"src/pad.ts", "export function pad() {\n  return 0;\n}\n"},
+        {"src/user.ts", USER("")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    static const struct {
+        const char *path;
+        const char *text;
+        bool found;
+    } steps[] = {
+        {"src/user.ts", USER("  const k = 1;\n"), true},
+        {"src/shop.ts", NESTED, false},
+        {"src/user.ts", USER("  const k = 2;\n"), false},
+        /* The file now gives the name a value. */
+        {"src/user.ts", USER("  const price = make();\n"), true},
+        {"src/user.ts", USER(""), false},
+        {"src/shop.ts", OPEN, true},
+    };
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, steps[i].path, steps[i].text, sig, sizeof(sig),
+                                        &route));
+        /* The last step gives the file a name that doc links can mean: a full index is fine. */
+        ASSERT_TRUE(route == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR ||
+                    i + 1 == sizeof(steps) / sizeof(steps[0]));
+        ASSERT_NOT_NULL(strstr(sig, "cvinc.src.shop.setup>cvinc.src.shop.price\n"));
+        ASSERT_EQ(strstr(sig, ".check>cvinc.src.shop.price\n") != NULL, steps[i].found);
+    }
+#undef OPEN
+#undef NESTED
+#undef USER
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* `price` lies inside the first of two `setup` methods, which share one node.
  * A repair of another file must still know that it is local. */
 TEST(cv_incremental_script_function_in_repeated_name) {
@@ -1500,6 +1548,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_csharp_linked_using);
     RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
     RUN_TEST(cv_incremental_script_function_scope);
+    RUN_TEST(cv_incremental_script_function_scope_without_import);
     RUN_TEST(cv_incremental_script_function_in_repeated_name);
     RUN_TEST(cv_incremental_two_languages);
     RUN_TEST(cv_incremental_constant_beside_script);
