@@ -502,6 +502,408 @@ TEST(artifact_commit_hash) {
     PASS();
 }
 
+TEST(artifact_write_file_matches_c) {
+    /* Each name is prepared by its case: a new file, a file to replace, a
+     * directory in its place, a directory in place of the temporary file, and
+     * a missing parent. */
+    static const char *const names[] = {"new", "old", "taken", "blocked", "missing/file"};
+    static const char *const steps[] = {NULL, NULL, "rename_temp", "open_temp", "open_temp"};
+    static const char data[] = "caf\xc3\xa9\0more";
+    setup_artifact_test();
+    for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
+        cbm_artifact_file_error_t error[2] = {{NULL, 0}, {NULL, 0}};
+        for (int side = 0; side < 2; side++) {
+            char path[1024];
+            char temp[1040];
+            snprintf(path, sizeof(path), "%s/side%d", g_tmpdir, side);
+            cbm_mkdir_p(path, 0755);
+            snprintf(path, sizeof(path), "%s/side%d/%s", g_tmpdir, side, names[n]);
+            snprintf(temp, sizeof(temp), "%s.tmp", path);
+            if (n == 1) {
+                write_text_file(path, "an older and much longer content");
+            } else if (n == 2 || n == 3) {
+                cbm_mkdir_p(n == 2 ? path : temp, 0755);
+            }
+            int rc = side == 0
+                         ? cbm_rust_artifact_write_file(path, data, sizeof(data), &error[0])
+                         : cbm_artifact_test_write_file_c(path, data, sizeof(data), &error[1]);
+            ASSERT_EQ(rc, steps[n] ? -1 : 0);
+            char content[64] = "";
+            FILE *file = steps[n] ? NULL : cbm_fopen(path, "rb");
+            size_t len = file ? fread(content, 1, sizeof(content), file) : 0;
+            if (file) {
+                (void)fclose(file);
+            }
+            ASSERT_EQ(len, steps[n] ? 0 : sizeof(data));
+            ASSERT_EQ(memcmp(content, data, len), 0);
+            struct stat st;
+            ASSERT_EQ(stat(temp, &st) == 0, n == 3);
+        }
+        ASSERT_STR_EQ(error[0].err ? error[0].err : "", steps[n] ? steps[n] : "");
+        ASSERT_STR_EQ(error[0].err ? error[0].err : "", error[1].err ? error[1].err : "");
+        /* Rust fails when it removes the directory, C when it opens it. */
+        ASSERT_TRUE(n == 3 || error[0].err_no == error[1].err_no);
+        ASSERT_EQ(error[0].err_no != 0, steps[n] != NULL);
+    }
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
+typedef struct {
+    bool clean;
+    int rows_rc;
+    int disk_rc;
+    int64_t mtime_ns;
+    int64_t size;
+    char trace[16]; /* which questions were asked, in order */
+} basis_case_t;
+
+static void basis_note(basis_case_t *basis, const char *what) {
+    strncat(basis->trace, what, sizeof(basis->trace) - strlen(basis->trace) - 1);
+}
+
+static bool basis_tree_clean(void *data) {
+    basis_note(data, "T");
+    return ((basis_case_t *)data)->clean;
+}
+
+static int basis_rows(void *data, const cbm_file_hash_t **rows, int *count) {
+    static const cbm_file_hash_t stored[] = {
+        {"shop", ".codebase-memory/.semantic-input/x", "", 1, 1},
+        {"shop", "caf\xc3\xa9.py", "", 5, 9},
+        {"shop", "b.py", "", INT64_MAX, -1},
+    };
+    basis_note(data, "R");
+    *rows = stored;
+    *count = 3;
+    return ((basis_case_t *)data)->rows_rc;
+}
+
+static int basis_disk(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size) {
+    basis_case_t *basis = data;
+    bool last = strcmp(rel_path, "b.py") == 0;
+    basis_note(basis, last ? "b" : rel_path[0] == 'c' ? "c" : "?");
+    *mtime_ns = last ? INT64_MAX : basis->mtime_ns;
+    *size = last ? -1 : basis->size;
+    return basis->disk_rc;
+}
+
+typedef struct {
+    int rows_rc;
+    int save_rc;
+    char trace[256]; /* the files asked for, and the rows saved */
+} reuse_case_t;
+
+static int reuse_rows(void *data, const cbm_file_hash_t **rows, int *count) {
+    static const cbm_file_hash_t stored[] = {
+        {"other", "a.py", "1", 1, 1},      {"other", ".codebase-memory/x", "2", 1, 1},
+        {"other", "gone.py", "3", 1, 1},   {"other", "caf\xc3\xa9.py", "4", 1, 1},
+        {"other", "ignored.py", "", 1, 1}, {"other", "two\nlines.py", "5", 1, 1},
+    };
+    *rows = stored;
+    *count = (int)(sizeof(stored) / sizeof(stored[0]));
+    return ((reuse_case_t *)data)->rows_rc;
+}
+
+static int reuse_disk(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size) {
+    reuse_case_t *run = data;
+    size_t used = strlen(run->trace);
+    snprintf(run->trace + used, sizeof(run->trace) - used, "?%s", rel_path);
+    *mtime_ns = (int64_t)strlen(rel_path);
+    *size = INT64_MAX;
+    return strcmp(rel_path, "gone.py") == 0;
+}
+
+static int reuse_save(void *data, const cbm_file_hash_t *rows, int count) {
+    reuse_case_t *run = data;
+    for (int i = 0; i < count; i++) {
+        size_t used = strlen(run->trace);
+        snprintf(run->trace + used, sizeof(run->trace) - used, "=%s,%s,%s,%d,%d", rows[i].project,
+                 rows[i].rel_path, rows[i].sha256, (int)rows[i].mtime_ns,
+                 rows[i].size == INT64_MAX);
+    }
+    return run->save_rc;
+}
+
+TEST(artifact_reuse_matches_c) {
+    static const cbm_artifact_reuse_ops_t ops = {
+        .rows = reuse_rows,
+        .disk = reuse_disk,
+        .save = reuse_save,
+    };
+#define REUSE_LIST(text) \
+    { text, sizeof(text) - 1 }
+    static const cbm_artifact_list_t lists[] = {
+        {NULL, 0},
+        REUSE_LIST("a.py\0"),
+        REUSE_LIST("caf\xc3\xa9.py\0\0a.py\0a.py\0"),
+        REUSE_LIST("a.py\0gone.py\0caf\xc3\xa9.py\0two\nlines.py\0.codebase-memory/x\0"),
+        REUSE_LIST("a.py\0caf"),
+    };
+#undef REUSE_LIST
+    enum { LISTS = sizeof(lists) / sizeof(lists[0]) };
+    int results[3] = {0, 0, 0};
+    for (int n = 0; n < LISTS * LISTS * LISTS * 3; n++) {
+        cbm_artifact_lists_t asked = {lists[n % LISTS], lists[n / LISTS % LISTS],
+                                      lists[n / (LISTS * LISTS) % LISTS]};
+        int fault = n / (LISTS * LISTS * LISTS);
+        reuse_case_t run[2] = {{fault == 1, fault == 2, ""}, {fault == 1, fault == 2, ""}};
+        cbm_artifact_reuse_counts_t counts[2] = {{-1, -1, -1}, {-1, -1, -1}};
+        int rc = cbm_rust_artifact_reuse(&run[0], &ops, &asked, "shop", &counts[0]);
+        ASSERT_EQ(rc, cbm_artifact_test_reuse_c(&run[1], &ops, &asked, "shop", &counts[1]));
+        ASSERT_STR_EQ(run[0].trace, run[1].trace);
+        ASSERT_EQ(memcmp(&counts[0], &counts[1], sizeof(counts[0])), 0);
+        results[rc]++;
+    }
+    ASSERT_TRUE(results[0] > 0 && results[1] > 0 && results[2] > 0);
+    PASS();
+}
+
+TEST(artifact_basis_matches_c) {
+    static const cbm_artifact_basis_ops_t ops = {
+        .tree_clean = basis_tree_clean,
+        .rows = basis_rows,
+        .disk = basis_disk,
+    };
+    static const char sha1[] = "0123456789abcdefABCDEF012345678901234567";
+    static const char *const commits[] = {"", "main", "0123456789abcdefABCDEF01234567890123456g",
+                                          sha1};
+    static const basis_case_t cases[] = {
+        {true, 0, 0, 5, 9, ""},  {false, 0, 0, 5, 9, ""}, {true, 1, 0, 5, 9, ""},
+        {true, 2, 0, 5, 9, ""},  {true, 0, 1, 5, 9, ""},  {true, 0, 2, 5, 9, ""},
+        {true, 0, 0, -6, 9, ""}, {true, 0, 0, 5, 8, ""},  {true, 0, 0, 6, 8, ""},
+    };
+    int trusted = 0;
+    for (size_t m = 0; m < sizeof(commits) / sizeof(commits[0]); m++) {
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            basis_case_t basis[2] = {cases[c], cases[c]};
+            char reason[2][512];
+            bool ok = cbm_rust_artifact_basis(&basis[0], &ops, commits[m], "shop", reason[0],
+                                              sizeof(reason[0]));
+            ASSERT_EQ(ok, cbm_artifact_test_basis_c(&basis[1], &ops, commits[m], "shop", reason[1],
+                                                    sizeof(reason[1])));
+            ASSERT_STR_EQ(reason[0], reason[1]);
+            ASSERT_STR_EQ(basis[0].trace, basis[1].trace);
+            ASSERT_EQ(ok, reason[0][0] == '\0');
+            trusted += ok;
+        }
+    }
+    ASSERT_EQ(trusted, 1);
+    PASS();
+}
+
+typedef struct {
+    int fault; /* the step that fails, or -1 */
+    char trace[24];
+} export_trace_t;
+
+static int export_trace_step(void *data, cbm_artifact_step_t step) {
+    export_trace_t *run = data;
+    size_t len = strlen(run->trace);
+    if (len + 1 < sizeof(run->trace)) {
+        run->trace[len] = "FCZSNBDXAPR"[step];
+    }
+    return run->fault == (int)step ? -7 : 0;
+}
+
+TEST(artifact_export_order_matches_c) {
+    for (int fault = -1; fault <= CBM_ARTIFACT_STEP_RELEASE; fault++) {
+        export_trace_t run[2] = {{.fault = fault}, {.fault = fault}};
+        int rc = cbm_rust_artifact_export(&run[0], export_trace_step);
+        ASSERT_EQ(rc, cbm_artifact_test_export_c(&run[1], export_trace_step));
+        ASSERT_STR_EQ(run[0].trace, run[1].trace);
+        if (fault == -1) {
+            ASSERT_EQ(rc, 0);
+            ASSERT_STR_EQ(run[0].trace, "FCZSNBDAPR");
+        }
+    }
+    PASS();
+}
+
+static int import_trace_step(void *data, cbm_artifact_import_step_t step) {
+    export_trace_t *run = data;
+    size_t len = strlen(run->trace);
+    if (len + 1 < sizeof(run->trace)) {
+        run->trace[len] = "DLSVCIXTAPR"[step];
+    }
+    return run->fault == (int)step ? -7 : 0;
+}
+
+TEST(artifact_import_order_matches_c) {
+    for (int fault = -1; fault <= CBM_IMPORT_STEP_RELEASE; fault++) {
+        export_trace_t run[2] = {{.fault = fault}, {.fault = fault}};
+        int rc = cbm_rust_artifact_import(&run[0], import_trace_step);
+        ASSERT_EQ(rc, cbm_artifact_test_import_c(&run[1], import_trace_step));
+        ASSERT_STR_EQ(run[0].trace, run[1].trace);
+        if (fault == -1) {
+            ASSERT_EQ(rc, 0);
+            ASSERT_STR_EQ(run[0].trace, "DLSVCITAPR");
+        }
+    }
+    PASS();
+}
+
+/* The new index is in place when its description cannot be written. The old
+ * description does not fit it, so the export takes the index back. */
+TEST(artifact_export_without_description_leaves_no_index) {
+    setup_artifact_test();
+    create_test_db(g_db);
+    char meta[1024];
+    char zst[1024];
+    snprintf(meta, sizeof(meta), "%s/.codebase-memory/artifact.json", g_repo);
+    snprintf(zst, sizeof(zst), "%s/.codebase-memory/graph.db.zst", g_repo);
+    cbm_mkdir_p(meta, 0755);
+    ASSERT_NEQ(cbm_artifact_export(g_db, g_repo, "test-proj", CBM_ARTIFACT_FAST), 0);
+    ASSERT_NOT_NULL(strstr(cbm_artifact_export_last_error(), "write_metadata"));
+    struct stat st;
+    ASSERT_NEQ(stat(zst, &st), 0);
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
+TEST(artifact_metadata_matches_c) {
+    static const char *const projects[] = {"shop", "caf\xc3\xa9 \"x\"\\/y\n\t\x01", "", "bad\xff"};
+    int refused = 0;
+    for (size_t p = 0; p < sizeof(projects) / sizeof(projects[0]); p++) {
+        for (int trusted = 0; trusted < 2; trusted++) {
+            const cbm_artifact_metadata_write_t meta = {
+                .schema_version = CBM_ARTIFACT_SCHEMA_VERSION,
+                .commit = p == 0 ? "" : "0123456789012345678901234567890123456789",
+                .indexed_at = "2026-01-02T03:04:05Z",
+                .project = projects[p],
+                .nodes = 12,
+                .edges = -1,
+                .original_size = UINT64_MAX,
+                .compressed_size = 0,
+                .compression_level = 9,
+                .reconcile_trusted = trusted,
+            };
+            char *rust = cbm_rust_artifact_metadata_write(&meta);
+            char *c = cbm_artifact_test_metadata_write_c(&meta);
+            ASSERT_EQ(rust == NULL, c == NULL);
+            if (rust && c) {
+                ASSERT_STR_EQ(rust, c);
+            }
+            refused += rust == NULL;
+            free(rust);
+            free(c);
+        }
+    }
+    ASSERT_EQ(refused, 2);
+
+    static const char *const stored[] = {
+        "{\"schema_version\":2,\"original_size\":1000,\"commit\":\"ab\","
+        "\"reconcile_basis\":\"git-clean-head\"}",
+        "{\"schema_version\":2.0,\"original_size\":1e3,\"commit\":\"\"}",
+        "{\"schema_version\":-3,\"original_size\":18446744073709551615}",
+        "{\"schema_version\":4294967298,\"original_size\":18446744073709551616}",
+        "{\"schema_version\":\"2\",\"original_size\":null,\"commit\":7,\"reconcile_basis\":true}",
+        "{\"reconcile_basis\":\"git-clean-head \",\"commit\":\"a\\u0000b\"}",
+        "{}",
+        "[2]",
+        "2",
+        " ",
+        "{\"schema_version\":2",
+        "{\"schema_version\":2}x",
+        "{\"commit\":\"\xff\"}",
+    };
+    int parsed = 0;
+    for (size_t i = 0; i < sizeof(stored) / sizeof(stored[0]); i++) {
+        cbm_artifact_metadata_t out[2] = {{0}, {0}};
+        char *commit[2] = {NULL, NULL};
+        size_t len = strlen(stored[i]);
+        bool ok = cbm_rust_artifact_metadata_read(stored[i], len, &out[0], &commit[0]);
+        ASSERT_EQ(ok, cbm_artifact_test_metadata_read_c(stored[i], len, &out[1], &commit[1]));
+        ASSERT_EQ(out[0].schema_version, out[1].schema_version);
+        ASSERT_TRUE(out[0].original_size == out[1].original_size);
+        ASSERT_EQ(out[0].reconcile_trusted, out[1].reconcile_trusted);
+        ASSERT_STR_EQ(commit[0] ? commit[0] : "(none)", commit[1] ? commit[1] : "(none)");
+        parsed += ok;
+        free(commit[0]);
+        free(commit[1]);
+    }
+    ASSERT_EQ(parsed, 9);
+    PASS();
+}
+
+/* One text for the schema, the records and the row counts of a copy. */
+static char *snapshot_text(const char *path) {
+    static const char sql[] =
+        "SELECT (SELECT group_concat(type||' '||name, char(10)) FROM"
+        " (SELECT type, name FROM sqlite_master ORDER BY type, name))||char(10)||"
+        "(SELECT count(*) FROM nodes)||'|'||(SELECT count(*) FROM edges)||char(10)||"
+        "COALESCE((SELECT group_concat(project||'|'||summary||'|'||source_hash||'|'||created_at"
+        "||'|'||updated_at) FROM project_summaries), 'no record')";
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    char *text = NULL;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0)) {
+        text = strdup((const char *)sqlite3_column_text(stmt, 0));
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return text;
+}
+
+TEST(artifact_snapshot_matches_c) {
+    setup_artifact_test();
+    create_test_db(g_db);
+    sqlite3 *db = NULL;
+    ASSERT_EQ(sqlite3_open(g_db, &db), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(db,
+                           "CREATE TABLE IF NOT EXISTS project_summaries (project TEXT PRIMARY KEY,"
+                           " summary TEXT NOT NULL, source_hash TEXT NOT NULL,"
+                           " created_at TEXT NOT NULL, updated_at TEXT NOT NULL);"
+                           "INSERT INTO project_summaries VALUES ('gone','deleted','','1','2');",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    sqlite3_close(db);
+    static const cbm_adr_t record = {"shop", "caf\xc3\xa9 'x'\n", "2026-01-01", NULL};
+    static const cbm_adr_t empty = {"shop", NULL, NULL, NULL};
+    const cbm_adr_t *const adrs[] = {NULL, &record, &empty};
+    for (size_t a = 0; a < sizeof(adrs) / sizeof(adrs[0]); a++) {
+        for (int strip = 0; strip < 2; strip++) {
+            char *text[2];
+            for (int side = 0; side < 2; side++) {
+                char copy[1024];
+                char *error = NULL;
+                snprintf(copy, sizeof(copy), "%s/copy-%zu-%d-%d.db", g_tmpdir, a, strip, side);
+                int rc = side == 0 ? cbm_rust_artifact_snapshot(g_db, copy, strip, adrs[a], &error)
+                                   : cbm_artifact_test_snapshot_c(g_db, copy, strip, adrs[a]);
+                free(error);
+                ASSERT_EQ(rc, 0);
+                text[side] = snapshot_text(copy);
+                ASSERT_NOT_NULL(text[side]);
+            }
+            ASSERT_STR_EQ(text[0], text[1]);
+            ASSERT_NULL(strstr(text[0], "deleted"));
+            ASSERT_EQ(strstr(text[0], "caf\xc3\xa9 'x'") != NULL, a == 1);
+            ASSERT_EQ(strstr(text[0], "idx_nodes_label") != NULL, !strip);
+            free(text[0]);
+            free(text[1]);
+        }
+    }
+
+    char missing[1024];
+    char taken[1024];
+    snprintf(missing, sizeof(missing), "%s/missing.db", g_tmpdir);
+    snprintf(taken, sizeof(taken), "%s/copy-0-0-0.db", g_tmpdir);
+    char *error = NULL;
+    ASSERT_EQ(cbm_rust_artifact_snapshot(missing, "unused", false, NULL, &error), 1);
+    ASSERT_NOT_NULL(error);
+    free(error);
+    error = NULL;
+    ASSERT_EQ(cbm_artifact_test_snapshot_c(missing, "unused", false, NULL), 1);
+    ASSERT_EQ(cbm_rust_artifact_snapshot(g_db, taken, false, NULL, &error), 2);
+    ASSERT_NOT_NULL(error);
+    free(error);
+    ASSERT_EQ(cbm_artifact_test_snapshot_c(g_db, taken, false, NULL), 2);
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
 TEST(artifact_schema_version_mismatch) {
     setup_artifact_test();
     create_test_db(g_db);
@@ -1416,6 +1818,14 @@ SUITE(artifact) {
     RUN_TEST(artifact_export_best_roundtrip);
     RUN_TEST(artifact_exists_check);
     RUN_TEST(artifact_commit_hash);
+    RUN_TEST(artifact_write_file_matches_c);
+    RUN_TEST(artifact_export_order_matches_c);
+    RUN_TEST(artifact_import_order_matches_c);
+    RUN_TEST(artifact_export_without_description_leaves_no_index);
+    RUN_TEST(artifact_reuse_matches_c);
+    RUN_TEST(artifact_basis_matches_c);
+    RUN_TEST(artifact_metadata_matches_c);
+    RUN_TEST(artifact_snapshot_matches_c);
     RUN_TEST(artifact_schema_version_mismatch);
     RUN_TEST(artifact_import_missing);
     RUN_TEST(artifact_gitattributes_created);
