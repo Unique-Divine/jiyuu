@@ -3724,6 +3724,17 @@ static const char *closure_stem_mark_decline(const char *project, const cbm_file
 }
 #endif
 
+/* The module name that the parsers give a file. For `.env` it differs from
+ * cbm_pipeline_fqn_module, which takes the whole name for an extension. */
+char *cbm_pipeline_parsed_module(const char *project, const char *rel_path) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *name = cbm_fqn_module(&arena, project, rel_path);
+    char *copy = name ? strdup(name) : NULL;
+    cbm_arena_destroy(&arena);
+    return copy;
+}
+
 /* A file for repair_refusals.rs, and whether its folder is its module. */
 static const char *stem_mark_file(const void *data, int index, bool *folder_is_module) {
     const cbm_file_info_t *file = (const cbm_file_info_t *)data + index;

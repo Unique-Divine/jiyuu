@@ -503,6 +503,11 @@ mod ffi {
     }
 
     unsafe extern "C" {
+        /// The name that the parsers give the module of a file.
+        fn cbm_pipeline_parsed_module(
+            project: *const c_char,
+            path: *const c_char,
+        ) -> *mut c_char;
         fn cbm_pipeline_fqn_module(
             project: *const c_char,
             path: *const c_char,
@@ -562,7 +567,7 @@ mod ffi {
             files,
             &touched,
             deleted.max(0) as usize,
-            &|path| name(cbm_pipeline_fqn_module, project, path),
+            &|path| name(cbm_pipeline_parsed_module, project, path),
             &|path| name(cbm_pipeline_fqn_folder, project, path),
         ))
     }
