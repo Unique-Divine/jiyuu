@@ -39,6 +39,8 @@ PROOF_SECONDS = 30.0
 # How often an idle connection is checked.
 IDLE_CHECK_SECONDS = 60.0
 CHECK_TIMEOUT_SECONDS = 5.0
+# The same limit while a file part is in flight, since the check queues behind it.
+TRANSFER_CHECK_TIMEOUT_SECONDS = 30.0
 # How long a request may go unanswered before the owner checks the connection.
 SLOW_ANSWER_SECONDS = 10.0
 CONNECT_TIMEOUT_SECONDS = 20.0
@@ -115,6 +117,14 @@ def is_safe_to_repeat(request: object) -> bool:
     requests = request if isinstance(request, (list, tuple)) else [request]
     names = [type(item).__name__ for item in requests]
     return all(name.startswith(_SAFE_PREFIXES) and name not in _UNSAFE for name in names)
+
+
+def _is_file_part(request: object) -> bool:
+    return type(request).__name__ in {
+        "GetFileRequest",
+        "SaveFilePartRequest",
+        "SaveBigFilePartRequest",
+    }
 
 
 @dataclass(eq=False)
@@ -201,7 +211,8 @@ class ConnectionOwner:
         self._last_answer: Optional[float] = None
         self._waiting = 0
         self._key_not_found = 0
-        # Whether the last connection lasted for STABLE_SECONDS.
+        self._transfers = 0
+        # Whether the last working connection lasted for STABLE_SECONDS.
         self._stable = False
         self._cleanups: set[asyncio.Future[Any]] = set()
         self._task: Optional[asyncio.Task[None]] = None
@@ -242,6 +253,8 @@ class ConnectionOwner:
     async def call(self, send: Callable[[MTProtoSender], Awaitable[Any]], request: object) -> Any:
         """Send one request on the current connection. It is never repeated here."""
         link = await self.ready()
+        transfer = _is_file_part(request)
+        self._transfers += transfer
         answer = asyncio.ensure_future(send(link.sender))
         answer.add_done_callback(_ignore_result)
         try:
@@ -259,6 +272,7 @@ class ConnectionOwner:
         finally:
             # Stops only this request, whether its caller or the link went away.
             answer.cancel()
+            self._transfers -= transfer
         if not answer.done() or answer.cancelled():
             raise self._lost(request)
         error = answer.exception()
@@ -333,6 +347,7 @@ class ConnectionOwner:
         delay = RETRY_SECONDS
         while True:
             floor = 0.0
+            connections = self.connections
             try:
                 await self._connect_and_watch()
             except Exception as error:
@@ -342,7 +357,7 @@ class ConnectionOwner:
                     return
                 if isinstance(error, InvalidBufferError) and error.code == 429:
                     floor = MAX_RETRY_SECONDS
-            if self._stable:
+            if self.connections > connections and self._stable:
                 delay = RETRY_SECONDS
             self._set_state("offline")
             await self._pause(delay, floor)
@@ -356,7 +371,6 @@ class ConnectionOwner:
         # An answer that Telethon can't read makes it disconnect. If catching up
         # caused the last failure, doing it at once would only repeat that.
         catch_up_delay = 0.0 if self._stable else STABLE_SECONDS
-        self._stable = False
         ready_at = None
         catch_up = None
         self._client._sender = link.sender
@@ -430,8 +444,11 @@ class ConnectionOwner:
                 if link.is_proven():
                     continue
                 asked = time.time()
+                limit = CHECK_TIMEOUT_SECONDS
+                if self._transfers:
+                    limit = TRANSFER_CHECK_TIMEOUT_SECONDS
                 try:
-                    await _bounded(self._check_login(link.sender), CHECK_TIMEOUT_SECONDS)
+                    await _bounded(self._check_login(link.sender), limit)
                 except asyncio.TimeoutError:
                     # A large upload can hold the check back, but its own
                     # answers prove the connection.

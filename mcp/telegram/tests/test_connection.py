@@ -706,3 +706,33 @@ async def test_tools_that_skip_failed_lookups_stop_when_offline(telegram, monkey
         result = await profile.set_privacy_settings(key="phone", allow_users=[1, 2, 3])
         assert json.loads(result)["error"]["type"] == "offline"
         assert len(looked_up) <= 1
+
+
+@pytest.mark.asyncio
+async def test_missed_messages_are_not_delayed_by_a_failed_attempt(telegram, monkeypatch):
+    monkeypatch.setattr(connection, "STABLE_SECONDS", 1.0)
+    async with connected(telegram) as client:
+        await client(READ())
+        await asyncio.sleep(1.1)
+        await telegram.stop()
+        await asyncio.sleep(0.5)  # Several attempts fail.
+        before = telegram.seen.count("GetDifferenceRequest")
+        await telegram.start()
+        await until(lambda: client.owner.state == "ready")
+        await until(lambda: telegram.seen.count("GetDifferenceRequest") > before, seconds=0.5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transfer", [True, False])
+async def test_a_check_waits_longer_behind_a_slow_file_part(telegram, monkeypatch, transfer):
+    monkeypatch.setattr(connection, "TRANSFER_CHECK_TIMEOUT_SECONDS", 5.0)
+    async with connected(telegram) as client:
+        await client(READ())
+        # A slow upload holds back its own answer and the check's.
+        telegram.silent = {"*"}
+        request = functions.upload.SaveFilePartRequest(1, 0, b"x") if transfer else READ()
+        sending = asyncio.create_task(client(request))
+        await asyncio.wait({sending}, timeout=2)
+        assert sending.done() is not transfer
+        sending.cancel()
+        await asyncio.gather(sending, return_exceptions=True)

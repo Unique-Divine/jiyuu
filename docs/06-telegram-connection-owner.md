@@ -37,7 +37,8 @@ owner task:  connect -> check login -> ready -> watch -> connection lost
    confirms the login. The age uses wall-clock time, because a monotonic clock
    stops while a laptop sleeps. If a request goes unanswered for 10 seconds, the
    owner checks the connection at once. It doesn't cut off a request that is only
-   slow.
+   slow. The check may take 5 seconds, or 30 while a file part is in flight,
+   because it queues behind that part.
 4. **The owner reconnects by itself.** It retries until the network returns, with
    delays from 1 to 30 seconds. While a call is waiting, it retries every second.
    After a reconnect it asks Telegram for the messages it missed.
