@@ -14820,6 +14820,158 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
 }
 #endif /* _WIN32 */
 
+enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
+
+static int compare_names(const void *a, const void *b) {
+    return strcmp(a, b);
+}
+
+/* List a directory as "name=contents;", with "/" for a directory and the size
+ * for anything longer than a marker. */
+static bool list_replacement_files(const char *dir_path, char *out, size_t out_size) {
+    char names[32][64];
+    int count = 0;
+    cbm_dir_t *dir = cbm_opendir(dir_path);
+    if (!dir) {
+        return false;
+    }
+    cbm_dirent_t *entry;
+    while ((entry = cbm_readdir(dir)) != NULL && count < 32) {
+        snprintf(names[count++], sizeof(names[0]), "%s", entry->name);
+    }
+    cbm_closedir(dir);
+    qsort(names, (size_t)count, sizeof(names[0]), compare_names);
+    size_t used = 0;
+    out[0] = '\0';
+    for (int i = 0; i < count; i++) {
+        char path[512];
+        char contents[32] = "/";
+        snprintf(path, sizeof(path), "%s/%s", dir_path, names[i]);
+        cbm_path_info_t info;
+        if (cbm_path_info_utf8(path, &info) != CBM_PATH_INFO_OK) {
+            return false;
+        }
+        if (info.is_symlink) {
+            snprintf(contents, sizeof(contents), "@");
+        } else if (info.is_regular) {
+            snprintf(contents, sizeof(contents), "%lld", (long long)info.size);
+            FILE *file = info.size < 24 ? cbm_fopen(path, "rb") : NULL;
+            if (file) {
+                size_t got = fread(contents, 1, sizeof(contents) - 1, file);
+                contents[got] = '\0';
+                (void)fclose(file);
+            }
+        }
+        int n = snprintf(out + used, out_size - used, "%s=%s;", names[i], contents);
+        if (n < 0 || (size_t)n >= out_size - used) {
+            return false;
+        }
+        used += (size_t)n;
+    }
+    return true;
+}
+
+/* A database that cannot be read moves aside with its sidecars, and comes back
+ * whole when publication fails. Both implementations start from the same files
+ * and must leave the same files after each step. */
+TEST(pipeline_replacement_files_match_c) {
+    /* A name ending in "/" is a directory that holds a file, which neither
+     * link() nor the sidecar cleanup can move or remove. */
+    static const struct {
+        const char *files[REPLACEMENT_FILES];
+        bool readable;
+        bool reoccupied;   /* something takes the database path before rollback */
+        const char *moved; /* the backup when the live database is quarantined */
+    } cases[] = {
+        {{NULL}, false, false, NULL},
+        {{"g.db"}, false, false, "g.db.corrupt"},
+        {{"g.db"}, false, true, "g.db.corrupt"},
+        {{"g.db", "g.db-wal", "g.db-shm", "g.db-journal"}, false, false, "g.db.corrupt"},
+        {{"g.db", "g.db.corrupt", "g.db.corrupt.1-wal", "g.db.corrupt.2-shm"},
+         false,
+         false,
+         "g.db.corrupt.3"},
+        {{"g.db", "g.db-wal/"}, false, false, NULL},
+        {{"g.db", "g.db-wal", "g.db-shm/"}, false, false, NULL},
+        {{"g.db/"}, false, false, NULL},
+        {{"g.db-wal", "g.db-shm"}, false, false, NULL},
+        {{"g.db-wal/"}, false, false, NULL},
+        {{NULL}, true, false, NULL},
+        {{"g.db-journal/"}, true, false, NULL},
+        {{"g.db.corrupt"}, true, false, NULL},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s/cbm_replacement_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    int moved = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (int live = 0; live < 2; live++) {
+            char listing[2][2][REPLACEMENT_LISTING];
+            char backup[2][64];
+            bool ready[2];
+            bool restored[2];
+            bool quarantined[2];
+            bool pending[2];
+            for (int c = 0; c < 2; c++) {
+                char dir[320];
+                char db_path[400];
+                snprintf(dir, sizeof(dir), "%s/%zu-%d-%d", tmp, i, live, c);
+                snprintf(db_path, sizeof(db_path), "%s/g.db", dir);
+                ASSERT_EQ(th_mkdir_p(dir), 0);
+                if (cases[i].readable) {
+                    cbm_store_t *store = cbm_store_open_path(db_path);
+                    ASSERT_NOT_NULL(store);
+                    cbm_store_close(store);
+                }
+                for (int f = 0; f < REPLACEMENT_FILES && cases[i].files[f]; f++) {
+                    const char *name = cases[i].files[f];
+                    char path[512];
+                    snprintf(path, sizeof(path), "%s/%s%s", dir, name,
+                             name[strlen(name) - 1] == '/' ? "held" : "");
+                    if (name[strlen(name) - 1] == '/') {
+                        char held[512];
+                        snprintf(held, sizeof(held), "%s/%s", dir, name);
+                        ASSERT_EQ(th_mkdir_p(held), 0);
+                    }
+                    ASSERT_EQ(th_write_file(path, name), 0);
+                }
+
+                cbm_replacement_prepare_t prepared;
+                memset(&prepared, 0x7f, sizeof(prepared));
+                ready[c] = c ? cbm_pipeline_test_replacement_prepare_c(db_path, &prepared, live)
+                             : cbm_rust_replacement_prepare(db_path, &prepared, live);
+                ASSERT_TRUE(list_replacement_files(dir, listing[c][0], REPLACEMENT_LISTING));
+                quarantined[c] = prepared.quarantined;
+                const char *slash = strrchr(prepared.backup_path, '/');
+                snprintf(backup[c], sizeof(backup[c]), "%s", slash ? slash + 1 : "");
+                if (cases[i].reoccupied) {
+                    ASSERT_EQ(th_write_file(db_path, "newer"), 0);
+                }
+                restored[c] = c ? cbm_pipeline_test_replacement_rollback_c(db_path, &prepared)
+                                : cbm_rust_replacement_rollback(db_path, &prepared);
+                pending[c] = prepared.quarantined;
+                ASSERT_TRUE(list_replacement_files(dir, listing[c][1], REPLACEMENT_LISTING));
+            }
+            ASSERT_EQ(ready[0], ready[1]);
+            ASSERT_EQ(quarantined[0], quarantined[1]);
+            ASSERT_STR_EQ(backup[0], backup[1]);
+            ASSERT_STR_EQ(listing[0][0], listing[1][0]);
+            ASSERT_EQ(restored[0], restored[1]);
+            ASSERT_EQ(pending[0], pending[1]);
+            ASSERT_STR_EQ(listing[0][1], listing[1][1]);
+
+            const char *expected = live && cases[i].moved ? cases[i].moved : "";
+            ASSERT_STR_EQ(backup[0], expected);
+            ASSERT_EQ(quarantined[0], expected[0] != '\0');
+            ASSERT_EQ(restored[0], !(quarantined[0] && cases[i].reoccupied));
+            moved += quarantined[0];
+        }
+    }
+    th_rmtree(tmp);
+    ASSERT_EQ(moved, 4);
+    PASS();
+}
+
 /* A fully validated staged graph must be able to recover from a definitely
  * non-SQLite destination without deleting evidence or overwriting an earlier
  * quarantine. The replacement happens only after the corrupt bytes are moved. */
@@ -17325,6 +17477,64 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     /* (2) The intended hint case binds the owner it names, never FileStore. */
     ASSERT_EQ(count_calls_with(s, project, ".Keep", ".Store.Put", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".Keep", ".FileStore.Put", NULL), 0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+TEST(pipeline_csharp_constructor_needs_visible_type) {
+    /* #1811: the resolver does not read global usings of other files, so it can
+     * only guess `Discount` in Cart.cs by its short name. The guess must not
+     * beat the name match with a private class of a test. `Vendor.Ui` is not in
+     * the project, so its Widget must not become the project's at a high
+     * confidence. */
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_ctor_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    write_temp_file(tmp, "src/Cart.cs",
+                    "namespace Shop.Orders;\n"
+                    "public class Cart { public void Total() { new Discount(1); } }\n");
+    write_temp_file(tmp, "src/Discount.cs",
+                    "namespace Shop.Rules;\n"
+                    "public class Discount { public Discount(int n) {} }\n");
+    write_temp_file(tmp, "src/GlobalUsings.cs", "global using Shop.Rules;\n");
+    write_temp_file(tmp, "src/Uses.cs",
+                    "using Vendor.Ui;\nnamespace Alone;\n"
+                    "public class Uses { public void Vendor() { new Widget(1); } }\n");
+    write_temp_file(tmp, "src/Widget.cs",
+                    "namespace Shop.Internal;\n"
+                    "public class Widget { public Widget(int n) {} }\n");
+    write_temp_file(tmp, "test/CartTests.cs",
+                    "namespace Shop.Tests;\n"
+                    "public class CartTests {\n"
+                    "    class Discount { public Discount(int n) {} }\n"
+                    "    public void Checks() { new Discount(2); }\n}\n");
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[64];
+        snprintf(name, sizeof(name), "pad/p%d.py", i);
+        snprintf(body, sizeof(body), "def pad%d():\n    return %d\n", i, i);
+        write_temp_file(tmp, name, body);
+    }
+
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/cs_ctor.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *project = cbm_pipeline_project_name(p);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+
+    ASSERT_EQ(count_calls_with(s, project, ".Total", ".src.Discount.Discount.Discount", NULL), 1);
+    ASSERT_EQ(count_calls_with(s, project, ".Total", ".CartTests.Discount.Discount", NULL), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".Checks", ".CartTests.Discount.Discount", "cs_ctor"),
+              1);
+    ASSERT_EQ(count_calls_with(s, project, ".Vendor", ".Widget.Widget", "cs_ctor"), 0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
@@ -41515,6 +41725,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file_parallel);
@@ -42098,6 +42309,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_replacement_files_match_c);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
 #endif
