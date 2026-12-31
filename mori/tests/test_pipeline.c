@@ -33605,6 +33605,214 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     PASS();
 }
 
+/* An override inherits the default values of its parent and cannot state them. */
+TEST(pipeline_kotlin_override_inherits_defaults) {
+    const char *files[] = {"a/Base.kt", "b/Use.kt"};
+    const char *contents[] = {
+        "package a\n"
+        "abstract class Base {\n"
+        "    abstract fun join(o: Base, kind: Int = 1, on: String? = null): Int\n"
+        "}\n"
+        "open class Table : Base() {\n"
+        "    override fun join(o: Base, kind: Int, on: String?): Int = 1\n"
+        "}\n"
+        "fun near(t: Table) { t.join(t) }\n",
+        "package b\nimport a.Table\nobject Users : Table()\n"
+        "fun far(t: Table) { t.join(t, 2) }\n"
+        "fun child(t: Table) { Users.join(t) }\n"
+        "fun tooMany(t: Table) { t.join(t, 1, \"a\", 2) }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    const char *typed = "\"strategy\":\"lsp_kt_";
+    ASSERT_EQ(1, count_calls_with(s, project, ".near", ".Table.join", typed));
+    ASSERT_EQ(1, count_calls_with(s, project, ".far", ".Table.join", typed));
+    ASSERT_EQ(1, count_calls_with(s, project, ".child", ".Table.join", typed));
+    ASSERT_EQ(0, count_calls_with(s, project, ".tooMany", ".join", typed));
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
+/* Classes with a second constructor. The graph has it as the method Box.Box, and the class
+ * stands for the primary one. The number of arguments decides, then their names, then types
+ * that are certain. The interface matters: with one in the file, the pass over one file
+ * repairs its source, and the other pass alone has to know the target. */
+TEST(pipeline_kotlin_constructor_choice) {
+#define BOXES                                                                          \
+    "interface Lid\n"                                                                  \
+    "open class Old { constructor(n: Int, m: Int) }\n"                                 \
+    "open class Box(val d: List<Int>) : Lid {\n"                                       \
+    "    constructor(a: Int, b: Int) : this(listOf(a, b))\n"                           \
+    "    fun own(): Any = Box(d)\n"                                                    \
+    "    fun ownTwo(): Any = Box(1, 2)\n"                                              \
+    "    inner class In { fun inner(): Any = Box(d) }\n"                               \
+    "    companion object { fun make(l: List<Int>): Any = Box(l) }\n"                  \
+    "}\n"                                                                              \
+    "class Sub(d: List<Int>) : Box(d) {\n"                                             \
+    "    fun inherited(): Any = Box(d)\n"                                              \
+    "}\n"                                                                              \
+    "class New : Old(1, 2) {\n"                                                        \
+    "    fun parent(): Any = Old(3, 4)\n"                                              \
+    "}\n"                                                                              \
+    "class Gen<T>(val d: List<T>) {\n"                                                 \
+    "    constructor(a: T, b: T) : this(listOf(a, b))\n"                               \
+    "    fun generic(): Any = Gen(d)\n"                                                \
+    "}\n"                                                                              \
+    "class Opt(val n: Int, val m: Int = 1) {\n"                                        \
+    "    constructor(a: String, b: String, c: String) : this(1)\n"                     \
+    "}\n"                                                                              \
+    "class Var(vararg val xs: Int) {\n"                                                \
+    "    constructor(s: String) : this(1)\n"                                           \
+    "}\n"                                                                              \
+    "class Run(val n: Int) {\n"                                                        \
+    "    constructor(n: Int, f: () -> Unit) : this(n)\n"                               \
+    "}\n"                                                                              \
+    "class Same(val d: List<Int>) {\n"                                                 \
+    "    fun Same(n: Int): Int = n\n"                                                  \
+    "    fun real(): Int = Same(1)\n"                                                  \
+    "}\n"                                                                              \
+    "class Zero(val d: List<Int>) {\n"                                                 \
+    "    constructor() : this(listOf(1))\n"                                            \
+    "    fun none(): Any = Zero()\n"                                                   \
+    "}\n"                                                                              \
+    "open class Top\n"                                                                 \
+    "class Leaf : Top()\n"                                                             \
+    "class Any1(val a: Any) { constructor(n: Int) : this(n as Any) }\n"                \
+    "class Top1(val a: Top) { constructor(b: Leaf) : this(Top()) }\n"                  \
+    "class Var1(vararg val xs: Int) { constructor(n: Int) : this(n, n) }\n"            \
+    "class Opt1(val n: Int, val m: Int = 1) { constructor(n: Int) : this(n, 2) }\n"    \
+    "class Key(val c: Array<Top>) {\n"                                                 \
+    "    constructor(first: Top, vararg more: Top) : this(arrayOf(first))\n"           \
+    "}\n"                                                                              \
+    "class Part(val t: Top, val n: Int) {\n"                                           \
+    "    constructor(lid: Lid, n: Int) : this(Top(), n)\n"                             \
+    "}\n"                                                                              \
+    "class Bag<T>(val d: List<T>) { constructor(vararg xs: T) : this(xs.toList()) }\n" \
+    "class Id<T : Any>(val t: Bag<T>, id: T?) {\n"                                     \
+    "    constructor(id: T, t: Bag<T>) : this(t, id)\n"                                \
+    "}\n"                                                                              \
+    "class Keys(val c: Array<Top>, name: String? = null) {\n"                          \
+    "    constructor(first: Top, vararg more: Top, name: String? = null) :\n"          \
+    "        this(arrayOf(first), name)\n"                                             \
+    "}\n"                                                                              \
+    "fun Box.extension(): Any = Box(d)\n"                                              \
+    "fun applied(b: Box) { b.apply { Box(d) } }\n"
+#define CALLERS                                     \
+    "fun outside(l: List<Int>): Any = Box(l)\n"     \
+    "fun outsideTwo(): Any = Box(1, 2)\n"           \
+    "fun onlySecond(): Any = Old(1, 2)\n"           \
+    "fun default(): Any = Opt(1)\n"                 \
+    "fun full(): Any = Opt(1, 2)\n"                 \
+    "fun three(): Any = Opt(\"a\", \"b\", \"c\")\n" \
+    "fun many(): Any = Var(1, 2, 3)\n"              \
+    "fun text(): Any = Var(\"a\")\n"                \
+    "fun number(): Any = Var(1)\n"                  \
+    "fun named(): Any = Var(s = \"a\".trim())\n"    \
+    "fun lambda(): Any = Run(1) { }\n"              \
+    "fun plain(): Any = Run(1)\n"                   \
+    "fun anyInt(): Any = Any1(1)\n"                  \
+    "fun anyText(): Any = Any1(\"x\")\n"             \
+    "fun leaf(): Any = Top1(Leaf())\n"               \
+    "fun top(): Any = Top1(Top())\n"                 \
+    "fun one(): Any = Var1(1)\n"                     \
+    "fun unknown(): Any = Var1(missing())\n"         \
+    "fun spread(a: IntArray): Any = Var1(*a)\n"      \
+    "fun exact(): Any = Opt1(1)\n"                   \
+    "fun part(t: Top): Any = Part(t, missing())\n"   \
+    "fun partOpen(): Any = Part(missing(), 1)\n"     \
+    "fun bag(): Any = Bag(missing())\n"              \
+    "fun id(t: Leaf, b: Lid): Any = Id(t, b)\n"      \
+    "fun keys(n: String): Any = Keys(missing(), name = n)\n" \
+    "fun key(t: Top): Any = Key(t)\n"
+    enum { FILES = 4 };
+    const char *files[FILES] = {"f1/A.kt", "f1/Use.kt", "f2/A.kt", "f2/Use.kt"};
+    const char *contents[FILES] = {"package f1\n" BOXES, "package f1\n" CALLERS,
+                                   "package f2\n" BOXES, "package f2\n" CALLERS};
+#undef BOXES
+#undef CALLERS
+    static const struct {
+        const char *caller, *class;
+        bool second; /* for `real`, a method with the name of the class */
+    } calls[] = {{".Box.own", "Box", false},       {".Box.ownTwo", "Box", true},
+                 {".inherited", "Box", false},     {".parent", "Old", true},
+                 {".generic", "Gen", false},       {".extension", "Box", false},
+                 {".applied", "Box", false},       {".Use.outside", "Box", false},
+                 {".Use.outsideTwo", "Box", true}, {".Use.onlySecond", "Old", true},
+                 {".Use.default", "Opt", false},   {".Use.full", "Opt", false},
+                 {".Use.three", "Opt", true},      {".Use.many", "Var", false},
+                 {".Use.text", "Var", true},       {".Use.number", "Var", false},
+                 {".Use.named", "Var", true},      {".Use.lambda", "Run", true},
+                 {".Use.plain", "Run", false},     {".none", "Zero", true},
+                 {".Use.anyInt", "Any1", true},    {".Use.anyText", "Any1", false},
+                 {".Use.leaf", "Top1", true},      {".Use.top", "Top1", false},
+                 {".Use.one", "Var1", true},       {".Use.unknown", "Var1", true},
+                 {".Use.spread", "Var1", false},   {".Use.exact", "Opt1", true},
+                 {".Use.part", "Part", false},     {".Use.partOpen", "Part", true},
+                 {".Use.bag", "Bag", false},       {".Use.id", "Id", true},
+                 {".Use.keys", "Keys", true},      {".Use.key", "Key", true},
+                 {".real", "Same", true}};
+    int wrong = 0;
+    for (int packages = 1; packages <= 2; packages++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, 2 * packages), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            char class[64];
+            char second[64];
+            snprintf(class, sizeof(class), ".A.%s", calls[i].class);
+            snprintf(second, sizeof(second), "%s.%s", class, calls[i].class);
+            int to_class = count_calls_with(s, project, calls[i].caller, class, NULL);
+            int to_second =
+                count_calls_with(s, project, calls[i].caller, second, "\"strategy\":\"lsp_kt_");
+            int to_any = count_calls_with(s, project, calls[i].caller, second, NULL);
+            int expected = calls[i].second ? packages : 0;
+            /* A call from another file that means the class should reach it, too. Today it gets
+             * only a weak guess by name, because the search for the node of a
+             * target knows only callables:
+             * https://github.com/Unique-Divine/jiyuu/issues/2035 */
+            if (!calls[i].second && strncmp(calls[i].caller, ".Use.", 5) == 0) {
+                const char *guess = packages == 1
+                                        ? "\"confidence\":0.55,\"strategy\":\"suffix_match\""
+                                        : "\"confidence\":0.41,\"strategy\":\"suffix_match\"";
+                ASSERT_EQ(0, to_class);
+                ASSERT_EQ(packages, to_any);
+                ASSERT_EQ(to_any, count_calls_with(s, project, calls[i].caller, second, guess));
+                continue;
+            }
+            if (to_class != packages - expected || to_second != expected || to_any != expected) {
+                printf("  %s with %d packages: %d to the class, %d (%d typed) to the second\n",
+                       calls[i].caller, packages, to_class, to_any, to_second);
+                wrong++;
+            }
+        }
+        /* The graph gives the calls in the inner class and in the companion to the file. */
+        ASSERT_EQ(packages, count_calls_with(s, project, ".A.kt.__file__", ".A.Box", NULL));
+        ASSERT_EQ(0, count_calls_with(s, project, ".A.kt.__file__", ".A.Box.Box", NULL));
+        /* Both constructors can take a value of an unknown type, so this is a guess. */
+        ASSERT_EQ(packages, count_calls_with(s, project, ".unknown", ".A.Var1.Var1",
+                                             "\"confidence\":0.65"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The pass over one file repairs its source if it has the word "interface". It must not
  * change the return type of `test`: the grammar would then end the class early, and the
  * two passes would name the class app.Prop and app.Check.Prop. The padding files make the
@@ -33831,7 +34039,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":5', '\"v\":4'), '\"pv\":true,', '') "
+                           "'\"v\":6', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -33963,7 +34171,7 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 5}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 6}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
@@ -34027,6 +34235,74 @@ TEST(pipeline_csharp_old_surface_rebuilds) {
     cbm_store_close(s);
     cbm_pipeline_free(p);
     teardown_lang_repo();
+    PASS();
+}
+
+/* Another file sees which constructor a call means only through these entries. */
+TEST(pipeline_kotlin_stores_constructor_parameters) {
+    const char *files[] = {"A.kt"};
+    const char *contents[] = {
+        "package app\n"
+        "class All<T>(val d: Dog?, private val n: Int = 1, t: T, f: () -> Unit,\n"
+        "             vararg xs: List<String>) {\n"
+        "    constructor(one: Int, two: a.b.Dog = Dog()) : this(two, one, two, {})\n"
+        "}\n"
+        "class Empty()\n"
+        "class Bare\n"
+        "class Second {\n"
+        "    constructor(n: Int)\n"
+        "}\n"
+        "interface Face\n"};
+    static const struct {
+        const char *name, *label, *key, *value;
+    } rows[] = {{"All", "Class", "$.fd", "d:Dog|-=n:Int|~t:?|~f:?|~*xs:List"},
+                {"All", "Method", "$.pn", "one|two"},
+                {"Empty", "Class", "$.fd", ""},
+                {"Bare", "Class", "$.fd", ""},
+                {"Second", "Class", "$.fd", NULL},
+                {"Second", "Method", "$.pn", "n"},
+                /* An interface has none. That is no harm: only a class with a second
+                 * constructor gives a choice. */
+                {"Face", "Class", "$.fd", ""}};
+    ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    sqlite3_stmt *query = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(raw,
+                                 "SELECT json_extract(d.value, ?3) FROM lsp_surface, "
+                                 "json_each(defs_json, '$.lsp') d "
+                                 "WHERE json_extract(d.value, '$.sn') = ?1 "
+                                 "AND json_extract(d.value, '$.lb') = ?2",
+                                 -1, &query, NULL),
+              SQLITE_OK);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        sqlite3_reset(query);
+        sqlite3_bind_text(query, 1, rows[i].name, -1, SQLITE_STATIC);
+        sqlite3_bind_text(query, 2, rows[i].label, -1, SQLITE_STATIC);
+        sqlite3_bind_text(query, 3, rows[i].key, -1, SQLITE_STATIC);
+        bool found = sqlite3_step(query) == SQLITE_ROW;
+        const char *value = found ? (const char *)sqlite3_column_text(query, 0) : NULL;
+        bool same =
+            value && rows[i].value ? strcmp(value, rows[i].value) == 0 : value == rows[i].value;
+        if (!found || !same) {
+            printf("  %s %s %s: %s\n", rows[i].label, rows[i].name, rows[i].key,
+                   !found  ? "no row"
+                   : value ? value
+                           : "null");
+            wrong++;
+        }
+    }
+    sqlite3_finalize(query);
+    sqlite3_close(raw);
+    teardown_lang_repo();
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
@@ -44155,6 +44431,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
+    RUN_TEST(pipeline_kotlin_stores_constructor_parameters);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_rust_hint_follows_module_paths);
@@ -44332,6 +44609,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_override_inherits_defaults);
+    RUN_TEST(pipeline_kotlin_constructor_choice);
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
     RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
