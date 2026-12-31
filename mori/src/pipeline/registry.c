@@ -2424,6 +2424,19 @@ bool cbm_registry_script_local_vetoed(const cbm_registry_t *r, const char *modul
            script_local_elsewhere(r, res->qualified_name, module_qn);
 }
 
+bool cbm_registry_script_local_call_vetoed(const cbm_registry_t *r, const CBMCall *call,
+                                           const char *module_qn, const cbm_resolution_t *res) {
+    if (call->callee_is_unpacked) {
+        return false;
+    }
+    if (cbm_registry_script_local_vetoed(r, module_qn, res)) {
+        return true;
+    }
+    return !call->callee_is_given && !strchr(call->callee_name, '.') &&
+           weak_short_name_strategy(res->strategy) &&
+           script_local_elsewhere(r, res->qualified_name, module_qn);
+}
+
 /* Several strategies take the first candidate that fits, or look at the first
  * 256. Files arrive in another order in a repair than in a full build. */
 void cbm_registry_sort_names(cbm_registry_t *r) {
@@ -5267,7 +5280,7 @@ int cbm_registry_swift_candidates_in_file(const cbm_registry_t *r, const CBMCall
 }
 
 /* For every name but that of a call: the resolvers of calls ask
- * cbm_registry_script_local_vetoed themselves, after the hint from the receiver's name. */
+ * cbm_registry_script_local_call_vetoed themselves, after the hint from the receiver's name. */
 static cbm_resolution_t refuse_script_local(const cbm_registry_t *r, const char *module_qn,
                                             cbm_resolution_t res) {
     return cbm_registry_script_local_vetoed(r, module_qn, &res) ? empty_result() : res;

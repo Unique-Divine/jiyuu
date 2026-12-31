@@ -794,10 +794,16 @@ void cbm_registry_note_language(cbm_registry_t *r, const char *qualified_name, C
 /* Whether `res` is a weak guess by name at a script function inside another function,
  * for a caller in another file (`module_qn`). A better guess can be right: `const { stop }
  * = start()` gives the function that `start` returns. A veto, not a re-pick: the next
- * candidate would be a worse guess. The registry applies it itself except for calls:
- * pass_calls.c and pass_parallel.c MUST apply it beside cbm_registry_name_guess_vetoed. */
+ * candidate would be a worse guess. The registry applies it itself except for calls. */
 bool cbm_registry_script_local_vetoed(const cbm_registry_t *r, const char *module_qn,
                                       const cbm_resolution_t *res);
+
+/* The same for a call, where the caller's file tells more. A bare `price()` whose name the
+ * file neither imports nor gives a value cannot be such a function, however good the guess.
+ * One that the file takes out of an object can. pass_calls.c and pass_parallel.c MUST apply
+ * this beside cbm_registry_name_guess_vetoed. */
+bool cbm_registry_script_local_call_vetoed(const cbm_registry_t *r, const CBMCall *call,
+                                           const char *module_qn, const cbm_resolution_t *res);
 
 void cbm_pipeline_result_release(CBMFileResult *r, bool loaded);
 
