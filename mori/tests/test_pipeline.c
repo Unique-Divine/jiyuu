@@ -46553,6 +46553,19 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_cpp_static_factory_shared_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_unresolvable_receiver_stays_unbound_issue1153);
     /* Rust and the C code that it replaced. */
+    RUN_TEST(pipeline_delta_rows_match_c);
+    RUN_TEST(pipeline_delta_reads_match_c);
+    RUN_TEST(pipeline_delta_preseed_matches_c);
+    RUN_TEST(pipeline_delta_patch_matches_c);
+    RUN_TEST(pipeline_delta_write_routes_matches_c);
+    RUN_TEST(pipeline_delta_write_related_matches_c);
+    RUN_TEST(pipeline_delta_merge_candidates_matches_c);
+    RUN_TEST(pipeline_delta_write_git_matches_c);
+    RUN_TEST(pipeline_delta_loads_match_c);
+    RUN_TEST(pipeline_emptied_folders_match_c);
+    RUN_TEST(pipeline_related_steps_match_c);
+    RUN_TEST(pipeline_repair_refusals_match_c);
+    RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_edge_writers_match_c);
     RUN_TEST(pipeline_path_names_match_c);
     RUN_TEST(pipeline_file_structure_matches_c);
@@ -46740,19 +46753,6 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
-    RUN_TEST(pipeline_delta_rows_match_c);
-    RUN_TEST(pipeline_delta_reads_match_c);
-    RUN_TEST(pipeline_delta_preseed_matches_c);
-    RUN_TEST(pipeline_delta_patch_matches_c);
-    RUN_TEST(pipeline_delta_write_routes_matches_c);
-    RUN_TEST(pipeline_delta_write_related_matches_c);
-    RUN_TEST(pipeline_delta_merge_candidates_matches_c);
-    RUN_TEST(pipeline_delta_write_git_matches_c);
-    RUN_TEST(pipeline_delta_loads_match_c);
-    RUN_TEST(pipeline_emptied_folders_match_c);
-    RUN_TEST(pipeline_related_steps_match_c);
-    RUN_TEST(pipeline_repair_refusals_match_c);
-    RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
