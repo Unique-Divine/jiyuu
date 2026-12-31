@@ -79,7 +79,9 @@ Perl edges.
 - **31 files:** every path in `tests/fixtures/resolver/expected.tsv`, tree hash
   `17ee7aa62ba95a4c5f0f271d91d7f2ef750ca576b752ea7fec1bb054b2c7c072`.
 - **51 files:** the same files plus `padding_31.py` to `padding_50.py`, tree hash
-  `524ff199b7ebeb6ea503e934e73672b88830e2ff2e07d27d93fe81e0bce40978`.
+  `524ff199b7ebeb6ea503e934e73672b88830e2ff2e07d27d93fe81e0bce40978`. File
+  `padding_N.py` holds `def padding_N():`, then `pass` indented by four spaces,
+  and ends with a newline.
 
 Test `resolver_occurrences_reach_the_graph` builds both corpora, runs rows 1, 3
 and 4 on both binaries and prints the Perl counts. It fails if Rust and C
@@ -96,10 +98,13 @@ MORI_C_REFERENCE_BIN="$reference/codebase-memory-mcp" cargo test --locked \
 Each run above used an empty cache and runtime directory and this command:
 
 ```bash
-CBM_WORKERS=1 CBM_LOG_LEVEL=info CBM_CACHE_DIR="$run/cache" \
+CBM_WORKERS=1 CBM_PROFILE=1 CBM_LOG_LEVEL=info CBM_CACHE_DIR="$run/cache" \
   CBM_RUNTIME_DIR="$run/rt" "$binary" cli --quiet index_repository \
   --repo_path "$corpus" --name test --mode full
 ```
+
+`CBM_PROFILE=1` keeps the worker log. The logged mode is the `pipeline.mode` line
+in `$run/cache/logs/.worker-log-*`.
 
 To recompute a tree hash, run this in the corpus directory:
 

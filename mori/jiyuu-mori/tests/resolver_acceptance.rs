@@ -204,7 +204,7 @@ fn assert_calls(
     db: &Connection,
     paths: &BTreeSet<&str>,
     expected: &BTreeMap<Call, Vec<usize>>,
-    parallel: bool,
+    drops_perl: bool,
 ) {
     let mut stmt = db
         .prepare(
@@ -220,18 +220,11 @@ fn assert_calls(
                     AND caller.file_path LIKE '%.py')",
         )
         .unwrap();
-    // Both baselines emit the Perl fixture edges in sequential indexing only
-    // (https://github.com/Unique-Divine/jiyuu/issues/1291). Keep the Perl inputs
-    // in every run so all graphs use the same sources. `perl_calls` compares the
-    // two implementations' parallel results instead.
-    let covered = |path: &str| {
-        paths.contains(path) && !(parallel && path.ends_with(".pl"))
-    };
     let mut actual = Vec::new();
     let mut rows = stmt.query([]).unwrap();
     while let Some(row) = rows.next().unwrap() {
         let caller_file: String = row.get(0).unwrap();
-        if covered(&caller_file) {
+        if paths.contains(caller_file.as_str()) {
             let call = Call {
                 caller_file,
                 caller: row.get(1).unwrap(),
@@ -263,7 +256,7 @@ fn assert_calls(
         actual.iter().collect::<Vec<_>>(),
         expected
             .keys()
-            .filter(|call| covered(&call.caller_file))
+            .filter(|call| !(drops_perl && call.caller_file.ends_with(".pl")))
             .collect::<Vec<_>>(),
     );
 }
@@ -310,8 +303,6 @@ fn resolver_occurrences_reach_the_graph() {
             .unwrap();
         }
         let mode_log = format!("msg=pipeline.mode mode={mode} files={files}");
-        let parallel = mode.starts_with("parallel");
-        let mut perl = Vec::new();
         for (side, bin) in
             [("current", Some(mori)), ("reference", reference.as_deref())]
         {
@@ -324,13 +315,12 @@ fn resolver_occurrences_reach_the_graph() {
                      render={} greet={}",
                     calls[0], calls[1]
                 );
-                assert_calls(&db, &paths, &expected, parallel);
-                perl.push(calls);
+                // The frozen C drops Perl calls in parallel mode. Mori keeps them
+                // on purpose: https://github.com/Unique-Divine/jiyuu/issues/1291
+                let drops_perl =
+                    side == "reference" && mode.starts_with("parallel");
+                assert_calls(&db, &paths, &expected, drops_perl);
             }
         }
-        assert!(
-            perl.windows(2).all(|sides| sides[0] == sides[1]),
-            "Rust and C differ on Perl calls, files={files} mode={mode}: {perl:?}"
-        );
     }
 }
