@@ -5,11 +5,11 @@ use std::ptr;
 
 use crate::csharp_type_names::{
     CSharpContext, Name, TypeCandidate, cbm_cs_name_view,
-    cbm_cs_resolve_type_name, name, visit_short_types,
+    cbm_cs_resolve_type_name, cbm_cs_type_candidate, name, visit_short_types,
 };
 use crate::go_eval::native::{TYPE_FUNC, TYPE_NAMED, TYPE_TEMPLATE, Type};
 use crate::native_type_registry::{
-    RegisteredFunc, RegisteredType, TypeRegistry, cbm_registry_lookup_method,
+    RegisteredFunc, TypeRegistry, cbm_registry_lookup_method,
     cbm_registry_lookup_type,
 };
 
@@ -28,10 +28,6 @@ struct ExtensionCandidate {
 }
 
 unsafe extern "C" {
-    fn cbm_cs_type_candidate(
-        row: *const RegisteredType,
-        index: c_int,
-    ) -> TypeCandidate;
     pub(crate) fn cbm_cs_method_qn(row: Method) -> Name;
     fn cbm_cs_visit_extension_candidates(
         registry: *const TypeRegistry,
@@ -74,7 +70,9 @@ unsafe fn lookup(
         }
         let owner = cbm_cs_type_candidate(owner, -1);
 
-        let mut twins = [None; WALK_LIMIT];
+        // In the order of their names. The registry's order is that in which
+        // the file system lists the files.
+        let mut twins: [Option<TypeCandidate>; WALK_LIMIT] = [None; WALK_LIMIT];
         let mut twin_count = 0;
         if let Some(namespace) =
             name(owner.namespace).filter(|ns| !ns.is_empty())
@@ -87,10 +85,18 @@ unsafe fn lookup(
                     && name(candidate.qualified) != name(owner.qualified)
                     && candidate.type_param_count == owner.type_param_count
                 {
-                    twins[twin_count] = Some(candidate);
-                    twin_count += 1;
+                    let at = twins[..twin_count].partition_point(|twin| {
+                        twin.is_some_and(|twin| {
+                            name(twin.qualified) < name(candidate.qualified)
+                        })
+                    });
+                    if at < WALK_LIMIT {
+                        twin_count = WALK_LIMIT.min(twin_count + 1);
+                        twins[at..twin_count].rotate_right(1);
+                        twins[at] = Some(candidate);
+                    }
                 }
-                twin_count < WALK_LIMIT
+                true
             });
         }
         for twin in twins[..twin_count].iter().flatten() {

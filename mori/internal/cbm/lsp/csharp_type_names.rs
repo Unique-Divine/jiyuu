@@ -86,6 +86,10 @@ unsafe extern "C" {
         visit: unsafe extern "C" fn(*mut c_void, TypeCandidate) -> bool,
         data: *mut c_void,
     );
+    pub(crate) fn cbm_cs_type_candidate(
+        row: *const RegisteredType,
+        index: c_int,
+    ) -> TypeCandidate;
     fn cbm_cs_type_param_count(row: *const RegisteredType) -> u8;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
@@ -456,9 +460,15 @@ impl<'a> TypeNames<'a> {
                     Some((best_near, row))
                         if rank == best_rank && near <= best_near =>
                     {
-                        undecided |= near == best_near
-                            && name(row.qualified) != Some(qualified)
-                            && !row.is_same_type(&candidate);
+                        let previous = name(row.qualified).unwrap_or(c"");
+                        if near == best_near && previous != qualified {
+                            undecided |= !row.is_same_type(&candidate);
+                            // The registry has the order in which the file
+                            // system lists the files.
+                            if qualified < previous {
+                                best = Some((near, candidate));
+                            }
+                        }
                     }
                     _ => {
                         best = Some((near, candidate));
@@ -692,6 +702,43 @@ pub(crate) unsafe fn type_name_is_visible(
 }
 
 /// C lends the file context, its arena, and any non-null raw name.
+/// Whether another type with the full name of `qualified` is as near to the file.
+pub(crate) unsafe fn type_has_equal_copy(
+    ctx: *mut CSharpContext,
+    qualified: Name,
+) -> bool {
+    // SAFETY: The registry owns the rows, and the context and name are live.
+    unsafe {
+        let view = cbm_cs_name_view(ctx);
+        let row = cbm_registry_lookup_type(view.registry, qualified);
+        if row.is_null() {
+            return false;
+        }
+        let row = cbm_cs_type_candidate(row, -1);
+        let (Some(own), Some(short), Some(namespace)) = (
+            name(row.qualified),
+            name(row.short),
+            name(row.namespace).filter(|namespace| !namespace.is_empty()),
+        ) else {
+            return false;
+        };
+        let module = name(view.module).unwrap_or(c"");
+        let near = shared_parts(module, own);
+        let mut found = false;
+        visit_short_types(view.registry, short, |candidate| {
+            found = name(candidate.short) == Some(short)
+                && name(candidate.namespace) == Some(namespace)
+                && candidate.type_param_count == row.type_param_count
+                && name(candidate.qualified).is_some_and(|other| {
+                    other != own && shared_parts(module, other) == near
+                })
+                && !row.is_same_type(&candidate);
+            !found
+        });
+        found
+    }
+}
+
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_cs_resolve_type_name(
     ctx: *mut CSharpContext,

@@ -15,7 +15,8 @@ use crate::csharp_member_lookup::{
 };
 use crate::csharp_type_names::{
     CSharpContext, Name, cbm_cs_resolve_type_name, cbm_cs_strip_generic_args,
-    cs_namespace_qn, name, name_parts, type_name_is_visible,
+    cs_namespace_qn, name, name_parts, type_has_equal_copy,
+    type_name_is_visible,
 };
 use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup_callable};
 use crate::native_tree::{BorrowedNode, RawNode};
@@ -118,6 +119,16 @@ impl Calls {
         }
     }
 
+    /// A method of a type that has an equally near copy can be the wrong one.
+    fn typed_confidence(&self, receiver: Name) -> f32 {
+        // SAFETY: The receiver is a type name of the context's registry.
+        if unsafe { type_has_equal_copy(self.ctx, receiver) } {
+            0.55
+        } else {
+            0.95
+        }
+    }
+
     fn member(&self, call: BorrowedNode<'_>, function: BorrowedNode<'_>) {
         unsafe {
             let (receiver, method) = member_parts(function);
@@ -151,7 +162,7 @@ impl Calls {
                         call,
                         cbm_cs_method_qn(row),
                         c"cs_static_typed",
-                        0.95,
+                        self.typed_confidence(qualified),
                     );
                 }
                 return;
@@ -172,7 +183,12 @@ impl Calls {
                     } else {
                         c"cs_method_inherited"
                     };
-                self.emit(call, cbm_cs_method_qn(row), strategy, 0.95);
+                self.emit(
+                    call,
+                    cbm_cs_method_qn(row),
+                    strategy,
+                    self.typed_confidence(qualified),
+                );
                 return;
             }
             let extension = cbm_cs_lookup_extension(self.ctx, qualified, bare);

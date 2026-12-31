@@ -17638,9 +17638,9 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"test/P2/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P2;\n"
                                  "public class SinkTests { public void OwnCopy() { "
                                  "var s = new Sink(1); s.Put(); } }\n"},
-        {"test/P3/SinkTests.cs",
-         "using Shop.Support;\nnamespace Shop.P3;\n"
-         "public class SinkTests { public void NoCopy() { new Sink(1); } }\n"},
+        {"test/P3/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P3;\n"
+                                 "public class SinkTests { public void NoCopy() { "
+                                 "var s = new Sink(1); s.Put(); } }\n"},
         /* The build picks one of two versions in one folder. */
         {"src/Lock.Mutex.cs", "#if MUTEX\nnamespace Shop.Core;\n"
                               "public class Lock { public Lock(int n) {} }\n#endif\n"},
@@ -17655,6 +17655,15 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"lib/c/UsePolicy.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
                                "public class UsePolicy { public void Parts() { "
                                "var p = new Policy(1); p.Run(); } }\n"},
+        /* The same with the parts the other way round: the names decide, not
+         * the order in which the file system lists the folders. */
+        {"lib/b/Rota.cs", "namespace Shop.Rules;\n"
+                          "public partial class Rota { public Rota(int n) {} }\n"},
+        {"lib/a/Rota.Turn.cs", "namespace Shop.Rules;\n"
+                               "public partial class Rota { public int Turn() { return 1; } }\n"},
+        {"lib/c/UseRota.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
+                             "public class UseRota { public void Swapped() { "
+                             "var r = new Rota(1); r.Turn(); } }\n"},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_twins_XXXXXX");
@@ -17687,6 +17696,8 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".Versions", ".Lock.Lock", "cs_ctor"},
         {".Parts", ".lib.a.Policy.Policy.Policy", "cs_ctor"},
         {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_inherited"},
+        {".Swapped", ".lib.b.Rota.Rota.Rota", "cs_ctor"},
+        {".Swapped", ".lib.a.Rota.Turn.Rota.Turn", "cs_method_typed"},
     };
     int wrong = 0;
     for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
@@ -17697,6 +17708,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
     }
     ASSERT_EQ(wrong, 0);
     ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"cs_ctor\""), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"confidence\":0.95"), 0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
