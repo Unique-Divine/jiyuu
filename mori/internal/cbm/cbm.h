@@ -429,6 +429,9 @@ typedef struct {
                                      // parameter of an enclosing function, so it cannot be the
                                      // module-level foo. Python only today. Read by the
                                      // weak-local-binding guard. Default false.
+    bool callee_is_unpacked;         // JS/TS bare call foo() in a file that takes a property foo
+                                     // out of an object, as in `const { foo } = useForm()`.
+                                     // It can be a function inside another one. Default false.
     bool receiver_is_amd_dependency; // JS/TS member call x.foo() whose receiver root x is a
                                      // parameter the factory of an enclosing AMD
                                      // define([...], fn) / require([...], fn) binds to a
@@ -586,10 +589,12 @@ typedef struct {
     bool may_be_call_reference;      // syntactic candidate; exact LSP proof may upgrade its edge
     bool semantic_reference_blocked; // lexical evidence blocks only unproven textual fallback
     bool semantic_reference_local_shadow; // blocker belongs to a non-module lexical scope
-    bool is_member_access;                // token is the member half of a selector/attribute
+    bool is_member_access : 1;            // token is the member half of a selector/attribute
                                           // (Go x.f — field_identifier). The extractor strips
                                           // the receiver, so this is the only surviving record
                                           // of selector shape (#1962). Default false.
+    bool name_is_unpacked : 1;            // as CBMCall.callee_is_unpacked; shares the byte,
+                                          // so that the record keeps its size
 } CBMUsage;
 
 typedef struct {
@@ -604,6 +609,7 @@ typedef struct {
     bool is_member_access;         // var_name is the field half of a selector/member LHS
                                    // (`t.err = x` → "err"); the receiver is stripped here,
                                    // so this is the only record of selector shape (#1962)
+    bool name_is_unpacked;         // as CBMCall.callee_is_unpacked
 } CBMReadWrite;
 
 typedef struct {

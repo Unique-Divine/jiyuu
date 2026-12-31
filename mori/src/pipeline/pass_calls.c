@@ -1355,7 +1355,9 @@ static cbm_resolution_t calls_registry_resolution(cbm_pipeline_ctx_t *ctx, const
          * builtins.dict.get). The vetoed answer becomes EMPTY here, before
          * the fallbacks below, so the route/HTTP classification still runs.
          * MUST match pass_parallel.c. */
-        if (cbm_registry_name_guess_vetoed(ctx->registry, lang, &res)) {
+        if (cbm_registry_name_guess_vetoed(ctx->registry, lang, &res) ||
+            (!call->callee_is_unpacked &&
+             cbm_registry_script_local_vetoed(ctx->registry, module_qn, &res))) {
             res = (cbm_resolution_t){0};
         }
     }
@@ -1658,9 +1660,8 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
         (lang == CBM_LANG_PYTHON && cbm_suppress_weak_import_bound_call(true, true, res.strategy) &&
          cbm_python_import_binding_contradicts(imports, call->callee_name, res.qualified_name,
                                                ctx->gbuf, ctx->project_name, rel)) ||
-        cbm_suppress_external_import_shadow(call->callee_name, res.strategy, imports, imp_keys,
-                                            imp_count, cbm_pipeline_get_pkgmap(),
-                                            cbm_pipeline_get_nsmap()) ||
+        cbm_suppress_external_import_call(lang == CBM_LANG_GO, call->callee_name, &res, imports,
+                                          imp_keys, imp_count, ctx->gbuf) ||
         /* MUST match pass_parallel.c exactly. */
         (lang == CBM_LANG_PHP && cbm_suppress_weak_member_match(true, true, res.strategy) &&
          cbm_pipeline_php_receiver_type_unindexed(lsp_calls, call, ctx->registry)) ||
@@ -1726,10 +1727,10 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     }
     /* A bare Go `init(...)` calls a local closure or parameter: never a
      * package init (unreferable in Go) and never a same-named method found
-     * by name alone — see cbm_go_suppress_bare_init_bind. MUST match
+     * by name alone — see cbm_go_suppress_bare_bind. MUST match
      * pass_parallel.c exactly. */
-    if (cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, call->is_method, call->callee_name,
-                                       res.strategy, target_node->label)) {
+    if (cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, call->is_method, call->callee_name,
+                                  res.strategy, target_node->label)) {
         return 0;
     }
     evidence->candidate_qn = target_node->qualified_name;

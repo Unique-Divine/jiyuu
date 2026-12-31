@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 from telethon import events as _events
 from telethon import utils
 
+from telegram_mcp.connection import leave_owner_context
 from telegram_mcp.runtime import *  # mcp, clients, ToolAnnotations, log_and_format_error
 
 # chat_id -> {first_ts, last_ts, count, first_id, last_id, name, username}
@@ -30,8 +31,23 @@ def _get_activity_event() -> asyncio.Event:
     return _activity_event
 
 
+def _no_event() -> str:
+    """Report that no message came, and whether some could have been missed."""
+    offline = [
+        label
+        for label, cl in clients.items()
+        if (owner := getattr(cl, "owner", None)) is not None and owner.state != "ready"
+    ]
+    if offline:
+        return json.dumps(
+            {"event": False, "reason": "offline", "offline_accounts": offline}, ensure_ascii=False
+        )
+    return json.dumps({"event": False, "reason": "timeout"}, ensure_ascii=False)
+
+
 async def _on_new_incoming(event) -> None:
     """Record incoming private (non-bot, non-self) messages for the debounce tools."""
+    leave_owner_context()
     try:
         if not event.is_private:
             return
@@ -87,7 +103,8 @@ async def wait_for_new_message(timeout: float = 50.0) -> str:
     Block until a new incoming private message from a non-bot user arrives, then
     return immediately with the list of chats that currently have pending
     (unprocessed) incoming messages. If nothing arrives within `timeout` seconds,
-    returns {"event": false, "reason": "timeout"}. Lets the agent react to events
+    returns {"event": false, "reason": "timeout"}, or "offline" when Telegram is
+    unreachable. Lets the agent react to events
     instead of polling. Does NOT consume the pending set — use
     wait_for_settled_message to consume a debounced burst.
 
@@ -101,7 +118,7 @@ async def wait_for_new_message(timeout: float = 50.0) -> str:
             try:
                 await asyncio.wait_for(ev.wait(), timeout=timeout)
             except asyncio.TimeoutError:
-                return json.dumps({"event": False, "reason": "timeout"}, ensure_ascii=False)
+                return _no_event()
         chats = [
             {
                 "chat_id": cid,
@@ -173,7 +190,7 @@ async def wait_for_settled_message(settle_ms: int = 6000, max_wait_ms: int = 500
                 )
             remaining_total = deadline - now
             if remaining_total <= 0:
-                return json.dumps({"event": False, "reason": "timeout"}, ensure_ascii=False)
+                return _no_event()
             if soonest_remaining is not None:
                 # A chat is pending but not yet quiet — sleep until it would settle,
                 # then re-check (a new message meanwhile resets its timer).
@@ -184,7 +201,7 @@ async def wait_for_settled_message(settle_ms: int = 6000, max_wait_ms: int = 500
                 try:
                     await asyncio.wait_for(ev.wait(), timeout=remaining_total)
                 except asyncio.TimeoutError:
-                    return json.dumps({"event": False, "reason": "timeout"}, ensure_ascii=False)
+                    return _no_event()
     except Exception as e:
         return log_and_format_error("wait_for_settled_message", e)
 

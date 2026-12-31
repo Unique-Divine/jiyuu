@@ -15087,6 +15087,11 @@ TEST(pipeline_delta_preseed_matches_c) {
         " (16,'shop','Method','from','shop.AppError.from','e.rs',1,1,"
         "'{\"several_impls\":\"From<IoError>\",\"parent_class\":\"shop.AppError\"}'),"
         " (17,'shop','Function','from','shop.from','e.rs',1,1,'{\"several_impls\":\"From<A>\"}'),"
+        " (18,'shop','Function','setup','shop.s.setup','s.ts',9,9,"
+        "'{\"is_test\":true,\"variants\":[{\"file_path\":\"s.ts\",\"start_line\":2,"
+        "\"end_line\":7},{\"file_path\":\"s.ts\",\"start_line\":9,\"end_line\":9}]}'),"
+        " (19,'shop','Class','Two','shop.s.Two','s.ts',1,1,"
+        "'{\"variants\":[{\"file_path\":\"s.ts\",\"start_line\":1,\"end_line\":1}]}'),"
         " (90,'far','Function','f','far.f','f.py',1,1,'{}');";
     static const char *const extra[] = {
         "",
@@ -15121,6 +15126,8 @@ TEST(pipeline_delta_preseed_matches_c) {
         bool owner =
             strstr(nodes[0].text, "{\"parent_class\":\"shop.order.Order\",\"is_test\":true}");
         bool macro = strstr(nodes[0].text, "shop.M|");
+        bool places = strstr(nodes[0].text, "|9|9|{\"is_test\":true,\"variants\":[{") &&
+                      strstr(nodes[0].text, "|shop.s.Two|s.ts|1|1|{}\n");
         if (!same_nodes) {
             fprintf(stderr, "case %zu\nRust:\n%sC:\n%s", c, nodes[0].text, nodes[1].text);
         }
@@ -15130,6 +15137,7 @@ TEST(pipeline_delta_preseed_matches_c) {
         ASSERT_TRUE(same_nodes);
         ASSERT_EQ(max_id[0], expected[c]);
         ASSERT_EQ(owner, c == 0);
+        ASSERT_EQ(places, c == 0);
         ASSERT_FALSE(macro);
     }
     PASS();
@@ -15941,6 +15949,85 @@ TEST(pipeline_changed_names_match_c) {
     PASS();
 }
 
+/* Every file changed alone, and with a dependent, in Rust and in C. */
+TEST(pipeline_edge_writers_match_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Class','T','shop.T','type.go','{}'),"
+        " (2,'shop','Method','M','shop.T.M','method.go','{}'),"
+        " (3,'shop','Interface','I','shop.I','face.go','{}'),"
+        " (4,'shop','Class','S','shop.S','shape.rs','{}'),"
+        " (5,'shop','Interface','Show','shop.Show','show.rs','{}'),"
+        " (6,'shop','File','a','shop.fa','first.c','{}'),"
+        " (7,'shop','File','b','shop.fb','second.c','{}'),"
+        " (8,'shop','Function','v','shop.v','first.c','{\"variants\":[1,2]}'),"
+        " (9,'shop','Function','reg','shop.reg','routes.py','{}'),"
+        " (10,'shop','Function','h','shop.h','handler.py','{}'),"
+        " (11,'shop','Route','/x','shop.r','','{}'),"
+        " (12,'far','Class','T','far.T','type.go','{}'),"
+        " (13,'shop','Method','N','shop.K.N','source.cpp','{}'),"
+        " (14,'shop','Class','K','shop.K','class.cpp','{}'),"
+        " (15,'shop','Function','call','shop.call','caller.py','{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,2,'DEFINES_METHOD','{}'), ('shop',1,3,'IMPLEMENTS','{}'),"
+        " ('shop',4,5,'IMPLEMENTS','{}'), ('shop',6,8,'DEFINES','{}'),"
+        " ('shop',7,8,'DEFINES','{}'), ('shop',9,11,'CALLS','{\"via\":\"route_registration\"}'),"
+        " ('shop',10,11,'HANDLES','{}'), ('far',12,3,'IMPLEMENTS','{}'),"
+        " ('shop',14,13,'DEFINES_METHOD','{}'), ('shop',15,11,'CALLS','{}');";
+    static const char *const broken[] = {"", "DROP TABLE edges;",
+                                         "UPDATE nodes SET properties = '{\"variants\":[1]}';"};
+    static const char *const names[] = {
+        "type.go",    "method.go", "face.go",  "shape.rs", "show.rs",   "impl.rs",
+        "first.c",    "second.c",  "first.h",  "first.md", "routes.py", "handler.py",
+        "source.cpp", "class.cpp", "other.rs", "plain.py", "caller.py"};
+    enum { FILES = sizeof(names) / sizeof(names[0]) };
+    cbm_file_info_t files[FILES] = {0};
+    for (int i = 0; i < FILES; i++) {
+        files[i].rel_path = (char *)names[i];
+    }
+    cbm_lsp_surface_row_t surfaces[] = {
+        {.rel_path = "impl.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "other.rs", .defs_json = "{\"lsp\":[{\"t\":\"shop.S\"}]}"},
+        {.rel_path = "gone.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "plain.py", .defs_json = NULL},
+    };
+    enum { SURFACES = sizeof(surfaces) / sizeof(surfaces[0]) };
+    static const char *const dependents[] = {NULL, "shape.rs", "gone.py"};
+    int found = 0;
+    int refused = 0;
+    int implementors = 0;
+    for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
+        cbm_store_t *store = cbm_store_open_memory();
+        ASSERT_NOT_NULL(store);
+        ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+        ASSERT_EQ(cbm_store_exec(store, broken[b]), CBM_STORE_OK);
+        for (int i = 0; i <= FILES; i++) {
+            char *changed[] = {(char *)(i < FILES ? names[i] : "deleted.go")};
+            for (size_t d = 0; d < sizeof(dependents) / sizeof(dependents[0]); d++) {
+                char out[2][CBM_SZ_1K];
+                const char *reason[2];
+                for (int rust = 0; rust < 2; rust++) {
+                    reason[rust] = cbm_pipeline_test_edge_writers(
+                        rust, store, "shop", files, FILES, changed, 1, dependents[d], surfaces,
+                        SURFACES, out[rust], sizeof(out[rust]));
+                }
+                ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
+                ASSERT_STR_EQ(out[0], out[1]);
+                refused += reason[0] != NULL;
+                found += !dependents[d] && out[0][0];
+                implementors += strstr(out[0], "impl.rs\n") != NULL;
+            }
+        }
+        cbm_store_close(store);
+    }
+    /* Each kind of writer came up: types, impls, variants, routes and names. */
+    ASSERT_GT(found, 8);
+    ASSERT_GT(implementors, 0);
+    ASSERT_GT(refused, 0);
+    PASS();
+}
+
 /* Every path, once changed and once deleted, with a readable index, without
  * its edges, without its nodes and without GraphQL files. */
 TEST(pipeline_repair_refusals_match_c) {
@@ -16022,16 +16109,21 @@ TEST(pipeline_repair_refusals_match_c) {
         {"api/gone.go", NULL},
         {"api/gone.graphql", NULL},
         {"gone/gqlgen.yml", NULL},
+        {"stem.py", ""},
+        {"unit.go", "package main\n"},
         {"mark/resolver.go", "package mark\n\nfunc (c *cache) Get() {}\n"},
         {"mark/empty.resolvers.go", "package mark\n"},
         {"gen/x.go", "package gen\n\nfunc (r *xResolver) Get() {}\n"},
         {"web/x.go", "package web\n\nfunc (r *xResolver) Get() {}\n"},
         {"gqlgen.yml", "schema:\n  - api/*.graphql\nresolver:\n  layout: follow-schema\n"
                        "  dir: gen\n  package: gen\n"},
+        {"stem/x.py", ""},
+        {"unit/z.py", ""},
+        {"api.py", ""},
     };
     enum {
         FILES = sizeof(files) / sizeof(files[0]),
-        NEW = 5, /* the last files, from mark/ on, are on disk only */
+        NEW = 8, /* the last files, from mark/ on, are on disk only */
     };
     static const char *const reasons[] = {
         "k8s_bundle_input_changed", "helm_chart_changed",        "helm_values_changed",
@@ -16039,7 +16131,8 @@ TEST(pipeline_repair_refusals_match_c) {
         "k8s_lookup_failed",        "k8s_manifest_changed",      "graphql_store_error",
         "graphql_schema_changed",   "graphql_config_changed",    "graphql_resolver_changed",
         "terraform_input_changed",  "ansible_role_vars_changed", "ansible_lookup_failed",
-        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent"};
+        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent",
+        "stem_mark_changed"};
     enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
     char repo[CBM_SZ_256];
     snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());
@@ -16054,6 +16147,7 @@ TEST(pipeline_repair_refusals_match_c) {
     for (int i = 0; i < FILES; i++) {
         stored[i].rel_path = files[i][0];
         on_disk[i].rel_path = (char *)files[i][0];
+        on_disk[i].language = cbm_language_for_filename(files[i][0]);
     }
     int refused[REASONS] = {0};
     int accepted = 0;
@@ -18498,7 +18592,7 @@ static int assert_go_bare_init_edges(cbm_store_t *s, const char *project) {
 }
 
 /* R45 (follow-up to #1915): a bare Go `init` never binds a package init or,
- * by name alone, an init method (cbm_go_suppress_bare_init_bind). */
+ * by name alone, an init method (cbm_go_suppress_bare_bind). */
 TEST(pipeline_go_bare_init_binds_nothing) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_bare_init_XXXXXX");
@@ -18773,6 +18867,160 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     cbm_store_close(s);
     cbm_pipeline_free(p);
     th_rmtree(tmp);
+    PASS();
+}
+
+/* Two nested JavaScript functions named `accept` come first for `listener.accept()`.
+ * The receiver's name still finds the method of Listener. */
+TEST(pipeline_hint_goes_before_nested_script_functions) {
+#define LAYOUT(name)                                                                      \
+    "export function " name "() {\n  function accept(a) {\n    return a;\n  }\n  return " \
+    "accept(1);\n}\n"
+#define RUST_TYPE(name) \
+    "pub struct " name ";\nimpl " name " {\n    pub fn accept(&self) -> u32 { 1 }\n}\n"
+#define JAVA_TYPE(name) \
+    "package net;\npublic class " name " {\n    public int accept() { return 1; }\n}\n"
+    static const char *const files[][2] = {
+        {"app/layout.js", LAYOUT("useLayout")},
+        {"app/other.js", LAYOUT("useOther")},
+        {"net/conn.rs", RUST_TYPE("Listener")},
+        {"net/other.rs", RUST_TYPE("Service")},
+        {"app/run.rs",
+         "pub fn serve() {\n    let listener = build!();\n    listener.accept();\n}\n"},
+        {"net/Listener.java", JAVA_TYPE("Listener")},
+        {"net/Service.java", JAVA_TYPE("Service")},
+        {"app/Run.java", "package app;\nimport ext.Box;\npublic class Run {\n    int start() {\n"
+                         "        var listener = Box.make();\n        return listener.accept();\n"
+                         "    }\n}\n"},
+    };
+#undef LAYOUT
+#undef RUST_TYPE
+#undef JAVA_TYPE
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_hint_js_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    /* More than 50 files: only pass_parallel.c has the hint. */
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[64];
+        snprintf(name, sizeof(name), "pad/filler%d.js", i);
+        snprintf(body, sizeof(body), "export function pad%d() {}\n", i);
+        write_temp_file(tmp, name, body);
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/hint.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_EQ(count_calls_with(s, project, ".serve", ".Listener.accept", "field_type_hint"), 1);
+    ASSERT_EQ(count_calls_with(s, project, ".start", ".Listener.accept", "field_type_hint"), 1);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* A function inside another one can leave it as a property. A file that takes a property of
+ * that name out of an object keeps its weak match, another file does not. */
+TEST(pipeline_unpacked_names_keep_nested_script_functions) {
+#define NESTED(name) "  function " name "(a) {\n    return a;\n  }\n"
+#define USE_FORM "import { useForm } from '../form/use';\n"
+    static const char *const files[][2] = {
+        {"form/control.ts",
+         "export function createControl() {\n" NESTED("register") NESTED("watch") NESTED("reset")
+             NESTED("trigger") NESTED("getState") NESTED("submit") NESTED("other") NESTED("setAll")
+                 NESTED("setState") "  return { register };\n}\n"},
+        {"form/use.ts", "import { createControl } from './control';\n"
+                        "export function useForm<T>(): any {\n  return createControl();\n}\n"},
+        {"app/typed.ts", USE_FORM "export function typed() {\n  const { register } = useForm<{\n"
+                                  "    a: string;\n  }>();\n  register('a');\n}\n"},
+        {"app/variable.ts", USE_FORM "export function variable() {\n  const methods = useForm();\n"
+                                     "  const { watch = null } = methods;\n  watch('a');\n}\n"},
+        {"app/parameter.ts", USE_FORM "export const parameter = ({ reset }: any) => {\n"
+                                      "  useForm();\n  reset('a');\n};\n"},
+        {"app/member.ts", USE_FORM "let trigger: any;\nexport function member() {\n"
+                                   "  trigger('a');\n}\nexport function setup() {\n"
+                                   "  const methods = useForm();\n"
+                                   "  trigger = methods.trigger;\n}\n"},
+        {"app/renamed.ts", USE_FORM "let getState: any;\nexport function renamed() {\n"
+                                    "  const { getState: other } = useForm();\n"
+                                    "  getState = other;\n  getState('a');\n  other('a');\n}\n"},
+        {"app/array.ts", USE_FORM "export function array() {\n  const [map, {\n    setAll,\n"
+                                  "  }] = useForm();\n  setAll('a');\n}\n"},
+        {"app/state.ts", USE_FORM "import { useState } from 'react';\n"
+                                  "export function state() {\n  useForm();\n"
+                                  "  const [value, setState] = useState(0);\n"
+                                  "  setState('a');\n}\n"},
+        {"app/quoted.ts", USE_FORM "export function quoted() {\n"
+                                   "  const { 'watch': watch } = useForm();\n  watch('a');\n}\n"},
+        {"app/reference.ts", USE_FORM "export function reference() {\n"
+                                      "  const { reset } = useForm();\n"
+                                      "  return { onClick: reset };\n}\n"},
+        {"app/global.ts", USE_FORM "export function global() {\n  useForm();\n"
+                                   "  return { onClick: reset };\n}\n"},
+        /* Two scripts in one file, and the second takes out another name. */
+        {"app/twice.svelte", "<script context=\"module\">\n" USE_FORM
+                             "export function twice() {\n  const { register } = useForm();\n"
+                             "  register('a');\n}\n</script>\n<script>\n" USE_FORM
+                             "const { focus } = useForm();\n</script>\n<p>x</p>\n"},
+        {"app/callback.ts", USE_FORM "export function callback(submit: any) {\n  useForm();\n"
+                                     "  submit('a');\n}\n"},
+    };
+#undef NESTED
+#undef USE_FORM
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int calls;
+    } want[] = {
+        {".typed", ".register", 1}, {".variable", ".watch", 1},   {".parameter", ".reset", 1},
+        {".member", ".trigger", 1}, {".renamed", ".getState", 1}, {".renamed", ".other", 0},
+        {".array", ".setAll", 1},   {".state", ".setState", 0},   {".callback", ".submit", 0},
+        {".twice", ".register", 1}, {".quoted", ".watch", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_unpacked_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.ts", i);
+            snprintf(body, sizeof(body), "export function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/unpacked.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int calls = count_calls_with(s, project, want[i].caller, want[i].callee, NULL);
+            if (calls != want[i].calls) {
+                printf("  %d fillers: %s -> %s: %d\n", fillers, want[i].caller, want[i].callee,
+                       calls);
+            }
+            ASSERT_EQ(calls, want[i].calls);
+        }
+        ASSERT_EQ(named_edge_count(s, project, "USAGE", "reference", "reset"), 1);
+        ASSERT_EQ(named_edge_count(s, project, "USAGE", "global", "reset"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
     PASS();
 }
 
@@ -44653,6 +44901,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
+    RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
@@ -45266,6 +45516,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_related_steps_match_c);
     RUN_TEST(pipeline_repair_refusals_match_c);
     RUN_TEST(pipeline_changed_names_match_c);
+    RUN_TEST(pipeline_edge_writers_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

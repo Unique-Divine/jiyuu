@@ -971,6 +971,11 @@ class PoolTransport:
 
                 async def send():
                     nonlocal dispatched, event_id
+                    # Wait for Telegram before the journal records an attempt,
+                    # so being offline is a retry and never an unknown outcome.
+                    connection = getattr(self.client, "owner", None)
+                    if connection is not None:
+                        await connection.ready()
                     if not await still_connected(peer_connected):
                         return None, retry("broker_peer_gone")
                     refusal = self.journal.guard(action, now_ms(), reserve=True)

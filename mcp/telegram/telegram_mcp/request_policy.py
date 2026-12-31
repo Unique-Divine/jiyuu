@@ -51,6 +51,7 @@ from telethon import TelegramClient, errors, functions
 
 from telegram_mcp import call_history
 from telegram_mcp.call_history import record_failure
+from telegram_mcp.connection import ConnectionOwner, TelegramOffline
 
 CLIENT_FLOOD_SLEEP_THRESHOLD = 10
 RPC_NAMES = {
@@ -94,7 +95,41 @@ class PolicyTelegramClient(TelegramClient):
     Telethon reads ``self.flood_sleep_threshold`` in the task that awaits the
     request, so a context variable scopes the override to that task without
     affecting concurrent tool calls on the same client.
+
+    Once ``owner`` is set, every request on the main connection waits for that
+    owner. Media connections to other data centers are separate and go directly.
     """
+
+    owner: Optional[ConnectionOwner] = None
+
+    async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
+        def send(current):
+            return super(PolicyTelegramClient, self)._call(
+                current, request, ordered, flood_sleep_threshold
+            )
+
+        owner = self.owner
+        if owner is None or owner.acts_for_current_task() or self._is_media(sender):
+            return await send(sender)
+        # A download keeps the connection it started with, which may have been
+        # replaced since. The current one has the same login and data center.
+        return await owner.call(send, request)
+
+    def _is_media(self, sender) -> bool:
+        """Whether ``sender`` is a file connection to another data center."""
+        return any(sender is media for _, media in self._borrowed_senders.values())
+
+    async def _switch_dc(self, new_dc):
+        """Refuse to move the login to another data center.
+
+        Telethon would delete the saved key and reconnect from the caller's
+        task. A saved login already belongs to its own data center.
+        """
+        if self.owner is None:
+            return await super()._switch_dc(new_dc)
+        raise TelegramOffline(
+            f"Telegram asked this login to move to data center {new_dc}. Log in again."
+        )
 
     async def __call__(self, request, ordered=False, flood_sleep_threshold=None):
         history = call_history.current()
