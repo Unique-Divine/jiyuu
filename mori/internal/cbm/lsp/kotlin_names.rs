@@ -924,6 +924,22 @@ pub(crate) unsafe fn called_function(
                     }
             })
         });
+        if visible.len() > 1 && !(around.other)() {
+            // An extension of a class around the call is closer than one that fits every
+            // object.
+            let general = |&qn: &*const c_char| {
+                scope.has_row(qn, |row| {
+                    !row.extension_of.is_null() && fits_every_object(row)
+                })
+            };
+            let closer: Vec<_> =
+                visible.iter().copied().filter(|qn| !general(qn)).collect();
+            if let [only] = closer[..]
+                && scope.has_row(only, |row| !row.extension_of.is_null())
+            {
+                return only;
+            }
+        }
         match visible[..] {
             [only] => only,
             _ => ptr::null(),
@@ -950,6 +966,17 @@ pub(crate) unsafe fn is_function_like_class(
     }
 }
 
+/// Whether an extension is on a type parameter, which is stored as `?`, or on `Any`.
+///
+/// # Safety
+///
+/// The row has an extension receiver, which is a live C string.
+unsafe fn fits_every_object(row: &FunctionName) -> bool {
+    // SAFETY: The caller lends the row.
+    let written = unsafe { CStr::from_ptr(row.extension_of) }.to_bytes();
+    written == b"?" || receiver_leaf(written) == b"Any"
+}
+
 /// Whether one of these classes, or a parent of it, is the one that the row extends.
 unsafe fn extends_any(
     scope: &NameContext,
@@ -958,11 +985,8 @@ unsafe fn extends_any(
 ) -> bool {
     // SAFETY: The registry owns the row, and the classes are C strings or null.
     unsafe {
-        let written = CStr::from_ptr(row.extension_of).to_bytes();
-        let class = receiver_leaf(written);
-        // `?` is a type parameter, which fits every object.
-        written == b"?"
-            || class == b"Any"
+        let class = receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes());
+        fits_every_object(row)
             || classes.iter().filter(|qn| !qn.is_null()).any(|&qn| {
                 ancestors(scope.registry, CStr::from_ptr(qn))
                     .iter()
