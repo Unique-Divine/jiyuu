@@ -1261,7 +1261,8 @@ static cbm_resolution_t calls_registry_resolution(cbm_pipeline_ctx_t *ctx, const
          * the fallbacks below, so the route/HTTP classification still runs.
          * MUST match pass_parallel.c. */
         if (cbm_registry_name_guess_vetoed(ctx->registry, lang, &res) ||
-            cbm_registry_script_local_call_vetoed(ctx->registry, call, module_qn, &res)) {
+            cbm_registry_script_local_call_vetoed(ctx->registry, call, module_qn, &res) ||
+            cbm_registry_companion_guess_vetoed(lang, call, module_qn, &res)) {
             res = (cbm_resolution_t){0};
         }
     }

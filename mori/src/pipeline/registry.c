@@ -2452,6 +2452,23 @@ bool cbm_registry_script_local_call_vetoed(const cbm_registry_t *r, const CBMCal
            script_local_elsewhere(r, res->qualified_name, module_qn);
 }
 
+bool cbm_registry_companion_guess_vetoed(CBMLanguage lang, const CBMCall *call,
+                                         const char *module_qn, const cbm_resolution_t *res) {
+    static const char companion[] = ".Companion";
+    const size_t len = sizeof(companion) - 1;
+    if ((lang != CBM_LANG_KOTLIN && lang != CBM_LANG_GROOVY) || !res->qualified_name ||
+        !weak_short_name_strategy(res->strategy) || strchr(call->callee_name, '.')) {
+        return false;
+    }
+    const char *qn = res->qualified_name;
+    const char *dot = strrchr(qn, '.');
+    if (!dot || (size_t)(dot - qn) < len || strncmp(dot - len, companion, len) != 0) {
+        return false;
+    }
+    size_t module = module_qn ? strlen(module_qn) : 0;
+    return module == 0 || strncmp(qn, module_qn, module) != 0 || qn[module] != '.';
+}
+
 /* Several strategies take the first candidate that fits, or look at the first
  * 256. Files arrive in another order in a repair than in a full build. */
 void cbm_registry_sort_names(cbm_registry_t *r) {
