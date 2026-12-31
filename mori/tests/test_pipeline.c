@@ -32076,6 +32076,55 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* The calls in a constructor, an `init` block and an `else` branch reach the
+ * type of their receiver in another file. By name alone, load could be either.
+ * The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_constructor_calls) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Repo.kt", "app/Service.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "class Repo { fun load(): Int = 1\n fun open(): Int = 1\n fun read(): Int = 1 }\n"
+        "class Other { fun load(): Int = 2\n fun open(): Int = 2\n fun read(): Int = 2 }\n",
+        "package app\n"
+        "class Service {\n"
+        "    constructor(repo: Repo) { repo.load() }\n"
+        "}\n"
+        "class Started {\n"
+        "    init { Repo().open() }\n"
+        "}\n"
+        "fun pick(x: Boolean, a: Other, b: Repo): Int = if (x) a.load() else b.read()\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, "app.Service", ".Repo.load", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, "app.Service", ".Other.load", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, "app.Service", ".Repo.open", typed));
+        ASSERT_EQ(0, count_calls_with(s, project, "app.Service", ".Other.open", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, ".pick", ".Other.load", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".pick", ".Repo.read", typed));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
  * other.check, and println(1) is no call of the extension Any?.println. The
@@ -42712,6 +42761,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_type_classification);
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
+    RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
