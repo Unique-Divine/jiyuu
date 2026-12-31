@@ -18874,7 +18874,7 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
         {"app/twice.svelte", "<script context=\"module\">\n" USE_FORM
                              "export function twice() {\n  const { register } = useForm();\n"
                              "  register('a');\n}\n</script>\n<script>\n" USE_FORM
-                             "const { watch } = useForm();\n</script>\n<p>x</p>\n"},
+                             "const { focus } = useForm();\n</script>\n<p>x</p>\n"},
         {"app/callback.ts", USE_FORM "export function callback(submit: any) {\n  useForm();\n"
                                      "  submit('a');\n}\n"},
     };
