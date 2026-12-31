@@ -712,25 +712,33 @@ static bool cv_signature(const char *db_path, char *out, size_t n) {
 
 /* Rewrite `name` in `repo`, repair the incremental DB, index the same tree
  * from scratch, and compare. */
-static bool cv_edit_matches_full(const char *repo, const char *dbdir, const char *name,
-                                 const char *content, char *sig, size_t n) {
+static bool cv_edit_equals_full(const char *repo, const char *dbdir, const char *name,
+                                const char *content, char *sig, size_t n,
+                                cbm_incremental_route_t *route) {
     char inc_db[600];
     char full_db[600];
     snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
     snprintf(full_db, sizeof(full_db), "%s/full.db", dbdir);
     static char full_sig[8192];
     const cv_file_t file = {name, content};
-    cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    bool ok = cv_write(repo, &file) && cv_pipeline(repo, inc_db, &route);
-    if (route != CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR) {
-        fprintf(stderr, "  [incremental %s] route %d, not closure repair\n", name, (int)route);
-        ok = false;
-    }
+    bool ok = cv_write(repo, &file) && cv_pipeline(repo, inc_db, route);
     unlink(full_db);
     ok = ok && cv_pipeline(repo, full_db, NULL) && cv_signature(inc_db, sig, n) &&
          cv_signature(full_db, full_sig, sizeof(full_sig));
     if (ok && strcmp(sig, full_sig) != 0) {
         fprintf(stderr, "  [incremental %s] repaired:\n%s  full:\n%s", name, sig, full_sig);
+        ok = false;
+    }
+    return ok;
+}
+
+/* The same for an edit that a repair of the changed files must handle. */
+static bool cv_edit_matches_full(const char *repo, const char *dbdir, const char *name,
+                                 const char *content, char *sig, size_t n) {
+    cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
+    bool ok = cv_edit_equals_full(repo, dbdir, name, content, sig, n, &route);
+    if (route != CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR) {
+        fprintf(stderr, "  [incremental %s] route %d, not closure repair\n", name, (int)route);
         ok = false;
     }
     return ok;
@@ -784,7 +792,8 @@ TEST(cv_incremental_variant_partners) {
 
 /* The block of a Kotlin builder has the receiver that the builder declares, also when the
  * builder is in another file and the receiver in a third one that the caller does not
- * import. If only that receiver changes, an update corrects the callers. */
+ * import. If only that receiver changes, an update corrects the callers: it indexes in
+ * full, as for every changed parameter type. */
 TEST(cv_incremental_kotlin_builder_receiver) {
     char repo[300];
     char dbdir[300];
@@ -808,8 +817,8 @@ TEST(cv_incremental_kotlin_builder_receiver) {
     ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
     ASSERT_NOT_NULL(strstr(sig, ".member>cvinc.pets.Dog.Dog.speak\n"));
     ASSERT_NOT_NULL(strstr(sig, ".top>cvinc.pets.Dog.Dog.speak\n"));
-    ASSERT_TRUE(
-        cv_edit_matches_full(repo, dbdir, "kennel/Kennel.kt", KENNEL("Fox"), sig, sizeof(sig)));
+    ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "kennel/Kennel.kt", KENNEL("Fox"), sig,
+                                    sizeof(sig), NULL));
     ASSERT_NOT_NULL(strstr(sig, ".member>cvinc.wild.Fox.Fox.speak\n"));
     ASSERT_NOT_NULL(strstr(sig, ".top>cvinc.wild.Fox.Fox.speak\n"));
 #undef KENNEL
@@ -892,8 +901,8 @@ TEST(cv_incremental_kotlin_parent_of_same_name) {
         {CHILD("import lib.*\n", "Base"), ".run>cvinc.shapes.Base.Base.area\n"},
     };
     for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
-        ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "shapes/Child.kt", edits[i].content, sig,
-                                         sizeof(sig)));
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "shapes/Child.kt", edits[i].content, sig,
+                                        sizeof(sig), NULL));
         ASSERT_NOT_NULL(strstr(sig, edits[i].call));
     }
 #undef CHILD
