@@ -4,6 +4,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{mem, ptr};
 
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_unknown};
+use crate::kotlin_constructors::arena_list;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
 };
@@ -133,6 +134,26 @@ unsafe fn parameter_types(
     }
 }
 
+/// The names of the parameters, as [`parameter_types`] has their types.
+unsafe fn parameter_names(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    function: BorrowedNode<'_>,
+) -> *mut *const c_char {
+    let names: Vec<_> = child_kind(function, c"function_value_parameters")
+        .into_iter()
+        .flat_map(BorrowedNode::named_children)
+        .filter(|child| child.kind() == c"parameter")
+        .filter_map(|parameter| child_kind(parameter, c"simple_identifier"))
+        .map(|name| {
+            // SAFETY: The name belongs to the context's tree.
+            unsafe { cbm_kotlin_type_node_text(ctx, name.as_raw()) }.cast_const()
+        })
+        .collect();
+    // SAFETY: The caller lends the arena.
+    unsafe { arena_list(arena, &names) }
+}
+
 /// The smallest and the largest number of arguments that a function takes. The
 /// largest is -1 with a `vararg`, and the smallest is -1 if nothing is known.
 ///
@@ -187,14 +208,15 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_ast_signature(
     // SAFETY: The node borrows the live tree. All allocated type records and
     // arrays belong to the context's arena.
     unsafe {
+        let mut names = ptr::null_mut();
         let mut params = ptr::null_mut();
         let mut returns = ptr::null_mut();
         if !declaration.is_null() {
             let function = BorrowedNode::from_root(declaration);
             params = parameter_types(ctx, arena, function);
-            if function.kind() != c"secondary_constructor"
-                && let Some(node) = return_type_node(function)
-            {
+            if function.kind() == c"secondary_constructor" {
+                names = parameter_names(ctx, arena, function);
+            } else if let Some(node) = return_type_node(function) {
                 let ty = cbm_kotlin_parse_type_node(ctx, arena, node.as_raw());
                 if !cbm_type_is_unknown(ty) {
                     let bytes = 2 * mem::size_of::<Type>();
@@ -208,6 +230,6 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_ast_signature(
                 }
             }
         }
-        cbm_type_func(arena.cast(), ptr::null(), params, returns)
+        cbm_type_func(arena.cast(), names, params, returns)
     }
 }

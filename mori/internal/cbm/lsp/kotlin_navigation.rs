@@ -9,6 +9,7 @@ use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
 use crate::kotlin_call_dispatch::navigation_member;
+use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_cross_def::cross_field_qn;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
@@ -239,7 +240,12 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             if BorrowedNode::from_root(site).kind() == c"call_expression"
                 && is_class(ctx, class)
             {
-                emit(ctx, site, class, c"lsp_kt_constructor", 0.95);
+                let target = constructor_target(
+                    ctx,
+                    class,
+                    BorrowedNode::from_root(site),
+                );
+                emit(ctx, site, target, c"lsp_kt_constructor", 0.95);
                 return cbm_type_named(view.arena.cast(), class);
             }
 

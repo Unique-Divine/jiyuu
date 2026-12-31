@@ -8,6 +8,7 @@ use crate::kotlin_ast_signature::{
     argument_range, cbm_kotlin_ast_signature, child_kind,
 };
 use crate::kotlin_class_fields::class_fields;
+use crate::kotlin_constructors::register_source_primary;
 use crate::kotlin_declarations::{Declaration, name_child};
 use crate::kotlin_destructuring::cbm_kotlin_bind_destructuring;
 use crate::kotlin_dsl_receiver::cbm_kotlin_method_dsl_receiver;
@@ -163,6 +164,9 @@ impl DeclarationView {
                 }
             }
             cbm_kotlin_add_ast_type(ctx, &row);
+            if is_class && !row.interface {
+                register_source_primary(ctx, qualified, node);
+            }
 
             let Some(body) = child_kind(node, c"class_body")
                 .or_else(|| child_kind(node, c"enum_class_body"))

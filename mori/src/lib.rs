@@ -747,6 +747,10 @@ mod kotlin_for_statement;
 mod kotlin_lambda;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_constructors.rs"]
+mod kotlin_constructors;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_trailing_lambda.rs"]
 mod kotlin_trailing_lambda;
 

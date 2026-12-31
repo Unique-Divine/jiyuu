@@ -619,6 +619,55 @@ bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn) {
     return type && type->is_nested;
 }
 
+typedef struct {
+    CBMArena *arena;
+    CBMTypeRegistry *registry;
+    const CBMScope *scope;
+    const char *enclosing_class;
+    const char *source;
+    int source_len;
+} KotlinConstructorView;
+
+typedef struct {
+    const char *const *names;
+    const CBMType *const *types;
+    int min_args;
+    int max_args;
+} KotlinParameters;
+
+KotlinConstructorView cbm_kotlin_constructor_view(const KotlinLSPContext *ctx);
+KotlinConstructorView cbm_kotlin_constructor_view(const KotlinLSPContext *ctx) {
+    return (KotlinConstructorView){ctx->arena, (CBMTypeRegistry *)ctx->registry,
+                                   ctx->current_scope, ctx->enclosing_class_qn, ctx->source,
+                                   ctx->source_len};
+}
+
+/* A row without a known range, as a Java constructor, takes any number of arguments. */
+KotlinParameters cbm_kotlin_constructor_parameters(const CBMRegisteredFunc *row);
+KotlinParameters cbm_kotlin_constructor_parameters(const CBMRegisteredFunc *row) {
+    bool known = cbm_kotlin_knows_arguments(row);
+    KotlinParameters found = {.min_args = known ? row->min_args : 0,
+                              .max_args = known ? row->max_args : -1};
+    if (row->signature && row->signature->kind == CBM_TYPE_FUNC) {
+        found.names = row->signature->data.func.param_names;
+        found.types = row->signature->data.func.param_types;
+    }
+    return found;
+}
+
+void cbm_kotlin_add_constructor(CBMTypeRegistry *reg, const char *name, const char *qualified,
+                                const char *owner, const CBMType *signature, int min_args,
+                                int max_args);
+void cbm_kotlin_add_constructor(CBMTypeRegistry *reg, const char *name, const char *qualified,
+                                const char *owner, const CBMType *signature, int min_args,
+                                int max_args) {
+    CBMRegisteredFunc func = {.qualified_name = qualified, .short_name = name,
+                              .receiver_type = owner, .signature = signature, .min_params = -1,
+                              .min_args = min_args, .max_args = max_args,
+                              .flags = CBM_FUNC_FLAG_KOTLIN_ARGS};
+    cbm_registry_add_func(reg, func);
+}
+
 CBMKotlinFunctionName cbm_kotlin_registry_function(const CBMTypeRegistry *reg, int row) {
     return cbm_kotlin_function_name(&reg->funcs[row]);
 }
@@ -1296,6 +1345,8 @@ typedef struct {
     bool nested;
     int min_args;
     int max_args;
+    const char *primary;
+    const char *parameter_names;
 } KotlinCrossDefinition;
 
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index);
@@ -1311,6 +1362,8 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
         .nested = d->is_nested, .min_args = d->min_args,
         /* Only Kotlin files record the range. A Java method takes any number. */
         .max_args = d->lang == CBM_LANG_KOTLIN ? d->max_args : -1,
+        .primary = d->lang == CBM_LANG_KOTLIN ? d->field_defs : NULL,
+        .parameter_names = d->parameter_names,
     };
 }
 

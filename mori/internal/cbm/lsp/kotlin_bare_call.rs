@@ -5,6 +5,7 @@ use std::ptr;
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
+use crate::kotlin_constructors::{constructor_target, is_stored_constructor};
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
@@ -81,6 +82,9 @@ unsafe fn method(
         } else {
             cbm_kotlin_registered_func_qn(row)
         };
+        if !qn.is_null() && is_stored_constructor(qn, name) {
+            return (ptr::null(), ptr::null());
+        }
         (row, qn)
     }
 }
@@ -132,7 +136,7 @@ unsafe fn dispatch_receiver(
             return None;
         }
         let qn = cbm_kotlin_registered_func_qn(row);
-        if qn.is_null() {
+        if qn.is_null() || is_stored_constructor(qn, name) {
             return None;
         }
         cbm_kotlin_emit_bare_call(
@@ -294,7 +298,7 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             cbm_kotlin_emit_bare_call(
                 ctx,
                 site,
-                class,
+                constructor_target(ctx, class, BorrowedNode::from_root(site)),
                 ffi_output::c_str(c"lsp_kt_constructor"),
                 ptr::null(),
                 0.95,

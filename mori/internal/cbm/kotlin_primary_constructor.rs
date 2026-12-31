@@ -92,8 +92,24 @@ fn has_secondary_constructor(class: BorrowedNode<'_>) -> bool {
 }
 
 /// The parameters of the primary constructor in order, joined by `|`. Empty when it takes
-/// none, also for a class that names no constructor. Null for a class with only secondary
+/// none, also for a class that names no constructor. None for a class with only secondary
 /// constructors.
+pub(crate) fn primary_constructor(
+    class: BorrowedNode<'_>,
+    source: &[u8],
+) -> Option<Vec<u8>> {
+    let Some(constructor) = child_kind(class, c"primary_constructor") else {
+        return (!has_secondary_constructor(class)).then(Vec::new);
+    };
+    let entries: Vec<_> = constructor
+        .named_children()
+        .filter(|child| child.kind() == c"class_parameter")
+        .filter_map(|parameter| entry(class, parameter, source))
+        .collect();
+    Some(entries.join(&b'|'))
+}
+
+/// The same for the definition of the class. Null for none.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_kotlin_primary_constructor(
     arena: *mut Arena,
@@ -101,23 +117,15 @@ unsafe extern "C" fn mori_kotlin_primary_constructor(
     source: *const c_char,
     source_len: usize,
 ) -> *const c_char {
-    // SAFETY: The caller lends the live tree and its source.
-    let (class, source) = unsafe {
-        (
-            BorrowedNode::from_root(&class),
-            std::slice::from_raw_parts(source.cast::<u8>(), source_len),
+    // SAFETY: The caller lends the live tree and its source. The arena copies the text.
+    unsafe {
+        let source = std::slice::from_raw_parts(source.cast(), source_len);
+        primary_constructor(BorrowedNode::from_root(&class), source).map_or(
+            std::ptr::null(),
+            |text| {
+                cbm_arena_strndup(arena, text.as_ptr().cast(), text.len())
+                    .cast_const()
+            },
         )
-    };
-    let entries: Vec<_> = match child_kind(class, c"primary_constructor") {
-        Some(constructor) => constructor
-            .named_children()
-            .filter(|child| child.kind() == c"class_parameter")
-            .filter_map(|parameter| entry(class, parameter, source))
-            .collect(),
-        None if has_secondary_constructor(class) => return std::ptr::null(),
-        None => Vec::new(),
-    };
-    let text = entries.join(&b'|');
-    // SAFETY: The arena copies the text.
-    unsafe { cbm_arena_strndup(arena, text.as_ptr().cast(), text.len()) }
+    }
 }
