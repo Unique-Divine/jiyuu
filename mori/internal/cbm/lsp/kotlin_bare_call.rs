@@ -189,6 +189,9 @@ fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
         b"kotlin.lazyOf" => c"kotlin.Lazy",
         b"kotlin.runCatching" => c"kotlin.Result",
         b"kotlin.to" => c"kotlin.Pair",
+        b"kotlin.error" | b"kotlin.TODO" | b"kotlin.system.exitProcess" => {
+            c"kotlin.Nothing"
+        }
         _ => return None,
     })
 }

@@ -575,6 +575,34 @@ TEST(ktlsp_if_value_type) {
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun cast", "x.pup()", "test.Main.Dog.pup"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun fails", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun other", "y.speak()", "test.Main.Dog.speak"));
+    /* A block has the type of its last expression, and its own names hide others. */
+    const char *blocks = "class Dog { fun speak() {} }\n"
+                         "class Cat { fun speak() {} }\n"
+                         "fun fail(): Nothing = throw E()\n"
+                         "fun whens(n: Int) { val y = when { n > 1 -> { println(n)\n Dog() }\n"
+                         " else -> Dog() }\n y.speak() }\n"
+                         "fun ifs(n: Int) { val y = if (n > 1) { println(n)\n Dog() // last\n"
+                         " } else { Dog() }\n y.speak() }\n"
+                         "fun locals(n: Int, d: Cat) { val y = when (n) { 0 -> { val d = Dog()\n d }\n"
+                         " else -> Dog() }\n y.speak()\n d.speak() }\n"
+                         "fun errors(n: Int) { val y = when (n) { 0 -> Dog()\n"
+                         " else -> error(\"no\") }\n y.speak() }\n"
+                         "fun todos(n: Int) { val y = if (n > 1) Dog() else TODO()\n y.speak() }\n"
+                         "fun fails(n: Int) { val y = when (n) { 0 -> fail()\n else -> { println(n)\n"
+                         " return }\n 1 -> Dog() }\n y.speak() }\n"
+                         "fun braces(n: Int) { val y = when (n) { 0 -> { error(\"x\") }\n"
+                         " else -> Dog() // two\n }\n y.speak() }\n"
+                         "fun middle(n: Int) { val y = when (n) { 0 -> { if (n > 3) return; Dog() }\n"
+                         " else -> Dog() }\n y.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun braces", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun middle", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun whens", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun ifs", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun locals", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun locals", "d.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun errors", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun todos", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun fails", "y.speak()", "test.Main.Dog.speak"));
     /* Two types, or an unknown one: no branch may decide. */
     CBMFileResult *r = extract_kotlin(
         "class Dog { fun speak() {} }\n"
@@ -584,6 +612,14 @@ TEST(ktlsp_if_value_type) {
         "fun unknown(n: Int) { val y = when (n) { 0 -> Dog()\n else -> make() }\n y.speak() }\n"
         "fun nested(a: Boolean, n: Int) { val y = if (a) Dog() else when (n) { 0 -> Dog()\n"
         " else -> Cat() }\n y.speak() }\n"
+        "fun hidden(n: Int, d: Dog) { val y = when (n) { 0 -> { val d = Cat()\n d }\n"
+        " else -> Dog() }\n y.speak() }\n"
+        "fun leaves(n: Int) { val y = when (n) { 0 -> Dog()\n else -> { if (n > 3) return;"
+        " Cat() } }\n y.speak() }\n"
+        "class Own { fun error(s: String): Cat = Cat()\n"
+        " fun go(n: Int) { val y = when (n) { 0 -> Dog()\n else -> error(\"x\") }\n y.speak() } }\n"
+        "fun TODO(): Cat = Cat()\n"
+        "fun top(n: Int) { val y = when (n) { 0 -> Dog()\n else -> TODO() }\n y.speak() }\n"
         "fun tries() { val y = try { Dog() } catch (e: Exception) { Cat() }\n y.speak() }\n");
     ASSERT_NOT_NULL(r);
     for (int i = 0; i < r->resolved_calls.count; i++) {

@@ -1,6 +1,6 @@
 //! Infer Kotlin expression types and emit operator and reference occurrences.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::{Write, stderr};
 use std::ptr::null;
 
@@ -9,6 +9,7 @@ use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
 use crate::kotlin_call_dispatch::cbm_kotlin_eval_call_expression;
+use crate::kotlin_declarations::name_child;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_binary_operator_method,
     cbm_kotlin_callable_reference_has_ambiguous_parent,
@@ -18,8 +19,8 @@ use crate::kotlin_expression_nodes::{
     kotlin_resolve_function_name, kt_materialized_constructor_qn, kt_type_qn_of,
 };
 use crate::kotlin_type_node::{
-    KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
-    kotlin_resolve_class_name,
+    KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
+    cbm_kotlin_type_node_text, kotlin_resolve_class_name,
 };
 use crate::native_scope::{
     Scope, cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
@@ -46,9 +47,16 @@ struct ExpressionContext {
     it_type: Type,
     depth: *mut c_int,
     debug: bool,
+    scope_slot: *mut *mut c_void,
 }
 
 unsafe extern "C" {
+    fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
+    fn cbm_scope_bind(scope: *mut c_void, name: Name, ty: Type);
+    fn cbm_kotlin_walk_bind_property(
+        ctx: *mut KotlinContext,
+        property: &RawNode,
+    );
     fn cbm_type_is_unknown(ty: Type) -> bool;
     fn kotlin_lookup_property_type(
         ctx: *mut KotlinContext,
@@ -92,9 +100,9 @@ fn descendant<'tree>(
 }
 
 fn last_child(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
-    node.named_child_count()
-        .checked_sub(1)
-        .and_then(|index| node.named_child(index))
+    node.named_children()
+        .filter(|child| !child.kind().to_bytes().ends_with(b"comment"))
+        .last()
 }
 
 unsafe fn type_name<'a>(ty: Type) -> Option<&'a CStr> {
@@ -183,8 +191,63 @@ impl ExpressionContext {
                 return cbm_type_unknown();
             };
             common_type(
-                [then, otherwise].map(|branch| self.infer(ctx, Some(branch))),
+                [then, otherwise].map(|branch| self.branch_type(ctx, branch)),
             )
+        }
+    }
+
+    /// A branch that is a block has the type of its last expression. That
+    /// expression can use names from the block, and they hide the same names
+    /// outside.
+    unsafe fn branch_type(
+        &self,
+        ctx: *mut KotlinContext,
+        block: BorrowedNode<'_>,
+    ) -> Type {
+        let is_block = |node: BorrowedNode<'_>| {
+            matches!(
+                node.kind().to_bytes(),
+                b"block" | b"control_structure_body" | b"statements"
+            )
+        };
+        if !is_block(block) {
+            // SAFETY: The branch borrows the live context's tree.
+            return unsafe { self.infer(ctx, Some(block)) };
+        }
+        let Some(value) = last_child(block) else {
+            // SAFETY: The unknown type is static.
+            return unsafe { cbm_type_unknown() };
+        };
+        if is_block(value) {
+            // SAFETY: The statements borrow the same live tree.
+            return unsafe { self.branch_type(ctx, value) };
+        }
+        // SAFETY: The slot is the live context's current scope. It gets its
+        // old value back before the borrowed tree and arena end.
+        unsafe {
+            let outer = *self.scope_slot;
+            let scope = cbm_scope_push(self.arena, outer);
+            *self.scope_slot = scope;
+            for statement in block.named_children() {
+                match statement.kind().to_bytes() {
+                    b"property_declaration" => {
+                        cbm_kotlin_walk_bind_property(ctx, statement.as_raw());
+                    }
+                    b"function_declaration" => {
+                        if let Some(name) = name_child(statement) {
+                            cbm_scope_bind(
+                                scope,
+                                cbm_kotlin_type_node_text(ctx, name.as_raw()),
+                                cbm_type_unknown(),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let ty = cbm_kotlin_eval_expression_type(ctx, value.as_raw());
+            *self.scope_slot = outer;
+            ty
         }
     }
 
@@ -319,7 +382,12 @@ impl ExpressionContext {
                             (0..node.named_child_count())
                                 .filter_map(|i| node.named_child(i))
                                 .filter(|child| child.kind() == c"when_entry")
-                                .map(|entry| self.infer(ctx, last_child(entry))),
+                                .map(|entry| {
+                                    last_child(entry).map_or_else(
+                                        || cbm_type_unknown(),
+                                        |branch| self.branch_type(ctx, branch),
+                                    )
+                                }),
                         );
                     }
                     if node.named_child_count() == 1 {
