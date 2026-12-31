@@ -1074,6 +1074,24 @@ pub(crate) unsafe fn needs_no_other_receiver(
     }
 }
 
+/// Whether the project has this function, but none with this name takes the arguments.
+///
+/// # Safety
+///
+/// The context is live and the function is a C string.
+pub(crate) unsafe fn cannot_take(
+    ctx: *mut KotlinContext,
+    function: *const c_char,
+    arguments: Option<c_int>,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let scope = cbm_kotlin_name_context(ctx);
+        scope.has_row(function, |row| row.takes(None))
+            && !scope.has_row(function, |row| row.takes(arguments))
+    }
+}
+
 /// Whether a library function with this name can take this many arguments.
 /// The registry does not know the parameters of library functions, so the ones
 /// with a fixed number are listed here.

@@ -34364,8 +34364,9 @@ TEST(pipeline_kotlin_constructor_calls) {
 /* If no method takes the arguments of a call, the lookup by name must not bring one back.
  * The padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_rejected_target_stays_out) {
-    enum { FILES = 2, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"app/Json.kt", "app/Use.kt"};
+    enum { FILES = 4, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Json.kt", "app/Use.kt", "app/Own.kt",
+                                          "app/Calls.kt"};
     const char *contents[FILES + PADDING] = {
         "package app\n"
         "class Json {\n"
@@ -34385,7 +34386,20 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
         "fun far(): Any = Store.put(\"a\", 1)\n"
         "fun one(json: Json): Any = json.decode(\"a\")\n"
         "fun madeOne(): Any = Json().decode(\"a\")\n"
-        "fun farRight(): Any = Store.put(\"a\")\n"};
+        "fun farRight(): Any = Store.put(\"a\")\n",
+        "package app\n"
+        "fun own(a: Int, b: Int = 0): Int = a\n"
+        "fun all(vararg n: Int): Int = 1\n"
+        "fun block(a: Int, then: () -> Unit): Int = a\n"
+        "fun sameFile(): Int = own(1, 2, 3)\n"
+        "fun sameFileRight(): Int = own(1, 2)\n",
+        "package app\n"
+        "fun tooMany(): Int = own(1, 2, 3)\n"
+        "fun tooFew(): Int = own()\n"
+        "fun inApply(): Any = outside.Buffer().apply { own(1, 2, 3) }\n"
+        "fun withDefault(): Int = own(1)\n"
+        "fun variable(): Int = all(1, 2, 3)\n"
+        "fun trailing(): Int = block(1) { }\n"};
     static const struct {
         const char *caller, *callee;
         int edges;
@@ -34394,7 +34408,11 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
                  {".made", ".Json.decode", 0},       {".far", ".Store.put", 0},
                  {".Json.right", ".Json.decode", 1}, {".nearRight", ".Store.put", 1},
                  {".one", ".Json.decode", 1},        {".madeOne", ".Json.decode", 1},
-                 {".farRight", ".Store.put", 1}};
+                 {".farRight", ".Store.put", 1},     {".sameFile", ".Own.own", 0},
+                 {".sameFileRight", ".Own.own", 1},  {".tooMany", ".Own.own", 0},
+                 {".tooFew", ".Own.own", 0},         {".inApply", ".Own.own", 0},
+                 {".withDefault", ".Own.own", 1},    {".variable", ".Own.all", 1},
+                 {".trailing", ".Own.block", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

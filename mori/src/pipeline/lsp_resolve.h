@@ -1497,6 +1497,7 @@ static inline bool cbm_pipeline_kotlin_guess_rejected(CBMLanguage lang,
     if (lang != CBM_LANG_KOTLIN || !guess_qn || !guess_qn[0]) {
         return false;
     }
+    const cbm_gbuf_node_t *guess = cbm_gbuf_find_by_qn(gbuf, guess_qn);
     for (int i = 0; i < calls->count; i++) {
         const CBMResolvedCall *row = &calls->items[i];
         if (!cbm_pipeline_lsp_rejected(row) || !row->callee_qn ||
@@ -1506,6 +1507,11 @@ static inline bool cbm_pipeline_kotlin_guess_rejected(CBMLanguage lang,
         const cbm_gbuf_node_t *node =
             cbm_pipeline_lsp_target_node_policy(gbuf, project_name, row->callee_qn, true, false);
         if (node && strcmp(node->qualified_name, guess_qn) == 0) {
+            return true;
+        }
+        /* The function `app.show` is the node `app.T.show` in the file T.kt. */
+        if (guess &&
+            cbm_pipeline_node_in_callee_package(guess, row->callee_qn, cbm_pipeline_get_nsmap())) {
             return true;
         }
     }
