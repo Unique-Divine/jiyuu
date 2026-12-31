@@ -14820,6 +14820,323 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
 }
 #endif /* _WIN32 */
 
+/* Records each callback, so that two implementations can be compared. */
+struct cbm_stage_write {
+    char calls[256];
+    int begin, refresh, commit, rebuild;
+    bool open, written, cancelled, replaced;
+    int finalized;
+};
+
+static void stage_trace(cbm_stage_write_t *run, const char *call) {
+    size_t used = strlen(run->calls);
+    snprintf(run->calls + used, sizeof(run->calls) - used, "%s;", call);
+}
+
+#define STAGE_STATUS_OP(name, field)                  \
+    static int trace_##name(cbm_stage_write_t *run) { \
+        stage_trace(run, #name);                      \
+        return run->field;                            \
+    }
+#define STAGE_NOTE_OP(name)                            \
+    static void trace_##name(cbm_stage_write_t *run) { \
+        stage_trace(run, #name);                       \
+    }
+STAGE_STATUS_OP(rebuild, rebuild)
+STAGE_STATUS_OP(begin, begin)
+STAGE_STATUS_OP(refresh, refresh)
+STAGE_STATUS_OP(commit, commit)
+STAGE_STATUS_OP(finalize, finalized)
+STAGE_NOTE_OP(rollback)
+STAGE_NOTE_OP(unavailable)
+STAGE_NOTE_OP(close)
+STAGE_NOTE_OP(discard)
+
+static void trace_failed(cbm_stage_write_t *run, const char *phase) {
+    stage_trace(run, "failed");
+    stage_trace(run, phase);
+}
+
+static bool trace_open(cbm_stage_write_t *run) {
+    stage_trace(run, "open");
+    return run->open;
+}
+
+static bool trace_cancelled(cbm_stage_write_t *run) {
+    return run->cancelled;
+}
+
+static bool trace_write(cbm_stage_write_t *run) {
+    return run->written;
+}
+
+static bool trace_write_fts(cbm_stage_write_t *run, bool full_build) {
+    (void)full_build;
+    return run->written;
+}
+
+static void trace_mark(cbm_stage_write_t *run, const char *block) {
+    (void)run;
+    (void)block;
+}
+
+static bool trace_replace(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows, int count) {
+    for (int i = 0; i < count; i++) {
+        char row[96];
+        snprintf(row, sizeof(row), "%s:%d:%s:%s:%s", rows[i].rel_path, rows[i].line, rows[i].syntax,
+                 rows[i].raw, rows[i].reason);
+        stage_trace(run, row);
+    }
+    return run->replaced;
+}
+
+TEST(pipeline_stage_fts_steps_match_c) {
+    static const cbm_stage_fts_ops_t ops = {
+        .rebuild = trace_rebuild,
+        .begin = trace_begin,
+        .refresh = trace_refresh,
+        .commit = trace_commit,
+        .rollback = trace_rollback,
+        .unavailable = trace_unavailable,
+        .failed = trace_failed,
+    };
+    static const int statuses[] = {CBM_STORE_OK, CBM_STORE_ERR, CBM_STORE_NOT_FOUND,
+                                   CBM_STORE_CANCELLED};
+    /* Each digit in base 4 picks the status of one step. */
+    for (int i = 0; i < 256; i++) {
+        for (int full = 0; full < 2; full++) {
+            cbm_stage_write_t rust = {.begin = statuses[i & 3],
+                                      .refresh = statuses[(i >> 2) & 3],
+                                      .commit = statuses[(i >> 4) & 3],
+                                      .rebuild = statuses[(i >> 6) & 3]};
+            cbm_stage_write_t c = rust;
+            ASSERT_EQ(cbm_rust_stage_write_fts(&rust, &ops, full),
+                      cbm_pipeline_test_stage_write_fts_c(&c, &ops, full));
+            ASSERT_STR_EQ(rust.calls, c.calls);
+        }
+    }
+    cbm_stage_write_t failed = {.refresh = CBM_STORE_ERR};
+    ASSERT_EQ(cbm_rust_stage_write_fts(&failed, &ops, false), CBM_STORE_ERR);
+    ASSERT_STR_EQ(failed.calls, "begin;refresh;failed;refresh;rollback;");
+    cbm_stage_write_t cancelled = {.refresh = CBM_STORE_CANCELLED};
+    ASSERT_EQ(cbm_rust_stage_write_fts(&cancelled, &ops, false), CBM_STORE_CANCELLED);
+    ASSERT_STR_EQ(cancelled.calls, "begin;refresh;rollback;");
+    PASS();
+}
+
+TEST(pipeline_stage_doc_link_rows_match_c) {
+    static const cbm_doc_link_row_t rows[] = {
+        {.rel_path = "a.go", .line = 3, .syntax = "go", .raw = "b.T", .reason = "missing"},
+        {.rel_path = "b.go", .line = 7, .syntax = "go", .raw = "c.U", .reason = "external"},
+    };
+    for (int count = 0; count <= 2; count++) {
+        for (int bits = 0; bits < 4; bits++) {
+            cbm_stage_write_t rust = {.replaced = (bits & 1) != 0};
+            cbm_stage_write_t c = rust;
+            const cbm_doc_link_row_t *lent = count > 0 ? rows : NULL;
+            bool layer_failed = (bits & 2) != 0;
+            ASSERT_EQ(
+                cbm_rust_stage_write_doc_links(&rust, lent, count, layer_failed, trace_replace),
+                cbm_pipeline_test_stage_write_doc_links_c(&c, lent, count, layer_failed,
+                                                          trace_replace));
+            ASSERT_STR_EQ(rust.calls, c.calls);
+            ASSERT_EQ(strstr(rust.calls, ":0::doc-link layer failed:error;") != NULL, layer_failed);
+        }
+    }
+    PASS();
+}
+
+TEST(pipeline_stage_publish_outcomes_match_c) {
+    static const cbm_stage_publish_ops_t ops = {
+        .open = trace_open,
+        .write =
+            {
+                .hashes = trace_write,
+                .surfaces = trace_write,
+                .doc_candidates = trace_write,
+                .format = trace_write,
+                .coverage = trace_write,
+                .doc_links = trace_write,
+                .fts = trace_write_fts,
+                .advance = trace_write,
+                .integrity = trace_write,
+                .seal = trace_write,
+                .mark = trace_mark,
+            },
+        .close = trace_close,
+        .cancelled = trace_cancelled,
+        .finalize = trace_finalize,
+        .discard = trace_discard,
+    };
+    for (int bits = 0; bits < 16; bits++) {
+        cbm_stage_write_t rust = {.open = (bits & 1) != 0,
+                                  .written = (bits & 2) != 0,
+                                  .cancelled = (bits & 4) != 0,
+                                  .finalized = (bits & 8) ? CBM_PIPELINE_PERSIST_FAILED : 0};
+        cbm_stage_write_t c = rust;
+        ASSERT_EQ(cbm_rust_stage_publish(&rust, &ops, false, false, true,
+                                         CBM_PIPELINE_ABORT_PRESERVE_DB,
+                                         CBM_PIPELINE_PERSIST_FAILED),
+                  cbm_pipeline_test_stage_publish_c(&c, &ops, c.written));
+        ASSERT_STR_EQ(rust.calls, c.calls);
+        /* Finalization owns the stage, so nothing discards it twice. */
+        ASSERT_NEQ(strstr(rust.calls, "finalize;") != NULL, strstr(rust.calls, "discard;") != NULL);
+    }
+    PASS();
+}
+
+enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
+
+static int compare_names(const void *a, const void *b) {
+    return strcmp(a, b);
+}
+
+/* List a directory as "name=contents;", with "/" for a directory and the size
+ * for anything longer than a marker. */
+static bool list_replacement_files(const char *dir_path, char *out, size_t out_size) {
+    char names[32][64];
+    int count = 0;
+    cbm_dir_t *dir = cbm_opendir(dir_path);
+    if (!dir) {
+        return false;
+    }
+    cbm_dirent_t *entry;
+    while ((entry = cbm_readdir(dir)) != NULL && count < 32) {
+        snprintf(names[count++], sizeof(names[0]), "%s", entry->name);
+    }
+    cbm_closedir(dir);
+    qsort(names, (size_t)count, sizeof(names[0]), compare_names);
+    size_t used = 0;
+    out[0] = '\0';
+    for (int i = 0; i < count; i++) {
+        char path[512];
+        char contents[32] = "/";
+        snprintf(path, sizeof(path), "%s/%s", dir_path, names[i]);
+        cbm_path_info_t info;
+        if (cbm_path_info_utf8(path, &info) != CBM_PATH_INFO_OK) {
+            return false;
+        }
+        if (info.is_symlink) {
+            snprintf(contents, sizeof(contents), "@");
+        } else if (info.is_regular) {
+            snprintf(contents, sizeof(contents), "%lld", (long long)info.size);
+            FILE *file = info.size < 24 ? cbm_fopen(path, "rb") : NULL;
+            if (file) {
+                size_t got = fread(contents, 1, sizeof(contents) - 1, file);
+                contents[got] = '\0';
+                (void)fclose(file);
+            }
+        }
+        int n = snprintf(out + used, out_size - used, "%s=%s;", names[i], contents);
+        if (n < 0 || (size_t)n >= out_size - used) {
+            return false;
+        }
+        used += (size_t)n;
+    }
+    return true;
+}
+
+/* A database that cannot be read moves aside with its sidecars, and comes back
+ * whole when publication fails. Both implementations start from the same files
+ * and must leave the same files after each step. */
+TEST(pipeline_replacement_files_match_c) {
+    /* A name ending in "/" is a directory that holds a file, which neither
+     * link() nor the sidecar cleanup can move or remove. */
+    static const struct {
+        const char *files[REPLACEMENT_FILES];
+        bool readable;
+        bool reoccupied;   /* something takes the database path before rollback */
+        const char *moved; /* the backup when the live database is quarantined */
+    } cases[] = {
+        {{NULL}, false, false, NULL},
+        {{"g.db"}, false, false, "g.db.corrupt"},
+        {{"g.db"}, false, true, "g.db.corrupt"},
+        {{"g.db", "g.db-wal", "g.db-shm", "g.db-journal"}, false, false, "g.db.corrupt"},
+        {{"g.db", "g.db.corrupt", "g.db.corrupt.1-wal", "g.db.corrupt.2-shm"},
+         false,
+         false,
+         "g.db.corrupt.3"},
+        {{"g.db", "g.db-wal/"}, false, false, NULL},
+        {{"g.db", "g.db-wal", "g.db-shm/"}, false, false, NULL},
+        {{"g.db/"}, false, false, NULL},
+        {{"g.db-wal", "g.db-shm"}, false, false, NULL},
+        {{"g.db-wal/"}, false, false, NULL},
+        {{NULL}, true, false, NULL},
+        {{"g.db-journal/"}, true, false, NULL},
+        {{"g.db.corrupt"}, true, false, NULL},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s/cbm_replacement_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    int moved = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (int live = 0; live < 2; live++) {
+            char listing[2][2][REPLACEMENT_LISTING];
+            char backup[2][64];
+            bool ready[2];
+            bool restored[2];
+            bool quarantined[2];
+            bool pending[2];
+            for (int c = 0; c < 2; c++) {
+                char dir[320];
+                char db_path[400];
+                snprintf(dir, sizeof(dir), "%s/%zu-%d-%d", tmp, i, live, c);
+                snprintf(db_path, sizeof(db_path), "%s/g.db", dir);
+                ASSERT_EQ(th_mkdir_p(dir), 0);
+                if (cases[i].readable) {
+                    cbm_store_t *store = cbm_store_open_path(db_path);
+                    ASSERT_NOT_NULL(store);
+                    cbm_store_close(store);
+                }
+                for (int f = 0; f < REPLACEMENT_FILES && cases[i].files[f]; f++) {
+                    const char *name = cases[i].files[f];
+                    char path[512];
+                    snprintf(path, sizeof(path), "%s/%s%s", dir, name,
+                             name[strlen(name) - 1] == '/' ? "held" : "");
+                    if (name[strlen(name) - 1] == '/') {
+                        char held[512];
+                        snprintf(held, sizeof(held), "%s/%s", dir, name);
+                        ASSERT_EQ(th_mkdir_p(held), 0);
+                    }
+                    ASSERT_EQ(th_write_file(path, name), 0);
+                }
+
+                cbm_replacement_prepare_t prepared;
+                memset(&prepared, 0x7f, sizeof(prepared));
+                ready[c] = c ? cbm_pipeline_test_replacement_prepare_c(db_path, &prepared, live)
+                             : cbm_rust_replacement_prepare(db_path, &prepared, live);
+                ASSERT_TRUE(list_replacement_files(dir, listing[c][0], REPLACEMENT_LISTING));
+                quarantined[c] = prepared.quarantined;
+                const char *slash = strrchr(prepared.backup_path, '/');
+                snprintf(backup[c], sizeof(backup[c]), "%s", slash ? slash + 1 : "");
+                if (cases[i].reoccupied) {
+                    ASSERT_EQ(th_write_file(db_path, "newer"), 0);
+                }
+                restored[c] = c ? cbm_pipeline_test_replacement_rollback_c(db_path, &prepared)
+                                : cbm_rust_replacement_rollback(db_path, &prepared);
+                pending[c] = prepared.quarantined;
+                ASSERT_TRUE(list_replacement_files(dir, listing[c][1], REPLACEMENT_LISTING));
+            }
+            ASSERT_EQ(ready[0], ready[1]);
+            ASSERT_EQ(quarantined[0], quarantined[1]);
+            ASSERT_STR_EQ(backup[0], backup[1]);
+            ASSERT_STR_EQ(listing[0][0], listing[1][0]);
+            ASSERT_EQ(restored[0], restored[1]);
+            ASSERT_EQ(pending[0], pending[1]);
+            ASSERT_STR_EQ(listing[0][1], listing[1][1]);
+
+            const char *expected = live && cases[i].moved ? cases[i].moved : "";
+            ASSERT_STR_EQ(backup[0], expected);
+            ASSERT_EQ(quarantined[0], expected[0] != '\0');
+            ASSERT_EQ(restored[0], !(quarantined[0] && cases[i].reoccupied));
+            moved += quarantined[0];
+        }
+    }
+    th_rmtree(tmp);
+    ASSERT_EQ(moved, 4);
+    PASS();
+}
+
 /* A fully validated staged graph must be able to recover from a definitely
  * non-SQLite destination without deleting evidence or overwriting an earlier
  * quarantine. The replacement happens only after the corrupt bytes are moved. */
@@ -17325,6 +17642,64 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     /* (2) The intended hint case binds the owner it names, never FileStore. */
     ASSERT_EQ(count_calls_with(s, project, ".Keep", ".Store.Put", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".Keep", ".FileStore.Put", NULL), 0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+TEST(pipeline_csharp_constructor_needs_visible_type) {
+    /* #1811: the resolver does not read global usings of other files, so it can
+     * only guess `Discount` in Cart.cs by its short name. The guess must not
+     * beat the name match with a private class of a test. `Vendor.Ui` is not in
+     * the project, so its Widget must not become the project's at a high
+     * confidence. */
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_ctor_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    write_temp_file(tmp, "src/Cart.cs",
+                    "namespace Shop.Orders;\n"
+                    "public class Cart { public void Total() { new Discount(1); } }\n");
+    write_temp_file(tmp, "src/Discount.cs",
+                    "namespace Shop.Rules;\n"
+                    "public class Discount { public Discount(int n) {} }\n");
+    write_temp_file(tmp, "src/GlobalUsings.cs", "global using Shop.Rules;\n");
+    write_temp_file(tmp, "src/Uses.cs",
+                    "using Vendor.Ui;\nnamespace Alone;\n"
+                    "public class Uses { public void Vendor() { new Widget(1); } }\n");
+    write_temp_file(tmp, "src/Widget.cs",
+                    "namespace Shop.Internal;\n"
+                    "public class Widget { public Widget(int n) {} }\n");
+    write_temp_file(tmp, "test/CartTests.cs",
+                    "namespace Shop.Tests;\n"
+                    "public class CartTests {\n"
+                    "    class Discount { public Discount(int n) {} }\n"
+                    "    public void Checks() { new Discount(2); }\n}\n");
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[64];
+        snprintf(name, sizeof(name), "pad/p%d.py", i);
+        snprintf(body, sizeof(body), "def pad%d():\n    return %d\n", i, i);
+        write_temp_file(tmp, name, body);
+    }
+
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/cs_ctor.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *project = cbm_pipeline_project_name(p);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+
+    ASSERT_EQ(count_calls_with(s, project, ".Total", ".src.Discount.Discount.Discount", NULL), 1);
+    ASSERT_EQ(count_calls_with(s, project, ".Total", ".CartTests.Discount.Discount", NULL), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".Checks", ".CartTests.Discount.Discount", "cs_ctor"),
+              1);
+    ASSERT_EQ(count_calls_with(s, project, ".Vendor", ".Widget.Widget", "cs_ctor"), 0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
@@ -41450,6 +41825,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file_parallel);
@@ -42032,6 +42408,10 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_stage_fts_steps_match_c);
+    RUN_TEST(pipeline_stage_doc_link_rows_match_c);
+    RUN_TEST(pipeline_stage_publish_outcomes_match_c);
+    RUN_TEST(pipeline_replacement_files_match_c);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
 #endif
