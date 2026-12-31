@@ -1768,6 +1768,9 @@ mod index_route;
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/path_names.rs"]
+mod path_names;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/purge_folders.rs"]
 mod purge_folders;
 #[cfg(any(feature = "native-engine-abi", test))]

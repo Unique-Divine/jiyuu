@@ -15942,6 +15942,101 @@ TEST(pipeline_changed_names_match_c) {
 }
 
 /* Every file changed alone, and with a dependent, in Rust and in C. */
+TEST(pipeline_path_names_match_c) {
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s", th_mktempdir("cbm-path-names"));
+    ASSERT_EQ(
+        th_write_file(TH_PATH(repo, "package.json"), "{\"name\":\"shop\",\"main\":\"web/pay.ts\"}"),
+        0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "web/package.json"),
+                            "{\"name\":\"@shop/web\",\"files\":[\"cart.ts\"]}"),
+              0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "bad/package.json"), "{\"name\":\"x\", cart.ts"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "bad/no/package.json"), "{\"name\":7}"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "mod/go.mod"), "module shop\n"), 0);
+    static const char *const paths[] = {
+        "a.py",          "app/__init__.py",  "app/new/a.b.py",  "lib/x/__init__.py",
+        "web/cart.ts",   "web/new/cart.ts",  "web/index.tsx",   "web/pay.ts",
+        "bad/cart.ts",   "bad/no/cart.js",   "bad/no/index.js", "index.js",
+        ".rc.js",        "web/.js",          "mod/a.go",        "mod/sub/a.go",
+        "root.go",       "crate/src/lib.rs", "crate/mod.rs",    "crate/lib.py",
+        "docs/new/a.md", "docs/data.json",   "tool.zig",        "Makefile",
+        "deep/a/b/c.sh", "web/style.css",    "app/a.py",        "native/pick.c"};
+    enum { PATHS = sizeof(paths) / sizeof(paths[0]) };
+    static const char *const known[] = {"app/a.py", "web/cart.ts", "deep/a/x.sh", "webs/pay.ts",
+                                        "docs"};
+    enum { KNOWN = sizeof(known) / sizeof(known[0]) };
+    cbm_file_info_t files[KNOWN] = {0};
+    cbm_file_hash_t stored[KNOWN] = {0};
+    for (int i = 0; i < KNOWN; i++) {
+        files[i].rel_path = (char *)known[i];
+        stored[i].rel_path = known[i];
+    }
+    cbm_path_alias_t entries[] = {
+        {.alias_prefix = "~cart", .target_prefix = "web/new/cart"},
+        {.alias_prefix = "~web", .target_prefix = "web/"},
+        {.alias_prefix = "~deep", .target_prefix = "web/index/more"},
+        {.alias_prefix = "@/", .target_prefix = "web/", .has_wildcard = true},
+        {.alias_prefix = "~none"},
+        {.alias_prefix = "", .target_prefix = "web/"},
+    };
+    cbm_path_alias_map_t map = {.entries = entries, .count = sizeof(entries) / sizeof(entries[0])};
+    cbm_path_alias_scope_t scopes[] = {{.map = NULL}, {.map = &map}};
+    cbm_path_alias_collection_t aliases = {.scopes = scopes, .count = 2};
+    static const char *const surfaces[] = {
+        NULL,
+        "",
+        "{\"py\":{\"events\":[{\"n\":\"fee\"},{\"n\":\"\"},{\"n\":7},3,{\"m\":\"x\"}]}}",
+        "{\"py\":{\"events\":{\"n\":\"fee\"}}}",
+        "{\"py\":",
+        "[]"};
+    cbm_pipeline_t *pipeline = cbm_pipeline_new(repo, NULL, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(pipeline);
+    static const char *const wanted[] = {"new_file_language", "crate_root_changed",
+                                         "module_root_changed"};
+    int reasons[3] = {0};
+    int kinds[17] = {0};
+    int packages = 0;
+    int shortcuts = 0;
+    for (int i = 0; i < PATHS; i++) {
+        for (int variant = 0; variant < 8; variant++) {
+            bool deleted = variant & 1;
+            int count = variant & 2 ? KNOWN : 0;
+            char out[2][CBM_SZ_2K];
+            const char *reason[2];
+            for (int rust = 0; rust < 2; rust++) {
+                /* The other generation has no file, so a mix-up of both shows. */
+                reason[rust] = cbm_pipeline_test_path_names(
+                    rust, pipeline, paths[i], deleted, files, deleted ? count : 0, stored,
+                    deleted ? 0 : count, variant & 4 ? &aliases : NULL,
+                    surfaces[(i + variant) % (int)(sizeof(surfaces) / sizeof(surfaces[0]))],
+                    out[rust], sizeof(out[rust]));
+            }
+            ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
+            ASSERT_STR_EQ(out[0], out[1]);
+            for (int r = 0; r < 3; r++) {
+                reasons[r] += reason[0] && strcmp(reason[0], wanted[r]) == 0;
+            }
+            for (const char *line = out[0]; line && *line; line = strchr(line, '\n') + 1) {
+                kinds[atoi(line)]++;
+            }
+            packages += strstr(out[0], "2 @shop/web\n") != NULL;
+            shortcuts += strstr(out[0], "2 ~cart\n") != NULL;
+        }
+    }
+    cbm_pipeline_free(pipeline);
+    th_rmtree(repo);
+    for (int r = 0; r < 3; r++) {
+        ASSERT_GT(reasons[r], 0);
+    }
+    for (int kind = 1; kind <= 16; kind *= 2) {
+        ASSERT_GT(kinds[kind], 0);
+    }
+    ASSERT_GT(packages, 0);
+    ASSERT_GT(shortcuts, 0);
+    PASS();
+}
+
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
         "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
@@ -44795,6 +44890,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_repair_refusals_match_c);
     RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_edge_writers_match_c);
+    RUN_TEST(pipeline_path_names_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
