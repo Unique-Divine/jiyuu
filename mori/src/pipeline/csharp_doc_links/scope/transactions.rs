@@ -205,3 +205,78 @@ impl Transaction {
         undo.mark_count = 0;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_hash_table::{cbm_ht_create, cbm_ht_free};
+
+    unsafe extern "C" fn same_key(
+        _: *mut c_void,
+        name: *const c_char,
+    ) -> *const c_char {
+        name
+    }
+
+    unsafe extern "C" fn no_allocation(_: *mut c_void, _: usize) -> *mut c_void {
+        ptr::null_mut()
+    }
+
+    unsafe extern "C" fn no_release(_: *mut c_void) {}
+
+    #[test]
+    fn rollback_removes_only_marks_from_its_own_scope() {
+        let mut marks: [Mark; 4] = std::array::from_fn(|_| Mark {
+            table: ptr::null_mut(),
+            key: ptr::null(),
+        });
+        let mut undo = Undo {
+            namespaces: 0,
+            flags: ptr::null_mut(),
+            flag_count: 0,
+            flag_capacity: 0,
+            marks: marks.as_mut_ptr(),
+            mark_count: 0,
+            mark_capacity: marks.len() as c_int,
+        };
+        let (mut rows, mut count, mut capacity) = (ptr::null_mut(), 0, 0);
+        // SAFETY: Every table, key, and undo row outlives the transaction.
+        unsafe {
+            let product = cbm_ht_create(8);
+            let test = cbm_ht_create(8);
+            let table = NamespaceTable::for_test(
+                &mut rows,
+                &mut count,
+                &mut capacity,
+                no_allocation,
+            );
+            let transaction = Transaction {
+                index: ptr::null_mut(),
+                table: &table,
+                undo: &mut undo,
+                quarantine: product,
+                test_quarantine: test,
+                allocate: no_allocation,
+                release: no_release,
+                duplicate: same_key,
+            };
+            let held =
+                |table, name: &CStr| !cbm_ht_get(table, name.as_ptr()).is_null();
+
+            transaction.begin();
+            transaction.quarantine(c"Earlier".as_ptr(), false).unwrap();
+            transaction.begin();
+            transaction.quarantine(c"Earlier".as_ptr(), false).unwrap();
+            transaction.quarantine(c"Product".as_ptr(), false).unwrap();
+            transaction.quarantine(c"Test".as_ptr(), true).unwrap();
+            assert!(held(product, c"Product") && held(test, c"Test"));
+            transaction.rollback();
+
+            assert!(held(product, c"Earlier"));
+            assert!(!held(product, c"Product"));
+            assert!(!held(test, c"Test"));
+            cbm_ht_free(product);
+            cbm_ht_free(test);
+        }
+    }
+}

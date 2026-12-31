@@ -12,6 +12,32 @@ use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
+const MEMORY_OTHER: c_int = 0;
+
+unsafe extern "C" {
+    fn cbm_mem_class_add_external(class: c_int, bytes: usize);
+    fn cbm_mem_class_remove_external(class: c_int, bytes: usize);
+}
+
+/// Counts a build's scratch rows in Mori's `other` memory class.
+struct ScratchCharge(usize);
+
+impl ScratchCharge {
+    fn new<T>(rows: &Vec<T>) -> Self {
+        let bytes = rows.capacity() * size_of::<T>();
+        // SAFETY: Dropping this value removes the same number of bytes.
+        unsafe { cbm_mem_class_add_external(MEMORY_OTHER, bytes) };
+        Self(bytes)
+    }
+}
+
+impl Drop for ScratchCharge {
+    fn drop(&mut self) {
+        // SAFETY: `new` added these bytes to the same class.
+        unsafe { cbm_mem_class_remove_external(MEMORY_OTHER, self.0) };
+    }
+}
+
 const MAX_SEGMENTS: usize = 16;
 const MAX_PARAMS: usize = 24;
 const NAME_CAPACITY: usize = 513;

@@ -339,6 +339,9 @@ typedef struct {
      * the declaration is `partial`. They tell types with one full name apart. */
     uint8_t type_param_count;
     bool is_partial;
+    /* C# types with parents only: the `using` lines that the type sees, separated by
+     * '|'. "Alias=Target" is an alias, and a '+' marks a line inside a namespace. */
+    const char *usings;
 } CBMDefinition;
 
 /* extra_props key of a generated member, one the compiler writes and the
@@ -347,6 +350,12 @@ typedef struct {
  * such a definition by qualified name only, so no short-name guess can land on
  * it (pipeline.h cbm_def_props_generated). */
 #define CBM_PROP_GENERATED "generated"
+
+/* extra_props key of a Rust method whose type implements one generic trait
+ * several times in this file, as in `From<A>` and `From<B>`. The methods share
+ * a qualified name and thus a node, so a call to it may mean another one. The
+ * value is the trait as written. */
+#define CBM_PROP_SEVERAL_IMPLS "several_impls"
 
 /* Argument captured from a call expression */
 typedef struct {

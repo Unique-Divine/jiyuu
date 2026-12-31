@@ -30,8 +30,8 @@ unsafe extern "C" {
     fn cbm_cs_set_ast_fields(
         rows: *mut LocalTypes,
         class: Name,
-        fields: *const Name,
-        types: *const Type,
+        fields: *mut Name,
+        types: *mut Type,
     );
 }
 
