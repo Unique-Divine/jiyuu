@@ -44,7 +44,7 @@ unsafe extern "C" {
     fn cbm_cs_type_is_interface(row: *const RegisteredType) -> bool;
     fn cs_namespace_push(ctx: *mut CSharpContext, namespace: Name);
     fn cs_namespace_pop(ctx: *mut CSharpContext);
-    fn cbm_cs_add_using_scoped(
+    pub(crate) fn cbm_cs_add_using_scoped(
         ctx: *mut CSharpContext,
         kind: c_int,
         local: Name,
@@ -83,7 +83,7 @@ fn body_declaration(kind: &[u8]) -> bool {
 pub(crate) fn copy_into_arena<T: Copy>(
     arena: *mut Arena,
     values: &[T],
-) -> Option<*const T> {
+) -> Option<*mut T> {
     let bytes = mem::size_of_val(values);
     // SAFETY: The caller lends a live arena. The initialized array is lent back to C.
     unsafe {

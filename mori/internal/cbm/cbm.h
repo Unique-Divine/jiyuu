@@ -339,6 +339,9 @@ typedef struct {
      * the declaration is `partial`. They tell types with one full name apart. */
     uint8_t type_param_count;
     bool is_partial;
+    /* C# types with parents only: the `using` lines that the type sees, separated by
+     * '|'. "Alias=Target" is an alias, and a '+' marks a line inside a namespace. */
+    const char *usings;
 } CBMDefinition;
 
 /* extra_props key of a generated member, one the compiler writes and the
