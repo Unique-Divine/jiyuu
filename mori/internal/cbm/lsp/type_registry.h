@@ -74,6 +74,9 @@ typedef struct {
     // so this is the only way to bind a short name through `using` directives and
     // enclosing namespaces (#2120). NULL for nested types and unknown namespaces.
     const char *namespace_qn;
+    // Tell project types with one full name apart. Zero for library types.
+    uint8_t type_param_count;
+    bool is_partial;
 } CBMRegisteredType;
 
 // Hash-table bucket entry. Chains collisions via next-index list for overload sets.

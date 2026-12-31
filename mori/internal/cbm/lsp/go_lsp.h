@@ -37,6 +37,8 @@ typedef struct {
     const char **signature_param_types; // borrowed ordered parameter type texts; "?" means unknown
     int signature_param_count;          // number of positional entries above
     bool is_interface;
+    uint8_t type_param_count;   // C# types only, as in CBMDefinition
+    bool is_partial;            // C# types only, as in CBMDefinition
     CBMLanguage lang;           // language of the file that defined this — used by Tier 2 per-language registry build to filter all_defs
     const char* namespace_name; // declared namespace/package for source-root-independent JVM filtering
     /* Rust-only raw trait spelling.  The Rust registry canonicalizes this

@@ -8077,7 +8077,7 @@ TEST(pipeline_closure_surface_partition_targets_order) {
     /* Current surface version, with non-Python metadata accepted by the
      * real namespace validator. Only a few definition fields are needed. */
     char head[48];
-    snprintf(head, sizeof(head), "{\"v\":4,\"lang\":%d,\"py\":null,", CBM_LANG_TYPESCRIPT);
+    snprintf(head, sizeof(head), "{\"v\":5,\"lang\":%d,\"py\":null,", CBM_LANG_TYPESCRIPT);
     snprintf(keep, sizeof(keep), "%s\"lsp\":[{\"sn\":\"Keep\"}]}", head);
     snprintf(changed_defs, sizeof(changed_defs),
              "%s\"lsp\":[{\"sn\":\"Keep\"},{\"sn\":\"ChangedRemoved\"}]}", head);
@@ -17477,6 +17477,89 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     /* (2) The intended hint case binds the owner it names, never FileStore. */
     ASSERT_EQ(count_calls_with(s, project, ".Keep", ".Store.Put", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".Keep", ".FileStore.Put", NULL), 0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+TEST(pipeline_csharp_types_with_one_full_name) {
+    /* #1946: `Box` and `Box<T>` share a full name, and so do the copies of a
+     * helper in several projects. A call goes to the type with its number of
+     * type arguments, in the project of the caller. The wrong one comes first by
+     * name. A caller in a project without a copy cannot tell the copies apart. */
+    static const char *const files[][2] = {
+        {"src/Box.A.cs",
+         "namespace Shop.Core;\n"
+         "public class Box<T> { public Box(int n) {} public int Go() { return 1; }\n"
+         "    public int OnlyMany() { return 1; } }\n"},
+        {"src/Box.cs", "namespace Shop.Core;\n"
+                       "public class Box { public Box(int n) {} public int Go() { return 2; } }\n"},
+        {"src/UseBox.cs", "namespace Shop.Core;\n"
+                          "public class UseBox {\n"
+                          "    public void Plain() { var a = new Box(1); a.Go(); }\n"
+                          "    public void Many() { var a = new Box<int>(1); a.Go(); }\n"
+                          "    public void Param(Box<string> b) { b.Go(); }\n"
+                          "    public void Lacks(Box b) { b.OnlyMany(); }\n}\n"},
+        {"test/P1/Sink.cs",
+         "namespace Shop.Support;\n"
+         "public class Sink { public Sink(int n) {} public int Put() { return 1; } }\n"},
+        {"test/P2/Sink.cs",
+         "namespace Shop.Support;\n"
+         "public class Sink { public Sink(int n) {} public int Put() { return 2; } }\n"},
+        {"test/P2/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P2;\n"
+                                 "public class SinkTests { public void OwnCopy() { "
+                                 "var s = new Sink(1); s.Put(); } }\n"},
+        {"test/P3/SinkTests.cs",
+         "using Shop.Support;\nnamespace Shop.P3;\n"
+         "public class SinkTests { public void NoCopy() { new Sink(1); } }\n"},
+        {"lib/a/Policy.cs", "namespace Shop.Rules;\n"
+                            "public partial class Policy { public Policy(int n) {} }\n"},
+        {"lib/b/Policy.Run.cs", "namespace Shop.Rules;\n"
+                                "public partial class Policy { public int Run() { return 1; } }\n"},
+        {"lib/c/UsePolicy.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
+                               "public class UsePolicy { public void Parts() { "
+                               "var p = new Policy(1); p.Run(); } }\n"},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_twins_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/cs_twins.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *project = cbm_pipeline_project_name(p);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+
+    static const char *const right[][3] = {
+        {".Plain", ".src.Box.Box.Box", "cs_ctor"},
+        {".Plain", ".src.Box.Box.Go", "cs_method_typed"},
+        {".Many", ".src.Box.A.Box.Box", "cs_ctor"},
+        {".Many", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Param", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".OwnCopy", ".P2.Sink.Sink.Sink", "cs_ctor"},
+        {".OwnCopy", ".P2.Sink.Sink.Put", "cs_method_typed"},
+        {".Parts", ".lib.a.Policy.Policy.Policy", "cs_ctor"},
+        {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_typed"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
+        if (count_calls_with(s, project, right[i][0], right[i][1], right[i][2]) != 1) {
+            printf("  %s -> %s: no %s edge\n", right[i][0], right[i][1], right[i][2]);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"cs_ctor\""), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".Lacks", "", "cs_method_typed\""), 0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
@@ -37392,7 +37475,7 @@ TEST(pipeline_python_namespace_change_admission) {
     }
     int body = -9, signature = -9, alias = -9, order = -9;
     int empty = -9, literal = -9, unknown = -9, deletion = -9, transition = -9;
-    const char *non_python = "{\"v\":4,\"lang\":0,\"lsp\":[],\"reg\":[],\"py\":null}";
+    const char *non_python = "{\"v\":5,\"lang\":0,\"lsp\":[],\"reg\":[],\"py\":null}";
     if (complete) {
         body = cbm_lsp_surface_python_change(json[0], json[1]);
         signature = cbm_lsp_surface_python_change(json[0], json[2]);
@@ -37523,24 +37606,24 @@ TEST(pipeline_python_namespace_codec_rejects_non_authoritative_rows) {
      * it re-extracts in full. */
     const char *bad[] = {
         "{\"v\":1,\"lsp\":[]}",
-        "{\"v\":4,\"lang\":1,\"lsp\":[]}",
-        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":null}",
-        "{\"v\":4,\"lang\":1.0,\"lsp\":[],\"py\":null}",
-        "{\"v\":4,\"v\":4,\"lang\":0,\"lsp\":[],\"py\":null}",
-        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":5,\"lang\":1,\"lsp\":[]}",
+        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":null}",
+        "{\"v\":5,\"lang\":1.0,\"lsp\":[],\"py\":null}",
+        "{\"v\":5,\"v\":5,\"lang\":0,\"lsp\":[],\"py\":null}",
+        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":3,\"failure\":2,\"events\":[]}}",
-        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":1,\"lang\":1,"
+        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":1,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":[]}}",
-        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":99,\"lang\":1,"
+        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":99,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":[]}}",
-        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\\u0000suffix\",\"status\":2,"
         "\"failure\":0,\"events\":[]}}",
-        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":["
         "{\"k\":999,\"d\":0,\"s\":0,\"r\":0,\"f\":0,\"l\":0,"
         "\"n\":null,\"m\":null,\"i\":null,\"a\":[]}]}}",
-        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":["
         "{\"k\":8,\"d\":0,\"s\":1,\"r\":0,\"f\":0,\"l\":4294967296,"
         "\"n\":null,\"m\":null,\"i\":null,\"a\":[]}]}}",
@@ -37560,7 +37643,7 @@ TEST(pipeline_python_namespace_codec_rejects_non_authoritative_rows) {
         cbm_arena_destroy(&arena);
     }
     const char *unknown =
-        "{\"v\":4,\"lang\":1,\"lsp\":[],\"reg\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":5,\"lang\":1,\"lsp\":[],\"reg\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":["
         "{\"k\":7,\"d\":0,\"s\":0,\"r\":7,\"f\":0,\"l\":0,"
         "\"n\":null,\"m\":null,\"i\":null,\"a\":[]}]}}";
@@ -37588,7 +37671,7 @@ TEST(pipeline_lsp_surface_large_object_array_decode) {
     const size_t capacity = (size_t)count * 192 + 64;
     char *json = malloc(capacity);
     ASSERT_NOT_NULL(json);
-    size_t used = (size_t)snprintf(json, capacity, "{\"v\":4,\"lang\":0,\"py\":null,\"lsp\":[");
+    size_t used = (size_t)snprintf(json, capacity, "{\"v\":5,\"lang\":0,\"py\":null,\"lsp\":[");
     for (int i = 0; i < count; i++) {
         int n = snprintf(json + used, capacity - used,
                          "%s{\"qn\":\"pkg.f%d\",\"sn\":\"f%d\",\"lb\":\"Function\","
@@ -37681,7 +37764,7 @@ TEST(pipeline_lsp_surface_persisted_and_body_edit_invariant) {
             /* The row is the versioned codec envelope (codec version 4) with
              * the def present. */
             snprintf(json_probe, sizeof(json_probe), "%.20s", row_a->defs_json);
-            ASSERT_TRUE(strstr(row_a->defs_json, "\"v\":4") != NULL);
+            ASSERT_TRUE(strstr(row_a->defs_json, "\"v\":5") != NULL);
             ASSERT_TRUE(strstr(row_a->defs_json, "surface_probe") != NULL);
         } else if (round == 1) {
             ASSERT_STR_EQ(row_a->surface_sha, sha_baseline);
@@ -41660,6 +41743,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file);

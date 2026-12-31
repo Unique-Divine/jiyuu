@@ -9,7 +9,6 @@ use crate::csharp_body_bindings::{
 use crate::csharp_expression_types::{cbm_cs_expression_view, cbm_cs_node_text};
 use crate::csharp_type_names::{
     CSharpContext, Name, cbm_cs_normalize_name, cbm_cs_resolve_type_name,
-    cbm_cs_strip_generic_args,
 };
 use crate::go_eval::native::Type;
 use crate::java_statement::cbm_scope_push;
@@ -197,11 +196,7 @@ impl FileBodies {
                 continue;
             }
             unsafe {
-                let bare = cbm_cs_strip_generic_args(self.arena, raw);
-                let qualified = cbm_cs_resolve_type_name(
-                    self.ctx,
-                    if bare.is_null() { raw } else { bare },
-                );
+                let qualified = cbm_cs_resolve_type_name(self.ctx, raw);
                 if qualified.is_null() {
                     continue;
                 }
