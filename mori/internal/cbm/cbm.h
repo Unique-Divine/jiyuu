@@ -299,7 +299,7 @@ typedef struct {
     /* Kotlin only: how other files can reach the declaration, and how many
      * arguments a function takes. max_args is -1 with a `vararg`. */
     bool is_private;
-    bool is_nested; /* directly in the body of a class or object */
+    bool is_nested; /* not at the top level of the file */
     int16_t min_args;
     int16_t max_args;
     const char *call_selector;

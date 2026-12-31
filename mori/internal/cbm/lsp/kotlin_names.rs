@@ -567,7 +567,7 @@ pub(crate) unsafe fn own_extension(
                     == receiver_leaf(receiver.to_bytes())
                 && row.takes(Some(arguments))
         };
-        let named = |qn| scope.named(name, qn, &fits);
+        let named = |qn| scope.named(name, qn, fits);
         if let Some(qn) = scope.imported_name(ctx, name, Kind::Function) {
             return named(qn).map_or(ptr::null(), |row| row.function);
         }

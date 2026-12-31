@@ -604,8 +604,7 @@ CBMKotlinFunctionName cbm_kotlin_function_name(const CBMRegisteredFunc *row) {
 bool cbm_kotlin_function_takes(const CBMRegisteredFunc *row, int arguments);
 bool cbm_kotlin_function_takes(const CBMRegisteredFunc *row, int arguments) {
     return !(row->flags & CBM_FUNC_FLAG_KOTLIN_ARGS) ||
-           (arguments >= row->min_params &&
-            (row->max_params < 0 || arguments <= row->max_params));
+           (arguments >= row->min_args && (row->max_args < 0 || arguments <= row->max_args));
 }
 
 bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn);
@@ -1324,7 +1323,8 @@ void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition
                                const CBMType *signature) {
     CBMRegisteredFunc func = {.qualified_name = def->qualified, .short_name = def->name,
                               .receiver_type = def->receiver, .signature = signature,
-                              .min_params = def->min_args, .max_params = def->max_args,
+                              .min_params = -1, .min_args = def->min_args,
+                              .max_args = def->max_args,
                               .flags = CBM_FUNC_FLAG_KOTLIN_ARGS,
                               .extension_of = def->extension_of, .is_nested = def->nested};
     cbm_registry_add_func(reg, func);

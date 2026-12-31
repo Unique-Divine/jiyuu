@@ -4126,7 +4126,9 @@ static int find_jvm_modifiers(TSNode node, CBMLanguage lang, TSNode *out, int ma
 static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition *def) {
     TSNode parent = ts_node_parent(node);
     const char *kind = ts_node_is_null(parent) ? "" : ts_node_type(parent);
-    def->is_nested = strcmp(kind, "class_body") == 0 || strcmp(kind, "enum_class_body") == 0;
+    /* An object with functions can parse as an expression with a lambda, so
+     * this asks for the top level and not for a class body. */
+    def->is_nested = strcmp(kind, "source_file") != 0 && strcmp(kind, "ERROR") != 0;
     TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
     if (ts_node_is_null(modifiers)) {
         return;

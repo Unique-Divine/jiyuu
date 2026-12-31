@@ -8077,7 +8077,7 @@ TEST(pipeline_closure_surface_partition_targets_order) {
     /* Current surface version, with non-Python metadata accepted by the
      * real namespace validator. Only a few definition fields are needed. */
     char head[48];
-    snprintf(head, sizeof(head), "{\"v\":5,\"lang\":%d,\"py\":null,", CBM_LANG_TYPESCRIPT);
+    snprintf(head, sizeof(head), "{\"v\":4,\"lang\":%d,\"py\":null,", CBM_LANG_TYPESCRIPT);
     snprintf(keep, sizeof(keep), "%s\"lsp\":[{\"sn\":\"Keep\"}]}", head);
     snprintf(changed_defs, sizeof(changed_defs),
              "%s\"lsp\":[{\"sn\":\"Keep\"},{\"sn\":\"ChangedRemoved\"}]}", head);
@@ -31465,7 +31465,8 @@ TEST(pipeline_kotlin_default_package) {
         "fun reported() { error(1, 2, 3, 4) }\n"
         "fun tripled() { Triple(1, 2, 3) }\n"
         "fun listed() { listOf(1) }\n"
-        "fun mapped() { mapOf(1 to 2) }\n",
+        "fun mapped() { mapOf(1 to 2) }\n"
+        "fun demanded() { requireNotNull(1) }\n",
         "package other\nfun check(ok: Boolean) {}\n",
         "import kotlin.comparisons.maxOf\n"
         "fun imported(a: Int, b: Int): Int = maxOf(a, b)\n",
@@ -31488,7 +31489,8 @@ TEST(pipeline_kotlin_default_package) {
         "class Box { class Triple(val a: Int, val b: Int, val c: Int) }\n"
         "object Lists {\n"
         "    fun listOf(a: Int) {}\n"
-        "}\n",
+        "}\n"
+        "object Needs { fun requireNotNull(a: Int) {} }\n",
         "fun mapOf(a: Any) {}\n",
         "package gate\n"
         "object Gate {\n"
@@ -31537,6 +31539,7 @@ TEST(pipeline_kotlin_default_package) {
          * more than their bare name in another file. */
         ASSERT_FALSE(cross_file_call_exists(s, project, "tripled", "Triple"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "listed", "listOf"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "demanded", "requireNotNull"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "mapped", "mapOf"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "passed", "check"));
         /* An explicit import comes before the default package. */
@@ -31547,6 +31550,48 @@ TEST(pipeline_kotlin_default_package) {
         cbm_pipeline_free(p);
         teardown_lang_repo();
     }
+    PASS();
+}
+
+/* An index from before the Kotlin fields existed is read again in full. */
+TEST(pipeline_kotlin_old_surface_rebuilds) {
+    const char *files[] = {"Prices.kt", "Main.kt"};
+    const char *contents[] = {"private fun check(ok: Boolean) {}\n"
+                              "fun total(a: Int, b: Int = 0): Int = a\n",
+                              "fun use() {}\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw,
+                           "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
+                           "'\"v\":5', '\"v\":4'), '\"pv\":true,', '') "
+                           "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(raw), 1);
+    sqlite3_close(raw);
+    write_temp_file(g_lang_tmpdir, "Main.kt", "fun use() { check(true); total(1) }\n");
+
+    p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "full");
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_TRUE(cross_file_call_exists(s, project, "use", "total"));
+    ASSERT_FALSE(cross_file_call_exists(s, project, "use", "check"));
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
     PASS();
 }
 
@@ -37506,7 +37551,7 @@ TEST(pipeline_python_namespace_change_admission) {
     }
     int body = -9, signature = -9, alias = -9, order = -9;
     int empty = -9, literal = -9, unknown = -9, deletion = -9, transition = -9;
-    const char *non_python = "{\"v\":5,\"lang\":0,\"lsp\":[],\"reg\":[],\"py\":null}";
+    const char *non_python = "{\"v\":4,\"lang\":0,\"lsp\":[],\"reg\":[],\"py\":null}";
     if (complete) {
         body = cbm_lsp_surface_python_change(json[0], json[1]);
         signature = cbm_lsp_surface_python_change(json[0], json[2]);
@@ -37637,24 +37682,24 @@ TEST(pipeline_python_namespace_codec_rejects_non_authoritative_rows) {
      * it re-extracts in full. */
     const char *bad[] = {
         "{\"v\":1,\"lsp\":[]}",
-        "{\"v\":5,\"lang\":1,\"lsp\":[]}",
-        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":null}",
-        "{\"v\":5,\"lang\":1.0,\"lsp\":[],\"py\":null}",
-        "{\"v\":5,\"v\":5,\"lang\":0,\"lsp\":[],\"py\":null}",
-        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":4,\"lang\":1,\"lsp\":[]}",
+        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":null}",
+        "{\"v\":4,\"lang\":1.0,\"lsp\":[],\"py\":null}",
+        "{\"v\":4,\"v\":4,\"lang\":0,\"lsp\":[],\"py\":null}",
+        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":3,\"failure\":2,\"events\":[]}}",
-        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":1,\"lang\":1,"
+        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":1,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":[]}}",
-        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":99,\"lang\":1,"
+        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":99,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":[]}}",
-        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\\u0000suffix\",\"status\":2,"
         "\"failure\":0,\"events\":[]}}",
-        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":["
         "{\"k\":999,\"d\":0,\"s\":0,\"r\":0,\"f\":0,\"l\":0,"
         "\"n\":null,\"m\":null,\"i\":null,\"a\":[]}]}}",
-        "{\"v\":5,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":4,\"lang\":1,\"lsp\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":["
         "{\"k\":8,\"d\":0,\"s\":1,\"r\":0,\"f\":0,\"l\":4294967296,"
         "\"n\":null,\"m\":null,\"i\":null,\"a\":[]}]}}",
@@ -37674,7 +37719,7 @@ TEST(pipeline_python_namespace_codec_rejects_non_authoritative_rows) {
         cbm_arena_destroy(&arena);
     }
     const char *unknown =
-        "{\"v\":5,\"lang\":1,\"lsp\":[],\"reg\":[],\"py\":{\"v\":2,\"lang\":1,"
+        "{\"v\":4,\"lang\":1,\"lsp\":[],\"reg\":[],\"py\":{\"v\":2,\"lang\":1,"
         "\"module\":\"p.m\",\"path\":\"m.py\",\"status\":2,\"failure\":0,\"events\":["
         "{\"k\":7,\"d\":0,\"s\":0,\"r\":7,\"f\":0,\"l\":0,"
         "\"n\":null,\"m\":null,\"i\":null,\"a\":[]}]}}";
@@ -37702,7 +37747,7 @@ TEST(pipeline_lsp_surface_large_object_array_decode) {
     const size_t capacity = (size_t)count * 192 + 64;
     char *json = malloc(capacity);
     ASSERT_NOT_NULL(json);
-    size_t used = (size_t)snprintf(json, capacity, "{\"v\":5,\"lang\":0,\"py\":null,\"lsp\":[");
+    size_t used = (size_t)snprintf(json, capacity, "{\"v\":4,\"lang\":0,\"py\":null,\"lsp\":[");
     for (int i = 0; i < count; i++) {
         int n = snprintf(json + used, capacity - used,
                          "%s{\"qn\":\"pkg.f%d\",\"sn\":\"f%d\",\"lb\":\"Function\","
@@ -37795,7 +37840,7 @@ TEST(pipeline_lsp_surface_persisted_and_body_edit_invariant) {
             /* The row is the versioned codec envelope (codec version 4) with
              * the def present. */
             snprintf(json_probe, sizeof(json_probe), "%.20s", row_a->defs_json);
-            ASSERT_TRUE(strstr(row_a->defs_json, "\"v\":5") != NULL);
+            ASSERT_TRUE(strstr(row_a->defs_json, "\"v\":4") != NULL);
             ASSERT_TRUE(strstr(row_a->defs_json, "surface_probe") != NULL);
         } else if (round == 1) {
             ASSERT_STR_EQ(row_a->surface_sha, sha_baseline);
@@ -41946,6 +41991,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_default_package);
+    RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
     RUN_TEST(pipeline_bom_stripping);
