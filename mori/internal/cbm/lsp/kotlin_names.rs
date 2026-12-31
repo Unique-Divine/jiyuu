@@ -628,7 +628,14 @@ unsafe extern "C" fn cbm_kotlin_resolve_class_name(
                 .filter(|&qn| scope.is_default_class(CStr::from_ptr(qn), name))
                 .unwrap_or(imported);
         }
-        if let Some(qn) = short {
+        // The only class of this name can be nested in one that the file does not see.
+        // Then a function from a star import is what the name means.
+        if let Some(qn) = short.filter(|&qn| {
+            !cbm_kotlin_type_is_nested(scope.registry, qn)
+                || scope
+                    .wildcard_or_default(name, Kind::Function, None)
+                    .is_null()
+        }) {
             return qn;
         }
         if scope.has_package() {

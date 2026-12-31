@@ -32508,9 +32508,10 @@ TEST(pipeline_kotlin_same_class_in_packages) {
  * imported by name comes before one from a star import. The padding files make
  * the second run a parallel one. */
 TEST(pipeline_kotlin_star_imports) {
-    enum { FILES = 6, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"shapes/Shapes.kt", "shapes/Other.kt", "tools/Tools.kt",
-                                          "use/Stars.kt", "use/Named.kt", "use/External.kt"};
+    enum { FILES = 7, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "shapes/Shapes.kt", "shapes/Other.kt", "tools/Tools.kt",      "use/Stars.kt",
+        "use/Named.kt",     "use/External.kt", "shapes/BaseReader.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.shapes\nclass Box { fun open(): Int = 1 }\n",
         "package app.shapes\nclass Crate { fun open(): Int = 2\n fun hit(): Int = 2 }\n"
@@ -32519,10 +32520,12 @@ TEST(pipeline_kotlin_star_imports) {
         "class Suite : Lid<List<String>> {\n"
         "    object Wrench : Lid<List<String>> { override fun open(): Int = 4 }\n"
         "}\n"
-        "interface Lid<T> { fun open(): Int }\n",
+        "interface Lid<T> { fun open(): Int }\n"
+        "interface Reader { fun <T> read(d: List<T>): Int }\n",
         "package app.tools\nclass Hammer { fun hit(): Int = 1\n fun onlyOne(): Int = 1 }\n"
         "class Box { fun open(): Int = 3 }\n"
-        "fun show(a: Int): Int = 1\nfun println(a: Any?, b: Int) {}\nfun Wrench(a: Int): Box = Box()\n",
+        "fun show(a: Int): Int = 1\nfun println(a: Any?, b: Int) {}\nfun Wrench(a: Int): Box = "
+        "Box()\n",
         "package app.use\nimport kotlin.math.*\nimport app.shapes.*\n"
         "fun stars(b: Box) { b.open() }\nfun guess(x: Lost) { x.onlyOne() }\n",
         "package app.use\nimport app.shapes.*\nimport app.tools.*\nimport app.tools.Box\n"
@@ -32532,7 +32535,13 @@ TEST(pipeline_kotlin_star_imports) {
         "fun factory() { Wrench(1).open() }\n"
         "fun count() { println(\"x\") }\n",
         "package app.use\nimport app.tools.*\nimport app.shapes.*\nimport org.lib.show\n"
-        "fun external() { show(1) }\n"};
+        "fun external() { show(1) }\n"
+        "class Own : BaseReader()\n"
+        "fun exact(l: List<Int>) { val x = Own()\n x.read(l) }\n"
+        "fun longer(l: List<Int>) { val x = Own()\n x.read(l, 1) }\n",
+        "package app.shapes\n"
+        "abstract class BaseReader : Reader {\n"
+        "    open fun <T> read(d: List<T>, old: T? = null): Int = 1\n}\n"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -32562,6 +32571,9 @@ TEST(pipeline_kotlin_star_imports) {
         ASSERT_EQ(1, count_calls_with(s, project, ".factory", "Tools.Box.open", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".count", "println", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".external", "show", strong));
+        /* A method that needs no default value comes first, even from a parent class. */
+        ASSERT_EQ(1, count_calls_with(s, project, ".exact", "Other.Reader.read", strong));
+        ASSERT_EQ(1, count_calls_with(s, project, ".longer", "BaseReader.read", strong));
         /* A guess by name keeps its confidence. The sequential pass has an import map of its
          * own, in which a star import makes other targets less likely. */
         ASSERT_EQ(1, count_calls_with(s, project, ".guess", "Tools.Hammer.onlyOne",
