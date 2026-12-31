@@ -16268,6 +16268,112 @@ TEST(pipeline_file_structure_matches_c) {
     PASS();
 }
 
+static cbm_file_hash_t *settle_rows(const char *const *paths, int paths_count,
+                                    const char *const *digests, uint32_t *seed, int *count) {
+    cbm_file_hash_t *rows = calloc((size_t)paths_count + 1, sizeof(*rows));
+    *count = 0;
+    for (int i = 0; rows && i < paths_count; i++) {
+        /* Most files are there with the usual digest, so both ends are reached. */
+        uint32_t kind = next_below(seed, 12);
+        if (kind == 0) {
+            continue;
+        }
+        rows[(*count)++] = (cbm_file_hash_t){.project = strdup("shop"),
+                                             .rel_path = strdup(paths[i]),
+                                             .sha256 = strdup(digests[kind == 1]),
+                                             .mtime_ns = next_below(seed, 9),
+                                             .size = next_below(seed, 9)};
+    }
+    return rows;
+}
+
+TEST(pipeline_settled_manifest_matches_c) {
+    static const char *const names[] = {".gitignore",     ".cbmignore",    ".codebase-memory.json",
+                                        "package.json",   "go.mod",        "Cargo.toml",
+                                        "pyproject.toml", "composer.json", "pubspec.yaml",
+                                        "pom.xml",        "build.gradle",  "build.gradle.kts",
+                                        "mix.exs",        "Package.swift", "shop.gemspec",
+                                        ".gemspec",       "gemspec",       ".dockerignore",
+                                        "a.dockerignore", "dockerignore",  "a.dockerignore.go",
+                                        "Go.mod",         "main.go",       "",
+                                        "tsconfig.json",  "package.jsonx"};
+    static const char *const folders[] = {NULL, "", "a", "a/b"};
+    int settings = 0;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        for (size_t j = 0; j < sizeof(folders) / sizeof(folders[0]); j++) {
+            bool c = cbm_pipeline_test_control_name(false, folders[j], names[i]);
+            ASSERT_EQ(cbm_pipeline_test_control_name(true, folders[j], names[i]), c);
+            settings += c;
+        }
+    }
+    ASSERT_GT(settings, 60);
+
+    /* A folder of 4,095 bytes is judged, one of 4,096 is not. */
+    static char deep[2][4200];
+    for (size_t i = 0; i < 2; i++) {
+        memset(deep[i], 'd', 4095 + i);
+        memcpy(&deep[i][4095 + i], "/x.go", sizeof("/x.go"));
+    }
+    static const char *const digests[] = {
+        "1111111111111111111111111111111111111111111111111111111111111111",
+        "2222222222222222222222222222222222222222222222222222222222222222"};
+    const char *const sources[] = {
+        CBM_SEMANTIC_INPUT_GIT_CONTEXT, "a.go", "a/b.go", "a/c.go", "read.go", "z/x.ts", deep[0]};
+    const char *const inputs[] = {CBM_SEMANTIC_INPUT_GIT_CONTEXT,
+                                  CBM_SEMANTIC_INPUT_GLOBAL_CONFIG,
+                                  "a.go",
+                                  "a/b.go",
+                                  "a/go.mod",
+                                  "a/.cbmignore",
+                                  ".cbmignore",
+                                  "a/tsconfig.json",
+                                  "jsconfig.json",
+                                  "read.go",
+                                  deep[1]};
+    char *fixed[] = {"read.go", "other.go"};
+    uint32_t seed = 11;
+    int refused = 0;
+    int same = 0;
+    int moved = 0;
+    for (int round = 0; round < 4000; round++) {
+        const char *const *paths = round % 2 ? inputs : sources;
+        int count = round % 2 ? 11 : 7;
+        int before_count = 0;
+        cbm_file_hash_t *before = settle_rows(paths, count, digests, &seed, &before_count);
+        uint32_t start = seed;
+        int fixed_count = round % 3;
+        cbm_file_hash_t *after[2];
+        int after_count[2];
+        int result[2];
+        for (int rust = 0; rust < 2; rust++) {
+            seed = start;
+            after[rust] = settle_rows(paths, count, digests, &seed, &after_count[rust]);
+            result[rust] = cbm_pipeline_test_settle(rust, before, before_count, &after[rust],
+                                                    &after_count[rust], fixed_count ? fixed : NULL,
+                                                    fixed_count);
+        }
+        ASSERT_EQ(result[1], result[0]);
+        ASSERT_EQ(after_count[1], after_count[0]);
+        for (int i = 0; i < after_count[0]; i++) {
+            ASSERT_STR_EQ(after[1][i].project, after[0][i].project);
+            ASSERT_STR_EQ(after[1][i].rel_path, after[0][i].rel_path);
+            ASSERT_STR_EQ(after[1][i].sha256, after[0][i].sha256);
+            ASSERT_EQ(after[1][i].mtime_ns, after[0][i].mtime_ns);
+            ASSERT_EQ(after[1][i].size, after[0][i].size);
+        }
+        refused += result[0] < 0;
+        same += result[0] == 0;
+        moved += result[0] > 1;
+        cbm_pipeline_free_semantic_manifest(before, before_count);
+        cbm_pipeline_free_semantic_manifest(after[0], after_count[0]);
+        cbm_pipeline_free_semantic_manifest(after[1], after_count[1]);
+    }
+    ASSERT_GT(refused, 200);
+    ASSERT_GT(same, 50);
+    ASSERT_GT(moved, 200);
+    PASS();
+}
+
 TEST(pipeline_infra_routes_match_c) {
     static const char *const files[] = {"push.yaml",
                                         "a/b.yml",
@@ -47547,6 +47653,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_path_names_match_c);
     RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_infra_routes_match_c);
+    RUN_TEST(pipeline_settled_manifest_matches_c);
     RUN_TEST(pipeline_unresolved_calls_match_c);
     RUN_TEST(pipeline_unresolved_limit_matches_c);
     RUN_TEST(pipeline_absent_files_match_c);

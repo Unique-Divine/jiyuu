@@ -414,39 +414,10 @@ static void semantic_manifest_git_digest(const cbm_git_context_t *git_ctx,
     out[CBM_SHA256_HEX_LEN] = '\0';
 }
 
-static bool semantic_manifest_package_control(const char *name) {
-    if (!name) {
-        return false;
-    }
-    size_t len = strlen(name);
-    return strcmp(name, "package.json") == 0 || strcmp(name, "go.mod") == 0 ||
-           strcmp(name, "Cargo.toml") == 0 || strcmp(name, "pyproject.toml") == 0 ||
-           strcmp(name, "composer.json") == 0 || strcmp(name, "pubspec.yaml") == 0 ||
-           strcmp(name, "pom.xml") == 0 || strcmp(name, "build.gradle") == 0 ||
-           strcmp(name, "build.gradle.kts") == 0 || strcmp(name, "mix.exs") == 0 ||
-           strcmp(name, "Package.swift") == 0 ||
-           (len >= 8 && strcmp(name + len - 8, ".gemspec") == 0);
-}
-
 static int semantic_manifest_walk_controls(semantic_manifest_builder_t *builder,
                                            const char *project, const char *abs_dir,
                                            const char *rel_dir, int depth, char **excluded_dirs,
                                            int excluded_count);
-
-/* Control files are the only regular files the walk records. */
-static bool semantic_manifest_control_name(const char *rel_dir, const char *name) {
-    bool root_control = (!rel_dir || !rel_dir[0]) && (strcmp(name, ".cbmignore") == 0 ||
-                                                      strcmp(name, ".codebase-memory.json") == 0);
-    /* A build context's ignore file (or BuildKit's <Dockerfile>.dockerignore)
-     * shapes which files an image holds (pass_docker.c image_ignore), and
-     * discovery indexes neither. */
-    static const char DOCKERIGNORE[] = ".dockerignore";
-    size_t nl = strlen(name);
-    bool dockerignore = nl >= sizeof(DOCKERIGNORE) - SKIP_ONE &&
-                        strcmp(name + nl - (sizeof(DOCKERIGNORE) - SKIP_ONE), DOCKERIGNORE) == 0;
-    return strcmp(name, ".gitignore") == 0 || root_control ||
-           semantic_manifest_package_control(name) || dockerignore;
-}
 
 /* True when the directory listing alone shows that the entry is not a
  * directory. A Windows listing always carries the attributes; on POSIX a
@@ -478,7 +449,7 @@ static int semantic_manifest_control_entry(semantic_manifest_builder_t *builder,
      * That read can fail on such an entry: on Windows the plain path of a file
      * named nul names the NUL device (#2646), and the plain path of a name
      * ending in a dot or a space does not reach the file. */
-    bool control = semantic_manifest_control_name(rel_dir, name);
+    bool control = cbm_rust_manifest_control_name(rel_dir, name);
     if (!control && semantic_manifest_listed_non_directory(entry)) {
         return 0;
     }
@@ -929,8 +900,38 @@ static int frozen_fresh_manifest(cbm_pipeline_t *p, cbm_file_hash_t **out, int *
     return rc;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static bool closure_is_alias_config(const cbm_path_alias_collection_t *aliases,
                                     const char *rel_path);
+
+/* The C code that settled_manifest.rs replaces, for comparison. */
+static bool semantic_manifest_package_control(const char *name) {
+    if (!name) {
+        return false;
+    }
+    size_t len = strlen(name);
+    return strcmp(name, "package.json") == 0 || strcmp(name, "go.mod") == 0 ||
+           strcmp(name, "Cargo.toml") == 0 || strcmp(name, "pyproject.toml") == 0 ||
+           strcmp(name, "composer.json") == 0 || strcmp(name, "pubspec.yaml") == 0 ||
+           strcmp(name, "pom.xml") == 0 || strcmp(name, "build.gradle") == 0 ||
+           strcmp(name, "build.gradle.kts") == 0 || strcmp(name, "mix.exs") == 0 ||
+           strcmp(name, "Package.swift") == 0 ||
+           (len >= 8 && strcmp(name + len - 8, ".gemspec") == 0);
+}
+
+static bool semantic_manifest_control_name(const char *rel_dir, const char *name) {
+    bool root_control = (!rel_dir || !rel_dir[0]) && (strcmp(name, ".cbmignore") == 0 ||
+                                                      strcmp(name, ".codebase-memory.json") == 0);
+    /* A build context's ignore file (or BuildKit's <Dockerfile>.dockerignore)
+     * shapes which files an image holds (pass_docker.c image_ignore), and
+     * discovery indexes neither. */
+    static const char DOCKERIGNORE[] = ".dockerignore";
+    size_t nl = strlen(name);
+    bool dockerignore = nl >= sizeof(DOCKERIGNORE) - SKIP_ONE &&
+                        strcmp(name + nl - (sizeof(DOCKERIGNORE) - SKIP_ONE), DOCKERIGNORE) == 0;
+    return strcmp(name, ".gitignore") == 0 || root_control ||
+           semantic_manifest_package_control(name) || dockerignore;
+}
 
 /* May the index be published although this input moved during the run? Settings
  * decide how other files resolve, so the run may have mixed two states of them. */
@@ -960,12 +961,9 @@ static bool settle_copy_row(cbm_file_hash_t *out, const cbm_file_hash_t *row, co
     return out->project && out->rel_path && out->sha256;
 }
 
-bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
-                                  cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
-                                  int fixed_count) {
-    if (cbm_pipeline_semantic_manifests_equal(baseline, baseline_count, *fresh, *fresh_count)) {
-        return true;
-    }
+static int settle_manifest_c(const cbm_file_hash_t *baseline, int baseline_count,
+                             cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                             int fixed_count) {
     CBMHashTable *before = cbm_ht_create((uint32_t)baseline_count + SKIP_ONE);
     CBMHashTable *after = cbm_ht_create((uint32_t)*fresh_count + SKIP_ONE);
     cbm_file_hash_t *rows = calloc((size_t)baseline_count + SKIP_ONE, sizeof(*rows));
@@ -1000,11 +998,38 @@ bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_
     cbm_ht_free(after);
     if (!ok) {
         cbm_pipeline_free_semantic_manifest(rows, baseline_count);
-        return false;
+        return CBM_NOT_FOUND;
     }
     cbm_pipeline_free_semantic_manifest(*fresh, *fresh_count);
     *fresh = rows;
     *fresh_count = baseline_count;
+    return moved;
+}
+
+bool cbm_pipeline_test_control_name(bool rust, const char *rel_dir, const char *name) {
+    return rust ? cbm_rust_manifest_control_name(rel_dir, name)
+                : semantic_manifest_control_name(rel_dir, name);
+}
+
+int cbm_pipeline_test_settle(bool rust, const cbm_file_hash_t *baseline, int baseline_count,
+                             cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                             int fixed_count) {
+    return (rust ? cbm_rust_settle_manifest : settle_manifest_c)(baseline, baseline_count, fresh,
+                                                                 fresh_count, fixed, fixed_count);
+}
+#endif
+
+bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
+                                  cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                                  int fixed_count) {
+    if (cbm_pipeline_semantic_manifests_equal(baseline, baseline_count, *fresh, *fresh_count)) {
+        return true;
+    }
+    int moved =
+        cbm_rust_settle_manifest(baseline, baseline_count, fresh, fresh_count, fixed, fixed_count);
+    if (moved < 0) {
+        return false;
+    }
     cbm_log_info("pipeline.inputs_moved", "files", itoa_buf(moved), "next_run", "reads_them_again");
     return true;
 }

@@ -2191,6 +2191,20 @@ bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_
                                   cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
                                   int fixed_count);
 
+/* settled_manifest.rs: which files are settings, and the manifest of a run whose
+ * inputs moved. `rel_dir` can be NULL. */
+bool cbm_rust_manifest_control_name(const char *rel_dir, const char *name);
+/* The number of inputs that moved, with their rows in `fresh`, or -1. */
+int cbm_rust_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
+                             cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                             int fixed_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_control_name(bool rust, const char *rel_dir, const char *name);
+int cbm_pipeline_test_settle(bool rust, const cbm_file_hash_t *baseline, int baseline_count,
+                             cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                             int fixed_count);
+#endif
+
 /* Re-run discovery and hash its exact semantic inputs. Used at the publication
  * boundary so late additions/deletions cannot escape a frozen file list. */
 int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *project,
