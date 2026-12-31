@@ -1215,7 +1215,7 @@ void cbm_kotlin_log_repair(int source_len, const char *patched, int patched_len)
         fprintf(stderr, "[kotlin_lsp] preprocessed %d → %d bytes\n", source_len, patched_len);
         fprintf(stderr, "[kotlin_lsp] patched source:\n%s\n[end patched]\n", patched);
     } else {
-        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (no interface or .() patterns)\n");
+        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (nothing to repair)\n");
     }
 }
 

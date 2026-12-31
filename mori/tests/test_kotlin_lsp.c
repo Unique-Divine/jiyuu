@@ -2223,12 +2223,8 @@ TEST(ktlsp_member_lookup_regression) {
 TEST(ktlsp_source_repair_regression) {
     char wide_interface[2048] = "interface Wide {\n";
     char wide_repaired[2048] = "interface Wide {\n";
-    char wide_receivers[4096] = {0};
-    char wide_cuts[4096] = {0};
     size_t interface_len = strlen(wide_interface);
     size_t repaired_len = strlen(wide_repaired);
-    size_t receivers_len = 0;
-    size_t cuts_len = 0;
     for (int i = 0; i < 65; i++) {
         int n = snprintf(wide_interface + interface_len, sizeof(wide_interface) - interface_len,
                          "fun close%d()\n", i);
@@ -2238,14 +2234,6 @@ TEST(ktlsp_source_repair_regression) {
                      "fun close%d()%s\n", i, i < 64 ? ": Unit" : "");
         ASSERT_TRUE(n > 0 && (size_t)n < sizeof(wide_repaired) - repaired_len);
         repaired_len += (size_t)n;
-        n = snprintf(wide_receivers + receivers_len, sizeof(wide_receivers) - receivers_len,
-                     "val f%d: Receiver.() -> Unit = {}\n", i);
-        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(wide_receivers) - receivers_len);
-        receivers_len += (size_t)n;
-        n = snprintf(wide_cuts + cuts_len, sizeof(wide_cuts) - cuts_len,
-                     "val f%d: %s() -> Unit = {}\n", i, i < 64 ? "" : "Receiver.");
-        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(wide_cuts) - cuts_len);
-        cuts_len += (size_t)n;
     }
     ASSERT_TRUE(interface_len + 2 <= sizeof(wide_interface));
     ASSERT_TRUE(repaired_len + 2 <= sizeof(wide_repaired));
@@ -2263,16 +2251,18 @@ TEST(ktlsp_source_repair_regression) {
          "interface Gate { fun close(): Unit; fun ready(): Boolean; }"},
         {"interface Gate { fun close() = Unit; fun ready() {} }", NULL},
         {"interface Gate { fun unclosed(", "interface Gate { fun unclosed(: Unit"},
-        {"val block: Receiver.() -> Unit = {}", "val block: () -> Unit = {}"},
-        {"val block: path.Receiver.()->Unit = {}", "val block: path.()->Unit = {}"},
+        /* The receiver of a function type stays. */
+        {"val block: Receiver.() -> Unit = {}", NULL},
+        {"val block: path.Receiver.()->Unit = {}", NULL},
         {"class First : Base {}\ninterface Base { fun keep() {} }", NULL},
-        {"interface Base {}\nclass Child : Base {}",
-         "interface Base {}\nclass Child : Base (){}"},
+        {"interface Base {}\nclass Child : Base {}", "interface Base {}\nclass Child : Base (){}"},
         {"// interface Gate { fun close() }\n"
          "val quoted = \"Receiver.() -> Unit\"\n"
-         "/* interface Gate { fun close() } */\n", NULL},
+         "/* interface Gate { fun close() } */\n",
+         NULL},
+        {"interface Gate { fun open(block: Dog.() -> Fox) }",
+         "interface Gate { fun open(block: Dog.() -> Fox): Unit }"},
         {wide_interface, wide_repaired},
-        {wide_receivers, wide_cuts},
     };
     CBMArena arena;
     cbm_arena_init(&arena);
