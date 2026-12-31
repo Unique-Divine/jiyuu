@@ -135,6 +135,7 @@ pub(super) fn remove(cache: Option<&Path>) -> usize {
             }
             remove_sidecars(&path);
             remove_sidecars(&staged);
+            let _ = fs::remove_file(append(&path, ".shared"));
         } else if bytes.ends_with(b".adr.db") {
             let _ = fs::remove_file(&path);
             remove_sidecars(&path);
@@ -196,6 +197,7 @@ mod tests {
                 "proj.db.tmp-journal",
                 "proj.db.adr.db",
                 "proj.db.adr.db-wal",
+                "proj.db.shared",
                 "orphan.adr.db",
             ],
             |cache| {
