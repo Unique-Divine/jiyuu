@@ -148,6 +148,7 @@ restarts the container.
 | --- | --- |
 | Check the daemon | `docker exec telegram-mcp telegram-mcp status` |
 | Read its log | `docker compose logs telegram` |
+| Read the call history | `docker exec telegram-mcp sh -c 'cat .boku/telegram-mcp/logs/mcp-*.jsonl'` |
 | Log in again, or add an account | `docker exec -it telegram-mcp telegram-mcp login` |
 | Restart | `docker compose restart` |
 | Stop | `docker compose stop` |

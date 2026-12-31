@@ -171,6 +171,21 @@ async def test_login_settings_of_the_old_image_are_ignored(container, setting):
 
 
 @pytest.mark.asyncio
+async def test_the_log_has_the_daemon_and_not_every_request(container):
+    process = container.start()
+    async with connect(container) as client:
+        await call(client, "get_me")
+    process.send_signal(signal.SIGTERM)
+    _, log = await asyncio.to_thread(process.communicate, timeout=10)
+    assert [line for line in log.splitlines() if "nest_asyncio" not in line] == [
+        "Starting 1 Telegram client(s) (default)...",
+        "Telegram account 'default': ready",
+        "Running MCP server...",
+        "Telegram account 'default': stopped",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_files_of_a_killed_container_do_no_harm(container):
     process = container.start()
     first = (await one_info(container))["servicePid"]
