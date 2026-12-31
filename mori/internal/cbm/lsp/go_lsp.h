@@ -74,6 +74,9 @@ typedef struct {
     const char *lambda_it;
     /* Kotlin secondary constructors only: "|"-separated parameter names. */
     const char *parameter_names;
+    /* The file from the root of the project. Not stored with the definition: whoever
+     * collects or loads definitions sets it. */
+    const char *file_path;
 } CBMLSPDef;
 
 // Parse source, build registry from defs + stdlib, run LSP.

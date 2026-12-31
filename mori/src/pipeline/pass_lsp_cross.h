@@ -43,6 +43,9 @@
 /* True iff this language has a cbm_run_X_lsp_cross resolver wired up. */
 bool cbm_pxc_has_cross_lsp(CBMLanguage lang);
 
+/* Set the file of one file's definitions. Only C# reads it. */
+void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const char *rel_path);
+
 /* Collect a project-wide CBMLSPDef[] from every cached file result.
  * def_modules[i] receives the module QN for files[i] (malloc'd; the
  * caller frees each entry then the array). String fields in the

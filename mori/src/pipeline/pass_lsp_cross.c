@@ -1168,6 +1168,15 @@ static int pxc_build_py_namespace_records(CBMArena *arena, const CBMFileResult *
     return written;
 }
 
+void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const char *rel_path) {
+    if (count > 0 && defs[0].lang == CBM_LANG_CSHARP) {
+        const char *path = cbm_arena_strdup(arena, rel_path);
+        for (int i = 0; i < count; i++) {
+            defs[i].file_path = path;
+        }
+    }
+}
+
 /* Collect a project-wide CBMLSPDef[] from all cached results. Returns a
  * malloc'd array (caller frees) of length *out_count. String fields are
  * borrowed from cache[i]->arena and from def_modules[i] (also borrowed).
@@ -1291,6 +1300,7 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
                 idx++;
             }
         }
+        cbm_pxc_set_file_path(arena, &defs[file_start], idx - file_start, files[fi].rel_path);
         if (files[fi].language == CBM_LANG_PYTHON) {
             pxc_fold_py_field_types(arena, fr, defs, file_start, idx, &bs, def_modules[fi]);
             /* Package namespace records (re-exports), reserved in the bound
@@ -2473,8 +2483,9 @@ void cbm_pxc_dispatch_file_with_php_bindings(
             used_prebuilt = true;
             break;
         case CBM_LANG_CSHARP:
-            cbm_run_cs_lsp_cross_with_registry(&scratch, source, source_len, def_module, &overlay,
-                                               imp_vals, imp_count, result->cached_tree, &out);
+            cbm_run_cs_lsp_cross_with_registry(&scratch, source, source_len, rel, def_module,
+                                               &overlay, imp_vals, imp_count, result->cached_tree,
+                                               &out);
             used_prebuilt = true;
             break;
         case CBM_LANG_JAVA:
