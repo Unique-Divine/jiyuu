@@ -3293,9 +3293,19 @@ TEST(ktlsp_ast_signature_regression) {
         const CBMType *signature = cbm_kotlin_ast_signature(&ctx, &arena, &declaration);
         ASSERT_NOT_NULL(signature);
         ASSERT_EQ(CBM_TYPE_FUNC, signature->kind);
-        ASSERT_TRUE(signature->data.func.param_names == NULL);
         const CBMType **params = signature->data.func.param_types;
         ASSERT_EQ(cases[i].param_count == 0, params == NULL);
+        /* Only the case with a constructor has no name. Its parameters keep their names,
+         * because a call can name its arguments. */
+        const char **names = signature->data.func.param_names;
+        if (cases[i].param_count > 0 && !cases[i].name) {
+            ASSERT_NOT_NULL(names);
+            ASSERT_STR_EQ("first", names[0]);
+            ASSERT_STR_EQ("second", names[1]);
+            ASSERT_TRUE(names[2] == NULL);
+        } else {
+            ASSERT_TRUE(names == NULL);
+        }
         for (size_t j = 0; j < cases[i].param_count; j++) {
             const CBMType *expected = cases[i].params[j]
                                           ? cbm_type_named(&arena, cases[i].params[j])
@@ -3383,16 +3393,18 @@ TEST(ktlsp_top_level_declaration_regression) {
             ASSERT_STR_EQ(NULL, actual.types[3].alias_of);
             ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "demo.Alias"),
                                        cbm_scope_lookup(ctx.current_scope, "item")));
-            ASSERT_EQ(3, actual.func_count);
-            ASSERT_STR_EQ("demo.duplicate", actual.funcs[0].qualified_name);
-            ASSERT_STR_EQ("demo.marker", actual.funcs[1].qualified_name);
-            ASSERT_STR_EQ("demo.duplicate", actual.funcs[2].qualified_name);
-            ASSERT_NOT_NULL(actual.funcs[0].signature);
-            ASSERT_NOT_NULL(actual.funcs[2].signature);
-            ASSERT_TRUE(actual.funcs[0].signature->data.func.param_types == NULL);
-            ASSERT_NOT_NULL(actual.funcs[2].signature->data.func.param_types);
+            /* The primary constructor of First comes with its class. */
+            ASSERT_EQ(4, actual.func_count);
+            ASSERT_STR_EQ("demo.First.<primary>", actual.funcs[0].qualified_name);
+            ASSERT_STR_EQ("demo.duplicate", actual.funcs[1].qualified_name);
+            ASSERT_STR_EQ("demo.marker", actual.funcs[2].qualified_name);
+            ASSERT_STR_EQ("demo.duplicate", actual.funcs[3].qualified_name);
+            ASSERT_NOT_NULL(actual.funcs[1].signature);
+            ASSERT_NOT_NULL(actual.funcs[3].signature);
+            ASSERT_TRUE(actual.funcs[1].signature->data.func.param_types == NULL);
+            ASSERT_NOT_NULL(actual.funcs[3].signature->data.func.param_types);
             ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "demo.First"),
-                                       actual.funcs[2].signature->data.func.param_types[0]));
+                                       actual.funcs[3].signature->data.func.param_types[0]));
         }
         cbm_arena_destroy(&arena);
         ts_tree_delete(tree);
@@ -5819,9 +5831,12 @@ TEST(ktlsp_class_registration_occurrences) {
         const char *params[3];
         const char *returns;
     } expected_functions[] = {
+        /* Rust adds the primary constructors: a call can mean one of them. */
+        {"demo.Outer.<primary>", "<primary>", "demo.Outer", {"String", NULL}, NULL},
         {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Int", NULL}, NULL},
         {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Boolean", NULL}, NULL},
         {"demo.Outer.label", "label", "demo.Outer", {NULL}, "demo.String"},
+        {"demo.Outer.Nested.<primary>", "<primary>", "demo.Outer.Nested", {NULL}, NULL},
         {"demo.Outer.Nested.label", "label", "demo.Outer.Nested", {NULL}, "demo.String"},
         {"demo.Outer.Alone.label", "label", "demo.Outer.Alone", {NULL}, "demo.String"},
         {"demo.Outer.Tools.build", "build", "demo.Outer.Tools", {NULL}, "demo.Outer"},
@@ -5833,36 +5848,37 @@ TEST(ktlsp_class_registration_occurrences) {
          NULL},
         {"demo.makeRemote", "makeRemote", NULL, {NULL}, NULL},
     };
+    /* Outer(1) and Outer(3) mean the constructor that takes an Int. */
     static const KotlinExpectedCall expected_local[] = {
-        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
-         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref",
-         0.95f, 496, 501, CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
-        {"demo.inspect", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 506, 514, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.label", "lsp_kt_method",
-         0.90f, 506, 522, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any", 0.65f, 126, 143,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref", 0.95f, 496, 501,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method",
-         0.90f, 711, 724, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static",
-         0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 711, 724,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 729, 742,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
     };
     static const KotlinExpectedCall expected_cross[] = {
         {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any", 0.65f, 126, 143,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref", 0.95f, 496, 501,
          CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
-        {"demo.inspect", "demo.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
@@ -5920,7 +5936,7 @@ TEST(ktlsp_class_registration_occurrences) {
         ASSERT_STR_EQ(expected_functions[i].qualified, row->qualified_name);
         ASSERT_STR_EQ(expected_functions[i].short_name, row->short_name);
         ASSERT_STR_EQ(expected_functions[i].receiver, row->receiver_type);
-        ASSERT_EQ(0, row->min_params);
+        ASSERT_EQ(strcmp(row->short_name, "<primary>") == 0 ? -1 : 0, row->min_params);
         ASSERT_NOT_NULL(row->signature);
         ASSERT_EQ(CBM_TYPE_FUNC, row->signature->kind);
         const CBMType **params = row->signature->data.func.param_types;
