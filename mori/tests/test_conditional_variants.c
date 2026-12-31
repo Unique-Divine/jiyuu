@@ -1025,6 +1025,43 @@ TEST(cv_incremental_script_function_in_repeated_name) {
     PASS();
 }
 
+/* `shop.js` beside `shop.ts` comes, changes and goes. The caller stays as it is, and
+ * `price` stays local to `shop.ts`, until `shop.js` has one at the top level. */
+TEST(cv_incremental_script_twin_file) {
+    char repo[300];
+    char dbdir[300];
+#define SETUP "export const b = {\n  setup() {\n    return 2;\n  },\n};\n"
+#define TOP "export function price(label) {\n  return label;\n}\n"
+    static const cv_file_t files[] = {
+        {"src/shop.ts", "export const a = {\n  setup() {\n"
+                        "    function price(label: string) {\n      return label;\n    }\n"
+                        "    return price('a');\n  },\n};\n"},
+        {"src/pad.ts", "export function pad() {\n  return 0;\n}\n"},
+        {"src/user.ts", "import { pad } from './pad';\n"
+                        "function check() {\n  pad();\n  price('card');\n}\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *content;
+        bool guessed;
+    } steps[] = {
+        {SETUP, false},    {SETUP "// x\n", false}, {"// gone\n", false},
+        {SETUP TOP, true}, {SETUP, false},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "src/shop.js", steps[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_EQ(strstr(sig, ".check>cvinc.src.shop.price\n") != NULL, steps[i].guessed);
+    }
+#undef SETUP
+#undef TOP
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* C platform files: each variant keeps its own node, calls and variant_key
  * through a repair of either file. */
 TEST(cv_incremental_platform_files) {
@@ -1093,5 +1130,6 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
     RUN_TEST(cv_incremental_script_function_scope);
     RUN_TEST(cv_incremental_script_function_in_repeated_name);
+    RUN_TEST(cv_incremental_script_twin_file);
     RUN_TEST(cv_incremental_platform_files);
 }
