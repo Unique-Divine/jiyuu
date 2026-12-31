@@ -622,6 +622,22 @@ bool cbm_kotlin_knows_arguments(const CBMRegisteredFunc *row) {
     return (row->flags & CBM_FUNC_FLAG_KOTLIN_ARGS) != 0;
 }
 
+/* Whether a file declares this name as a `typealias`. An `expect class` can have the same
+ * name, and then the first row does not tell. */
+bool cbm_kotlin_type_is_alias(const CBMTypeRegistry *reg, const char *qn);
+bool cbm_kotlin_type_is_alias(const CBMTypeRegistry *reg, const char *qn) {
+    const char *dot = strrchr(qn, '.');
+    CBMTypeShortIter rows;
+    cbm_registry_types_by_short_name_chain(reg, dot ? dot + 1 : qn, &rows);
+    for (int row; (row = cbm_type_short_iter_next(&rows)) >= 0;) {
+        const CBMRegisteredType *type = &rows.reg->types[row];
+        if (type->alias_of && strcmp(type->qualified_name, qn) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn);
 bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn) {
     const CBMRegisteredType *type = cbm_registry_lookup_type(reg, qn);
@@ -662,7 +678,7 @@ KotlinParameters cbm_kotlin_constructor_parameters(const CBMRegisteredFunc *row)
 KotlinParameters cbm_kotlin_constructor_parameters(const CBMRegisteredFunc *row) {
     bool known = cbm_kotlin_knows_arguments(row);
     KotlinParameters found = {.min_args = known ? row->min_args : 0,
-                              .max_args = known ? row->max_args : -1};
+                              .max_args = known ? row->max_args : -2};
     if (row->signature && row->signature->kind == CBM_TYPE_FUNC) {
         found.names = row->signature->data.func.param_names;
         found.types = row->signature->data.func.param_types;
@@ -1401,8 +1417,9 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
         .interface = d->is_interface,
         .nested = d->is_nested,
         .min_args = d->min_args,
-        /* Only Kotlin files record the range. A Java method takes any number. */
-        .max_args = d->lang == CBM_LANG_KOTLIN ? d->max_args : -1,
+        /* Only Kotlin files record the range. A Java method takes any number, and -1 would
+         * say that it has a `vararg`. */
+        .max_args = d->lang == CBM_LANG_KOTLIN ? d->max_args : -2,
         .primary = d->lang == CBM_LANG_KOTLIN ? d->field_defs : NULL,
         .parameter_names = d->parameter_names,
         .member_args = d->member_args,

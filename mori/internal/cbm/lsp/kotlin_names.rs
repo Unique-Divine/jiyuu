@@ -1227,6 +1227,35 @@ struct Overloads {
     rows: Vec<*const RegisteredFunc>,
 }
 
+impl Overloads {
+    /// Add the methods `class.name` that take the arguments.
+    ///
+    /// # Safety
+    ///
+    /// The registry is live, and the names are C strings.
+    unsafe fn visit(
+        &mut self,
+        registry: *const TypeRegistry,
+        class: *const c_char,
+        name: *const c_char,
+    ) {
+        let mut layer = registry;
+        // SAFETY: The caller lends the registry and the names.
+        unsafe {
+            while !layer.is_null() {
+                cbm_registry_visit_overloads(
+                    layer,
+                    class,
+                    name,
+                    collect_overload,
+                    ptr::from_mut(self).cast(),
+                );
+                layer = cbm_registry_fallback(layer);
+            }
+        }
+    }
+}
+
 unsafe extern "C" fn collect_overload(
     ctx: *mut c_void,
     _index: c_int,
@@ -1269,17 +1298,8 @@ pub(crate) unsafe fn call_return(
             arguments,
             rows: Vec::new(),
         };
-        let mut layer = cbm_kotlin_name_context(ctx).registry;
-        while !layer.is_null() {
-            cbm_registry_visit_overloads(
-                layer,
-                function.receiver,
-                function.short,
-                collect_overload,
-                (&raw mut overloads).cast(),
-            );
-            layer = cbm_registry_fallback(layer);
-        }
+        let registry = cbm_kotlin_name_context(ctx).registry;
+        overloads.visit(registry, function.receiver, function.short);
         // The same class can have a full and a short name here.
         let class = |row: *const RegisteredFunc| {
             let returns = cbm_kotlin_bare_signature_return(row);
@@ -1355,7 +1375,20 @@ pub(crate) unsafe fn callee(
             return extension;
         }
         reject(ctx, site, found);
-        ptr::null()
+        // A class can have another overload of a method than its parent.
+        let mut overloads = Overloads {
+            arguments: count,
+            rows: Vec::new(),
+        };
+        let registry = cbm_kotlin_name_context(ctx).registry;
+        for class in ancestors(registry, CStr::from_ptr(owner)) {
+            overloads.visit(registry, class.as_ptr(), name);
+        }
+        overloads
+            .rows
+            .into_iter()
+            .find(|&row| types.fit(row))
+            .unwrap_or(ptr::null())
     }
 }
 

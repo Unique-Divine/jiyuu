@@ -10,9 +10,9 @@ use std::ptr;
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_named};
-use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_ast_signature::{child_kind, type_kind};
 use crate::kotlin_expression_nodes::kt_type_qn_of;
-use crate::kotlin_member_lookup::{cbm_kotlin_type_members, kt_join_dot};
+use crate::kotlin_member_lookup::kt_join_dot;
 use crate::kotlin_primary_constructor::primary_constructor;
 use crate::kotlin_trailing_lambda::trailing_lambda;
 use crate::kotlin_type_imports::is_type_parameter;
@@ -29,6 +29,10 @@ use crate::registry_overloads::{
 };
 
 type Name = *const c_char;
+
+/// The largest number of arguments of a Kotlin function with a `vararg`. Any other
+/// negative number means that nothing is known.
+const VARARG: c_int = -1;
 
 const PRIMARY: &CStr = c"<primary>";
 pub(crate) const SECONDARY: &CStr = c"<init>";
@@ -73,6 +77,10 @@ unsafe extern "C" {
         navigation: &RawNode,
     ) -> *mut c_char;
     fn cbm_type_is_unknown(ty: Type) -> bool;
+    fn cbm_kotlin_type_is_alias(
+        registry: *const TypeRegistry,
+        qualified: Name,
+    ) -> bool;
 }
 
 /// The items as a list in the arena that ends with null. Null if there is no memory.
@@ -267,6 +275,117 @@ unsafe fn is_certain_it(
         );
     }
     true
+}
+
+/// The value of each argument between the parentheses.
+fn values(
+    call: BorrowedNode<'_>,
+) -> impl Iterator<Item = Option<BorrowedNode<'_>>> {
+    let suffix = child_kind(call, c"call_suffix").unwrap_or(call);
+    child_kind(suffix, c"value_arguments")
+        .into_iter()
+        .flat_map(BorrowedNode::named_children)
+        .filter(|child| child.kind() == c"value_argument")
+        .map(|argument| argument.named_children().last())
+}
+
+/// Whether the source itself says that a value has this type. That is a literal, or a local
+/// name whose declaration writes the type or a literal. Any other type is worked out, from
+/// the short lists of library functions among others, and can be wrong.
+///
+/// # Safety
+///
+/// The value belongs to the tree of the live context.
+unsafe fn is_certain(
+    ctx: *mut KotlinContext,
+    value: BorrowedNode<'_>,
+    class: Option<&[u8]>,
+) -> bool {
+    // SAFETY: Every node belongs to the tree of the context, whose arena owns the texts.
+    let text = |node: BorrowedNode<'_>| unsafe {
+        let text = cbm_kotlin_type_node_text(ctx, node.as_raw());
+        (!text.is_null()).then(|| CStr::from_ptr(text).to_bytes())
+    };
+    let is_literal =
+        |node: BorrowedNode<'_>| node.kind().to_bytes().ends_with(b"_literal");
+    if is_literal(value) || matches!(text(value), Some(b"true" | b"false")) {
+        return true;
+    }
+    let names = |node: BorrowedNode<'_>| {
+        child_kind(node, c"simple_identifier").and_then(text) == text(value)
+    };
+    let mut node = value;
+    while let Some(parent) = node.parent() {
+        match parent.kind().to_bytes() {
+            // A member can hide the name, also one of a parent in another file.
+            b"class_body" | b"enum_class_body" | b"object_literal" => {
+                return false;
+            }
+            b"catch_block" if names(parent) => return false,
+            _ => {}
+        }
+        let before: Vec<_> = parent
+            .indexed_children()
+            .take_while(|child| !child.same_as(node))
+            .collect();
+        // The value of a property does not see the property.
+        let own = parent.kind() == c"property_declaration";
+        node = parent;
+        for &place in before.iter().rev().filter(|_| !own) {
+            let holder = match place.kind().to_bytes() {
+                b"property_declaration" => {
+                    child_kind(place, c"multi_variable_declaration")
+                        .unwrap_or(place)
+                }
+                b"variable_declaration"
+                | b"when_subject"
+                | b"multi_variable_declaration"
+                | b"lambda_parameters"
+                | b"function_value_parameters" => place,
+                _ => continue,
+            };
+            let mut vararg = false;
+            for child in std::iter::once(holder).chain(holder.indexed_children())
+            {
+                if child.kind() == c"parameter_modifiers" {
+                    vararg = text(child).is_some_and(|words| {
+                        words.windows(6).any(|word| word == b"vararg")
+                    });
+                    continue;
+                }
+                if !matches!(
+                    child.kind().to_bytes(),
+                    b"variable_declaration" | b"parameter"
+                ) {
+                    continue;
+                }
+                if !names(child) {
+                    vararg = false;
+                    continue;
+                }
+                let written = child.indexed_children().find(|&ty| type_kind(ty));
+                return match (written, class) {
+                    _ if vararg => false,
+                    (Some(_), None) => true,
+                    (Some(ty), Some(class)) => text(ty).is_some_and(|ty| {
+                        let end = ty
+                            .iter()
+                            .position(|byte| b"<?".contains(byte))
+                            .unwrap_or(ty.len());
+                        last_part(ty[..end].trim_ascii()) == class
+                    }),
+                    (None, _) => {
+                        holder.kind() == c"property_declaration"
+                            && holder
+                                .named_children()
+                                .last()
+                                .is_some_and(is_literal)
+                    }
+                };
+            }
+        }
+    }
+    false
 }
 
 /// What a value of a final class can also be passed as. A name such as `T` or `K1` can be a
@@ -534,8 +653,25 @@ unsafe fn fit(
                 }
                 None => index.min(types.len().saturating_sub(1)),
             };
-            let parameter =
-                types.get(place).map_or(Known::Nothing, |&ty| known(ty));
+            // The row does not say where a `vararg` stands. A value without a name can
+            // belong to it, so any parameter up to this place can be meant.
+            let first = if takes.max == VARARG
+                && argument.name.is_none()
+                && argument.ty != Known::Lambda
+            {
+                0
+            } else {
+                place
+            };
+            let parameter = (first..=place)
+                .rev()
+                .map(|place| {
+                    types.get(place).map_or(Known::Nothing, |&ty| known(ty))
+                })
+                .max_by_key(|&ty| {
+                    (same(ty, argument.ty), accepts(ty, argument.ty))
+                })
+                .unwrap_or(Known::Nothing);
             if same(parameter, argument.ty) {
                 evidence += 1;
                 continue;
@@ -687,8 +823,9 @@ pub(crate) unsafe fn constructor_target(
 pub(crate) struct KnownArguments {
     registry: *const TypeRegistry,
     arguments: Vec<Argument<'static>>,
-    /// The same with every type that is known, also of a class that others extend.
-    declared: Vec<Argument<'static>>,
+    /// The same with every type that the resolver works out. It can be wrong, so it only
+    /// tells which of several functions fits better.
+    likely: Vec<Argument<'static>>,
 }
 
 impl KnownArguments {
@@ -720,23 +857,35 @@ impl KnownArguments {
                     || is_certain_it(ctx, value)
             });
             cbm_kotlin_redirect_calls(ctx, calls);
-            let declared = arguments.clone();
-            for argument in &mut arguments {
-                // A value of a class that others extend can be of any of them.
-                if matches!(argument.ty, Known::Class(name) if !is_final(name)) {
+            let likely = arguments.clone();
+            for (argument, value) in arguments.iter_mut().zip(values(call)) {
+                let certain = match argument.ty {
+                    // A value of a class that others extend can be of any of them.
+                    Known::Class(name) => {
+                        is_final(name)
+                            && value.is_some_and(|value| {
+                                is_certain(ctx, value, Some(name))
+                            })
+                    }
+                    Known::TypeParameter => {
+                        value.is_some_and(|value| is_certain(ctx, value, None))
+                    }
+                    _ => true,
+                };
+                if !certain {
                     argument.ty = Known::Nothing;
                 }
             }
             Self {
                 registry: cbm_kotlin_constructor_view(ctx).registry,
                 arguments,
-                declared,
+                likely,
             }
         }
     }
 
-    /// How many arguments have exactly the type that the function declares for them, or
-    /// `None` if it cannot take them.
+    /// How many arguments seem to have exactly the type that the function declares for
+    /// them, or `None` if it cannot take them.
     ///
     /// # Safety
     ///
@@ -746,9 +895,10 @@ impl KnownArguments {
         function: *const RegisteredFunc,
     ) -> Option<i32> {
         // SAFETY: The caller lends the row.
-        let score =
-            unsafe { fit(function, &self.declared, &|ty| self.class(ty)) };
-        (score.0 >= Fit::Types).then_some(score.1)
+        unsafe {
+            self.fit(function)
+                .then(|| fit(function, &self.likely, &|ty| class_of(ty)).1)
+        }
     }
 
     /// The class of a parameter, if it names one for certain. The text `Text` can be an
@@ -763,7 +913,10 @@ impl KnownArguments {
                         kt_type_qn_of(ty),
                     );
                     if row.is_null()
-                        || !cbm_kotlin_type_members(row).alias_of.is_null()
+                        || cbm_kotlin_type_is_alias(
+                            self.registry,
+                            kt_type_qn_of(ty),
+                        )
                     {
                         Known::Nothing
                     } else {
