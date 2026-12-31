@@ -43,6 +43,9 @@
 /* True iff this language has a cbm_run_X_lsp_cross resolver wired up. */
 bool cbm_pxc_has_cross_lsp(CBMLanguage lang);
 
+/* Set the file of one file's definitions. Only C# reads it. */
+void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const char *rel_path);
+
 /* True for machine-generated files. The parallel driver runs no cross-file pass
  * on them: they are huge (10k-70k lines for k8s protobuf/openapi), have low
  * semantic value for graph navigation (boilerplate getters/setters/marshal), and

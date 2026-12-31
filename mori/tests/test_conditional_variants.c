@@ -920,6 +920,46 @@ TEST(cv_incremental_kotlin_class_visibility) {
     PASS();
 }
 
+/* The stored definitions have no file path. A repair sets it again, and still
+ * knows that a file in `Lib` means the `Gear` of `Lib`, not of `Lib.Core`. */
+TEST(cv_incremental_csharp_folder_with_dot) {
+    char repo[300];
+    char dbdir[300];
+#define GEAR(body) "namespace Shop;\npublic class Gear {\n    public int Turn() { " body " }\n}\n"
+#define USE(body) \
+    "namespace Shop;\npublic class Use {\n    public void Run(Gear g) { " body " }\n}\n"
+#define KID(body) \
+    "namespace Shop;\npublic class Kid : Gear {\n    public void Own() { " body " }\n}\n"
+    static const cv_file_t files[] = {
+        {"Lib/Parts/Gear.cs", GEAR("return 1;")},
+        {"Lib.Core/Gear.cs", GEAR("return 2;")},
+        {"Lib/Use.cs", USE("g.Turn();")},
+        {"Lib/Kid.cs", KID("Turn();")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const cv_file_t edits[] = {
+        {"Lib/Use.cs", USE("int k = 1; g.Turn();")},
+        {"Lib/Kid.cs", KID("int k = 1; Turn();")},
+        {"Lib/Parts/Gear.cs", GEAR("return 3;")},
+        {"Lib.Core/Gear.cs", GEAR("return 4;")},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(
+            cv_edit_matches_full(repo, dbdir, edits[i].name, edits[i].content, sig, sizeof(sig)));
+        ASSERT_NOT_NULL(strstr(sig, ".Run>cvinc.Lib.Parts.Gear.Gear.Turn\n"));
+        ASSERT_NOT_NULL(strstr(sig, ".Own>cvinc.Lib.Parts.Gear.Gear.Turn\n"));
+        ASSERT_NULL(strstr(sig, ">cvinc.Lib.Core."));
+    }
+#undef GEAR
+#undef USE
+#undef KID
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* An import by name goes before a class of the own package, also for a parent. */
 TEST(cv_incremental_kotlin_parent_of_same_name) {
     char repo[300];
@@ -1127,6 +1167,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_kotlin_builder_receiver);
     RUN_TEST(cv_incremental_kotlin_property_type);
     RUN_TEST(cv_incremental_kotlin_class_visibility);
+    RUN_TEST(cv_incremental_csharp_folder_with_dot);
     RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
     RUN_TEST(cv_incremental_script_function_scope);
     RUN_TEST(cv_incremental_script_function_in_repeated_name);

@@ -2511,6 +2511,7 @@ static void *rehydrate_worker(void *arg) {
         }
 #endif
         int count = cbm_lsp_surface_defs_from_json(w->arena, json, &defs);
+        cbm_pxc_set_file_path(w->arena, defs, count, w->rows[i]->rel_path);
         w->row_defs[i] = defs;
         w->row_counts[i] = count;
     }
