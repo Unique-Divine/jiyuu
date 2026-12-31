@@ -3161,22 +3161,16 @@ static const cbm_gbuf_node_t *fth_find_home(const resolve_ctx_t *rc, const fth_f
     const char *value = fth_import_value(file, type_name);
     const cbm_gbuf_node_t *home = NULL;
     const cbm_gbuf_node_t *node;
-    char module[CBM_SZ_1K];
-    cbm_rust_module_t found =
-        rc->pctx->rust_modules
-            ? mori_rust_modules_find(rc->pctx->rust_modules, file->rel, import->from_crate,
-                                     (size_t)import->supers, import->path, import->modules_len,
-                                     module, sizeof(module))
-            : CBM_RUST_MODULE_NONE;
-    if (found != CBM_RUST_MODULE_NONE) {
-        for (int next = 0;
-             found == CBM_RUST_MODULE_FILE && (node = fth_next_type(file, types, &next)) != NULL;) {
-            if (strcmp(node->file_path, module) == 0) {
+    char path[CBM_SZ_1K];
+    if (rc->pctx->rust_modules &&
+        mori_rust_modules_find(rc->pctx->rust_modules, file->rel, import->from_crate,
+                               (size_t)import->supers, import->path, import->modules_len, type_name,
+                               path, sizeof(path))) {
+        for (int next = 0; (node = fth_next_type(file, types, &next)) != NULL;) {
+            if (strcmp(node->file_path, path) == 0) {
                 return node;
             }
         }
-        /* The module re-exports the type, perhaps from another crate. */
-        return NULL;
     }
     if (import->modules_len == 0 && import->supers == SKIP_ONE && !import->from_crate) {
         home = fth_parent_type(file, types);
@@ -3197,23 +3191,6 @@ static const cbm_gbuf_node_t *fth_find_home(const resolve_ctx_t *rc, const fth_f
     return home;
 }
 
-/* `State` for an alias such as `pub type State = state::State;`, or `type` itself. */
-static const cbm_gbuf_node_t *fth_behind_alias(const resolve_ctx_t *rc, const fth_file_t *file,
-                                               const cbm_gbuf_node_t *type) {
-    char path[CBM_SZ_1K];
-    if (type && rc->pctx->rust_modules &&
-        mori_rust_modules_alias(rc->pctx->rust_modules, type->file_path, type->name, path,
-                                sizeof(path))) {
-        const cbm_gbuf_node_t *node;
-        for (int next = 0; (node = fth_next_type(file, &file->types, &next)) != NULL;) {
-            if (strcmp(node->file_path, path) == 0) {
-                return node;
-            }
-        }
-    }
-    return type;
-}
-
 /* Find what the file's Rust import of `type_name` means, once per type. */
 static void fth_find_rust_type(const resolve_ctx_t *rc, fth_file_t *file, const char *type_name) {
     fth_types_t *types = &file->types;
@@ -3227,7 +3204,7 @@ static void fth_find_rust_type(const resolve_ctx_t *rc, fth_file_t *file, const 
     file->types.imported = fth_rust_import(file, type_name, &import);
     if (file->types.imported) {
         fth_find_package(rc, file);
-        file->types.home = fth_behind_alias(rc, file, fth_find_home(rc, file, &import, type_name));
+        file->types.home = fth_find_home(rc, file, &import, type_name);
     }
 }
 

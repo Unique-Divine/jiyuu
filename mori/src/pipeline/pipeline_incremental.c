@@ -3701,12 +3701,7 @@ static const char *closure_python_namespace_decline(const char *stored_json,
     const char *after = cbm_lsp_surface_package(&arena, fresh_json);
     bool moved = strcmp(before ? before : "", after ? after : "") != 0;
     cbm_arena_destroy(&arena);
-    if (moved) {
-        return "package_changed";
-    }
-    /* Any file can import through a module or an alias that now leads elsewhere. */
-    return cbm_lsp_surface_rust_leads_alike(stored_json, fresh_json) ? NULL
-                                                                     : "rust_module_path_changed";
+    return moved ? "package_changed" : NULL;
 }
 
 extern bool mori_closure_swift_metadata_current(bool metadata_current,
@@ -4292,6 +4287,50 @@ static const closure_partition_ops_t closure_partition_ops = {
     .mark_deleted_scope_changed = closure_partition_mark_deleted_scope_changed,
 };
 
+/* Whether a Rust file that came or went puts other files into other modules: a crate
+ * root, or a file with `#[path]`. Their imports can then lead elsewhere, and so can those
+ * of the files that import them, so no list of files is certain. A changed `mod`, `use`
+ * or alias in a file that stays is a changed scope, which declines before this. */
+static bool closure_rust_modules_moved(const closure_surface_plan_t *state) {
+    const closure_plan_run_t *run = state->run;
+    int paths = run->n_changed + run->n_deleted;
+    bool rust = false;
+    for (int i = 0; run->stored_paths && i < paths && !rust; i++) {
+        const char *path = run->changed_paths[i];
+        rust = cbm_language_for_filename(path) == CBM_LANG_RUST &&
+               (i >= run->n_changed || !cbm_ht_get(run->stored_paths, path));
+    }
+    if (!rust) {
+        return false;
+    }
+    CBMHashTable *gone = cbm_ht_create((size_t)paths);
+    if (!gone) {
+        return true;
+    }
+    for (int i = 0; i < paths; i++) {
+        cbm_ht_set(gone, run->changed_paths[i], (void *)run);
+    }
+    cbm_rust_modules_t *before = mori_rust_modules_new();
+    cbm_rust_modules_t *after = mori_rust_modules_new();
+    for (int i = 0; i < run->plan->stored_count; i++) {
+        const cbm_lsp_surface_row_t *row = &run->plan->stored_rows[i];
+        cbm_lsp_surface_add_rust_modules(before, row);
+        if (!cbm_ht_get(gone, row->rel_path)) {
+            cbm_lsp_surface_add_rust_modules(after, row);
+        }
+    }
+    for (int i = 0; i < run->probe_count; i++) {
+        cbm_lsp_surface_add_rust_modules(after, &run->probe_rows[i]);
+    }
+    mori_rust_modules_link(before);
+    mori_rust_modules_link(after);
+    bool moved = mori_rust_modules_moved(before, after);
+    mori_rust_modules_free(before);
+    mori_rust_modules_free(after);
+    cbm_ht_free(gone);
+    return moved;
+}
+
 static const char *closure_surface_partition_targets(closure_surface_plan_t *state) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_partition_observer_t observer = closure_partition_next_observer;
@@ -4304,6 +4343,9 @@ static const char *closure_surface_partition_targets(closure_surface_plan_t *sta
         observer.observe(observer.userdata, why);
     }
 #endif
+    if (!why && closure_rust_modules_moved(state)) {
+        why = "rust_module_path_changed";
+    }
     return why;
 }
 
