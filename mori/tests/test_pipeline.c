@@ -12005,7 +12005,7 @@ typedef struct {
     bool sidecars_removed;
     int sidecars_status;
     int uncopied_status;
-    bool store_prepared;
+    int store_status;
     int expected;
     const char *steps;
 } publish_destination_case_t;
@@ -12046,8 +12046,8 @@ static int publish_destination_trace_prepare_uncopied(cbm_source_commit_t *run) 
     return publish_destination_trace_step(run, 'U')->uncopied_status;
 }
 
-static bool publish_destination_trace_prepare_store(cbm_source_commit_t *run) {
-    return publish_destination_trace_step(run, 'P')->store_prepared;
+static int publish_destination_trace_prepare_store(cbm_source_commit_t *run) {
+    return publish_destination_trace_step(run, 'P')->store_status;
 }
 
 TEST(pipeline_publish_destination_order) {
@@ -12063,21 +12063,22 @@ TEST(pipeline_publish_destination_order) {
         .prepare_store = publish_destination_trace_prepare_store,
     };
     static const publish_destination_case_t cases[] = {
-        {false, true, false, true, CBM_PATH_INFO_ABSENT, 0, true, CBM_PIPELINE_ABORT_PRESERVE_DB,
-         "X"},
-        {true, false, true, true, CBM_PATH_INFO_ABSENT, 0, true, CBM_PIPELINE_ABORT_PRESERVE_DB,
-         "X"},
-        {false, false, false, true, CBM_PATH_INFO_OK, 0, false, 0, "XR"},
-        {false, false, true, false, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XR"},
-        {true, true, false, true, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XSL"},
-        {true, true, false, true, CBM_PATH_INFO_UNAVAILABLE, 0, true, CBM_PIPELINE_PERSIST_FAILED,
+        {false, true, false, true, CBM_PATH_INFO_ABSENT, 0, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "X"},
+        {true, false, true, true, CBM_PATH_INFO_ABSENT, 0, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "X"},
+        {false, false, false, true, CBM_PATH_INFO_OK, 0, CBM_PIPELINE_PERSIST_FAILED, 0, "XR"},
+        {false, false, true, false, CBM_PATH_INFO_OK, 0, 0, CBM_PIPELINE_PERSIST_FAILED, "XR"},
+        {true, true, false, true, CBM_PATH_INFO_OK, 0, 0, CBM_PIPELINE_PERSIST_FAILED, "XSL"},
+        {true, true, false, true, CBM_PATH_INFO_UNAVAILABLE, 0, 0, CBM_PIPELINE_PERSIST_FAILED,
          "XSL"},
-        {true, true, false, true, CBM_PATH_INFO_ABSENT, 0, true, 0, "XSU"},
-        {true, true, false, true, CBM_PATH_INFO_ABSENT, -29, true, -29, "XSU"},
-        {true, true, false, true, CBM_PATH_INFO_ABSENT, 29, true, 29, "XSU"},
-        {true, true, true, true, CBM_PATH_INFO_OK, 0, false, CBM_PIPELINE_PERSIST_FAILED, "XP"},
-        {true, true, true, false, CBM_PATH_INFO_OK, 0, true, CBM_PIPELINE_PERSIST_FAILED, "XPR"},
-        {true, true, true, true, CBM_PATH_INFO_OK, 0, true, 0, "XPR"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, 0, 0, 0, "XSU"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, -29, 0, -29, "XSU"},
+        {true, true, false, true, CBM_PATH_INFO_ABSENT, 29, 0, 29, "XSU"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, CBM_PIPELINE_PERSIST_FAILED,
+         CBM_PIPELINE_PERSIST_FAILED, "XP"},
+        {true, true, true, false, CBM_PATH_INFO_OK, 0, 0, CBM_PIPELINE_PERSIST_FAILED, "XPR"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, 0, 0, "XPR"},
+        {true, true, true, true, CBM_PATH_INFO_OK, 0, CBM_PIPELINE_ABORT_PRESERVE_DB,
+         CBM_PIPELINE_ABORT_PRESERVE_DB, "XP"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const publish_destination_case_t *input = &cases[i];
