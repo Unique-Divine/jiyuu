@@ -1674,6 +1674,9 @@ mod closure_execute;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/existing_generation.rs"]
+mod existing_generation;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/frozen_driver.rs"]
 mod frozen_driver;
@@ -1713,9 +1716,6 @@ mod source_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_files.rs"]
 mod stage_files;
-#[cfg(any(feature = "native-engine-abi", test))]
-#[path = "pipeline/existing_generation.rs"]
-mod existing_generation;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;
