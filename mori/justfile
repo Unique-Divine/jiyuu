@@ -19,7 +19,8 @@ default_suites := (
     " extraction_inheritance fqn git_context gitignore gitignore_checked" +
     " grammar_labels grammar_probe_b grammar_probe_c grammar_regression" +
     " hash_table index_resilience infrascan java_lsp_coverage java_typed_calls" +
-    " kotlin_typed_calls lock_registry log lz4 mem mem_events openapi parallel" +
+    " kotlin_typed_calls lock_registry log lsp_resolution_probe lz4 mem mem_events" +
+    " openapi parallel" +
     " parse_coverage path_alias pipeline_objectscript_timeout platform" +
     " private_file_lock py_lsp_bench py_lsp_scale py_lsp_stress registry" +
     " repro_call_argument_matrix_a repro_call_argument_matrix_b" +
