@@ -308,12 +308,23 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         let arguments = argument_count(BorrowedNode::from_root(site));
         let function = resolve_function(ctx, CStr::from_ptr(name), arguments);
         if !function.is_null() {
+            // After `import a.show as display`, the call has another name than its target.
+            let renamed = !CStr::from_ptr(function)
+                .to_bytes()
+                .rsplit(|&byte| byte == b'.')
+                .next()
+                .is_some_and(|leaf| leaf == CStr::from_ptr(name).to_bytes());
+            let (strategy, alias) = if renamed {
+                (c"lsp_import_alias", name)
+            } else {
+                (c"lsp_kt_top_level", ptr::null())
+            };
             cbm_kotlin_emit_bare_call(
                 ctx,
                 site,
                 function,
-                ffi_output::c_str(c"lsp_kt_top_level"),
-                ptr::null(),
+                ffi_output::c_str(strategy),
+                alias,
                 function_confidence(
                     ctx,
                     CStr::from_ptr(name),
