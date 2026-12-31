@@ -16050,6 +16050,142 @@ TEST(pipeline_path_names_match_c) {
     PASS();
 }
 
+static uint32_t next_below(uint32_t *seed, uint32_t limit) {
+    *seed = *seed * 1103515245U + 12345U;
+    return (*seed >> 16U) % limit;
+}
+
+typedef struct {
+    char *text;
+    size_t used;
+    size_t size;
+} structure_text_t;
+
+static void structure_add(structure_text_t *out, const char *line) {
+    size_t len = strlen(line);
+    if (out->used + len + 1 > out->size) {
+        out->size = (out->used + len + 1) * 2;
+        out->text = realloc(out->text, out->size);
+    }
+    memcpy(out->text + out->used, line, len + 1);
+    out->used += len;
+}
+
+static void structure_put_node(const cbm_gbuf_node_t *node, void *data) {
+    char head[64];
+    snprintf(head, sizeof(head), "\n%lld %d %d", (long long)node->id, node->start_line,
+             node->end_line);
+    const char *const texts[] = {head,
+                                 node->label,
+                                 node->name,
+                                 node->qualified_name,
+                                 node->file_path,
+                                 node->properties_json};
+    for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
+        structure_add(data, texts[i] ? texts[i] : "NULL");
+        structure_add(data, "|");
+    }
+}
+
+static void structure_put_edge(const cbm_gbuf_edge_t *edge, void *data) {
+    char line[128];
+    snprintf(line, sizeof(line), "\n%lld %lld>%lld %s", (long long)edge->id,
+             (long long)edge->source_id, (long long)edge->target_id, edge->type);
+    structure_add(data, line);
+}
+
+TEST(pipeline_file_structure_matches_c) {
+    enum { FILES = 24, ROUNDS = 300 };
+    char *deep = malloc(605);
+    char *wide = malloc(9001);
+    ASSERT_TRUE(deep && wide);
+    memset(wide, 'w', 9000);
+    memcpy(wide + 8990, "/x.py", 6); /* the name of the folder does not fit */
+    for (int i = 0; i < 300; i++) { /* more folders than a name holds */
+        memcpy(deep + (size_t)i * 2, "d/", 2);
+    }
+    memcpy(deep + 600, "x.py", 5);
+    const char *const paths[] = {"main.py",
+                                 "app/main.py",
+                                 "app/fee/tax.py",
+                                 "app/fee/__init__.py",
+                                 "app/fee.py",
+                                 "app/fee",
+                                 "tx/tx.go",
+                                 "tx/config/setup.go",
+                                 "tx/config.sh",
+                                 "rs/foo.rs",
+                                 "rs/foo/bar.rs",
+                                 "a//b.py",
+                                 "/top.py",
+                                 "a/",
+                                 "a/.env",
+                                 ".github/ci.yml",
+                                 "x.tar.gz",
+                                 "caf\xc3\xa9/\xff.t",
+                                 "q\"uote/a.b\"c\\",
+                                 "win\\dir\\x.py",
+                                 "web/ui.test.ts",
+                                 "web/ui/test/a.ts",
+                                 "dot./x.",
+                                 "",
+                                 deep,
+                                 wide};
+    enum { PATHS = sizeof(paths) / sizeof(paths[0]) };
+    static const CBMLanguage languages[] = {CBM_LANG_PYTHON, CBM_LANG_GO, CBM_LANG_RUST,
+                                            CBM_LANG_BASH};
+    char extension[400];
+    memset(extension, 'e', sizeof(extension));
+    memcpy(extension, "app/x.", 6);
+    extension[sizeof(extension) - 1] = '\0';
+    uint32_t seed = 11;
+    int marked = 0;
+    int nested = 0;
+    int cut = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+        cbm_file_info_t files[FILES] = {0};
+        int count = (int)next_below(&seed, FILES + 1);
+        for (int i = 0; i < count; i++) {
+            uint32_t odd = next_below(&seed, 40);
+            files[i].rel_path = odd == 0   ? NULL
+                                : odd == 1 ? extension
+                                           : (char *)paths[next_below(&seed, PATHS)];
+            files[i].language = languages[next_below(&seed, 4)];
+        }
+        const char *root = round % 3 == 0 ? NULL : round % 3 == 1 ? "shop" : "missing";
+        cbm_stem_marks_t marks;
+        cbm_stem_marks_init(&marks, "shop", files, count);
+        structure_text_t text[2] = {{0}};
+        for (int rust = 0; rust < 2; rust++) {
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/shop");
+            ASSERT_NOT_NULL(gbuf);
+            cbm_gbuf_upsert_node(gbuf, "Project", "shop", "shop", NULL, 0, 0, "{}");
+            /* A repair can have a definition with the name of a folder. */
+            cbm_gbuf_upsert_node(gbuf, "Struct", "config", "shop.tx.config", "tx/tx.go", 3, 5,
+                                 "{\"a\":1}");
+            cbm_pipeline_test_file_structure(rust, "shop", gbuf, root,
+                                             round % 5 == 0 ? NULL : &marks, files, count);
+            structure_add(&text[rust], "");
+            cbm_gbuf_foreach_node(gbuf, structure_put_node, &text[rust]);
+            cbm_gbuf_foreach_edge(gbuf, structure_put_edge, &text[rust]);
+            cbm_gbuf_free(gbuf);
+        }
+        cbm_stem_marks_free(&marks);
+        ASSERT_STR_EQ(text[0].text, text[1].text);
+        marked += strstr(text[0].text, "|shop.app.fee/|") != NULL;
+        nested += strstr(text[0].text, "CONTAINS_FOLDER") != NULL;
+        cut += strstr(text[0].text, "eeee|") != NULL;
+        free(text[0].text);
+        free(text[1].text);
+    }
+    free(deep);
+    free(wide);
+    ASSERT_GT(marked, 0);
+    ASSERT_GT(nested, 0);
+    ASSERT_GT(cut, 0);
+    PASS();
+}
+
 /* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
@@ -46451,6 +46587,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_edge_writers_match_c);
     RUN_TEST(pipeline_path_names_match_c);
+    RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
