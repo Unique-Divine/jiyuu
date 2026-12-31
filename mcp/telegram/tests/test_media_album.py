@@ -83,7 +83,7 @@ async def test_send_album_reuses_readable_path_security(tmp_path, monkeypatch):
     outside_file.write_bytes(b"png-two")
 
     monkeypatch.setattr(runtime, "SERVER_ALLOWED_ROOTS", [root])
-    monkeypatch.setattr(media, "clients", {"default": _DummyClient()})
+    monkeypatch.setattr(runtime, "clients", {"default": _DummyClient()})
 
     result = await media.send_album("AgenticAIChat", ["one.png", str(outside_file)])
 

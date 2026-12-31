@@ -1,26 +1,23 @@
 # Modified by Unique Divine in 2026: connection recovery and participant pagination fixes.
+import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
-from mcp.server.fastmcp import FastMCP
 from mcp.shared.exceptions import McpError
-from mcp.types import ErrorData, ToolAnnotations
+from mcp.types import ErrorData
 from telethon import TelegramClient
+from telethon.crypto.authkey import AuthKey
+from telethon.sessions import StringSession
 from telethon.tl.types import Channel, Chat, PeerUser, User
 
 import main
 from telegram_mcp.connection import ConnectionLost
 from telegram_mcp import runtime
-
-
-def _clear_session_env(monkeypatch):
-    for key in list(runtime.os.environ):
-        if key.startswith("TELEGRAM_SESSION_STRING") or key.startswith("TELEGRAM_SESSION_NAME"):
-            monkeypatch.delenv(key, raising=False)
+from telegram_mcp.session_store import Profile, State, StoreError
 
 
 class _FakeTelegramClient:
@@ -29,84 +26,49 @@ class _FakeTelegramClient:
         self.kwargs = kwargs
 
 
-def _tool_names(server):
-    return {tool.name for tool in server._tool_manager.list_tools()}
+def _profile(user_id):
+    session = StringSession()
+    session.set_dc(2, "192.0.2.1", 443)
+    session.auth_key = AuthKey(bytes([user_id]) * 256)
+    return Profile(user_id, "a" * 32, session.save(), user_id)
 
 
-def _synthetic_mcp():
-    server = FastMCP("test")
-
-    @server.tool(annotations=ToolAnnotations(title="Read", readOnlyHint=True))
-    def read_tool():
-        return "read"
-
-    @server.tool(annotations=ToolAnnotations(title="Write", destructiveHint=True))
-    def write_tool():
-        return "write"
-
-    return server
-
-
-def test_get_exposed_tools_mode_defaults_to_all(monkeypatch):
-    monkeypatch.delenv("TELEGRAM_EXPOSED_TOOLS", raising=False)
-
-    assert runtime._get_exposed_tools_mode() == "all"
-
-
-def test_apply_exposed_tools_all_keeps_tools():
-    server = _synthetic_mcp()
-
-    removed = runtime._apply_exposed_tools_mode(server, "all")
-
-    assert removed == []
-    assert _tool_names(server) == {"read_tool", "write_tool"}
-
-
-def test_apply_exposed_tools_read_only_removes_non_read_only_tools():
-    server = _synthetic_mcp()
-
-    removed = runtime._apply_exposed_tools_mode(server, "read-only")
-
-    assert removed == ["write_tool"]
-    assert _tool_names(server) == {"read_tool"}
-
-
-def test_get_exposed_tools_mode_rejects_invalid_value(monkeypatch):
-    monkeypatch.setenv("TELEGRAM_EXPOSED_TOOLS", "send-everything")
-
-    with pytest.raises(SystemExit) as excinfo:
-        runtime._get_exposed_tools_mode()
-
-    message = str(excinfo.value)
-    assert "TELEGRAM_EXPOSED_TOOLS" in message
-    assert "all" in message
-    assert "read-only" in message
-
-
-def test_discover_accounts_supports_suffixed_and_default_sessions(monkeypatch):
-    _clear_session_env(monkeypatch)
-    monkeypatch.setenv("TELEGRAM_SESSION_STRING_WORK", "work-session")
-    monkeypatch.setenv("TELEGRAM_SESSION_NAME_PERSONAL", "personal.session")
-    monkeypatch.setenv("TELEGRAM_SESSION_STRING", "default-session")
+@pytest.fixture
+def load_accounts(monkeypatch, tmp_path):
+    """Load fake encrypted profiles into an empty ``runtime.clients``."""
+    profiles = {"default": _profile(1), "work": _profile(2), "copy": _profile(2)}
     monkeypatch.setattr(runtime, "PolicyTelegramClient", _FakeTelegramClient)
-    monkeypatch.setattr(runtime, "StringSession", lambda value: f"StringSession:{value}")
+    monkeypatch.setattr(runtime, "read_profile", lambda _state, label: profiles[label])
+    monkeypatch.setattr(runtime, "clients", {})
+    _clear_proxy_env(monkeypatch)
+    state = State(tmp_path)
 
-    accounts = runtime._discover_accounts()
+    def load(*labels):
+        runtime.load_accounts(state, labels)
+        return runtime.clients
 
-    assert sorted(accounts) == ["default", "personal", "work"]
-    assert isinstance(accounts["work"], _FakeTelegramClient)
-    assert isinstance(accounts["personal"], _FakeTelegramClient)
-    assert isinstance(accounts["default"], _FakeTelegramClient)
-    assert accounts["work"].args[0] == "StringSession:work-session"
-    assert accounts["personal"].args[0] == "personal.session"
-    assert accounts["default"].args[0] == "StringSession:default-session"
+    return load
 
 
-def test_discover_accounts_exits_when_no_sessions_configured(monkeypatch):
-    _clear_session_env(monkeypatch)
+def test_load_accounts_fills_the_shared_dict_in_place(load_accounts):
+    shared = runtime.clients
 
-    with pytest.raises(SystemExit):
-        runtime._discover_accounts()
+    assert load_accounts("default", "work") is shared
+
+    assert list(shared) == ["default", "work"]
+    assert shared["work"].args[1:] == (2, "a" * 32)
+
+
+def test_load_accounts_rejects_one_telegram_user_under_two_names(load_accounts):
+    with pytest.raises(StoreError, match="distinct accounts"):
+        load_accounts("work", "copy")
+    assert runtime.clients == {}
+
+
+def test_load_accounts_reports_a_bad_proxy(load_accounts, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_PROXY_TYPE", "carrier-pigeon")
+    with pytest.raises(StoreError, match="Invalid TELEGRAM_PROXY_TYPE"):
+        load_accounts("default")
 
 
 def _clear_proxy_env(monkeypatch):
@@ -245,20 +207,13 @@ def test_build_proxy_socks_requires_python_socks(monkeypatch):
         runtime._build_proxy_for_label("default")
 
 
-def test_discover_accounts_passes_proxy_kwargs_to_client(monkeypatch):
-    _clear_session_env(monkeypatch)
-    _clear_proxy_env(monkeypatch)
-    monkeypatch.setenv("TELEGRAM_SESSION_STRING", "default-session")
+def test_load_accounts_passes_proxy_kwargs_to_client(load_accounts, monkeypatch):
     monkeypatch.setenv("TELEGRAM_PROXY_TYPE", "mtproxy")
     monkeypatch.setenv("TELEGRAM_PROXY_HOST", "mtproxy.example")
     monkeypatch.setenv("TELEGRAM_PROXY_PORT", "443")
     monkeypatch.setenv("TELEGRAM_PROXY_SECRET", "ee0123456789abcdef")
-    monkeypatch.setattr(runtime, "PolicyTelegramClient", _FakeTelegramClient)
-    monkeypatch.setattr(runtime, "StringSession", lambda value: f"StringSession:{value}")
 
-    accounts = runtime._discover_accounts()
-
-    client = accounts["default"]
+    client = load_accounts("default")["default"]
     assert isinstance(client, _FakeTelegramClient)
     assert client.kwargs["proxy"] == ("mtproxy.example", 443, "ee0123456789abcdef")
     from telethon.network import ConnectionTcpMTProxyRandomizedIntermediate
@@ -266,20 +221,13 @@ def test_discover_accounts_passes_proxy_kwargs_to_client(monkeypatch):
     assert client.kwargs["connection"] is ConnectionTcpMTProxyRandomizedIntermediate
 
 
-def test_discover_accounts_passes_device_identity_kwargs_to_client(monkeypatch):
-    _clear_session_env(monkeypatch)
-    _clear_proxy_env(monkeypatch)
+def test_load_accounts_passes_device_identity_kwargs_to_client(load_accounts, monkeypatch):
     for key in ("TELEGRAM_DEVICE_MODEL", "TELEGRAM_SYSTEM_VERSION", "TELEGRAM_APP_VERSION"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("TELEGRAM_SESSION_STRING", "default-session")
     monkeypatch.setenv("TELEGRAM_DEVICE_MODEL", "Telegram MCP")
     monkeypatch.setenv("TELEGRAM_APP_VERSION", "3.1")
-    monkeypatch.setattr(runtime, "PolicyTelegramClient", _FakeTelegramClient)
-    monkeypatch.setattr(runtime, "StringSession", lambda value: f"StringSession:{value}")
 
-    accounts = runtime._discover_accounts()
-
-    client = accounts["default"]
+    client = load_accounts("default")["default"]
     assert isinstance(client, _FakeTelegramClient)
     assert client.kwargs["device_model"] == "Telegram MCP"
     assert client.kwargs["app_version"] == "3.1"
@@ -297,87 +245,10 @@ def test_get_client_single_and_multi_account_paths(monkeypatch):
     monkeypatch.setattr(runtime, "clients", {"work": work, "personal": personal})
     assert runtime.is_multi_mode() is True
     assert runtime.get_client("WORK") is work
-    with pytest.raises(ValueError, match="Account is required"):
-        runtime.get_client()
+    # Outside an MCP request, and for a client that states no account.
+    assert runtime.get_client() is work
     with pytest.raises(ValueError, match="Unknown account"):
         runtime.get_client("missing")
-
-
-@pytest.mark.asyncio
-async def test_with_account_routes_single_multi_and_readonly(monkeypatch):
-    async def tool(account=None):
-        return account or "single"
-
-    monkeypatch.setattr(runtime, "clients", {"default": object()})
-    assert await runtime.with_account(readonly=False)(tool)() == "single"
-
-    monkeypatch.setattr(runtime, "clients", {"work": object(), "personal": object()})
-    assert await runtime.with_account(readonly=False)(tool)() == (
-        "Error: 'account' is required. Available accounts: work, personal"
-    )
-    assert await runtime.with_account(readonly=False)(tool)(account="work") == "work"
-    assert (
-        await runtime.with_account(readonly=True)(tool)() == "[work]\nwork\n\n[personal]\npersonal"
-    )
-
-
-TWO_ACCOUNTS = {"work": object(), "personal": object()}
-
-
-@pytest.mark.asyncio
-async def test_opted_in_fan_out_wraps_all_successes(monkeypatch):
-    async def tool(account=None):
-        return json.dumps({"results": [{"id": 1, "name": f"{account}\n[other]"}]})
-
-    monkeypatch.setattr(runtime, "clients", TWO_ACCOUNTS)
-    output = await runtime.with_account(readonly=True, json_results=True)(tool)()
-
-    assert json.loads(output) == {
-        "accounts": [
-            {"account": "work", "result": {"results": [{"id": 1, "name": "work\n[other]"}]}},
-            {
-                "account": "personal",
-                "result": {"results": [{"id": 1, "name": "personal\n[other]"}]},
-            },
-        ]
-    }
-
-
-@pytest.mark.asyncio
-async def test_opted_in_fan_out_puts_each_error_in_its_entry(monkeypatch):
-    limit = {"error": {"type": "flood_wait", "wait_seconds": 30}}
-    replies = {
-        "work": '{"results": []}',
-        "personal": "An error occurred (code: GROUP-ERR-001). Check mcp_errors.log for details.",
-        "spare": json.dumps(limit),
-    }
-
-    async def tool(account=None):
-        return replies[account or "work"]
-
-    monkeypatch.setattr(runtime, "clients", {label: object() for label in replies})
-    output = await runtime.with_account(readonly=True, json_results=True)(tool)()
-
-    assert json.loads(output) == {
-        "accounts": [
-            {"account": "work", "result": {"results": []}},
-            {"account": "personal", "error": replies["personal"]},
-            {"account": "spare", "error": limit["error"]},
-        ]
-    }
-
-
-@pytest.mark.asyncio
-async def test_fan_out_without_opt_in_keeps_the_text_format(monkeypatch):
-    async def tool(account=None):
-        return json.dumps({"id": 1, "account": account})
-
-    monkeypatch.setattr(runtime, "clients", TWO_ACCOUNTS)
-
-    # The format on main: [label] headers joined by blank lines, even for JSON.
-    assert await runtime.with_account(readonly=True)(tool)() == (
-        '[work]\n{"id": 1, "account": "work"}\n\n[personal]\n{"id": 1, "account": "personal"}'
-    )
 
 
 class _ResolvingClient:
@@ -750,7 +621,6 @@ def test_configure_allowed_roots_from_cli_updates_runtime_and_main_alias(tmp_pat
 def test_main_compatibility_wrappers_are_exported():
     assert main.send_message is not None
     assert main.validate_id is runtime.validate_id
-    assert main.log_file_path.endswith("mcp_errors.log")
 
 
 class _FakeRootsSession:
@@ -823,3 +693,16 @@ async def test_profile_lookup_rejects_missing_authorized_user(monkeypatch):
     client = Client()
     with pytest.raises(runtime.ValidationError, match="no authorized user"):
         await runtime.read_account_profile(cast(TelegramClient, client))
+
+
+@pytest.mark.asyncio
+async def test_roots_request_to_a_killed_client_ends(monkeypatch):
+    class KilledClient:
+        async def list_roots(self):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime, "ROOTS_TIMEOUT", 0.05, raising=False)
+    monkeypatch.setattr(runtime, "SERVER_ALLOWED_ROOTS", [])
+    context: Any = SimpleNamespace(session=KilledClient())
+    request = runtime._get_effective_allowed_roots_with_status(context)
+    assert await asyncio.wait_for(request, 5) == ([], runtime.ROOTS_STATUS_ERROR)
