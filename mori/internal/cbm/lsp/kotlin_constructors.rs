@@ -15,6 +15,7 @@ use crate::kotlin_expression_nodes::kt_type_qn_of;
 use crate::kotlin_member_lookup::kt_join_dot;
 use crate::kotlin_primary_constructor::primary_constructor;
 use crate::kotlin_trailing_lambda::trailing_lambda;
+use crate::kotlin_type_imports::is_type_parameter;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
@@ -180,6 +181,8 @@ enum Known<'a> {
     /// An integer literal fits every integer type.
     Integer,
     Lambda,
+    /// A type parameter of the function or class around the call.
+    TypeParameter,
     /// The last part of the name of the type.
     Class(&'a [u8]),
 }
@@ -264,8 +267,33 @@ unsafe fn argument_type<'a>(
         } {
             // `null` and `TODO()` fit more than one parameter.
             Known::Class(b"Nothing" | b"Any") => Known::Nothing,
+            // SAFETY: The context keeps its source alive.
+            Known::Class(name)
+                if unsafe { is_own_parameter(ctx, value, name) } =>
+            {
+                Known::TypeParameter
+            }
             known => known,
         },
+    }
+}
+
+/// Whether the name is a type parameter of the function or class around the value.
+unsafe fn is_own_parameter(
+    ctx: *mut KotlinContext,
+    value: BorrowedNode<'_>,
+    name: &[u8],
+) -> bool {
+    // SAFETY: The context lends its source for this call.
+    unsafe {
+        let view = cbm_kotlin_constructor_view(ctx);
+        let len = usize::try_from(view.source_len).unwrap_or(0);
+        !view.source.is_null()
+            && is_type_parameter(
+                value,
+                name,
+                std::slice::from_raw_parts(view.source.cast(), len),
+            )
     }
 }
 
@@ -336,7 +364,7 @@ fn accepts(parameter: Known<'_>, argument: Known<'_>) -> bool {
             is_open(parameter)
                 || matches!(parameter, b"Byte" | b"Int" | b"Long" | b"Short")
         }
-        Known::Lambda => !is_final(parameter),
+        Known::Lambda | Known::TypeParameter => !is_final(parameter),
         Known::Class(name) => {
             name == parameter
                 || if is_final(name) {
@@ -349,7 +377,12 @@ fn accepts(parameter: Known<'_>, argument: Known<'_>) -> bool {
 }
 
 /// Whether an argument has the type of the parameter itself, not only one that fits.
+/// A value of type `T` rarely fits a class, so it is taken to mean a type parameter too,
+/// which the parameters store as unknown.
 fn same(parameter: Known<'_>, argument: Known<'_>) -> bool {
+    if argument == Known::TypeParameter {
+        return matches!(parameter, Known::Nothing | Known::Class(b"?"));
+    }
     matches!(parameter, Known::Class(_))
         && (parameter == argument
             || (argument == Known::Integer && parameter == Known::Class(b"Int")))
@@ -575,7 +608,7 @@ pub(crate) unsafe fn constructor_target(
 
 #[cfg(test)]
 mod tests {
-    use super::Known::{Class, Integer, Lambda, Nothing};
+    use super::Known::{Class, Integer, Lambda, Nothing, TypeParameter};
     use super::{accepts, same};
 
     #[test]
@@ -614,5 +647,7 @@ mod tests {
         assert!(!same(Class(b"Animal"), Class(b"Dog")));
         assert!(!same(Class(b"Dog"), Nothing));
         assert!(!same(Nothing, Nothing));
+        assert!(same(Class(b"?"), TypeParameter));
+        assert!(!same(Class(b"Dog"), TypeParameter));
     }
 }

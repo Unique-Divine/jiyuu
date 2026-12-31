@@ -4359,13 +4359,18 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
         .project = run->project,
     };
     int delta = run->n_changed + run->n_deleted;
-    cbm_node_t **nodes = calloc((size_t)delta + SKIP_ONE, sizeof(*nodes));
-    int *node_counts = calloc((size_t)delta + SKIP_ONE, sizeof(*node_counts));
+    /* For each file its own nodes, then its places in all nodes: `shop.js` beside
+     * `shop.ts` shares them, and only one of the files owns a node. */
+    int lists = delta * PAIR_LEN;
+    cbm_node_t **nodes = calloc((size_t)lists + SKIP_ONE, sizeof(*nodes));
+    int *node_counts = calloc((size_t)lists + SKIP_ONE, sizeof(*node_counts));
     cbm_script_spans_t spans = {0};
     bool ready = walk.stored && walk.fresh && nodes && node_counts;
-    for (int i = 0; ready && i < delta; i++) {
-        ready = cbm_store_find_nodes_by_file(run->store, run->project, run->changed_paths[i],
-                                             &nodes[i], &node_counts[i]) == CBM_STORE_OK;
+    for (int i = 0; ready && i < lists; i++) {
+        const char *path = run->changed_paths[i / PAIR_LEN];
+        ready = (i % PAIR_LEN == 0 ? cbm_store_find_nodes_by_file
+                                   : cbm_store_find_variant_spans_by_file)(
+                    run->store, run->project, path, &nodes[i], &node_counts[i]) == CBM_STORE_OK;
         for (int j = 0; ready && j < node_counts[i]; j++) {
             const cbm_node_t *n = &nodes[i][j];
             if (n->qualified_name) {
@@ -4373,10 +4378,9 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
             }
             const cbm_gbuf_node_t node = {.label = (char *)n->label,
                                           .qualified_name = (char *)n->qualified_name,
-                                          .file_path = (char *)n->file_path,
+                                          .file_path = (char *)path,
                                           .start_line = n->start_line,
-                                          .end_line = n->end_line,
-                                          .properties_json = (char *)n->properties_json};
+                                          .end_line = n->end_line};
             cbm_script_spans_add(&spans, NULL, &node);
         }
     }
@@ -4388,10 +4392,14 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
             ? closure_probe_surfaces(run->pipeline, run->project, run->probe_files, run->n_changed,
                                      &walk, &run->probe_rows, &run->probe_count)
             : 0;
-    for (int i = 0; nodes && node_counts && i < delta; i++) {
+    for (int i = 0; nodes && node_counts && i < lists; i++) {
+        const char *path = run->changed_paths[i / PAIR_LEN];
         for (int j = 0; probe_rc == 0 && j < node_counts[i]; j++) {
             const cbm_node_t *n = &nodes[i][j];
-            if (n->qualified_name && closure_label_has_name(n->label) &&
+            /* The name stays if another file has it too, but it can be nested there. */
+            bool matters = i % PAIR_LEN == 0 || cbm_path_is_script(path) ||
+                           (n->file_path && cbm_path_is_script(n->file_path));
+            if (matters && n->qualified_name && closure_label_has_name(n->label) &&
                 !cbm_ht_get(walk.fresh, n->qualified_name)) {
                 closure_names_add_definition(&run->names, n->label, n->name, n->qualified_name);
             }

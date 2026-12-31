@@ -6,6 +6,7 @@ use std::{mem, ptr};
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_unknown};
 use crate::kotlin_constructors::arena_list;
 use crate::kotlin_declarations::name_child;
+use crate::kotlin_dsl_receiver::is_type_parameter;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
 };
@@ -131,6 +132,9 @@ unsafe fn parameter_types(
                     .into_iter()
                     .find_map(|kind| child_kind(parameter, kind))
             });
+            // A type parameter is no class of the same name.
+            let node =
+                node.filter(|&node| !is_type_parameter(ctx, function, node));
             let ty = node.map_or_else(
                 || cbm_type_unknown(),
                 |node| cbm_kotlin_parse_type_node(ctx, arena, node.as_raw()),

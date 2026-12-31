@@ -58,7 +58,7 @@ static uint32_t surface_codec_version(uint32_t language) {
     case CBM_LANG_CSHARP:
         return 6;
     case CBM_LANG_KOTLIN:
-        return 7;
+        return 8;
     default:
         return 4;
     }

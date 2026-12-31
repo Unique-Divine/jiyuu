@@ -4192,6 +4192,8 @@ extern const char *mori_kotlin_parents(CBMArena *arena, TSNode node, const char 
                                        size_t source_len);
 extern void mori_kotlin_declared_type(CBMArena *arena, TSNode node, const char *source,
                                       size_t source_len, const char **type, const char **receiver);
+extern void mori_kotlin_type_parameters(TSNode node, const char *source, size_t source_len,
+                                        const char **receiver, const char **types, int count);
 
 /* What other files need to read the types of a Kotlin declaration. */
 static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def) {
@@ -4213,11 +4215,13 @@ static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def
         const char *receiver = NULL;
         mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
                                   &receiver);
-        /* As written: also `T` says that the function is an extension. */
+        /* As written, except for a type parameter. */
         TSNode written = cbm_find_child_by_kind(node, "receiver_type");
         if (!def->receiver && !ts_node_is_null(written)) {
             def->receiver = cbm_node_text(ctx->arena, written, ctx->source);
         }
+        mori_kotlin_type_parameters(node, ctx->source, len, &def->receiver,
+                                    def->signature_param_types, def->signature_param_count);
         mori_kotlin_lambda(ctx->arena, node, ctx->source, len, &def->lambda_receiver,
                            &def->lambda_it);
     }
@@ -7235,7 +7239,9 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
     // Receiver (Go methods)
     TSNode recv = ts_node_child_by_field_name(node, TS_FIELD("receiver"));
     if (!ts_node_is_null(recv)) {
-        def.receiver = cbm_node_text(a, recv, ctx->source);
+        if (!def.receiver) { /* Kotlin has it already, see kotlin_set_types */
+            def.receiver = cbm_node_text(a, recv, ctx->source);
+        }
         def.label = "Method";
         /* Derive parent_class from the receiver type so DEFINES_METHOD edges
          * (and downstream Go IMPLEMENTS/OVERRIDE) link the method to its owning

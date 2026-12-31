@@ -16050,6 +16050,142 @@ TEST(pipeline_path_names_match_c) {
     PASS();
 }
 
+static uint32_t next_below(uint32_t *seed, uint32_t limit) {
+    *seed = *seed * 1103515245U + 12345U;
+    return (*seed >> 16U) % limit;
+}
+
+typedef struct {
+    char *text;
+    size_t used;
+    size_t size;
+} structure_text_t;
+
+static void structure_add(structure_text_t *out, const char *line) {
+    size_t len = strlen(line);
+    if (out->used + len + 1 > out->size) {
+        out->size = (out->used + len + 1) * 2;
+        out->text = realloc(out->text, out->size);
+    }
+    memcpy(out->text + out->used, line, len + 1);
+    out->used += len;
+}
+
+static void structure_put_node(const cbm_gbuf_node_t *node, void *data) {
+    char head[64];
+    snprintf(head, sizeof(head), "\n%lld %d %d", (long long)node->id, node->start_line,
+             node->end_line);
+    const char *const texts[] = {head,
+                                 node->label,
+                                 node->name,
+                                 node->qualified_name,
+                                 node->file_path,
+                                 node->properties_json};
+    for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
+        structure_add(data, texts[i] ? texts[i] : "NULL");
+        structure_add(data, "|");
+    }
+}
+
+static void structure_put_edge(const cbm_gbuf_edge_t *edge, void *data) {
+    char line[128];
+    snprintf(line, sizeof(line), "\n%lld %lld>%lld %s", (long long)edge->id,
+             (long long)edge->source_id, (long long)edge->target_id, edge->type);
+    structure_add(data, line);
+}
+
+TEST(pipeline_file_structure_matches_c) {
+    enum { FILES = 24, ROUNDS = 300 };
+    char *deep = malloc(605);
+    char *wide = malloc(9001);
+    ASSERT_TRUE(deep && wide);
+    memset(wide, 'w', 9000);
+    memcpy(wide + 8990, "/x.py", 6); /* the name of the folder does not fit */
+    for (int i = 0; i < 300; i++) { /* more folders than a name holds */
+        memcpy(deep + (size_t)i * 2, "d/", 2);
+    }
+    memcpy(deep + 600, "x.py", 5);
+    const char *const paths[] = {"main.py",
+                                 "app/main.py",
+                                 "app/fee/tax.py",
+                                 "app/fee/__init__.py",
+                                 "app/fee.py",
+                                 "app/fee",
+                                 "tx/tx.go",
+                                 "tx/config/setup.go",
+                                 "tx/config.sh",
+                                 "rs/foo.rs",
+                                 "rs/foo/bar.rs",
+                                 "a//b.py",
+                                 "/top.py",
+                                 "a/",
+                                 "a/.env",
+                                 ".github/ci.yml",
+                                 "x.tar.gz",
+                                 "caf\xc3\xa9/\xff.t",
+                                 "q\"uote/a.b\"c\\",
+                                 "win\\dir\\x.py",
+                                 "web/ui.test.ts",
+                                 "web/ui/test/a.ts",
+                                 "dot./x.",
+                                 "",
+                                 deep,
+                                 wide};
+    enum { PATHS = sizeof(paths) / sizeof(paths[0]) };
+    static const CBMLanguage languages[] = {CBM_LANG_PYTHON, CBM_LANG_GO, CBM_LANG_RUST,
+                                            CBM_LANG_BASH};
+    char extension[400];
+    memset(extension, 'e', sizeof(extension));
+    memcpy(extension, "app/x.", 6);
+    extension[sizeof(extension) - 1] = '\0';
+    uint32_t seed = 11;
+    int marked = 0;
+    int nested = 0;
+    int cut = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+        cbm_file_info_t files[FILES] = {0};
+        int count = (int)next_below(&seed, FILES + 1);
+        for (int i = 0; i < count; i++) {
+            uint32_t odd = next_below(&seed, 40);
+            files[i].rel_path = odd == 0   ? NULL
+                                : odd == 1 ? extension
+                                           : (char *)paths[next_below(&seed, PATHS)];
+            files[i].language = languages[next_below(&seed, 4)];
+        }
+        const char *root = round % 3 == 0 ? NULL : round % 3 == 1 ? "shop" : "missing";
+        cbm_stem_marks_t marks;
+        cbm_stem_marks_init(&marks, "shop", files, count);
+        structure_text_t text[2] = {{0}};
+        for (int rust = 0; rust < 2; rust++) {
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/shop");
+            ASSERT_NOT_NULL(gbuf);
+            cbm_gbuf_upsert_node(gbuf, "Project", "shop", "shop", NULL, 0, 0, "{}");
+            /* A repair can have a definition with the name of a folder. */
+            cbm_gbuf_upsert_node(gbuf, "Struct", "config", "shop.tx.config", "tx/tx.go", 3, 5,
+                                 "{\"a\":1}");
+            cbm_pipeline_test_file_structure(rust, "shop", gbuf, root,
+                                             round % 5 == 0 ? NULL : &marks, files, count);
+            structure_add(&text[rust], "");
+            cbm_gbuf_foreach_node(gbuf, structure_put_node, &text[rust]);
+            cbm_gbuf_foreach_edge(gbuf, structure_put_edge, &text[rust]);
+            cbm_gbuf_free(gbuf);
+        }
+        cbm_stem_marks_free(&marks);
+        ASSERT_STR_EQ(text[0].text, text[1].text);
+        marked += strstr(text[0].text, "|shop.app.fee/|") != NULL;
+        nested += strstr(text[0].text, "CONTAINS_FOLDER") != NULL;
+        cut += strstr(text[0].text, "eeee|") != NULL;
+        free(text[0].text);
+        free(text[1].text);
+    }
+    free(deep);
+    free(wide);
+    ASSERT_GT(marked, 0);
+    ASSERT_GT(nested, 0);
+    ASSERT_GT(cut, 0);
+    PASS();
+}
+
 /* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
@@ -34112,7 +34248,7 @@ TEST(pipeline_kotlin_function_imports) {
  * the resolver gives no answer. An extension counts only with a receiver around the call. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_several_functions_fit) {
-    enum { FILES = 26, PADDING = 60 };
+    enum { FILES = 28, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
         "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
@@ -34120,7 +34256,7 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt", "app/plug/Host.kt",
         "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt",
         "app/one/Types.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt",
-        "app/one/Own.kt",     "app/use/OneByName.kt"};
+        "app/one/Own.kt",     "app/use/OneByName.kt",  "app/tp/Slots.kt",     "app/use/Slots.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
         "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
@@ -34177,7 +34313,18 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "package app.use\nimport app.net.*\n"
         "fun plainAfterExtension() { unknown { request { }.build() } }\n",
         "package app.one\nfun classInOwnPackage() { Codec(1) }\n",
-        "package app.use\nimport app.one.Codec\nfun classByName() { Codec(1) }\n"};
+        "package app.use\nimport app.one.Codec\nfun classByName() { Codec(1) }\n",
+        "package app.tp\nclass Slot<TOuter>\nopen class Page\nclass Ab\n"
+        "fun <TOuter> TOuter.insert(slot: Slot<TOuter>) {}\n"
+        "fun <TPage : Page> TPage.append(n: Int) {}\nfun Ab.setLength(n: Int) {}\n"
+        "open class Wrap<T : Any> protected constructor(val from: Slot<T>, id: T?) {\n"
+        "    constructor(id: T, from: Slot<T>) : this(from, id)\n}\n",
+        "package app.use\nimport app.tp.*\n"
+        "fun longTypeParameter(s: Slot<String>) { unknown { insert(s) } }\n"
+        "class Home : Page() {\n    fun insideBound() { append(1) }\n}\n"
+        "class Shed {\n    fun shortClass() { setLength(1) }\n"
+        "    fun Home.inExtension() { append(1) }\n}\n"
+        "fun <K : Any> wraps(id: K, from: Slot<K>) { Wrap(id, from) }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -34209,7 +34356,12 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".classByName", ".one.Types.Codec", 1},
                  {".functionInOneFile", ".one.Types.Codec", 1},
                  {".plainAfterExtension", ".Net.request", 1},
-                 {".plainAfterExtension", ".Request.build", 1}};
+                 {".plainAfterExtension", ".Request.build", 1},
+                 {".longTypeParameter", ".Slots.insert", 1},
+                 {".insideBound", ".Slots.append", 1},
+                 {".inExtension", ".Slots.append", 1},
+                 {".wraps", ".Slots.Wrap.Wrap", 1},
+                 {".shortClass", ".Slots.setLength", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -34236,6 +34388,9 @@ TEST(pipeline_kotlin_several_functions_fit) {
                 wrong++;
             }
         }
+        /* `K` is no Slot, so only the second constructor takes it first. */
+        ASSERT_TRUE(
+            cross_file_call_has_strategy(s, project, "wraps", "Wrap", "\"confidence\":0.95"));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
@@ -34923,7 +35078,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":7', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":8', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -35169,7 +35324,18 @@ TEST(pipeline_kotlin_surface_has_type_names) {
         "    fun T.any() {}\n"
         "}\n"
         "fun Pet?.top() {}\n"
-        "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"};
+        "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"
+        "class Element\n"
+        "fun <Element, Rest> generic(one: Element?, two: Dog, three: Rest) {}\n"
+        "fun real(one: Element) {}\n"
+        "fun <String> library(one: String): String = one\n"
+        "class Holder<Element> {\n    fun ofClass(one: Element, vararg two: Element) {}\n"
+        "    fun listOf(one: List<Element>) {}\n}\n"
+        "fun <TOuter> TOuter.longName() {}\n"
+        "fun <TPet : Pet, TNear : TPet> TNear.bounded(one: TPet) {}\n"
+        "fun <TPet> TPet.where(one: Int) where TPet : Pet {}\n"
+        "class Outer<Pet : Dog> {\n    fun <Pet : Box<Int>> Pet.shadow(one: Pet) {}\n    fun "
+        "Pet.shadowOuter() {}\n}\n"};
     static const struct {
         const char *name;
         const char *key;
@@ -35196,7 +35362,23 @@ TEST(pipeline_kotlin_surface_has_type_names) {
         {"other", "lr", NULL},
         {"other", "ext", NULL},
         {"inside", "ext", "Dog"},
-        {"any", "ext", "T"},
+        {"any", "ext", "?"},
+        {"generic", "spt[0]", "?"},
+        {"generic", "spt[1]", "Dog"},
+        {"generic", "spt[2]", "?"},
+        {"real", "spt[0]", "Element"},
+        {"library", "spt[0]", "?"},
+        {"library", "ret", NULL},
+        {"ofClass", "spt[0]", "?"},
+        {"ofClass", "spt[1]", "?"},
+        {"listOf", "spt[0]", "List<Element>"},
+        {"longName", "ext", "?"},
+        {"bounded", "ext", "?"},
+        {"bounded", "spt[0]", "?"},
+        {"shadow", "ext", "?"},
+        {"shadowOuter", "ext", "?"},
+        {"where", "ext", "?"},
+        {"where", "spt[0]", "Int"},
         {"top", "ext", "Pet?"},
     };
     ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
@@ -35245,12 +35427,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 7}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 8}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 7; version++) {
+        for (int version = 3; version <= 8; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -46219,6 +46401,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_edge_writers_match_c);
     RUN_TEST(pipeline_path_names_match_c);
+    RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

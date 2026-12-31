@@ -491,7 +491,11 @@ impl<'file> File<'file> {
             .then(|| if ty.is_null() { self.unknown() } else { ty })
     }
 
+    /// The package that `name` means here. A local variable hides an import of its name.
     pub(super) fn import(&self, name: &CStr) -> Option<&'file CStr> {
+        if self.scope_lookup(name).is_some() {
+            return None;
+        }
         let qn = unsafe { (self.ops.import)(self.context, name.as_ptr()) };
         (!qn.is_null()).then(|| unsafe { CStr::from_ptr(qn) })
     }

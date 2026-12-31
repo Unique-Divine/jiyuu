@@ -46,7 +46,7 @@ pub(crate) fn function_type(
 
 /// Whether `ty` names a type parameter of the method or of a class around it.
 /// The context lends the source of both nodes.
-unsafe fn is_type_parameter(
+pub(crate) unsafe fn is_type_parameter(
     ctx: *mut KotlinContext,
     method: BorrowedNode<'_>,
     ty: BorrowedNode<'_>,

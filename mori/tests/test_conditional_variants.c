@@ -712,6 +712,15 @@ static bool cv_signature(const char *db_path, char *out, size_t n) {
 
 /* Rewrite `name` in `repo`, repair the incremental DB, index the same tree
  * from scratch, and compare. */
+static bool cv_write_or_delete(const char *repo, const cv_file_t *file) {
+    if (file->content) {
+        return cv_write(repo, file);
+    }
+    char path[600];
+    snprintf(path, sizeof(path), "%s/%s", repo, file->name);
+    return unlink(path) == 0;
+}
+
 static bool cv_edit_equals_full(const char *repo, const char *dbdir, const char *name,
                                 const char *content, char *sig, size_t n,
                                 cbm_incremental_route_t *route) {
@@ -721,7 +730,7 @@ static bool cv_edit_equals_full(const char *repo, const char *dbdir, const char 
     snprintf(full_db, sizeof(full_db), "%s/full.db", dbdir);
     static char full_sig[8192];
     const cv_file_t file = {name, content};
-    bool ok = cv_write(repo, &file) && cv_pipeline(repo, inc_db, route);
+    bool ok = cv_write_or_delete(repo, &file) && cv_pipeline(repo, inc_db, route);
     unlink(full_db);
     ok = ok && cv_pipeline(repo, full_db, NULL) && cv_signature(inc_db, sig, n) &&
          cv_signature(full_db, full_sig, sizeof(full_sig));
@@ -1065,8 +1074,8 @@ TEST(cv_incremental_script_function_in_repeated_name) {
     PASS();
 }
 
-/* `shop.js` beside `shop.ts` comes, changes and goes. The caller stays as it is, and
- * `price` stays local to `shop.ts`, until `shop.js` has one at the top level. */
+/* A file beside `shop.ts` comes, changes and goes. The caller stays as it is, and
+ * `price` stays local to `shop.ts`, until the other file has one at the top level. */
 TEST(cv_incremental_script_twin_file) {
     char repo[300];
     char dbdir[300];
@@ -1082,21 +1091,43 @@ TEST(cv_incremental_script_twin_file) {
     };
     ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
                                     (int)(sizeof(files) / sizeof(files[0]))));
+    /* The node `price` of both files is in shop.py once that has one at the top level.
+     * Whether the caller reaches it depends on the file that the disk lists first
+     * (jiyuu#2099), so those steps only compare the update with a fresh index. */
+#define PY_SETUP "def setup():\n    return 2\n"
+#define PY_TOP "def price(label):\n    return label\n"
     static const struct {
-        const char *content;
-        bool guessed;
+        const char *name;
+        const char *content; /* NULL: the file goes */
+        int guessed;         /* 1: yes, 0: no, -1: depends on the order of the files */
     } steps[] = {
-        {SETUP, false},    {SETUP "// x\n", false}, {"// gone\n", false},
-        {SETUP TOP, true}, {SETUP, false},
+        {"src/shop.js", SETUP, 0},
+        {"src/shop.js", SETUP "// x\n", 0},
+        {"src/shop.js", "// gone\n", 0},
+        {"src/shop.js", SETUP TOP, 1},
+        {"src/shop.js", SETUP, 0},
+        {"src/shop.js", SETUP TOP, 1},
+        {"src/shop.js", NULL, 0},
+        {"src/shop.tsx", TOP, 1},
+        {"src/shop.tsx", NULL, 0},
+        {"src/shop.py", PY_SETUP, 0},
+        {"src/shop.py", PY_SETUP PY_TOP, -1},
+        {"src/shop.py", PY_SETUP, 0},
+        {"src/shop.py", PY_SETUP PY_TOP, -1},
+        {"src/shop.py", NULL, 0},
     };
     static char sig[8192];
     for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
-        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "src/shop.js", steps[i].content, sig,
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
                                         sizeof(sig), NULL));
-        ASSERT_EQ(strstr(sig, ".check>cvinc.src.shop.price\n") != NULL, steps[i].guessed);
+        if (steps[i].guessed >= 0) {
+            ASSERT_EQ(strstr(sig, ".check>cvinc.src.shop.price\n") != NULL, steps[i].guessed);
+        }
     }
 #undef SETUP
 #undef TOP
+#undef PY_SETUP
+#undef PY_TOP
     th_rmtree(repo);
     th_rmtree(dbdir);
     PASS();
