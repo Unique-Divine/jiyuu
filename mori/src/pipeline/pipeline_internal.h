@@ -721,6 +721,9 @@ bool cbm_node_is_test(const cbm_gbuf_node_t *n);
  * verdict of the node that the graph kept. `lang`: the language of its file. */
 void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CBMLanguage lang);
 
+/* Whether the first part of a Go import path is that of the standard library. */
+bool cbm_go_is_std_path(const char *path);
+
 /* Can the Go package of this import path have a function in `file_path`? The folder
  * of a package has the name of the last part of its path. This holds without a go.mod. */
 bool cbm_go_import_can_hold(const char *import_path, const char *file_path);

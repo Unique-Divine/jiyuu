@@ -2173,7 +2173,13 @@ TEST(go_import_path_names_the_folder_of_its_package) {
         bool can_hold;
     } cases[] = {
         {"time", "clock/c.go", false},
-        {"time", "internal/time/t.go", true},
+        {"time", "internal/time/t.go", false},
+        {"text/template", "tpl/template/t.go", false},
+        {"strings", "src/strings/s.go", true}, /* the library's own repository */
+        {"net/http", "src/net/http/h.go", true},
+        {"http", "src/net/http/h.go", true},
+        {"net/http", "src/http/h.go", false},
+        {"text", "text/t.go", true}, /* no package of the library */
         {"github.com/acme/shop/clock", "clock/c.go", true},
         {"acme/clock", "src/acme/clock/c.go", true},
         {"ext.org/clock", "third/clock/c.go", true},
@@ -2184,6 +2190,7 @@ TEST(go_import_path_names_the_folder_of_its_package) {
         {"example.com/big-clock", "clock/c.go", false},
         {"v2", "clock/c.go", false},
         {"github.com/acme/shop", "shop.go", true}, /* the folder of the project */
+        {"clock", "shop.go", true},
         {"net/http", "shop.go", false},
         {"time", "shop.go", false},
         {NULL, "clock/c.go", false},

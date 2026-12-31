@@ -1069,11 +1069,18 @@ static bool is_path_part(const char *part, size_t len, const char *dir, size_t d
 bool cbm_go_import_can_hold(const char *import_path, const char *file_path) {
     const char *file = file_path ? strrchr(file_path, '/') : NULL;
     size_t len = import_path ? strlen(import_path) : 0;
+    if (!import_path || !file_path) {
+        return false;
+    }
+    if (cbm_go_is_std_path(import_path)) {
+        /* The library's own repository has `strings` in `src/strings`. */
+        static const char src[] = "src/";
+        return file && strncmp(file_path, src, strlen(src)) == 0 &&
+               is_path_part(import_path, len, file_path + strlen(src),
+                            (size_t)(file - file_path) - strlen(src));
+    }
     if (!file) {
-        /* The folder of the project itself: its name is not known here. A path of
-         * the standard library has no host. */
-        const char *slash = import_path ? strchr(import_path, '/') : NULL;
-        return slash && memchr(import_path, '.', (size_t)(slash - import_path));
+        return true; /* the folder of the project itself: its name is not known here */
     }
     const char *dir = file;
     while (dir > file_path && dir[-SKIP_ONE] != '/') {
