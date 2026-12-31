@@ -137,6 +137,19 @@ fn now(
     assert_eq!(status, OK);
     reply
 }
+
+/// The status once the job reports its worker as running. The worker counts
+/// itself just before that, and the job is still queued in between.
+fn running(workers: &Workers, session: &Session<'_>, root: &CStr) -> String {
+    let mut status = String::new();
+    wait(|| {
+        status = now(workers, session, root, STATUS);
+        status.contains(r#""state":"running""#)
+    });
+    assert_eq!(workers.count(), 1);
+    status
+}
+
 #[test]
 fn status_polls() {
     fixture(true, &[], |w, app, root| {
@@ -144,8 +157,7 @@ fn status_polls() {
         let started = now(w, &session, root, ASYNC);
         assert!(started.contains(r#""async":true"#));
         assert!(!started.contains(r#""isError":true"#));
-        wait(|| w.count() == 1);
-        assert!(now(w, &session, root, STATUS).contains(r#""state":"running""#));
+        running(w, &session, root);
         w.drain(app);
         let finished = now(w, &session, root, STATUS);
         assert!(finished.contains(r#""state":"succeeded""#));
@@ -308,12 +320,8 @@ fn owner_poll(
     let started = now(w, &session, root, ASYNC);
     assert!(started.contains(&field) && !started.contains(r#""isError":true"#));
     assert!(!started.contains(r#""project":"twin-2134s""#));
-    wait(|| w.count() == 1);
-    let running = now(w, &session, root, STATUS);
-    assert!(
-        running.contains(&field) && running.contains(r#""state":"running""#)
-    );
-    assert!(!running.contains(r#""isError":true"#));
+    let status = running(w, &session, root);
+    assert!(status.contains(&field) && !status.contains(r#""isError":true"#));
     w.drain(app);
     let finished = now(w, &session, root, STATUS);
     assert!(
