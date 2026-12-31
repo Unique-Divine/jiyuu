@@ -3280,9 +3280,9 @@ static void pxc_mark_class(pxc_type_walk_t *walk, const char *name, size_t len) 
 }
 
 /* The file can use a class of a package that it does not import: the type that a selected
- * function returns or a selected class has as a visible property, and the parents of
- * every class. The types of the classes found this way are not followed, or one call
- * chain could load the whole project. */
+ * function returns or gives to its lambda, or a selected class has as a visible property,
+ * and the parents of every class. The types of the classes found this way are not followed,
+ * or one call chain could load the whole project. */
 static int pxc_mark_type_defs(const CBMModuleDefIndex *idx, bool *selected,
                               const CBMLSPDef *all_defs) {
     pxc_type_walk_t walk = {.idx = idx, .all_defs = all_defs, .selected = selected};
@@ -3306,8 +3306,11 @@ static int pxc_mark_type_defs(const CBMModuleDefIndex *idx, bool *selected,
         if (w >= direct) {
             continue;
         }
-        if (def->return_types) {
-            pxc_mark_class(&walk, def->return_types, strlen(def->return_types));
+        const char *types[] = {def->return_types, def->lambda_receiver, def->lambda_it};
+        for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+            if (types[t]) {
+                pxc_mark_class(&walk, types[t], strlen(types[t]));
+            }
         }
         for (const char *entry = def->field_defs; entry && *entry;) {
             size_t len = strcspn(entry, "|");
