@@ -2069,13 +2069,16 @@ TEST(pipeline_frozen_inputs_match_c) {
     memset(over, 'a', 4096);
     memset(listed, 'a', 4096);
     limit[0] = over[0] = '/';
-    char sha40[41], sha64[65], sha41[42], other[41];
+    char sha40[41], sha64[65], sha41[42], other[41], late[41];
     memset(sha40, 'a', 40), memset(sha64, 'F', 64), memset(sha41, '0', 41), memset(other, 'g', 40);
+    memset(late, 'a', 39), memcpy(late + 39, "g", 2);
     sha40[40] = sha64[64] = sha41[41] = other[40] = '\0';
-    const char *const texts[] = {NULL,   "",    "/",        "/a/b",  "a/b",        "C:\\a",
-                                 "C:/a", "C:",  "\\\\s\\a", "//s/a", "1:/a",       "shop",
-                                 "a..b", ".a",  "a b",      limit,   over,         sha40,
-                                 sha64,  sha41, other,      "..",    "caf\xc3\xa9"};
+    const char *const texts[] = {
+        NULL,    "",     "/",           "/a/b",     "a/b",
+        "C:\\a", "C:/a", "C:",          "\\\\s\\a", "//s/a",
+        "1:/a",  "shop", "a..b",        ".a",       "a b",
+        limit,   over,   sha40,         sha64,      sha41,
+        other,   "..",   "caf\xc3\xa9", late,       "0123456789abcdefABCDEF0123456789abcdef01"};
     const char *const paths[] = {NULL,   "",       "a.c",     "a/b.c", "/a",   "a/",  "a//b",
                                  ".",    "..",     "./a",     "a/.",   "a/..", "...", "a\\b",
                                  ".a/b", "a/../b", limit + 1, listed,  "\xff"};
@@ -2143,12 +2146,15 @@ TEST(pipeline_frozen_inputs_match_c) {
     }
     for (int i = 0; i < PATHS; i++) {
         for (int language = -1; language <= CBM_LANG_COUNT + 1; language += CBM_LANG_COUNT / 2) {
-            cbm_pipeline_frozen_file_t files[] = {{"ok.c", CBM_LANG_C},
-                                                  {paths[i], (CBMLanguage)language}};
-            cbm_pipeline_frozen_inputs_t in = valid;
-            in.files = files;
-            for (in.file_count = 0; in.file_count <= 2; in.file_count++) {
-                PF_SAME(&in);
+            for (int place = 0; place < 3; place++) {
+                cbm_pipeline_frozen_file_t files[] = {
+                    {"a.c", CBM_LANG_C}, {"b.c", CBM_LANG_C}, {"c.c", CBM_LANG_C}};
+                files[place] = (cbm_pipeline_frozen_file_t){paths[i], (CBMLanguage)language};
+                cbm_pipeline_frozen_inputs_t in = valid;
+                in.files = files;
+                for (in.file_count = 0; in.file_count <= 3; in.file_count++) {
+                    PF_SAME(&in);
+                }
             }
         }
     }
@@ -2164,15 +2170,15 @@ TEST(pipeline_frozen_inputs_match_c) {
         in.files = NULL;
         PF_SAME(&in);
     }
-    for (int i = 0; i < VALUES * 4; i++) {
+    for (int i = 0; i < VALUES * 8; i++) { /* a limit that is off may hold any value */
         cbm_index_limit_u64_t limits[4] = {{0}};
-        limits[i % 4] = (cbm_index_limit_u64_t){true, values[i / 4]};
+        limits[i % 4] = (cbm_index_limit_u64_t){i < VALUES * 4, values[i / 4 % VALUES]};
         cbm_pipeline_frozen_inputs_t in = valid;
         in.resource_policy =
             (cbm_index_resource_policy_t){limits[0], limits[1], limits[2], limits[3]};
         PF_SAME(&in);
     }
-    for (int i = 0; i < 3 * 4 + 4; i++) {
+    for (int i = 0; i < 12 + 16; i++) {
         cbm_pipeline_frozen_inputs_t in = valid;
         cbm_git_context_t g = git;
         in.pinned_git = &g;
@@ -2181,8 +2187,11 @@ TEST(pipeline_frozen_inputs_match_c) {
             in.config_bytes = i & 1 ? "{}" : NULL;
             in.config_len = i & 2 ? 2 : 0;
         } else {
-            g.is_git = i & 1;
-            g.root_exists = i & 2;
+            int flags = i - 12;
+            g.is_git = flags & 1;
+            g.root_exists = flags & 2;
+            g.is_worktree = flags & 4;
+            g.is_detached = flags & 8;
         }
         PF_SAME(&in);
     }
