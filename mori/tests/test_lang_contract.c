@@ -42,6 +42,7 @@ typedef struct {
     char dbpath[512];
     char *project;
     cbm_mcp_server_t *srv;
+    const char *name; /* project name to ask for; NULL: from the path */
 } LangProj;
 
 typedef struct {
@@ -72,7 +73,7 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
      * otherwise drop the previous heap name on the floor. Teardown frees the
      * last one. */
     free(lp->project);
-    lp->project = cbm_project_name_from_path(lp->tmpdir);
+    lp->project = lp->name ? strdup(lp->name) : cbm_project_name_from_path(lp->tmpdir);
     if (!lp->project) {
         return NULL;
     }
@@ -95,7 +96,7 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
         return NULL;
     }
     char args[700];
-    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", lp->tmpdir);
+    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\",\"name\":\"%s\"}", lp->tmpdir, lp->project);
     char *resp = cbm_mcp_handle_tool(lp->srv, "index_repository", args);
     if (resp) {
         free(resp);
@@ -106,9 +107,10 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
 /* Write each fixture file into a fresh temp project, index it via the MCP
  * production flow (discover -> extract -> registry -> resolve -> dump), and open
  * the resulting graph DB. Returns the store (NULL on any failure). */
-static cbm_store_t *lang_index_files_at(LangProj *lp, const char *dir_template,
+static cbm_store_t *lang_index_files_at(LangProj *lp, const char *dir_template, const char *name,
                                         const LangFile *files, int nfiles) {
     memset(lp, 0, sizeof(*lp));
+    lp->name = name;
     snprintf(lp->tmpdir, sizeof(lp->tmpdir), "%s", dir_template);
     if (!cbm_mkdtemp(lp->tmpdir)) {
         return NULL;
@@ -141,7 +143,7 @@ static cbm_store_t *lang_index_files_at(LangProj *lp, const char *dir_template,
 }
 
 static cbm_store_t *lang_index_files(LangProj *lp, const LangFile *files, int nfiles) {
-    return lang_index_files_at(lp, "/tmp/cbm_lc_XXXXXX", files, nfiles);
+    return lang_index_files_at(lp, "/tmp/cbm_lc_XXXXXX", NULL, files, nfiles);
 }
 
 /* Convenience: index a single fixture file. */
@@ -1871,10 +1873,10 @@ TEST(contract_edge_parallel_service_edges) {
     PASS();
 }
 
-/* Index the fixture padded to `total` files at `dir_template`, and give the one
- * text that `sql` selects. */
-static bool padded_index_text(const char *dir_template, const LangFile *fixture, int count,
-                              int total, const char *sql, char *out, size_t out_sz) {
+/* Index the fixture padded to `total` files at `dir_template` as project `name`
+ * (NULL: named after the path), and give the one text that `sql` selects. */
+static bool padded_index_text(const char *dir_template, const char *name, const LangFile *fixture,
+                              int count, int total, const char *sql, char *out, size_t out_sz) {
     enum { MOST = 60 };
     static char pad_name[MOST][40];
     static char pad_body[MOST][64];
@@ -1889,7 +1891,7 @@ static bool padded_index_text(const char *dir_template, const LangFile *fixture,
         files[i] = (LangFile){pad_name[i], pad_body[i]};
     }
     LangProj lp;
-    cbm_store_t *store = lang_index_files_at(&lp, dir_template, files, total);
+    cbm_store_t *store = lang_index_files_at(&lp, dir_template, name, files, total);
     sqlite3_stmt *stmt = NULL;
     bool ok = store &&
               sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
@@ -1917,7 +1919,7 @@ static bool service_name_call_edges(int total, char *out, size_t out_sz) {
         {"api/factory.py", "class CartServiceClientFactory:\n    def make(self, x):\n"
                            "        return x\n\n\n"
                            "def build(x):\n    return CartServiceClientFactory().make(x)\n"}};
-    return padded_index_text("/tmp/CartServiceClient_XXXXXX", fixture,
+    return padded_index_text("/tmp/CartServiceClient_XXXXXX", NULL, fixture,
                              sizeof(fixture) / sizeof(fixture[0]), total,
                              "SELECT group_concat(line, ' ') FROM (SELECT DISTINCT e.type || "
                              "':' || s.name || '>' || t.name AS line FROM edges e "
@@ -1956,11 +1958,21 @@ TEST(contract_calls_keep_edges_in_service_named_project) {
 #define GO_MOD \
     { "go.mod", "module example.com/shop\n\ngo 1.21\n" }
 
+#define JAVA_CART_CLIENT(pkg)                                    \
+    "package " pkg ";\n\npublic final class CartServiceGrpc {\n" \
+    "  public static final class CartServiceBlockingStub {\n"    \
+    "    public int getCart(int id) { return id; }\n  }\n}\n"
+#define JAVA_CART_CALL                                          \
+    "package com.acme;\n\npublic class Shop {\n"                \
+    "  private CartServiceGrpc.CartServiceBlockingStub stub;\n" \
+    "  public int BuyInJava() { return stub.getCart(2); }\n}\n"
+
 /* Each call of a gRPC method with the .proto file that its route leads to, or
  * with "-" when no file does. */
-static bool grpc_links(const LangFile *files, int count, char *out, size_t out_sz) {
+static bool grpc_links(const char *name, const LangFile *files, int count, char *out,
+                       size_t out_sz) {
     return padded_index_text(
-        "/tmp/cbm_grpc_XXXXXX", files, count, 60,
+        "/tmp/cbm_grpc_XXXXXX", name, files, count, 60,
         "SELECT group_concat(line, ' ') FROM (SELECT s.name || '>' || coalesce((SELECT "
         "group_concat(h.file_path, '+') FROM edges x JOIN nodes h ON h.id = x.source_id "
         "WHERE x.target_id = e.target_id AND x.type = 'HANDLES'), '-') AS line FROM edges e "
@@ -1977,20 +1989,14 @@ TEST(contract_grpc_client_meets_proto_route) {
                            {"pb/cart.go", GO_CART_CLIENT("pb")},
                            {"cmd/buy.go", GO_CART_CALL("pb", "pb", "Buy")},
                            {"proto/cart.proto", CART_PROTO("shop")}};
-    ASSERT_TRUE(grpc_links(go, 4, got, sizeof(got)));
+    ASSERT_TRUE(grpc_links(NULL, go, 4, got, sizeof(got)));
     ASSERT_STR_EQ(got, "Buy>proto/cart.proto");
 
     /* Java writes the method GetCart as getCart. */
-    const LangFile java[] = {{"src/com/acme/CartServiceGrpc.java",
-                              "package com.acme;\n\npublic final class CartServiceGrpc {\n"
-                              "  public static final class CartServiceBlockingStub {\n"
-                              "    public int getCart(int id) { return id; }\n  }\n}\n"},
-                             {"src/com/acme/Shop.java",
-                              "package com.acme;\n\npublic class Shop {\n"
-                              "  private CartServiceGrpc.CartServiceBlockingStub stub;\n"
-                              "  public int BuyInJava() { return stub.getCart(2); }\n}\n"},
+    const LangFile java[] = {{"src/com/acme/CartServiceGrpc.java", JAVA_CART_CLIENT("com.acme")},
+                             {"src/com/acme/Shop.java", JAVA_CART_CALL},
                              {"proto/cart.proto", CART_PROTO("shop")}};
-    ASSERT_TRUE(grpc_links(java, 3, got, sizeof(got)));
+    ASSERT_TRUE(grpc_links(NULL, java, 3, got, sizeof(got)));
     ASSERT_STR_EQ(got, "BuyInJava>proto/cart.proto");
     PASS();
 }
@@ -2004,7 +2010,7 @@ TEST(contract_grpc_same_named_services_stay_apart) {
                                {"cmd/buy.go", GO_CART_CALL("av", "a/av", "Buy")},
                                {"proto/a/cart.proto", CART_PROTO("a.v1")},
                                {"proto/b/cart.proto", CART_PROTO("b.v1")}};
-    ASSERT_TRUE(grpc_links(protos, 5, got, sizeof(got)));
+    ASSERT_TRUE(grpc_links(NULL, protos, 5, got, sizeof(got)));
     ASSERT_STR_EQ(got, "Buy>-");
 
     const LangFile clients[] = {GO_MOD,
@@ -2013,8 +2019,18 @@ TEST(contract_grpc_same_named_services_stay_apart) {
                                 {"cmd/buy_a.go", GO_CART_CALL("av", "a/av", "BuyA")},
                                 {"cmd/buy_b.go", GO_CART_CALL("bv", "b/bv", "BuyB")},
                                 {"proto/a/cart.proto", CART_PROTO("a.v1")}};
-    ASSERT_TRUE(grpc_links(clients, 6, got, sizeof(got)));
+    ASSERT_TRUE(grpc_links(NULL, clients, 6, got, sizeof(got)));
     ASSERT_STR_EQ(got, "BuyA>- BuyB>-");
+
+    /* The service name is read from the full name without a leading New. */
+    ASSERT_TRUE(grpc_links("Newcbm_grpc_go", clients, 6, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "BuyA>- BuyB>-");
+    const LangFile java[] = {{"src/com/acme/CartServiceGrpc.java", JAVA_CART_CLIENT("com.acme")},
+                             {"src/org/other/CartServiceGrpc.java", JAVA_CART_CLIENT("org.other")},
+                             {"src/com/acme/Shop.java", JAVA_CART_CALL},
+                             {"proto/cart.proto", CART_PROTO("shop")}};
+    ASSERT_TRUE(grpc_links("Newcbm_grpc_java", java, 4, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "BuyInJava>-");
     PASS();
 }
 
