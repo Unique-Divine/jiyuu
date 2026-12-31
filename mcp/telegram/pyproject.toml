@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uniquedivine-telegram-mcp"
-version = "3.0.2"
+version = "3.0.3"
 description = "Telegram MCP server maintained in Jiyuu. Reads and manages chats, messages, contacts, folders, and media through your Telegram user account."
 readme = "README.md"
 authors = [
@@ -33,7 +33,9 @@ dependencies = [
     "python-dotenv>=1.1.0,<2",
     "python-json-logger>=3.3.0,<5",
     "qrcode>=8.2,<9",
-    "telethon>=1.46.0,<2",
+    # telegram_mcp/connection.py uses private Telethon attributes. Raise the
+    # upper bound once tests/test_connection.py passes on the new version.
+    "telethon>=1.46.0,<1.47",
     "tomlkit>=0.13,<1",
 ]
 

@@ -3,14 +3,17 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.shared.exceptions import McpError
 from mcp.types import ErrorData, ToolAnnotations
+from telethon import TelegramClient
 from telethon.tl.types import Channel, Chat, PeerUser, User
 
 import main
+from telegram_mcp.connection import ConnectionLost
 from telegram_mcp import runtime
 
 
@@ -377,120 +380,6 @@ async def test_fan_out_without_opt_in_keeps_the_text_format(monkeypatch):
     )
 
 
-class _ConnectivityClient:
-    def __init__(self, *, connected=True, authorized=True, ping_error=None):
-        self.connected = connected
-        self.authorized = authorized
-        self.ping_error = ping_error
-        self.calls = []
-
-    def is_connected(self):
-        self.calls.append("is_connected")
-        return self.connected
-
-    async def disconnect(self):
-        self.calls.append("disconnect")
-
-    async def connect(self):
-        self.calls.append("connect")
-        self.connected = True
-
-    async def is_user_authorized(self):
-        self.calls.append("is_user_authorized")
-        return self.authorized
-
-    async def start(self):
-        self.calls.append("start")
-        self.authorized = True
-
-    async def __call__(self, _request):
-        self.calls.append("ping")
-        if self.ping_error:
-            raise self.ping_error
-        return "ok"
-
-
-@pytest.mark.asyncio
-async def test_ensure_connected_reconnects_disconnected_client(monkeypatch):
-    client = _ConnectivityClient(connected=False, authorized=True)
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-
-    await runtime.ensure_connected(client)
-
-    assert client.calls == ["is_connected", "disconnect", "connect", "is_user_authorized"]
-    assert runtime._last_conn_verified[id(client)] > 0
-
-
-@pytest.mark.asyncio
-async def test_reconnect_never_prompts_for_interactive_login(monkeypatch):
-    client = _ConnectivityClient(connected=False, authorized=False)
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-
-    with pytest.raises(RuntimeError, match="Interactive login is disabled"):
-        await runtime.ensure_connected(client)
-
-    assert "start" not in client.calls
-    assert id(client) not in runtime._last_conn_verified
-
-
-@pytest.mark.asyncio
-async def test_profile_lookup_recovers_stale_transport_once(monkeypatch):
-    class Client(_ConnectivityClient):
-        async def get_me(self):
-            self.calls.append("get_me")
-            if self.calls.count("get_me") == 1:
-                raise ConnectionError("stale transport")
-            return runtime.User(id=123)
-
-    client = Client()
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
-
-    me = await runtime.read_account_profile(client)
-
-    assert me.id == 123
-    assert client.calls.count("get_me") == 2
-    assert client.calls.count("connect") == 1
-
-
-@pytest.mark.asyncio
-async def test_profile_lookup_times_out_after_one_read_only_retry(monkeypatch):
-    class Client(_ConnectivityClient):
-        async def get_me(self):
-            self.calls.append("get_me")
-            await runtime.asyncio.Event().wait()
-
-    client = Client()
-    monkeypatch.setattr(runtime, "_PROFILE_READ_TIMEOUT", 0.01)
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
-
-    with pytest.raises(runtime.asyncio.TimeoutError):
-        await runtime.asyncio.wait_for(runtime.read_account_profile(client), timeout=1)
-
-    assert client.calls.count("get_me") == 2
-    assert client.calls.count("connect") == 1
-
-
-@pytest.mark.asyncio
-async def test_ensure_connected_pings_and_reconnects_on_failed_ping(monkeypatch):
-    client = _ConnectivityClient(connected=True, authorized=True, ping_error=ConnectionError())
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-
-    await runtime.ensure_connected(client)
-
-    assert "ping" in client.calls
-    assert client.calls[-3:] == ["disconnect", "connect", "is_user_authorized"]
-
-
-@pytest.mark.asyncio
-async def test_ensure_connected_skips_recently_verified_client(monkeypatch):
-    client = _ConnectivityClient(connected=True)
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
-
-    await runtime.ensure_connected(client)
-
-    assert client.calls == ["is_connected"]
-
-
 class _ResolvingClient:
     def __init__(self, method_name, failures):
         self.method_name = method_name
@@ -527,15 +416,13 @@ async def test_resolve_entity_warms_cache_after_value_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_resolve_input_entity_retries_after_connection_error(monkeypatch):
-    async def noop(_client):
-        return None
+async def test_resolve_input_entity_does_not_repeat_after_the_connection_drops():
+    client = _ResolvingClient("input", [ConnectionLost("dropped"), None])
 
-    client = _ResolvingClient("input", [ConnectionError(), ValueError("cold cache")])
-    monkeypatch.setattr(runtime, "ensure_connected", noop)
-
-    assert await runtime.resolve_input_entity("chat", client) == "input:chat"
-    assert client.dialogs_loaded == 1
+    with pytest.raises(ConnectionLost):
+        await runtime.resolve_input_entity("chat", client)
+    assert len(client.failures) == 1
+    assert client.dialogs_loaded == 0
 
 
 def test_marked_id_candidates_only_for_positive_integers():
@@ -929,12 +816,10 @@ async def test_empty_client_roots_fallback_noop_without_server_roots(monkeypatch
 
 @pytest.mark.asyncio
 async def test_profile_lookup_rejects_missing_authorized_user(monkeypatch):
-    class Client(_ConnectivityClient):
+    class Client:
         async def get_me(self):
             return None
 
     client = Client()
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
     with pytest.raises(runtime.ValidationError, match="no authorized user"):
-        await runtime.read_account_profile(client)
-    assert "connect" not in client.calls
+        await runtime.read_account_profile(cast(TelegramClient, client))
