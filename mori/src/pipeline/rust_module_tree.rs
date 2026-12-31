@@ -71,8 +71,9 @@ struct Scope {
     modules: HashMap<String, Declared>,
     /// The types, by the path inside the file. A type alias is one too.
     types: HashSet<String>,
-    /// The types of `types` that only their module and the modules in it can name.
-    private: HashSet<String>,
+    /// The visibility of each type in `types` that is not `pub`: `-` when only its module
+    /// and the modules in it can name it, and `c`, `s` or `i` for `pub(crate)` and the like.
+    hidden: HashMap<String, char>,
     /// What an import or a type alias stands for, by its path inside the file. It can
     /// have several targets, as under two `cfg`.
     links: HashMap<String, Vec<String>>,
@@ -100,6 +101,20 @@ fn library(manifest: &str) -> Option<(String, &str)> {
     }
     let name = name.or(package).filter(|name| *name != "?")?;
     Some((name.replace('-', "_"), root))
+}
+
+/// The crates that the library of a `Cargo.toml` depends on, by the names that code uses.
+fn dependencies(manifest: &str) -> Vec<String> {
+    let mut names: Vec<String> = manifest
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.strip_prefix("X\td\t")?.split('\t');
+            Some(fields.next()?.replace('-', "_"))
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 impl Scope {
@@ -166,8 +181,10 @@ impl Scope {
                         scope.link(at.clone(), target);
                     }
                     if matches!(kind, "S" | "E" | "U" | "R" | "A") {
-                        if flags.starts_with('-') {
-                            scope.private.insert(at.clone());
+                        if let Some(flag) =
+                            flags.chars().next().filter(|flag| *flag != 'p')
+                        {
+                            scope.hidden.insert(at.clone(), flag);
                         }
                         scope.types.insert(at);
                     }
@@ -232,6 +249,8 @@ pub(crate) struct ModuleTree {
     mounts: HashMap<String, Vec<Module>>,
     /// The root files of the libraries with each name.
     crates: HashMap<String, Vec<String>>,
+    /// The names of the crates that the library with each root file depends on.
+    needs: HashMap<String, Vec<String>>,
     /// Each type, as its file and its path inside the file, by its own name.
     types: HashMap<String, Vec<(String, String)>>,
     /// The types found so far, because many files import the same ones.
@@ -277,8 +296,11 @@ impl ModuleTree {
     fn add(&mut self, file: &str, scope: Option<&str>) {
         self.files.insert(file.to_owned());
         if let Some((name, root)) = scope.and_then(library) {
-            let root = join(split_file(file).0, root);
-            self.crates.entry(name).or_default().extend(root);
+            if let Some(root) = join(split_file(file).0, root) {
+                let needs = scope.map(dependencies).unwrap_or_default();
+                self.needs.insert(root.clone(), needs);
+                self.crates.entry(name).or_default().push(root);
+            }
         } else if let Some(scope) = scope.and_then(Scope::parse) {
             self.scopes.insert(file.to_owned(), scope);
         }
@@ -366,6 +388,7 @@ impl ModuleTree {
                 .filter(|file| self.files.contains(file))?,
             Some(Declared::Named) | None => {
                 let dir = self.child_dir(module)?;
+                let name = name.strip_prefix("r#").unwrap_or(name);
                 let mut fits = [format!("{name}.rs"), format!("{name}/mod.rs")]
                     .into_iter()
                     .filter_map(|path| join(&dir, &path))
@@ -641,12 +664,41 @@ impl ModuleTree {
         {
             return None;
         }
+        let own = self.fits(&root, &modules, name, |file, inner| {
+            self.can_name(&module.file, file, inner)
+        });
+        let declared =
+            |name: &&str| self.member(&root, name, MAX_LINKS).is_some();
+        if !own.is_empty() || modules.first().is_none_or(declared) {
+            return <[Home; 1]>::try_from(own).ok().map(|[home]| home);
+        }
+        // The macro can also hold a `pub use` of modules of another crate, as in serde:
+        // `crate_root! { pub use serde_core::{de, ser}; }`.
+        let needs = self.needs.get(&root.file).into_iter().flatten();
+        let fits: Vec<Home> = needs
+            .filter_map(|name| self.other_crate(name))
+            .flat_map(|root| {
+                self.fits(&root, &modules, name, |file, inner| {
+                    let scope = self.scopes.get(file);
+                    scope.is_none_or(|scope| !scope.hidden.contains_key(inner))
+                })
+            })
+            .collect();
+        <[Home; 1]>::try_from(fits).ok().map(|[home]| home)
+    }
+
+    /// The types `name` in the crate of `root` whose place has `modules` in this order.
+    fn fits(
+        &self,
+        root: &Module,
+        modules: &[&str],
+        name: &str,
+        visible: impl Fn(&str, &str) -> bool,
+    ) -> Vec<Home> {
         let dir = split_file(&root.file).0;
-        let mut fits = self.types.get(name)?.iter().filter(|(file, inner)| {
-            if !self.can_name(&module.file, file, inner) {
-                return false;
-            }
-            let Some(file) = file
+        let same = self.types.get(name).into_iter().flatten();
+        same.filter(|(path, inner)| {
+            let Some(file) = path
                 .strip_prefix(dir)
                 .and_then(|file| file.strip_suffix(".rs"))
             else {
@@ -655,17 +707,16 @@ impl ModuleTree {
             let mut around = file.split('/').chain(inner.split("::"));
             (dir.is_empty() || file.starts_with('/'))
                 && modules.iter().all(|name| around.any(|part| part == *name))
-        });
-        let (file, _) = fits.next()?;
-        fits.next()
-            .is_none()
-            .then(|| (file.clone(), name.to_owned()))
+                && visible(path, inner)
+        })
+        .map(|(file, _)| (file.clone(), name.to_owned()))
+        .collect()
     }
 
     /// Whether code in the file `from` can name the type `inner` of `file`. One that is
     /// private is only for the module of `file` and the modules in its folder.
     fn can_name(&self, from: &str, file: &str, inner: &str) -> bool {
-        let private = |scope: &Scope| scope.private.contains(inner);
+        let private = |scope: &Scope| scope.hidden.get(inner) == Some(&'-');
         if from == file || !self.scopes.get(file).is_some_and(private) {
             return true;
         }
@@ -1580,6 +1631,88 @@ mod tests {
                 home.as_ref().map(|(file, _)| file.as_str()),
                 want,
                 "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn finds_a_module_that_a_macro_brings_from_another_crate() {
+        let mut tree = ModuleTree::default();
+        for (file, rows) in [
+            // `macro! { pub use kit_core::{de, both, near}; pub use kit_more::both; }`
+            ("kit/src/lib.rs", "imp|r#box|here"),
+            ("kit/src/here.rs", ""),
+            ("kit/src/imp.rs", ""),
+            ("kit/src/box.rs", "struct Raw"),
+            ("kit/src/near/part.rs", "struct Near"),
+            ("kit_core/src/lib.rs", "de|both|near|here"),
+            ("kit_core/src/here.rs", "struct Here"),
+            (
+                "kit_core/src/de/mod.rs",
+                "struct Visitor|struct(c) Inner|struct(-) Own",
+            ),
+            ("kit_core/src/both.rs", "struct Two"),
+            ("kit_core/src/near.rs", "struct Near"),
+            ("kit_more/src/lib.rs", "both"),
+            ("kit_more/src/both.rs", "struct Two"),
+            ("dev/src/lib.rs", "de"),
+            ("dev/src/de.rs", "struct Dev"),
+            ("far/src/lib.rs", "de"),
+            ("far/src/de.rs", "struct Far"),
+            ("app/src/lib.rs", ""),
+        ] {
+            tree.add(file, Some(&scope(rows)));
+        }
+        for (name, needs) in [
+            (
+                "kit",
+                "X\td\tkit-core\tpath\t../kit_core\nX\td\tkit-core\tworkspace\ttrue\n\
+                 X\td\tkit-more\t-\nX\td\tstrange\t-\nX\tv\tdev\tpath\t../dev\n",
+            ),
+            ("kit-core", "X\td\tfar\t-\n"),
+            ("kit-more", ""),
+            ("dev", ""),
+            ("far", ""),
+            ("app", "X\td\tkit\t-\n"),
+        ] {
+            let rows = format!("rs1\nC\nK\tpackage\tname\t{name}\n{needs}");
+            let dir = name.replace('-', "_");
+            tree.add(&format!("{dir}/Cargo.toml"), Some(&rows));
+        }
+        tree.link();
+        let visitor = Some("kit_core/src/de/mod.rs");
+        for (from, path, want) in [
+            ("kit/src/imp.rs", "crate::de::Visitor", visitor),
+            ("app/src/lib.rs", "kit::de::Visitor", visitor),
+            // The own crate comes first.
+            (
+                "kit/src/imp.rs",
+                "crate::near::Near",
+                Some("kit/src/near/part.rs"),
+            ),
+            // So does its own module, even if the type is not found in it.
+            ("kit/src/imp.rs", "crate::here::Here", None),
+            // Two crates fit, or the other crate does not show its type.
+            ("kit/src/imp.rs", "crate::both::Two", None),
+            ("kit/src/imp.rs", "crate::de::Inner", None),
+            ("kit/src/imp.rs", "crate::de::Own", None),
+            // Only the path says what a name means, and only for direct dependencies.
+            ("kit/src/imp.rs", "crate::Visitor", None),
+            ("kit/src/imp.rs", "crate::ser::Visitor", None),
+            ("kit/src/imp.rs", "crate::de::Dev", None),
+            ("kit/src/imp.rs", "crate::de::Far", None),
+            // `mod r#box;` is in `box.rs`.
+            (
+                "kit/src/imp.rs",
+                "crate::r#box::Raw",
+                Some("kit/src/box.rs"),
+            ),
+        ] {
+            let home = tree.written(&at(from, &[]), path);
+            assert_eq!(
+                home.as_ref().map(|(file, _)| file.as_str()),
+                want,
+                "{from} {path}"
             );
         }
     }
