@@ -9230,18 +9230,22 @@ TEST(rustlsp_super_in_inline_module) {
     /* `super` in native is this file, so inputs.score() is no call of the
      * function score. */
     CBMFileResult *r = extract_rust("pub struct Inputs { n: u8 }\n"
-                                    "impl Inputs { fn score(&self) -> u8 { self.n } }\n"
+                                    "impl Inputs { fn new() -> Self { Inputs { n: 1 } }\n"
+                                    " fn score(&self) -> u8 { self.n } }\n"
                                     "fn score() -> u8 { 1 }\n"
                                     "mod native {\n"
                                     "    use super::{\n"
                                     "        Inputs, other,\n"
                                     "    };\n"
                                     "    pub fn one(inputs: &Inputs) -> u8 { inputs.score() }\n"
+                                    "    pub fn two() -> u8 { Inputs::new().score() }\n"
                                     "}\n");
     ASSERT_NOT_NULL(r);
     const CBMResolvedCallArray *calls = &r->resolved_calls;
     ASSERT_EQ(1, rust_resolved_rows(calls, "test.src.main.one", "test.src.main.Inputs.score"));
     ASSERT_EQ(0, rust_resolved_rows(calls, "test.src.main.one", "test.src.main.score"));
+    ASSERT_EQ(1, rust_resolved_rows(calls, "test.src.main.two", "test.src.main.Inputs.new"));
+    ASSERT_EQ(1, rust_resolved_rows(calls, "test.src.main.two", "test.src.main.Inputs.score"));
     cbm_free_result(r);
     PASS();
 }
