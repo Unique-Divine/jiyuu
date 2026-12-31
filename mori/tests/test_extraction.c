@@ -6865,15 +6865,6 @@ TEST(js_require_names) {
                 ASSERT_STR_EQ(imp->member ? imp->member : "", member);
                 ASSERT_STR_EQ(imp->module_path, "./draft");
             }
-            /* A name that is an import is no variable of the file. */
-            for (int d = 0; d < r->defs.count; d++) {
-                const CBMDefinition *def = &r->defs.items[d];
-                for (int k = 0; k < count; k++) {
-                    ASSERT_FALSE(
-                        strcmp(def->label, "Variable") == 0 &&
-                        strncmp(def->name, cases[i].locals[k], strlen(cases[i].locals[k])) == 0);
-                }
-            }
             cbm_free_result(r);
         }
     }

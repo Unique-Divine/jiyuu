@@ -19693,6 +19693,9 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/second.js", USE("const { body, other } = " DRAFT ";", "second", "other")},
         {"app/member.js", USE("const body = " DRAFT ".body;", "member", "body")},
         {"app/typed.ts", USE("const { body } = " DRAFT ";", "typed", "body")},
+        /* The file that passes a name on keeps its constant. */
+        {"app/hub.js", "const { body } = " DRAFT ";\nmodule.exports = { body };\n"},
+        {"app/client.js", "import { body } from './hub';\nfunction client() {\n  body('a');\n}\n"},
         {"app/package.js", USE("const { body } = require('some-package');", "package", "body")},
         /* A function of the file itself, in another scope. */
         {"app/local.js", "function load() {\n  const { other } = " DRAFT ";\n  other('a');\n}\n"
@@ -19721,7 +19724,7 @@ TEST(pipeline_names_taken_out_of_require) {
         {".local.load", ".app.draft.other", 1},       {".local.outer", ".app.local.inner", 1},
         {".same.outer", ".app.same.body", 1},         {".same.outer", ".app.draft.body", 0},
         {".top.outer", ".app.top.body", 1},           {".top.outer", ".app.draft.body", 0},
-        {".package.package", ".app.package.body", 0},
+        {".client.client", ".app.hub.body", 1},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
     for (int fillers = 0; fillers <= 52; fillers += 52) {

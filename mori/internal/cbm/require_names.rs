@@ -63,28 +63,3 @@ pub(crate) fn names<'tree>(
         .and_then(|_| value.field(c"property"));
     member.map(|member| (member, name)).into_iter().collect()
 }
-
-/// Whether the declaration takes `name` out of `require(…)`, so that `name` is
-/// an import and no variable of the file. `name` may still have its default.
-///
-/// # Safety
-/// The caller keeps the tree of `declarator` and the `source_len` bytes of its
-/// source live, and `name` is a node of the same tree.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_es_require_takes(
-    declarator: crate::native_tree::RawNode,
-    name: crate::native_tree::RawNode,
-    source: *const std::ffi::c_char,
-    source_len: usize,
-) -> bool {
-    if source.is_null() {
-        return false;
-    }
-    // SAFETY: The caller lends the tree and its whole source buffer.
-    unsafe {
-        let source = std::slice::from_raw_parts(source.cast(), source_len);
-        names(Node::from_root(&declarator), source)
-            .iter()
-            .any(|(_, local)| local.range().start == name.range().start)
-    }
-}
