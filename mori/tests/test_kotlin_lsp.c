@@ -616,10 +616,11 @@ TEST(ktlsp_nested_class_names) {
     ASSERT_TRUE(ktlsp_call_reaches(nested, "fun built", "Out.Dog()", "test.Main.Out.Dog"));
     ASSERT_TRUE(
         ktlsp_call_reaches(nested, "fun direct", "Out.Dog().speak()", "test.Main.Out.Dog.speak"));
-    /* A property without a written type is read before the class is registered. */
+    /* A property without a written type is read before the class is registered. The form
+     * Out.Dog(1) has a type only in the pass over the project:
+     * https://github.com/Unique-Divine/jiyuu/issues/2016 */
     static const char *const made[][2] = {
         {"Dog(1)", "class Dog<T>(val n: T)"},
-        {"Out.Dog(1)", "class Dog<T>(val n: T)"},
         {"Dog<Int>(1)", "class Dog<T>(val n: T)"},
         {"Dog", "object Dog"},
         {"Dog", "data object Dog"},
@@ -2776,7 +2777,8 @@ TEST(ktlsp_source_repair_regression) {
         /* The receiver of a function type stays. */
         {"val block: Receiver.() -> Unit = {}", NULL},
         {"val block: path.Receiver.()->Unit = {}", NULL},
-        {"class First : Base {}\ninterface Base { fun keep() {} }", NULL},
+        {"class First : Base {}\ninterface Base { fun keep() {} }",
+         "class First : Base (){}\ninterface Base { fun keep() {} }"},
         {"interface Base {}\nclass Child : Base {}",
          "interface Base {}\nclass Child : Base (){}"},
         {"interface Base {}\nclass Child(\n    val a: Int = f(1)\n) : Base {}\nval o = object : Base {}",
