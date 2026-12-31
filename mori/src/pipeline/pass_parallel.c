@@ -58,6 +58,7 @@ enum { PP_CSHARP_M_PREFIX_LEN = 2 };
 #define PP_RETAIN_TOTAL_HARD_MAX_BYTES (1024ULL * 1024 * 1024)  /* 1 GiB default ceiling */
 #define PP_RETAIN_PER_FILE_HARD_MAX_BYTES (32ULL * 1024 * 1024) /* 32 MiB per file */
 #include "pipeline/definition_props.h"
+#include "pipeline/lsp_surface.h"
 #include "pipeline/pipeline.h"
 #include "pipeline/pipeline_internal.h"
 #include "pipeline/doc_links.h" /* cbm_doclinks_resolve_file: MENTIONS beside CALLS */
@@ -3160,6 +3161,17 @@ static const cbm_gbuf_node_t *fth_find_home(const resolve_ctx_t *rc, const fth_f
     const char *value = fth_import_value(file, type_name);
     const cbm_gbuf_node_t *home = NULL;
     const cbm_gbuf_node_t *node;
+    char path[CBM_SZ_1K];
+    if (rc->pctx->rust_modules &&
+        mori_rust_modules_find(rc->pctx->rust_modules, file->rel, import->from_crate,
+                               (size_t)import->supers, import->path, import->modules_len, type_name,
+                               path, sizeof(path))) {
+        for (int next = 0; (node = fth_next_type(file, types, &next)) != NULL;) {
+            if (strcmp(node->file_path, path) == 0) {
+                return node;
+            }
+        }
+    }
     if (import->modules_len == 0 && import->supers == SKIP_ONE && !import->from_crate) {
         home = fth_parent_type(file, types);
     }
