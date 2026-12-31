@@ -443,6 +443,17 @@ unsafe fn argument_type<'a>(
     match value.kind().to_bytes() {
         b"integer_literal" | b"hex_literal" | b"bin_literal" => Known::Integer,
         b"long_literal" => Known::Class(b"Long"),
+        b"real_literal" => {
+            // SAFETY: The caller lends the value and its context.
+            let text = unsafe { cbm_kotlin_type_node_text(ctx, value.as_raw()) };
+            let float = !text.is_null()
+                // SAFETY: The text is a C string in the arena of the context.
+                && unsafe { CStr::from_ptr(text) }
+                    .to_bytes()
+                    .last()
+                    .is_some_and(|last| matches!(last, b'f' | b'F'));
+            Known::Class(if float { b"Float" } else { b"Double" })
+        }
         b"lambda_literal" | b"annotated_lambda" => Known::Lambda,
         // SAFETY: The caller lends the value and its context.
         b"infix_expression" if unsafe { is_pair(ctx, value) } => {
@@ -471,6 +482,9 @@ unsafe fn is_library_value(
     ctx: *mut KotlinContext,
     value: BorrowedNode<'_>,
 ) -> bool {
+    if value.kind().to_bytes().ends_with(b"_literal") {
+        return true;
+    }
     // SAFETY: The value belongs to the tree of the live context. The type lives in the arena
     // or in the registry.
     unsafe {
