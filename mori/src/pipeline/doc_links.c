@@ -279,10 +279,11 @@ static const char *run_file_scope(cbm_doclinks_t *dl, const cbm_pipeline_ctx_t *
 /* Build one language's index over this run's files of that language plus the
  * base scopes tagged for it. Returns false, with *why, when a scope cannot be
  * read or copied or the index cannot be built: the caller fails the layer. */
-static bool build_language(cbm_doclinks_t *dl, int slot, const cbm_pipeline_ctx_t *ctx,
-                           const cbm_file_info_t *files, int file_count, CBMFileResult **cache,
-                           const cbm_doclink_scope_t *base, int base_count, const cbm_gbuf_t *graph,
-                           const char **why) {
+static bool build_language(cbm_doclinks_t *dl, int slot,
+                           void *(*build)(const cbm_doclink_build_in_t *),
+                           const cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
+                           int file_count, CBMFileResult **cache, const cbm_doclink_scope_t *base,
+                           int base_count, const cbm_gbuf_t *graph, const char **why) {
     const cbm_doclink_resolver_t *R = DOCLINK_RESOLVERS[slot];
     int cap = 0;
     for (int i = 0; i < file_count; i++) {
@@ -330,7 +331,7 @@ static bool build_language(cbm_doclinks_t *dl, int slot, const cbm_pipeline_ctx_
     qsort(lf, (size_t)n, sizeof(*lf), file_cmp);
     cbm_doclink_build_in_t in = {
         .ctx = ctx, .graph = graph, .files = lf, .file_count = n, .run_file_count = file_count};
-    dl->index[slot] = R->build(&in);
+    dl->index[slot] = build(&in);
     cbm_free(CBM_MEM_CLASS_OTHER, lf);
     if (!dl->index[slot]) {
         *why = "index";
@@ -377,7 +378,8 @@ cbm_doclinks_t *cbm_doclinks_build(const cbm_pipeline_ctx_t *ctx, const cbm_file
     int64_t started = doclinks_now_ns();
     for (int s = 0; s < DOCLINK_RESOLVER_COUNT; s++) {
         const char *why = "alloc";
-        if (!build_language(dl, s, ctx, files, file_count, cache, base, base_count, graph, &why)) {
+        if (!build_language(dl, s, DOCLINK_RESOLVERS[s]->build, ctx, files, file_count, cache, base,
+                            base_count, graph, &why)) {
             cbm_log_error("doc_links.error", "phase", "index_build", "reason", why);
             cbm_doclinks_free(dl);
             return NULL;
@@ -385,6 +387,40 @@ cbm_doclinks_t *cbm_doclinks_build(const cbm_pipeline_ctx_t *ctx, const cbm_file
     }
     dl->build_ns = doclinks_now_ns() - started;
     return dl;
+}
+
+/* ── Global usings of the C# projects ────────────────────────────── */
+
+enum { DOCLINK_CS_SLOT = 0 };
+
+cbm_doclinks_t *cbm_doclinks_cs_global_usings(const cbm_pipeline_ctx_t *ctx,
+                                              const cbm_file_info_t *files, int file_count,
+                                              CBMFileResult **cache) {
+    bool any = false;
+    for (int i = 0; i < file_count && !any; i++) {
+        any = files[i].language == CBM_LANG_CSHARP;
+    }
+    cbm_doclinks_t *dl = any ? cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(*dl)) : NULL;
+    if (!dl) {
+        return NULL;
+    }
+    cbm_arena_init(&dl->arena);
+    const char *why = "alloc";
+    if (!build_language(dl, DOCLINK_CS_SLOT, cbm_doclink_cs_build_usings, ctx, files, file_count,
+                        cache, ctx->doc_link_base, ctx->doc_link_base_count, NULL, &why)) {
+        cbm_log_warn("cs_global_usings.failed", "reason", why);
+    }
+    if (!dl->index[DOCLINK_CS_SLOT]) {
+        cbm_doclinks_free(dl);
+        return NULL;
+    }
+    return dl;
+}
+
+bool cbm_doclinks_each_cs_global_using(const cbm_doclinks_t *dl, const char *rel_path,
+                                       cbm_cs_global_using_fn visit, void *ud) {
+    return dl && rel_path &&
+           cbm_doclink_cs_each_global_using(dl->index[DOCLINK_CS_SLOT], rel_path, visit, ud);
 }
 
 /* ── Per-file resolution ─────────────────────────────────────────── */

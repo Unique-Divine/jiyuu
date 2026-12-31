@@ -91,6 +91,11 @@ unsafe extern "C" {
         index: c_int,
     ) -> TypeCandidate;
     fn cbm_cs_type_param_count(row: *const RegisteredType) -> u8;
+    fn cbm_cs_note_guessed_type(ctx: *mut CSharpContext, qualified: Name);
+    pub(crate) fn cbm_cs_is_guessed_type(
+        ctx: *const CSharpContext,
+        qualified: Name,
+    ) -> bool;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
@@ -531,6 +536,36 @@ impl<'a> TypeNames<'a> {
         ptr::null()
     }
 
+    /// Whether the file can see the type in a way that the lookup of visible names
+    /// does not follow. Only a type that it surely cannot see is a guess.
+    fn can_be_in_sight(&self, row: &TypeCandidate, bare: &CStr) -> bool {
+        // `args.Outcome` can be a property, and its type needs no using.
+        if bare.to_bytes().contains(&b'.') {
+            return true;
+        }
+        // SAFETY: The registry keeps the namespace live.
+        let namespace = unsafe { name(row.namespace) };
+        // A nested type has none here. A derived class sees those of its parents.
+        let Some(namespace) = namespace.filter(|name| !name.is_empty()) else {
+            return true;
+        };
+        // In `namespace Shop.Kit`, `using Inner;` can mean `Shop.Kit.Inner`.
+        self.usings.iter().any(|using| {
+            // SAFETY: The file context keeps the names of its usings live.
+            let target = unsafe { name(using.target) };
+            let outer = target.and_then(|target| {
+                namespace
+                    .to_bytes()
+                    .strip_suffix(target.to_bytes())?
+                    .strip_suffix(b".")
+            });
+            outer.is_some_and(|outer| {
+                self.enclosing_namespaces()
+                    .any(|enclosing| enclosing.to_bytes() == outer)
+            })
+        })
+    }
+
     fn short_name_fallback(&self, bare: &CStr) -> Option<Name> {
         let (_, short) = name_parts(bare);
         if short.is_empty() {
@@ -564,7 +599,14 @@ impl<'a> TypeNames<'a> {
                 best = Some((score, candidate));
             }
         });
-        best.map(|(_, row)| row.qualified)
+        let (_, row) = best?;
+        // The built-in types of the library have no file. The SDK's own global
+        // usings, which no project file shows, often lead to them.
+        if !row.file_path.is_null() && !self.can_be_in_sight(&row, bare) {
+            // SAFETY: The registry keeps the name for as long as the context.
+            unsafe { cbm_cs_note_guessed_type(self.ctx, row.qualified) };
+        }
+        Some(row.qualified)
     }
 
     /// The name without `global::` and type arguments.

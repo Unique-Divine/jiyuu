@@ -188,6 +188,7 @@ impl Inputs {
             self.append(unit, directive.kind, directive.alias, directive.target)
         });
         unit.open |= result.open;
+        unit.unread |= result.unevaluable > 0 || result.outside > 0;
         totals.unevaluable += result.unevaluable;
         totals.outside += result.outside;
         unsafe {
