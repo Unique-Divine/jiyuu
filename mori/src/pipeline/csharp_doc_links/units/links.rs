@@ -86,6 +86,25 @@ fn read(text: &str, depth: usize, project: bool) -> c_int {
     found
 }
 
+/// Whether the stored form of a project file names an element that [`read`] looks at. It
+/// lists every element, but not what the element says.
+///
+/// # Safety
+/// `surface` is NULL or a live C string.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_project_may_link(surface: *const c_char) -> bool {
+    if surface.is_null() {
+        return false;
+    }
+    // SAFETY: The caller keeps the string live during the call.
+    let surface = unsafe { CStr::from_ptr(surface) }.to_string_lossy();
+    surface.contains(r#""dl":"cs1\nP\t"#)
+        && surface.split(r#""sn":""#).skip(1).any(|name| {
+            let name = name.split('"').next().unwrap_or("");
+            name == "Sdk" || name.eq_ignore_ascii_case("Compile")
+        })
+}
+
 /// # Safety
 /// Both paths are live C strings.
 #[unsafe(no_mangle)]
@@ -108,6 +127,25 @@ unsafe extern "C" fn mori_cs_project_links(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_elements() {
+        let may_link = |surface: &CStr| unsafe {
+            // SAFETY: The string is a literal.
+            mori_cs_project_may_link(surface.as_ptr())
+        };
+        assert!(may_link(
+            cr#"{"lsp":[{"sn":"Project"},{"sn":"Compile"}],"dl":"cs1\nP\t=A\t-\n"}"#
+        ));
+        assert!(!may_link(
+            cr#"{"lsp":[{"sn":"PackageReference"}],"dl":"cs1\nP\t=A\t-\n"}"#
+        ));
+        // A class of that name in a C# file.
+        assert!(!may_link(
+            cr#"{"lsp":[{"sn":"Compile"}],"dl":"cs1\nT\t0\n"}"#
+        ));
+        assert!(!unsafe { mori_cs_project_may_link(std::ptr::null()) });
+    }
 
     #[test]
     fn links_and_sdks() {

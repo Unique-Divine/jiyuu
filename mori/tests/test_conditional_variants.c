@@ -929,8 +929,6 @@ TEST(cv_incremental_kotlin_class_visibility) {
     PASS();
 }
 
-/* The stored definitions have no file path. A repair sets it again, and still
- * knows that a file in `Lib` means the `Gear` of `Lib`, not of `Lib.Core`. */
 /* A global using comes, changes and goes, and the files that it applies to stay as they
  * are. */
 TEST(cv_incremental_csharp_global_using) {
@@ -977,6 +975,62 @@ TEST(cv_incremental_csharp_global_using) {
     PASS();
 }
 
+/* The stored form of a project file does not show which files it links. While it links one
+ * with a global using, the call stays; else no using reaches the type. */
+TEST(cv_incremental_csharp_linked_using) {
+    char repo[300];
+    char dbdir[300];
+#define PROJECT(items) "<Project Sdk=\"Microsoft.NET.Sdk\">\n" items "</Project>\n"
+#define LINK(path) PROJECT("<ItemGroup><Compile Include=\"" path "\" /></ItemGroup>\n")
+    static const cv_file_t files[] = {
+        {"lib/Lib.csproj", PROJECT("")},
+        {"lib/Usings.cs", "global using Lib.Taxes;\n"},
+        {"lib/Tax.cs", "namespace Lib.Taxes;\npublic class Tax { public Tax(int n) {} "
+                       "public void Go() {} }\n"},
+        {"shop/Shop.csproj", PROJECT("")},
+        {"shop/Cart.cs", "namespace Shop;\npublic class Cart { public void Total() { "
+                         "var t = new Tax(1); t.Go(); } }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *name;
+        const char *content; /* NULL: the file goes */
+        bool call;
+    } steps[] = {
+        {"shop/Shop.csproj", LINK("../lib/Usings.cs"), true},
+        {"shop/Shop.csproj", LINK("Cart.cs"), false},
+        {"shop/Shop.csproj", LINK("$(Here)/Usings.cs"), true},
+        {"shop/Shop.csproj", PROJECT(""), false},
+        {"Directory.Build.props", PROJECT(""), false},
+        {"Directory.Build.props", LINK("$(MSBuildThisFileDirectory)lib/Usings.cs"), true},
+        {"Directory.Build.props", PROJECT(""), false},
+        {"shop/Shop.csproj", PROJECT("<Sdk Name=\"Acme.Sdk\" />\n"), true},
+        {"shop/Shop.csproj", PROJECT(""), false},
+        {"shop/Shop.csproj", LINK("../lib/Usings.cs"), true},
+        {"lib/Usings.cs", "// none\n", false},
+        {"lib/Usings.cs", "global using Lib.Taxes;\n", true},
+        {"lib/Usings.cs", NULL, false},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        bool equal = cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                         sizeof(sig), NULL);
+        bool call = strstr(sig, ".Total>cvinc.lib.Tax.Tax.Go\n") != NULL;
+        if (!equal || call != steps[i].call) {
+            printf("  step %d: equal %d, call %d\n", (int)i, equal, call);
+            FAIL("linked global using");
+        }
+    }
+#undef LINK
+#undef PROJECT
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* The stored definitions have no file path. A repair sets it again, and still
+ * knows that a file in `Lib` means the `Gear` of `Lib`, not of `Lib.Core`. */
 TEST(cv_incremental_csharp_folder_with_dot) {
     char repo[300];
     char dbdir[300];
@@ -1319,6 +1373,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_kotlin_class_visibility);
     RUN_TEST(cv_incremental_csharp_folder_with_dot);
     RUN_TEST(cv_incremental_csharp_global_using);
+    RUN_TEST(cv_incremental_csharp_linked_using);
     RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
     RUN_TEST(cv_incremental_script_function_scope);
     RUN_TEST(cv_incremental_script_function_in_repeated_name);
