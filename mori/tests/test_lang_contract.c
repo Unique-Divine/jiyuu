@@ -2062,6 +2062,40 @@ TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
     PASS();
 }
 
+/* The generated client has every method of the server interface, but a server
+ * handler calls the server: the only real one of the package, or the interface. */
+TEST(contract_grpc_server_handler_never_calls_the_client) {
+#define SERVICE(low, up)                                                                       \
+    "package pb\n\ntype " up "ServiceClient interface {\n\t" up "(id int) int\n}\n\n"           \
+    "type " low "ServiceClient struct{}\n\n"                                                   \
+    "func (c *" low "ServiceClient) " up "(id int) int { return 0 }\n\n"                       \
+    "type " up "ServiceServer interface {\n\t" up "(id int) int\n}\n\n"                        \
+    "func " low "Handler(srv interface{}) int { return srv.(" up "ServiceServer)." up "(1) }\n"
+    const LangFile files[] = {
+        GO_MOD,
+        {"pb/ship.pb.go", SERVICE("ship", "Ship")},
+        {"pb/bill.pb.go", SERVICE("bill", "Bill")},
+        {"pb/pack.pb.go",
+         SERVICE("pack", "Pack") "\ntype UnimplementedPackServiceServer struct{}\n\n"
+                                 "func (UnimplementedPackServiceServer) Pack(id int) int { "
+                                 "return 0 }\n"},
+        {"pb/desk.go", "package pb\n\ntype Desk struct{}\n\n"
+                       "func (d *Desk) Bill(id int) int { return id }\n"}};
+#undef SERVICE
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, 5,
+        "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT e.type || ':' || s.name || "
+        "'>' || replace(t.qualified_name, e.project || '.', '') AS line FROM edges e JOIN nodes "
+        "s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id WHERE s.name LIKE "
+        "'%Handler' AND e.type LIKE '%CALLS' ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "CALLS:billHandler>pb.Desk.Bill "
+                       "CALLS:packHandler>pb.PackServiceServer.Pack "
+                       "CALLS:shipHandler>pb.ShipServiceServer.Ship");
+    PASS();
+}
+
 /* A small project keeps the calls of a generated file to the types of other files. */
 TEST(contract_small_project_types_calls_of_generated_files) {
     const LangFile files[] = {
@@ -2235,6 +2269,7 @@ SUITE(lang_contract) {
     RUN_TEST(contract_grpc_client_meets_proto_route);
     RUN_TEST(contract_grpc_same_named_services_stay_apart);
     RUN_TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files);
+    RUN_TEST(contract_grpc_server_handler_never_calls_the_client);
     RUN_TEST(contract_small_project_types_calls_of_generated_files);
     RUN_TEST(contract_edge_file_changes_with);
 }
