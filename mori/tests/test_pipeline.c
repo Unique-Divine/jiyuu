@@ -14897,6 +14897,150 @@ TEST(pipeline_delta_rows_match_c) {
     PASS();
 }
 
+typedef struct {
+    int (*strings[2])(cbm_store_t *, const char *, CBMArena *, const char ***);
+    int (*envjoin_base)(cbm_store_t *, const char *, cbm_envjoin_base_t *);
+    int (*holds_any)(cbm_store_t *, const char *, const char *const *, int);
+    int (*drop_edges)(cbm_store_t *, const char *, const char *, const char *);
+} delta_reads_t;
+
+static const delta_reads_t DELTA_READS[] = {
+    {{cbm_delta_build_decl_files, cbm_delta_image_components},
+     cbm_delta_envjoin_base,
+     cbm_delta_image_holds_any,
+     cbm_delta_drop_edges_from_label},
+    {{cbm_pipeline_test_delta_build_decl_files_c, cbm_pipeline_test_delta_image_components_c},
+     cbm_pipeline_test_delta_envjoin_base_c,
+     cbm_pipeline_test_delta_image_holds_any_c,
+     cbm_pipeline_test_delta_drop_edges_from_label_c},
+};
+
+/* 100 Dockerfile modules, images, readers and build files, so that every C
+ * array grows at least once, and rows that the queries must leave out. */
+static cbm_store_t *delta_reads_store(const char *extra) {
+    static const char sql[] =
+        "INSERT INTO projects VALUES ('p','now','/p'),('empty','now','/e');"
+        "CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n"
+        " WHERE i<99) SELECT i FROM n;"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties)"
+        " SELECT 1+i,'p','Module','m'||i,'m'||i,'d'||i||'/Dockerfile',"
+        " '{\"image_files\":[\"src'||i||'\"]}' FROM n"
+        " UNION ALL SELECT 201+i,'p','Image','i'||i,'z'||(99-i),'',"
+        " '{\"component\":\"c'||i||'\"}' FROM n"
+        " UNION ALL SELECT 401+i,'p','File','f'||i,'f'||i,'f'||i,'{\"declares_build\":true}' FROM n"
+        " UNION ALL SELECT 601+i,'p','EnvVar','K'||i,'env.'||i,'','{}' FROM n;"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (801,'p','Module','plain','plain','caf\xc3\xa9.py','{}'),"
+        " (802,'p','File','none','none',NULL,'{\"declares_build\":true}'),"
+        " (803,'p','File','no','no','no','{\"declares_build\":false}'),"
+        " (804,'p','Module','nofile','nofile',NULL,'{\"image_files\":[]}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties)"
+        " SELECT 'p',1+i,201+i,'USAGE','{\"ref\":\"image\"}' FROM n"
+        " UNION ALL SELECT 'p',801,601+i,'CONFIGURES','{\"strategy\":\"env_access\"}' FROM n"
+        " UNION ALL SELECT 'p',1+i,601+i,'CONFIGURES','{\"strategy\":\"env_read\"}' FROM n;"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('p',804,601,'CONFIGURES','{\"strategy\":\"env_access\"}'),"
+        " ('p',801,201,'USAGE','{}'),('p',801,202,'USAGE',NULL);";
+    cbm_store_t *store = cbm_store_open_memory();
+    if (store && (cbm_store_exec(store, sql) != CBM_STORE_OK ||
+                  (extra && cbm_store_exec(store, extra) != CBM_STORE_OK))) {
+        cbm_store_close(store);
+        store = NULL;
+    }
+    return store;
+}
+
+static bool delta_same_base(const cbm_envjoin_base_t *a, const cbm_envjoin_base_t *b) {
+    bool same = a->set_count == b->set_count && a->img_count == b->img_count &&
+                a->reader_count == b->reader_count;
+    for (int i = 0; same && i < a->set_count; i++) {
+        same = a->sets[i].node == b->sets[i].node &&
+               strcmp(a->sets[i].path, b->sets[i].path) == 0 &&
+               strcmp(a->sets[i].props, b->sets[i].props) == 0;
+    }
+    for (int i = 0; same && i < a->img_count; i++) {
+        same = a->imgs[i].owner == b->imgs[i].owner && a->imgs[i].image == b->imgs[i].image &&
+               strcmp(a->imgs[i].props, b->imgs[i].props) == 0;
+    }
+    for (int i = 0; same && i < a->reader_count; i++) {
+        same = a->readers[i].reader == b->readers[i].reader &&
+               strcmp(a->readers[i].file, b->readers[i].file) == 0 &&
+               strcmp(a->readers[i].key, b->readers[i].key) == 0;
+    }
+    return same;
+}
+
+TEST(pipeline_delta_reads_match_c) {
+    static const struct {
+        const char *project;
+        const char *extra;
+        int strings[2]; /* declared builds, components */
+        int rows[4];    /* envjoin_base, sets, images, readers */
+        int holds;
+        int dropped;
+    } cases[] = {
+        {"p", NULL, {100, 100}, {0, 101, 100, 101}, 1, 201},
+        {"empty", NULL, {0, 0}, {0, 0, 0, 0}, 0, 0},
+        /* A row that is not JSON ends the first list without an error. */
+        {"p",
+         "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties)"
+         " VALUES (900,'p','File','bad','bad','bad','{');",
+         {100, 100},
+         {0, 101, 100, 101},
+         1,
+         201},
+        {"p", "DROP TABLE edges;", {100, 100}, {-1, 0, 0, 0}, 1, -1},
+        {"p", "DROP TABLE edges; DROP TABLE nodes;", {-1, -1}, {-1, 0, 0, 0}, -1, -1},
+    };
+    static const char *const held[] = {"absent", "src7/main.py"};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        CBMArena arena[2];
+        const char **found[2][2];
+        cbm_envjoin_base_t base[2];
+        int got[2][8];
+        for (int side = 0; side < 2; side++) {
+            const delta_reads_t *reads = &DELTA_READS[side];
+            const char *project = cases[c].project;
+            cbm_store_t *store = delta_reads_store(cases[c].extra);
+            ASSERT_NOT_NULL(store);
+            cbm_arena_init(&arena[side]);
+            int *g = got[side];
+            for (int i = 0; i < 2; i++) {
+                g[i] = reads->strings[i](store, project, &arena[side], &found[side][i]);
+            }
+            g[2] = reads->envjoin_base(store, project, &base[side]);
+            g[3] = reads->holds_any(store, project, held, 2);
+            g[4] = reads->holds_any(store, project, held, 1);
+            g[5] = reads->holds_any(store, project, held, 0);
+            g[6] = reads->drop_edges(store, project, "CONFIGURES", "Module");
+            g[7] = reads->drop_edges(store, project, "CONFIGURES", "Module");
+            cbm_store_close(store);
+        }
+        for (int i = 0; i < 8; i++) {
+            ASSERT_EQ(got[0][i], got[1][i]);
+        }
+        ASSERT_EQ(got[0][2], cases[c].rows[0]);
+        ASSERT_EQ(got[0][3], cases[c].holds);
+        ASSERT_EQ(got[0][5], 0);
+        ASSERT_EQ(got[0][6], cases[c].dropped);
+        for (int i = 0; i < 2; i++) {
+            ASSERT_EQ(got[0][i], cases[c].strings[i]);
+            for (int k = 0; k < got[0][i]; k++) {
+                ASSERT_STR_EQ(found[0][i][k], found[1][i][k]);
+            }
+        }
+        ASSERT_EQ(base[0].set_count, cases[c].rows[1]);
+        ASSERT_EQ(base[0].img_count, cases[c].rows[2]);
+        ASSERT_EQ(base[0].reader_count, cases[c].rows[3]);
+        ASSERT_TRUE(delta_same_base(&base[0], &base[1]));
+        for (int side = 0; side < 2; side++) {
+            cbm_envjoin_base_free(&base[side]);
+            cbm_arena_destroy(&arena[side]);
+        }
+    }
+    PASS();
+}
+
 enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
 
 static int compare_names(const void *a, const void *b) {
@@ -43363,6 +43507,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
     RUN_TEST(pipeline_delta_rows_match_c);
+    RUN_TEST(pipeline_delta_reads_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
