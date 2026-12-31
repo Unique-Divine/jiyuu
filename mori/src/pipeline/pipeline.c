@@ -412,6 +412,8 @@ void cbm_pipeline_frozen_manifest_dispatch(cbm_pipeline_t *p) {
         frozen_observe(p, 1, 1);
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that frozen_inputs.rs replaces, for comparison. */
 static bool frozen_string(const char *s, bool nonempty) {
     if (!s || (nonempty && !s[0]))
         return false;
@@ -517,13 +519,18 @@ static bool frozen_files_valid(const cbm_pipeline_frozen_inputs_t *in) {
     return true;
 }
 
-static bool frozen_inputs_valid(const cbm_pipeline_frozen_inputs_t *in) {
+static bool frozen_inputs_valid_c(const cbm_pipeline_frozen_inputs_t *in) {
     return in && frozen_absolute(in->source_root) && frozen_absolute(in->candidate_db_path) &&
            frozen_string(in->project, true) && cbm_validate_project_name(in->project) &&
            frozen_git_valid(in->pinned_git) && frozen_policy_valid(&in->resource_policy) &&
            frozen_config_span_valid(in) && frozen_files_valid(in) &&
            (!in->base_db_path || frozen_absolute(in->base_db_path));
 }
+
+bool cbm_pipeline_test_frozen_inputs(bool rust, const cbm_pipeline_frozen_inputs_t *in) {
+    return rust ? cbm_rust_frozen_inputs_valid(in, CBM_LANG_COUNT) : frozen_inputs_valid_c(in);
+}
+#endif
 
 static int frozen_listed_cmp(const void *left, const void *right) {
     const cbm_pipeline_frozen_file_t *a = left;
@@ -719,7 +726,7 @@ cbm_pipeline_frozen_status_t cbm_pipeline_frozen_create(const cbm_pipeline_froze
     if (!out)
         return CBM_PIPELINE_FROZEN_INVALID;
     *out = NULL;
-    if (!frozen_inputs_valid(inputs))
+    if (!cbm_rust_frozen_inputs_valid(inputs, CBM_LANG_COUNT))
         return CBM_PIPELINE_FROZEN_INVALID;
     CBMArena arena;
     cbm_arena_init_lazy(&arena, CBM_ARENA_DEFAULT_BLOCK_SIZE);
@@ -1960,12 +1967,6 @@ static int check_cancel(const cbm_pipeline_t *p) {
 
 /* ── Hash table cleanup callback ─────────────────────────────────── */
 
-static void free_seen_dir_key(const char *key, void *val, void *ud) {
-    (void)val;
-    (void)ud;
-    free((void *)key);
-}
-
 /* ── Pass 1: Structure ──────────────────────────────────────────── */
 
 /* True for languages whose module QN is the CONTAINING DIRECTORY (Java/Go
@@ -2027,9 +2028,36 @@ const char *cbm_stem_marks_folder_qn(const cbm_stem_marks_t *m, const char *proj
     return n >= 0 && (size_t)n < buf_size ? buf : NULL;
 }
 
-/* Create Project, Folder/Package, and File nodes in the graph buffer. */
+static const char *pipeline_branch_name(const cbm_pipeline_t *p) {
+    return p->git_ctx.branch ? p->git_ctx.branch : "working-tree";
+}
+
+static const char *pipeline_branch_props(const cbm_pipeline_t *p, char *buf, int size) {
+    if (p->frozen) {
+        return p->frozen->git_props;
+    }
+    return cbm_git_context_props_json(&p->git_ctx, buf, size) > 0 ? buf : "{}";
+}
+
+/* The File nodes of `files`, their folders, and the edges that contain them.
+ * root_qn is the node that holds the top level. A repair passes NULL, and
+ * cbm_delta_write_git links the top level. */
+void cbm_pipeline_add_file_structure(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const char *root_qn,
+                                     const cbm_stem_marks_t *marks, const cbm_file_info_t *files,
+                                     int file_count) {
+    cbm_rust_add_file_structure(p->project_name, gbuf, root_qn, marks, files, file_count);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that file_structure.rs replaces, for comparison. */
+static void free_seen_dir_key(const char *key, void *val, void *ud) {
+    (void)val;
+    (void)ud;
+    free((void *)key);
+}
+
 /* Walk directory chain upward, creating Folder nodes and CONTAINS_FOLDER edges. */
-static void create_folder_chain(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const char *root_qn,
+static void create_folder_chain(const char *project, cbm_gbuf_t *gbuf, const char *root_qn,
                                 const cbm_stem_marks_t *marks, const char *dir,
                                 CBMHashTable *seen_dirs) {
     char *walk = strdup(dir);
@@ -2037,7 +2065,7 @@ static void create_folder_chain(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const
         cbm_ht_set(seen_dirs, strdup(walk), intptr_to_ptr(SKIP_ONE));
         char folder_buf[CBM_SZ_8K];
         const char *folder_qn =
-            cbm_stem_marks_folder_qn(marks, p->project_name, walk, folder_buf, sizeof(folder_buf));
+            cbm_stem_marks_folder_qn(marks, project, walk, folder_buf, sizeof(folder_buf));
         const char *dir_base = strrchr(walk, '/');
         dir_base = dir_base ? dir_base + SKIP_ONE : walk;
         cbm_gbuf_upsert_node(gbuf, "Folder", dir_base, folder_qn, walk, 0, 0, "{}");
@@ -2055,7 +2083,7 @@ static void create_folder_chain(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const
         if (pdir[0] == '\0') {
             pqn = root_qn;
         } else {
-            pqn = cbm_stem_marks_folder_qn(marks, p->project_name, pdir, pqn_buf, sizeof(pqn_buf));
+            pqn = cbm_stem_marks_folder_qn(marks, project, pdir, pqn_buf, sizeof(pqn_buf));
             /* The edge needs the parent now, whatever file comes first. */
             const char *parent_base = strrchr(pdir, '/');
             cbm_gbuf_upsert_node(gbuf, "Folder", parent_base ? parent_base + SKIP_ONE : pdir, pqn,
@@ -2077,23 +2105,9 @@ static void create_folder_chain(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const
     free(walk);
 }
 
-static const char *pipeline_branch_name(const cbm_pipeline_t *p) {
-    return p->git_ctx.branch ? p->git_ctx.branch : "working-tree";
-}
-
-static const char *pipeline_branch_props(const cbm_pipeline_t *p, char *buf, int size) {
-    if (p->frozen) {
-        return p->frozen->git_props;
-    }
-    return cbm_git_context_props_json(&p->git_ctx, buf, size) > 0 ? buf : "{}";
-}
-
-/* The File nodes of `files`, their folders, and the edges that contain them.
- * root_qn is the node that holds the top level. A repair passes NULL, and
- * cbm_delta_write_git links the top level. */
-void cbm_pipeline_add_file_structure(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const char *root_qn,
-                                     const cbm_stem_marks_t *marks, const cbm_file_info_t *files,
-                                     int file_count) {
+static void add_file_structure_c(const char *project, cbm_gbuf_t *gbuf, const char *root_qn,
+                                 const cbm_stem_marks_t *marks, const cbm_file_info_t *files,
+                                 int file_count) {
     /* Collect unique directories and create Folder/Package nodes */
     CBMHashTable *seen_dirs = cbm_ht_create(CBM_SZ_256);
 
@@ -2104,7 +2118,7 @@ void cbm_pipeline_add_file_structure(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, 
         }
 
         /* Create File node */
-        char *file_qn = cbm_pipeline_fqn_compute(p->project_name, rel, "__file__");
+        char *file_qn = cbm_pipeline_fqn_compute(project, rel, "__file__");
         /* Extract basename */
         const char *slash = strrchr(rel, '/');
         const char *basename = slash ? slash + SKIP_ONE : rel;
@@ -2134,12 +2148,12 @@ void cbm_pipeline_add_file_structure(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, 
         if (dir[0] == '\0') {
             parent_qn = root_qn;
         } else {
-            parent_qn = cbm_stem_marks_folder_qn(marks, p->project_name, dir, parent_buf,
-                                                 sizeof(parent_buf));
+            parent_qn =
+                cbm_stem_marks_folder_qn(marks, project, dir, parent_buf, sizeof(parent_buf));
         }
 
         /* Walk up directory chain, creating Folder nodes */
-        create_folder_chain(p, gbuf, root_qn, marks, dir, seen_dirs);
+        create_folder_chain(project, gbuf, root_qn, marks, dir, seen_dirs);
 
         /* Now create the CONTAINS_FILE edge */
         const cbm_gbuf_node_t *fnode = cbm_gbuf_find_by_qn(gbuf, file_qn);
@@ -2156,6 +2170,14 @@ void cbm_pipeline_add_file_structure(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, 
     cbm_ht_foreach(seen_dirs, free_seen_dir_key, NULL);
     cbm_ht_free(seen_dirs);
 }
+
+void cbm_pipeline_test_file_structure(bool rust, const char *project, cbm_gbuf_t *gbuf,
+                                      const char *root_qn, const cbm_stem_marks_t *marks,
+                                      const cbm_file_info_t *files, int file_count) {
+    (rust ? cbm_rust_add_file_structure : add_file_structure_c)(project, gbuf, root_qn, marks,
+                                                                files, file_count);
+}
+#endif
 
 static int pass_structure(cbm_pipeline_t *p, const cbm_stem_marks_t *marks,
                           const cbm_file_info_t *files, int file_count) {
@@ -3285,6 +3307,9 @@ static int parallel_run_resolve(cbm_parallel_run_t *run) {
         cross_registries.c = cbm_c_build_cross_registry(&cross_lsp_arena, all_defs, def_count);
         b_ms[2] = (long)elapsed_ms(t_b);
         cbm_clock_gettime(CLOCK_MONOTONIC, &t_b);
+        cross_registries.cs_usings = cbm_doclinks_cs_global_usings(ctx, files, file_count, cache);
+        cbm_pxc_add_cs_global_usings(cross_registries.cs_usings, &cross_lsp_arena, all_defs,
+                                     def_count);
         cross_registries.cs = cbm_cs_build_cross_registry(&cross_lsp_arena, all_defs, def_count);
         b_ms[3] = (long)elapsed_ms(t_b);
         cbm_clock_gettime(CLOCK_MONOTONIC, &t_b);
@@ -3322,6 +3347,7 @@ static int parallel_run_resolve(cbm_parallel_run_t *run) {
                              all_defs, def_count, def_modules, module_def_index, &cross_registries);
     ctx->rust_modules = NULL;
     mori_rust_modules_free(rust_modules);
+    cbm_doclinks_free(cross_registries.cs_usings);
     cbm_doclinks_end(ctx);
     cbm_log_info("pass.timing", "pass", "parallel_resolve", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));

@@ -46,6 +46,12 @@ bool cbm_pxc_has_cross_lsp(CBMLanguage lang);
 /* Set the file of one file's definitions. Only C# reads it. */
 void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const char *rel_path);
 
+/* Add the global usings of each C# type's project to those of its file, for the names
+ * of its parents. Call it after the stored rows are written: a stored definition must
+ * not depend on other files. */
+void cbm_pxc_add_cs_global_usings(const struct cbm_doclinks *usings, CBMArena *arena,
+                                  CBMLSPDef *defs, int count);
+
 /* True for machine-generated files. The parallel driver runs no cross-file pass
  * on them: they are huge (10k-70k lines for k8s protobuf/openapi), have low
  * semantic value for graph navigation (boilerplate getters/setters/marshal), and
@@ -180,6 +186,7 @@ typedef struct {
     CBMTypeRegistry *java;   /* CBM_LANG_JAVA (JVM def universe incl. Kotlin defs) */
     /* CBM_LANG_RUST: intentionally absent — the shared rust registry is built
      * LAZILY inside cbm_parallel_resolve (first NULL-filter rust file), not eagerly. */
+    struct cbm_doclinks *cs_usings; /* the global usings of the C# projects, or NULL */
 } CBMCrossLspRegistries;
 
 /* Return the appropriate pre-built registry for a language, or NULL

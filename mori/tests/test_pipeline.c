@@ -16050,6 +16050,142 @@ TEST(pipeline_path_names_match_c) {
     PASS();
 }
 
+static uint32_t next_below(uint32_t *seed, uint32_t limit) {
+    *seed = *seed * 1103515245U + 12345U;
+    return (*seed >> 16U) % limit;
+}
+
+typedef struct {
+    char *text;
+    size_t used;
+    size_t size;
+} structure_text_t;
+
+static void structure_add(structure_text_t *out, const char *line) {
+    size_t len = strlen(line);
+    if (out->used + len + 1 > out->size) {
+        out->size = (out->used + len + 1) * 2;
+        out->text = realloc(out->text, out->size);
+    }
+    memcpy(out->text + out->used, line, len + 1);
+    out->used += len;
+}
+
+static void structure_put_node(const cbm_gbuf_node_t *node, void *data) {
+    char head[64];
+    snprintf(head, sizeof(head), "\n%lld %d %d", (long long)node->id, node->start_line,
+             node->end_line);
+    const char *const texts[] = {head,
+                                 node->label,
+                                 node->name,
+                                 node->qualified_name,
+                                 node->file_path,
+                                 node->properties_json};
+    for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
+        structure_add(data, texts[i] ? texts[i] : "NULL");
+        structure_add(data, "|");
+    }
+}
+
+static void structure_put_edge(const cbm_gbuf_edge_t *edge, void *data) {
+    char line[128];
+    snprintf(line, sizeof(line), "\n%lld %lld>%lld %s", (long long)edge->id,
+             (long long)edge->source_id, (long long)edge->target_id, edge->type);
+    structure_add(data, line);
+}
+
+TEST(pipeline_file_structure_matches_c) {
+    enum { FILES = 24, ROUNDS = 300 };
+    char *deep = malloc(605);
+    char *wide = malloc(9001);
+    ASSERT_TRUE(deep && wide);
+    memset(wide, 'w', 9000);
+    memcpy(wide + 8990, "/x.py", 6); /* the name of the folder does not fit */
+    for (int i = 0; i < 300; i++) { /* more folders than a name holds */
+        memcpy(deep + (size_t)i * 2, "d/", 2);
+    }
+    memcpy(deep + 600, "x.py", 5);
+    const char *const paths[] = {"main.py",
+                                 "app/main.py",
+                                 "app/fee/tax.py",
+                                 "app/fee/__init__.py",
+                                 "app/fee.py",
+                                 "app/fee",
+                                 "tx/tx.go",
+                                 "tx/config/setup.go",
+                                 "tx/config.sh",
+                                 "rs/foo.rs",
+                                 "rs/foo/bar.rs",
+                                 "a//b.py",
+                                 "/top.py",
+                                 "a/",
+                                 "a/.env",
+                                 ".github/ci.yml",
+                                 "x.tar.gz",
+                                 "caf\xc3\xa9/\xff.t",
+                                 "q\"uote/a.b\"c\\",
+                                 "win\\dir\\x.py",
+                                 "web/ui.test.ts",
+                                 "web/ui/test/a.ts",
+                                 "dot./x.",
+                                 "",
+                                 deep,
+                                 wide};
+    enum { PATHS = sizeof(paths) / sizeof(paths[0]) };
+    static const CBMLanguage languages[] = {CBM_LANG_PYTHON, CBM_LANG_GO, CBM_LANG_RUST,
+                                            CBM_LANG_BASH};
+    char extension[400];
+    memset(extension, 'e', sizeof(extension));
+    memcpy(extension, "app/x.", 6);
+    extension[sizeof(extension) - 1] = '\0';
+    uint32_t seed = 11;
+    int marked = 0;
+    int nested = 0;
+    int cut = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+        cbm_file_info_t files[FILES] = {0};
+        int count = (int)next_below(&seed, FILES + 1);
+        for (int i = 0; i < count; i++) {
+            uint32_t odd = next_below(&seed, 40);
+            files[i].rel_path = odd == 0   ? NULL
+                                : odd == 1 ? extension
+                                           : (char *)paths[next_below(&seed, PATHS)];
+            files[i].language = languages[next_below(&seed, 4)];
+        }
+        const char *root = round % 3 == 0 ? NULL : round % 3 == 1 ? "shop" : "missing";
+        cbm_stem_marks_t marks;
+        cbm_stem_marks_init(&marks, "shop", files, count);
+        structure_text_t text[2] = {{0}};
+        for (int rust = 0; rust < 2; rust++) {
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/shop");
+            ASSERT_NOT_NULL(gbuf);
+            cbm_gbuf_upsert_node(gbuf, "Project", "shop", "shop", NULL, 0, 0, "{}");
+            /* A repair can have a definition with the name of a folder. */
+            cbm_gbuf_upsert_node(gbuf, "Struct", "config", "shop.tx.config", "tx/tx.go", 3, 5,
+                                 "{\"a\":1}");
+            cbm_pipeline_test_file_structure(rust, "shop", gbuf, root,
+                                             round % 5 == 0 ? NULL : &marks, files, count);
+            structure_add(&text[rust], "");
+            cbm_gbuf_foreach_node(gbuf, structure_put_node, &text[rust]);
+            cbm_gbuf_foreach_edge(gbuf, structure_put_edge, &text[rust]);
+            cbm_gbuf_free(gbuf);
+        }
+        cbm_stem_marks_free(&marks);
+        ASSERT_STR_EQ(text[0].text, text[1].text);
+        marked += strstr(text[0].text, "|shop.app.fee/|") != NULL;
+        nested += strstr(text[0].text, "CONTAINS_FOLDER") != NULL;
+        cut += strstr(text[0].text, "eeee|") != NULL;
+        free(text[0].text);
+        free(text[1].text);
+    }
+    free(deep);
+    free(wide);
+    ASSERT_GT(marked, 0);
+    ASSERT_GT(nested, 0);
+    ASSERT_GT(cut, 0);
+    PASS();
+}
+
 /* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
@@ -19291,7 +19427,9 @@ TEST(pipeline_csharp_types_with_one_full_name) {
                           "    public void Param(Box<string> b) { b.Go(); }\n"
                           "    public void Static() { Box<int>.Empty.Go(); }\n"
                           "}\n"},
-        /* The project file imports Shop.Core here, which Mori does not read. */
+        /* Only the project file imports Shop.Core here. */
+        {"app/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n"
+                           "    <Using Include=\"Shop.Core\" />\n  </ItemGroup>\n</Project>\n"},
         {"app/Guess.cs", "namespace Elsewhere;\n"
                          "public class Guess { public void Implicit(Box<int> b) { b.Go(); } }\n"},
         /* `Bag` has no constructor, so the one of `Bag<T>` must not stand in. */
@@ -19460,12 +19598,237 @@ TEST(pipeline_csharp_types_with_one_full_name) {
     PASS();
 }
 
+/* A global using counts in every file of its project, from a source file or the project
+ * file, and in no other project. */
+TEST(pipeline_csharp_global_usings) {
+#define CS_TYPE_WITH_GO(ns, type)                                                              \
+    "namespace " ns ";\npublic class " type " { public " type "(int n) {} public void Go" type \
+    "() {} }\n"
+    static const char *const files[][2] = {
+        {"src/Shop/Shop.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n"
+                                 "    <Using Include=\"Lib.Taxes\" />\n"
+                                 "    <Using Include=\"Lib.Tools.Round\" Static=\"true\" />\n"
+                                 "    <Using Include=\"Lib.Cash.Coin\" Alias=\"Money\" />\n"
+                                 "  </ItemGroup>\n</Project>\n"},
+        {"src/Shop/Usings.cs", "global using Lib.Rules;\n"
+                               "global using static Lib.Tools.Floor;\n"
+                               "global using Paper = global::Lib.Cash.Bill;\n"},
+        {"src/Shop/Cart.cs", "namespace Shop;\npublic class Cart {\n"
+                             "    public void InShop() { var d = new Rule(1); d.GoRule(); var t = "
+                             "new Tax(1); t.GoTax();"
+                             " var m = new Money(1); m.GoCoin(); var p = new Paper(1); p.GoBill();"
+                             " UpTo(1); DownTo(1); }\n"
+                             "    public void ByProperty(Bag bag) { bag.Tax.GoTax(); }\n}\n"},
+        {"src/Shop/Bag.cs", "namespace Shop;\npublic class Bag { public Tax Tax; }\n"},
+        {"src/Shop/Child.cs", "namespace Shop;\npublic class Child : Rule {\n"
+                              "    public Child() : base(1) {}\n"
+                              "    public void InChild() { GoRule(); }\n}\n"},
+        {"src/Other/Other.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n"},
+        {"src/Other/Uses.cs", "namespace Other;\npublic class Uses {\n"
+                              "    public void InOther() { var d = new Rule(1); d.GoRule();"
+                              " var t = new Tax(1); t.GoTax(); }\n}\n"},
+        /* No file sets the property, so the project may have a using that Mori misses. */
+        {"src/Open/Open.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n"
+                                 "    <Using Include=\"$(HelperNamespace)\" />\n"
+                                 "  </ItemGroup>\n</Project>\n"},
+        {"src/Open/Page.cs", "namespace Open;\npublic class Page {\n"
+                             "    public void InOpen() { var d = new Rule(1); d.GoRule(); }\n"
+                             "    public void InOpenMany(Pack<int> p) { p.GoPack(); }\n}\n"},
+        {"src/Lib/Pack.cs", CS_TYPE_WITH_GO("Lib.Packs", "Pack")},
+        {"src/Lib/PackT.cs", "namespace Lib.Packs;\n"
+                             "public class Pack<T> { public void GoPack() {} }\n"},
+        /* A shared folder without a project file: any project can compile it. */
+        {"src/common/Shared.cs", "namespace Common;\npublic class Shared {\n"
+                                 "    public void InShared() { Rule d = null; d.GoRule(); }\n}\n"},
+        /* The class sees a type nested in its other part. */
+        {"src/Other/Box.cs", "namespace Other;\npublic partial class Box {\n"
+                             "    public void InBox() { Lid.Shut(); }\n}\n"},
+        {"src/Other/Box.Lid.cs", "namespace Other;\npublic partial class Box {\n"
+                                 "    class Lid { public static void Shut() {} }\n}\n"},
+        {"src/Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n"},
+        {"src/Lib/Rule.cs", CS_TYPE_WITH_GO("Lib.Rules", "Rule")},
+        {"src/Lib/Tax.cs", CS_TYPE_WITH_GO("Lib.Taxes", "Tax")},
+        {"src/Lib/Coin.cs", CS_TYPE_WITH_GO("Lib.Cash", "Coin")},
+        {"src/Lib/Bill.cs", CS_TYPE_WITH_GO("Lib.Cash", "Bill")},
+        {"src/Lib/Round.cs", "namespace Lib.Tools;\npublic static class Round { "
+                             "public static int UpTo(int n) { return n; } }\n"},
+        {"src/Lib/Floor.cs", "namespace Lib.Tools;\npublic static class Floor { "
+                             "public static int DownTo(int n) { return n; } }\n"},
+    };
+#undef CS_TYPE_WITH_GO
+    static const char *const right[][3] = {
+        {".InShop", ".Rule.Rule.Rule", "cs_ctor"},
+        {".InShop", ".Rule.Rule.GoRule", "\"confidence\":0.95"},
+        {".InShop", ".Tax.Tax.Tax", "cs_ctor"},
+        {".InShop", ".Tax.Tax.GoTax", "\"confidence\":0.95"},
+        {".InShop", ".Coin.Coin.GoCoin", "cs_method_typed"},
+        {".InShop", ".Bill.Bill.GoBill", "cs_method_typed"},
+        {".InShop", ".Round.Round.UpTo", "cs_using_static"},
+        {".InShop", ".Floor.Floor.DownTo", "cs_using_static"},
+        {".InChild", ".Rule.Rule.GoRule", "cs_inherited_method"},
+        {".InOpen", ".Rule.Rule.GoRule", "\"confidence\":0.95"},
+        {".InOpenMany", ".PackT.Pack.GoPack", "\"confidence\":0.95"},
+        {".InShared", ".Rule.Rule.GoRule", "\"confidence\":0.95"},
+        {".InBox", ".Lid.Shut", "\"confidence\":0.95"},
+        /* `bag.Tax` is a property, and the file sees its type. */
+        {".ByProperty", ".Tax.Tax.GoTax", "\"confidence\":0.95"},
+    };
+    char tmp[256];
+    /* Few files take the sequential route, many the parallel one. */
+    for (int pads = 0; pads <= 52; pads += 52) {
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_global_XXXXXX");
+        if (!cbm_mkdtemp(tmp)) {
+            FAIL("tmpdir");
+        }
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < pads; i++) {
+            char name[64];
+            snprintf(name, sizeof(name), "pad/p%d.py", i);
+            write_temp_file(tmp, name, "x = 1\n");
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/cs_global.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        const char *project = cbm_pipeline_project_name(p);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
+            if (count_calls_with(s, project, right[i][0], right[i][1], right[i][2]) != 1) {
+                printf("  %d pads: %s -> %s: no %s edge\n", pads, right[i][0], right[i][1],
+                       right[i][2]);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
+        ASSERT_EQ(count_calls_with(s, project, ".InOther", "", "\"confidence\":0.95"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
+TEST(pipeline_csharp_global_usings_from_elsewhere) {
+    /* jiyuu#1949: each project gets its using in a way that Mori does not follow, so the
+     * call on a type known by its short name stays strong. Without one it is a guess. */
+#define CS_PROJECT(items) "<Project Sdk=\"Microsoft.NET.Sdk\">\n" items "</Project>\n"
+    static const char using_file[] = "global using Lib.Taxes;\n";
+    static const struct {
+        const char *what;
+        const char *project;
+        const char *file; /* NULL: none */
+        const char *text;
+        int strong;
+    } cases[] = {
+        {"nothing", CS_PROJECT(""), NULL, NULL, 0},
+        {"linked file",
+         CS_PROJECT("<ItemGroup><Compile Include=\"../build/G.cs\" /></ItemGroup>\n"),
+         "src/build/G.cs", using_file, 1},
+        {"shared items", CS_PROJECT("<Import Project=\"../build/S.projitems\" />\n"),
+         "src/build/G.cs", using_file, 1},
+        {"file outside every project", CS_PROJECT(""), "src/build/G.cs", using_file, 1},
+        {"missing import", CS_PROJECT("<Import Project=\"../build/gone.props\" />\n"), NULL, NULL,
+         1},
+        {"unknown import", CS_PROJECT("<Import Project=\"$(Tools)/a.props\" />\n"), NULL, NULL, 1},
+        {"other SDK", "<Project Sdk=\"Acme.Sdk\">\n</Project>\n", NULL, NULL, 1},
+        {"second SDK", "<Project Sdk=\"Microsoft.NET.Sdk;Acme.Sdk/1.0\">\n</Project>\n", NULL, NULL,
+         1},
+        {"file of another project",
+         CS_PROJECT("<ItemGroup><Compile Include=\"../Lib/G.cs\" /></ItemGroup>\n"), "src/Lib/G.cs",
+         using_file, 1},
+        {"files of another project",
+         CS_PROJECT("<ItemGroup><Compile Include=\"..\\Lib\\**\\G*.cs\" /></ItemGroup>\n"),
+         "src/Lib/G.cs", using_file, 1},
+        {"another project without a link", CS_PROJECT(""), "src/Lib/G.cs", using_file, 0},
+        {"link without a global using",
+         CS_PROJECT("<ItemGroup><Compile Include=\"../Lib/Tax.cs\" /></ItemGroup>\n"), NULL, NULL,
+         0},
+        {"link by a property",
+         CS_PROJECT("<ItemGroup><Compile Include=\"$(LibDir)/G.cs\" /></ItemGroup>\n"), NULL, NULL,
+         1},
+        {"link in Directory.Build.props", CS_PROJECT(""), "src/Directory.Build.props",
+         "<Project>\n<ItemGroup><Compile Include=\"$(LibDir)/G.cs\" /></ItemGroup>\n</Project>\n",
+         1},
+        {"SDK in Directory.Build.props", CS_PROJECT(""), "src/Directory.Build.props",
+         "<Project>\n<Import Project=\"Sdk.props\" Sdk=\"Acme.Sdk\" />\n</Project>\n", 1},
+        {"SDK element", CS_PROJECT("<Sdk Name=\"Acme.Sdk\" Version=\"1.0\" />\n"), NULL, NULL, 1},
+        {"own SDK", "<Project Sdk=\"Microsoft.NET.Sdk.Web\">\n</Project>\n", NULL, NULL, 0},
+    };
+#undef CS_PROJECT
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_elsewhere_XXXXXX");
+        if (!cbm_mkdtemp(tmp)) {
+            FAIL("tmpdir");
+        }
+        write_temp_file(tmp, "src/Lib/Lib.csproj",
+                        "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+        write_temp_file(tmp, "src/Lib/Tax.cs",
+                        "namespace Lib.Taxes;\npublic class Tax { public void Go() {} }\n");
+        write_temp_file(tmp, "src/Shop/Cart.cs",
+                        "namespace Shop;\npublic class Cart {\n"
+                        "    public void Total() { var t = new Tax(); t.Go(); }\n}\n");
+        /* The file sees these types, whatever the project's usings are. */
+        write_temp_file(tmp, "src/Lib/Inner.cs",
+                        "namespace Shop.Kit.Inner;\npublic class Info { public void Size() {} }\n");
+        write_temp_file(tmp, "src/Shop/Relative.cs",
+                        "namespace Shop.Kit {\nusing Inner;\npublic class Relative {\n"
+                        "    public void ByRelative(Info i) { i.Size(); }\n}\n}\n");
+        write_temp_file(tmp, "src/Lib/Hooks.cs",
+                        "namespace Lib.Events;\npublic class Hooks { public void Start() {} }\n"
+                        "public class Context { public Hooks Hooks { get; } }\n"
+                        "public class Host { public class Room { public void Open() {} } }\n");
+        write_temp_file(tmp, "src/Shop/Property.cs",
+                        "namespace Shop;\npublic class Property {\n"
+                        "    public void ByMember(Lib.Events.Context c) { c.Hooks.Start(); }\n}\n"
+                        "public class Guest : Lib.Events.Host {\n"
+                        "    public void ByParent(Room r) { r.Open(); }\n}\n");
+        write_temp_file(tmp, "src/Shop/Shop.csproj", cases[i].project);
+        if (cases[i].file) {
+            write_temp_file(tmp, cases[i].file, cases[i].text);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/cs_elsewhere.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        int strong = count_calls_with(s, cbm_pipeline_project_name(p), ".Total", ".Tax.Tax.Go",
+                                      "\"confidence\":0.95");
+        if (strong != cases[i].strong) {
+            printf("  %s: %d strong calls, expected %d\n", cases[i].what, strong, cases[i].strong);
+            wrong++;
+        }
+        static const char *const seen[][2] = {{".ByRelative", ".Info.Size"},
+                                              {".ByMember", ".Hooks.Start"},
+                                              {".ByParent", ".Room.Open"}};
+        for (size_t k = 0; k < sizeof(seen) / sizeof(seen[0]); k++) {
+            if (count_calls_with(s, cbm_pipeline_project_name(p), seen[k][0], seen[k][1],
+                                 "\"confidence\":0.95") != 1) {
+                printf("  %s: %s -> %s is not strong\n", cases[i].what, seen[k][0], seen[k][1]);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 TEST(pipeline_csharp_constructor_needs_visible_type) {
-    /* #1811: the resolver does not read global usings of other files, so it can
-     * only guess `Discount` in Cart.cs by its short name. The guess must not
-     * beat the name match with a private class of a test. `Vendor.Ui` is not in
-     * the project, so its Widget must not become the project's at a high
-     * confidence. */
+    /* #1811: no using leads from Cart.cs to `Discount`, so the resolver can only
+     * guess it by its short name. The guess must not beat the name match with a private class of a
+     * test. `Vendor.Ui` is not in the project, so its Widget must not become the project's at a
+     * high confidence. */
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_ctor_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -19477,7 +19840,6 @@ TEST(pipeline_csharp_constructor_needs_visible_type) {
     write_temp_file(tmp, "src/Discount.cs",
                     "namespace Shop.Rules;\n"
                     "public class Discount { public Discount(int n) {} }\n");
-    write_temp_file(tmp, "src/GlobalUsings.cs", "global using Shop.Rules;\n");
     write_temp_file(tmp, "src/Uses.cs",
                     "using Vendor.Ui;\nnamespace Alone;\n"
                     "public class Uses { public void Vendor() { new Widget(1); } }\n");
@@ -46076,6 +46438,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_kotlin_stores_constructor_parameters);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
+    RUN_TEST(pipeline_csharp_global_usings);
+    RUN_TEST(pipeline_csharp_global_usings_from_elsewhere);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_rust_hint_follows_module_paths);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
@@ -46691,6 +47055,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_edge_writers_match_c);
     RUN_TEST(pipeline_path_names_match_c);
+    RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

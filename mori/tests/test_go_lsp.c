@@ -1088,6 +1088,106 @@ TEST(golsp_crossfile_method_dispatch) {
     PASS();
 }
 
+/* As in Go, a local variable hides the import of its name, here `time`. */
+TEST(golsp_crossfile_variable_hides_import) {
+    const char *source =
+        "package main\n\n"
+        "import (\n\t\"myapp/clock\"\n\t\"time\"\n)\n\n"
+        "func byParam(time clock.Clock) { time.Parse(\"a\") }\n"
+        "func byResult() { time, err := clock.Make(); _ = err; time.Parse(\"a\") }\n"
+        "func byValue(time clock.Clock) { keep(time.Parse) }\n"
+        "func byImport() { time.Parse(\"a\") }\n"
+        "func inDeclaration() { clock, err := clock.Make(); _ = err; clock.Parse(\"a\") }\n"
+        "func inVar() { var clock = clock.One(); clock.Parse(\"a\") }\n"
+        "func inIf() { if clock := clock.One(); true { clock.Parse(\"a\") } }\n"
+        "func inRange() { for _, clock := range clock.All() { clock.Parse(\"a\") } }\n"
+        "func afterBlock(c clock.Clock) { { time := c; _ = time }; time.Parse(\"a\") }\n"
+        "func inCase(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tcase 1:\n\t\ttime := c\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func nextCase(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tcase 1:\n\t\ttime := c\n\t\t_ = time\n\tcase 2:\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func nextDefault(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tcase 1:\n\t\ttime := c\n\t\t_ = time\n\tdefault:\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func afterDefault(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tdefault:\n\t\ttime := c\n\t\t_ = time\n\tcase 2:\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func fallsThrough(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tcase 1:\n\t\ttime := c\n\t\t_ = time\n\t\tfallthrough\n"
+        "\tcase 2:\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func inHead(c clock.Clock) {\n\tswitch time := c; {\n"
+        "\tcase true:\n\t\ttime.Parse(\"a\")\n\t}\n}\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "myapp/clock.Clock",
+         .short_name = "Clock",
+         .label = "Type",
+         .def_module_qn = "myapp/clock"},
+        {.qualified_name = "myapp/clock.Clock.Parse",
+         .short_name = "Parse",
+         .label = "Method",
+         .def_module_qn = "myapp/clock",
+         .receiver_type = "myapp/clock.Clock"},
+        {.qualified_name = "myapp/clock.Make",
+         .short_name = "Make",
+         .label = "Function",
+         .def_module_qn = "myapp/clock",
+         .return_types = "Clock|error"},
+        {.qualified_name = "myapp/clock.One",
+         .short_name = "One",
+         .label = "Function",
+         .def_module_qn = "myapp/clock",
+         .return_types = "Clock"},
+        {.qualified_name = "myapp/clock.All",
+         .short_name = "All",
+         .label = "Function",
+         .def_module_qn = "myapp/clock",
+         .return_types = "[]Clock"},
+        {.qualified_name = "time.Parse",
+         .short_name = "Parse",
+         .label = "Function",
+         .def_module_qn = "time"},
+    };
+    const char *imp_names[] = {"clock", "time"};
+    const char *imp_qns[] = {"myapp/clock", "time"};
+    static const char *const right[][3] = {
+        {"byParam", "Parse", "myapp/clock.Clock.Parse"},
+        {"byResult", "Parse", "myapp/clock.Clock.Parse"},
+        {"byValue", "Parse", "myapp/clock.Clock.Parse"},
+        {"byImport", "Parse", "time.Parse"},
+        {"afterBlock", "Parse", "time.Parse"},
+        {"inCase", "Parse", "myapp/clock.Clock.Parse"},
+        {"nextCase", "Parse", "time.Parse"},
+        {"nextDefault", "Parse", "time.Parse"},
+        {"afterDefault", "Parse", "time.Parse"},
+        {"fallsThrough", "Parse", "time.Parse"},
+        {"inHead", "Parse", "myapp/clock.Clock.Parse"},
+        {"inDeclaration", "Make", "myapp/clock.Make"},
+        {"inDeclaration", "Parse", "myapp/clock.Clock.Parse"},
+        {"inVar", "One", "myapp/clock.One"},
+        {"inVar", "Parse", "myapp/clock.Clock.Parse"},
+        {"inIf", "One", "myapp/clock.One"},
+        {"inIf", "Parse", "myapp/clock.Clock.Parse"},
+        {"inRange", "All", "myapp/clock.All"},
+        {"inRange", "Parse", "myapp/clock.Clock.Parse"},
+    };
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray out = {0};
+    cbm_run_go_lsp_cross(&arena, source, (int)strlen(source), "test.main", NULL, defs, 6, imp_names,
+                         imp_qns, 2, NULL, &out);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
+        int idx = find_resolved_arr(&out, right[i][0], right[i][1]);
+        if (idx < 0 || strcmp(out.items[idx].callee_qn, right[i][2]) != 0) {
+            printf("  %s: %s, expected %s\n", right[i][0],
+                   idx < 0 ? "nothing" : out.items[idx].callee_qn, right[i][2]);
+            wrong++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 TEST(golsp_crossfile_return_type_chain) {
     const char *source = "package main\n\n"
                          "import \"myapp/repo\"\n\n"
@@ -2347,6 +2447,7 @@ SUITE(go_lsp) {
     /* Cross-file */
     RUN_TEST(golsp_fast_crossfile_same_leaf_calls_preserve_exact_sites);
     RUN_TEST(golsp_crossfile_method_dispatch);
+    RUN_TEST(golsp_crossfile_variable_hides_import);
     RUN_TEST(golsp_crossfile_return_type_chain);
     RUN_TEST(golsp_crossfile_interface_dispatch);
     RUN_TEST(golsp_crossfile_interface_field_chain);
