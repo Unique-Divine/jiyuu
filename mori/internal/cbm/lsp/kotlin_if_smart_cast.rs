@@ -48,10 +48,8 @@ unsafe extern "C" fn cbm_kotlin_apply_if_smart_cast(
                 return;
             }
             let text = unsafe { CStr::from_ptr(text) }.to_bytes();
-            // Preserve the source-text check used to distinguish type tests from membership.
-            if !text.windows(4).any(|bytes| bytes == b" is ")
-                && !text.windows(3).any(|bytes| bytes == b"!is")
-            {
+            // `x in y` is no type test, and `x !is A` leaves the type open.
+            if !text.windows(4).any(|bytes| bytes == b" is ") {
                 return;
             }
         }

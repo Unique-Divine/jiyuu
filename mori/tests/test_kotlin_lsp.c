@@ -552,6 +552,33 @@ TEST(ktlsp_else_branch_calls) {
     PASS();
 }
 
+/* Only one positive `is` tells the type of the name in the branch. */
+TEST(ktlsp_open_type_tests) {
+    static const char *const tests[][2] = {
+        {"when (p) { is Dog -> p.speak() }", "test.Main.Dog.speak"},
+        {"when (p) { is Dog, is Cat -> p.speak() }", "test.Main.Pet.speak"},
+        {"when (p) { !is Dog -> p.speak() }", "test.Main.Pet.speak"},
+        {"when (p) { in setOf<Dog>() -> p.speak() }", "test.Main.Pet.speak"},
+        {"when (val x = p) { is Dog -> x.speak() }", "test.Main.Dog.speak"},
+        {"when (val x = p) { is Dog, is Cat -> x.speak() }", "test.Main.Pet.speak"},
+        {"when (val x = p) { !is Dog -> x.speak() }", "test.Main.Pet.speak"},
+        {"if (p is Dog) { p.speak() }", "test.Main.Dog.speak"},
+        {"if (p !is Dog) { p.speak() }", "test.Main.Pet.speak"},
+    };
+    for (size_t k = 0; k < sizeof(tests) / sizeof(tests[0]); k++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "open class Pet { open fun speak(): Int = 1 }\n"
+                 "class Dog : Pet() { override fun speak(): Int = 2 }\n"
+                 "class Cat : Pet() { override fun speak(): Int = 3 }\n"
+                 "fun go(p: Pet) { %s }\n",
+                 tests[k][0]);
+        const char *call = strstr(tests[k][0], "x.speak()") ? "x.speak()" : "p.speak()";
+        ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", call, tests[k][1]));
+    }
+    PASS();
+}
+
 TEST(ktlsp_if_value_type) {
     const char *source = "class Dog { fun speak() {}\n fun pup(): Dog = this }\n"
                          "class Cat { fun speak() {} }\n"
@@ -3540,7 +3567,7 @@ TEST(ktlsp_if_smart_cast_regression) {
         bool narrows;
     } cases[] = {
         {"x is demo.Item", true, true},
-        {"x !is demo.Item", true, true},
+        {"x !is demo.Item", true, false},
         {"x in items", true, false},
         {"holder.x is demo.Item", true, false},
         {"true", true, false},
@@ -3597,12 +3624,12 @@ TEST(ktlsp_when_smart_cast_regression) {
         const char *narrowed;
     } cases[] = {
         {"x", "is demo.Item -> 1", "demo.Item"},
-        {"x", "!is demo.Item -> 1", "demo.Item"},
+        {"x", "!is demo.Item -> 1", NULL},
         {"x", "in items -> 1", NULL},
         {"x", "else -> 0", NULL},
         {"lookup()", "is demo.Item -> 1", NULL},
-        {"x", "is demo.First, is demo.Last -> 1", "demo.Last"},
-        {"x", "is demo.Item, is demo.Item -> 1", "demo.Item"},
+        {"x", "is demo.First, is demo.Last -> 1", NULL},
+        {"x", "is demo.Item, is demo.Item -> 1", NULL},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -4334,7 +4361,7 @@ TEST(ktlsp_when_expression_regression) {
         {"when (x) {\n else -> { ref = missing }\n }", true, 0, {NULL}},
         {"when (x) {\n else -> {}\n }", false, 0, {NULL}},
         {"when (x) {\n is demo.Other, is demo.Item -> x.work()\n else -> 0\n }",
-         false, 2, {"demo.Item.work", "demo.Item.work"}},
+         false, 0, {NULL}},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -6132,6 +6159,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_smartcast_is);
     RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_secondary_constructor_body);
+    RUN_TEST(ktlsp_open_type_tests);
     RUN_TEST(ktlsp_if_value_type);
     RUN_TEST(ktlsp_primary_constructor_parameters);
     RUN_TEST(ktlsp_smartcast_as);
