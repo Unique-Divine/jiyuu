@@ -173,7 +173,8 @@ impl TypeTests {
 
 /// Whether the outcome of an `is` or `!is` tells the type.
 fn says_is(test: BorrowedNode<'_>, holds: bool) -> bool {
-    has_token(test, if holds { c"is" } else { c"!is" })
+    // The grammar reads `!is` as two tokens.
+    has_token(test, c"is") && has_token(test, c"!") != holds
 }
 
 fn has_token(node: BorrowedNode<'_>, token: &CStr) -> bool {
