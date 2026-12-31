@@ -2422,6 +2422,14 @@ static bool infra_url_denied(const CBMStringRef *sr) {
     return cbm_rust_infra_url_denied(sr->value, sr->key_path) || cbm_is_secret_value(sr->value);
 }
 
+static bool infra_url(const CBMStringRef *sr) {
+    return sr->kind == CBM_STRREF_URL && sr->value && strstr(sr->value, "://");
+}
+
+bool cbm_pipeline_names_infra_route(const CBMStringRef *sr) {
+    return infra_url(sr) && !infra_url_denied(sr);
+}
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The C code that infra_routes.rs replaces, for comparison. */
 #define INFRA_SLEN(lit) (sizeof(lit) - SKIP_ONE)
@@ -2624,9 +2632,9 @@ unsigned cbm_pipeline_test_infra_rules(bool rust, const char *repo, const char *
 }
 #endif
 
-static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
-                                              const cbm_file_info_t *files,
-                                              CBMFileResult **result_cache, int file_count) {
+void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
+                                       const cbm_file_info_t *files, CBMFileResult **result_cache,
+                                       int file_count) {
     /* DENY-WINS-BY-VALUE: the same URL is often extracted as several string_refs
      * at different key_path granularities (full path, leaf key, flat). The Route
      * node is keyed by VALUE, so it would be minted if ANY granularity passed the
@@ -2653,7 +2661,7 @@ static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm
             }
             for (int si = 0; si < r->string_refs.count; si++) {
                 const CBMStringRef *sr = &r->string_refs.items[si];
-                if (sr->kind != CBM_STRREF_URL || !sr->value || !strstr(sr->value, "://")) {
+                if (!infra_url(sr)) {
                     continue;
                 }
                 if (pass == 0) {

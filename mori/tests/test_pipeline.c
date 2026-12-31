@@ -4889,6 +4889,64 @@ TEST(incremental_k8s_edits_reach_other_files) {
     PASS();
 }
 
+/* A URL is no Route if any configuration file has it under a key that names no
+ * endpoint. An update must see that in files that never had a Route. */
+TEST(incremental_infra_routes_follow_links_in_other_files) {
+    static const char hooks[] = "a:\n  webhook: https://shop.example/in\n";
+    static const char link[] = "a:\n  url: https://shop.example/in\n";
+    static const char other[] = "a:\n  url: https://shop.example/docs\n";
+    static const struct {
+        const char *path;
+        const char *text; /* NULL removes the file */
+        int routes;
+        bool full;
+    } steps[] = {
+        {"conf/links.yaml", other, 1, false},         /* a link to something else */
+        {"conf/links.yaml", link, 0, true},           /* rules it out */
+        {"conf/links.yaml", "a:\n  b: 1\n", 1, true}, /* no longer */
+        {"conf/more.toml", "url = \"https://shop.example/in\"\n", 0, true}, /* a new file */
+        {"conf/links.yaml", link, 0, false},                                /* a second one */
+        {"conf/more.toml", NULL, 0, false},                                 /* one is left */
+        {"conf/links.yaml", NULL, 1, true},                                 /* none is left */
+        {"conf/links.yaml", other, 1, true}, /* a new YAML file, for any content */
+        {"conf/links.yaml", "a:\n  url: https://shop.example/bound\n", 1, false},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_infra_links_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "conf/hooks.yaml", hooks);
+    write_temp_file(tmp, "conf/links.yaml", "a:\n  b: 1\n");
+    /* A binding keeps its Route, whatever other files say about the URL. */
+    write_temp_file(tmp, "conf/topic.yaml",
+                    "subscriptions:\n  - name: orders-sub\n    topic: orders\n    config:\n"
+                    "      push_endpoint: https://shop.example/bound\n");
+    write_temp_file(tmp, "app.py", "def run():\n    return 1\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/links.db", tmp);
+    static const char routes[] = "SELECT COUNT(*) FROM nodes WHERE qualified_name ="
+                                 " '__route__infra__https://shop.example/in' AND label = 'Route'";
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, routes), 1);
+    ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM edges WHERE type = 'INFRA_MAPS'"), 1);
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        if (steps[i].text) {
+            write_temp_file(tmp, steps[i].path, steps[i].text);
+        } else {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/%s", tmp, steps[i].path);
+            ASSERT_EQ(remove(path), 0);
+        }
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        printf("    step %d: routes %d, route %d\n", (int)i, k8s_inc_count(db, routes), (int)route);
+        ASSERT_EQ(k8s_inc_count(db, routes), steps[i].routes);
+        ASSERT_EQ(route, steps[i].full ? CBM_INCREMENTAL_ROUTE_FORCED_FULL
+                                       : CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    }
+    th_rmtree(tmp);
+    PASS();
+}
+
 /* A script's deploy commands link nodes of other files (pass_shell.c): the
  * closure repair re-reads the changed script alone, so editing it must still
  * leave the edges a fresh index builds. */
@@ -47494,6 +47552,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_staged_publish_commits_below_full_sync_issue1419);
     RUN_TEST(incr_purge_reports_bounded_progress_issue1300);
     RUN_TEST(incremental_k8s_edits_reach_other_files);
+    RUN_TEST(incremental_infra_routes_follow_links_in_other_files);
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);
