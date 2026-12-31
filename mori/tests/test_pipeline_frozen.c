@@ -2060,6 +2060,141 @@ TEST(pipeline_frozen_missing_listed_file_is_input_changed) {
     PASS();
 }
 
+/* Each case changes one input of a valid set, so each rule decides alone. */
+TEST(pipeline_frozen_inputs_match_c) {
+    static char limit[4097]; /* 4,095 bytes fit, 4,096 do not */
+    static char over[4098];
+    static char listed[4097];
+    memset(limit, 'a', 4095);
+    memset(over, 'a', 4096);
+    memset(listed, 'a', 4096);
+    limit[0] = over[0] = '/';
+    char sha40[41], sha64[65], sha41[42], other[41];
+    memset(sha40, 'a', 40), memset(sha64, 'F', 64), memset(sha41, '0', 41), memset(other, 'g', 40);
+    sha40[40] = sha64[64] = sha41[41] = other[40] = '\0';
+    const char *const texts[] = {NULL,   "",    "/",        "/a/b",  "a/b",        "C:\\a",
+                                 "C:/a", "C:",  "\\\\s\\a", "//s/a", "1:/a",       "shop",
+                                 "a..b", ".a",  "a b",      limit,   over,         sha40,
+                                 sha64,  sha41, other,      "..",    "caf\xc3\xa9"};
+    const char *const paths[] = {NULL,   "",       "a.c",     "a/b.c", "/a",   "a/",  "a//b",
+                                 ".",    "..",     "./a",     "a/.",   "a/..", "...", "a\\b",
+                                 ".a/b", "a/../b", limit + 1, listed,  "\xff"};
+    static const uint64_t values[] = {
+        0, 1, 10000000, 10000001, UINT64_C(1) << 40, (UINT64_C(1) << 40) + 1, UINT64_MAX};
+    enum {
+        TEXTS = sizeof(texts) / sizeof(texts[0]),
+        PATHS = sizeof(paths) / sizeof(paths[0]),
+        VALUES = sizeof(values) / sizeof(values[0])
+    };
+#ifdef _WIN32
+    char *root = "C:/a";
+#else
+    char *root = "/a";
+#endif
+    const cbm_git_context_t git = {.is_git = true,
+                                   .root_exists = true,
+                                   .input_path = "",
+                                   .worktree_root = "",
+                                   .git_dir = "",
+                                   .git_common_dir = "",
+                                   .canonical_root = "r",
+                                   .branch = "b",
+                                   .branch_slug = "s",
+                                   .head_sha = sha40,
+                                   .base_sha = sha40};
+    const cbm_pipeline_frozen_inputs_t valid = {.source_root = root,
+                                                .candidate_db_path = root,
+                                                .project = "shop",
+                                                .config_state = CBM_USERCONFIG_SOURCE_ABSENT,
+                                                .pinned_git = &git};
+    int accepted = 0;
+    int refused = 0;
+#define PF_SAME(in)                                                \
+    do {                                                           \
+        bool c = cbm_pipeline_test_frozen_inputs(false, (in));     \
+        ASSERT_EQ(c, cbm_pipeline_test_frozen_inputs(true, (in))); \
+        c ? accepted++ : refused++;                                \
+    } while (0)
+    ASSERT_TRUE(cbm_pipeline_test_frozen_inputs(false, &valid));
+    PF_SAME(&valid);
+    PF_SAME(NULL);
+    for (int i = 0; i < TEXTS; i++) {
+        for (int field = 0; field < 13; field++) {
+            cbm_pipeline_frozen_inputs_t in = valid;
+            cbm_git_context_t g = git;
+            in.pinned_git = &g;
+            const char **const own[] = {&in.source_root, &in.candidate_db_path, &in.project,
+                                        &in.base_db_path};
+            char **const of_git[] = {&g.input_path,     &g.worktree_root,  &g.git_dir,
+                                     &g.git_common_dir, &g.canonical_root, &g.branch,
+                                     &g.branch_slug,    &g.head_sha,       &g.base_sha};
+            if (field < 4) {
+                *own[field] = texts[i];
+            } else {
+                *of_git[field - 4] = (char *)texts[i];
+            }
+            PF_SAME(&in);
+        }
+        cbm_pipeline_frozen_inputs_t in = valid;
+        cbm_git_context_t g = git;
+        in.pinned_git = &g;
+        g.head_sha = g.base_sha = (char *)texts[i];
+        PF_SAME(&in);
+    }
+    for (int i = 0; i < PATHS; i++) {
+        for (int language = -1; language <= CBM_LANG_COUNT + 1; language += CBM_LANG_COUNT / 2) {
+            cbm_pipeline_frozen_file_t files[] = {{"ok.c", CBM_LANG_C},
+                                                  {paths[i], (CBMLanguage)language}};
+            cbm_pipeline_frozen_inputs_t in = valid;
+            in.files = files;
+            for (in.file_count = 0; in.file_count <= 2; in.file_count++) {
+                PF_SAME(&in);
+            }
+        }
+    }
+    static const int languages[] = {-1, 0, CBM_LANG_COUNT - 1, CBM_LANG_COUNT, CBM_LANG_COUNT + 1};
+    for (size_t i = 0; i < sizeof(languages) / sizeof(languages[0]); i++) {
+        cbm_pipeline_frozen_file_t file = {"a.c", (CBMLanguage)languages[i]};
+        cbm_pipeline_frozen_inputs_t in = valid;
+        in.files = &file;
+        in.file_count = 1;
+        PF_SAME(&in);
+        in.file_count = (size_t)INT_MAX + 1; /* refused before a file is read */
+        PF_SAME(&in);
+        in.files = NULL;
+        PF_SAME(&in);
+    }
+    for (int i = 0; i < VALUES * 4; i++) {
+        cbm_index_limit_u64_t limits[4] = {{0}};
+        limits[i % 4] = (cbm_index_limit_u64_t){true, values[i / 4]};
+        cbm_pipeline_frozen_inputs_t in = valid;
+        in.resource_policy =
+            (cbm_index_resource_policy_t){limits[0], limits[1], limits[2], limits[3]};
+        PF_SAME(&in);
+    }
+    for (int i = 0; i < 3 * 4 + 4; i++) {
+        cbm_pipeline_frozen_inputs_t in = valid;
+        cbm_git_context_t g = git;
+        in.pinned_git = &g;
+        if (i < 12) {
+            in.config_state = (cbm_userconfig_source_state_t)(i / 4);
+            in.config_bytes = i & 1 ? "{}" : NULL;
+            in.config_len = i & 2 ? 2 : 0;
+        } else {
+            g.is_git = i & 1;
+            g.root_exists = i & 2;
+        }
+        PF_SAME(&in);
+    }
+    cbm_pipeline_frozen_inputs_t no_git = valid;
+    no_git.pinned_git = NULL;
+    PF_SAME(&no_git);
+#undef PF_SAME
+    ASSERT_GT(accepted, 50);
+    ASSERT_GT(refused, 50);
+    PASS();
+}
+
 /* A list that cannot name files in the source root is refused at create. */
 TEST(pipeline_frozen_rejects_malformed_file_lists) {
     pf_fixture_t f;
@@ -2224,6 +2359,7 @@ SUITE(pipeline_frozen) {
     RUN_TEST(pipeline_frozen_indexes_exactly_the_listed_files);
     RUN_TEST(pipeline_frozen_keeps_an_explicit_empty_file_list);
     RUN_TEST(pipeline_frozen_missing_listed_file_is_input_changed);
+    RUN_TEST(pipeline_frozen_inputs_match_c);
     RUN_TEST(pipeline_frozen_rejects_malformed_file_lists);
     RUN_TEST(pipeline_frozen_base_repairs_or_rebuilds_to_the_full_graph);
     cbm_work_arena_release();
