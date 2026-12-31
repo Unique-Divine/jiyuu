@@ -35346,12 +35346,20 @@ TEST(pipeline_kotlin_companion_calls) {
                                              "class Inherits {\n"
                                              "    companion object : Maker()\n"
                                              "}\n"
-                                             "class Holder(val Plain: Plain)\n",
+                                             "class Holder(val Plain: Plain)\n"
+                                             "class Outer {\n"
+                                             "    class Inner {\n"
+                                             "        companion object {\n"
+                                             "            fun deep(): Int = 1\n"
+                                             "        }\n"
+                                             "    }\n"
+                                             "}\n",
                                              "package app.use\n"
                                              "import app.cfg.Holder\n"
                                              "import app.cfg.Inherits\n"
                                              "import app.cfg.Named\n"
                                              "import app.cfg.Other\n"
+                                             "import app.cfg.Outer\n"
                                              "import app.cfg.Plain\n"
                                              "fun short(): Int = Plain.make()\n"
                                              "fun full(): Int = Plain.Companion.make()\n"
@@ -35365,6 +35373,7 @@ TEST(pipeline_kotlin_companion_calls) {
                                              "fun qualified(): Int = app.cfg.Plain.make()\n"
                                              "fun property(h: Holder): Int = h.Plain.both(1)\n"
                                              "fun reference(): Any = run(Plain::make)\n"
+                                             "fun nested(): Int = Outer.Inner.deep()\n"
                                              "fun elsewhere(): Int = helper()\n",
                                              "package app.use\n"
                                              "import app.cfg.Plain.Companion.make\n"
@@ -35396,6 +35405,7 @@ TEST(pipeline_kotlin_companion_calls) {
                  {".property", ".Types.Plain.both", 1},
                  {".property", ".Plain.Companion.both", 0},
                  {".reference", ".Plain.Companion.make", 1},
+                 {".nested", ".Inner.Companion.deep", 1},
                  {".elsewhere", ".Plain.Companion.helper", 0},
                  /* Of all callers, the two build scripts too, only `make` means it. */
                  {"", ".Plain.Companion.helper", 1},

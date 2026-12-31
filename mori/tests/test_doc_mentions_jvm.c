@@ -432,8 +432,8 @@ TEST(doc_mentions_jvm_kotlin_scope_blob) {
     ASSERT(jt_has_line(s, "M\t10\tc\t\t0\tmember\t\tString\t\t=\t1\tparam"));
     /* a nested type's node is flat: named below the file's module */
     ASSERT(jt_has_line(s, "T\t13\t13\tc\tAlias.Nested\t\t\tNested\t1\t"));
-    /* an unnamed companion and its members: declared, no definitions */
-    ASSERT(jt_has_line(s, "T\t14\t16\tC\tAlias.Companion\t\t\t-\t0\t"));
+    /* an unnamed companion has a node, its properties have none */
+    ASSERT(jt_has_line(s, "T\t14\t16\tC\tAlias.Companion\t\t\t=\t0\t"));
     ASSERT(jt_has_line(s, "M\t15\tv\t\t2\tLIMIT\t\t-\t\t-\t0\t"));
     ASSERT(jt_has_line(s, "M\t17\tc\tK\t0\tAlias\t\tInt\t\t=\t1\tx"));
     /* an extension: its receiver as written; a type parameter stands for its
@@ -1826,7 +1826,9 @@ TEST(doc_mentions_jvm_kotlin_companion_names) {
              "/** [Named.build] and [Plain.make] */\n"
              "class ByClass\n"
              "/** [Named.Factory.build] and [Plain.Companion.make] */\n"
-             "class ByCompanion\n");
+             "class ByCompanion\n"
+             "/** [Named.Factory] and [Plain.Companion] */\n"
+             "class ToCompanion\n");
     jt_write(&r, "src/main/kotlin/far/Far.kt",
              "package far\n"
              "\n"
@@ -1849,6 +1851,8 @@ TEST(doc_mentions_jvm_kotlin_companion_names) {
     ASSERT_EQ(jt_edge(db, "kn.Same.ByClass", make), 1);
     ASSERT_EQ(jt_edge(db, "kn.Same.ByCompanion", build), 1);
     ASSERT_EQ(jt_edge(db, "kn.Same.ByCompanion", make), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Same.ToCompanion", "kn.Named.Named.Factory"), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Same.ToCompanion", "kn.Named.Plain.Companion"), 1);
     ASSERT_EQ(jt_edge(db, "far.Far.FarClass", build), 1);
     ASSERT_EQ(jt_edge(db, "far.Far.FarClass", make), 1);
     ASSERT_EQ(jt_edge(db, "far.Far.FarCompanion", build), 1);
