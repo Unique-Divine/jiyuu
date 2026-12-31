@@ -207,11 +207,11 @@ unsafe fn collect_declaration(
             prefix = rest;
         }
         for item in list[open + 1..].split(|&byte| byte == b',') {
-            let item = skip_spaces(item);
-            let Some(last) = item.iter().rposition(|&byte| byte != b' ') else {
+            let item = item.trim_ascii();
+            if item.is_empty() {
                 continue;
-            };
-            let (path, alias) = split_alias(&item[..=last]);
+            }
+            let (path, alias) = split_alias(item);
             // SAFETY: The names borrow NUL-free declaration text.
             unsafe {
                 if path == b"self" {
