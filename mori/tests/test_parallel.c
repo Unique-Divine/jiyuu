@@ -3623,6 +3623,60 @@ TEST(parallel_csharp_keyword_receiver_no_name_guess_issue2121) {
     PASS();
 }
 
+/* From okio: `check(n > 0)` is kotlin.check, and the only project function named
+ * check belongs to an unrelated class. The library call gets no edge to it. */
+TEST(parallel_kotlin_library_call_does_not_use_project_name) {
+    const char *project = "cbm_kt_library_call";
+    static const char *rels[] = {"other/Tester.kt", "app/Main.kt"};
+    static const char *srcs[] = {"package other\n"
+                                 "class Tester {\n"
+                                 "  fun check() {}\n"
+                                 "}\n",
+                                 "package app\n"
+                                 "fun helper() {}\n"
+                                 "fun run(n: Int) {\n"
+                                 "  check(n > 0)\n"
+                                 "  helper()\n"
+                                 "}\n"};
+    enum { N_FILES = 2 };
+
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cbm_par_kt_library_call_XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("mkdtemp failed");
+    }
+    char paths[N_FILES][512];
+    cbm_file_info_t files[N_FILES] = {0};
+    for (int i = 0; i < N_FILES; i++) {
+        snprintf(paths[i], sizeof(paths[i]), "%s/%s", tmpdir, rels[i]);
+        if (th_write_file(paths[i], srcs[i]) != 0) {
+            th_rmtree(tmpdir);
+            FAIL("failed to write Kotlin library call fixture");
+        }
+        files[i].path = paths[i];
+        files[i].rel_path = (char *)rels[i];
+        files[i].language = CBM_LANG_KOTLIN;
+    }
+
+    cbm_gbuf_t *graphs[] = {run_sequential_with_lsp_cross(project, tmpdir, files, N_FILES),
+                            run_parallel(project, tmpdir, files, N_FILES, 2)};
+    th_rmtree(tmpdir);
+    for (int g = 0; g < 2; g++) {
+        cbm_gbuf_t *graph = graphs[g];
+        ASSERT_NOT_NULL(graph);
+        const cbm_gbuf_node_t *check = find_unique_callable_node_by_tail(graph, "Tester.check");
+        const cbm_gbuf_node_t *helper = find_unique_callable_node_by_tail(graph, "Main.helper");
+        ASSERT_NOT_NULL(check);
+        ASSERT_NOT_NULL(helper);
+        ASSERT_FALSE(
+            has_edge_from_callable_to_qn(graph, "Main.run", check->qualified_name, "CALLS"));
+        ASSERT_TRUE(
+            has_edge_from_callable_to_qn(graph, "Main.run", helper->qualified_name, "CALLS"));
+        cbm_gbuf_free(graph);
+    }
+    PASS();
+}
+
 /* External Kotlin protocol targets must not borrow a project method merely
  * because the final Class.method segments agree. Raw assertions prove that the
  * iterator/destructuring carriers and their stdlib semantic rows really exist;
@@ -6324,6 +6378,7 @@ SUITE(parallel) {
     RUN_TEST(parallel_csharp_nested_type_and_global_namespace_binding);
     RUN_TEST(parallel_csharp_parse_damaged_namespace_is_not_global);
     RUN_TEST(parallel_csharp_keyword_receiver_no_name_guess_issue2121);
+    RUN_TEST(parallel_kotlin_library_call_does_not_use_project_name);
     RUN_TEST(parallel_kotlin_external_protocol_does_not_use_project_class_method_tail);
     RUN_TEST(parallel_kotlin_nonbinary_operator_carriers_reach_graph);
     RUN_TEST(parallel_rust_cross_crate_worker_receives_workspace_manifest);
