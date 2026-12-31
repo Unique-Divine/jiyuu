@@ -35,6 +35,8 @@ pub(crate) struct Definition {
     nested: bool,
     min_args: c_int,
     max_args: c_int,
+    _lambda_receiver: Name,
+    _lambda_it: Name,
 }
 
 unsafe extern "C" {

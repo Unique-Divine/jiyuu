@@ -1279,6 +1279,8 @@ typedef struct {
     bool nested;
     int min_args;
     int max_args;
+    const char *lambda_receiver;
+    const char *lambda_it;
 } KotlinCrossDefinition;
 
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index);
@@ -1292,6 +1294,7 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
         .returns = d->return_types, .bases = d->embedded_types, .params = d->signature_param_types,
         .param_count = d->signature_param_count, .interface = d->is_interface,
         .nested = d->is_nested, .min_args = d->min_args, .max_args = d->max_args,
+        .lambda_receiver = d->lambda_receiver, .lambda_it = d->lambda_it,
     };
 }
 
@@ -1317,6 +1320,18 @@ void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const cha
     cbm_registry_add_type(reg, type);
 }
 
+/* The entries that cbm_kotlin_method_dsl_receiver writes for a function of the file. */
+static const char **kt_cross_lambda(CBMArena *arena, const KotlinCrossDefinition *def) {
+    const char **list = def->lambda_receiver ? cbm_arena_alloc(arena, 3 * sizeof(*list)) : NULL;
+    if (!list) {
+        return NULL;
+    }
+    list[0] = cbm_arena_sprintf(arena, "lambda_receiver:%s", def->lambda_receiver);
+    list[1] = def->lambda_it ? cbm_arena_sprintf(arena, "lambda_it:%s", def->lambda_it) : NULL;
+    list[2] = NULL;
+    return list;
+}
+
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition *def,
                                const CBMType *signature) {
     CBMRegisteredFunc func = {.qualified_name = def->qualified, .short_name = def->name,
@@ -1324,7 +1339,8 @@ void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition
                               .min_params = -1, .min_args = def->min_args,
                               .max_args = def->max_args,
                               .flags = CBM_FUNC_FLAG_KOTLIN_ARGS,
-                              .extension_of = def->extension_of, .is_nested = def->nested};
+                              .extension_of = def->extension_of, .is_nested = def->nested,
+                              .decorator_qns = kt_cross_lambda(reg->arena, def)};
     cbm_registry_add_func(reg, func);
 }
 
