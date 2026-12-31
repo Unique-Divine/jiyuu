@@ -14,6 +14,7 @@
  * multiple times if the pipeline gains a re-run path later.
  */
 #include "pipeline/pass_lsp_cross.h"
+#include "pipeline/doc_links.h"
 
 #include "pipeline/lsp_surface.h"
 #include "foundation/mem_core.h"
@@ -1173,6 +1174,67 @@ void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const ch
         const char *path = cbm_arena_strdup(arena, rel_path);
         for (int i = 0; i < count; i++) {
             defs[i].file_path = path;
+        }
+    }
+}
+
+typedef struct {
+    CBMArena *arena;
+    CBMCSGlobalUsings usings;
+    int cap;
+} pxc_cs_usings_t;
+
+static void pxc_cs_using_push(void *ud, char kind, const char *alias, const char *target) {
+    pxc_cs_usings_t *list = ud;
+    CBMCSGlobalUsings *usings = &list->usings;
+    if (usings->count == list->cap) {
+        int cap = list->cap ? list->cap * PAIR_LEN : CBM_SZ_16;
+        CBMCSUsing *grown = cbm_arena_alloc(list->arena, (size_t)cap * sizeof(*grown));
+        if (!grown) {
+            return;
+        }
+        if (usings->count > 0) {
+            memcpy(grown, usings->items, (size_t)usings->count * sizeof(*grown));
+        }
+        usings->items = grown;
+        list->cap = cap;
+    }
+    usings->items[usings->count++] = (CBMCSUsing){.kind = kind == 'a'   ? CBM_CS_USING_ALIAS
+                                                          : kind == 's' ? CBM_CS_USING_STATIC
+                                                                        : CBM_CS_USING_NAMESPACE,
+                                                  .local_name = alias,
+                                                  .target_qn = target,
+                                                  .is_global = true};
+}
+
+void cbm_pxc_add_cs_global_usings(const struct cbm_doclinks *usings, CBMArena *arena,
+                                  CBMLSPDef *defs, int count) {
+    const char *path = NULL;
+    const char *added = NULL; /* as in CBMLSPDef.usings */
+    for (int i = 0; usings && i < count; i++) {
+        CBMLSPDef *def = &defs[i];
+        if (def->lang != CBM_LANG_CSHARP || !def->embedded_types || !def->file_path) {
+            continue;
+        }
+        if (def->file_path != path) {
+            path = def->file_path;
+            added = NULL;
+            pxc_cs_usings_t list = {.arena = arena};
+            (void)cbm_doclinks_each_cs_global_using(usings, path, pxc_cs_using_push, &list);
+            for (int u = 0; u < list.usings.count; u++) {
+                const CBMCSUsing *item = &list.usings.items[u];
+                if (item->kind == CBM_CS_USING_STATIC) {
+                    continue; /* names no namespace */
+                }
+                bool alias = item->kind == CBM_CS_USING_ALIAS;
+                added = cbm_arena_sprintf(arena, "%s%s%s%s%s", added ? added : "", added ? "|" : "",
+                                          alias ? item->local_name : "", alias ? "=" : "",
+                                          item->target_qn);
+            }
+        }
+        if (added) {
+            def->usings =
+                def->usings ? cbm_arena_sprintf(arena, "%s|%s", def->usings, added) : added;
         }
     }
 }
@@ -2537,10 +2599,14 @@ void cbm_pxc_dispatch_file_with_php_bindings(
             }
             used_prebuilt = true;
             break;
-        case CBM_LANG_CSHARP:
+        case CBM_LANG_CSHARP: {
+            pxc_cs_usings_t list = {.arena = &scratch};
+            list.usings.open = !cbm_doclinks_each_cs_global_using(cross_registries->cs_usings, rel,
+                                                                  pxc_cs_using_push, &list);
             cbm_run_cs_lsp_cross_with_registry(&scratch, source, source_len, rel, def_module,
-                                               &overlay, imp_vals, imp_count, result->cached_tree,
-                                               &out);
+                                               &overlay, imp_vals, imp_count, &list.usings,
+                                               result->cached_tree, &out);
+        }
             used_prebuilt = true;
             break;
         case CBM_LANG_JAVA:
@@ -2833,6 +2899,8 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
         cross_registries.go = cbm_go_build_cross_registry(xa, all_defs, def_count);
         cross_registries.python = cbm_py_build_cross_registry(xa, all_defs, def_count);
         cross_registries.c = cbm_c_build_cross_registry(xa, all_defs, def_count);
+        cross_registries.cs_usings = cbm_doclinks_cs_global_usings(ctx, files, file_count, cache);
+        cbm_pxc_add_cs_global_usings(cross_registries.cs_usings, xa, all_defs, def_count);
         cross_registries.cs = cbm_cs_build_cross_registry(xa, all_defs, def_count);
         cross_registries.ts = cbm_ts_build_cross_registry(xa, all_defs, def_count);
         cross_registries.java = cbm_java_build_cross_registry(xa, all_defs, def_count);
@@ -2926,6 +2994,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
         }
     }
 
+    cbm_doclinks_free(cross_registries.cs_usings);
     cbm_pxc_free_module_def_index(module_def_index);
     free(all_defs);
     /* The module-QN strings are borrowed by the shared cross registries in
