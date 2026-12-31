@@ -1,7 +1,7 @@
 //! What another file needs to read the types of a Kotlin declaration: the imports
 //! that they use, and the lambda that a function takes.
 
-use std::ffi::c_char;
+use std::ffi::{c_char, c_int};
 
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_dsl_receiver::{function_type, only_parameter};
@@ -59,6 +59,44 @@ pub(crate) fn is_type_parameter(
             list.named_children()
                 .any(|parameter| declares(parameter, name, source))
         })
+}
+
+/// Store `?` for the receiver of an extension and for each parameter whose type is a type
+/// parameter. A value of any type can fit those. The bound of `T : Base` is not kept.
+///
+/// # Safety
+///
+/// The tree, its source and the arena are live. `types` has one entry for each parameter.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_kotlin_type_parameters(
+    function: RawNode,
+    source: *const c_char,
+    source_len: usize,
+    receiver_out: &mut *const c_char,
+    types: *mut *const c_char,
+    count: c_int,
+) {
+    // SAFETY: The caller lends the tree, its source and the list.
+    unsafe {
+        let (function, source) = borrow(&function, source, source_len);
+        let is_parameter = |ty: BorrowedNode<'_>| {
+            first_part(ty, source)
+                .is_some_and(|name| is_type_parameter(function, name, source))
+        };
+        if receiver(function).is_some_and(is_parameter) {
+            *receiver_out = c"?".as_ptr();
+        }
+        let parameters = child_kind(function, c"function_value_parameters")
+            .into_iter()
+            .flat_map(BorrowedNode::named_children)
+            .filter(|node| node.kind() == c"parameter");
+        let count = usize::try_from(count).unwrap_or(0);
+        for (index, parameter) in parameters.take(count).enumerate() {
+            if declared_type(parameter).is_some_and(is_parameter) {
+                types.add(index).write(c"?".as_ptr());
+            }
+        }
+    }
 }
 
 /// Whether a class around the declaration has a nested class `name`. The body of the
