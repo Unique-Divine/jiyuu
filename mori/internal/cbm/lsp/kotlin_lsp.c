@@ -674,6 +674,11 @@ const CBMRegisteredFunc *cbm_kotlin_synth_method(CBMArena *arena, const char *cl
     return rf;
 }
 
+const char *cbm_kotlin_enclosing_class(const KotlinLSPContext *ctx);
+const char *cbm_kotlin_enclosing_class(const KotlinLSPContext *ctx) {
+    return ctx->enclosing_class_qn;
+}
+
 const CBMRegisteredFunc *kotlin_lookup_method(KotlinLSPContext *ctx, const char *class_qn,
                                               const char *method_name) {
     return ctx ? cbm_kotlin_lookup_method(ctx->registry, ctx->arena, class_qn, method_name) : NULL;
@@ -1217,7 +1222,7 @@ void cbm_kotlin_log_repair(int source_len, const char *patched, int patched_len)
         fprintf(stderr, "[kotlin_lsp] preprocessed %d → %d bytes\n", source_len, patched_len);
         fprintf(stderr, "[kotlin_lsp] patched source:\n%s\n[end patched]\n", patched);
     } else {
-        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (no interface or .() patterns)\n");
+        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (nothing to repair)\n");
     }
 }
 
