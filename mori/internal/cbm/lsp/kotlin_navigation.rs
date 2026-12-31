@@ -198,7 +198,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                     argument_count(BorrowedNode::from_root(site))
             {
                 let own = own_extension(
-                    ctx.cast(),
+                    ctx,
                     CStr::from_ptr(owner),
                     CStr::from_ptr(member),
                     arguments,

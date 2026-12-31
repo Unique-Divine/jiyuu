@@ -3,6 +3,7 @@
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
+use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_get};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_strdup, cbm_arena_strndup,
@@ -13,11 +14,6 @@ const UNKNOWN: c_int = 0;
 const TYPE: c_int = 1;
 const FUNCTION: c_int = 2;
 const WILDCARD: c_int = 4;
-
-#[repr(C)]
-struct KotlinContext {
-    _opaque: [u8; 0],
-}
 
 #[repr(C)]
 struct NameContext {
