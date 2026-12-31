@@ -33409,9 +33409,7 @@ TEST(pipeline_kotlin_star_imports) {
         ASSERT_EQ(1, count_calls_with(s, project, ".top", "Tools.show", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".nested", "", strong));
         ASSERT_EQ(1, count_calls_with(s, project, ".factory", "Tools.Wrench", strong));
-        /* The type of a result from another file is not known yet, so this should be 1:
-         * https://github.com/Unique-Divine/jiyuu/issues/2043 */
-        ASSERT_EQ(0, count_calls_with(s, project, ".factory", "Tools.Box.open", strong));
+        ASSERT_EQ(1, count_calls_with(s, project, ".factory", "Tools.Box.open", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".count", "println", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".external", "show", strong));
         /* A method that needs no default value comes first, even from a parent class. */
