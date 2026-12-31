@@ -552,6 +552,20 @@ TEST(ktlsp_else_branch_calls) {
     PASS();
 }
 
+TEST(ktlsp_secondary_constructor_body) {
+    const char *source = "class Repo { fun load() {} }\n"
+                         "class Cache { fun load() {} }\n"
+                         "class Service {\n"
+                         "    constructor(repo: Repo) { repo.load() }\n"
+                         "    constructor(cache: Cache, repo: Repo) : this(repo) {\n"
+                         "        cache.load()\n"
+                         "    }\n"
+                         "}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "(repo: Repo)", "repo.load()", "test.Main.Repo.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "this(repo)", "cache.load()", "test.Main.Cache.load"));
+    PASS();
+}
+
 TEST(ktlsp_smartcast_as) {
     CBMFileResult *r = extract_kotlin("class Animal { fun speak() {} }\n"
                                       "fun handle(x: Any) { (x as Animal).speak() }\n");
@@ -5823,6 +5837,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_interface_dispatch);
     RUN_TEST(ktlsp_smartcast_is);
     RUN_TEST(ktlsp_else_branch_calls);
+    RUN_TEST(ktlsp_secondary_constructor_body);
     RUN_TEST(ktlsp_smartcast_as);
     RUN_TEST(ktlsp_when_smartcast);
     RUN_TEST(ktlsp_safe_call);
