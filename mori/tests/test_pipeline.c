@@ -19270,6 +19270,9 @@ TEST(pipeline_bare_call_leaves_nested_script_functions) {
                              NESTED("cleanup") NESTED("toggle") NESTED("halt") NESTED("send")
                                  NESTED("reset") "  price('a');\n"
                                                  "  return cleanup;\n}\n"},
+        /* Its own file, in a hidden folder. */
+        {".site/menu.ts", "export function bar() {\n  onMounted(show);\n  function show() {\n"
+                          "    lift('a');\n  }\n" NESTED("lift") "}\n"},
         {"app/global.ts", "export function global() {\n  price('a');\n}\n"},
         {"app/parameter.js", "export function parameter(visit) {\n  visit('a');\n}\n"},
         {"app/page.vue", "<script>\nfunction page() {\n  price('a');\n}\n</script>\n"},
@@ -19290,9 +19293,10 @@ TEST(pipeline_bare_call_leaves_nested_script_functions) {
         const char *callee;
         int calls;
     } want[] = {
-        {".setup", ".price", 1}, {".global", ".price", 0}, {".parameter", ".visit", 0},
-        {".page", ".price", 0},  {".pair", ".toggle", 1},  {".value", ".cleanup", 1},
-        {".later", ".halt", 1},  {".alias", ".send", 1},   {".taken", ".reset", 1},
+        {".setup", ".price", 1},     {".show", ".lift", 1},  {".global", ".price", 0},
+        {".parameter", ".visit", 0}, {".page", ".price", 0}, {".pair", ".toggle", 1},
+        {".value", ".cleanup", 1},   {".later", ".halt", 1}, {".alias", ".send", 1},
+        {".taken", ".reset", 1},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
     for (int fillers = 0; fillers <= 52; fillers += 52) {

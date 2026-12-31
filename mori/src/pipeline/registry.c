@@ -2404,6 +2404,21 @@ void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf) 
     cbm_ht_free(locals);
 }
 
+/* What follows the first `len` bytes of `scope` in `module_qn`, or NULL if it starts with
+ * something else. A hidden folder leaves a second dot in the module of the calling file
+ * (`p..site.menu` for `.site/menu.ts`), and none in the names of its functions. */
+static const char *after_scope(const char *module_qn, const char *scope, size_t len) {
+    for (size_t i = 0; i < len; i++, module_qn++) {
+        if (i > 0 && scope[i - 1] == '.' && module_qn[0] == '.') {
+            module_qn++;
+        }
+        if (*module_qn != scope[i]) {
+            return NULL;
+        }
+    }
+    return module_qn;
+}
+
 /* Does `qn` name a script function that lies inside another function of a file
  * other than the caller's? The function's name follows the module of its file
  * directly. The module of `dir/index.ts` ends in `.index`, the names in it do
@@ -2414,8 +2429,8 @@ static bool script_local_elsewhere(const cbm_registry_t *r, const char *qn, cons
     }
     const char *dot = strrchr(qn, '.');
     size_t len = dot ? (size_t)(dot - qn) : 0;
-    return !module_qn || strncmp(module_qn, qn, len) != 0 ||
-           (module_qn[len] != '\0' && strcmp(module_qn + len, ".index") != 0);
+    const char *rest = module_qn ? after_scope(module_qn, qn, len) : NULL;
+    return !rest || (rest[0] != '\0' && strcmp(rest, ".index") != 0);
 }
 
 bool cbm_registry_script_local_vetoed(const cbm_registry_t *r, const char *module_qn,

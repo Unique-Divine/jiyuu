@@ -2113,6 +2113,8 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
         {"Function", "done", "p.job.done", "src/job.js", 3, 5, CBM_LANG_JAVASCRIPT, false},
         {"Function", "start", "p.ui.start", "src/ui/index.ts", 1, 9, CBM_LANG_TYPESCRIPT, true},
         {"Function", "stop", "p.ui.stop", "src/ui/index.ts", 2, 4, CBM_LANG_TYPESCRIPT, false},
+        {"Function", "bar", "p.site.menu.bar", ".site/menu.ts", 1, 9, CBM_LANG_TYPESCRIPT, true},
+        {"Function", "lift", "p.site.menu.lift", ".site/menu.ts", 2, 4, CBM_LANG_TYPESCRIPT, false},
         /* Another file with the same lines, one line shared by two functions,
          * and another language. */
         {"Function", "other", "p.other.other", "src/other.ts", 3, 4, CBM_LANG_TYPESCRIPT, true},
@@ -2148,7 +2150,8 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
         ASSERT_STR_EQ(res.qualified_name, defs[i].qn);
     }
     /* Its own file finds it. The names in `ui/index.ts` leave out `index`. */
-    static const char *const own[][2] = {{"describe", "p.card"}, {"stop", "p.ui.index"}};
+    static const char *const own[][2] = {
+        {"describe", "p.card"}, {"stop", "p.ui.index"}, {"lift", "p..site.menu"}};
     for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
         cbm_resolution_t res = cbm_registry_resolve(r, own[i][0], own[i][1], keys, vals, 1);
         ASSERT_NOT_NULL(res.qualified_name);
@@ -2158,6 +2161,8 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
     for (size_t i = 0; i < sizeof(other_file) / sizeof(other_file[0]); i++) {
         ASSERT_NULL(cbm_registry_resolve(r, "stop", other_file[i], keys, vals, 1).qualified_name);
     }
+    ASSERT_NULL(cbm_registry_resolve(r, "lift", "p..site.menus", keys, vals, 1).qualified_name);
+    ASSERT_NULL(cbm_registry_resolve(r, "lift", "p..site", keys, vals, 1).qualified_name);
     /* A veto, not a removal: with two candidates the qualified call still
      * picks the method, and the next guess does not move up. */
     cbm_registry_add_lang(r, "describe", "p.api.API.describe", "Method", CBM_LANG_TYPESCRIPT,
