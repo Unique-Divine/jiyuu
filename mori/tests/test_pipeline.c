@@ -41843,6 +41843,8 @@ static int commit_index(commit_fixture_t *f, const char *db, cbm_incremental_rou
     if (route) {
         *route = cbm_pipeline_incremental_test_last_route();
     }
+    /* A run that repairs nothing leaves the hooks armed, with a pointer to `f`. */
+    cbm_pipeline_incremental_test_reset_faults();
     return rc;
 }
 
