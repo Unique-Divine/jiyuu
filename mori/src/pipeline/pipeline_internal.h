@@ -2852,6 +2852,8 @@ int cbm_pipeline_test_delta_envjoin_base_c(cbm_store_t *store, const char *proje
                                            cbm_envjoin_base_t *out);
 int cbm_pipeline_test_delta_image_holds_any_c(cbm_store_t *store, const char *project,
                                               const char *const *paths, int path_count);
+int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *project,
+                                          cbm_gbuf_t *gbuf);
 int cbm_pipeline_test_generation_dump_c(cbm_generation_dump_t *dump,
                                         const cbm_generation_dump_ops_t *ops, int ignored_stored,
                                         int ignored_total);

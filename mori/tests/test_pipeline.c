@@ -15136,6 +15136,97 @@ TEST(pipeline_delta_reads_match_c) {
     PASS();
 }
 
+typedef struct {
+    char *text;
+    size_t len;
+    size_t cap;
+} delta_nodes_t;
+
+static void delta_node_line(const cbm_gbuf_node_t *n, void *userdata) {
+    delta_nodes_t *out = userdata;
+    int len = snprintf(out->text + out->len, out->cap - out->len, "%lld|%s|%s|%s|%s|%d|%d|%s\n",
+                       (long long)n->id, n->label, n->name, n->qualified_name, n->file_path,
+                       n->start_line, n->end_line, n->properties_json);
+    if (len > 0 && out->len + (size_t)len < out->cap) {
+        out->len += (size_t)len;
+    }
+}
+
+TEST(pipeline_delta_preseed_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,start_line,end_line,"
+        "properties) VALUES"
+        " (3,'shop','Module','api','shop.api','api.ts',1,9,"
+        "'{\"http_client\":\"axios\",\"http_base_url\":\"/v1\",\"x\":1}'),"
+        " (4,'shop','Variable','c','shop.api.c','api.ts',2,2,"
+        "'{\"http_client\":\"axios\",\"parent_class\":\"shop.api.Api\"}'),"
+        " (5,'shop','Method','add','shop.a.add','a.swift',3,4,"
+        "'{\"param_default_mask\":2,\"selector_param_count\":2,\"call_selector\":\"add(_:to:)\","
+        "\"return_type\":\"Int\",\"parent_class\":\"shop.a\"}'),"
+        " (6,'shop','Class','Cart','shop.a.Cart','a.swift',5,9,"
+        "'{\"swift_type_path\":\"Shop.Cart\",\"base_classes\":[\"Base\"]}'),"
+        " (7,'shop','Class','Ext','shop.a.Ext','a.swift',5,9,"
+        "'{\"swift_extension\":true,\"swift_imports\":[\"UIKit\"]}'),"
+        " (8,'shop','Class','Sub','shop.b.Sub','b.py',1,2,'{\"base_classes\":[\"Base\",\"B\"]}'),"
+        " (9,'shop','Method','Reset','shop.order.Reset','order.go',7,8,"
+        "'{\"parent_class\":\"shop.order.Order\",\"is_test\":true}'),"
+        " (10,'shop','Method','id','shop.R.id','R.java',1,1,"
+        "'{\"generated\":\"record \\\"accessor\\\" \\\\\",\"parent_class\":\"shop.R\"}'),"
+        " (11,'shop','Method','odd','shop.odd','R.java',1,1,"
+        "'{\"generated\":true,\"parent_class\":7}'),"
+        " (12,'shop','Function','t','shop.t','t.py',1,1,'{\"is_test\":true}'),"
+        " (13,'shop','Function','caf\xc3\xa9','shop.caf\xc3\xa9',NULL,NULL,NULL,'{}'),"
+        " (14,'shop','Macro','M','shop.M','m.h',1,1,'{}'),"
+        " (15,'shop','Section','S','shop.S','m.md',1,1,'{}'),"
+        " (90,'far','Function','f','far.f','f.py',1,1,'{}');";
+    static const char *const extra[] = {
+        "",
+        "DELETE FROM nodes;",
+        "UPDATE nodes SET properties = '{\"base_classes\"' WHERE id = 8;",
+        "DROP TABLE nodes;",
+    };
+    static const int64_t expected[] = {90, 0, -1, -1};
+    enum { NODES_CAP = 8192 };
+    for (size_t c = 0; c < sizeof(extra) / sizeof(extra[0]); c++) {
+        delta_nodes_t nodes[2];
+        int64_t max_id[2];
+        int64_t next_id[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(gbuf);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_store_exec(store, extra[c]), CBM_STORE_OK);
+            max_id[side] = side == 0 ? cbm_delta_preseed(store, "shop", gbuf)
+                                     : cbm_pipeline_test_delta_preseed_c(store, "shop", gbuf);
+            next_id[side] = cbm_gbuf_next_id(gbuf);
+            nodes[side] = (delta_nodes_t){calloc(1, NODES_CAP), 0, NODES_CAP};
+            ASSERT_NOT_NULL(nodes[side].text);
+            cbm_gbuf_foreach_node(gbuf, delta_node_line, &nodes[side]);
+            cbm_gbuf_free(gbuf);
+            cbm_store_close(store);
+        }
+        bool same_ids = max_id[0] == max_id[1] && next_id[0] == next_id[1];
+        bool same_nodes = strcmp(nodes[0].text, nodes[1].text) == 0;
+        bool owner =
+            strstr(nodes[0].text, "{\"parent_class\":\"shop.order.Order\",\"is_test\":true}");
+        bool macro = strstr(nodes[0].text, "shop.M|");
+        if (!same_nodes) {
+            fprintf(stderr, "case %zu\nRust:\n%sC:\n%s", c, nodes[0].text, nodes[1].text);
+        }
+        free(nodes[0].text);
+        free(nodes[1].text);
+        ASSERT_TRUE(same_ids);
+        ASSERT_TRUE(same_nodes);
+        ASSERT_EQ(max_id[0], expected[c]);
+        ASSERT_EQ(owner, c == 0);
+        ASSERT_FALSE(macro);
+    }
+    PASS();
+}
+
 struct cbm_generation_dump {
     char calls[16];
     char fails;
@@ -42827,6 +42918,7 @@ SUITE(pipeline_semantic_manifest_repro) {
 #endif
     RUN_TEST(pipeline_delta_rows_match_c);
     RUN_TEST(pipeline_delta_reads_match_c);
+    RUN_TEST(pipeline_delta_preseed_matches_c);
     RUN_TEST(pipeline_generation_dump_order_matches_c);
     RUN_TEST(pipeline_live_generation_check_matches_c);
     RUN_TEST(pipeline_staged_generation_open_matches_c);

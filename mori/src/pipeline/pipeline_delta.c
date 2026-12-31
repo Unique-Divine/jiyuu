@@ -586,6 +586,8 @@ int cbm_pipeline_test_delta_drop_edges_from_label_c(cbm_store_t *store, const ch
 }
 #endif
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_proxy.rs replaces, for comparison. */
 /* Every project node becomes a proxy. The first cut filtered by label and
  * the fail-closed patch immediately found the counterexamples (synthetic
  * Decorator nodes on django; Macro is six of the kernel's 8.5M nodes) — any
@@ -693,7 +695,8 @@ static char *delta_test_props(const char *props) {
     return out;
 }
 
-int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf) {
+int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *project,
+                                          cbm_gbuf_t *gbuf) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db) {
         return -1;
@@ -846,6 +849,7 @@ int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *g
     cbm_log_info("delta.preseed", "proxies", seeded_buf);
     return max_id;
 }
+#endif
 
 /* Patch visitor state: inserts everything above the id watermark. */
 typedef struct {
