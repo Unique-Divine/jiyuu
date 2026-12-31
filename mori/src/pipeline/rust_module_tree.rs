@@ -73,9 +73,9 @@ struct Scope {
     types: HashSet<String>,
     /// The types of `types` that only their module and the modules in it can name.
     private: HashSet<String>,
-    /// What an import or a type alias stands for, by its path inside the file. `None`
-    /// when it differs, as under two `cfg`.
-    links: HashMap<String, Option<String>>,
+    /// What an import or a type alias stands for, by its path inside the file. It can
+    /// have several targets, as under two `cfg`.
+    links: HashMap<String, Vec<String>>,
     /// The paths of the glob imports in each module of the file.
     globs: HashMap<String, Vec<String>>,
     /// The `impl` blocks: the inline module, and the type as it is written there.
@@ -146,8 +146,9 @@ impl Scope {
                                 scope.globs.entry(module.clone()).or_default();
                             globs.push(path.to_owned());
                         }
-                    } else if let (Some(at), "b" | "s") =
+                    } else if let (Some(at), "b" | "s" | "x") =
                         (nested(&inline, module, local), kind)
+                        && local != path
                     {
                         scope.link(at, path);
                     }
@@ -178,14 +179,10 @@ impl Scope {
     }
 
     fn link(&mut self, at: String, target: &str) {
-        self.links
-            .entry(at)
-            .and_modify(|known| {
-                if known.as_deref() != Some(target) {
-                    *known = None;
-                }
-            })
-            .or_insert_with(|| Some(target.to_owned()));
+        let targets = self.links.entry(at).or_default();
+        if !targets.iter().any(|known| known == target) {
+            targets.push(target.to_owned());
+        }
     }
 
     fn declare(&mut self, path: String, module: Declared) {
@@ -204,6 +201,12 @@ impl Scope {
 /// where `c` stands for `pub(crate)`.
 fn unclear(flags: &str) -> bool {
     flags.chars().skip(1).any(|flag| flag == 'c')
+}
+
+/// The only thing that is found, even if it is found more than once.
+fn only<T: PartialEq>(mut found: impl Iterator<Item = T>) -> Option<T> {
+    let first = found.next()?;
+    found.all(|next| next == first).then_some(first)
 }
 
 /// The path of `name` in the inline module `parent`.
@@ -514,24 +517,23 @@ impl ModuleTree {
             return Some(child);
         }
         let scope = self.scopes.get(&module.file)?;
-        if let Some(path) = scope.links.get(&module.path_of(name)) {
-            let path: Vec<&str> = path.as_deref()?.split("::").collect();
-            return self.walk(module, &path, links);
+        if let Some(paths) = scope.links.get(&module.path_of(name)) {
+            // Several targets in each step of a circle would take long.
+            let links = if paths.len() > 1 { links.min(2) } else { links };
+            return only(paths.iter().filter_map(|path| {
+                let path: Vec<&str> = path.split("::").collect();
+                self.walk(module, &path, links)
+            }));
         }
         if links == 0 {
             return None;
         }
         // One level is enough here: many globs that lead to each other would take long.
         let globs = scope.globs.get(&module.inline.join("::"))?;
-        let found = globs.iter().filter_map(|path| {
+        only(globs.iter().filter_map(|path| {
             let path: Vec<&str> = path.split("::").collect();
             self.child(&self.walk(module, &path, 1)?, name)
-        });
-        let mut found: Vec<Module> = found.collect();
-        found.sort_unstable();
-        found.dedup();
-        let member = found.pop()?;
-        found.is_empty().then_some(member)
+        }))
     }
 
     /// The module that `path` means when it is written in `module`.
@@ -597,13 +599,15 @@ impl ModuleTree {
         let links = links.checked_sub(1)?;
         let (first, rest) = path.split_once("::").unwrap_or((path, ""));
         let scope = self.scopes.get(&module.file)?;
-        if let Some(link) = scope.links.get(&module.path_of(first)) {
-            let link = link.as_deref().filter(|link| *link != path)?;
-            return if rest.is_empty() {
-                self.only_fit(module, link, links)
-            } else {
-                self.only_fit(module, &format!("{link}::{rest}"), links)
-            };
+        if let Some(targets) = scope.links.get(&module.path_of(first)) {
+            let targets = targets.iter().filter(|link| *link != path);
+            return only(targets.filter_map(|link| {
+                if rest.is_empty() {
+                    self.only_fit(module, link, links)
+                } else {
+                    self.only_fit(module, &format!("{link}::{rest}"), links)
+                }
+            }));
         }
         // The import can be in the file around it: `mod tests { use super::*; }`.
         let globs = scope.globs.get(&module.inline.join("::"));
@@ -761,13 +765,18 @@ impl ModuleTree {
         let scope = self.scopes.get(&module.file)?;
         let at = module.path_of(name);
         let declared = scope.types.contains(&at);
-        if let Some(link) = scope.links.get(&at) {
-            let home = link
-                .as_deref()
-                .and_then(|path| self.follow(module, path, search));
+        if let Some(links) = scope.links.get(&at) {
+            let home = only(
+                links
+                    .iter()
+                    .filter_map(|path| self.follow(module, path, search)),
+            );
             // A derive macro can have the name of a trait that a glob brings.
             let macro_only = || {
-                let (modules, _) = link.as_deref()?.rsplit_once("::")?;
+                let [link] = &links[..] else {
+                    return None;
+                };
+                let (modules, _) = link.rsplit_once("::")?;
                 let modules: Vec<&str> = modules.split("::").collect();
                 let from = self.walk(module, &modules, MAX_LINKS)?;
                 let scope = self.scopes.get(&from.file)?;
@@ -980,6 +989,13 @@ mod tests {
                 let (outer, name) = path.rsplit_once("::").unwrap_or(("", path));
                 (id(outer), name.to_owned())
             };
+            if let Some((name, path)) = row
+                .strip_prefix("crate ")
+                .and_then(|row| row.split_once('='))
+            {
+                text += &format!("U\t0\t-\tx\t{name}\t{path}\n");
+                continue;
+            }
             if let Some((name, path)) =
                 row.strip_prefix("use ").and_then(|row| row.split_once('='))
             {
@@ -1515,6 +1531,55 @@ mod tests {
                 home.as_ref().map(|(file, _)| file.as_str()),
                 want,
                 "{from} {inline:?} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn follows_the_import_that_leads_into_the_project() {
+        let mut tree = ModuleTree::default();
+        for (file, rows) in [
+            ("app/src/lib.rs", "a|b|ib"),
+            ("app/src/a.rs", "struct Card"),
+            ("app/src/b.rs", "struct Card"),
+            (
+                "app/src/ib.rs",
+                "use Show=std::fmt::Show|use Show=crate::a::Card|\
+                 use Both=crate::a::Card|use Both=crate::b::Card|\
+                 use Same=crate::a::Card|use Same=super::a::Card|\
+                 use Out=std::fmt::Show|use Out=core::fmt::Show|\
+                 use m=std::sync|use m=crate::b|use two=crate::a|use two=crate::b|\
+                 use Hidden=std::Notify|use Hidden=kit::sync::Notify|\
+                 use x=y::x|use x=z::x|use y=x::y|use y=z::y|use z=x::z|use z=y::z|\
+                 crate k=kit|crate kit=kit|crate std=std",
+            ),
+            ("kit/src/lib.rs", "struct Card"),
+            ("kit/src/sync/notify.rs", "struct Notify"),
+        ] {
+            tree.add(file, Some(&scope(rows)));
+        }
+        tree.add("kit/Cargo.toml", Some("rs1\nC\nK\tpackage\tname\tkit\n"));
+        tree.link();
+        for (path, want) in [
+            // Two `cfg` give one name two targets.
+            ("Show", Some("app/src/a.rs")),
+            ("Both", None),
+            ("Same", Some("app/src/a.rs")),
+            ("Out", None),
+            ("m::Card", Some("app/src/b.rs")),
+            ("two::Card", None),
+            ("Hidden", Some("kit/src/sync/notify.rs")),
+            ("x::y::z::x::y::z::Card", None),
+            // `extern crate kit as k;` and `extern crate kit;`
+            ("k::Card", Some("kit/src/lib.rs")),
+            ("kit::Card", Some("kit/src/lib.rs")),
+            ("std::Card", None),
+        ] {
+            let home = tree.written(&at("app/src/ib.rs", &[]), path);
+            assert_eq!(
+                home.as_ref().map(|(file, _)| file.as_str()),
+                want,
+                "{path}"
             );
         }
     }
