@@ -33,6 +33,7 @@ struct FileView {
     self_type: *mut Name,
     self_trait: *mut Name,
     bound_count: *mut c_int,
+    use_scope: *mut *const c_void,
 }
 
 unsafe extern "C" {
@@ -189,10 +190,10 @@ impl File {
     unsafe fn implementation(&self, node: Node<'_>) {
         // SAFETY: Clause names, the receiver and context remain live during the walk.
         unsafe {
-            let Some(receiver) = node.field(c"type") else {
+            let Some(subject) = node.field(c"type") else {
                 return;
             };
-            let text = self.text(receiver);
+            let text = self.text(subject);
             if text.is_null() {
                 return;
             }
@@ -209,6 +210,14 @@ impl File {
             if receiver.is_null() {
                 return;
             }
+            // The graph files these methods under this module, even when the
+            // type is imported.
+            let owner = match subject.kind().to_bytes() {
+                b"type_identifier" | b"generic_type" if !blanket => {
+                    self.qualify(self.view.module, text)
+                }
+                _ => receiver,
+            };
             let saved_self = *self.view.self_type;
             let saved_trait = *self.view.self_trait;
             ffi_output::write(self.view.self_type, receiver);
@@ -223,7 +232,7 @@ impl File {
                     .named_children()
                     .filter(|method| method.kind() == c"function_item")
                 {
-                    self.function(method, receiver);
+                    self.function(method, owner);
                 }
             }
             ffi_output::write(self.view.self_type, saved_self);
@@ -269,9 +278,14 @@ impl File {
                 if item.kind() == c"mod_item"
                     && let Some(body) = item.field(c"body")
                 {
+                    ffi_output::write(
+                        self.view.use_scope,
+                        item.as_raw().identity(),
+                    );
                     for item in body.children() {
                         self.item(item);
                     }
+                    ffi_output::write(self.view.use_scope, null());
                 }
             }
         }
