@@ -5,9 +5,9 @@ use rusqlite::{Connection, ffi::sqlite3};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
 
-const FAILED: c_int = -1;
+pub(crate) const FAILED: c_int = -1;
 
-type Store = *mut c_void;
+pub(crate) type Store = *mut c_void;
 
 unsafe extern "C" {
     fn cbm_store_get_db(store: Store) -> *mut sqlite3;
@@ -27,7 +27,7 @@ struct CSavedEdge {
 ///
 /// # Safety
 /// `store` is null or live, and stays live while the wrapper is used.
-unsafe fn connection(store: Store) -> Option<Connection> {
+pub(crate) unsafe fn connection(store: Store) -> Option<Connection> {
     // SAFETY: the caller upholds it.
     unsafe {
         let db = cbm_store_get_db(store);
@@ -37,7 +37,7 @@ unsafe fn connection(store: Store) -> Option<Connection> {
 
 /// # Safety
 /// `text` is null or a terminated string that outlives the result.
-unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
+pub(crate) unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
     if text.is_null() {
         return b"";
     }
@@ -47,14 +47,17 @@ unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
 
 /// # Safety
 /// `paths` points to `count` terminated strings that outlive the result.
-unsafe fn list<'a>(paths: *const *const c_char, count: usize) -> Vec<&'a [u8]> {
+pub(crate) unsafe fn list<'a>(
+    paths: *const *const c_char,
+    count: usize,
+) -> Vec<&'a [u8]> {
     // SAFETY: the caller upholds it.
     (0..count)
         .map(|i| unsafe { bytes(*paths.add(i)) })
         .collect()
 }
 
-fn owned(mut text: Vec<u8>) -> *mut c_char {
+pub(crate) fn owned(mut text: Vec<u8>) -> *mut c_char {
     // C ends a string at its first zero byte.
     text.truncate(text.iter().position(|&b| b == 0).unwrap_or(text.len()));
     CString::new(text).unwrap_or_default().into_raw()
@@ -220,6 +223,26 @@ unsafe extern "C" fn cbm_delta_drop_unreferenced(
                 bytes(project),
                 bytes(label),
                 &list(edge_types, len),
+            ))
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_delta_drop_edges_from_label(
+    store: Store,
+    project: *const c_char,
+    kind: *const c_char,
+    label: *const c_char,
+) -> c_int {
+    // SAFETY: C lends the store and all strings for this call.
+    unsafe {
+        connection(store).map_or(FAILED, |db| {
+            count(rows::drop_edges_from_label(
+                &db,
+                bytes(project),
+                bytes(kind),
+                bytes(label),
             ))
         })
     }
