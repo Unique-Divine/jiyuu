@@ -9,18 +9,16 @@ use std::ffi::{CStr, CString, c_char, c_void};
 
 use serde_json::Value;
 
-use crate::lang_specs::lang::KOTLIN;
-
 /// What a definition tells other files about types, except for the names of its
 /// parents and parameters: a change of those builds the index in full.
 const TYPE_KEYS: [&str; 7] = ["sn", "rt", "ext", "ret", "lr", "li", "us"];
 
-/// The name of each visible declaration with all that decides its type.
+/// The name of each visible declaration of a Kotlin file with all that decides its type.
 fn typed_names(surface: &str) -> Option<BTreeSet<(String, String)>> {
     let surface: Value = serde_json::from_str(surface).ok()?;
     let mut names = BTreeSet::new();
     for def in surface["lsp"].as_array()? {
-        if def["lg"] != i64::from(KOTLIN) || def["pv"] == true {
+        if def["pv"] == true {
             continue;
         }
         let name = def["sn"].as_str()?;
@@ -100,12 +98,12 @@ mod tests {
     fn a_changed_type_gives_the_name_of_its_declaration() {
         let class = |fields: &str, packages: &str| {
             format!(
-                r#"{{"sn":"Pet","lb":"Class","fd":"{fields}","us":{packages},"lg":{KOTLIN},"pv":false}}"#
+                r#"{{"sn":"Pet","lb":"Class","fd":"{fields}","us":{packages},"pv":false}}"#
             )
         };
         let property = |ty: &str, private: bool| {
             format!(
-                r#"{{"sn":"mate","lb":"Variable","rt":"c.Pet","ret":"{ty}","us":null,"lg":{KOTLIN},"pv":{private}}}"#
+                r#"{{"sn":"mate","lb":"Variable","rt":"c.Pet","ret":"{ty}","us":null,"pv":{private}}}"#
             )
         };
         let names = |before: &[&str], after: &[&str]| {
