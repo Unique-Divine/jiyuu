@@ -14771,6 +14771,132 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
 }
 #endif /* _WIN32 */
 
+enum { DELTA_PATHS = 401 }; /* three statements of at most 200 paths */
+
+typedef struct {
+    int (*snapshot)(cbm_store_t *, const char *, const char *const *, int,
+                    cbm_delta_saved_edge_t **, int *);
+    void (*free_snapshot)(cbm_delta_saved_edge_t *, int);
+    int (*purge)(cbm_store_t *, const char *, const char *const *, int);
+    int (*drop_edgeless)(cbm_store_t *, const char *, const char *);
+    int (*drop_unreferenced)(cbm_store_t *, const char *, const char *, const char *const *);
+} delta_rows_t;
+
+static const delta_rows_t DELTA_ROWS[] = {
+    {cbm_delta_snapshot_inbound, cbm_delta_free_snapshot, cbm_delta_purge, cbm_delta_drop_edgeless,
+     cbm_delta_drop_unreferenced},
+    {cbm_pipeline_test_delta_snapshot_inbound_c, cbm_pipeline_test_delta_free_snapshot_c,
+     cbm_pipeline_test_delta_purge_c, cbm_pipeline_test_delta_drop_edgeless_c,
+     cbm_pipeline_test_delta_drop_unreferenced_c},
+};
+
+/* 420 files with one function each. Every function calls the next one, and
+ * function 0 also has an edge of every kind that a run computes again. */
+static cbm_store_t *delta_rows_store(void) {
+    cbm_store_t *store = cbm_store_open_memory();
+    if (store &&
+        cbm_store_exec(
+            store, "INSERT INTO projects VALUES ('p','now','/p'),('q','now','/q');"
+                   "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<419)"
+                   " INSERT INTO nodes(id,project,label,name,qualified_name,file_path)"
+                   " SELECT i+1,'p','Function','f'||i,'p.f'||i,'f'||i||'.py' FROM n;"
+                   "INSERT INTO nodes(id,project,label,name,qualified_name,file_path) VALUES"
+                   " (501,'p','Route','r1','r1',''),(502,'p','Route','r2','r2',NULL),"
+                   " (503,'p','Route','r3','r3','owned.py'),(504,'p','Process','p1','p1',''),"
+                   " (505,'p','Process','p2','p2',''),(506,'q','Process','p3','p3',''),"
+                   " (507,'p','Function','caf\xc3\xa9','caf\xc3\xa9','caf\xc3\xa9.py');"
+                   "INSERT INTO edges(project,source_id,target_id,type,properties)"
+                   " SELECT 'p',id,id%420+1,'CALLS','{\"n\":'||id||'}' FROM nodes WHERE id<=420;"
+                   "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+                   " ('p',415,1,'SIMILAR_TO','{}'),('p',415,1,'SEMANTICALLY_RELATED','{}'),"
+                   " ('p',415,1,'FILE_CHANGES_WITH','{}'),('p',415,1,'DATA_FLOWS','{}'),"
+                   " ('p',415,1,'CONFIGURES','{\"strategy\":\"env_read\"}'),"
+                   " ('p',416,1,'CONFIGURES','{\"strategy\":\"key\"}'),('p',417,1,'USES',NULL),"
+                   " ('p',507,2,'USES','{\"name\":\"\xc3\xa9\"}'),('p',501,1,'HANDLES','{}'),"
+                   " ('p',418,504,'SPAWNS','{}'),('p',418,505,'CALLS','{}');") != CBM_STORE_OK) {
+        cbm_store_close(store);
+        store = NULL;
+    }
+    return store;
+}
+
+/* Every remaining node and edge as one string. The caller frees it. */
+static char *delta_rows_left(cbm_store_t *store) {
+    static const char sql[] =
+        "SELECT (SELECT group_concat(id) FROM (SELECT id FROM nodes ORDER BY id)) || ' | ' ||"
+        " (SELECT group_concat(id) FROM (SELECT id FROM edges ORDER BY id))";
+    sqlite3_stmt *stmt = NULL;
+    char *left = NULL;
+    if (sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        left = strdup((const char *)sqlite3_column_text(stmt, 0));
+    }
+    sqlite3_finalize(stmt);
+    return left;
+}
+
+TEST(pipeline_delta_rows_match_c) {
+    static const char *const spawns[] = {"SPAWNS", "RUNS", NULL};
+    static const char *const none[] = {NULL};
+    static const int path_counts[] = {-1, 0, 1, 200, 201, DELTA_PATHS};
+    char names[DELTA_PATHS][16];
+    const char *paths[DELTA_PATHS];
+    for (int i = 0; i < DELTA_PATHS; i++) {
+        snprintf(names[i], sizeof(names[i]), "f%d.py", i);
+        paths[i] = names[i];
+    }
+    for (size_t c = 0; c < sizeof(path_counts) / sizeof(path_counts[0]); c++) {
+        cbm_delta_saved_edge_t *saved[2];
+        int count[2];
+        char *left[2][2];
+        int rc[2][8];
+        for (int side = 0; side < 2; side++) {
+            const delta_rows_t *rows = &DELTA_ROWS[side];
+            cbm_store_t *store = delta_rows_store();
+            ASSERT_NOT_NULL(store);
+            int *r = rc[side];
+            r[0] = rows->snapshot(store, "p", paths, path_counts[c], &saved[side], &count[side]);
+            r[1] = rows->purge(store, "p", paths, path_counts[c]);
+            left[side][0] = delta_rows_left(store);
+            r[2] = rows->drop_edgeless(store, "p", "Route");
+            r[3] = rows->drop_edgeless(store, "p", "Absent");
+            r[4] = rows->drop_unreferenced(store, "p", "Process", spawns);
+            r[5] = rows->drop_unreferenced(store, "p", "Process", none);
+            r[6] = rows->drop_unreferenced(store, "p", "Process", NULL);
+            left[side][1] = delta_rows_left(store);
+            /* A failing statement is -1, not a partial result. */
+            (void)cbm_store_exec(store, "DROP TABLE edges;");
+            r[7] = rows->drop_edgeless(store, "p", "Route");
+            cbm_store_close(store);
+        }
+        for (int i = 0; i < 8; i++) {
+            ASSERT_EQ(rc[0][i], rc[1][i]);
+        }
+        ASSERT_EQ(rc[0][0], 0);
+        ASSERT_EQ(rc[0][4], 1);
+        ASSERT_EQ(rc[0][5], -1);
+        ASSERT_EQ(rc[0][7], -1);
+        ASSERT_EQ(count[0], count[1]);
+        ASSERT_EQ(count[0] > 0, path_counts[c] > 0);
+        for (int i = 0; i < count[0]; i++) {
+            ASSERT_STR_EQ(saved[0][i].source_qn, saved[1][i].source_qn);
+            ASSERT_STR_EQ(saved[0][i].target_qn, saved[1][i].target_qn);
+            ASSERT_STR_EQ(saved[0][i].type, saved[1][i].type);
+            ASSERT_STR_EQ(saved[0][i].props, saved[1][i].props);
+        }
+        for (int i = 0; i < 2; i++) {
+            ASSERT_NOT_NULL(left[0][i]);
+            ASSERT_STR_EQ(left[0][i], left[1][i]);
+            free(left[0][i]);
+            free(left[1][i]);
+        }
+        for (int side = 0; side < 2; side++) {
+            DELTA_ROWS[side].free_snapshot(saved[side], count[side]);
+        }
+    }
+    PASS();
+}
+
 enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
 
 static int compare_names(const void *a, const void *b) {
@@ -43284,6 +43410,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_delta_rows_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

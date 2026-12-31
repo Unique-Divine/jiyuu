@@ -501,8 +501,12 @@ impl<'a> TypeNames<'a> {
             // SAFETY: The qualifier was copied into this file's arena above.
             let owner = unsafe {
                 let qualifier = CStr::from_ptr(qualifier);
-                Self::new(self.ctx, self.view, qualifier)
-                    .resolve(qualifier, depth + 1)
+                // A search without aliases stays one for the qualifier.
+                let names = Self {
+                    usings: self.usings,
+                    ..Self::new(self.ctx, self.view, qualifier)
+                };
+                names.resolve(qualifier, depth + 1)
             };
             if !owner.is_null() {
                 let nested = self.join(owner, short.as_ptr());
@@ -730,30 +734,30 @@ pub(crate) unsafe fn resolve_parent(
         if name_parts(bare).1 == name_parts(own).1 {
             return None;
         }
-        // The list is stored without type arguments.
-        names.type_args.set(None);
-
         // The namespace of the type comes first. After it, C# goes outwards
         // scope by scope, and the search below does not follow that order for
         // aliases and for usings inside a namespace. When another scope could
         // go first, the parent stays unresolved.
         let text = bare.to_bytes();
         let first = text.split(|&byte| byte == b'.').next().unwrap_or(text);
+        let first_name =
+            name(cbm_arena_strndup(view.arena, bare.as_ptr(), first.len()))?;
         let alias = names.usings.iter().find(|using| {
             using.kind == USING_ALIAS
                 && name(using.local).map(CStr::to_bytes) == Some(first)
         });
         let declares = |namespace: &CStr| {
             let mut found = false;
-            visit_short_types(view.registry, bare, |row| {
-                found = name(row.short) == Some(bare)
+            visit_short_types(view.registry, first_name, |row| {
+                found = name(row.short) == Some(first_name)
                     && name(row.namespace) == Some(namespace);
                 !found
             });
             found
         };
         let mut enclosing = names.enclosing_namespaces();
-        if !enclosing.next().is_some_and(declares) {
+        let own_namespace = enclosing.next().is_some_and(declares);
+        if !own_namespace {
             let imported = |inside: bool| {
                 names.usings.iter().filter(move |using| {
                     using.kind == USING_NAMESPACE
@@ -786,9 +790,16 @@ pub(crate) unsafe fn resolve_parent(
             }
         }
 
-        let found = names.search_scopes(bare, view.qualifier_depth);
+        let mut scopes = TypeNames::new(ctx, &view, raw);
+        // The list is stored without type arguments.
+        scopes.type_args.set(None);
+        if own_namespace {
+            // The search tries aliases before the namespace of the type.
+            scopes.usings = &[];
+        }
+        let found = scopes.search_scopes(bare, view.qualifier_depth);
         let row = cbm_registry_lookup_type(view.registry, name(found)?.as_ptr());
-        if row.is_null() || names.undecided.get() {
+        if row.is_null() || scopes.undecided.get() {
             return None;
         }
         // `Base` and `Base<T>` can both be meant.
