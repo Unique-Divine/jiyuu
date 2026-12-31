@@ -47,7 +47,11 @@ unsafe extern "C" {
     fn cbm_rust_macro_resolve_calls(ctx: *mut c_void, node: &RawNode);
 }
 
+// Both prefixes have one length, which maps spans back to the source.
 const ARGUMENT_PREFIX: &CStr = c"fn __cbm_macro_args() { let _ = (";
+const ARRAY_PREFIX: &CStr = c"fn __cbm_macro_args() { let _ = [";
+const _: () =
+    assert!(ARGUMENT_PREFIX.to_bytes().len() == ARRAY_PREFIX.to_bytes().len());
 
 enum Expansion {
     Transcriber,
@@ -291,27 +295,43 @@ pub(super) unsafe extern "C" fn cbm_rust_resolve_macro_args(
             inner.as_ptr().cast(),
             inner.len(),
         );
-        if inner_copy.is_null()
-            || (depth > 0
-                && cbm_rust_macro_memo_seen(ctx, 4, inner_copy, null(), false))
-        {
+        if inner_copy.is_null() {
             return;
         }
-        let source = cbm_arena_sprintf(
-            rules.arena,
-            ffi_output::c_str(c"%s%s); }\n"),
-            ffi_output::c_str(ARGUMENT_PREFIX),
-            inner_copy,
-        );
         let offset = inner.as_ptr().offset_from(text.cast());
         let start = (args.range().start as u32).wrapping_add(offset as u32);
-        state.walk(
+        let length = inner.len() as u32;
+        // The memo stops repeats inside expanded macro bodies. Arguments that
+        // map to the source are a call site of their own, so keep those.
+        let (mut from, mut to) = (0, 0);
+        let in_source = cbm_rust_map_source_range(
             ctx,
-            source,
-            Expansion::Arguments {
-                start,
-                length: inner.len() as u32,
-            },
+            start,
+            start.wrapping_add(length),
+            &mut from,
+            &mut to,
         );
+        let seen =
+            cbm_rust_macro_memo_seen(ctx, 4, inner_copy, null(), depth == 0);
+        if seen && !in_source {
+            return;
+        }
+        // `vec!` takes a list or `value; count`, and both are array syntax.
+        let name = Node::from_root(invocation)
+            .field(c"macro")
+            .map_or(null(), |name| rules.text(name));
+        let (format, prefix) =
+            if !name.is_null() && CStr::from_ptr(name) == c"vec" {
+                (c"%s%s]; }\n", ARRAY_PREFIX)
+            } else {
+                (c"%s%s); }\n", ARGUMENT_PREFIX)
+            };
+        let source = cbm_arena_sprintf(
+            rules.arena,
+            ffi_output::c_str(format),
+            ffi_output::c_str(prefix),
+            inner_copy,
+        );
+        state.walk(ctx, source, Expansion::Arguments { start, length });
     }
 }

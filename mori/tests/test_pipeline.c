@@ -38,7 +38,11 @@
 #include "foundation/compat_thread.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <sys/wait.h> /* fork/waitpid: overlong copies, stage ownership */
+#endif
 #include <unistd.h>
 #include "graph_buffer/graph_buffer.h"
 #include "mcp/mcp.h"
@@ -12482,6 +12486,234 @@ TEST(pipeline_sweep_reclaims_orphans_of_other_projects_and_keeps_their_live_stag
     ASSERT_TRUE(live_kept);     /* another project's LIVE stage is untouched */
     PASS();
 }
+
+typedef struct {
+    size_t (*root_length)(const char *path);
+    char *(*create)(const char *final_path);
+    int (*discard)(const char *stage_path);
+    void (*sweep)(const char *final_path);
+} stage_files_t;
+
+static const stage_files_t STAGE_FILES[] = {
+    {cbm_rust_stage_root_length, cbm_pipeline_create_staging_path, cbm_rust_stage_discard,
+     cbm_rust_stage_sweep},
+    {cbm_pipeline_test_stage_root_length_c, cbm_pipeline_test_stage_create_c,
+     cbm_pipeline_test_stage_discard_c, cbm_pipeline_test_stage_sweep_c},
+};
+enum { STAGE_FILES_COUNT = sizeof(STAGE_FILES) / sizeof(STAGE_FILES[0]) };
+
+TEST(pipeline_stage_names_and_failures_match_c) {
+    static const char *const paths[] = {
+        "",
+        "a.db",
+        "/c/a.db",
+        "/c/a.db.stage.aB3xyZ",
+        "/c/a.db.stage.aB3xy",
+        "/c/a.db.stage.aB3xyZ0",
+        "/c/a.db.stage.aB3x_Z",
+        "/c/a.db.stage.aB/xyZ",
+        "/c/a.db.stage.aB\\xyZ",
+        "/c/a.db.stage.aB3xyZ.stage.aB3xyZ",
+        "/c/x.stage.y.db",
+        ".stage.aB3xyZ",
+        "/.stage.aB3xyZ",
+        "/c/\xc3\xa9.db.stage.aB3xy\xc3",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        ASSERT_EQ(STAGE_FILES[0].root_length(paths[i]), STAGE_FILES[1].root_length(paths[i]));
+    }
+
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s/cbm_stage_names_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char missing[512];
+    snprintf(missing, sizeof(missing), "%s/missing/a.db", tmp);
+    char staged[512];
+    snprintf(staged, sizeof(staged), "%s/a.db.stage.aB3xyZ", tmp);
+    char expected[512];
+    snprintf(expected, sizeof(expected), "%s/a.db.stage.", tmp);
+    for (int i = 0; i < STAGE_FILES_COUNT; i++) {
+        const stage_files_t *files = &STAGE_FILES[i];
+        ASSERT_NULL(files->create(NULL));
+        errno = 0;
+        ASSERT_NULL(files->create(missing));
+        ASSERT_EQ(errno, EEXIST);
+        ASSERT_EQ(files->discard(NULL), 0);
+
+        char *stage = files->create(staged);
+        ASSERT_NOT_NULL(stage);
+        ASSERT_EQ(strlen(stage), strlen(expected) + 6);
+        ASSERT_EQ(strncmp(stage, expected, strlen(expected)), 0);
+        char sidecar[600];
+        snprintf(sidecar, sizeof(sidecar), "%s.lock", stage);
+        ASSERT_TRUE(path_exists(stage));
+        ASSERT_TRUE(path_exists(sidecar));
+        ASSERT_EQ(cbm_pipeline_stage_lock_hold(stage), -1);
+        ASSERT_EQ(files->discard(stage), 0);
+        ASSERT_FALSE(path_exists(stage));
+        ASSERT_FALSE(path_exists(sidecar));
+        ASSERT_EQ(files->discard(stage), 0);
+        free(stage);
+    }
+    th_rmtree(tmp);
+    PASS();
+}
+
+#ifndef _WIN32
+/* A stage belongs to the process that created it until that process dies. Both
+ * implementations must agree on that lock, whichever one created the stage. */
+TEST(pipeline_stage_sweep_respects_other_processes) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s/cbm_stage_process_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char writer_db[512];
+    char sweeper_db[512];
+    snprintf(writer_db, sizeof(writer_db), "%s/writer.db", tmp);
+    snprintf(sweeper_db, sizeof(sweeper_db), "%s/sweeper.db", tmp);
+    static const char contents[] = "stage bytes";
+
+    for (int writer = 0; writer < STAGE_FILES_COUNT; writer++) {
+        for (int sweeper = 0; sweeper < STAGE_FILES_COUNT; sweeper++) {
+            int ready[2];
+            ASSERT_EQ(pipe(ready), 0);
+            fflush(NULL);
+            pid_t pid = fork();
+            ASSERT_TRUE(pid >= 0);
+            if (pid == 0) {
+                char name[600] = "";
+                (void)close(ready[0]);
+                char *stage = STAGE_FILES[writer].create(writer_db);
+                char wal[700];
+                if (stage) {
+                    snprintf(name, sizeof(name), "%s", stage);
+                    snprintf(wal, sizeof(wal), "%s-wal", stage);
+                    if (th_write_file(stage, contents) != 0 || th_write_file(wal, contents) != 0) {
+                        name[0] = '\0';
+                    }
+                }
+                (void)!write(ready[1], name, sizeof(name));
+                for (;;) {
+                    (void)pause();
+                }
+            }
+            (void)close(ready[1]);
+            char stage[600] = "";
+            ssize_t got = read(ready[0], stage, sizeof(stage));
+            (void)close(ready[0]);
+            char wal[700];
+            char sidecar[700];
+            snprintf(wal, sizeof(wal), "%s-wal", stage);
+            snprintf(sidecar, sizeof(sidecar), "%s.lock", stage);
+
+            STAGE_FILES[sweeper].sweep(sweeper_db);
+            bool kept = file_has_content(stage, contents) && file_has_content(wal, contents) &&
+                        path_exists(sidecar);
+            int stolen = cbm_pipeline_stage_lock_hold(stage);
+
+            (void)kill(pid, SIGKILL);
+            int status = 0;
+            pid_t reaped = waitpid(pid, &status, 0);
+            bool left = path_exists(stage) && path_exists(wal) && path_exists(sidecar);
+            STAGE_FILES[sweeper].sweep(sweeper_db);
+            bool removed = !path_exists(stage) && !path_exists(wal) && !path_exists(sidecar);
+
+            ASSERT_EQ(got, (ssize_t)sizeof(stage));
+            ASSERT_TRUE(stage[0] != '\0');
+            ASSERT_TRUE(kept);
+            ASSERT_EQ(stolen, -1);
+            ASSERT_EQ(reaped, pid);
+            ASSERT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+            ASSERT_TRUE(left);
+            ASSERT_TRUE(removed);
+        }
+    }
+    th_rmtree(tmp);
+    PASS();
+}
+
+static int die_before_rename(const char *stage, const char *destination, void *context) {
+    (void)stage;
+    (void)destination;
+    (void)context;
+    (void)kill(getpid(), SIGKILL);
+    return -1;
+}
+
+static int die_after_rename(const char *stage, const char *destination, void *context) {
+    if (cbm_rename_replace(stage, destination) != 0) {
+        return -1;
+    }
+    return die_before_rename(stage, destination, context);
+}
+
+/* The rename is the commit point. A process killed on either side of it leaves
+ * one whole generation and an unowned lock, which the next sweep removes. */
+TEST(pipeline_kill_around_final_rename_keeps_one_generation) {
+    int (*const deaths[])(const char *, const char *, void *) = {die_before_rename,
+                                                                 die_after_rename};
+    for (int renamed = 0; renamed < 2; renamed++) {
+        for (int sweeper = 0; sweeper < STAGE_FILES_COUNT; sweeper++) {
+            char tmp[256];
+            snprintf(tmp, sizeof(tmp), "%s/cbm_rename_kill_XXXXXX", cbm_tmpdir());
+            ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+            write_temp_file(tmp, "generation.py", "def BeforeKill():\n    return 1\n");
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/generation.db", tmp);
+            cbm_pipeline_incremental_test_reset_faults();
+            cbm_pipeline_t *baseline = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(baseline);
+            ASSERT_EQ(cbm_pipeline_run(baseline), 0);
+            char project[256];
+            snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(baseline));
+            cbm_pipeline_free(baseline);
+
+            write_temp_file(tmp, "generation.py", "def AfterKill():\n    return 2\n# changed\n");
+            fflush(NULL);
+            pid_t pid = fork();
+            ASSERT_TRUE(pid >= 0);
+            if (pid == 0) {
+                cbm_pipeline_t *killed = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+                if (killed) {
+                    cbm_pipeline_set_rename_hook_for_tests(killed, deaths[renamed], NULL);
+                    (void)cbm_pipeline_run(killed);
+                }
+                _exit(1);
+            }
+            int status = 0;
+            ASSERT_EQ(waitpid(pid, &status, 0), pid);
+            ASSERT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+            int left = count_generation_stage_artifacts(tmp, "generation.db");
+
+            STAGE_FILES[sweeper].sweep(db_path);
+            int swept = count_generation_stage_artifacts(tmp, "generation.db");
+            int before = -1;
+            int after = -1;
+            observe_named_generation(db_path, project, "BeforeKill", "AfterKill", &before, &after);
+
+            cbm_pipeline_t *retry = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(retry);
+            int retry_rc = cbm_pipeline_run(retry);
+            cbm_pipeline_free(retry);
+            int retry_before = -1;
+            int retry_after = -1;
+            observe_named_generation(db_path, project, "BeforeKill", "AfterKill", &retry_before,
+                                     &retry_after);
+            int remaining = count_generation_stage_artifacts(tmp, "generation.db");
+            th_rmtree(tmp);
+
+            ASSERT_TRUE(left > 0);
+            ASSERT_EQ(swept, 0);
+            ASSERT_EQ(before, renamed ? 0 : 1);
+            ASSERT_EQ(after, renamed ? 1 : 0);
+            ASSERT_EQ(retry_rc, 0);
+            ASSERT_EQ(retry_before, 0);
+            ASSERT_EQ(retry_after, 1);
+            ASSERT_EQ(remaining, 0);
+        }
+    }
+    PASS();
+}
+#endif
 
 /* #1839: the sweep removes exactly the stages nobody owns. A dead writer's
  * stage (main, -wal, and the unlocked .lock sidecar its death left) goes; a
@@ -41004,10 +41236,6 @@ TEST(pipeline_cpp_unresolvable_receiver_stays_unbound_issue1153) {
 
 /* ── calls_append_args: an argument longer than its formatting buffer ────── */
 
-#if !defined(_WIN32)
-#include <sys/wait.h> /* fork/waitpid: isolate a copy that runs past a local buffer */
-#endif
-
 /* The sequential CALLS pass formats each argument into a 512-byte local before
  * copying it into the props buffer (calls_append_args, pass_calls.c). snprintf
  * reports the untruncated length, so an argument the local cannot hold must end
@@ -41857,6 +42085,11 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_minted_stage_is_owned_until_released);
     RUN_TEST(pipeline_stale_zero_byte_stage_beside_valid_db_routes_incremental_and_is_swept);
     RUN_TEST(pipeline_sweep_reclaims_orphans_of_other_projects_and_keeps_their_live_stages);
+    RUN_TEST(pipeline_stage_names_and_failures_match_c);
+#ifndef _WIN32
+    RUN_TEST(pipeline_stage_sweep_respects_other_processes);
+    RUN_TEST(pipeline_kill_around_final_rename_keeps_one_generation);
+#endif
     RUN_TEST(pipeline_sweep_removes_dead_writer_stage_keeps_locked_stage);
     RUN_TEST(pipeline_concurrent_sweep_must_not_remove_inflight_stage);
     RUN_TEST(pipeline_unchanged_reindex_leaves_live_generation_untouched);
