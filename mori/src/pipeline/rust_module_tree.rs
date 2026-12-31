@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char};
+use std::sync::{Mutex, PoisonError};
 
 /// A module: the file that holds it, and its inline modules in that file.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -21,8 +22,24 @@ impl Module {
     }
 }
 
-/// How many imports and aliases to follow, in case they form a circle.
+/// How many imports to follow for the modules of one path, in case they form a circle.
 const MAX_LINKS: usize = 8;
+
+/// How deep one search for a type may go, to protect the stack.
+const MAX_DEPTH: usize = 64;
+
+/// The file and the own name of a type.
+type Home = (String, String);
+
+/// One search for a type. It looks into each module once: glob imports often form
+/// circles, as when a module has `pub use part::*` and `part` has `use super::*`.
+#[derive(Default)]
+struct Search {
+    known: HashMap<(Module, String), Option<Home>>,
+    depth: usize,
+    /// How many paths were followed.
+    steps: usize,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Declared {
@@ -166,6 +183,8 @@ pub(crate) struct ModuleTree {
     scopes: HashMap<String, Scope>,
     /// The modules that mount a file with `#[path]`.
     mounts: HashMap<String, Vec<Module>>,
+    /// The types found so far, because many files import the same ones.
+    answers: Mutex<HashMap<(Module, String), Option<Home>>>,
 }
 
 fn split_file(path: &str) -> (&str, &str) {
@@ -466,30 +485,73 @@ impl ModuleTree {
 
     /// The file and the own name of the type that `name` means in `module`, through
     /// `pub use` and type aliases. An alias that leads out of the crate counts as a type.
-    fn home(
+    fn home(&self, module: Module, name: &str) -> Option<Home> {
+        let key = (module, name.to_owned());
+        let answers =
+            || self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(home) = answers().get(&key) {
+            return home.clone();
+        }
+        let home = self.search(&key.0, name, &mut Search::default());
+        answers().insert(key, home.clone());
+        home
+    }
+
+    fn search(
         &self,
         module: &Module,
         name: &str,
-        links: usize,
-    ) -> Option<(String, String)> {
-        let links = links.checked_sub(1)?;
+        search: &mut Search,
+    ) -> Option<Home> {
+        let key = (module.clone(), name.to_owned());
+        if let Some(home) = search.known.get(&key) {
+            return home.clone();
+        }
+        if search.depth == MAX_DEPTH {
+            return None;
+        }
+        // Until the answer is known, a circle that leads back here adds nothing.
+        search.known.insert(key.clone(), None);
+        search.depth += 1;
+        let home = self.search_scope(module, name, search);
+        search.depth -= 1;
+        search.known.insert(key, home.clone());
+        home
+    }
+
+    /// The type that `path` means when it is written in `module`.
+    fn follow(
+        &self,
+        module: &Module,
+        path: &str,
+        search: &mut Search,
+    ) -> Option<Home> {
+        search.steps += 1;
+        let (modules, name) = path.rsplit_once("::").unwrap_or(("", path));
+        let modules: Vec<&str> = modules
+            .split("::")
+            .filter(|name| !name.is_empty())
+            .collect();
+        // `type A = A<u8>` and the like say nothing more.
+        if modules.is_empty() && module.path_of(name) == path {
+            return None;
+        }
+        self.search(&self.walk(module, &modules, MAX_LINKS)?, name, search)
+    }
+
+    fn search_scope(
+        &self,
+        module: &Module,
+        name: &str,
+        search: &mut Search,
+    ) -> Option<Home> {
         let scope = self.scopes.get(&module.file)?;
-        let follow = |path: &str| {
-            let (modules, name) = path.rsplit_once("::").unwrap_or(("", path));
-            let modules: Vec<&str> = modules
-                .split("::")
-                .filter(|name| !name.is_empty())
-                .collect();
-            // `type A = A<u8>` and the like say nothing more.
-            if modules.is_empty() && module.path_of(name) == path {
-                return None;
-            }
-            self.home(&self.walk(module, &modules, links)?, name, links)
-        };
         let at = module.path_of(name);
         let declared = scope.types.contains(&at);
         if let Some(link) = scope.links.get(&at) {
-            let home = link.as_deref().and_then(follow);
+            let home = link
+                .as_deref()
+                .and_then(|path| self.follow(module, path, search));
             if home.is_some() || !declared {
                 return home;
             }
@@ -507,7 +569,9 @@ impl ModuleTree {
             .globs
             .get(&module.inline.join("::"))?
             .iter()
-            .filter_map(|path| follow(&format!("{path}::{name}")))
+            .filter_map(|path| {
+                self.follow(module, &format!("{path}::{name}"), search)
+            })
             .collect();
         homes.sort_unstable();
         homes.dedup();
@@ -623,7 +687,7 @@ unsafe extern "C" fn mori_rust_modules_find(
     let names: Vec<&str> =
         path.split('.').filter(|name| !name.is_empty()).collect();
     tree.resolve(file, from_crate, supers, &names)
-        .and_then(|module| tree.home(&module, name, MAX_LINKS))
+        .and_then(|module| tree.home(module, name))
         .is_some_and(|(home, own_name)| {
             // SAFETY: The caller lends the buffer for this call.
             own_name == name && unsafe { write_out(&home, out, out_len) }
@@ -632,7 +696,7 @@ unsafe extern "C" fn mori_rust_modules_find(
 
 #[cfg(test)]
 mod tests {
-    use super::{Declared, MAX_LINKS, Module, ModuleTree, Scope};
+    use super::{Declared, Module, ModuleTree, Scope, Search};
 
     /// The scope of `req=far/real_req.rs|types{}|types::deep=kept.rs|os?`,
     /// where `use state=super::state` is an import and `type State=state::State` an alias.
@@ -912,6 +976,45 @@ mod tests {
         }
     }
 
+    /// Every part imports all of its parent, which re-exports all of every part.
+    #[test]
+    fn searches_each_module_once() {
+        const PARTS: usize = 200;
+        let name = |part: usize| format!("src/hub/part{part}.rs");
+        let hub: Vec<_> = (0..PARTS)
+            .map(|part| format!("part{part}|use *=part{part}"))
+            .collect();
+        let hub = hub.join("|");
+        let names: Vec<_> = (0..PARTS).map(name).collect();
+        let last = "use *=super|struct Last|struct Twice";
+        let mut files =
+            vec![("src/lib.rs", Some("hub")), ("src/hub/mod.rs", Some(&*hub))];
+        files.extend(names.iter().enumerate().map(|(part, file)| {
+            let rows = match part {
+                0 => "use *=super|type Alias=super::Last|struct Twice",
+                1 => "use *=super|use Alias=super::part199::Last",
+                199 => last,
+                _ => "use *=super",
+            };
+            (&**file, Some(rows))
+        }));
+        let tree = ModuleTree::new(files);
+        let hub = tree.resolve("src/lib.rs", true, 0, &["hub"]).unwrap();
+        let last = Some((name(199), "Last".to_owned()));
+        // The two routes to `Alias` agree. Two parts declare `Twice`.
+        for (wanted, home) in [
+            ("Last", last.clone()),
+            ("Alias", last),
+            ("Twice", None),
+            ("Missing", None),
+        ] {
+            let mut search = Search::default();
+            assert_eq!(tree.search(&hub, wanted, &mut search), home, "{wanted}");
+            assert!(search.steps <= 4 * PARTS + 4, "{wanted}: {}", search.steps);
+            assert_eq!(tree.home(hub.clone(), wanted), home, "{wanted}");
+        }
+    }
+
     #[test]
     fn finds_the_file_of_a_type() {
         let tree = ModuleTree::new([
@@ -958,7 +1061,7 @@ mod tests {
         let home = |path: &str, name: &str| {
             let path: Vec<&str> = path.split("::").collect();
             let module = tree.resolve("src/lib.rs", true, 0, &path)?;
-            tree.home(&module, name, MAX_LINKS)
+            tree.home(module, name)
         };
         let found = [
             // A re-export of a child, by name and by glob.
