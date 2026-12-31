@@ -19,7 +19,7 @@ use crate::kotlin_type_imports::is_type_parameter;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
-use crate::native_tree::BorrowedNode;
+use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_alloc, cbm_arena_strndup,
     cbm_registry_lookup_type,
@@ -68,6 +68,10 @@ unsafe extern "C" {
         min_args: c_int,
         max_args: c_int,
     );
+    fn cbm_kotlin_navigation_member_text(
+        ctx: *mut KotlinContext,
+        navigation: &RawNode,
+    ) -> *mut c_char;
     fn cbm_type_is_unknown(ty: Type) -> bool;
 }
 
@@ -199,18 +203,69 @@ struct Argument<'a> {
 fn is_final(name: &[u8]) -> bool {
     matches!(
         name,
-        b"Boolean"
+        b"Array"
+            | b"Boolean"
+            | b"BooleanArray"
             | b"Byte"
+            | b"ByteArray"
             | b"Char"
+            | b"CharArray"
             | b"Double"
+            | b"DoubleArray"
             | b"Float"
+            | b"FloatArray"
             | b"Int"
+            | b"IntArray"
             | b"Long"
+            | b"LongArray"
             | b"Pair"
             | b"Short"
+            | b"ShortArray"
             | b"String"
             | b"Triple"
-    ) || name.ends_with(b"Array")
+            | b"UByteArray"
+            | b"UIntArray"
+            | b"ULongArray"
+            | b"UShortArray"
+    )
+}
+
+/// Whether the type of the name `it` is certain. In a lambda of `forEach` or of a function
+/// that Mori does not know, the resolver only has the type of something near it.
+unsafe fn is_certain_it(
+    ctx: *mut KotlinContext,
+    value: BorrowedNode<'_>,
+) -> bool {
+    let mut node = value;
+    while let Some(parent) = node.parent() {
+        node = parent;
+        if node.kind() != c"lambda_literal"
+            || child_kind(node, c"lambda_parameters").is_some()
+        {
+            continue;
+        }
+        while let Some(parent) = node.parent() {
+            node = parent;
+            if node.kind() == c"call_expression" {
+                break;
+            }
+        }
+        return child_kind(node, c"navigation_expression").is_some_and(
+            |callee| {
+                // SAFETY: The callee belongs to the tree of the context.
+                unsafe {
+                    let member =
+                        cbm_kotlin_navigation_member_text(ctx, callee.as_raw());
+                    !member.is_null()
+                        && matches!(
+                            CStr::from_ptr(member).to_bytes(),
+                            b"let" | b"also" | b"takeIf" | b"takeUnless"
+                        )
+                }
+            },
+        );
+    }
+    true
 }
 
 /// What a value of a final class can also be passed as. A name such as `T` or `K1` can be a
@@ -646,7 +701,16 @@ impl KnownArguments {
             let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
             let mut arguments = arguments(ctx, call, |value| {
                 let kind = value.kind().to_bytes();
-                kind.ends_with(b"identifier") || kind.ends_with(b"_literal")
+                if kind.ends_with(b"_literal") {
+                    return true;
+                }
+                if !kind.ends_with(b"identifier") {
+                    return false;
+                }
+                let name = cbm_kotlin_type_node_text(ctx, value.as_raw());
+                name.is_null()
+                    || CStr::from_ptr(name) != c"it"
+                    || is_certain_it(ctx, value)
             });
             cbm_kotlin_redirect_calls(ctx, calls);
             for argument in &mut arguments {

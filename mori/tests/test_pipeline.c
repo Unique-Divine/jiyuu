@@ -34434,8 +34434,10 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
  * type of an argument rules the member out for certain: a type alias or a type parameter does not.
  */
 TEST(pipeline_kotlin_argument_types_choose_extension) {
-    enum { FILES = 3, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"app/Json.kt", "app/Ext.kt", "use/Use.kt"};
+    enum { FILES = 8, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Json.kt",  "app/Ext.kt",    "use/Use.kt",
+                                          "app/Store.kt", "use/Blocks.kt", "a/OfBase.kt",
+                                          "b/OfKid.kt",   "use/Near.kt"};
     const char *contents[FILES + PADDING] = {
         "package app\n"
         "interface Loader\n"
@@ -34461,7 +34463,22 @@ TEST(pipeline_kotlin_argument_types_choose_extension) {
         "fun byAlias(json: Json, mode: Mode): Any = json.alias(\"a\", mode)\n"
         "fun byGeneric(json: Json, mode: Mode): Any = json.generic(\"a\", mode)\n"
         "fun byNone(json: Json, mode: Mode): Any = json.only(\"a\", mode)\n"
-        "fun byOnly(json: Json, loader: Loader, mode: Mode): Any = json.only(loader, mode)\n"};
+        "fun byOnly(json: Json, loader: Loader, mode: Mode): Any = json.only(loader, mode)\n",
+        "package app\n"
+        "open class Item\nclass ItemArray : Item()\nopen class Base\nclass Kid : Base()\n"
+        "class Store {\n    fun put(text: String) {}\n    fun add(c: Char) {}\n"
+        "    fun keep(item: Item) {}\n}\n",
+        "package use\nimport app.*\n"
+        "fun eachArray(s: Store, all: Array<String>) { all.forEach { s.put(it) } }\n"
+        "fun eachChar(s: Store, text: String) { text.forEach { s.add(it) } }\n"
+        "fun nestedBlock(s: Store, text: String) { text.let { unknown { s.add(it) } } }\n"
+        "fun ownArray(s: Store, all: ItemArray) { s.keep(all) }\n"
+        "fun letText(s: Store, text: String) { text.let { s.add(it) } }\n"
+        "fun letRight(s: Store, text: String) { text.let { s.put(it) } }\n",
+        "package a\nimport app.*\nfun Base.show() {}\n",
+        "package b\nimport app.*\nfun Kid.show() {}\n",
+        "package use\nimport app.*\nimport a.*\nimport b.*\n"
+        "fun nearest(kid: Kid) { kid.show() }\nfun parent(base: Base) { base.show() }\n"};
     static const struct {
         const char *caller, *callee;
         int edges;
@@ -34469,7 +34486,12 @@ TEST(pipeline_kotlin_argument_types_choose_extension) {
                  {".byMember", ".Json.decode", 1},   {".byMember", ".Ext.decode", 0},
                  {".byAlias", ".Json.alias", 1},     {".byAlias", ".Ext.alias", 0},
                  {".byGeneric", ".Json.generic", 1}, {".byGeneric", ".Ext.generic", 0},
-                 {".byNone", ".Json.only", 0},       {".byOnly", ".Json.only", 1}};
+                 {".byNone", ".Json.only", 0},       {".byOnly", ".Json.only", 1},
+                 {".eachArray", ".Store.put", 1},    {".eachChar", ".Store.add", 1},
+                 {".nestedBlock", ".Store.add", 1},  {".ownArray", ".Store.keep", 1},
+                 {".letText", ".Store.add", 0},      {".letRight", ".Store.put", 1},
+                 {".nearest", ".OfKid.show", 1},     {".nearest", ".OfBase.show", 0},
+                 {".parent", ".OfBase.show", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

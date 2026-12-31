@@ -1240,17 +1240,18 @@ pub(crate) unsafe fn own_extension(
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
         let scope = cbm_kotlin_name_context(ctx);
-        // An extension of a parent is one of the class too.
-        let extends = |class: &CStr| {
-            let class = receiver_leaf(class.to_bytes());
-            class == receiver_leaf(receiver.to_bytes())
-                || ancestors(scope.registry, receiver)
-                    .iter()
-                    .any(|parent| class == receiver_leaf(parent.to_bytes()))
+        // An extension of a parent is one of the class too. The class itself comes first.
+        let classes = ancestors(scope.registry, receiver);
+        let distance = |row: &FunctionName| {
+            let class =
+                receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes());
+            classes
+                .iter()
+                .position(|own| class == receiver_leaf(own.to_bytes()))
         };
         let fits = |row: &FunctionName| {
             !row.extension_of.is_null()
-                && extends(CStr::from_ptr(row.extension_of))
+                && distance(row).is_some()
                 && row.takes(Some(arguments))
         };
         let named = |qn| scope.named(name, qn, fits);
@@ -1270,7 +1271,8 @@ pub(crate) unsafe fn own_extension(
         .or_else(|| {
             scope
                 .wildcards()
-                .find_map(|package| named(scope.join(package, name)))
+                .filter_map(|package| named(scope.join(package, name)))
+                .min_by_key(|row| distance(row))
         })
         .map_or(ptr::null(), |row| row.function)
     }
