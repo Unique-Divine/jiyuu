@@ -9158,6 +9158,28 @@ TEST(rustlsp_nested_macro_sites) {
     PASS();
 }
 
+TEST(rustlsp_imported_impl_callers) {
+    /* The graph files key under this module, although Node comes from buffer. */
+    CBMFileResult *r = extract_rust("use super::buffer::Node;\n"
+                                    "struct Local;\n"
+                                    "impl Node { fn key(&self) -> u8 { helper() } }\n"
+                                    "impl Local { fn size(&self) -> u8 { helper() } }\n"
+                                    "fn helper() -> u8 { 4 }\n");
+    ASSERT_NOT_NULL(r);
+    static const char *const callers[] = {"test.src.main.Node.key", "test.src.main.Local.size"};
+    for (int c = 0; c < 2; c++) {
+        int rows = 0;
+        for (int i = 0; i < r->resolved_calls.count; i++) {
+            const CBMResolvedCall *call = &r->resolved_calls.items[i];
+            rows += strcmp(call->caller_qn, callers[c]) == 0 &&
+                    strcmp(call->callee_qn, "test.src.main.helper") == 0;
+        }
+        ASSERT_EQ(1, rows);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(rustlsp_param_bound_targets) {
     /* From mori/src/watcher/named_watch.rs. */
     const char *inline_bound = "pub(crate) trait Registry {\n"
@@ -10508,6 +10530,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_reexport_targets);
     RUN_TEST(rustlsp_vec_macro_targets);
     RUN_TEST(rustlsp_nested_macro_sites);
+    RUN_TEST(rustlsp_imported_impl_callers);
     RUN_TEST(rustlsp_param_bound_targets);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
