@@ -2475,7 +2475,8 @@ typedef enum {
 const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_store_t *store,
                                      const char *project, const char *repo_path, char **paths,
                                      int changed, int deleted, const cbm_file_hash_t *stored,
-                                     int stored_count);
+                                     int stored_count, const cbm_file_info_t *files,
+                                     int file_count);
 #endif
 
 /* Load the staged graph into `gbuf` for the similarity and semantic passes,

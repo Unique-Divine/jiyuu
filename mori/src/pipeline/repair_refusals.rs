@@ -390,6 +390,7 @@ mod ffi {
     }
 
     #[unsafe(no_mangle)]
+    #[allow(clippy::too_many_arguments)]
     unsafe extern "C" fn cbm_rust_refuse_graphql(
         store: Store,
         project: *const c_char,
@@ -588,7 +589,7 @@ mod tests {
         let db = index();
         let run = |path: &str, changed| {
             let list =
-                |ask, text: &[u8]| ask == Ask::TaskList && text == b"t.yml";
+                |ask: Ask, text: &[u8]| ask == Ask::TaskList && text == b"t.yml";
             ansible(Some(&db), b"p", &list, &[path.as_bytes()], changed)
         };
         for path in [
@@ -677,7 +678,7 @@ mod tests {
                 ansible(db, b"p", &no, &[b"a"], 1),
                 Some(c"ansible_lookup_failed")
             );
-            let is_graphql = |ask, _: &[u8]| ask == Ask::GraphqlFile;
+            let is_graphql = |ask: Ask, _: &[u8]| ask == Ask::GraphqlFile;
             let found =
                 graphql(db, b"p", &is_graphql, &|_| None, &[b"a"], &[], &[]);
             assert_eq!(found, Some(c"graphql_store_error"));

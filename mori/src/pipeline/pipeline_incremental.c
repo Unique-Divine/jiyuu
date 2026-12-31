@@ -3260,6 +3260,22 @@ static char *closure_gql_read(const char *repo_path, const char *rel, size_t *le
     return buf;
 }
 
+/* One integer from a store query binding (project, rel); -1 on error. */
+static int closure_gql_store_count(cbm_store_t *store, const char *sql, const char *project,
+                                   const char *rel) {
+    sqlite3 *db = store ? cbm_store_get_db(store) : NULL;
+    sqlite3_stmt *st = NULL;
+    int count = CBM_NOT_FOUND;
+    if (db && sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &st, NULL) == SQLITE_OK &&
+        sqlite3_bind_text(st, SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK &&
+        (!rel || sqlite3_bind_text(st, PAIR_LEN, rel, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK) &&
+        sqlite3_step(st) == SQLITE_ROW) {
+        count = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    return count;
+}
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* What a closure plan must know about GraphQL in the project: the gqlgen
  * resolver packages (directories holding `*.resolvers.go` or `resolver.go`,
@@ -3322,22 +3338,6 @@ static void closure_gql_facts_free(closure_gql_facts_t *f) {
         free(f->dirs[i]);
     }
     free(f->dirs);
-}
-
-/* One integer from a store query binding (project, rel); -1 on error. */
-static int closure_gql_store_count(cbm_store_t *store, const char *sql, const char *project,
-                                   const char *rel) {
-    sqlite3 *db = store ? cbm_store_get_db(store) : NULL;
-    sqlite3_stmt *st = NULL;
-    int count = CBM_NOT_FOUND;
-    if (db && sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &st, NULL) == SQLITE_OK &&
-        sqlite3_bind_text(st, SKIP_ONE, project, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK &&
-        (!rel || sqlite3_bind_text(st, PAIR_LEN, rel, CBM_NOT_FOUND, SQLITE_STATIC) == SQLITE_OK) &&
-        sqlite3_step(st) == SQLITE_ROW) {
-        count = sqlite3_column_int(st, 0);
-    }
-    sqlite3_finalize(st);
-    return count;
 }
 
 /* The schema nodes the route pass reads from a GraphQL file: types, fields
@@ -3980,7 +3980,8 @@ static const char *refuse_graphql(cbm_store_t *store, const char *project, const
 const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_store_t *store,
                                      const char *project, const char *repo_path, char **paths,
                                      int changed, int deleted, const cbm_file_hash_t *stored,
-                                     int stored_count) {
+                                     int stored_count, const cbm_file_info_t *files,
+                                     int file_count) {
     const char *const *list = (const char *const *)paths;
     int count = changed + deleted;
     switch (rule) {
@@ -3990,9 +3991,9 @@ const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_sto
                     : closure_k8s_decline(store, project, repo_path, paths, changed, deleted);
     case CBM_TEST_REFUSE_GRAPHQL:
         return rust ? refuse_graphql(store, project, repo_path, list, count, stored, stored_count,
-                                     NULL, 0)
+                                     files, file_count)
                     : closure_graphql_decline(store, project, repo_path, paths, count, stored,
-                                              stored_count, NULL, 0);
+                                              stored_count, files, file_count);
     case CBM_TEST_REFUSE_TERRAFORM:
         return rust ? cbm_rust_refuse_terraform(list, count)
                     : closure_terraform_decline(paths, count);

@@ -15935,7 +15935,18 @@ TEST(pipeline_repair_refusals_match_c) {
         {"gqlgen.yml", "schema:\n  - api/*.graphql\nresolver:\n  layout: follow-schema\n"
                        "  dir: gen\n  package: gen\n"},
     };
-    enum { FILES = sizeof(files) / sizeof(files[0]) };
+    enum {
+        FILES = sizeof(files) / sizeof(files[0]),
+        NEW = 5, /* the last files, from mark/ on, are on disk only */
+    };
+    static const char *const reasons[] = {
+        "k8s_bundle_input_changed", "helm_chart_changed",        "helm_values_changed",
+        "helm_template_changed",    "compose_env_changed",       "helm_release_values_changed",
+        "k8s_lookup_failed",        "k8s_manifest_changed",      "graphql_store_error",
+        "graphql_schema_changed",   "graphql_config_changed",    "graphql_resolver_changed",
+        "terraform_input_changed",  "ansible_role_vars_changed", "ansible_lookup_failed",
+        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent"};
+    enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
     char repo[CBM_SZ_256];
     snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
@@ -15943,10 +15954,12 @@ TEST(pipeline_repair_refusals_match_c) {
         ASSERT_EQ(th_write_file(TH_PATH(repo, files[i][0]), files[i][1]), 0);
     }
     cbm_file_hash_t stored[FILES] = {0};
+    cbm_file_info_t on_disk[FILES] = {0};
     for (int i = 0; i < FILES; i++) {
-        stored[i].rel_path = (char *)files[i][0];
+        stored[i].rel_path = files[i][0];
+        on_disk[i].rel_path = (char *)files[i][0];
     }
-    int refused[CBM_TEST_REFUSALS] = {0};
+    int refused[REASONS] = {0};
     int accepted = 0;
     for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
         cbm_store_t *store = cbm_store_open_memory();
@@ -15959,20 +15972,22 @@ TEST(pipeline_repair_refusals_match_c) {
                     char *paths[] = {(char *)"plain.py", (char *)files[i][0]};
                     const char *reason[2];
                     for (int rust = 0; rust < 2; rust++) {
-                        reason[rust] = cbm_pipeline_test_refuse(rust, (cbm_test_refusal_t)rule,
-                                                                store, "shop", repo, paths, changed,
-                                                                2 - changed, stored, FILES);
+                        reason[rust] = cbm_pipeline_test_refuse(
+                            rust, (cbm_test_refusal_t)rule, store, "shop", repo, paths, changed,
+                            2 - changed, stored, FILES - NEW, on_disk, FILES);
                     }
                     ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
-                    refused[rule] += reason[0] != NULL;
+                    for (int r = 0; r < REASONS && reason[0]; r++) {
+                        refused[r] += strcmp(reason[0], reasons[r]) == 0;
+                    }
                     accepted += reason[0] == NULL;
                 }
             }
         }
         cbm_store_close(store);
     }
-    for (int rule = 0; rule < CBM_TEST_REFUSALS; rule++) {
-        ASSERT_GT(refused[rule], 0);
+    for (int r = 0; r < REASONS; r++) {
+        ASSERT_GT(refused[r], 0); /* every reason came up */
     }
     ASSERT_GT(accepted, 0);
     th_rmtree(repo);
