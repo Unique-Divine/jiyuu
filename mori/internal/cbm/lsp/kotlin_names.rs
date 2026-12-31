@@ -1,10 +1,10 @@
 //! Resolve Kotlin class and function names against imports and registry rows.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 
 use crate::kotlin_type_node::KotlinContext;
-use crate::native_hash_table::{HashTable, cbm_ht_get};
+use crate::native_hash_table::{HashTable, cbm_ht_count, cbm_ht_get};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_strdup, cbm_arena_strndup,
     cbm_registry_lookup_func, cbm_registry_lookup_method,
@@ -28,6 +28,8 @@ struct NameContext {
     cross_type_short: *const HashTable,
     module: *const c_char,
     project: *const c_char,
+    nested_types: *const HashTable,
+    enclosing_class: *const c_char,
 }
 
 #[repr(C)]
@@ -115,6 +117,30 @@ impl NameContext {
                     !cbm_registry_lookup_func(self.registry, qn).is_null()
                 }
             }
+        }
+    }
+
+    /// A class of this name inside one of the classes around the current place.
+    unsafe fn nested_type(&self, name: &CStr) -> Option<*const c_char> {
+        // SAFETY: The context keeps the table and its names alive.
+        unsafe {
+            if self.enclosing_class.is_null()
+                || self.nested_types.is_null()
+                || cbm_ht_count(self.nested_types) == 0
+            {
+                return None;
+            }
+            let package = if self.package.is_null() {
+                b""
+            } else {
+                CStr::from_ptr(self.package).to_bytes()
+            };
+            let class = CStr::from_ptr(self.enclosing_class).to_bytes();
+            from_inside_out(class, package, name.to_bytes(), |qn| {
+                let qn = CString::new(qn).ok()?;
+                let found = cbm_ht_get(self.nested_types, qn.as_ptr());
+                (!found.is_null()).then_some(found.cast_const().cast())
+            })
         }
     }
 
@@ -431,11 +457,54 @@ pub(crate) unsafe fn imports_other(
     }
 }
 
+/// Look for `name` as a nested class, in the class at the place of use first and
+/// then in each class around it. `find` gets the full names.
+pub(crate) fn from_inside_out<T>(
+    mut class: &[u8],
+    package: &[u8],
+    name: &[u8],
+    mut find: impl FnMut(Vec<u8>) -> Option<T>,
+) -> Option<T> {
+    while class.len() > package.len() {
+        let found = find([class, b".", name].concat());
+        if found.is_some() {
+            return found;
+        }
+        let end = class.iter().rposition(|&byte| byte == b'.').unwrap_or(0);
+        class = &class[..end];
+    }
+    None
+}
+
 /// `shop.Cart` without its last name `Cart`.
 fn parent<'a>(qn: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     qn.strip_suffix(name)?.strip_suffix(b".")
 }
 
+/// `Out.Dog` through the class that `Out` means here, if the project has it.
+unsafe fn dotted_class(
+    ctx: *mut KotlinContext,
+    scope: &NameContext,
+    name: &CStr,
+) -> Option<*const c_char> {
+    let bytes = name.to_bytes();
+    let dot = bytes.iter().position(|&byte| byte == b'.')?;
+    let first = CString::new(&bytes[..dot]).ok()?;
+    let rest = CString::new(&bytes[dot + 1..]).ok()?;
+    // SAFETY: The caller lends the context that the scope belongs to.
+    unsafe {
+        let outer = cbm_kotlin_resolve_class_name(ctx, first.as_ptr());
+        if outer.is_null() {
+            return None;
+        }
+        let class = scope.join(outer, &rest);
+        scope.is_registered(class, Kind::Class).then_some(class)
+    }
+}
+
+/// The class that a written name means: a nested class of the classes around,
+/// then an import by name, the package, and the star imports.
+///
 /// # Safety
 ///
 /// Non-null arguments are a live Kotlin context and a C string. The context
@@ -456,7 +525,15 @@ unsafe extern "C" fn cbm_kotlin_resolve_class_name(
         }
         let scope = cbm_kotlin_name_context(ctx);
         if name.to_bytes().contains(&b'.') {
-            return cbm_arena_strdup(scope.arena, name.as_ptr());
+            return dotted_class(ctx, &scope, name).unwrap_or_else(|| {
+                cbm_arena_strdup(scope.arena, name.as_ptr())
+            });
+        }
+        if let Some(nested) = scope.nested_type(name) {
+            return nested;
+        }
+        if let Some(imported) = scope.imported_name(ctx, name, Kind::Class) {
+            return imported;
         }
         if scope.has_package() {
             let candidate = scope.join(scope.package, name);
@@ -468,9 +545,6 @@ unsafe extern "C" fn cbm_kotlin_resolve_class_name(
         }
         if scope.is_registered(name.as_ptr(), Kind::Class) {
             return cbm_arena_strdup(scope.arena, name.as_ptr());
-        }
-        if let Some(imported) = scope.imported_name(ctx, name, Kind::Class) {
-            return imported;
         }
         let short = if scope.cross_type_short.is_null() {
             ptr::null()
