@@ -588,6 +588,77 @@ static int basis_disk(void *data, const char *rel_path, int64_t *mtime_ns, int64
     return basis->disk_rc;
 }
 
+typedef struct {
+    int rows_rc;
+    int save_rc;
+    char trace[256]; /* the files asked for, and the rows saved */
+} reuse_case_t;
+
+static int reuse_rows(void *data, const cbm_file_hash_t **rows, int *count) {
+    static const cbm_file_hash_t stored[] = {
+        {"other", "a.py", "1", 1, 1},      {"other", ".codebase-memory/x", "2", 1, 1},
+        {"other", "gone.py", "3", 1, 1},   {"other", "caf\xc3\xa9.py", "4", 1, 1},
+        {"other", "ignored.py", "", 1, 1}, {"other", "two\nlines.py", "5", 1, 1},
+    };
+    *rows = stored;
+    *count = (int)(sizeof(stored) / sizeof(stored[0]));
+    return ((reuse_case_t *)data)->rows_rc;
+}
+
+static int reuse_disk(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size) {
+    reuse_case_t *run = data;
+    size_t used = strlen(run->trace);
+    snprintf(run->trace + used, sizeof(run->trace) - used, "?%s", rel_path);
+    *mtime_ns = (int64_t)strlen(rel_path);
+    *size = INT64_MAX;
+    return strcmp(rel_path, "gone.py") == 0;
+}
+
+static int reuse_save(void *data, const cbm_file_hash_t *rows, int count) {
+    reuse_case_t *run = data;
+    for (int i = 0; i < count; i++) {
+        size_t used = strlen(run->trace);
+        snprintf(run->trace + used, sizeof(run->trace) - used, "=%s,%s,%s,%d,%d", rows[i].project,
+                 rows[i].rel_path, rows[i].sha256, (int)rows[i].mtime_ns,
+                 rows[i].size == INT64_MAX);
+    }
+    return run->save_rc;
+}
+
+TEST(artifact_reuse_matches_c) {
+    static const cbm_artifact_reuse_ops_t ops = {
+        .rows = reuse_rows,
+        .disk = reuse_disk,
+        .save = reuse_save,
+    };
+#define REUSE_LIST(text) \
+    { text, sizeof(text) - 1 }
+    static const cbm_artifact_list_t lists[] = {
+        {NULL, 0},
+        REUSE_LIST("a.py\0"),
+        REUSE_LIST("caf\xc3\xa9.py\0\0a.py\0a.py\0"),
+        REUSE_LIST("a.py\0gone.py\0caf\xc3\xa9.py\0two\nlines.py\0.codebase-memory/x\0"),
+        REUSE_LIST("a.py\0caf"),
+    };
+#undef REUSE_LIST
+    enum { LISTS = sizeof(lists) / sizeof(lists[0]) };
+    int results[3] = {0, 0, 0};
+    for (int n = 0; n < LISTS * LISTS * LISTS * 3; n++) {
+        cbm_artifact_lists_t asked = {lists[n % LISTS], lists[n / LISTS % LISTS],
+                                      lists[n / (LISTS * LISTS) % LISTS]};
+        int fault = n / (LISTS * LISTS * LISTS);
+        reuse_case_t run[2] = {{fault == 1, fault == 2, ""}, {fault == 1, fault == 2, ""}};
+        cbm_artifact_reuse_counts_t counts[2] = {{-1, -1, -1}, {-1, -1, -1}};
+        int rc = cbm_rust_artifact_reuse(&run[0], &ops, &asked, "shop", &counts[0]);
+        ASSERT_EQ(rc, cbm_artifact_test_reuse_c(&run[1], &ops, &asked, "shop", &counts[1]));
+        ASSERT_STR_EQ(run[0].trace, run[1].trace);
+        ASSERT_EQ(memcmp(&counts[0], &counts[1], sizeof(counts[0])), 0);
+        results[rc]++;
+    }
+    ASSERT_TRUE(results[0] > 0 && results[1] > 0 && results[2] > 0);
+    PASS();
+}
+
 TEST(artifact_basis_matches_c) {
     static const cbm_artifact_basis_ops_t ops = {
         .tree_clean = basis_tree_clean,
@@ -1751,6 +1822,7 @@ SUITE(artifact) {
     RUN_TEST(artifact_export_order_matches_c);
     RUN_TEST(artifact_import_order_matches_c);
     RUN_TEST(artifact_export_without_description_leaves_no_index);
+    RUN_TEST(artifact_reuse_matches_c);
     RUN_TEST(artifact_basis_matches_c);
     RUN_TEST(artifact_metadata_matches_c);
     RUN_TEST(artifact_snapshot_matches_c);

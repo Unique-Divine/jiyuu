@@ -12,15 +12,15 @@ fn is_object_id(id: &[u8]) -> bool {
     matches!(id.len(), 40 | 64) && id.iter().all(u8::is_ascii_hexdigit)
 }
 
-fn is_own_row(path: &[u8]) -> bool {
+pub(crate) fn is_own_row(path: &[u8]) -> bool {
     path.starts_with(OWN_FOLDER)
 }
 
 /// The modification time and size of a file.
 #[derive(Clone, Copy)]
-struct Stamp {
-    mtime_ns: i64,
-    size: i64,
+pub(crate) struct Stamp {
+    pub(crate) mtime_ns: i64,
+    pub(crate) size: i64,
 }
 
 /// One file as the index stored it.
@@ -89,26 +89,18 @@ fn stamps(reason: &str, stored: Stamp, disk: Stamp) -> String {
 }
 
 #[cfg(feature = "native-engine-abi")]
-mod ffi {
+pub(crate) mod ffi {
     use super::{Row, Stamp};
+    use crate::store_file_records_ffi::HashRow;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::ptr::null;
-
-    #[repr(C)]
-    struct CRow {
-        project: *const c_char,
-        rel_path: *const c_char,
-        sha256: *const c_char,
-        mtime_ns: i64,
-        size: i64,
-    }
 
     #[repr(C)]
     struct Operations {
         tree_clean: unsafe extern "C" fn(*mut c_void) -> bool,
         rows: unsafe extern "C" fn(
             *mut c_void,
-            *mut *const CRow,
+            *mut *const HashRow,
             *mut c_int,
         ) -> c_int,
         disk: unsafe extern "C" fn(
@@ -119,7 +111,7 @@ mod ffi {
         ) -> c_int,
     }
 
-    unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
+    pub(crate) unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
         // SAFETY: The caller lends NULL or a terminated string.
         match unsafe { text.as_ref() } {
             Some(text) => unsafe { CStr::from_ptr(text) }.to_bytes(),
@@ -146,9 +138,9 @@ mod ffi {
                 let (mut rows, mut count) = (null(), 0);
                 match (ops.rows)(data, &mut rows, &mut count) {
                     0 => Ok((0..count as usize).map(move |i| {
-                        let row: &CRow = &*rows.add(i);
+                        let row: &HashRow = &*rows.add(i);
                         Row {
-                            path: bytes(row.rel_path),
+                            path: bytes(row.text[1]),
                             stamp: Stamp {
                                 mtime_ns: row.mtime_ns,
                                 size: row.size,
@@ -197,14 +189,6 @@ mod ffi {
     ) -> bool {
         // SAFETY: C lends NULL or a terminated string.
         super::is_object_id(unsafe { bytes(id) })
-    }
-
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn cbm_rust_artifact_is_own_row(
-        path: *const c_char,
-    ) -> bool {
-        // SAFETY: C lends NULL or a terminated string.
-        super::is_own_row(unsafe { bytes(path) })
     }
 }
 

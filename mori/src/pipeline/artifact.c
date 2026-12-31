@@ -289,10 +289,6 @@ static void iso_timestamp(char *buf, size_t bufsz) {
  * only form used below. For the same reason no argument here contains `^`:
  * that is cmd.exe's escape character. */
 
-/* Non-NULL sentinel value stored in a membership hash set (key presence is all
- * that matters; the value is never dereferenced). */
-static int g_reconcile_sentinel;
-
 /* Portable mtime in nanoseconds. MUST stay bit-identical to
  * pipeline_incremental.c's stat_mtime_ns: that is the function the incremental
  * classifier compares a restamped row against, and a differing encoding would
@@ -1452,47 +1448,90 @@ char *cbm_artifact_commit(const char *repo_path) {
 
 /* ── Bootstrap reconciliation ─────────────────────────────────────── */
 
-/* The three git outputs plus the two membership sets built from them.
- * The sets BORROW their keys from the buffers, so the tables must be freed
- * before the buffers — reconcile_sets_free() is the single place that
- * ordering is expressed. */
+/* One reuse of an imported index's rows. artifact_reuse.rs chooses the rows. */
 typedef struct {
-    char *diff_out;
-    size_t diff_len;
-    char *ls_out;
-    size_t ls_len;
-    char *tracked_out;
-    size_t tracked_len;
-    CBMHashTable *changed; /* paths modified since the artifact commit */
-    CBMHashTable *tracked; /* paths tracked AT the artifact commit */
-} reconcile_sets_t;
+    const char *repo_path;
+    const char *cache_db_path;
+    const char *project;
+    cbm_store_t *store;
+    cbm_file_hash_t *rows;
+    int row_count;
+} artifact_reuse_t;
 
-static void reconcile_sets_free(reconcile_sets_t *s) {
-    /* Tables FIRST: every key points into the buffers freed just below. */
-    cbm_ht_free(s->changed);
-    cbm_ht_free(s->tracked);
-    s->changed = NULL;
-    s->tracked = NULL;
-    free(s->diff_out);
-    free(s->ls_out);
-    free(s->tracked_out);
-    s->diff_out = NULL;
-    s->ls_out = NULL;
-    s->tracked_out = NULL;
+static int artifact_reuse_rows(void *data, const cbm_file_hash_t **rows, int *count) {
+    artifact_reuse_t *run = data;
+    run->store = cbm_store_open_path(run->cache_db_path);
+    if (!run->store || cbm_store_get_file_hashes(run->store, run->project, &run->rows,
+                                                 &run->row_count) != CBM_STORE_OK) {
+        return 1;
+    }
+    *rows = run->rows;
+    *count = run->row_count;
+    return 0;
 }
 
-/* Add every NUL-delimited entry in buf (length len) to the membership set ht.
- * git -z output NUL-terminates every entry including the last, so each non-empty
- * entry buf+i is already a C string terminated by its trailing NUL. Keys are
- * borrowed from buf (the table does not copy keys), so buf must outlive ht.
- * Empty entries (consecutive NULs) are skipped.
- *
- * Returns false if ANY entry failed to land. cbm_ht_set discards the return of
- * the underlying insert (hash_table.c), so an allocation failure drops an entry
- * SILENTLY — and a dropped entry in `changed` means a genuinely modified file
- * reads as unchanged and gets restamped, i.e. a silently stale graph. Presence
- * is therefore verified per entry and any failure aborts the whole
- * reconciliation (fail closed). */
+/* art_stat_mtime_ns, NOT cbm_path_info_utf8 (which db_hashes_match_disk
+ * uses): the two disagree on Windows and each side must match ITS OWN
+ * consumer. A restamped row exists to be read by the incremental
+ * classifier (pipeline_incremental.c classify_files) and by
+ * check_index_coverage (mcp_project_tools.c coverage_path_freshness) — both stat()
+ * the file and encode whole seconds on Windows. Stamping a 100-ns
+ * FILETIME value here would make every restamped row read as changed
+ * there and reconcile would buy nothing. Do not unify these two call
+ * sites without changing those consumers first. */
+static int artifact_reuse_disk(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size) {
+    char abs[CBM_SZ_4K];
+    int n = snprintf(abs, sizeof(abs), "%s/%s", ((artifact_reuse_t *)data)->repo_path, rel_path);
+    struct stat st;
+    if (n < 0 || n >= (int)sizeof(abs) || reconcile_stat_no_symlink(abs, &st) != 0) {
+        return 1;
+    }
+    *mtime_ns = art_stat_mtime_ns(&st);
+    *size = (int64_t)st.st_size;
+    return 0;
+}
+
+static int artifact_reuse_save(void *data, const cbm_file_hash_t *rows, int count) {
+    return cbm_store_upsert_file_hash_batch(((artifact_reuse_t *)data)->store, rows, count) ==
+                   CBM_STORE_OK
+               ? 0
+               : 1;
+}
+
+/* Ask git what differs from `commit`. The caller frees the three texts, also
+ * after a failure. */
+static bool artifact_reuse_lists(const char *repo_path, const char *commit, char *text[3],
+                                 size_t len[3]) {
+    /* diff: content changed between the artifact commit and the working tree.
+     * ls-files --others: untracked files (git cannot vouch for them).
+     * ls-tree: the paths tracked AT the artifact commit — the eligibility set.
+     *
+     * NUL-delimited (-z) output is parsed directly; line-oriented parsing
+     * cannot handle paths containing newlines or quotes. The tracked set
+     * exists because git diff/ls-files are blind to files git IGNORES: a
+     * gitignored-yet-indexed file (a .cbmignore negation un-skipping a
+     * generated dir, #500) would otherwise be restamped as "unchanged" while
+     * its content is not under git's control at all. */
+    char changed[CBM_SZ_256];
+    char tracked[CBM_SZ_256];
+    int cn = snprintf(changed, sizeof(changed), "diff -z --name-only --no-renames %s --", commit);
+    int tn = snprintf(tracked, sizeof(tracked), "ls-tree -r -z --name-only %s --", commit);
+    if (cn < 0 || (size_t)cn >= sizeof(changed) || tn < 0 || (size_t)tn >= sizeof(tracked)) {
+        return false;
+    }
+    const char *const args[] = {changed, "ls-files -z --others --exclude-standard --", tracked};
+    for (int i = 0; i < 3; i++) {
+        if (git_capture_full(repo_path, args[i], &text[i], &len[i]) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_reuse.rs replaces, for comparison. */
+static int g_reconcile_sentinel;
+
 static bool reconcile_add_nul_entries(CBMHashTable *ht, const char *buf, size_t len) {
     if (!ht) {
         return false;
@@ -1518,148 +1557,67 @@ static bool reconcile_add_nul_entries(CBMHashTable *ht, const char *buf, size_t 
     return true;
 }
 
-/* Capture the git outputs and build the changed/tracked membership sets.
- * Returns true only if every step succeeded; on false the caller must still
- * call reconcile_sets_free (partial state is freed correctly). */
-static bool reconcile_sets_build(const char *repo_path, const char *commit,
-                                 reconcile_sets_t *sets) {
-    /* diff: content changed between the artifact commit and the working tree.
-     * ls-files --others: untracked files (git cannot vouch for them).
-     * ls-tree: the paths tracked AT the artifact commit — the eligibility set.
-     *
-     * NUL-delimited (-z) output is parsed directly; line-oriented parsing
-     * cannot handle paths containing newlines or quotes. The tracked set
-     * exists because git diff/ls-files are blind to files git IGNORES: a
-     * gitignored-yet-indexed file (a .cbmignore negation un-skipping a
-     * generated dir, #500) would otherwise be restamped as "unchanged" while
-     * its content is not under git's control at all. */
-    char diff_args[CBM_SZ_256];
-    char lstree_args[CBM_SZ_256];
-    int dn =
-        snprintf(diff_args, sizeof(diff_args), "diff -z --name-only --no-renames %s --", commit);
-    int ln = snprintf(lstree_args, sizeof(lstree_args), "ls-tree -r -z --name-only %s --", commit);
-    if (dn < 0 || (size_t)dn >= sizeof(diff_args) || ln < 0 || (size_t)ln >= sizeof(lstree_args)) {
-        return false;
+int cbm_artifact_test_reuse_c(void *data, const cbm_artifact_reuse_ops_t *ops,
+                              const cbm_artifact_lists_t *lists, const char *project,
+                              cbm_artifact_reuse_counts_t *counts) {
+    const cbm_artifact_list_t *all[] = {&lists->changed, &lists->untracked, &lists->tracked};
+    for (int i = 0; i < 3; i++) {
+        if (all[i]->len > 0 && all[i]->text[all[i]->len - 1] != '\0') {
+            return 1;
+        }
     }
-    if (git_capture_full(repo_path, diff_args, &sets->diff_out, &sets->diff_len) != 0) {
-        return false;
-    }
-    if (git_capture_full(repo_path, "ls-files -z --others --exclude-standard --", &sets->ls_out,
-                         &sets->ls_len) != 0) {
-        return false;
-    }
-    if (git_capture_full(repo_path, lstree_args, &sets->tracked_out, &sets->tracked_len) != 0) {
-        return false;
-    }
-
-    /* Parse-invariant guard: git -z NUL-terminates every entry including the
-     * last; a non-empty buffer not ending in NUL means truncated/corrupt output
-     * → untrusted → skip rather than risk misclassifying a changed file as
-     * unchanged (graph corruption). */
-    if ((sets->diff_len > 0 && sets->diff_out[sets->diff_len - ART_NUL] != '\0') ||
-        (sets->ls_len > 0 && sets->ls_out[sets->ls_len - ART_NUL] != '\0') ||
-        (sets->tracked_len > 0 && sets->tracked_out[sets->tracked_len - ART_NUL] != '\0')) {
-        return false;
-    }
-
-    /* cbm_ht_create returns NULL on OOM. Checking BOTH is load-bearing: with a
-     * NULL `changed` and a live `tracked`, every tracked row would look
-     * unchanged and get restamped — including genuinely modified files. Note
-     * the polarity difference from classify_files, which uses the same
-     * primitive where a dropped entry merely means "re-parse" (safe); here it
-     * means "unchanged" (unsafe). Fail closed. */
-    sets->changed = cbm_ht_create(CBM_SZ_64);
-    sets->tracked = cbm_ht_create(CBM_SZ_64);
-    if (!sets->changed || !sets->tracked) {
-        return false;
-    }
-    return reconcile_add_nul_entries(sets->changed, sets->diff_out, sets->diff_len) &&
-           reconcile_add_nul_entries(sets->changed, sets->ls_out, sets->ls_len) &&
-           reconcile_add_nul_entries(sets->tracked, sets->tracked_out, sets->tracked_len);
-}
-
-/* Restamp every row that is tracked at the artifact commit and not in the
- * changed set, with local stat() values. Returns the number of rows restamped,
- * or CBM_NOT_FOUND if the store could not be read/written. */
-static int reconcile_restamp_rows(const char *repo_path, const char *cache_db_path,
-                                  const char *project_name, const reconcile_sets_t *sets,
-                                  int *out_skipped) {
-    *out_skipped = 0;
-    cbm_store_t *store = cbm_store_open_path(cache_db_path);
-    if (!store) {
-        return CBM_NOT_FOUND;
-    }
-    cbm_file_hash_t *stored = NULL;
+    CBMHashTable *changed = cbm_ht_create(CBM_SZ_64);
+    CBMHashTable *tracked = cbm_ht_create(CBM_SZ_64);
+    cbm_file_hash_t *batch = NULL;
+    const cbm_file_hash_t *stored = NULL;
     int stored_count = 0;
-    if (cbm_store_get_file_hashes(store, project_name, &stored, &stored_count) != CBM_STORE_OK) {
-        cbm_store_close(store);
-        return CBM_NOT_FOUND;
-    }
-    if (stored_count <= 0) {
-        cbm_store_free_file_hashes(stored, stored_count);
-        cbm_store_close(store);
-        return 0;
-    }
-    cbm_file_hash_t *batch = malloc((size_t)stored_count * sizeof(*batch));
-    if (!batch) {
-        cbm_store_free_file_hashes(stored, stored_count);
-        cbm_store_close(store);
-        return CBM_NOT_FOUND;
-    }
-
     int batch_n = 0;
     int skipped = 0;
+    int rc = 1;
+    if (!changed || !tracked ||
+        !reconcile_add_nul_entries(changed, lists->changed.text, lists->changed.len) ||
+        !reconcile_add_nul_entries(changed, lists->untracked.text, lists->untracked.len) ||
+        !reconcile_add_nul_entries(tracked, lists->tracked.text, lists->tracked.len)) {
+        goto done;
+    }
+    rc = 2;
+    if (ops->rows(data, &stored, &stored_count) != 0) {
+        goto done;
+    }
+    batch = calloc((size_t)stored_count + 1, sizeof(*batch));
+    if (!batch) {
+        goto done;
+    }
     for (int i = 0; i < stored_count; i++) {
-        if (cbm_rust_artifact_is_own_row(stored[i].rel_path)) {
-            continue; /* synthetic semantic input — not a repository file */
+        if (reconcile_is_synthetic_row(stored[i].rel_path)) {
+            continue;
         }
-        if (!cbm_ht_get(sets->tracked, stored[i].rel_path) ||
-            cbm_ht_get(sets->changed, stored[i].rel_path)) {
-            continue; /* untracked or changed → stays foreign → re-parsed */
+        if (!cbm_ht_get(tracked, stored[i].rel_path) || cbm_ht_get(changed, stored[i].rel_path)) {
+            continue;
         }
-        char abs[CBM_SZ_4K];
-        int n = snprintf(abs, sizeof(abs), "%s/%s", repo_path, stored[i].rel_path);
-        if (n < 0 || n >= (int)sizeof(abs)) {
+        cbm_file_hash_t *row = &batch[batch_n];
+        if (ops->disk(data, stored[i].rel_path, &row->mtime_ns, &row->size) != 0) {
             skipped++;
             continue;
         }
-        struct stat st;
-        if (reconcile_stat_no_symlink(abs, &st) != 0) {
-            skipped++;
-            continue; /* missing locally → find_deleted_files purges the row */
-        }
-        /* Borrow project from the caller and rel_path/sha256 from the row; all
-         * outlive the batch upsert below, which is issued before `stored` is
-         * freed. */
-        batch[batch_n].project = project_name;
-        batch[batch_n].rel_path = stored[i].rel_path;
-        batch[batch_n].sha256 = stored[i].sha256;
-        /* art_stat_mtime_ns, NOT cbm_path_info_utf8 (which db_hashes_match_disk
-         * uses): the two disagree on Windows and each side must match ITS OWN
-         * consumer. A restamped row exists to be read by the incremental
-         * classifier (pipeline_incremental.c classify_files) and by
-         * check_index_coverage (mcp_project_tools.c coverage_path_freshness) — both stat()
-         * the file and encode whole seconds on Windows. Stamping a 100-ns
-         * FILETIME value here would make every restamped row read as changed
-         * there and reconcile would buy nothing. Do not unify these two call
-         * sites without changing those consumers first. */
-        batch[batch_n].mtime_ns = art_stat_mtime_ns(&st);
-        batch[batch_n].size = (int64_t)st.st_size;
+        row->project = project;
+        row->rel_path = stored[i].rel_path;
+        row->sha256 = stored[i].sha256;
         batch_n++;
     }
-
-    int restamped = 0;
-    if (batch_n > 0) {
-        restamped = (cbm_store_upsert_file_hash_batch(store, batch, batch_n) == CBM_STORE_OK)
-                        ? batch_n
-                        : CBM_NOT_FOUND;
+    if (batch_n == 0 || ops->save(data, batch, batch_n) == 0) {
+        rc = 0;
+        counts->restamped = batch_n;
+        counts->changed = (int)cbm_ht_count(changed);
+        counts->skipped = skipped;
     }
+done:
     free(batch);
-    cbm_store_free_file_hashes(stored, stored_count);
-    cbm_store_close(store);
-    *out_skipped = skipped;
-    return restamped;
+    cbm_ht_free(changed);
+    cbm_ht_free(tracked);
+    return rc;
 }
+#endif
 
 /* See artifact.h for the contract and the trust trade-off this implements.
  *
@@ -1693,27 +1651,36 @@ int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_pa
         return CBM_NOT_FOUND;
     }
 
-    /* 3. Build the changed / tracked-at-commit sets from git. */
-    reconcile_sets_t sets = {0};
-    bool built = reconcile_sets_build(repo_path, commit, &sets);
+    /* 3. Ask git, and stamp the rows of unchanged files. */
+    static const cbm_artifact_reuse_ops_t ops = {
+        .rows = artifact_reuse_rows,
+        .disk = artifact_reuse_disk,
+        .save = artifact_reuse_save,
+    };
+    artifact_reuse_t run = {
+        .repo_path = repo_path, .cache_db_path = cache_db_path, .project = project_name};
+    cbm_artifact_reuse_counts_t counts = {0};
+    char *text[3] = {NULL, NULL, NULL};
+    size_t len[3] = {0, 0, 0};
+    int rc = 1;
+    if (artifact_reuse_lists(repo_path, commit, text, len)) {
+        cbm_artifact_lists_t lists = {{text[0], len[0]}, {text[1], len[1]}, {text[2], len[2]}};
+        rc = cbm_rust_artifact_reuse(&run, &ops, &lists, project_name, &counts);
+    }
     free(commit);
-    if (!built) {
-        reconcile_sets_free(&sets);
-        cbm_log_info("artifact.reconcile_skipped", "reason", "git_sets_unavailable");
+    for (int i = 0; i < 3; i++) {
+        free(text[i]);
+    }
+    cbm_store_free_file_hashes(run.rows, run.row_count);
+    if (run.store) {
+        cbm_store_close(run.store);
+    }
+    if (rc != 0) {
+        cbm_log_info("artifact.reconcile_skipped", "reason",
+                     rc == 1 ? "git_sets_unavailable" : "store_unavailable");
         return CBM_NOT_FOUND;
     }
-
-    /* 4. Restamp the eligible rows. */
-    int skipped = 0;
-    int restamped = reconcile_restamp_rows(repo_path, cache_db_path, project_name, &sets, &skipped);
-    int changed_count = (int)cbm_ht_count(sets.changed);
-    reconcile_sets_free(&sets);
-
-    if (restamped < 0) {
-        cbm_log_info("artifact.reconcile_skipped", "reason", "store_unavailable");
-        return CBM_NOT_FOUND;
-    }
-    cbm_log_info("artifact.reconcile", "restamped", itoa_buf(restamped), "changed",
-                 itoa_buf(changed_count), "skipped", itoa_buf(skipped));
-    return restamped;
+    cbm_log_info("artifact.reconcile", "restamped", itoa_buf(counts.restamped), "changed",
+                 itoa_buf(counts.changed), "skipped", itoa_buf(counts.skipped));
+    return counts.restamped;
 }

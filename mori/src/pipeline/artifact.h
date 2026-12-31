@@ -164,7 +164,34 @@ typedef struct {
 bool cbm_rust_artifact_basis(void *data, const cbm_artifact_basis_ops_t *ops, const char *commit,
                              const char *project, char *reason, size_t capacity);
 bool cbm_rust_artifact_is_object_id(const char *id);
-bool cbm_rust_artifact_is_own_row(const char *rel_path);
+
+/* Three answers of git, each with a NUL after every path. */
+typedef struct {
+    const char *text;
+    size_t len;
+} cbm_artifact_list_t;
+typedef struct {
+    cbm_artifact_list_t changed;
+    cbm_artifact_list_t untracked;
+    cbm_artifact_list_t tracked;
+} cbm_artifact_lists_t;
+typedef struct {
+    /* 0, or 1 if the index cannot be read. */
+    int (*rows)(void *data, const cbm_file_hash_t **rows, int *count);
+    /* 0, or 1 if the file cannot be used. */
+    int (*disk)(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size);
+    int (*save)(void *data, const cbm_file_hash_t *rows, int count);
+} cbm_artifact_reuse_ops_t;
+typedef struct {
+    int restamped;
+    int changed;
+    int skipped; /* unchanged for git, but no usable file here */
+} cbm_artifact_reuse_counts_t;
+/* src/pipeline/artifact_reuse.rs. 0, 1 if a list is cut off, or 2 if the index
+ * cannot be read or written. `counts` is set if the result is 0. */
+int cbm_rust_artifact_reuse(void *data, const cbm_artifact_reuse_ops_t *ops,
+                            const cbm_artifact_lists_t *lists, const char *project,
+                            cbm_artifact_reuse_counts_t *counts);
 
 /* The step at which writing a file failed, and its errno or 0. */
 typedef struct {
@@ -207,6 +234,9 @@ int cbm_rust_artifact_snapshot(const char *db_path, const char *copy_path, bool 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 int cbm_artifact_test_export_c(void *data, cbm_artifact_step_fn step);
 int cbm_artifact_test_import_c(void *data, cbm_artifact_import_step_fn step);
+int cbm_artifact_test_reuse_c(void *data, const cbm_artifact_reuse_ops_t *ops,
+                              const cbm_artifact_lists_t *lists, const char *project,
+                              cbm_artifact_reuse_counts_t *counts);
 bool cbm_artifact_test_basis_c(void *data, const cbm_artifact_basis_ops_t *ops, const char *commit,
                                const char *project, char *reason, size_t capacity);
 int cbm_artifact_test_write_file_c(const char *path, const void *data, size_t len,
