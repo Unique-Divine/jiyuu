@@ -1978,7 +1978,7 @@ static void pxc_drop_superseded_kt_any(CBMArena *keys, CBMResolvedCallArray *dst
     for (int j = 0; j < src_out->count; j++) {
         const CBMResolvedCall *src = &src_out->items[j];
         if (!src->caller_qn || !src->callee_qn || pxc_is_kt_any_placeholder(src) ||
-            src->site_end_byte <= src->site_start_byte) {
+            cbm_pipeline_lsp_rejected(src) || src->site_end_byte <= src->site_start_byte) {
             continue;
         }
         char *k = pxc_occurrence_key(keys, src);
@@ -2871,6 +2871,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
         int surface_count = 0;
         if (cbm_lsp_surface_build_rows(ctx, ctx->project_name, cache, files, file_count, all_defs,
                                        def_starts, &surface_rows, &surface_count) == 0) {
+            ctx->rust_modules = cbm_lsp_surface_rust_modules(surface_rows, surface_count);
             cbm_pipeline_set_lsp_surfaces(ctx->pipeline, surface_rows, surface_count);
         }
     }

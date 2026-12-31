@@ -1430,6 +1430,11 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
         res = calls_registry_resolution(ctx, call, module_qn, imp_keys, imp_vals, imp_count, lang,
                                         rust_external, php_vendor_call, jvm_external,
                                         cbm_pipeline_caller_is_test(source_node, rel, lang));
+        /* MUST match pass_parallel.c. */
+        if (cbm_pipeline_kotlin_guess_rejected(lang, lsp_calls, call, ctx->gbuf, ctx->project_name,
+                                               res.qualified_name)) {
+            res = (cbm_resolution_t){0};
+        }
     }
     /* `p->open(fd)`: the registry does not split a callee on the arrow, and a
      * member is not a name it could resolve anyway. The object's type decides,

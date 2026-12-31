@@ -129,6 +129,44 @@ unsafe fn debug_name<'a>(name: Name) -> std::borrow::Cow<'a, str> {
     }
 }
 
+/// Whether the operator compares, which gives a `Boolean` whatever its method returns.
+fn is_comparison(node: BorrowedNode<'_>, method: Name) -> bool {
+    if method.is_null() {
+        return direct_token(node, c"===") || direct_token(node, c"!==");
+    }
+    // SAFETY: The method of an operator is a static string.
+    let method = unsafe { CStr::from_ptr(method) };
+    method == c"equals" || method == c"compareTo"
+}
+
+/// What Kotlin gives for `+ - * / %` with these two types, if both are numbers or `Char`.
+fn arithmetic(
+    left: &CStr,
+    right: &CStr,
+    method: &CStr,
+) -> Option<&'static CStr> {
+    let rank = |name: &CStr| match name.to_bytes() {
+        b"kotlin.Byte" | b"kotlin.Short" | b"kotlin.Int" => Some(0),
+        b"kotlin.Long" => Some(1),
+        b"kotlin.Float" => Some(2),
+        b"kotlin.Double" => Some(3),
+        _ => None,
+    };
+    if left == c"kotlin.Char" {
+        return match (method.to_bytes(), right.to_bytes()) {
+            (b"minus", b"kotlin.Char") => Some(c"kotlin.Int"),
+            (b"plus" | b"minus", b"kotlin.Int") => Some(c"kotlin.Char"),
+            _ => None,
+        };
+    }
+    match rank(left)?.max(rank(right)?) {
+        0 => Some(c"kotlin.Int"),
+        1 => Some(c"kotlin.Long"),
+        2 => Some(c"kotlin.Float"),
+        _ => Some(c"kotlin.Double"),
+    }
+}
+
 impl ExpressionContext {
     unsafe fn infer(
         &self,
@@ -319,6 +357,50 @@ impl ExpressionContext {
                     } else {
                         operator(ctx, node, lhs, method)
                     };
+                    if is_comparison(node, method) {
+                        return named(c"kotlin.Boolean");
+                    }
+                    // The type of a call on the right would be worked out once more for
+                    // each operator around it.
+                    let right = last_child(node).filter(|right| {
+                        let kind = right.kind().to_bytes();
+                        kind.ends_with(b"_literal")
+                            || kind.ends_with(b"identifier")
+                    });
+                    if let (false, Some(left), Some(right)) =
+                        (method.is_null(), type_name(lhs), right)
+                    {
+                        let right = match right.kind().to_bytes() {
+                            b"integer_literal" | b"hex_literal"
+                            | b"bin_literal" => Some(c"kotlin.Int"),
+                            b"long_literal" => Some(c"kotlin.Long"),
+                            b"real_literal" => {
+                                let text = cbm_kotlin_type_node_text(
+                                    ctx,
+                                    right.as_raw(),
+                                );
+                                let float = !text.is_null()
+                                    && CStr::from_ptr(text)
+                                        .to_bytes()
+                                        .ends_with(b"f");
+                                Some(if float {
+                                    c"kotlin.Float"
+                                } else {
+                                    c"kotlin.Double"
+                                })
+                            }
+                            b"simple_identifier" => type_name(cbm_scope_lookup(
+                                self.scope,
+                                cbm_kotlin_type_node_text(ctx, right.as_raw()),
+                            )),
+                            _ => None,
+                        };
+                        if let Some(number) = right.and_then(|right| {
+                            arithmetic(left, right, CStr::from_ptr(method))
+                        }) {
+                            return named(number);
+                        }
+                    }
                     if result.is_null() { lhs } else { result }
                 }
                 b"unary_expression"
@@ -716,4 +798,33 @@ unsafe extern "C" fn cbm_kotlin_infer_expression(
 ) -> Type {
     // SAFETY: The tree and native context stay live through callbacks.
     unsafe { view.infer(ctx, Some(BorrowedNode::from_root(node))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::arithmetic;
+
+    #[test]
+    fn numbers_give_the_wider_type() {
+        for (left, method, right, result) in [
+            (c"Int", c"plus", c"Long", Some(c"kotlin.Long")),
+            (c"Byte", c"plus", c"Short", Some(c"kotlin.Int")),
+            (c"Int", c"times", c"Double", Some(c"kotlin.Double")),
+            (c"Long", c"div", c"Float", Some(c"kotlin.Float")),
+            (c"Char", c"minus", c"Char", Some(c"kotlin.Int")),
+            (c"Char", c"plus", c"Int", Some(c"kotlin.Char")),
+            (c"String", c"plus", c"Int", None),
+            (c"Int", c"plus", c"Money", None),
+        ] {
+            let full = |name: &std::ffi::CStr| {
+                let name = [b"kotlin.", name.to_bytes()].concat();
+                std::ffi::CString::new(name).expect("a name without NUL")
+            };
+            assert_eq!(
+                arithmetic(&full(left), &full(right), method),
+                result,
+                "{left:?} {method:?} {right:?}"
+            );
+        }
+    }
 }

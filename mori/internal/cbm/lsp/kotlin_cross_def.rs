@@ -57,6 +57,7 @@ unsafe extern "C" {
         qualified: Name,
         interface: bool,
         nested: bool,
+        alias: bool,
         bases: *const Name,
         field_map: *const c_void,
     );
@@ -176,6 +177,7 @@ unsafe fn register_cross_def(
                     def.qualified,
                     label == b"Interface" || def.interface,
                     def.nested,
+                    label == b"Type",
                     bases,
                     field_map,
                 );

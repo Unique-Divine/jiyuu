@@ -3915,6 +3915,7 @@ typedef struct {
     int probe_count;
     cbm_file_info_t *probe_files;
     cbm_path_alias_collection_t *plan_aliases;
+    cbm_rust_modules_t *rust_modules; /* of the stored rows, for the edge writers */
     int n_surface_changed;
     int n_row_dependents;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
@@ -5060,6 +5061,24 @@ static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     return read ? NULL : "name_scan_failed";
 }
 
+/* The path of a surface that has an `impl` of the type `name` in `file`, or NULL. The module
+ * tree finds the type under each path and import, as it does when the edge is written. */
+static const char *edge_writer_implementor(void *data, int index, const char *file,
+                                           const char *name) {
+    closure_plan_run_t *run = data;
+    const cbm_lsp_surface_row_t *row = &run->plan->stored_rows[index];
+    if (!row->defs_json || !strstr(row->defs_json, "\"ir\":true")) {
+        return NULL;
+    }
+    if (!run->rust_modules) {
+        run->rust_modules =
+            cbm_lsp_surface_rust_modules(run->plan->stored_rows, run->plan->stored_count);
+    }
+    return mori_rust_modules_implements(run->rust_modules, row->rel_path, file, name)
+               ? row->rel_path
+               : NULL;
+}
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The files whose own text writes an edge that starts in `?2`. */
 static const char closure_edge_writers_sql[] =
@@ -5165,19 +5184,16 @@ static const char *closure_edge_writers_in_c(closure_plan_run_t *run) {
         while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
             const char *path = (const char *)sqlite3_column_text(stmt, 0);
             const char *type = (const char *)sqlite3_column_text(stmt, 1);
-            char needle[CBM_SZ_512];
-            snprintf(needle, sizeof(needle), ".%s\"", type ? type : "");
             for (int j = 0; ok && j < (path ? SKIP_ONE : run->plan->stored_count); j++) {
-                const cbm_lsp_surface_row_t *row = path ? NULL : &run->plan->stored_rows[j];
-                if (row && (!row->defs_json || !strstr(row->defs_json, "\"ir\":true") ||
-                            !strstr(row->defs_json, needle))) {
-                    continue;
-                }
-                ok = closure_queue_writer(run, left, queue, &count, path ? path : row->rel_path);
+                const char *writer =
+                    path ? path : edge_writer_implementor(run, j, queue[i], type ? type : "");
+                ok = !writer || closure_queue_writer(run, left, queue, &count, writer);
             }
         }
         ok = ok && rc == SQLITE_DONE;
     }
+    mori_rust_modules_free(run->rust_modules);
+    run->rust_modules = NULL;
     sqlite3_finalize(stmt);
     cbm_ht_free(last_of);
     for (int i = 0; modules && i < run->file_count; i++) {
@@ -5194,14 +5210,6 @@ static const char *closure_edge_writers_in_c(closure_plan_run_t *run) {
     return ok ? NULL : "edge_writer_query_failed";
 }
 #endif
-
-/* The path of a surface with an `impl` whose text has `end`, for edge_writers.rs. */
-static const char *edge_writer_implementor(void *data, int index, const char *end) {
-    const cbm_lsp_surface_row_t *row = &((closure_plan_run_t *)data)->plan->stored_rows[index];
-    bool found =
-        row->defs_json && strstr(row->defs_json, "\"ir\":true") && strstr(row->defs_json, end);
-    return found ? row->rel_path : NULL;
-}
 
 static bool edge_writer_put(void *data, const char *path) {
     closure_plan_run_t *run = data;
@@ -5238,6 +5246,8 @@ static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
         ok = cbm_rust_edge_writers(run->store, run->project, &paths, run, edge_writer_implementor,
                                    run->plan->stored_count, edge_writer_put);
     }
+    mori_rust_modules_free(run->rust_modules);
+    run->rust_modules = NULL;
     free(files);
     if (run->dependent_count > first) {
         cbm_log_info("incremental.closure_edge_writers", "files",
