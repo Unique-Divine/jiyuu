@@ -16,11 +16,11 @@ unsafe extern "C" {
 
 /// `cbm_delta_saved_edge_t`. Rust allocates and frees all four strings.
 #[repr(C)]
-struct CSavedEdge {
-    source_qn: *mut c_char,
-    target_qn: *mut c_char,
-    kind: *mut c_char,
-    props: *mut c_char,
+pub(crate) struct CSavedEdge {
+    pub(crate) source_qn: *mut c_char,
+    pub(crate) target_qn: *mut c_char,
+    pub(crate) kind: *mut c_char,
+    pub(crate) props: *mut c_char,
 }
 
 /// The store's connection, which stays open when this wrapper is dropped.
