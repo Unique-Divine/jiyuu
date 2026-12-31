@@ -896,9 +896,11 @@ TEST(cv_incremental_kotlin_class_visibility) {
     ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
     ASSERT_NOT_NULL(strstr(sig, ".run>cvinc.x.Dog.Dog.eat\n"));
     static const struct {
-        const char *path, *content, *call; /* the new call, if a class is meant */
+        const char *path, *content, *call; /* NULL: no longer the class of x */
     } edits[] = {
-        {"own/Dog.kt", DOG("own", ""), ".run>cvinc.own.Dog.Dog.eat\n"},
+        /* `Base.Dog` has the same registered name, so no class is certain. */
+        {"own/Dog.kt", DOG("own", ""), NULL},
+        {"own/Base.kt", "package own\nopen class Base\n", ".run>cvinc.own.Dog.Dog.eat\n"},
         {"own/Dog.kt", DOG("own", "private "), ".run>cvinc.x.Dog.Dog.eat\n"},
         {"y/Dog.kt", DOG("y", "internal "), NULL},
         {"y/Dog.kt", DOG("y", "private "), ".run>cvinc.x.Dog.Dog.eat\n"},
@@ -906,7 +908,11 @@ TEST(cv_incremental_kotlin_class_visibility) {
     for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
         ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, edits[i].path, edits[i].content, sig,
                                         sizeof(sig), NULL));
-        ASSERT_TRUE(!edits[i].call || strstr(sig, edits[i].call));
+        if (edits[i].call) {
+            ASSERT_NOT_NULL(strstr(sig, edits[i].call));
+        } else {
+            ASSERT_NULL(strstr(sig, ".run>cvinc.x.Dog.Dog.eat\n"));
+        }
     }
 #undef DOG
     th_rmtree(repo);
