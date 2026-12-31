@@ -13927,7 +13927,7 @@ static imported_generation_t import_artifact_generation(const char *repo_path,
                                                         const char *import_path,
                                                         const char *project) {
     imported_generation_t result = {
-        .rc = cbm_artifact_import(repo_path, import_path),
+        .rc = cbm_artifact_import(repo_path, import_path, NULL),
         .before_nodes = -1,
         .after_nodes = -1,
     };
@@ -14034,7 +14034,7 @@ TEST(pipeline_existing_artifact_refreshes_after_default_forced_full_reindex) {
         cbm_store_close(live_store);
     }
 
-    int import_rc = cbm_artifact_import(tmp, imported_path);
+    int import_rc = cbm_artifact_import(tmp, imported_path, NULL);
     int artifact_before = -1;
     int artifact_after = -1;
     cbm_store_t *artifact_store = import_rc == 0 ? cbm_store_open_path(imported_path) : NULL;
