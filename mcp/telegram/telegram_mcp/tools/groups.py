@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Tuple
 
 from telethon import errors
 
+from telegram_mcp.connection import OutcomeUnknown, TelegramConnectionError
 from telegram_mcp import manual_invites
 from telegram_mcp.runtime import *
 
@@ -44,6 +45,7 @@ PER_USER_REFUSALS: Dict[type[BaseException], str] = {
 UNCONFIRMED_ERRORS = (
     TimeoutError,
     ConnectionError,
+    OutcomeUnknown,
     RequestTimedOut,
     errors.ServerError,
     errors.TimedOutError,
@@ -177,6 +179,8 @@ async def create_group(
             try:
                 user = await resolve_entity(user_id, cl)
                 users.append(user)
+            except TelegramConnectionError:
+                raise
             except Exception as e:
                 logger.error(f"Failed to get entity for user ID {user_id}: {e}")
                 return f"Error: Could not find user with ID {user_id}"
@@ -1285,6 +1289,8 @@ async def get_invite_link(chat_id: Union[int, str], account: str | None = None) 
         except AttributeError:
             # If the function doesn't exist in the current Telethon version
             logger.warning("ExportChatInviteRequest not available, using alternative method")
+        except TelegramConnectionError:
+            raise
         except Exception as e1:
             # If that fails, log and try alternative approach
             logger.warning(f"ExportChatInviteRequest failed: {e1}")
@@ -1300,6 +1306,8 @@ async def get_invite_link(chat_id: Union[int, str], account: str | None = None) 
                 invite = getattr(full_chat.full_chat, "exported_invite", None)
                 if isinstance(invite, types.ChatInviteExported):
                     return json_result({"chat_id": chat_id, "link": invite.link})
+        except TelegramConnectionError:
+            raise
         except Exception as e3:
             logger.warning(f"GetFullChatRequest failed: {e3}")
 
@@ -1350,6 +1358,8 @@ async def _join_invite(account: str | None, invite_hash: str, tool_name: str) ->
             invite_info = await cl(functions.messages.CheckChatInviteRequest(hash=invite_hash))
             if isinstance(invite_info, types.ChatInviteAlready):
                 return _join_result(False, invite_info.chat)
+        except TelegramConnectionError:
+            raise
         except Exception:
             # This often fails if not a member - just continue
             pass
