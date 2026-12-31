@@ -1732,7 +1732,6 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
     cbm_pipeline_set_nsmap(namespace_map);
 
     cbm_registry_mark_script_locals(ctx->registry, ctx->gbuf);
-    cbm_registry_note_languages(ctx->registry, ctx->gbuf);
     cbm_registry_sort_names(ctx->registry);
     cbm_registry_build_swift_owners(ctx->registry, ctx->gbuf, ctx->repo_path, ctx->excluded_dirs,
                                     ctx->excluded_count);
@@ -3982,8 +3981,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * AFTER the field-type hint so the hint may still re-pick a compatible
          * candidate first, and BEFORE the empty-resolution fallbacks below so a
          * vetoed call still reaches route/HTTP classification. */
-        if ((cbm_registry_name_guess_vetoed(rc->registry, lang, &res) &&
-             !cbm_file_defines(result, res.qualified_name)) ||
+        if (cbm_registry_name_guess_vetoed(rc->registry, lang, &res) ||
             (!call->callee_is_unpacked &&
              cbm_registry_script_local_vetoed(rc->registry, module_qn, &res))) {
             res = (cbm_resolution_t){0};

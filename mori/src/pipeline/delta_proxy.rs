@@ -218,6 +218,31 @@ pub(crate) fn preseed(
     Ok(count)
 }
 
+/// The definitions whose node names another file than the one that defines
+/// them: the name and that file. Built-in names have no file of the project.
+const SHARED: &str = "SELECT node.qualified_name, file.file_path FROM edges edge
+    JOIN nodes file ON file.id = edge.source_id
+    JOIN nodes node ON node.id = edge.target_id
+    WHERE edge.project = ?1 AND edge.type = 'DEFINES'
+        AND file.file_path <> node.file_path AND node.file_path NOT LIKE '<%'";
+
+/// Give every one of these definitions to `visit`.
+pub(crate) fn shared_definitions(
+    db: &Connection,
+    project: &[u8],
+    mut visit: impl FnMut(&[u8], &[u8]),
+) -> rusqlite::Result<()> {
+    let mut query = db.prepare(SHARED)?;
+    let mut rows = query.query([Text(project)])?;
+    while let Some(row) = rows.next()? {
+        visit(
+            bytes(row, 0)?.unwrap_or_default(),
+            bytes(row, 1)?.unwrap_or_default(),
+        );
+    }
+    Ok(())
+}
+
 /// The highest node id in the whole database. All projects share one range.
 pub(crate) fn max_id(db: &Connection) -> rusqlite::Result<i64> {
     db.query_row("SELECT COALESCE(MAX(id), 0) FROM nodes", [], |row| {

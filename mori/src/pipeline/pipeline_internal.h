@@ -779,15 +779,10 @@ CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf);
  * and the update call it with the complete graph, so both decide alike. */
 void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
 
-/* Tell the registry which names files of several languages define (`shop.py` beside
- * `shop.ts`), from the places of their nodes. Called where the one above is, so the order
- * of the files and an update make no difference. */
-void cbm_registry_note_languages(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
-
-/* Does the file itself define `qn`? Its own calls then mean that definition, also if the
- * shared node is in a file of another language: `M = Protos::M` in `stress.rb` beside
- * `message M` in `stress.proto`. Only functions and types record all their places. */
-bool cbm_file_defines(const CBMFileResult *result, const char *qn);
+/* A file of another language defines this name too (`shop.py` beside `shop.ts`), so its
+ * callers can mean it. The registry notes this itself when a name is added again; an
+ * update adds the files that it does not read again. */
+void cbm_registry_note_language(cbm_registry_t *r, const char *qualified_name, CBMLanguage lang);
 
 /* Whether `res` is a weak guess by name at a script function inside another function,
  * for a caller in another file (`module_qn`). A better guess can be right: `const { stop }
@@ -2670,6 +2665,12 @@ int cbm_pipeline_refresh_git(cbm_pipeline_t *p, cbm_store_t *store);
 /* Pre-seed proxy nodes with their REAL database ids and move the gbuf id
  * watermark above MAX(id); returns that max id, or -1 on failure. */
 int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf);
+/* Visit each stored definition whose node names another file as its own. False on a
+ * failed read. */
+bool cbm_delta_shared_definitions(cbm_store_t *store, const char *project,
+                                  void (*visit)(void *userdata, const char *qualified_name,
+                                                const char *file_path),
+                                  void *userdata);
 int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, int64_t max_db_id,
                     const cbm_delta_saved_edge_t *snapshot, int snapshot_count);
 /* discard helper shared with the delta executor (unlink stage + sidecars). */

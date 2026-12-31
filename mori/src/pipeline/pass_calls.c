@@ -1248,7 +1248,7 @@ static cbm_resolution_t calls_registry_resolution(cbm_pipeline_ctx_t *ctx, const
                                                   const char **imp_vals, int imp_count,
                                                   CBMLanguage lang, bool rust_external,
                                                   bool php_vendor_call, bool jvm_external,
-                                                  bool caller_test, const CBMFileResult *result) {
+                                                  bool caller_test) {
     cbm_resolution_t res = {0};
     if (!rust_external && !php_vendor_call && !jvm_external) {
         /* Python LEGB fallback first (MUST match pass_parallel.c). */
@@ -1260,8 +1260,7 @@ static cbm_resolution_t calls_registry_resolution(cbm_pipeline_ctx_t *ctx, const
          * builtins.dict.get). The vetoed answer becomes EMPTY here, before
          * the fallbacks below, so the route/HTTP classification still runs.
          * MUST match pass_parallel.c. */
-        if ((cbm_registry_name_guess_vetoed(ctx->registry, lang, &res) &&
-             !cbm_file_defines(result, res.qualified_name)) ||
+        if (cbm_registry_name_guess_vetoed(ctx->registry, lang, &res) ||
             (!call->callee_is_unpacked &&
              cbm_registry_script_local_vetoed(ctx->registry, module_qn, &res))) {
             res = (cbm_resolution_t){0};
@@ -1428,10 +1427,9 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
                                     lang, lsp->strategy, lsp->callee_qn, ctx->project_name);
     cbm_resolution_t res = {0};
     if (swift_candidates >= 0) {
-        res =
-            calls_registry_resolution(ctx, call, module_qn, imp_keys, imp_vals, imp_count, lang,
-                                      rust_external, php_vendor_call, jvm_external,
-                                      cbm_pipeline_caller_is_test(source_node, rel, lang), result);
+        res = calls_registry_resolution(ctx, call, module_qn, imp_keys, imp_vals, imp_count, lang,
+                                        rust_external, php_vendor_call, jvm_external,
+                                        cbm_pipeline_caller_is_test(source_node, rel, lang));
     }
     /* `p->open(fd)`: the registry does not split a callee on the arrow, and a
      * member is not a name it could resolve anyway. The object's type decides,

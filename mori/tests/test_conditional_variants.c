@@ -1210,6 +1210,61 @@ TEST(cv_incremental_two_languages) {
     PASS();
 }
 
+/* A script without an extension, a constant and a function share the name `price`. The
+ * constant counts for TypeScript as long as it is there, and no file for Go. */
+TEST(cv_incremental_constant_beside_script) {
+    char repo[300];
+    char dbdir[300];
+#define BASH "#!/usr/bin/env bash\nprice() {\n  echo 1\n}\n"
+#define TS "const w = (f: any) => f;\nexport const price = w(1);\n"
+#define PY "def price(l):\n    return l\n"
+#define USER "function check() {\n  price('c');\n}\n"
+    static const cv_file_t files[] = {{"src/shop", BASH},
+                                      {"src/shop.ts", TS},
+                                      {"src/shop.py", PY},
+                                      {"src/user.ts", USER},
+                                      {"src/user.go", "package u\n\nfunc gcheck() { price(1) }\n"},
+                                      {"src/run", "#!/usr/bin/env bash\nstart() {\n  price\n}\n"}};
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *name;
+        const char *content; /* NULL: the file goes */
+        bool ts;
+        bool bash;
+    } steps[] = {
+        {"src/user.ts", USER "// x\n", true, true},
+        {"src/shop.ts", "export const tax = 1;\n", false, true},
+        {"src/shop.ts", TS, true, true},
+        {"src/shop.py", NULL, true, true},
+        {"src/shop", NULL, true, false},
+        {"src/shop.py", PY, true, false},
+        {"src/shop.ts", NULL, false, false},
+        {"src/shop", BASH, false, true},
+        {"src/shop.ts", TS, true, true},
+        {"src/shop", "#!/usr/bin/env bash\necho 1\n", true, false},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        bool equal = cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                         sizeof(sig), NULL);
+        bool ts = strstr(sig, ".check>cvinc.src.shop.price\n") != NULL;
+        bool bash = strstr(sig, ".start>cvinc.src.shop.price\n") != NULL;
+        if (!equal || ts != steps[i].ts || bash != steps[i].bash ||
+            strstr(sig, ".gcheck>cvinc.src.shop.price\n") != NULL) {
+            fprintf(stderr, "  step %d, equal %d:\n%s", (int)i, equal, sig);
+            FAIL("the callers of a shared name");
+        }
+    }
+#undef BASH
+#undef TS
+#undef PY
+#undef USER
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* The Ruby constant and the message share a node, which is in the .proto file. */
 TEST(cv_incremental_constant_beside_message) {
     char repo[300];
@@ -1378,6 +1433,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_script_function_scope);
     RUN_TEST(cv_incremental_script_function_in_repeated_name);
     RUN_TEST(cv_incremental_two_languages);
+    RUN_TEST(cv_incremental_constant_beside_script);
     RUN_TEST(cv_incremental_constant_beside_message);
     RUN_TEST(cv_incremental_script_twin_file);
     RUN_TEST(cv_incremental_platform_files);
