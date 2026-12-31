@@ -713,7 +713,6 @@ pub(crate) unsafe fn type_name_is_visible(
     }
 }
 
-/// C lends the file context, its arena, and any non-null raw name.
 /// Whether another type with the full name of `qualified` is as near to the file
 /// and has the method too.
 pub(crate) unsafe fn equal_copy_has_method(
@@ -759,6 +758,7 @@ pub(crate) unsafe fn equal_copy_has_method(
     }
 }
 
+/// C lends the file context, its arena, and any non-null raw name.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_cs_resolve_type_name(
     ctx: *mut CSharpContext,
