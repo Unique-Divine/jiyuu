@@ -36,6 +36,9 @@ mod artifact_export;
 #[path = "pipeline/artifact_file.rs"]
 mod artifact_file;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_import.rs"]
+mod artifact_import;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/artifact_metadata.rs"]
 mod artifact_metadata;
 #[cfg(any(feature = "native-engine-abi", test))]

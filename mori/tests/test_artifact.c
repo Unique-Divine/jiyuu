@@ -649,6 +649,29 @@ TEST(artifact_export_order_matches_c) {
     PASS();
 }
 
+static int import_trace_step(void *data, cbm_artifact_import_step_t step) {
+    export_trace_t *run = data;
+    size_t len = strlen(run->trace);
+    if (len + 1 < sizeof(run->trace)) {
+        run->trace[len] = "DLSVCIXTAPR"[step];
+    }
+    return run->fault == (int)step ? -7 : 0;
+}
+
+TEST(artifact_import_order_matches_c) {
+    for (int fault = -1; fault <= CBM_IMPORT_STEP_RELEASE; fault++) {
+        export_trace_t run[2] = {{.fault = fault}, {.fault = fault}};
+        int rc = cbm_rust_artifact_import(&run[0], import_trace_step);
+        ASSERT_EQ(rc, cbm_artifact_test_import_c(&run[1], import_trace_step));
+        ASSERT_STR_EQ(run[0].trace, run[1].trace);
+        if (fault == -1) {
+            ASSERT_EQ(rc, 0);
+            ASSERT_STR_EQ(run[0].trace, "DLSVCITAPR");
+        }
+    }
+    PASS();
+}
+
 /* The new index is in place when its description cannot be written. The old
  * description does not fit it, so the export takes the index back. */
 TEST(artifact_export_without_description_leaves_no_index) {
@@ -1726,6 +1749,7 @@ SUITE(artifact) {
     RUN_TEST(artifact_commit_hash);
     RUN_TEST(artifact_write_file_matches_c);
     RUN_TEST(artifact_export_order_matches_c);
+    RUN_TEST(artifact_import_order_matches_c);
     RUN_TEST(artifact_export_without_description_leaves_no_index);
     RUN_TEST(artifact_basis_matches_c);
     RUN_TEST(artifact_metadata_matches_c);

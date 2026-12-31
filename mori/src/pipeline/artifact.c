@@ -1219,32 +1219,36 @@ static void artifact_import_restore_adr(const char *cache_db_path) {
     cbm_store_close(restore);
 }
 
-int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
-    if (!repo_path || !cache_db_path) {
-        return CBM_NOT_FOUND;
-    }
+/* One import. The import_step_* functions fill it in step by step. */
+typedef struct {
+    const char *repo_path;
+    const char *cache_db_path;
+    size_t original_size; /* as the description names it */
+    char *data;
+    size_t size;
+    char tmp_path[CBM_SZ_4K];
+} artifact_import_t;
 
-    /* Check schema version compatibility */
+static int import_step_describe(artifact_import_t *run) {
     cbm_artifact_metadata_t meta = {.schema_version = CBM_NOT_FOUND};
-    (void)read_metadata(repo_path, &meta, NULL);
+    (void)read_metadata(run->repo_path, &meta, NULL);
     int version = meta.schema_version;
     if (version < 0 || version > CBM_ARTIFACT_SCHEMA_VERSION) {
         cbm_log_info("artifact.import", "skip", "schema_version_mismatch", "artifact_ver",
                      itoa_buf(version), "current_ver", itoa_buf(CBM_ARTIFACT_SCHEMA_VERSION));
         return CBM_NOT_FOUND;
     }
-
-    /* Get original_size for decompression buffer */
-    size_t original_size = (size_t)meta.original_size;
-    if (original_size == 0) {
+    run->original_size = (size_t)meta.original_size;
+    if (run->original_size == 0) {
         cbm_log_error("artifact.import", "err", "missing_original_size");
         return CBM_NOT_FOUND;
     }
+    return 0;
+}
 
-    /* Read compressed artifact */
+static int import_step_load(artifact_import_t *run) {
     char zst_path[CBM_SZ_4K];
-    artifact_path(zst_path, sizeof(zst_path), repo_path, CBM_ARTIFACT_FILENAME);
-
+    artifact_path(zst_path, sizeof(zst_path), run->repo_path, CBM_ARTIFACT_FILENAME);
     size_t clen = 0;
     char *compressed = read_file_alloc(zst_path, &clen);
     if (!compressed) {
@@ -1252,42 +1256,36 @@ int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
         return CBM_NOT_FOUND;
     }
 
-    /* Decompress */
     /* Size the destination from the zstd frame's own content-size header, not
      * from the separately-stored (attacker-controllable) original_size field.
      * The allocation and the decoder capacity are then the SAME size_t value,
      * so a crafted size can never make the capacity exceed the real buffer
      * (the int-truncation that used to do exactly that is gone with the size_t
      * signature). Require the metadata field to agree, and cap the total. */
-    size_t frame_size = cbm_zstd_frame_content_size(compressed, clen);
-    if (frame_size == 0 || frame_size > ART_MAX_DECOMPRESSED_BYTES || frame_size != original_size) {
+    run->size = cbm_zstd_frame_content_size(compressed, clen);
+    if (run->size == 0 || run->size > ART_MAX_DECOMPRESSED_BYTES ||
+        run->size != run->original_size) {
         free(compressed);
         cbm_log_error("artifact.import", "err", "bad_decompressed_size");
         return CBM_NOT_FOUND;
     }
-
-    char *decompressed = malloc(frame_size);
-    if (!decompressed) {
+    run->data = malloc(run->size);
+    if (!run->data) {
         free(compressed);
         return CBM_NOT_FOUND;
     }
-
-    int64_t dlen = cbm_zstd_decompress(compressed, clen, decompressed, frame_size);
+    int64_t dlen = cbm_zstd_decompress(compressed, clen, run->data, run->size);
     free(compressed);
-
-    if (dlen <= 0 || (size_t)dlen != frame_size) {
-        free(decompressed);
+    if (dlen <= 0 || (size_t)dlen != run->size) {
         cbm_log_error("artifact.import", "err", "zstd_decompress");
         return CBM_NOT_FOUND;
     }
+    return 0;
+}
 
-    /* Write to temp file, then rename for atomicity */
-    char tmp_path[CBM_SZ_4K];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.import_tmp", cache_db_path);
-
-    /* Ensure cache directory exists */
+static int import_step_store(artifact_import_t *run) {
     char cache_dir[CBM_SZ_1K];
-    snprintf(cache_dir, sizeof(cache_dir), "%s", cache_db_path);
+    snprintf(cache_dir, sizeof(cache_dir), "%s", run->cache_db_path);
     char *last_slash = strrchr(cache_dir, '/');
     if (last_slash) {
         *last_slash = '\0';
@@ -1295,66 +1293,122 @@ int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
     }
 
     cbm_artifact_file_error_t ioerr;
-    int wrc = cbm_rust_artifact_write_file(tmp_path, decompressed, (size_t)dlen, &ioerr);
-    free(decompressed);
-
-    if (wrc != 0) {
-        if (ioerr.err_no != 0) {
-            cbm_log_error("artifact.import", "err", "write_temp_db", "detail", ioerr.err, "errno",
-                          itoa_buf(ioerr.err_no), "path", tmp_path);
-        } else {
-            cbm_log_error("artifact.import", "err", "write_temp_db", "detail", ioerr.err, "path",
-                          tmp_path);
-        }
-        return CBM_NOT_FOUND;
+    int rc = cbm_rust_artifact_write_file(run->tmp_path, run->data, run->size, &ioerr);
+    free(run->data); /* large, so not kept while the file is checked */
+    run->data = NULL;
+    if (rc == 0) {
+        return 0;
     }
+    if (ioerr.err_no != 0) {
+        cbm_log_error("artifact.import", "err", "write_temp_db", "detail", ioerr.err, "errno",
+                      itoa_buf(ioerr.err_no), "path", run->tmp_path);
+    } else {
+        cbm_log_error("artifact.import", "err", "write_temp_db", "detail", ioerr.err, "path",
+                      run->tmp_path);
+    }
+    return CBM_NOT_FOUND;
+}
 
-    /* Open with cbm_store_open_path to auto-create missing indexes + FTS5 */
-    cbm_store_t *store = cbm_store_open_path(tmp_path);
+static int import_step_verify(const artifact_import_t *run) {
+    /* cbm_store_open_path creates missing indexes and the search table. */
+    cbm_store_t *store = cbm_store_open_path(run->tmp_path);
     if (!store) {
         cbm_log_error("artifact.import", "err", "open_imported_db");
-        cbm_unlink(tmp_path);
         return CBM_NOT_FOUND;
     }
-
-    /* Deep integrity check — refuse corrupted artifacts. The shallow check
-     * only sanity-checks the projects table, so page-corrupted (torn)
-     * artifacts installed cleanly (#895); quick_check catches them. */
-    if (!cbm_store_check_integrity_deep(store)) {
+    /* The shallow check reads only the projects table, so a file with damaged
+     * pages was installed (#895). */
+    bool intact = cbm_store_check_integrity_deep(store);
+    if (!intact) {
         cbm_log_error("artifact.import", "err", "integrity_check_failed");
-        cbm_store_close(store);
-        cbm_unlink(tmp_path);
-        return CBM_NOT_FOUND;
     }
-
     cbm_store_close(store);
+    return intact ? 0 : CBM_NOT_FOUND;
+}
 
-    /* Atomic rename to final path. Drop the DESTINATION's leftover
-     * -wal/-shm first: the import cleans the tmp file's sidecars, but a
-     * stale WAL next to the cache path would be replayed on top of the
-     * imported file at the next open (#897). */
-    cbm_remove_db_sidecars(cache_db_path);
-    if (cbm_rename_replace(tmp_path, cache_db_path) != 0) {
+static int import_step_install(const artifact_import_t *run) {
+    if (cbm_rename_replace(run->tmp_path, run->cache_db_path) != 0) {
         cbm_log_error("artifact.import", "err", "rename_to_cache");
-        cbm_unlink(tmp_path);
         return CBM_NOT_FOUND;
     }
-
-    /* Clean up any stale WAL/SHM from the temp open */
-    char wal[CBM_SZ_4K];
-    char shm[CBM_SZ_4K];
-    snprintf(wal, sizeof(wal), "%s-wal", tmp_path);
-    snprintf(shm, sizeof(shm), "%s-shm", tmp_path);
-    cbm_unlink(wal);
-    cbm_unlink(shm);
-
-    artifact_import_restore_adr(cache_db_path);
-
-    cbm_log_info("artifact.import", "db", cache_db_path, "size_mb",
-                 itoa_buf((int)((size_t)dlen / ART_BYTES_PER_MB)));
-
     return 0;
 }
+
+static int artifact_import_step(void *data, cbm_artifact_import_step_t step) {
+    artifact_import_t *run = data;
+    switch (step) {
+    case CBM_IMPORT_STEP_DESCRIBE:
+        return import_step_describe(run);
+    case CBM_IMPORT_STEP_LOAD:
+        return import_step_load(run);
+    case CBM_IMPORT_STEP_STORE:
+        return import_step_store(run);
+    case CBM_IMPORT_STEP_VERIFY:
+        return import_step_verify(run);
+    case CBM_IMPORT_STEP_CLEAR_OLD:
+        cbm_remove_db_sidecars(run->cache_db_path); /* (#897) */
+        return 0;
+    case CBM_IMPORT_STEP_INSTALL:
+        return import_step_install(run);
+    case CBM_IMPORT_STEP_DISCARD:
+        cbm_unlink(run->tmp_path);
+        return 0;
+    case CBM_IMPORT_STEP_TIDY:
+        cbm_remove_db_sidecars(run->tmp_path);
+        return 0;
+    case CBM_IMPORT_STEP_DECISION:
+        artifact_import_restore_adr(run->cache_db_path);
+        return 0;
+    case CBM_IMPORT_STEP_REPORT:
+        cbm_log_info("artifact.import", "db", run->cache_db_path, "size_mb",
+                     itoa_buf((int)(run->size / ART_BYTES_PER_MB)));
+        return 0;
+    case CBM_IMPORT_STEP_RELEASE:
+        free(run->data);
+        return 0;
+    }
+    return CBM_NOT_FOUND;
+}
+
+int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
+    if (!repo_path || !cache_db_path) {
+        return CBM_NOT_FOUND;
+    }
+    artifact_import_t run = {.repo_path = repo_path, .cache_db_path = cache_db_path};
+    snprintf(run.tmp_path, sizeof(run.tmp_path), "%s.import_tmp", cache_db_path);
+    return cbm_rust_artifact_import(&run, artifact_import_step);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The order that src/pipeline/artifact_import.rs replaces, for comparison. */
+int cbm_artifact_test_import_c(void *data, cbm_artifact_import_step_fn step) {
+    int rc = step(data, CBM_IMPORT_STEP_DESCRIBE);
+    if (rc == 0) {
+        rc = step(data, CBM_IMPORT_STEP_LOAD);
+    }
+    if (rc == 0) {
+        rc = step(data, CBM_IMPORT_STEP_STORE);
+    }
+    if (rc != 0) {
+        (void)step(data, CBM_IMPORT_STEP_RELEASE);
+        return rc;
+    }
+    rc = step(data, CBM_IMPORT_STEP_VERIFY);
+    if (rc == 0) {
+        (void)step(data, CBM_IMPORT_STEP_CLEAR_OLD);
+        rc = step(data, CBM_IMPORT_STEP_INSTALL);
+    }
+    if (rc != 0) {
+        (void)step(data, CBM_IMPORT_STEP_DISCARD);
+    } else {
+        (void)step(data, CBM_IMPORT_STEP_TIDY);
+        (void)step(data, CBM_IMPORT_STEP_DECISION);
+        (void)step(data, CBM_IMPORT_STEP_REPORT);
+    }
+    (void)step(data, CBM_IMPORT_STEP_RELEASE);
+    return rc;
+}
+#endif
 
 /* ── Existence check ─────────────────────────────────────────────── */
 
