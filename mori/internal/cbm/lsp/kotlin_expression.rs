@@ -20,6 +20,7 @@ use crate::kotlin_expression_nodes::{
     kotlin_resolve_function_name, kt_materialized_constructor_qn, kt_type_qn_of,
 };
 use crate::kotlin_member_lookup::ancestors;
+use crate::kotlin_names::is_class;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
     cbm_kotlin_type_node_text, kotlin_resolve_class_name,
@@ -28,9 +29,7 @@ use crate::native_scope::{
     Scope, cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_sprintf, cbm_registry_lookup_type,
-};
+use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_sprintf};
 
 type Name = *const c_char;
 
@@ -471,9 +470,7 @@ impl ExpressionContext {
                 return ty;
             }
             let owner = kotlin_resolve_class_name(ctx, name);
-            if !owner.is_null()
-                && !cbm_registry_lookup_type(self.registry, owner).is_null()
-            {
+            if !owner.is_null() && is_class(ctx, owner) {
                 cbm_type_named(self.arena.cast(), owner)
             } else {
                 cbm_type_unknown()
@@ -530,7 +527,7 @@ impl ExpressionContext {
             let class = kotlin_resolve_class_name(ctx, member);
             if !class.is_null()
                 && !self.registry.is_null()
-                && !cbm_registry_lookup_type(self.registry, class).is_null()
+                && is_class(ctx, class)
             {
                 let target = kt_materialized_constructor_qn(ctx, class);
                 reference(
@@ -577,7 +574,7 @@ impl ExpressionContext {
                 let class = kotlin_resolve_class_name(ctx, text);
                 if !class.is_null()
                     && !self.registry.is_null()
-                    && !cbm_registry_lookup_type(self.registry, class).is_null()
+                    && is_class(ctx, class)
                 {
                     owner = class;
                 }

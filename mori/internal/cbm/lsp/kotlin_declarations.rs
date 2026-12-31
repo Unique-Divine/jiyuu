@@ -4,11 +4,13 @@ use std::ffi::c_char;
 use std::ptr;
 
 use crate::go_eval::native::TYPE_NAMED;
-use crate::kotlin_ast_signature::type_kind;
+use crate::kotlin_ast_signature::{child_kind, type_kind};
 use crate::kotlin_member_lookup::kt_join_dot;
+use crate::kotlin_type_declaration::cbm_kotlin_type_declaration_qn;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
 };
+use crate::native_hash_table::{HashTable, cbm_ht_set};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
 
@@ -84,6 +86,58 @@ unsafe fn register_alias(
             short_name,
             alias_of,
         );
+    }
+}
+
+/// Add the classes inside the classes of `parent` to the table, by QN.
+///
+/// # Safety
+/// The context, arena, table and tree are live, and the prefix is a C string.
+pub(crate) unsafe fn collect_nested_types(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    nested: *mut HashTable,
+    prefix: *const c_char,
+    parent: BorrowedNode<'_>,
+    inside: bool,
+) {
+    for child in parent.named_children() {
+        let companion = child.kind() == c"companion_object";
+        // SAFETY: The names go into the arena, which outlives the table.
+        unsafe {
+            match child.kind().to_bytes() {
+                b"class_declaration"
+                | b"object_declaration"
+                | b"companion_object" => {
+                    let mut class = ptr::null();
+                    cbm_kotlin_type_declaration_qn(
+                        ctx,
+                        arena,
+                        child.as_raw(),
+                        prefix,
+                        companion,
+                        &mut class,
+                    );
+                    if class.is_null() {
+                        continue;
+                    }
+                    if inside {
+                        cbm_ht_set(nested, class, class.cast_mut().cast());
+                    }
+                    if let Some(body) = child_kind(child, c"class_body")
+                        .or_else(|| child_kind(child, c"enum_class_body"))
+                    {
+                        collect_nested_types(
+                            ctx, arena, nested, class, body, true,
+                        );
+                    }
+                }
+                b"ERROR" => collect_nested_types(
+                    ctx, arena, nested, prefix, child, inside,
+                ),
+                _ => {}
+            }
+        }
     }
 }
 
