@@ -111,3 +111,22 @@ unsafe extern "C" fn cbm_delta_preseed(
         max_id
     }
 }
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_delta_shared_definitions(
+    store: Store,
+    project: *const c_char,
+    visit: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char),
+    data: *mut c_void,
+) -> bool {
+    // SAFETY: C lends the store and the project for this call, and `visit`
+    // keeps neither string.
+    unsafe {
+        connection(store).is_some_and(|db| {
+            proxy::shared_definitions(&db, bytes(project), |name, file| {
+                visit(data, text(name).as_ptr(), text(file).as_ptr());
+            })
+            .is_ok()
+        })
+    }
+}
