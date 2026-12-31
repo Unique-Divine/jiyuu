@@ -1,6 +1,7 @@
 //! Collect the Rust resolver's ordered use aliases and glob imports.
 
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::collections::HashSet;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::{ptr, slice};
 
 use crate::ffi_output;
@@ -18,11 +19,17 @@ struct ImportTable {
     use_count: *mut c_int,
     glob_modules: *mut Names,
     glob_count: *mut c_int,
+    scope: *mut *const c_void,
 }
 
 unsafe extern "C" {
     fn cbm_rust_import_table(ctx: *mut c_void) -> ImportTable;
     fn cbm_rust_use_first_row(ctx: *mut c_void, name: *const c_char) -> c_int;
+    fn cbm_rust_use_add_row(
+        ctx: *mut c_void,
+        name: *const c_char,
+        row: c_int,
+    ) -> bool;
 }
 
 /// # Safety
@@ -101,15 +108,45 @@ pub(super) unsafe extern "C" fn rust_lsp_add_use(
             ffi_output::write(table.local_names, names);
             ffi_output::write(table.module_paths, paths);
         }
-        ffi_output::write(
-            (*table.local_names).add(index),
-            cbm_arena_strdup(table.arena, local),
-        );
+        let local = cbm_arena_strdup(table.arena, local);
+        if local.is_null() || !cbm_rust_use_add_row(ctx, local, count) {
+            return;
+        }
+        ffi_output::write((*table.local_names).add(index), local);
         ffi_output::write(
             (*table.module_paths).add(index),
             cbm_arena_strdup(table.arena, path),
         );
         ffi_output::write(table.use_count, next);
+    }
+}
+
+/// Add the pipeline's imports. It lists them without their modules, so a name
+/// that the file already imports somewhere stays in the module it is in.
+///
+/// # Safety
+/// The context is live and extends its table exclusively. Every name is
+/// NUL-terminated and stays live through the call.
+pub(super) unsafe fn add_pipeline_imports<'a>(
+    ctx: *mut c_void,
+    imports: impl Iterator<Item = (&'a CStr, &'a CStr)>,
+) {
+    // SAFETY: The table holds use_count rows with names in the live arena.
+    let bound: HashSet<&CStr> = unsafe {
+        let table = cbm_rust_import_table(ctx);
+        (0..*table.use_count as usize)
+            .map(|row| CStr::from_ptr(*(*table.local_names).add(row)))
+            .collect()
+    };
+    for (local, path) in imports.filter(|(local, _)| !bound.contains(local)) {
+        // SAFETY: The context copies both names.
+        unsafe {
+            rust_lsp_add_use(
+                ctx,
+                ffi_output::c_str(local),
+                ffi_output::c_str(path),
+            );
+        }
     }
 }
 
@@ -257,8 +294,10 @@ pub(super) unsafe extern "C" fn cbm_rust_collect_uses(
             slice::from_raw_parts(source, len),
         )
     };
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
+    // SAFETY: The live context owns its current scope.
+    let current = unsafe { cbm_rust_import_table(ctx) }.scope;
+    let mut pending = vec![(root, ptr::null())];
+    while let Some((node, scope)) = pending.pop() {
         match node.kind().to_bytes() {
             b"use_declaration" => {
                 // The argument leaves out `pub`, `use` and the semicolon.
@@ -267,14 +306,23 @@ pub(super) unsafe extern "C" fn cbm_rust_collect_uses(
                     .and_then(|argument| argument.text(source))
                 {
                     // SAFETY: The context and its arena are live.
-                    unsafe { collect_declaration(ctx, arena, text) };
+                    unsafe {
+                        ffi_output::write(current, scope);
+                        collect_declaration(ctx, arena, text);
+                    }
                 }
             }
             // Push in source order so the stack visits siblings in reverse.
-            b"mod_item" | b"source_file" | b"declaration_list" => {
-                pending.extend(node.children());
+            b"mod_item" => {
+                let scope = node.as_raw().identity();
+                pending.extend(node.children().map(|child| (child, scope)));
+            }
+            b"source_file" | b"declaration_list" => {
+                pending.extend(node.children().map(|child| (child, scope)));
             }
             _ => {}
         }
     }
+    // SAFETY: The file itself is the scope again.
+    unsafe { ffi_output::write(current, ptr::null()) };
 }

@@ -33,6 +33,7 @@ struct FileView {
     self_type: *mut Name,
     self_trait: *mut Name,
     bound_count: *mut c_int,
+    use_scope: *mut *const c_void,
 }
 
 unsafe extern "C" {
@@ -277,9 +278,14 @@ impl File {
                 if item.kind() == c"mod_item"
                     && let Some(body) = item.field(c"body")
                 {
+                    ffi_output::write(
+                        self.view.use_scope,
+                        item.as_raw().identity(),
+                    );
                     for item in body.children() {
                         self.item(item);
                     }
+                    ffi_output::write(self.view.use_scope, null());
                 }
             }
         }

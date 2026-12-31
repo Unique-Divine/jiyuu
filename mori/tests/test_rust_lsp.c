@@ -9180,6 +9180,42 @@ TEST(rustlsp_imported_impl_callers) {
     PASS();
 }
 
+TEST(rustlsp_inline_module_imports) {
+    /* `native` imports another Node and size. Its own calls use them, and the
+     * file around it keeps its own. */
+    CBMFileResult *r = extract_rust("pub struct Node { n: u8 }\n"
+                                    "impl Node { fn key(&self) -> u8 { self.n } }\n"
+                                    "fn size() -> u8 { 1 }\n"
+                                    "pub fn outer(node: &Node) -> u8 { node.key() + size() }\n"
+                                    "mod native {\n"
+                                    "    use std::fs::File as Node;\n"
+                                    "    use std::process::id as size;\n"
+                                    "    pub fn inner() -> u32 { size() }\n"
+                                    "}\n"
+                                    "pub fn after() -> u8 { size() }\n");
+    ASSERT_NOT_NULL(r);
+    static const struct {
+        const char *caller, *callee;
+        int rows;
+    } want[] = {
+        {"test.src.main.outer", "test.src.main.Node.key", 1},
+        {"test.src.main.outer", "test.src.main.size", 1},
+        {"test.src.main.after", "test.src.main.size", 1},
+        {"test.src.main.inner", "test.src.main.size", 0},
+    };
+    for (size_t w = 0; w < sizeof(want) / sizeof(want[0]); w++) {
+        int rows = 0;
+        for (int i = 0; i < r->resolved_calls.count; i++) {
+            const CBMResolvedCall *call = &r->resolved_calls.items[i];
+            rows += strcmp(call->caller_qn, want[w].caller) == 0 &&
+                    strcmp(call->callee_qn, want[w].callee) == 0;
+        }
+        ASSERT_EQ(want[w].rows, rows);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(rustlsp_param_bound_targets) {
     /* From mori/src/watcher/named_watch.rs. */
     const char *inline_bound = "pub(crate) trait Registry {\n"
@@ -9392,9 +9428,8 @@ TEST(rustlsp_expr_calls_regression) {
         }
         RustLSPContext ctx;
         rust_lsp_init(&ctx, &arena, source, len, &registry, "demo.main", NULL);
-        ctx.use_local_names = alias_names;
-        ctx.use_module_paths = alias_paths;
-        ctx.use_count = sizeof(alias_names) / sizeof(alias_names[0]);
+        for (size_t a = 0; a < sizeof(alias_names) / sizeof(alias_names[0]); a++)
+            rust_lsp_add_use(&ctx, alias_names[a], alias_paths[a]);
         cbm_scope_bind(ctx.current_scope, "local", integer);
         if (cases[i].type == boolean && strcmp(expression, "make") == 0) {
             cbm_scope_bind(ctx.current_scope, "make", boolean);
@@ -10531,6 +10566,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_vec_macro_targets);
     RUN_TEST(rustlsp_nested_macro_sites);
     RUN_TEST(rustlsp_imported_impl_callers);
+    RUN_TEST(rustlsp_inline_module_imports);
     RUN_TEST(rustlsp_param_bound_targets);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
