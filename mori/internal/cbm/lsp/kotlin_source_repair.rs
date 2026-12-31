@@ -152,10 +152,39 @@ fn collect_unit_insertions(source: &[u8], insertions: &mut Vec<Insertion>) {
     }
 }
 
+/// Whether the colon follows the name or the constructor parameters of a class or an
+/// object, as in `class Child(val name: String) : Base {`. The colon of a return type
+/// or of a property does not.
+fn follows_class_header(source: &[u8], colon: usize) -> bool {
+    let head = source[..colon].trim_ascii_end();
+    let mut end = head.len();
+    if head.ends_with(b")") {
+        let mut depth = 0;
+        let open = head.iter().rposition(|&byte| {
+            depth += i32::from(byte == b')') - i32::from(byte == b'(');
+            depth == 0
+        });
+        let Some(open) = open else {
+            return false;
+        };
+        end = open;
+    }
+    let line = head[..end]
+        .rsplit(|&byte| byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    line.rsplit(|&byte| !identifier(byte))
+        .find_map(|word| match word {
+            b"class" | b"object" | b"constructor" => Some(true),
+            b"interface" | b"fun" | b"val" | b"var" => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 fn collect_delegation_insertions(
     source: &[u8],
     insertions: &mut Vec<Insertion>,
-    class_or_object_after: impl Fn(usize) -> bool,
 ) {
     let mut pos = 0;
     let allowed_space = |byte| matches!(byte, b' ' | b'\t' | b'\n');
@@ -179,24 +208,14 @@ fn collect_delegation_insertions(
                 pos = end;
                 continue;
             }
-            if source.get(end) == Some(&b'{') {
-                let left = pos.saturating_sub(200).max(1);
-                if pos > left {
-                    let back = source[left..pos]
-                        .iter()
-                        .rposition(|&byte| byte == b'\n')
-                        .map(|line| left + line)
-                        .or_else(|| (pos > 200).then_some(left));
-                    if let Some(back) = back
-                        && class_or_object_after(back)
-                    {
-                        if insertions.len() < MAX_EDITS {
-                            insertions.push((end, b"()"));
-                        }
-                        pos = end;
-                        continue;
-                    }
+            if source.get(end) == Some(&b'{')
+                && follows_class_header(source, pos)
+            {
+                if insertions.len() < MAX_EDITS {
+                    insertions.push((end, b"()"));
                 }
+                pos = end;
+                continue;
             }
         }
         pos += 1;
@@ -229,15 +248,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_repair_source(
     }
     let mut insertions = Vec::new();
     collect_unit_insertions(source, &mut insertions);
-    collect_delegation_insertions(source, &mut insertions, |back| {
-        // SAFETY: The caller's source buffer ends in a NUL. The C class
-        // and object checks can read beyond the logical source span.
-        unsafe {
-            let tail = source_ptr.add(back);
-            !libc::strstr(tail, c"class ".as_ptr()).is_null()
-                || !libc::strstr(tail, c"object ".as_ptr()).is_null()
-        }
-    });
+    collect_delegation_insertions(source, &mut insertions);
     if insertions.is_empty() {
         return ptr::null_mut();
     }
