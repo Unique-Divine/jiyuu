@@ -207,8 +207,7 @@ impl Walk {
                                 node.as_raw(),
                             );
                             // The pinned grammar hides the block node.
-                            if let Some(body) = child_kind(node, c"statements")
-                            {
+                            if let Some(body) = child_kind(node, c"statements") {
                                 cbm_kotlin_visit_block_statements(
                                     self.ctx,
                                     body.as_raw(),
