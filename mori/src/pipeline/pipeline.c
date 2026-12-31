@@ -3438,12 +3438,6 @@ typedef struct {
     bool force_full_on_mismatch;
 } existing_generation_route_t;
 
-/* The live generation is provably current: read-only, it passes the shallow
- * integrity and format checks the staged route applies to its copy, and the
- * exact semantic-manifest test the staged route would answer no-op with. A
- * copy of it would route to that no-op and publish the same database again,
- * so the run ends here with nothing copied, sealed or renamed. Any doubt
- * answers false and the run copies and routes exactly as before. */
 struct cbm_live_generation {
     const existing_generation_route_t *route;
     cbm_store_t *store;
@@ -3480,6 +3474,12 @@ static void live_generation_close(cbm_live_generation_t *live) {
     cbm_store_close(live->store);
 }
 
+/* The live generation is provably current: read-only, it passes the shallow
+ * integrity and format checks the staged route applies to its copy, and the
+ * exact semantic-manifest test the staged route would answer no-op with. A
+ * copy of it would route to that no-op and publish the same database again,
+ * so the run ends here with nothing copied, sealed or renamed. Any doubt
+ * answers false and the run copies and routes exactly as before. */
 static bool live_generation_current(void *data) {
     static const cbm_live_generation_ops_t ops = {
         .current_format = CBM_INDEX_FORMAT_VERSION,
