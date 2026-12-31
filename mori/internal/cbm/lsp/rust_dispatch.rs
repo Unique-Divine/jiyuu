@@ -9,7 +9,7 @@ use crate::native_type_registry::{
     Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_sprintf,
     cbm_registry_lookup_type,
 };
-use crate::rust_imports::cbm_rust_resolve_use;
+use crate::rust_imports::file_import;
 use crate::rust_local_defs::{ABSTRACT, TRAIT_IMPL};
 use crate::rust_path::cbm_rust_path_normalize;
 use crate::rust_statement::{NAMED, TEMPLATE, cbm_rust_type_view};
@@ -688,8 +688,9 @@ pub(super) unsafe fn cbm_rust_local_impl_method(
             return null();
         };
         let short = receiver.add(dot + 1);
+        // An `impl` sees the file's own imports, not those of an inline module.
         // Without this import, the file means another type by the short name.
-        let import = cbm_rust_resolve_use(ctx, short);
+        let import = file_import(ctx, short);
         if import.is_null()
             || CStr::from_ptr(cbm_rust_path_normalize(arena.cast(), import))
                 != CStr::from_ptr(receiver)

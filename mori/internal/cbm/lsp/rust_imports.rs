@@ -58,6 +58,25 @@ pub(super) unsafe extern "C" fn cbm_rust_resolve_use(
     }
 }
 
+/// What a name means at the top level of the file, outside its inline modules.
+///
+/// # Safety
+/// The context lends its ordered import table and a live alias string.
+pub(super) unsafe fn file_import(
+    ctx: *mut c_void,
+    alias: *const c_char,
+) -> *const c_char {
+    // SAFETY: The live context owns its scope, which is put back.
+    unsafe {
+        let scope = cbm_rust_import_table(ctx).scope;
+        let current = scope.read();
+        ffi_output::write(scope, ptr::null());
+        let import = cbm_rust_resolve_use(ctx, alias);
+        ffi_output::write(scope, current);
+        import
+    }
+}
+
 /// # Safety
 /// The existing list is either null or contains its initialized rows.
 unsafe fn grow_names(

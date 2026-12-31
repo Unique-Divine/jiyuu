@@ -9188,9 +9188,10 @@ TEST(rustlsp_inline_module_imports) {
                                     "fn size() -> u8 { 1 }\n"
                                     "pub fn outer(node: &Node) -> u8 { node.key() + size() }\n"
                                     "mod native {\n"
-                                    "    use std::fs::File as Node;\n"
+                                    "    use crate::disk::Node;\n"
                                     "    use std::process::id as size;\n"
                                     "    pub fn inner() -> u32 { size() }\n"
+                                    "    pub fn held(node: &Node) -> u8 { node.key() }\n"
                                     "}\n"
                                     "pub fn after() -> u8 { size() }\n");
     ASSERT_NOT_NULL(r);
@@ -9202,6 +9203,7 @@ TEST(rustlsp_inline_module_imports) {
         {"test.src.main.outer", "test.src.main.size", 1},
         {"test.src.main.after", "test.src.main.size", 1},
         {"test.src.main.inner", "test.src.main.size", 0},
+        {"test.src.main.held", "test.src.main.Node.key", 0},
     };
     for (size_t w = 0; w < sizeof(want) / sizeof(want[0]); w++) {
         int rows = 0;
@@ -9260,6 +9262,23 @@ TEST(rustlsp_imported_impl_methods) {
     ASSERT_NOT_NULL(r);
     ASSERT_EQ(1, rust_resolved_rows(&r->resolved_calls, "test.src.main.run",
                                     "test.src.main.Node.key"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_impl_sees_the_import_of_the_file) {
+    /* The file gives key to the Node of alt. The Node in tests is another one. */
+    CBMFileResult *r = extract_rust("use crate::alt::Node;\n"
+                                    "impl Node { fn key(&self) -> u8 { 4 } }\n"
+                                    "fn run(node: &Node) -> u8 { node.key() }\n"
+                                    "mod tests {\n"
+                                    "    use crate::store::Node;\n"
+                                    "    fn held(node: &Node) -> u8 { node.key() }\n"
+                                    "}\n");
+    ASSERT_NOT_NULL(r);
+    const CBMResolvedCallArray *calls = &r->resolved_calls;
+    ASSERT_EQ(1, rust_resolved_rows(calls, "test.src.main.run", "test.src.main.Node.key"));
+    ASSERT_EQ(0, rust_resolved_rows(calls, "test.src.main.held", "test.src.main.Node.key"));
     cbm_free_result(r);
     PASS();
 }
@@ -10717,6 +10736,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_resolved_import_paths);
     RUN_TEST(rustlsp_super_in_inline_module);
     RUN_TEST(rustlsp_imported_impl_methods);
+    RUN_TEST(rustlsp_impl_sees_the_import_of_the_file);
     RUN_TEST(rustlsp_import_is_no_method);
     RUN_TEST(rustlsp_param_bound_targets);
     RUN_TEST(rustlsp_operator_regression);
