@@ -10,7 +10,7 @@ use std::collections::HashSet;
 const CHUNK: usize = 200;
 
 /// A text parameter. Paths and names are bytes, not always UTF-8.
-struct Text<'a>(&'a [u8]);
+pub(crate) struct Text<'a>(pub(crate) &'a [u8]);
 
 impl ToSql for Text<'_> {
     fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
@@ -173,6 +173,20 @@ pub(crate) fn drop_unreferenced(
     db.execute(&sql, params_from_iter(bind(project, &texts)))
 }
 
+/// Delete the `kind` edges that start at a `label` node, and count them.
+pub(crate) fn drop_edges_from_label(
+    db: &Connection,
+    project: &[u8],
+    kind: &[u8],
+    label: &[u8],
+) -> Result<usize> {
+    db.execute(
+        "DELETE FROM edges WHERE project = ?1 AND type = ?2 AND source_id IN \
+         (SELECT id FROM nodes WHERE project = ?1 AND label = ?3)",
+        params_from_iter(bind(project, &[kind, label])),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +315,19 @@ mod tests {
         assert!(drop(&[]).is_err());
         assert_eq!(drop(&kinds).unwrap(), 1);
         assert_eq!(names(&db), "abrother");
+    }
+
+    #[test]
+    fn edges_go_by_their_kind_and_the_label_of_their_source() {
+        let db = graph();
+        edge(&db, (1, 4), "CONFIGURES", None);
+        edge(&db, (4, 1), "CONFIGURES", None);
+        edge(&db, (4, 2), "CALLS", None);
+        let drop = |project: &[u8]| {
+            drop_edges_from_label(&db, project, b"CONFIGURES", b"Route")
+        };
+        assert_eq!(drop(b"q").unwrap(), 0);
+        assert_eq!(drop(b"p").unwrap(), 1);
+        assert_eq!(drop(b"p").unwrap(), 0);
     }
 }

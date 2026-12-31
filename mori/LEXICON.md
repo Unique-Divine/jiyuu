@@ -151,7 +151,7 @@ _See_ function `src/pipeline/pipeline.c::cbm_pipeline_publish_generation`.
 
 A node or edge that depends on one file, such as a function.
 
-_See_ function `src/pipeline/pipeline_delta.c::cbm_delta_purge`, which removes
+_See_ function `src/pipeline/delta_rows.rs::purge`, which removes
 graph facts owned by files selected for repair.
 
 #### Derived Fact
@@ -160,7 +160,7 @@ A node or edge that depends on several files together, such as a GraphQL field
 Route and its handler.
 _Avoid_: cross-file fact
 
-_See_ function `src/pipeline/pipeline_delta.c::delta_edge_type_is_recomputed`
+_See_ function `src/pipeline/delta_rows.rs::recomputed`
 for examples of edges rebuilt by the repair.
 
 #### Route

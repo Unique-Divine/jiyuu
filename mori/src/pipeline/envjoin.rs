@@ -415,24 +415,24 @@ fn reader_properties(dockerfile: &[u8]) -> CString {
 // Keep these rows in sync with pipeline_internal.h. C owns the arena and
 // passes only the arrays that the join uses.
 #[repr(C)]
-struct SetRow {
-    node: i64,
-    path: *const c_char,
-    props: *const c_char,
+pub(crate) struct SetRow {
+    pub(crate) node: i64,
+    pub(crate) path: *const c_char,
+    pub(crate) props: *const c_char,
 }
 
 #[repr(C)]
-struct ImageRow {
-    owner: i64,
-    image: i64,
-    props: *const c_char,
+pub(crate) struct ImageRow {
+    pub(crate) owner: i64,
+    pub(crate) image: i64,
+    pub(crate) props: *const c_char,
 }
 
 #[repr(C)]
-struct ReaderRow {
-    reader: i64,
-    file: *const c_char,
-    key: *const c_char,
+pub(crate) struct ReaderRow {
+    pub(crate) reader: i64,
+    pub(crate) file: *const c_char,
+    pub(crate) key: *const c_char,
 }
 
 /// # Safety
@@ -475,6 +475,11 @@ unsafe extern "C" fn mori_pipeline_env_join(
     edges
 }
 
+/// Whether the image files in `props` include `path`.
+pub(crate) fn props_hold(props: &[u8], path: &[u8]) -> bool {
+    ImageSet::parse(b"", props).is_some_and(|set| set.copies(path))
+}
+
 /// # Safety
 /// Both inputs are null or NUL-terminated.
 #[unsafe(no_mangle)]
@@ -487,5 +492,5 @@ unsafe extern "C" fn cbm_envjoin_props_hold(
     else {
         return false;
     };
-    ImageSet::parse(b"", props).is_some_and(|set| set.copies(path))
+    props_hold(props, path)
 }
