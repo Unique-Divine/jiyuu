@@ -35114,7 +35114,13 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "}\n"
         "open class Base { fun put(k: String) {} }\n"
         "class Kid : Base() { fun put(k: Foo) {} }\n"
-        "class JavaKid : P() { fun put(k: Foo) {} }\n",
+        "class JavaKid : P() { fun put(k: Foo) {} }\n"
+        "interface Shape\n"
+        "class Pair : Shape\n"
+        "class Store { fun put(k: Shape) {} }\n"
+        "sealed class Link { class Array : Link() }\n"
+        "class Chain { fun add(k: Link) {} }\n"
+        "fun ownPair(s: Store, x: Pair) { s.put(x) }\n",
         "package app;\n"
         "public class P { public void put(String k) {} }\n",
         "package app\n"
@@ -35130,6 +35136,10 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "fun expected(s: Sink) { s.text(\"a\") }\n"
         "fun parent(k: Kid) { k.put(\"a\") }\n"
         "fun javaParent(k: JavaKid) { k.put(\"a\") }\n"
+        "fun otherPair(s: Store, x: Pair) { s.put(x) }\n"
+        "fun nested(c: Chain, x: Link.Array) { c.add(x) }\n"
+        "fun library(s: Store, x: Triple<Int, Int, Int>) { s.put(x) }\n"
+        "fun libraryArray(c: Chain, x: Array<Int>) { c.add(x) }\n"
         /* `it` needs the type of one value of a vararg. The case `take(v)` with `vararg v: Int`
          * above needs that the same type rules nothing out. Keep both. */
         "fun each(vararg kids: Foo) { kids.forEach { it.wag() } }\n",
@@ -35156,13 +35166,15 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
     static const struct {
         const char *caller, *callee;
         int edges;
-    } calls[] = {{".two", ".Sink.a", 1},       {".named", ".Sink.a", 1},
-                 {".middle", ".Sink.b", 1},    {".typed", ".Sink.c", 1},
-                 {".numbers", ".Sink.e", 1},   {".wrong", ".Sink.e", 0},
-                 {".Sink.own", ".Sink.a", 1},  {".expected", ".Sink.text", 1},
-                 {".parent", ".Base.put", 1},  {".parent", ".Kid.put", 0},
-                 {".javaParent", ".P.put", 1}, {".Run.find", ".Desc.isPrefixOf", 1},
-                 {".each", ".Foo.wag", 1}};
+    } calls[] = {{".two", ".Sink.a", 1},          {".named", ".Sink.a", 1},
+                 {".middle", ".Sink.b", 1},       {".typed", ".Sink.c", 1},
+                 {".numbers", ".Sink.e", 1},      {".wrong", ".Sink.e", 0},
+                 {".Sink.own", ".Sink.a", 1},     {".expected", ".Sink.text", 1},
+                 {".parent", ".Base.put", 1},     {".parent", ".Kid.put", 0},
+                 {".javaParent", ".P.put", 1},    {".Run.find", ".Desc.isPrefixOf", 1},
+                 {".each", ".Foo.wag", 1},        {".ownPair", ".Store.put", 1},
+                 {".otherPair", ".Store.put", 1}, {".nested", ".Chain.add", 1},
+                 {".library", ".Store.put", 0},   {".libraryArray", ".Chain.add", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

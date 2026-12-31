@@ -465,6 +465,22 @@ unsafe fn argument_type<'a>(
     }
 }
 
+/// Whether the type of the value is one of the Kotlin library. The project can have a class
+/// `Pair` or `Array` too, and that can have parents.
+unsafe fn is_library_value(
+    ctx: *mut KotlinContext,
+    value: BorrowedNode<'_>,
+) -> bool {
+    // SAFETY: The value belongs to the tree of the live context. The type lives in the arena
+    // or in the registry.
+    unsafe {
+        let name =
+            kt_type_qn_of(cbm_kotlin_eval_expression_type(ctx, value.as_raw()));
+        !name.is_null()
+            && CStr::from_ptr(name).to_bytes().starts_with(b"kotlin.")
+    }
+}
+
 /// Whether the name is a type parameter of the function or class around the value.
 unsafe fn is_own_parameter(
     ctx: *mut KotlinContext,
@@ -867,7 +883,6 @@ impl KnownArguments {
                     || CStr::from_ptr(name) != c"it"
                     || meant_by_it(ctx, value).is_some()
             });
-            cbm_kotlin_redirect_calls(ctx, calls);
             let likely = arguments.clone();
             for (argument, value) in arguments.iter_mut().zip(values(call)) {
                 let certain = match argument.ty {
@@ -876,6 +891,7 @@ impl KnownArguments {
                         is_final(name)
                             && value.is_some_and(|value| {
                                 is_certain(ctx, value, Some(name))
+                                    && is_library_value(ctx, value)
                             })
                     }
                     Known::TypeParameter => {
@@ -887,6 +903,7 @@ impl KnownArguments {
                     argument.ty = Known::Nothing;
                 }
             }
+            cbm_kotlin_redirect_calls(ctx, calls);
             Self {
                 registry: cbm_kotlin_constructor_view(ctx).registry,
                 arguments,
