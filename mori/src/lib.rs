@@ -1675,6 +1675,9 @@ mod closure_execute;
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_proxy.rs"]
+mod delta_proxy;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/delta_reads.rs"]
 mod delta_reads;
 #[cfg(feature = "native-engine-abi")]
