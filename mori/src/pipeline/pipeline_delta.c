@@ -33,7 +33,8 @@
 #include "sqlite3.h"
 #include "store/store.h"
 
-/* Positional bind indices for the snapshot re-link statement. */
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* For the C comparators below. */
 enum {
     DELTA_BIND_1 = 1,
     DELTA_BIND_2 = 2,
@@ -51,6 +52,7 @@ static sqlite3_destructor_type delta_sqlite_transient(void) {
     return dtor;
 }
 #define DELTA_SQLITE_TRANSIENT (delta_sqlite_transient())
+#endif
 
 int cbm_delta_stage_clone(const char *final_db_path, char **out_stage_path) {
     *out_stage_path = NULL;
@@ -586,6 +588,8 @@ int cbm_pipeline_test_delta_drop_edges_from_label_c(cbm_store_t *store, const ch
 }
 #endif
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_proxy.rs replaces, for comparison. */
 /* Every project node becomes a proxy. The first cut filtered by label and
  * the fail-closed patch immediately found the counterexamples (synthetic
  * Decorator nodes on django; Macro is six of the kernel's 8.5M nodes) — any
@@ -693,7 +697,8 @@ static char *delta_test_props(const char *props) {
     return out;
 }
 
-int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf) {
+int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *project,
+                                          cbm_gbuf_t *gbuf) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db) {
         return -1;
@@ -853,7 +858,10 @@ int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *g
     cbm_log_info("delta.preseed", "proxies", seeded_buf);
     return max_id;
 }
+#endif
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_patch.rs replaces, for comparison. */
 /* Patch visitor state: inserts everything above the id watermark. */
 typedef struct {
     sqlite3 *db;
@@ -1033,8 +1041,9 @@ static bool delta_relink_snapshot(sqlite3 *db, const char *project,
     return ok;
 }
 
-int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, int64_t max_db_id,
-                    const cbm_delta_saved_edge_t *snapshot, int snapshot_count) {
+int cbm_pipeline_test_delta_patch_c(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf,
+                                    int64_t max_db_id, const cbm_delta_saved_edge_t *snapshot,
+                                    int snapshot_count) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db) {
         return CBM_NOT_FOUND;
@@ -1100,8 +1109,13 @@ int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, i
     cbm_log_info("delta.patch", "nodes", nodes_buf, "edges", edges_buf, "remapped", remap_buf);
     return 0;
 }
+#endif
 
-int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_load.rs and delta_derived.rs replace, for
+ * comparison. */
+int cbm_pipeline_test_delta_load_files_c(cbm_store_t *store, const char *project,
+                                         cbm_gbuf_t *files) {
     sqlite3 *db = cbm_store_get_db(store);
     sqlite3_stmt *stmt = NULL;
     if (!db ||
@@ -1130,6 +1144,7 @@ int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *fi
     return rc == SQLITE_DONE ? 0 : CBM_NOT_FOUND;
 }
 
+/* Run one statement that binds `count` texts from ?1. */
 static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *texts, int count) {
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
@@ -1151,7 +1166,8 @@ static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *te
 
 /* The graph as the route, similarity and semantic passes read it, with the
  * stored node ids: every node, and the edges those passes follow. */
-int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf) {
+int cbm_pipeline_test_delta_load_related_c(cbm_store_t *store, const char *project,
+                                           cbm_gbuf_t *gbuf) {
     sqlite3 *db = cbm_store_get_db(store);
     sqlite3_stmt *stmt = NULL;
     if (!db || sqlite3_prepare_v2(db,
@@ -1264,8 +1280,8 @@ static bool delta_insert_vectors(sqlite3 *db, const char *project, const cbm_gbu
 }
 
 /* Store what the route pass made: Routes with a new id, and their edges. */
-int cbm_delta_write_routes(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf,
-                           int64_t first_new_id) {
+int cbm_pipeline_test_delta_write_routes_c(cbm_store_t *store, const char *project,
+                                           const cbm_gbuf_t *gbuf, int64_t first_new_id) {
     static const char *const types[] = {"HTTP_CALLS", "ASYNC_CALLS", "HANDLES",
                                         "INFRA_MAPS", "DATA_FLOWS",  NULL};
     sqlite3 *db = cbm_store_get_db(store);
@@ -1342,7 +1358,8 @@ static bool delta_write_decorator_tags(sqlite3 *db, const cbm_gbuf_t *gbuf) {
     return tags.ok;
 }
 
-int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf) {
+int cbm_pipeline_test_delta_write_related_c(cbm_store_t *store, const char *project,
+                                            const cbm_gbuf_t *gbuf) {
     static const char *const types[] = {"SIMILAR_TO", "SEMANTICALLY_RELATED", "OVERRIDE", NULL};
     sqlite3 *db = cbm_store_get_db(store);
     if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
@@ -1378,8 +1395,8 @@ int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_g
     return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
 }
 
-int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *path,
-                           bool *stored) {
+int cbm_pipeline_test_delta_file_defines_c(cbm_store_t *store, const char *project,
+                                           const char *path, bool *stored) {
     sqlite3 *db = cbm_store_get_db(store);
     sqlite3_stmt *stmt = NULL;
     /* Function, Method, and DEFINITION_LABELS of semantic_edges/docs.rs */
@@ -1402,9 +1419,9 @@ int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *
     return defines;
 }
 
-int cbm_delta_merge_doc_candidates(cbm_store_t *store, const char *project,
-                                   const char *const *paths, int path_count,
-                                   const cbm_doc_candidate_t *rows, int row_count) {
+int cbm_pipeline_test_delta_merge_candidates_c(cbm_store_t *store, const char *project,
+                                               const char *const *paths, int path_count,
+                                               const cbm_doc_candidate_t *rows, int row_count) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
         return CBM_NOT_FOUND;
@@ -1477,9 +1494,9 @@ static void delta_write_coupling(const cbm_gbuf_edge_t *edge, void *userdata) {
     ctx->failed = ctx->failed || sqlite3_step(ctx->stmt) != SQLITE_DONE;
 }
 
-/* Run one statement that binds `count` texts from ?1. */
-int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_t *files,
-                        const char *branch_name, const char *branch_qn, const char *branch_props) {
+int cbm_pipeline_test_delta_write_git_c(cbm_store_t *store, const char *project,
+                                        const cbm_gbuf_t *files, const char *branch_name,
+                                        const char *branch_qn, const char *branch_props) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
         return CBM_NOT_FOUND;
@@ -1532,3 +1549,4 @@ int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_
     }
     return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
 }
+#endif

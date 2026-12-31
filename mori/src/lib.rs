@@ -1700,6 +1700,30 @@ mod closure_execute;
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_derived.rs"]
+mod delta_derived;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_derived_ffi.rs"]
+mod delta_derived_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_load.rs"]
+mod delta_load;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_load_ffi.rs"]
+mod delta_load_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_patch.rs"]
+mod delta_patch;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_patch_ffi.rs"]
+mod delta_patch_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_proxy.rs"]
+mod delta_proxy;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_proxy_ffi.rs"]
+mod delta_proxy_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/delta_reads.rs"]
 mod delta_reads;
 #[cfg(feature = "native-engine-abi")]
