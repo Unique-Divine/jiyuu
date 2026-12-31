@@ -15345,6 +15345,100 @@ TEST(pipeline_delta_patch_matches_c) {
     PASS();
 }
 
+TEST(pipeline_delta_write_routes_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Function','a','shop.a','a.py','{}'),"
+        " (2,'shop','Function','b','shop.b','b.py','{}'),"
+        " (3,'shop','Route','/old','__route__GET__/old','','{\"method\":\"GET\"}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,3,'HANDLES','{\"handler\":\"a\"}'),"
+        " ('shop',2,3,'HANDLES','{\"source\":\"infra_match\"}'),"
+        " ('shop',2,3,'HTTP_CALLS','{}'),"
+        " ('shop',2,1,'DATA_FLOWS','{\"via\":\"/old\"}'),"
+        " ('shop',1,2,'CALLS','{}');";
+    static const struct {
+        const char *after_load;
+        int rc;
+    } cases[] = {
+        {"", 0},
+        /* The id of the new route is taken. */
+        {"INSERT INTO nodes(id,project,label,name,qualified_name) VALUES"
+         " (4,'shop','Class','T','shop.T');",
+         -1},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON edges WHEN NEW.type = 'DATA_FLOWS'"
+         " BEGIN SELECT RAISE(ABORT,'no'); END;",
+         -1},
+        {"DROP TABLE edges;", -1},
+        {"BEGIN;", -1},
+    };
+    static const char nodes_sql[] =
+        "SELECT group_concat(id||'|'||label||'|'||name||'|'||qualified_name||'|'||"
+        "COALESCE(file_path,'-')||'|'||COALESCE(start_line,'-')||'|'||COALESCE(end_line,'-')||'|'||"
+        "properties, char(10)) FROM (SELECT * FROM nodes ORDER BY id)";
+    static const char edges_sql[] =
+        "SELECT group_concat(source_id||'|'||type||'|'||target_id||'|'||properties, char(10))"
+        " FROM (SELECT * FROM edges ORDER BY source_id, target_id, type)";
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *nodes[2];
+        char *edges[2];
+        char *before[2] = {NULL, NULL};
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(gbuf);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_delta_load_related(store, "shop", gbuf), 0);
+            int64_t first_new_id = cbm_gbuf_next_id(gbuf);
+            ASSERT_EQ(first_new_id, 4);
+            int64_t route =
+                cbm_gbuf_upsert_node(gbuf, "Route", "/caf\xc3\xa9", "__route__GET__/caf\xc3\xa9",
+                                     "", 0, 0, "{\"method\":\"GET\"}");
+            (void)cbm_gbuf_insert_edge(gbuf, 1, route, "HANDLES", "{\"source\":\"infra_match\"}");
+            (void)cbm_gbuf_insert_edge(gbuf, 2, route, "DATA_FLOWS", "{\"via\":\"new\"}");
+            /* Not a kind that the route pass writes. */
+            (void)cbm_gbuf_insert_edge(gbuf, 2, 1, "USAGE", "{}");
+            ASSERT_EQ(cbm_store_exec(store, cases[c].after_load), CBM_STORE_OK);
+            if (side == 0) {
+                before[0] = delta_query_text(store, nodes_sql);
+                before[1] = delta_query_text(store, edges_sql);
+            }
+            rc[side] = side == 0 ? cbm_delta_write_routes(store, "shop", gbuf, first_new_id)
+                                 : cbm_pipeline_test_delta_write_routes_c(store, "shop", gbuf,
+                                                                          first_new_id);
+            nodes[side] = delta_query_text(store, nodes_sql);
+            edges[side] = delta_query_text(store, edges_sql);
+            cbm_gbuf_free(gbuf);
+            cbm_store_close(store);
+        }
+        bool same = strcmp(nodes[0], nodes[1]) == 0 && strcmp(edges[0], edges[1]) == 0;
+        if (!same) {
+            fprintf(stderr, "case %zu\nRust:\n%s\n%s\nC:\n%s\n%s\n", c, nodes[0], edges[0],
+                    nodes[1], edges[1]);
+        }
+        bool kept = strcmp(nodes[0], before[0]) == 0 && strcmp(edges[0], before[1]) == 0;
+        /* The derived edges are new, and the edges they came from stay. */
+        bool replaced = strstr(edges[0], "2|DATA_FLOWS|4|{\"via\":\"new\"}") &&
+                        !strstr(edges[0], "2|DATA_FLOWS|1|") && !strstr(edges[0], "2|HANDLES|3|") &&
+                        strstr(edges[0], "1|HANDLES|3|{\"handler\":\"a\"}") &&
+                        !strstr(edges[0], "USAGE");
+        for (int side = 0; side < 2; side++) {
+            free(nodes[side]);
+            free(edges[side]);
+            free(before[side]);
+        }
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(kept, cases[c].rc != 0);
+        ASSERT_EQ(replaced, cases[c].rc == 0);
+    }
+    PASS();
+}
+
 struct cbm_generation_dump {
     char calls[16];
     char fails;
@@ -43038,6 +43132,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_reads_match_c);
     RUN_TEST(pipeline_delta_preseed_matches_c);
     RUN_TEST(pipeline_delta_patch_matches_c);
+    RUN_TEST(pipeline_delta_write_routes_matches_c);
     RUN_TEST(pipeline_generation_dump_order_matches_c);
     RUN_TEST(pipeline_live_generation_check_matches_c);
     RUN_TEST(pipeline_staged_generation_open_matches_c);

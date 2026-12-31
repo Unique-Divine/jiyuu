@@ -37,22 +37,43 @@ unsafe fn optional<'a>(raw: *const c_char) -> Option<&'a [u8]> {
 }
 
 /// # Safety
+/// The row's strings are null or terminated, and outlive the result.
+pub(crate) unsafe fn node_view(node: &CNode) -> Node<'_> {
+    // SAFETY: the caller upholds it.
+    unsafe {
+        Node {
+            id: node.id,
+            label: optional(node.label),
+            name: optional(node.name),
+            qualified_name: optional(node.qualified_name),
+            file: optional(node.file_path),
+            lines: (node.start_line, node.end_line),
+            properties: optional(node.properties_json),
+        }
+    }
+}
+
+/// # Safety
+/// The row's strings are null or terminated, and outlive the result.
+pub(crate) unsafe fn edge_view(edge: &CEdge) -> Edge<'_> {
+    // SAFETY: the caller upholds it.
+    unsafe {
+        Edge {
+            ends: (edge.source_id, edge.target_id),
+            kind: optional(edge.kind),
+            properties: optional(edge.properties_json),
+        }
+    }
+}
+
+/// # Safety
 /// `node` is live, and `data` is a [`Visitor`] that nothing else borrows.
 unsafe extern "C" fn visit_node(node: *const CNode, data: *mut c_void) {
     // SAFETY: the caller upholds it, and the row's strings live as long as it.
     unsafe {
         let visitor = &mut *data.cast::<Visitor<'_>>();
         if visitor.result.is_ok() {
-            let node = &*node;
-            visitor.result = visitor.patch.node(&Node {
-                id: node.id,
-                label: optional(node.label),
-                name: optional(node.name),
-                qualified_name: optional(node.qualified_name),
-                file: optional(node.file_path),
-                lines: (node.start_line, node.end_line),
-                properties: optional(node.properties_json),
-            });
+            visitor.result = visitor.patch.node(&node_view(&*node));
         }
     }
 }
@@ -64,12 +85,7 @@ unsafe extern "C" fn visit_edge(edge: *const CEdge, data: *mut c_void) {
     unsafe {
         let visitor = &mut *data.cast::<Visitor<'_>>();
         if visitor.result.is_ok() {
-            let edge = &*edge;
-            visitor.result = visitor.patch.edge(&Edge {
-                ends: (edge.source_id, edge.target_id),
-                kind: optional(edge.kind),
-                properties: optional(edge.properties_json),
-            });
+            visitor.result = visitor.patch.edge(&edge_view(&*edge));
         }
     }
 }

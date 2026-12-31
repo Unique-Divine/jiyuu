@@ -2854,6 +2854,8 @@ int cbm_pipeline_test_delta_image_holds_any_c(cbm_store_t *store, const char *pr
                                               const char *const *paths, int path_count);
 int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *project,
                                           cbm_gbuf_t *gbuf);
+int cbm_pipeline_test_delta_write_routes_c(cbm_store_t *store, const char *project,
+                                           const cbm_gbuf_t *gbuf, int64_t first_new_id);
 int cbm_pipeline_test_delta_patch_c(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf,
                                     int64_t max_db_id, const cbm_delta_saved_edge_t *snapshot,
                                     int snapshot_count);

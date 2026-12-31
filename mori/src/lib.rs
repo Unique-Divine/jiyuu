@@ -1675,6 +1675,12 @@ mod closure_execute;
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_derived.rs"]
+mod delta_derived;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_derived_ffi.rs"]
+mod delta_derived_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/delta_patch.rs"]
 mod delta_patch;
 #[cfg(feature = "native-engine-abi")]
