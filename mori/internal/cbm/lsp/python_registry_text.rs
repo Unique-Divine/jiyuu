@@ -288,6 +288,11 @@ struct CrossDefinition {
     decorators: *const Name,
     _signature: Name,
     _alias: Name,
+    _extension_of: Name,
+    _private: bool,
+    _nested: bool,
+    _min_args: c_int,
+    _max_args: c_int,
 }
 
 type Registry = crate::native_type_registry::TypeRegistry;
