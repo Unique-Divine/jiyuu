@@ -88,11 +88,13 @@ impl LambdaTypes {
         }
     }
 
-    /// The types for a function that no file of the project shows. Only library
-    /// functions whose lambda has no receiver keep the outer one.
+    /// The types for a function that no file of the project shows. Library functions
+    /// whose lambda has no receiver keep the outer one. So do the builders of library
+    /// collections, because a call of a project's method there means the outer one.
     fn library(name: &CStr) -> Self {
         match name.to_bytes() {
-            b"run" | b"runCatching" | b"apply" | b"synchronized" | b"lazy"
+            b"buildList" | b"buildMap" | b"buildSet" | b"buildString"
+            | b"run" | b"runCatching" | b"apply" | b"synchronized" | b"lazy"
             | b"require" | b"check" | b"assert" | b"measureTime"
             | b"measureTimeMillis" | b"measureNanoTime" => Self::OUTER,
             b"let" | b"also" | b"repeat" | b"requireNotNull"

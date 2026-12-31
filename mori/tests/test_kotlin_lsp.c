@@ -981,6 +981,8 @@ TEST(ktlsp_lambda_builder_without_object) {
         {"fun run(p: Page) { p.row { plain { speak() } } }", "Row"},
         {"fun run(p: Page) { p.row { repeat(2) { speak() } } }", "Row"},
         {"fun run(p: Page) { p.row { run { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { buildList<Int> { speak() } } }", "Row"},
+        {"fun Row.run() = buildMap<Int, Int> { speak() }", "Row"},
         {"fun run(p: Page) { with(p) { row { speak() } } }", "Row"},
         {"fun run(p: Page) { p.apply { row { speak() } } }", "Row"},
         {"fun run(p: Page, c: Cell) { p.row { tee(c) { speak() } } }", NULL},
