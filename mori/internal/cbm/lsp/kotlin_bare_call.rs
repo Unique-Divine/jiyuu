@@ -9,7 +9,7 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
 use crate::kotlin_names::{
-    function_confidence, imports_other, resolve_function,
+    function_confidence, imports_other, is_class, resolve_function,
 };
 use crate::kotlin_trailing_lambda::{
     UNDECIDED, argument_count, around_library_builders,
@@ -21,7 +21,6 @@ use crate::native_scope::{
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
-    cbm_registry_lookup_type,
 };
 
 type Name = *const c_char;
@@ -273,7 +272,7 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         let constructor = kotlin_resolve_class_name(ctx, name);
         let is_constructor = !constructor.is_null()
             && !view.registry.is_null()
-            && !cbm_registry_lookup_type(view.registry, constructor).is_null();
+            && is_class(ctx, constructor);
         if !is_constructor
             && !view.enclosing_class.is_null()
             && (this_qn.is_null()
@@ -286,10 +285,7 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         }
 
         let class = kotlin_resolve_class_name(ctx, name);
-        if !class.is_null()
-            && !view.registry.is_null()
-            && !cbm_registry_lookup_type(view.registry, class).is_null()
-        {
+        if !class.is_null() && !view.registry.is_null() && is_class(ctx, class) {
             cbm_kotlin_emit_bare_call(
                 ctx,
                 site,
