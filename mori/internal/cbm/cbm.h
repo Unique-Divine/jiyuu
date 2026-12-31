@@ -296,6 +296,12 @@ typedef struct {
     /* Call matching: defaulted parameters, indexed in declaration order. */
     uint64_t param_default_mask;
     uint8_t selector_param_count;
+    /* Kotlin only: how other files can reach the declaration, and how many
+     * arguments a function takes. max_args is -1 with a `vararg`. */
+    bool is_private;
+    bool is_nested; /* not at the top level of the file */
+    int16_t min_args;
+    int16_t max_args;
     const char *call_selector;
     /* C# only: declared namespace of a TOP-LEVEL type, "" for the global
      * namespace (proven only by a clean parse), NULL for nested types, an
@@ -329,6 +335,13 @@ typedef struct {
      * for a defined type `type A B` (its method set is its own) and in every
      * other language. Tail field: zero-init stays valid. */
     const char *alias_target;
+    /* C# types only: the number of type parameters (`Box<T>` has 1), and whether
+     * the declaration is `partial`. They tell types with one full name apart. */
+    uint8_t type_param_count;
+    bool is_partial;
+    /* C# types with parents only: the `using` lines that the type sees, separated by
+     * '|'. "Alias=Target" is an alias, and a '+' marks a line inside a namespace. */
+    const char *usings;
 } CBMDefinition;
 
 /* extra_props key of a generated member, one the compiler writes and the
@@ -337,6 +350,12 @@ typedef struct {
  * such a definition by qualified name only, so no short-name guess can land on
  * it (pipeline.h cbm_def_props_generated). */
 #define CBM_PROP_GENERATED "generated"
+
+/* extra_props key of a Rust method whose type implements one generic trait
+ * several times in this file, as in `From<A>` and `From<B>`. The methods share
+ * a qualified name and thus a node, so a call to it may mean another one. The
+ * value is the trait as written. */
+#define CBM_PROP_SEVERAL_IMPLS "several_impls"
 
 /* Argument captured from a call expression */
 typedef struct {

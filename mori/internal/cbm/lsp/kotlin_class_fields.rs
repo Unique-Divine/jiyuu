@@ -19,9 +19,35 @@ unsafe extern "C" {
     fn cbm_type_is_unknown(ty: Type) -> bool;
 }
 
+const MAX_FIELDS: usize = 63;
+
 struct Field {
     name: *const c_char,
     ty: Type,
+    private: bool,
+}
+
+/// Parallel null-terminated lists, or two null pointers without a field.
+pub(crate) struct FieldList {
+    pub(crate) names: *mut *const c_char,
+    pub(crate) types: *mut Type,
+}
+
+unsafe fn is_private(
+    ctx: *mut KotlinContext,
+    declaration: BorrowedNode<'_>,
+) -> bool {
+    child_kind(declaration, c"modifiers").is_some_and(|modifiers| {
+        // SAFETY: The modifiers borrow the context's tree and source.
+        unsafe {
+            let text = cbm_kotlin_type_node_text(ctx, modifiers.as_raw());
+            !text.is_null()
+                && CStr::from_ptr(text)
+                    .to_bytes()
+                    .split(u8::is_ascii_whitespace)
+                    .any(|word| word == b"private")
+        }
+    })
 }
 
 // The context and arena are live. The parameter borrows their source tree.
@@ -57,7 +83,8 @@ unsafe fn constructor_field(
                 || cbm_type_unknown(),
                 |node| cbm_kotlin_parse_type_node(ctx, arena, node.as_raw()),
             );
-        Some(Field { name, ty })
+        let private = is_private(ctx, parameter);
+        Some(Field { name, ty, private })
     }
 }
 
@@ -98,7 +125,83 @@ unsafe fn body_field(
             }
             ty
         };
-        Some(Field { name, ty })
+        let private = is_private(ctx, property);
+        Some(Field { name, ty, private })
+    }
+}
+
+/// # Safety
+///
+/// The arena is live, and the fields' names and types belong to it.
+unsafe fn field_list<'a>(
+    arena: *mut Arena,
+    fields: impl Iterator<Item = &'a Field>,
+) -> FieldList {
+    let (mut names, mut types): (Vec<_>, Vec<_>) =
+        fields.map(|field| (field.name, field.ty)).unzip();
+    let mut list = FieldList {
+        names: ptr::null_mut(),
+        types: ptr::null_mut(),
+    };
+    if names.is_empty() {
+        return list;
+    }
+    names.push(ptr::null());
+    types.push(ptr::null());
+    let name_bytes = mem::size_of_val(names.as_slice());
+    let type_bytes = mem::size_of_val(types.as_slice());
+    // SAFETY: Both arrays include initialized terminators. The caller receives
+    // them only after both allocations succeed.
+    unsafe {
+        let name_list =
+            cbm_arena_alloc(arena, name_bytes).cast::<*const c_char>();
+        let type_list = cbm_arena_alloc(arena, type_bytes).cast::<Type>();
+        if name_list.is_null() || type_list.is_null() {
+            return list;
+        }
+        ptr::copy_nonoverlapping(names.as_ptr(), name_list, names.len());
+        ptr::copy_nonoverlapping(types.as_ptr(), type_list, types.len());
+        cbm_ffi_mark_written(name_list.cast(), name_bytes);
+        cbm_ffi_mark_written(type_list.cast(), type_bytes);
+        list.names = name_list;
+        list.types = type_list;
+        list
+    }
+}
+
+/// All fields of a class, and those that a subclass can see.
+///
+/// # Safety
+///
+/// The caller lends a live context and arena. The declaration belongs to the
+/// context's tree.
+pub(crate) unsafe fn class_fields(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    declaration: BorrowedNode<'_>,
+) -> (FieldList, FieldList) {
+    let parameters =
+        child_kind(declaration, c"primary_constructor").map(|node| {
+            first_descendant(node, c"class_parameters", 3).unwrap_or(node)
+        });
+    let body = child_kind(declaration, c"class_body");
+    // SAFETY: Both walks borrow the same tree and live context.
+    unsafe {
+        let fields: Vec<_> = parameters
+            .into_iter()
+            .flat_map(BorrowedNode::named_children)
+            .filter_map(|node| constructor_field(ctx, arena, node))
+            .chain(
+                body.into_iter()
+                    .flat_map(BorrowedNode::named_children)
+                    .filter_map(|node| body_field(ctx, arena, node)),
+            )
+            .take(MAX_FIELDS)
+            .collect();
+        (
+            field_list(arena, fields.iter()),
+            field_list(arena, fields.iter().filter(|field| !field.private)),
+        )
     }
 }
 
@@ -107,7 +210,7 @@ unsafe fn body_field(
 /// The caller lends a live context and arena. A non-null declaration belongs
 /// to the context's tree. Both lists are null-terminated and arena-owned.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_kotlin_class_fields(
+unsafe extern "C" fn cbm_kotlin_class_fields(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     declaration: &RawNode,
@@ -118,50 +221,10 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_class_fields(
         return ptr::null_mut();
     }
     // SAFETY: The declaration borrows the live context's tree.
-    let declaration = unsafe { BorrowedNode::from_root(declaration) };
-    let parameters =
-        child_kind(declaration, c"primary_constructor").map(|node| {
-            first_descendant(node, c"class_parameters", 3).unwrap_or(node)
-        });
-    let body = child_kind(declaration, c"class_body");
-    // SAFETY: Both walks borrow the same tree and live context.
-    let fields = parameters
-        .into_iter()
-        .flat_map(BorrowedNode::named_children)
-        .filter_map(|node| unsafe { constructor_field(ctx, arena, node) })
-        .chain(
-            body.into_iter()
-                .flat_map(BorrowedNode::named_children)
-                .filter_map(|node| unsafe { body_field(ctx, arena, node) }),
-        );
-    let mut names = [ptr::null(); 64];
-    let mut types = [ptr::null(); 64];
-    let mut count = 0;
-    for (index, field) in fields.take(names.len() - 1).enumerate() {
-        names[index] = field.name;
-        types[index] = field.ty;
-        count = index + 1;
-    }
-    if count == 0 {
-        return ptr::null_mut();
-    }
-    let entries = count + 1;
-    let name_bytes = entries * mem::size_of::<*const c_char>();
-    let type_bytes = entries * mem::size_of::<Type>();
-    // SAFETY: Both arrays include initialized terminators. C receives them
-    // only after both allocations succeed.
     unsafe {
-        let name_list =
-            cbm_arena_alloc(arena, name_bytes).cast::<*const c_char>();
-        let type_list = cbm_arena_alloc(arena, type_bytes).cast::<Type>();
-        if name_list.is_null() || type_list.is_null() {
-            return ptr::null_mut();
-        }
-        ptr::copy_nonoverlapping(names.as_ptr(), name_list, entries);
-        ptr::copy_nonoverlapping(types.as_ptr(), type_list, entries);
-        cbm_ffi_mark_written(name_list.cast(), name_bytes);
-        cbm_ffi_mark_written(type_list.cast(), type_bytes);
-        *field_types = type_list;
-        name_list
+        let declaration = BorrowedNode::from_root(declaration);
+        let (fields, _) = class_fields(ctx, arena, declaration);
+        *field_types = fields.types;
+        fields.names
     }
 }

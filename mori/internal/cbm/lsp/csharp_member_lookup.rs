@@ -5,11 +5,11 @@ use std::ptr;
 
 use crate::csharp_type_names::{
     CSharpContext, Name, TypeCandidate, cbm_cs_name_view,
-    cbm_cs_resolve_type_name, name, visit_short_types,
+    cbm_cs_resolve_type_name, cbm_cs_type_candidate, name, visit_short_types,
 };
 use crate::go_eval::native::{TYPE_FUNC, TYPE_NAMED, TYPE_TEMPLATE, Type};
 use crate::native_type_registry::{
-    RegisteredFunc, RegisteredType, TypeRegistry, cbm_registry_lookup_method,
+    RegisteredFunc, TypeRegistry, cbm_registry_lookup_method,
     cbm_registry_lookup_type,
 };
 
@@ -28,10 +28,6 @@ struct ExtensionCandidate {
 }
 
 unsafe extern "C" {
-    fn cbm_cs_type_candidate(
-        row: *const RegisteredType,
-        index: c_int,
-    ) -> TypeCandidate;
     pub(crate) fn cbm_cs_method_qn(row: Method) -> Name;
     fn cbm_cs_visit_extension_candidates(
         registry: *const TypeRegistry,
@@ -51,6 +47,165 @@ unsafe fn parents<'a>(mut next: *const Name) -> impl Iterator<Item = &'a CStr> {
             Some(parent)
         }
     })
+}
+
+/// How another type with the same full name relates to the receiver's type.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Relation {
+    /// The same type.
+    Part,
+    /// A type with another number of type parameters.
+    Namesake,
+    /// The type of another project.
+    Copy,
+}
+
+impl Relation {
+    fn between(owner: &TypeCandidate, other: &TypeCandidate) -> Self {
+        if owner.type_param_count != other.type_param_count {
+            Self::Namesake
+        } else if owner.is_same_type(other) {
+            Self::Part
+        } else {
+            Self::Copy
+        }
+    }
+}
+
+/// A type and the others with its full name.
+struct Family {
+    owner: TypeCandidate,
+    /// In the order of `Relation` and then of their names. The registry's order
+    /// is that in which the file system lists the files.
+    others: [Option<TypeCandidate>; WALK_LIMIT],
+}
+
+impl Family {
+    /// The registry lends the rows for as long as the family is in use.
+    unsafe fn of(registry: *const TypeRegistry, owner: TypeCandidate) -> Self {
+        let mut others = [None; WALK_LIMIT];
+        let mut count = 0;
+        // SAFETY: The registry owns all names of its rows.
+        unsafe {
+            if let Some(namespace) =
+                name(owner.namespace).filter(|ns| !ns.is_empty())
+                && let Some(short) = name(owner.short)
+            {
+                let key = |other: &TypeCandidate| {
+                    (Relation::between(&owner, other), name(other.qualified))
+                };
+                visit_short_types(registry, short, |candidate| {
+                    if name(candidate.short) == Some(short)
+                        && name(candidate.namespace) == Some(namespace)
+                        && name(candidate.qualified).is_some()
+                        && name(candidate.qualified) != name(owner.qualified)
+                    {
+                        let at = others[..count].partition_point(|other| {
+                            other.as_ref().map(key) < Some(key(&candidate))
+                        });
+                        if at < WALK_LIMIT {
+                            count = WALK_LIMIT.min(count + 1);
+                            others[at..count].rotate_right(1);
+                            others[at] = Some(candidate);
+                        }
+                    }
+                    true
+                });
+            }
+        }
+        Self { owner, others }
+    }
+
+    fn related(
+        &self,
+        relation: Relation,
+    ) -> impl Iterator<Item = TypeCandidate> + Clone + '_ {
+        self.others.iter().flatten().copied().filter(move |other| {
+            Relation::between(&self.owner, other) == relation
+        })
+    }
+
+    fn parts(&self) -> impl Iterator<Item = TypeCandidate> + Clone + '_ {
+        std::iter::once(self.owner).chain(self.related(Relation::Part))
+    }
+}
+
+/// Look for a method in the types themselves and then in their parents.
+unsafe fn search(
+    registry: *const TypeRegistry,
+    types: impl Iterator<Item = TypeCandidate> + Clone,
+    method: &CStr,
+) -> Method {
+    // SAFETY: The registry lends the types and their parents.
+    unsafe {
+        for declaration in types.clone() {
+            let result = cbm_registry_lookup_method(
+                registry,
+                declaration.qualified,
+                method.as_ptr(),
+            );
+            if !result.is_null() {
+                return result;
+            }
+        }
+
+        // The frontier is LIFO, so parents go in backwards. C# lists the base
+        // class first, and its methods come before those of the interfaces.
+        let mut frontier = [c""; WALK_LIMIT];
+        let mut pending = 0;
+        for declaration in types {
+            for parent in parents(declaration.parents).take(WALK_LIMIT - pending)
+            {
+                frontier[pending] = parent;
+                pending += 1;
+            }
+        }
+        frontier[..pending].reverse();
+        let mut visited = [c""; WALK_LIMIT];
+        let mut count = 0;
+        while pending > 0 && count < WALK_LIMIT {
+            pending -= 1;
+            let parent = frontier[pending];
+            if visited[..count].contains(&parent) {
+                continue;
+            }
+            visited[count] = parent;
+            count += 1;
+            let declaration =
+                cbm_registry_lookup_type(registry, parent.as_ptr());
+            if declaration.is_null() {
+                let result = cbm_registry_lookup_method(
+                    registry,
+                    parent.as_ptr(),
+                    method.as_ptr(),
+                );
+                if !result.is_null() {
+                    return result;
+                }
+                continue;
+            }
+            // A parent can be `partial` too, with parts in several files.
+            let family =
+                Family::of(registry, cbm_cs_type_candidate(declaration, -1));
+            let first = pending;
+            for part in family.parts() {
+                let result = cbm_registry_lookup_method(
+                    registry,
+                    part.qualified,
+                    method.as_ptr(),
+                );
+                if !result.is_null() {
+                    return result;
+                }
+                for parent in parents(part.parents).take(WALK_LIMIT - pending) {
+                    frontier[pending] = parent;
+                    pending += 1;
+                }
+            }
+            frontier[first..pending].reverse();
+        }
+        ptr::null()
+    }
 }
 
 unsafe fn lookup(
@@ -73,78 +228,27 @@ unsafe fn lookup(
             return ptr::null();
         }
         let owner = cbm_cs_type_candidate(owner, -1);
-
-        let mut twins = [None; WALK_LIMIT];
-        let mut twin_count = 0;
-        if let Some(namespace) =
-            name(owner.namespace).filter(|ns| !ns.is_empty())
-            && let Some(short) = name(owner.short)
-        {
-            visit_short_types(registry, short, |candidate| {
-                if name(candidate.short) == Some(short)
-                    && name(candidate.namespace) == Some(namespace)
-                    && name(candidate.qualified).is_some()
-                    && name(candidate.qualified) != name(owner.qualified)
-                {
-                    twins[twin_count] = Some(candidate);
-                    twin_count += 1;
-                }
-                twin_count < WALK_LIMIT
+        let family = Family::of(registry, owner);
+        let parts = family.parts();
+        // `Box<T> : Box` has only the bare name of its base. A constructor,
+        // which has the name of the type, is not inherited.
+        let extends_namesake = Some(method) != name(owner.short)
+            && parts.clone().any(|part| {
+                parents(part.parents).any(|parent| {
+                    Some(parent) == name(owner.short)
+                        || Some(parent) == name(part.qualified)
+                })
             });
+        let namesakes = family
+            .related(Relation::Namesake)
+            .filter(|_| extends_namesake);
+        let result = search(registry, parts.chain(namesakes), method);
+        if !result.is_null() {
+            return result;
         }
-        for twin in twins[..twin_count].iter().flatten() {
-            let result = cbm_registry_lookup_method(
-                registry,
-                twin.qualified,
-                method.as_ptr(),
-            );
-            if !result.is_null() {
-                return result;
-            }
-        }
-
-        // The native frontier is LIFO. A later parent or a twin's parent
-        // can win over the first parent on the original type.
-        let mut frontier = [c""; WALK_LIMIT];
-        let mut pending = 0;
-        for declaration in
-            std::iter::once(owner).chain(twins.into_iter().flatten())
-        {
-            for parent in parents(declaration.parents).take(WALK_LIMIT - pending)
-            {
-                frontier[pending] = parent;
-                pending += 1;
-            }
-        }
-        let mut visited = [c""; WALK_LIMIT];
-        let mut count = 0;
-        while pending > 0 && count < WALK_LIMIT {
-            pending -= 1;
-            let parent = frontier[pending];
-            if visited[..count].contains(&parent) {
-                continue;
-            }
-            visited[count] = parent;
-            count += 1;
-            let result = cbm_registry_lookup_method(
-                registry,
-                parent.as_ptr(),
-                method.as_ptr(),
-            );
-            if !result.is_null() {
-                return result;
-            }
-            let declaration =
-                cbm_registry_lookup_type(registry, parent.as_ptr());
-            if !declaration.is_null() {
-                let declaration = cbm_cs_type_candidate(declaration, -1);
-                for parent in
-                    parents(declaration.parents).take(WALK_LIMIT - pending)
-                {
-                    frontier[pending] = parent;
-                    pending += 1;
-                }
-            }
+        let result = search(registry, family.related(Relation::Copy), method);
+        if !result.is_null() {
+            return result;
         }
 
         if receiver != c"System.Object" {

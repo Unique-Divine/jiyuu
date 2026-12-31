@@ -35,8 +35,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_method_dsl_receiver(
         return ptr::null_mut();
     };
     for parameter in parameters
-        .named_children()
-        .filter(|node| node.kind() == c"parameter")
+        .indexed_children()
+        .filter(|node| node.is_named() && node.kind() == c"parameter")
     {
         let receiver = parameter
             .field(c"type")
@@ -44,7 +44,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_method_dsl_receiver(
             .or_else(|| child_kind(parameter, c"function_type"))
             .and_then(|ty| first_descendant(ty, c"function_type", 3))
             .and_then(|ty| {
-                ty.named_children().find(|node| node.kind() == c"user_type")
+                ty.indexed_children()
+                    .find(|node| node.is_named() && node.kind() == c"user_type")
             });
         let Some(receiver) = receiver else {
             continue;

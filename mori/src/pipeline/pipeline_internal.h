@@ -2309,6 +2309,8 @@ typedef struct {
 } cbm_delta_saved_edge_t;
 
 int cbm_delta_stage_clone(const char *final_db_path, char **out_stage_path);
+/* src/pipeline/delta_rows_ffi.rs. The caller returns a snapshot with its count
+ * to cbm_delta_free_snapshot. */
 int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const char *const *paths,
                                int path_count, cbm_delta_saved_edge_t **out, int *out_count);
 void cbm_delta_free_snapshot(cbm_delta_saved_edge_t *items, int count);
@@ -2670,6 +2672,22 @@ typedef struct {
 int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
                              const cbm_final_manifest_gate_ops_t *ops);
 
+/* One dump of a finished full build. A status of 0 lets the next step run. */
+typedef struct cbm_generation_dump cbm_generation_dump_t;
+typedef struct {
+    int (*prepare)(cbm_generation_dump_t *);
+    int (*manifest)(cbm_generation_dump_t *);
+    void (*coverage)(cbm_generation_dump_t *);
+    void (*count)(cbm_generation_dump_t *);
+    int (*publish)(cbm_generation_dump_t *);
+    void (*report)(cbm_generation_dump_t *);
+    void (*report_capped)(cbm_generation_dump_t *);
+    void (*release)(cbm_generation_dump_t *);
+} cbm_generation_dump_ops_t;
+
+int cbm_rust_generation_dump(cbm_generation_dump_t *dump, const cbm_generation_dump_ops_t *ops,
+                             int ignored_stored, int ignored_total);
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef int (*cbm_closure_variant_test_query_fn)(void *, const char *const *, int,
                                                  const char *const **, int *);
@@ -2796,25 +2814,16 @@ void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_
  * binds RED if that ordering regresses. */
 void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_hook_fn hook,
                                                             void *userdata);
-/* The C routing code that src/pipeline/existing_generation.rs replaces. */
-bool cbm_pipeline_test_live_generation_current_c(cbm_live_generation_t *live,
-                                                 const cbm_live_generation_ops_t *ops);
-bool cbm_pipeline_test_staged_generation_open_c(cbm_staged_generation_t *stage,
-                                                const cbm_staged_open_ops_t *ops,
-                                                bool final_existed);
-/* The C stage writing code that src/pipeline/stage_publish.rs replaces. */
-int cbm_pipeline_test_stage_write_fts_c(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *ops,
-                                        bool full_build);
-bool cbm_pipeline_test_stage_write_doc_links_c(cbm_stage_write_t *run,
-                                               const cbm_doc_link_row_t *doc_rows, int n,
-                                               bool layer_failed,
-                                               cbm_stage_doc_links_replace_fn replace);
-int cbm_pipeline_test_stage_publish_c(cbm_stage_write_t *run, const cbm_stage_publish_ops_t *ops,
-                                      bool ok);
-bool cbm_pipeline_test_replacement_prepare_c(const char *path, cbm_replacement_prepare_t *prepared,
-                                             bool quarantine_invalid);
-bool cbm_pipeline_test_replacement_rollback_c(const char *path,
-                                              cbm_replacement_prepare_t *prepared);
+int cbm_pipeline_test_delta_snapshot_inbound_c(cbm_store_t *store, const char *project,
+                                               const char *const *paths, int path_count,
+                                               cbm_delta_saved_edge_t **out, int *out_count);
+void cbm_pipeline_test_delta_free_snapshot_c(cbm_delta_saved_edge_t *items, int count);
+int cbm_pipeline_test_delta_purge_c(cbm_store_t *store, const char *project,
+                                    const char *const *paths, int path_count);
+int cbm_pipeline_test_delta_drop_edgeless_c(cbm_store_t *store, const char *project,
+                                            const char *label);
+int cbm_pipeline_test_delta_drop_unreferenced_c(cbm_store_t *store, const char *project,
+                                                const char *label, const char *const *edge_types);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 

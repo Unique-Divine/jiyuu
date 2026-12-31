@@ -1592,8 +1592,9 @@ TEST(cslsp_member_candidate_order) {
         "}\n";
     static const CSExpectedCall expected[] = {
         {"other.first.Worker.Hit", "cs_method_inherited", 0.95f, "value.Hit()"},
-        {"other.parents.TwinBase.FromBase", "cs_method_inherited", 0.95f, "value.FromBase()"},
-        {"other.parents.Contract.FromInterface", "cs_method_inherited", 0.95f,
+        /* The own parent comes before the parent of another copy. */
+        {"other.parents.OwnBase.FromBase", "cs_method_inherited", 0.95f, "value.FromBase()"},
+        {"other.parents.OwnBase.FromInterface", "cs_method_inherited", 0.95f,
          "value.FromInterface()"},
         {"unimported.Early.Extend", "cs_extension_method", 0.90f, "value.Extend()"},
         {"System.Object.ToString", "cs_method_inherited", 0.95f, "value.ToString()"},
@@ -1656,18 +1657,20 @@ TEST(cslsp_member_candidate_order) {
          .receiver_type = "App.ToolsA"},
         {.qualified_name = "App.ToolsB.Ambiguous", .short_name = "Ambiguous",
          .receiver_type = "App.ToolsB"},
+        /* The using-static conflict must also stop the namespace and free-function lookups. */
+        {.qualified_name = "App.Ambiguous", .short_name = "Ambiguous"},
     };
     for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++)
         cbm_registry_add_func(&registry, funcs[i]);
 
     for (int indexed = 0; indexed < 2; indexed++) {
+        if (indexed)
+            cbm_registry_finalize(&registry);
         CBMResolvedCallArray out = {0};
         CSLSPContext ctx;
         cs_lsp_init(&ctx, &arena, source, sizeof(source) - 1, &registry, "test.main", &out);
         cs_lsp_process_file(&ctx, ts_tree_root_node(tree));
         ASSERT_EQ(0, cs_assert_calls(&out, source, expected, sizeof(expected) / sizeof(expected[0])));
-        cbm_registry_finalize(&registry);
-        cbm_registry_build_type_short_index(&registry);
     }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
@@ -1681,12 +1684,15 @@ TEST(cslsp_generic_and_nullable_occurrences) {
         "using System.Threading.Tasks;\n"
         "class Item { public string Tag() { return \"x\"; } }\n"
         "class Caller {\n"
-        "    async Task Run(List<Item?> items, Task<Item> pending, Item? maybe) {\n"
+        "    async Task Run(List<Item?> items, Task<Item> pending, Item? maybe,\n"
+        "                   Nullable<Item> wrapped, Dictionary<string, Item> table) {\n"
         "        foreach (var entry in items) { entry.Tag(); }\n"
         "        var item = await pending;\n"
         "        item.Tag();\n"
         "        maybe.Tag();\n"
         "        items[0].Tag();\n"
+        "        wrapped.Tag();\n"
+        "        table[\"key\"].Tag();\n"
         "    }\n"
         "}\n";
     static const CSExpectedCall expected[] = {
@@ -1694,6 +1700,8 @@ TEST(cslsp_generic_and_nullable_occurrences) {
         {"test.main.Item.Tag", "cs_method_typed", 0.95f, "item.Tag()"},
         {"test.main.Item.Tag", "cs_method_typed", 0.95f, "maybe.Tag()"},
         {"test.main.Item.Tag", "cs_method_typed", 0.95f, "items[0].Tag()"},
+        {"test.main.Item.Tag", "cs_method_typed", 0.95f, "wrapped.Tag()"},
+        {"test.main.Item.Tag", "cs_method_typed", 0.95f, "table[\"key\"].Tag()"},
     };
     const int count = sizeof(expected) / sizeof(expected[0]);
     CBMFileResult *local = extract_cs(source);
@@ -1731,6 +1739,7 @@ TEST(cslsp_generic_receiver_substitution) {
         "        box.Content.Tag();\n"
         "        box.Get().Tag();\n"
         "        missing.Get().Tag();\n"
+        "        box.Absent().Tag();\n"
         "    }\n"
         "}\n";
     static const CSExpectedCall expected[] = {
@@ -1739,6 +1748,7 @@ TEST(cslsp_generic_receiver_substitution) {
         {"test.main.Box.Get", "cs_method_typed", 0.95f, "box.Get()"},
         {"Missing.Tag", "cs_method_typed_unindexed", 0.55f, "missing.Get().Tag()"},
         {"test.main.Box.Get", "cs_method_typed", 0.95f, "missing.Get()"},
+        {"test.main.Box.Absent", "cs_method_typed_unindexed", 0.55f, "box.Absent()"},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -1989,14 +1999,17 @@ TEST(cslsp_file_body_order) {
 
 TEST(cslsp_cross_registry_definition_order) {
     static const char source[] =
-        "class Caller { void Run(Reader reader) { reader.Make().Peek(); } }\n";
+        "class Caller { void Run(Reader reader, Target target) { "
+        "reader.Make().Peek(); target.Peek(); } }\n";
     static const CSExpectedCall expected_shared[] = {
         {"lib.Provider.Target.Peek", "cs_method_typed", 0.95f, "reader.Make().Peek()"},
         {"lib.Provider.Reader.Make", "cs_method_typed", 0.95f, "reader.Make()"},
+        {"lib.Provider.Target.Peek", "cs_method_typed", 0.95f, "target.Peek()"},
     };
     static const CSExpectedCall expected_per_file[] = {
         {"Target.Peek", "cs_method_typed_unindexed", 0.55f, "reader.Make().Peek()"},
         {"lib.Provider.Reader.Make", "cs_method_typed", 0.95f, "reader.Make()"},
+        {"lib.Provider.Target.Peek", "cs_method_typed", 0.95f, "target.Peek()"},
     };
     const char *signature[] = {" : int? ", NULL, "Target"};
     CBMLSPDef defs[] = {
@@ -2071,8 +2084,73 @@ TEST(cslsp_cross_registry_definition_order) {
                                       NULL, 0, NULL, &shared_calls);
     cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs, def_count, NULL, 0,
                         NULL, &per_file_calls);
-    ASSERT_EQ(0, cs_assert_calls(&shared_calls, source, expected_shared, 2));
-    ASSERT_EQ(0, cs_assert_calls(&per_file_calls, source, expected_per_file, 2));
+    ASSERT_EQ(0, cs_assert_calls(&shared_calls, source, expected_shared, 3));
+    ASSERT_EQ(0, cs_assert_calls(&per_file_calls, source, expected_per_file, 3));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+/* A stored definition holds its parents as written. The registry replaces each by the
+ * declaration that the type's namespace and its file's usings lead to. */
+TEST(cslsp_cross_registry_parents) {
+#define CS_TYPE(QN, NAME, MODULE, NS, ...) \
+    {.qualified_name = QN,                 \
+     .short_name = NAME,                   \
+     .label = "Class",                     \
+     .def_module_qn = MODULE,              \
+     .namespace_name = NS,                 \
+     .lang = CBM_LANG_CSHARP,              \
+     __VA_ARGS__}
+    CBMLSPDef defs[] = {
+        CS_TYPE("p.a.Base.Base", "Base", "p.a.Base", "K", .is_partial = false),
+        CS_TYPE("p.b.Far.Far", "Far", "p.b.Far", "Lib.Deep", .is_partial = false),
+        CS_TYPE("p.c.Two.Pair", "Pair", "p.c.Two", "K", .is_partial = false),
+        CS_TYPE("p.c.Two2.Pair", "Pair", "p.c.Two2", "K", .type_param_count = 1),
+        CS_TYPE("p.x.Same.Same", "Same", "p.x.Same", "K", .is_partial = false),
+        CS_TYPE("p.y.Same.Same", "Same", "p.y.Same", "K", .is_partial = false),
+        CS_TYPE("p.n.Nest.Item", "Item", "p.n.Nest", "K", .is_partial = false),
+        /* Extraction gives a nested type no namespace, and its parents stay as written. */
+        CS_TYPE("p.n.Nest.Outer.Item", "Item", "p.n.Nest", NULL, .is_partial = false),
+        /* From here on: types with parents. */
+        CS_TYPE("p.a.Child.Child", "Child", "p.a.Child", "K", .embedded_types = "Base|IOutside"),
+        CS_TYPE("p.a.Inner.Inner", "Inner", "p.a.Inner", "K.Sub", .embedded_types = "Base"),
+        CS_TYPE("p.a.Uses.Uses", "Uses", "p.a.Uses", "Other", .embedded_types = "Far",
+                .usings = "System.Text|Lib.Deep"),
+        CS_TYPE("p.a.Alias.Alias", "Alias", "p.a.Alias", "Other", .embedded_types = "Short",
+                .usings = "System.Text|Short=Lib.Deep.Far"),
+        CS_TYPE("p.a.Blind.Blind", "Blind", "p.a.Blind", "Other", .embedded_types = "Far"),
+        CS_TYPE("p.a.Either.Either", "Either", "p.a.Either", "K", .embedded_types = "Pair"),
+        CS_TYPE("p.a.Copies.Copies", "Copies", "p.a.Copies", "K", .embedded_types = "Same"),
+        CS_TYPE("p.n.Nest.Outer.Use", "Use", "p.n.Nest", NULL, .embedded_types = "Item"),
+        CS_TYPE("p.a.Damaged.Damaged", "Damaged", "p.a.Damaged", NULL, .embedded_types = "Base"),
+    };
+#undef CS_TYPE
+    static const struct {
+        const char *type;
+        const char *parents[2];
+    } expected[] = {
+        {"p.a.Child.Child", {"p.a.Base.Base", "IOutside"}},
+        {"p.a.Inner.Inner", {"p.a.Base.Base"}},
+        {"p.a.Uses.Uses", {"p.b.Far.Far"}},
+        {"p.a.Alias.Alias", {"p.b.Far.Far"}},
+        {"p.a.Blind.Blind", {"Far"}},
+        {"p.a.Either.Either", {"Pair"}},
+        {"p.a.Copies.Copies", {"Same"}},
+        {"p.n.Nest.Outer.Use", {"Item"}},
+        {"p.a.Damaged.Damaged", {"Base"}},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *shared =
+        cbm_cs_build_cross_registry(&arena, defs, sizeof(defs) / sizeof(defs[0]));
+    ASSERT_NOT_NULL(shared);
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        const CBMRegisteredType *type = cbm_registry_lookup_type(shared, expected[i].type);
+        ASSERT_NOT_NULL(type);
+        ASSERT_NOT_NULL(type->embedded_types);
+        ASSERT_STR_EQ(expected[i].parents[0], type->embedded_types[0]);
+        ASSERT_STR_EQ(expected[i].parents[1], type->embedded_types[1]);
+    }
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -2085,6 +2163,7 @@ TEST(cslsp_ast_field_and_return_refinement) {
         "    public Leaf other;\n"
         "    public Leaf Make(int n) => Child;\n"
         "    public string Make(string label) => label;\n"
+        "    public Leaf this[int i] => Child;\n"
         "}\n"
         "class Caller {\n"
         "    void Run(Device d) {\n"
@@ -2125,12 +2204,16 @@ TEST(cslsp_ast_field_and_return_refinement) {
     cbm_registry_add_func(&registry, method);
     method.signature = cbm_type_func(&arena, NULL, second_params, original_return);
     cbm_registry_add_func(&registry, method);
+    method.qualified_name = "test.main.Device.this[]";
+    method.short_name = "this[]";
+    method.signature = cbm_type_func(&arena, NULL, first_params, original_return);
+    cbm_registry_add_func(&registry, method);
     CSLSPContext ctx;
     cs_lsp_init(&ctx, &arena, source, sizeof(source) - 1, &registry, "test.main", NULL);
     cbm_cs_refine_ast_return_types(&ctx, &registry, ts_tree_root_node(tree));
-    ASSERT_EQ(2, registry.func_count);
-    const char *const expected_params[] = {"System.Int32", "System.String"};
-    const char *const expected_returns[] = {"System.String", "System.Boolean"};
+    ASSERT_EQ(3, registry.func_count);
+    const char *const expected_params[] = {"System.Int32", "System.String", "System.Int32"};
+    const char *const expected_returns[] = {"System.String", "System.Boolean", "Leaf"};
     for (int i = 0; i < registry.func_count; i++) {
         const CBMRegisteredFunc *func = &registry.funcs[i];
         ASSERT_EQ(1, func->min_params);
@@ -2155,6 +2238,215 @@ TEST(cslsp_ast_field_and_return_refinement) {
     PASS();
 }
 
+/* Resolve `source` through both cross-file builders and compare every row. */
+static int cs_assert_cross_calls(const char *source, CBMLSPDef *defs, int def_count,
+                                 const CSExpectedCall *expected, int count) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, defs, def_count);
+    ASSERT_NOT_NULL(shared);
+    const int source_len = (int)strlen(source);
+    CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, source_len, "test.main", shared, NULL, 0,
+                                       NULL, &shared_calls);
+    cbm_run_cs_lsp_cross(&arena, source, source_len, "test.main", defs, def_count, NULL, 0, NULL,
+                         &per_file_calls);
+    ASSERT_EQ(0, cs_assert_calls(&shared_calls, source, expected, count));
+    ASSERT_EQ(0, cs_assert_calls(&per_file_calls, source, expected, count));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+/* A using after `namespace Client;` belongs to that namespace, so it wins over
+ * the global type and the compilation-unit using. */
+TEST(cslsp_file_scoped_import_precedence) {
+    static const char source[] =
+        "using Default;\n"
+        "namespace Client;\n"
+        "using Preferred;\n"
+        "class Caller { void Run(Choice choice) { choice.Hit(); } }\n";
+    static const CSExpectedCall expected[] = {
+        {"other.preferred.Choice.Hit", "cs_method_typed", 0.95f, "choice.Hit()"},
+    };
+    CBMLSPDef defs[] = {
+        {.qualified_name = "other.default.Choice", .short_name = "Choice", .label = "Class",
+         .def_module_qn = "other.default", .namespace_name = "Default", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "other.global.Choice", .short_name = "Choice", .label = "Class",
+         .def_module_qn = "other.global", .namespace_name = "", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "other.preferred.Choice", .short_name = "Choice", .label = "Class",
+         .def_module_qn = "other.preferred", .namespace_name = "Preferred", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "other.preferred.Choice.Hit", .short_name = "Hit", .label = "Method",
+         .receiver_type = "other.preferred.Choice", .lang = CBM_LANG_CSHARP},
+    };
+    ASSERT_EQ(0, cs_assert_cross_calls(source, defs, sizeof(defs) / sizeof(defs[0]), expected, 1));
+    PASS();
+}
+
+/* Equal module prefixes keep the first row, and a namespace function wins over
+ * a free function that shares a longer prefix with the calling module. */
+TEST(cslsp_free_function_selection) {
+    static const char source[] =
+        "namespace App {\n"
+        "    class Caller { void Run() { Rank(); Place(); } }\n"
+        "}\n";
+    static const CSExpectedCall expected[] = {
+        {"test.First.Rank", "cs_free_func_fallback", 0.65f, "Rank()"},
+        {"App.Place", "cs_namespace_func", 0.92f, "Place()"},
+    };
+    CBMLSPDef defs[] = {
+        {.qualified_name = "far.Away.Rank", .short_name = "Rank", .label = "Function",
+         .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "test.First.Rank", .short_name = "Rank", .label = "Function",
+         .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "test.Second.Rank", .short_name = "Rank", .label = "Function",
+         .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "test.main.Place", .short_name = "Place", .label = "Function",
+         .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "App.Place", .short_name = "Place", .label = "Function",
+         .lang = CBM_LANG_CSHARP},
+    };
+    ASSERT_EQ(0, cs_assert_cross_calls(source, defs, sizeof(defs) / sizeof(defs[0]), expected, 2));
+    PASS();
+}
+
+/* The overlay is visited first, but the lower row index wins across layers. */
+TEST(cslsp_extension_order_across_registry_layers) {
+    static const char source[] =
+        "class Caller { void Run(Worker value) { value.Extend(); } }\n";
+    static const CSExpectedCall expected[] = {
+        {"lib.Base.Extend", "cs_extension_method", 0.90f, "value.Extend()"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_c_sharp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, sizeof(source) - 1);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *param_names[] = {"this", NULL};
+    const CBMType *params[] = {cbm_type_named(&arena, "test.main.Worker"), NULL};
+    const CBMType *signature = cbm_type_func(&arena, param_names, params, NULL);
+    CBMTypeRegistry layers[2];
+    static const char *const targets[] = {"lib.Base.Extend", "lib.Overlay.Extend"};
+    static const int rows_before[] = {2, 10};
+    for (int layer = 0; layer < 2; layer++) {
+        cbm_registry_init(&layers[layer], &arena);
+        for (int i = 0; i < rows_before[layer]; i++) {
+            cbm_registry_add_func(&layers[layer], (CBMRegisteredFunc){
+                .qualified_name = cbm_arena_sprintf(&arena, "lib.Other%d.Row%d", layer, i),
+                .short_name = cbm_arena_sprintf(&arena, "Row%d", i),
+            });
+        }
+        cbm_registry_add_func(&layers[layer], (CBMRegisteredFunc){
+            .qualified_name = targets[layer], .short_name = "Extend", .signature = signature,
+        });
+    }
+    cbm_registry_add_type(&layers[0], (CBMRegisteredType){
+        .qualified_name = "test.main.Worker", .short_name = "Worker",
+    });
+    layers[1].fallback = &layers[0];
+    for (int indexed = 0; indexed < 2; indexed++) {
+        if (indexed) {
+            cbm_registry_finalize(&layers[0]);
+            cbm_registry_finalize(&layers[1]);
+        }
+        CBMResolvedCallArray out = {0};
+        CSLSPContext ctx;
+        cs_lsp_init(&ctx, &arena, source, sizeof(source) - 1, &layers[1], "test.main", &out);
+        cs_lsp_process_file(&ctx, ts_tree_root_node(tree));
+        ASSERT_EQ(0, cs_assert_calls(&out, source, expected, 1));
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+/* A delegate parameter hides the member of the same name even when its target
+ * is unknown, so the call has no resolved row. */
+TEST(cslsp_unknown_delegate_shadows_member) {
+    CBMFileResult *local = extract_cs("class Caller {\n"
+                                      "    void callback() {}\n"
+                                      "    void Run(System.Action callback) { callback(); }\n"
+                                      "}\n");
+    ASSERT_NOT_NULL(local);
+    ASSERT_EQ(0, local->resolved_calls.count);
+    cbm_free_result(local);
+    PASS();
+}
+
+TEST(cslsp_block_scope_restores_member) {
+    CBMFileResult *local = extract_cs("class Tool { public void Second() {} }\n"
+                                      "class Caller {\n"
+                                      "    void Nested() {}\n"
+                                      "    void Run(Tool tool) {\n"
+                                      "        { System.Action Nested = tool.Second; Nested(); }\n"
+                                      "        Nested();\n"
+                                      "    }\n"
+                                      "}\n");
+    ASSERT_NOT_NULL(local);
+    const CBMResolvedCallArray *out = &local->resolved_calls;
+    ASSERT_EQ(2, out->count);
+    ASSERT_STR_EQ("test.main.Tool.Second", out->items[0].callee_qn);
+    ASSERT_STR_EQ("lsp_callable_alias", out->items[0].strategy);
+    ASSERT_STR_EQ("test.main.Caller.Nested", out->items[1].callee_qn);
+    ASSERT_STR_EQ("cs_self_method", out->items[1].strategy);
+    cbm_free_result(local);
+    PASS();
+}
+
+/* The source leaves out GetB's declaration, so only the definition's return
+ * text can give the chained call its receiver type. */
+TEST(cslsp_textual_return_without_declaration) {
+    static const char source[] =
+        "class Caller { void Run(A a) { a.GetB().Tag(); } }\n";
+    static const CSExpectedCall expected[] = {
+        {"test.main.B.Tag", "cs_method_typed", 0.95f, "a.GetB().Tag()"},
+        {"test.main.A.GetB", "cs_method_typed", 0.95f, "a.GetB()"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_c_sharp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, sizeof(source) - 1);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMFileResult result = {.module_qn = "test.main"};
+    const CBMDefinition defs[] = {
+        {.qualified_name = "test.main.A", .name = "A", .label = "Class"},
+        {.qualified_name = "test.main.B", .name = "B", .label = "Class"},
+        {.qualified_name = "test.main.A.GetB", .name = "GetB", .label = "Method",
+         .parent_class = "test.main.A", .return_type = "B"},
+        {.qualified_name = "test.main.B.Tag", .name = "Tag", .label = "Method",
+         .parent_class = "test.main.B"},
+    };
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++)
+        cbm_defs_push(&result.defs, &arena, defs[i]);
+    cbm_run_cs_lsp(&arena, &result, source, sizeof(source) - 1, ts_tree_root_node(tree));
+    ASSERT_EQ(0, cs_assert_calls(&result.resolved_calls, source, expected, 2));
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(cslsp_primary_constructor_field) {
+    static const char source[] =
+        "class Leaf { public void Touch() {} }\n"
+        "record Person(Leaf Child);\n"
+        "class Caller { void Run(Person p) { p.Child.Touch(); } }\n";
+    static const CSExpectedCall expected[] = {
+        {"test.main.Leaf.Touch", "cs_method_typed", 0.95f, "p.Child.Touch()"},
+    };
+    CBMFileResult *local = extract_cs(source);
+    ASSERT_NOT_NULL(local);
+    ASSERT_EQ(0, cs_assert_calls(&local->resolved_calls, source, expected, 1));
+    cbm_free_result(local);
+    PASS();
+}
+
+/* ── Suite ─────────────────────────────────────────────────── */
+
 /* A constructor row for a type of another file stays below the join floor, as
  * method rows do. At 0.85 it conflicted with the cross-file row (#1811). */
 TEST(cslsp_unindexed_constructor_below_floor) {
@@ -2174,8 +2466,6 @@ TEST(cslsp_unindexed_constructor_below_floor) {
     cbm_free_result(local);
     PASS();
 }
-
-/* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
     RUN_TEST(cslsp_local_method_via_new);
@@ -2253,6 +2543,14 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_callable_bindings_after_assignment);
     RUN_TEST(cslsp_file_body_order);
     RUN_TEST(cslsp_cross_registry_definition_order);
+    RUN_TEST(cslsp_cross_registry_parents);
     RUN_TEST(cslsp_ast_field_and_return_refinement);
+    RUN_TEST(cslsp_file_scoped_import_precedence);
+    RUN_TEST(cslsp_free_function_selection);
+    RUN_TEST(cslsp_extension_order_across_registry_layers);
+    RUN_TEST(cslsp_unknown_delegate_shadows_member);
+    RUN_TEST(cslsp_block_scope_restores_member);
+    RUN_TEST(cslsp_textual_return_without_declaration);
+    RUN_TEST(cslsp_primary_constructor_field);
     RUN_TEST(cslsp_unindexed_constructor_below_floor);
 }

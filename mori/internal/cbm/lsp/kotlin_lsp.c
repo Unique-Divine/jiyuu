@@ -96,7 +96,6 @@ const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *cl
 char *kt_join_dot(CBMArena *a, const char *prefix, const char *name);
 static const char *kt_short(const char *qn);
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node);
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
 
@@ -556,12 +555,17 @@ typedef struct {
     const CBMKotlinUseKind *kinds;
     int count;
     const CBMHashTable *cross_type_short;
+    const char *module_qn;
+    const char *project_name;
 } CBMKotlinNameContext;
 
 typedef struct {
     const char *qualified;
     const char *short_name;
     const char *receiver;
+    const char *extension_of;
+    const CBMRegisteredFunc *function;
+    bool nested;
 } CBMKotlinFunctionName;
 
 typedef struct {
@@ -581,7 +585,8 @@ extern const char *cbm_kotlin_resolve_function_name(KotlinLSPContext *ctx, const
 CBMKotlinNameContext cbm_kotlin_name_context(const KotlinLSPContext *ctx) {
     return (CBMKotlinNameContext){
         ctx->arena, ctx->registry, ctx->package_qn, ctx->import_locals, ctx->import_targets,
-        ctx->import_kinds, ctx->import_count, ctx->cross_type_short,
+        ctx->import_kinds, ctx->import_count, ctx->cross_type_short, ctx->module_qn,
+        ctx->project_name,
     };
 }
 
@@ -590,7 +595,21 @@ CBMKotlinRegistryFunctions cbm_kotlin_registry_functions(const CBMTypeRegistry *
 }
 
 CBMKotlinFunctionName cbm_kotlin_function_name(const CBMRegisteredFunc *row) {
-    return (CBMKotlinFunctionName){row->qualified_name, row->short_name, row->receiver_type};
+    return (CBMKotlinFunctionName){row->qualified_name, row->short_name, row->receiver_type,
+                                   row->extension_of, row, row->is_nested};
+}
+
+/* Whether a call may pass this many arguments. Unknown counts as yes. */
+bool cbm_kotlin_function_takes(const CBMRegisteredFunc *row, int arguments);
+bool cbm_kotlin_function_takes(const CBMRegisteredFunc *row, int arguments) {
+    return !(row->flags & CBM_FUNC_FLAG_KOTLIN_ARGS) ||
+           (arguments >= row->min_args && (row->max_args < 0 || arguments <= row->max_args));
+}
+
+bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn);
+bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn) {
+    const CBMRegisteredType *type = cbm_registry_lookup_type(reg, qn);
+    return type && type->is_nested;
 }
 
 CBMKotlinFunctionName cbm_kotlin_registry_function(const CBMTypeRegistry *reg, int row) {
@@ -816,6 +835,7 @@ typedef struct {
     const CBMType *it_type;
     int *depth;
     bool debug;
+    CBMScope **scope_slot;
 } KotlinExpressionContext;
 
 extern const CBMType *cbm_kotlin_infer_expression(KotlinLSPContext *ctx,
@@ -836,6 +856,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
     const KotlinExpressionContext view = {
         ctx->arena, ctx->source, ctx->source_len, ctx->registry, ctx->current_scope,
         ctx->this_type, ctx->super_type, ctx->it_type, &ctx->eval_depth, ctx->debug,
+        &ctx->current_scope,
     };
     return cbm_kotlin_infer_expression(ctx, &view, &node);
 }
@@ -1116,8 +1137,7 @@ void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *ow
 
 extern void cbm_kotlin_walk_top_level(
     KotlinLSPContext *ctx, CBMArena *arena, const char *package, const char **class_name,
-    const char **function, CBMScope **scope, const CBMType *const *this_type, bool debug,
-    const TSNode *root, const char *owner);
+    const char **function, CBMScope **scope, bool debug, const TSNode *root, const char *owner);
 void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, uint32_t index);
@@ -1125,8 +1145,8 @@ void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, 
 void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {
     cbm_ffi_ts_node_written(root);
     cbm_kotlin_walk_top_level(ctx, ctx->arena, ctx->package_qn, &ctx->enclosing_class_qn,
-                             &ctx->enclosing_func_qn, &ctx->current_scope, &ctx->this_type,
-                             ctx->debug, root, owner);
+                             &ctx->enclosing_func_qn, &ctx->current_scope, ctx->debug, root,
+                             owner);
 }
 
 void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {
@@ -1180,13 +1200,6 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
 
     cbm_kotlin_process_file(ctx, ctx->arena, &ctx->package_qn, ctx->source, ctx->source_len,
                             (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena, &root);
-}
-
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav) {
-    /* Currently a stub — smart-cast is applied during if/when traversal. */
-    (void)ctx;
-    (void)call_or_nav;
-    return NULL;
 }
 
 /* ── public entry point used by cbm.c dispatcher ──────────────────── */
@@ -1250,6 +1263,7 @@ typedef struct {
     const char *name;
     const char *label;
     const char *receiver;
+    const char *extension_of;
     const char *namespace_qn;
     const char *module;
     const char *returns;
@@ -1257,6 +1271,9 @@ typedef struct {
     const char *const *params;
     int param_count;
     bool interface;
+    bool nested;
+    int min_args;
+    int max_args;
 } KotlinCrossDefinition;
 
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index);
@@ -1265,21 +1282,26 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
     const CBMLSPDef *d = &defs[index];
     return (KotlinCrossDefinition){
         .qualified = d->qualified_name, .name = d->short_name, .label = d->label,
-        .receiver = d->receiver_type, .namespace_qn = d->namespace_name, .module = d->def_module_qn,
+        .receiver = d->receiver_type, .extension_of = d->extension_of,
+        .namespace_qn = d->namespace_name, .module = d->def_module_qn,
         .returns = d->return_types, .bases = d->embedded_types, .params = d->signature_param_types,
         .param_count = d->signature_param_count, .interface = d->is_interface,
+        .nested = d->is_nested, .min_args = d->min_args, .max_args = d->max_args,
     };
 }
 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               bool interface, const char **bases, const CBMHashTable *field_map);
-void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               const char *receiver, const CBMType *signature);
+                               bool interface, bool nested, const char **bases,
+                               const CBMHashTable *field_map);
+void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition *def,
+                               const CBMType *signature);
 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               bool interface, const char **bases, const CBMHashTable *field_map) {
+                               bool interface, bool nested, const char **bases,
+                               const CBMHashTable *field_map) {
     CBMRegisteredType type = {.qualified_name = qualified, .short_name = name,
-                              .is_interface = interface, .embedded_types = bases};
+                              .is_interface = interface, .is_nested = nested,
+                              .embedded_types = bases};
     if (field_map) {
         const KtCrossFieldList *fields = cbm_ht_get((CBMHashTable *)field_map, qualified);
         if (fields && fields->count > 0) {
@@ -1290,10 +1312,14 @@ void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const cha
     cbm_registry_add_type(reg, type);
 }
 
-void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               const char *receiver, const CBMType *signature) {
-    CBMRegisteredFunc func = {.qualified_name = qualified, .short_name = name,
-                              .receiver_type = receiver, .signature = signature, .min_params = -1};
+void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition *def,
+                               const CBMType *signature) {
+    CBMRegisteredFunc func = {.qualified_name = def->qualified, .short_name = def->name,
+                              .receiver_type = def->receiver, .signature = signature,
+                              .min_params = -1, .min_args = def->min_args,
+                              .max_args = def->max_args,
+                              .flags = CBM_FUNC_FLAG_KOTLIN_ARGS,
+                              .extension_of = def->extension_of, .is_nested = def->nested};
     cbm_registry_add_func(reg, func);
 }
 

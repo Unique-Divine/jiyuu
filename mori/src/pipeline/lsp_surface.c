@@ -39,8 +39,25 @@
 /* 3: Go defs carry their parsed result list `|`-joined in "ret" (F-G8 D1);
  * a version-2 surface holds the raw result text and must be re-extracted.
  * 4: Go identity aliases carry their target in "al" (#2033); a version-3
- * surface has no alias targets and must be re-extracted. */
-enum { SURFACE_CODEC_VERSION = 4 };
+ * surface has no alias targets and must be re-extracted.
+ * 5, Kotlin files only: extensions carry their receiver type in "ext",
+ * declarations their visibility in "pv" and "in", functions their arguments in
+ * "amin" and "amax", and a file without a package line has no "ns" guessed from
+ * its folder.
+ * 5, C# files only: types carry their number of type parameters in "tp" and
+ * `partial` in "pt" (#1946).
+ * 6, C# files only: types with parents carry the `using` lines they see in "us".
+ * An index without files of these two languages stays valid. */
+static uint32_t surface_codec_version(uint32_t language) {
+    switch (language) {
+    case CBM_LANG_CSHARP:
+        return 6;
+    case CBM_LANG_KOTLIN:
+        return 5;
+    default:
+        return 4;
+    }
+}
 
 /* Labels the incremental name registry serves that pxc_map_label does NOT
  * carry into the CBMLSPDef set. Their (name, qn, label) triple must still
@@ -198,8 +215,8 @@ static int surface_python_namespace_parse(CBMArena *scratch, yyjson_val *root,
     uint32_t version = 0, file_language = 0;
     yyjson_val *py = surface_unique_field(root, "py");
     if (!surface_py_uint(surface_unique_field(root, "v"), UINT32_MAX, &version) ||
-        version != SURFACE_CODEC_VERSION || !py ||
         !surface_py_uint(surface_unique_field(root, "lang"), CBM_LANG_COUNT - 1, &file_language) ||
+        version != surface_codec_version(file_language) || !py ||
         !yyjson_is_arr(surface_unique_field(root, "lsp"))) {
         return -1;
     }
@@ -458,7 +475,7 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
     if ((unsigned)language >= CBM_LANG_COUNT ||
-        !yyjson_mut_obj_add_int(doc, root, "v", SURFACE_CODEC_VERSION) ||
+        !yyjson_mut_obj_add_int(doc, root, "v", (int)surface_codec_version(language)) ||
         !yyjson_mut_obj_add_int(doc, root, "lang", (int)language) ||
         (result && result->namespace_name &&
          !yyjson_mut_obj_add_str(doc, root, "pkg", result->namespace_name))) {
@@ -488,6 +505,18 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
         yyjson_mut_obj_add_bool(doc, o, "ab", d->is_abstract);
         add_str_array_or_null(doc, o, "dec", d->decorators, -1);
         add_str_or_null(doc, o, "al", d->alias_target);
+        if (d->lang == CBM_LANG_CSHARP) {
+            yyjson_mut_obj_add_int(doc, o, "tp", d->type_param_count);
+            yyjson_mut_obj_add_bool(doc, o, "pt", d->is_partial);
+            add_str_or_null(doc, o, "us", d->usings);
+        }
+        if (d->lang == CBM_LANG_KOTLIN) {
+            add_str_or_null(doc, o, "ext", d->extension_of);
+            yyjson_mut_obj_add_bool(doc, o, "pv", d->is_private);
+            yyjson_mut_obj_add_bool(doc, o, "in", d->is_nested);
+            yyjson_mut_obj_add_int(doc, o, "amin", d->min_args);
+            yyjson_mut_obj_add_int(doc, o, "amax", d->max_args);
+        }
         yyjson_mut_arr_add_val(lsp, o);
     }
     yyjson_mut_obj_add_val(doc, root, "lsp", lsp);
@@ -837,6 +866,14 @@ int cbm_lsp_surface_defs_from_json(CBMArena *arena, const char *defs_json, CBMLS
         int dec_count = 0;
         d->decorators = arena_str_array(arena, yyjson_obj_get(o, "dec"), true, &dec_count);
         d->alias_target = arena_str_or_null(arena, yyjson_obj_get(o, "al"));
+        d->type_param_count = (uint8_t)yyjson_get_int(yyjson_obj_get(o, "tp"));
+        d->is_partial = yyjson_get_bool(yyjson_obj_get(o, "pt"));
+        d->usings = arena_str_or_null(arena, yyjson_obj_get(o, "us"));
+        d->extension_of = arena_str_or_null(arena, yyjson_obj_get(o, "ext"));
+        d->is_private = yyjson_get_bool(yyjson_obj_get(o, "pv"));
+        d->is_nested = yyjson_get_bool(yyjson_obj_get(o, "in"));
+        d->min_args = yyjson_get_int(yyjson_obj_get(o, "amin"));
+        d->max_args = yyjson_get_int(yyjson_obj_get(o, "amax"));
         if (!d->qualified_name || !d->short_name || !d->label) {
             /* A def the writer could not have produced: qn/sn/label are
              * unconditionally present in build_lsp_def output. Corrupt row. */

@@ -249,6 +249,7 @@ static inline int cbm_pipeline_qn_class_method_tail_eq(const char *qn, const cha
 static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_target_node_policy(
     const cbm_gbuf_t *gbuf, const char *project_name, const char *callee_qn, bool allow_tail_match,
     bool allow_unique_callable_fallback);
+static inline bool cbm_pipeline_kotlin_external_target(CBMLanguage lang, const char *callee_qn);
 
 /* Local and cross passes may spell one exact invocation target with and without
  * the project prefix. Collapse that cross-language case only when exact graph
@@ -297,6 +298,18 @@ static inline bool cbm_pipeline_invocation_targets_equal(const char *left_qn, co
         right_exact ? right_exact
                     : cbm_pipeline_lsp_target_node_policy(gbuf, project_name, right_qn, true, true);
     return left && right && left->id == right->id;
+}
+
+/* A Kotlin row that names a library function without a node. The pass over one
+ * file does not see the rest of the project, so it says kotlin.check for a
+ * check that the file's package declares elsewhere. The pass over the project
+ * knows better: its row for the same call comes first. */
+static inline bool cbm_pipeline_kotlin_library_row(const CBMResolvedCall *row,
+                                                   const cbm_gbuf_t *gbuf,
+                                                   const char *project_name) {
+    return row->strategy && strncmp(row->strategy, "lsp_kt_", strlen("lsp_kt_")) == 0 &&
+           cbm_pipeline_kotlin_external_target(CBM_LANG_KOTLIN, row->callee_qn) &&
+           !cbm_pipeline_lsp_target_node_policy(gbuf, project_name, row->callee_qn, false, false);
 }
 
 /* A semantic join is occurrence-exact only when both producers recorded the
@@ -463,7 +476,7 @@ static inline bool cbm_pipeline_php_receiver_type_unindexed(const CBMResolvedCal
  *      (JVM callers only, see cbm_pipeline_lsp_allow_tail_match), a
  *      unique Class.method tail match may win; an occurrence-exact row may
  *      also reconcile Kotlin's package-vs-file top-level owner QNs when their
- *      bare caller leaves agree;
+ *      bare caller leaves agree, or when the row is from a constructor;
  *   3. ambiguous tails return NULL so the registry fallback stays in
  *      control.
  *
@@ -512,6 +525,15 @@ static inline const CBMResolvedCall *cbm_pipeline_find_lsp_resolution_in_graph(
         if (site_rank < best_exact_caller_rank) {
             continue;
         }
+        bool best_library =
+            cbm_pipeline_kotlin_library_row(best_exact_caller, gbuf, project_name);
+        if (best_library != cbm_pipeline_kotlin_library_row(rc, gbuf, project_name)) {
+            if (best_library) {
+                best_exact_caller = rc;
+                exact_caller_ambiguous = false;
+            }
+            continue;
+        }
         if (!cbm_pipeline_invocation_targets_equal(best_exact_caller->callee_qn, rc->callee_qn,
                                                    gbuf, project_name, allow_tail_match)) {
             exact_caller_ambiguous = true;
@@ -554,8 +576,12 @@ static inline const CBMResolvedCall *cbm_pipeline_find_lsp_resolution_in_graph(
         if (!caller_matches && site_rank == 2) {
             const char *resolved_caller = cbm_lsp_bare_segment(rc->caller_qn);
             const char *source_caller = cbm_lsp_bare_segment(call->enclosing_func_qn);
+            /* A Kotlin constructor or `init` block has no name of its own, so
+             * the extractor files its calls under the file. */
             caller_matches =
-                resolved_caller && source_caller && strcmp(resolved_caller, source_caller) == 0;
+                resolved_caller && source_caller &&
+                (strcmp(resolved_caller, source_caller) == 0 ||
+                 strcmp(resolved_caller, "<init>") == 0);
         }
         if (!caller_matches || !cbm_pipeline_invocation_leaf_matches(rc, call, site_rank)) {
             continue;
@@ -565,6 +591,14 @@ static inline const CBMResolvedCall *cbm_pipeline_find_lsp_resolution_in_graph(
         bool *ambiguous = site_rank == 2 ? &tail_exact_ambiguous : &tail_legacy_ambiguous;
         if (!*best) {
             *best = rc;
+            continue;
+        }
+        bool best_library = cbm_pipeline_kotlin_library_row(*best, gbuf, project_name);
+        if (best_library != cbm_pipeline_kotlin_library_row(rc, gbuf, project_name)) {
+            if (best_library) {
+                *best = rc;
+                *ambiguous = false;
+            }
             continue;
         }
         if (!cbm_pipeline_invocation_targets_equal((*best)->callee_qn, rc->callee_qn, gbuf,
