@@ -818,6 +818,51 @@ TEST(cv_incremental_kotlin_builder_receiver) {
     PASS();
 }
 
+/* `find().mate.eat()` depends on the type of `mate`, in a file that the caller neither
+ * imports nor has an edge to. */
+TEST(cv_incremental_kotlin_property_type) {
+    char repo[300];
+    char dbdir[300];
+#define PET(first, mate)                                       \
+    "package c\nimport a.Dog\nimport a.Cat\nimport d.Animal\n" \
+    "open class Pet(" first ") : Animal() {\n    " mate " = TODO()\n}\n"
+#define ANIMAL(old) \
+    "package d\nimport a.Dog\nimport a.Cat\nopen class Animal {\n    " old " = TODO()\n}\n"
+    static const cv_file_t files[] = {
+        {"a/Use.kt", "package a\nimport b.find\nfun prop() = find().mate.eat()\n"},
+        {"a/Prim.kt", "package a\nimport b.find\nfun prim() = find().first.eat()\n"},
+        {"a/Base.kt", "package a\nimport b.find\nfun base() = find().old.eat()\n"},
+        {"a/Dog.kt", "package a\nclass Dog {\n    fun eat(): Int = 1\n}\n"},
+        {"a/Cat.kt", "package a\nclass Cat {\n    fun eat(): Int = 2\n}\n"},
+        {"b/Make.kt", "package b\nimport c.Pet\nfun find(): Pet = TODO()\n"},
+        {"c/Pet.kt", PET("val first: Dog", "val mate: Dog")},
+        {"d/Animal.kt", ANIMAL("val old: Dog")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *path, *content, *call; /* the new call, if a type is known */
+    } edits[] = {
+        {"c/Pet.kt", PET("val first: Dog", "val mate: Cat"), ".prop>cvinc.a.Cat.Cat.eat\n"},
+        {"c/Pet.kt", PET("val first: Cat", "val mate: Cat"), ".prim>cvinc.a.Cat.Cat.eat\n"},
+        {"d/Animal.kt", ANIMAL("val old: Cat"), ".base>cvinc.a.Cat.Cat.eat\n"},
+        {"c/Pet.kt", PET("val first: Cat", "private val mate: Cat"), NULL},
+        {"c/Pet.kt", PET("private val first: Cat", "private val mate: Cat"), NULL},
+        {"c/Pet.kt", PET("val first: Dog", "val mate: Dog"), ".prop>cvinc.a.Dog.Dog.eat\n"},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(
+            cv_edit_matches_full(repo, dbdir, edits[i].path, edits[i].content, sig, sizeof(sig)));
+        ASSERT_TRUE(!edits[i].call || strstr(sig, edits[i].call));
+    }
+#undef PET
+#undef ANIMAL
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* C platform files: each variant keeps its own node, calls and variant_key
  * through a repair of either file. */
 TEST(cv_incremental_platform_files) {
@@ -881,5 +926,6 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_no_cross_language_name_binding);
     RUN_TEST(cv_incremental_variant_partners);
     RUN_TEST(cv_incremental_kotlin_builder_receiver);
+    RUN_TEST(cv_incremental_kotlin_property_type);
     RUN_TEST(cv_incremental_platform_files);
 }

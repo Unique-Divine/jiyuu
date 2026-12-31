@@ -2520,6 +2520,8 @@ typedef struct {
     bool markdown;
     bool hit;
 } closure_scan_file_t;
+extern bool mori_closure_kotlin_types(const char *stored, const char *fresh,
+                                      void (*add)(void *ctx, const char *name), void *ctx);
 extern bool mori_closure_find_names(const closure_name_t *names, size_t name_count,
                                     closure_scan_file_t *files, size_t file_count, int workers);
 
@@ -4580,14 +4582,26 @@ static const char *closure_defs_of(const cbm_lsp_surface_row_t *rows, int count,
     return NULL;
 }
 
+static void closure_names_add_kotlin(void *names, const char *name) {
+    closure_names_add(names, name, CLOSURE_NAME_DEFINITION);
+}
+
 /* Add the files whose text can refer to a name that this change gives or takes
- * away (closure_names.rs) to the dependents. */
+ * away (closure_names.rs), or to a Kotlin name with another type
+ * (closure_kotlin_types.rs), to the dependents. */
 static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     int delta = run->n_changed + run->n_deleted;
     for (int i = 0; i < delta; i++) {
         const char *rel = run->changed_paths[i];
         bool deleted = i >= run->n_changed;
         if (!deleted && cbm_ht_get(run->stored_paths, rel)) {
+            const char *stored =
+                closure_defs_of(run->plan->stored_rows, run->plan->stored_count, rel);
+            const char *fresh = closure_defs_of(run->probe_rows, run->probe_count, rel);
+            if (cbm_language_for_filename(rel) == CBM_LANG_KOTLIN && stored && fresh &&
+                !mori_closure_kotlin_types(stored, fresh, closure_names_add_kotlin, &run->names)) {
+                return "kotlin_types_unreadable";
+            }
             continue;
         }
         const char *decline = closure_names_add_path(run, rel, deleted);
