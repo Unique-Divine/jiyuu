@@ -3950,8 +3950,12 @@ static bool refusal_ask(void *data, int what, const char *text) {
         free(all);
         return found;
     }
-    default:
+    case CBM_REFUSAL_EXISTS:
+    case CBM_REFUSAL_MANIFEST:
+    case CBM_REFUSAL_TASK_LIST:
         break;
+    default:
+        return false;
     }
     char path[CBM_SZ_4K];
     snprintf(path, sizeof(path), "%s/%s", repo_path, text);

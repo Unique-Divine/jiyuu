@@ -15766,7 +15766,6 @@ static int related_step(void *data, cbm_related_step_t step) {
     return trace->fault == (int)step ? 7 : 0;
 }
 
-/* Every combination of the inputs, with each step failing once. */
 typedef struct {
     const char *const *files;
     int room; /* folders to accept before one fails */
@@ -15816,6 +15815,7 @@ TEST(pipeline_emptied_folders_match_c) {
     PASS();
 }
 
+/* Every combination of the inputs, with each step failing once. */
 TEST(pipeline_related_steps_match_c) {
     static const cbm_related_ops_t ops = {.defines = related_defines, .step = related_step};
     static const int files[][3] = {{0, 0, 0}, {0, 1, 0}, {0, -1, 1}, {1, 0, 0}};
@@ -16016,6 +16016,12 @@ TEST(pipeline_repair_refusals_match_c) {
         {"api/more.go", "package api\n\nfunc (r *moreResolver) Get() {}\n"},
         {"api/plain.go", "package api\n\nfunc Get() {}\n"},
         {"api/a.resolvers.go", "package api\n"},
+        {"off/gqlgen.yml", "resolver: [\n"},
+        /* Gone between the scan and the repair. */
+        {"gone.yaml", NULL},
+        {"api/gone.go", NULL},
+        {"api/gone.graphql", NULL},
+        {"gone/gqlgen.yml", NULL},
         {"mark/resolver.go", "package mark\n\nfunc (c *cache) Get() {}\n"},
         {"mark/empty.resolvers.go", "package mark\n"},
         {"gen/x.go", "package gen\n\nfunc (r *xResolver) Get() {}\n"},
@@ -16039,7 +16045,9 @@ TEST(pipeline_repair_refusals_match_c) {
     snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
     for (int i = 0; i < FILES; i++) {
-        ASSERT_EQ(th_write_file(TH_PATH(repo, files[i][0]), files[i][1]), 0);
+        if (files[i][1]) {
+            ASSERT_EQ(th_write_file(TH_PATH(repo, files[i][0]), files[i][1]), 0);
+        }
     }
     cbm_file_hash_t stored[FILES] = {0};
     cbm_file_info_t on_disk[FILES] = {0};
