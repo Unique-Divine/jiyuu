@@ -116,7 +116,8 @@ impl Calls {
 
     /// Without a way to choose between two copies of a type, a method that both
     /// have can be the wrong one. So can one of a type that only its short name
-    /// led to.
+    /// led to. The call then lies below the floor for typed calls, and the lookup
+    /// by name decides.
     fn typed_confidence(
         &self,
         receiver: Name,

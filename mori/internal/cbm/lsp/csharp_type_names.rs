@@ -536,32 +536,37 @@ impl<'a> TypeNames<'a> {
         ptr::null()
     }
 
-    /// Whether the file can name the type that a guess led to. `args.Outcome` can
-    /// be a property whose type the file sees as `Outcome`, and a class sees the
-    /// types nested in its other parts.
-    fn is_in_sight(
-        &self,
-        row: &TypeCandidate,
-        short: &CStr,
-        depth: c_int,
-    ) -> bool {
-        fn owner(nested: &CStr) -> Option<&[u8]> {
-            nested.to_bytes().rsplit(|&byte| byte == b'.').nth(1)
+    /// Whether the file can see the type in a way that the lookup of visible names
+    /// does not follow. Only a type that it surely cannot see is a guess.
+    fn can_be_in_sight(&self, row: &TypeCandidate, bare: &CStr) -> bool {
+        // `args.Outcome` can be a property, and its type needs no using.
+        if bare.to_bytes().contains(&b'.') {
+            return true;
         }
-        // SAFETY: The registry and the context keep their names live.
-        let (qualified, class, visible) = unsafe {
-            (
-                name(row.qualified),
-                name(self.view.enclosing_class),
-                name(self.resolve_visible(short, depth)),
-            )
+        // SAFETY: The registry keeps the namespace live.
+        let namespace = unsafe { name(row.namespace) };
+        // A nested type has none here. A derived class sees those of its parents.
+        let Some(namespace) = namespace.filter(|name| !name.is_empty()) else {
+            return true;
         };
-        let class = class.map(|class| name_parts(class).1.to_bytes());
-        qualified == visible
-            || class.is_some() && qualified.and_then(owner) == class
+        // In `namespace Shop.Kit`, `using Inner;` can mean `Shop.Kit.Inner`.
+        self.usings.iter().any(|using| {
+            // SAFETY: The file context keeps the names of its usings live.
+            let target = unsafe { name(using.target) };
+            let outer = target.and_then(|target| {
+                namespace
+                    .to_bytes()
+                    .strip_suffix(target.to_bytes())?
+                    .strip_suffix(b".")
+            });
+            outer.is_some_and(|outer| {
+                self.enclosing_namespaces()
+                    .any(|enclosing| enclosing.to_bytes() == outer)
+            })
+        })
     }
 
-    fn short_name_fallback(&self, bare: &CStr, depth: c_int) -> Option<Name> {
+    fn short_name_fallback(&self, bare: &CStr) -> Option<Name> {
         let (_, short) = name_parts(bare);
         if short.is_empty() {
             return None;
@@ -597,7 +602,7 @@ impl<'a> TypeNames<'a> {
         let (_, row) = best?;
         // The built-in types of the library have no file. The SDK's own global
         // usings, which no project file shows, often lead to them.
-        if !row.file_path.is_null() && !self.is_in_sight(&row, short, depth) {
+        if !row.file_path.is_null() && !self.can_be_in_sight(&row, bare) {
             // SAFETY: The registry keeps the name for as long as the context.
             unsafe { cbm_cs_note_guessed_type(self.ctx, row.qualified) };
         }
@@ -627,8 +632,7 @@ impl<'a> TypeNames<'a> {
         if !visible.is_null() {
             return visible;
         }
-        self.short_name_fallback(bare, depth)
-            .unwrap_or(bare.as_ptr())
+        self.short_name_fallback(bare).unwrap_or(bare.as_ptr())
     }
 
     /// The type that the file's scopes and usings lead to, or null when only a
