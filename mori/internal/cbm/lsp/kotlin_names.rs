@@ -958,10 +958,11 @@ unsafe fn extends_any(
 ) -> bool {
     // SAFETY: The registry owns the row, and the classes are C strings or null.
     unsafe {
-        let class = receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes());
-        // A name such as `T` can be a type parameter.
-        class == b"Any"
-            || class.len() <= 2
+        let written = CStr::from_ptr(row.extension_of).to_bytes();
+        let class = receiver_leaf(written);
+        // `?` is a type parameter, which fits every object.
+        written == b"?"
+            || class == b"Any"
             || classes.iter().filter(|qn| !qn.is_null()).any(|&qn| {
                 ancestors(scope.registry, CStr::from_ptr(qn))
                     .iter()
