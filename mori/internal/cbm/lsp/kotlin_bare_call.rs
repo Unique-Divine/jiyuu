@@ -11,8 +11,9 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
 use crate::kotlin_names::{
-    Around, called_function, callee, function_confidence, imports_other,
-    is_class, is_function_like_class, needs_no_other_receiver,
+    Around, call_return, called_function, callee, cannot_take,
+    function_confidence, imports_other, is_class, is_function_like_class,
+    is_plain_function_as_likely, needs_no_other_receiver,
 };
 use crate::kotlin_trailing_lambda::{
     UNDECIDED, argument_count, around_library_builders,
@@ -130,8 +131,8 @@ unsafe fn dispatch_receiver(
     // SAFETY: The assigned receiver, call site and context are live.
     unsafe {
         let arguments = argument_count(BorrowedNode::from_root(site));
-        let row = callee(ctx, owner, name, arguments);
-        if row.is_null() {
+        let row = callee(ctx, owner, name, arguments, site);
+        if row.is_null() || is_plain_function_as_likely(ctx, row, site) {
             return None;
         }
         let qn = cbm_kotlin_registered_func_qn(row);
@@ -146,7 +147,7 @@ unsafe fn dispatch_receiver(
             ptr::null(),
             0.70,
         );
-        let result = cbm_kotlin_bare_signature_return(row);
+        let result = call_return(ctx, row, site);
         Some(if result.is_null() {
             cbm_type_unknown()
         } else {
@@ -351,6 +352,19 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         };
         let function =
             called_function(ctx, CStr::from_ptr(name), arguments, &around);
+        if !function.is_null() && cannot_take(ctx, function, arguments) {
+            // The call means something that Mori does not know. The lookup by name
+            // must not bring this function back.
+            cbm_kotlin_emit_bare_call(
+                ctx,
+                site,
+                function,
+                ffi_output::c_str(c"lsp_kt_rejected"),
+                ptr::null(),
+                0.0,
+            );
+            return cbm_type_unknown();
+        }
         if !function.is_null()
             && needs_no_other_receiver(
                 ctx,

@@ -513,7 +513,8 @@ static bool ktlsp_call_reaches(const char *source, const char *after, const char
     bool found = false;
     for (int i = 0; site && r && i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *row = &r->resolved_calls.items[i];
-        if (row->site_start_byte == (uint32_t)(site - source) &&
+        /* A row without confidence names a rejected target. */
+        if (row->confidence > 0 && row->site_start_byte == (uint32_t)(site - source) &&
             row->site_end_byte == row->site_start_byte + strlen(call)) {
             found = row->callee_qn && strcmp(row->callee_qn, callee) == 0;
             if (!found) {
@@ -2679,7 +2680,7 @@ TEST(ktlsp_member_lookup_regression) {
         {"demo.String", "trim", unknown},
         {"demo.Other", "toRegex", string},
         {"demo.Other", "size", integer},
-        {"demo.Other", "sum", integer},
+        {"demo.Other", "sum", unknown},
         {"demo.Other", "equals", boolean},
         {"demo.Listenable", "filter", cbm_type_named(&arena, "demo.Listenable")},
         {"List", "filter", unknown},
