@@ -39,7 +39,7 @@ pub(crate) struct FunctionName {
     qualified: *const c_char,
     short: *const c_char,
     pub(crate) receiver: *const c_char,
-    pub(crate) extension_of: *const c_char,
+    extension_of: *const c_char,
     function: *const RegisteredFunc,
     nested: bool,
 }
