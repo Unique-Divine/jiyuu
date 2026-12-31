@@ -130,6 +130,11 @@ int cbm_rmdir(const char *path);
  * when absent, otherwise the open error. Never use this on a SQLite file:
  * on macOS an flock conflicts with SQLite's own fcntl byte locks. */
 int cbm_lockfile_open(const char *path, bool create);
+#ifndef _WIN32
+/* Call run once: between the next open and its lock, or after the next close. */
+void cbm_lockfile_after_open_once_for_tests(void (*run)(void *), void *context);
+void cbm_lockfile_after_close_once_for_tests(void (*run)(void *), void *context);
+#endif
 void cbm_lockfile_close(int fd);
 
 /* Open a file by UTF-8 path.

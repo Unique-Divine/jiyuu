@@ -133,15 +133,25 @@ mod native {
     }
 
     /// Release a lock and report whether its sidecar is gone.
+    ///
+    /// The unlink comes first. After the close, another process could lock
+    /// the sidecar, and deleting it then would hide that process's lock.
+    /// Windows cannot delete an open file, so there the close comes first and
+    /// the delete fails if the sidecar has a new owner.
     fn drop_lock(stage: &CStr, lock: c_int) -> bool {
         let sidecar = with_tail(stage.to_bytes(), LOCK);
-        // SAFETY: this call consumes the descriptor. Windows cannot delete
-        // an open file, so the lock closes first. Its stage is already gone.
-        unsafe {
-            cbm_lockfile_close(lock);
-            cbm_unlink(sidecar.as_ptr());
+        // SAFETY: the path is terminated and this call consumes the lock.
+        let unlink = || unsafe { cbm_unlink(sidecar.as_ptr()) };
+        if cfg!(windows) {
+            // SAFETY: as above.
+            unsafe { cbm_lockfile_close(lock) };
+            unlink();
+            return path_info(&sidecar).0 == ABSENT;
         }
-        path_info(&sidecar).0 == ABSENT
+        let gone = unlink() == 0 || path_info(&sidecar).0 == ABSENT;
+        // SAFETY: as above.
+        unsafe { cbm_lockfile_close(lock) };
+        gone
     }
 
     /// Release this process's lock. An unowned path is already released.

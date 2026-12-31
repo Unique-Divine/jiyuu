@@ -1202,31 +1202,72 @@ int cbm_rmdir(const char *path) {
     return rmdir(path);
 }
 
+typedef struct {
+    void (*run)(void *);
+    void *context;
+} lockfile_hook_t;
+
+static lockfile_hook_t lockfile_after_open;
+static lockfile_hook_t lockfile_after_close;
+
+void cbm_lockfile_after_open_once_for_tests(void (*run)(void *), void *context) {
+    lockfile_after_open = (lockfile_hook_t){run, context};
+}
+
+void cbm_lockfile_after_close_once_for_tests(void (*run)(void *), void *context) {
+    lockfile_after_close = (lockfile_hook_t){run, context};
+}
+
+static void run_lockfile_hook(lockfile_hook_t *slot) {
+    lockfile_hook_t hook = *slot;
+    if (hook.run) {
+        *slot = (lockfile_hook_t){0};
+        hook.run(hook.context);
+    }
+}
+
 int cbm_lockfile_open(const char *path, bool create) {
     int flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | (create ? O_CREAT : 0);
-    int fd;
-    do {
-        fd = open(path, flags, S_IRUSR | S_IWUSR);
-    } while (fd < 0 && errno == EINTR);
-    if (fd < 0) {
-        return -1;
-    }
-    int rc;
-    do {
-        rc = flock(fd, LOCK_EX | LOCK_NB);
-    } while (rc != 0 && errno == EINTR);
-    if (rc != 0) {
+    for (;;) {
+        int fd;
+        do {
+            fd = open(path, flags, S_IRUSR | S_IWUSR);
+        } while (fd < 0 && errno == EINTR);
+        if (fd < 0) {
+            return -1;
+        }
+        run_lockfile_hook(&lockfile_after_open);
+        int rc;
+        do {
+            rc = flock(fd, LOCK_EX | LOCK_NB);
+        } while (rc != 0 && errno == EINTR);
+        struct stat held;
+        struct stat named;
+        if (rc == 0 && fstat(fd, &held) == 0) {
+            if (lstat(path, &named) == 0) {
+                if (held.st_dev == named.st_dev && held.st_ino == named.st_ino) {
+                    return fd;
+                }
+                errno = ENOENT;
+            }
+            /* The last owner deleted this file between open and flock. A lock
+             * on it excludes nobody, so lock whatever the path names now. */
+            if (errno == ENOENT) {
+                (void)close(fd);
+                continue;
+            }
+        }
         int saved = errno;
         (void)close(fd);
         errno = saved;
         return -1;
     }
-    return fd;
 }
 
 void cbm_lockfile_close(int fd) {
     if (fd >= 0) {
         (void)close(fd);
+        run_lockfile_hook(&lockfile_after_close);
     }
 }
 

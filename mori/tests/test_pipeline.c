@@ -12629,6 +12629,84 @@ TEST(pipeline_stage_sweep_respects_other_processes) {
     PASS();
 }
 
+/* Sweep from another process, so it shares none of this one's locks. */
+static void sweep_in_child(void *db_path) {
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        cbm_rust_stage_sweep(db_path);
+        _exit(0);
+    }
+    int status = 0;
+    if (pid > 0) {
+        (void)waitpid(pid, &status, 0);
+    }
+}
+
+typedef struct {
+    const char *stage;
+    int lock;
+} next_owner_t;
+
+static void take_stage_lock(void *opaque) {
+    next_owner_t *next = opaque;
+    next->lock = cbm_pipeline_stage_lock_hold(next->stage);
+}
+
+/* A sweep deletes the lock file after the writer opens it and before the
+ * writer locks it. The writer must end up holding the file that later sweeps
+ * will find. */
+TEST(pipeline_stage_lock_survives_sweep_before_lock) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s/cbm_lock_open_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/a.db", tmp);
+    cbm_lockfile_after_open_once_for_tests(sweep_in_child, db_path);
+    char *stage = cbm_pipeline_create_staging_path(db_path);
+    ASSERT_NOT_NULL(stage);
+    char sidecar[600];
+    snprintf(sidecar, sizeof(sidecar), "%s.lock", stage);
+    bool locked = path_exists(sidecar);
+    sweep_in_child(db_path);
+    bool kept = path_exists(stage) && path_exists(sidecar);
+    int discarded = cbm_rust_stage_discard(stage);
+    free(stage);
+    th_rmtree(tmp);
+    ASSERT_TRUE(locked);
+    ASSERT_TRUE(kept);
+    ASSERT_EQ(discarded, 0);
+    PASS();
+}
+
+/* A new owner locks the file as soon as the old one lets go. Releasing the old
+ * lock must not delete the new owner's lock file. */
+TEST(pipeline_stage_lock_release_spares_next_owner) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s/cbm_lock_close_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char stage[512];
+    char sidecar[600];
+    snprintf(stage, sizeof(stage), "%s/a.db.stage.aB3xyZ", tmp);
+    snprintf(sidecar, sizeof(sidecar), "%s.lock", stage);
+    int lock = cbm_pipeline_stage_lock_hold(stage);
+    ASSERT_TRUE(lock >= 0);
+    next_owner_t next = {stage, -1};
+    cbm_lockfile_after_close_once_for_tests(take_stage_lock, &next);
+    cbm_pipeline_stage_lock_drop(stage, lock);
+    bool present = path_exists(sidecar);
+    int stolen = cbm_pipeline_stage_lock_hold(stage);
+    if (stolen >= 0) {
+        cbm_pipeline_stage_lock_drop(stage, stolen);
+    }
+    cbm_pipeline_stage_lock_drop(stage, next.lock);
+    th_rmtree(tmp);
+    ASSERT_TRUE(next.lock >= 0);
+    ASSERT_TRUE(present);
+    ASSERT_EQ(stolen, -1);
+    PASS();
+}
+
 static int die_before_rename(const char *stage, const char *destination, void *context) {
     (void)stage;
     (void)destination;
@@ -41836,6 +41914,8 @@ SUITE(pipeline_semantic_manifest_repro) {
 #ifndef _WIN32
     RUN_TEST(pipeline_stage_sweep_respects_other_processes);
     RUN_TEST(pipeline_kill_around_final_rename_keeps_one_generation);
+    RUN_TEST(pipeline_stage_lock_survives_sweep_before_lock);
+    RUN_TEST(pipeline_stage_lock_release_spares_next_owner);
 #endif
     RUN_TEST(pipeline_sweep_removes_dead_writer_stage_keeps_locked_stage);
     RUN_TEST(pipeline_concurrent_sweep_must_not_remove_inflight_stage);
