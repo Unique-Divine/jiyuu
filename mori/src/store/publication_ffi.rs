@@ -106,26 +106,43 @@ fn stamps(db: &Connection) -> [Stamp; 2] {
     })
 }
 
-/// Fail if another connection has written since the last look, because the
-/// caller is about to replace the file. A write goes to the WAL. The index
-/// changes too if a checkpoint copies the WAL, so its stamp counts only if there
-/// was nothing to copy. `PRAGMA data_version` cannot tell, because it also
-/// changes after a failed switch of our own.
-fn look(db: &Connection, seen: &mut [Stamp; 2]) -> Result<(), i32> {
-    let last = std::mem::replace(seen, stamps(db));
-    let wrote = if last[1].is_some() {
-        seen[1].is_some() && seen[1] != last[1]
-    } else {
-        *seen != last
-    };
-    if wrote { Err(SQLITE_ABORT) } else { Ok(()) }
+fn code(error: rusqlite::Error) -> i32 {
+    error
+        .sqlite_error()
+        .map_or(SQLITE_ERROR, |e| e.extended_code & 0xff)
 }
 
-/// Empty the WAL and leave WAL mode, or return SQLite's error code.
-fn leave_wal(db: &Connection, seen: &mut [Stamp; 2]) -> Result<(), i32> {
-    look(db, seen)?;
+/// A number that changes if another connection writes. It also changes after a
+/// failed switch of our own, so it says nothing from one attempt to the next.
+fn data_version(db: &Connection) -> Result<i64, i32> {
+    db.query_row("PRAGMA data_version;", [], |r| r.get(0))
+        .map_err(code)
+}
+
+/// Whether another connection wrote between two attempts. A write changes the
+/// WAL. The index also changes if a checkpoint copies the WAL, so it counts only
+/// if there was nothing to copy. Our connection is open, so only another program
+/// can empty the WAL, and it may have written before.
+fn has_write(last: [Stamp; 2], now: [Stamp; 2]) -> bool {
+    last[1] != now[1] || last[1].is_none() && last[0] != now[0]
+}
+
+/// Empty the WAL and leave WAL mode, or return SQLite's error code. A write by
+/// another connection since the last attempt is an error, because the caller is
+/// about to replace the file.
+fn leave_wal(db: &Connection, last: &mut Option<[Stamp; 2]>) -> Result<(), i32> {
+    let version = data_version(db)?;
+    let now = stamps(db);
+    if last.is_some_and(|last| has_write(last, now)) {
+        return Err(SQLITE_ABORT);
+    }
+    #[cfg(test)]
+    tests::BEFORE_CHECKPOINT.take().map_or((), |step| step());
     let (rc, log, done) = checkpoint(db, SQLITE_CHECKPOINT_TRUNCATE);
-    look(db, seen)?;
+    *last = Some(stamps(db));
+    if data_version(db)? != version {
+        return Err(SQLITE_ABORT);
+    }
     if rc != SQLITE_OK {
         return Err(rc);
     }
@@ -134,11 +151,7 @@ fn leave_wal(db: &Connection, seen: &mut [Stamp; 2]) -> Result<(), i32> {
     }
     let mode = db
         .query_row("PRAGMA journal_mode=DELETE;", [], |r| r.get::<_, String>(0))
-        .map_err(|error| {
-            error
-                .sqlite_error()
-                .map_or(SQLITE_ERROR, |e| e.extended_code & 0xff)
-        })?;
+        .map_err(code)?;
     if mode == "delete" {
         Ok(())
     } else {
@@ -152,9 +165,9 @@ fn leave_wal(db: &Connection, seen: &mut [Stamp; 2]) -> Result<(), i32> {
 /// `wait` allows it.
 fn prepare(db: &Connection, mut wait: impl FnMut() -> bool) -> i32 {
     let start = Instant::now();
-    let mut seen = stamps(db);
+    let mut last = None;
     loop {
-        match leave_wal(db, &mut seen) {
+        match leave_wal(db, &mut last) {
             Ok(()) => return 0,
             Err(SQLITE_BUSY) if start.elapsed() < READERS_WAIT && wait() => {
                 sleep(Duration::from_millis(1));
@@ -385,7 +398,13 @@ unsafe extern "C" fn cbm_store_dump_to_file(s: Store, dest: Text) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::{cell::Cell, path::PathBuf};
+
+    thread_local! {
+        /// Runs once between the look at the files and the checkpoint.
+        pub(super) static BEFORE_CHECKPOINT: Cell<Option<Box<dyn FnOnce()>>> =
+            const { Cell::new(None) };
+    }
 
     struct Index(PathBuf);
     impl Index {
@@ -515,20 +534,68 @@ mod tests {
     }
 
     #[test]
-    fn a_write_that_a_checkpoint_has_copied_is_noticed() {
-        let index = Index::new("unseen");
-        // A checkpoint does nothing on a connection that has not read yet.
-        let db = index.reader();
-        let mut seen = stamps(&db);
-        assert_eq!(look(&db, &mut seen), Ok(()));
-        // Later than the time stamp of the new index.
-        sleep(Duration::from_millis(20));
-        let other = index.open();
-        other.execute("INSERT INTO t VALUES (1)", []).unwrap();
-        // As if the write came just before the checkpoint of an attempt.
-        assert_eq!(checkpoint(&db, SQLITE_CHECKPOINT_TRUNCATE).0, 0);
-        assert_eq!(stamps(&db)[1], None);
-        assert_eq!(look(&db, &mut seen), Err(SQLITE_ABORT));
+    fn a_write_that_another_program_has_copied_is_not_replaced() {
+        // With an earlier write in the WAL, only the WAL shows it. Without one,
+        // only the index does.
+        for earlier in [true, false] {
+            let index = Index::new("truncated");
+            let mut reader = Some(index.reader());
+            let read = "BEGIN; SELECT count(*) FROM t;";
+            reader.as_ref().unwrap().execute_batch(read).unwrap();
+            let other = index.open();
+            let write =
+                || other.execute("INSERT INTO t VALUES (1)", []).unwrap();
+            if earlier {
+                write();
+            }
+            // The next write needs another file time.
+            sleep(Duration::from_millis(20));
+            let db = index.open();
+            db.busy_timeout(Duration::ZERO).unwrap();
+            let mut tries = 0;
+            let rc = prepare(&db, || {
+                tries += 1;
+                if tries == 3 {
+                    assert_eq!(stamps(&db)[1].is_some(), earlier);
+                    reader = None;
+                    write();
+                    let mode = SQLITE_CHECKPOINT_TRUNCATE;
+                    assert_eq!(checkpoint(&other, mode).0, 0);
+                    assert_eq!(stamps(&db)[1], None);
+                }
+                tries < 5
+            });
+            assert_eq!((rc, tries), (-1, 3), "{earlier}");
+        }
+    }
+
+    #[test]
+    fn a_write_just_before_the_checkpoint_is_noticed() {
+        // Without and with an earlier write in the WAL, and at the first and at
+        // the second attempt.
+        for (earlier, attempt) in [(false, 1), (true, 1), (false, 2), (true, 2)]
+        {
+            let index = Index::new("instant");
+            let other = index.open();
+            let write = "INSERT INTO t VALUES (1)";
+            if earlier {
+                other.execute(write, []).unwrap();
+            } else {
+                other.execute_batch("SELECT * FROM t").unwrap();
+            }
+            let db = index.open();
+            db.busy_timeout(Duration::ZERO).unwrap();
+            let mut last = None;
+            if attempt == 2 {
+                // The other connection is open and refuses the switch.
+                assert_eq!(leave_wal(&db, &mut last), Err(SQLITE_BUSY));
+            }
+            BEFORE_CHECKPOINT.set(Some(Box::new(move || {
+                other.execute(write, []).unwrap();
+            })));
+            let result = leave_wal(&db, &mut last);
+            assert_eq!(result, Err(SQLITE_ABORT), "{earlier} {attempt}");
+        }
     }
 
     unsafe extern "C" fn third(tries: *mut c_void) -> bool {
