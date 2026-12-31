@@ -2677,8 +2677,133 @@ static bool fth_owner_segment_is(const char *candidate_qn, const char *type_name
     return seg_len > 0 && strncmp(seg_start, type_name, seg_len) == 0 && type_name[seg_len] == '\0';
 }
 
+typedef struct {
+    const char *rel;
+    CBMLanguage lang;
+    const CBMImportArray *imports;
+    const char **imp_keys;
+    const char **imp_vals;
+    int imp_count;
+    const char *namespace_name;
+} fth_file_t;
+
+/* The declared namespace of the C# type that owns `member_qn`, or NULL. */
+static const char *fth_csharp_namespace(const resolve_ctx_t *rc, const char *member_qn) {
+    const CBMTypeRegistry *types = cbm_pxc_registry_for_lang(rc->cross_registries, CBM_LANG_CSHARP);
+    const char *end = strrchr(member_qn, '.');
+    char *owner = types && end ? cbm_strndup(member_qn, (size_t)(end - member_qn)) : NULL;
+    const CBMRegisteredType *type = owner ? cbm_registry_lookup_type(types, owner) : NULL;
+    free(owner);
+    return type ? type->namespace_qn : NULL;
+}
+
+/* Whether an import of the file leads to the type `type_name` that owns
+ * `candidate`. */
+static bool fth_imports_owner(const resolve_ctx_t *rc, const fth_file_t *file,
+                              const cbm_gbuf_node_t *candidate, const char *type_name) {
+    const char *qn = candidate->qualified_name;
+    if (cbm_pipeline_import_names_owner(qn, type_name, file->imp_keys, file->imp_vals,
+                                        file->imp_count)) {
+        return true;
+    }
+    for (int i = 0; i < file->imports->count; i++) {
+        const CBMImport *imp = &file->imports->items[i];
+        if (imp->local_name && imp->module_path && strcmp(imp->local_name, type_name) == 0 &&
+            cbm_pipeline_import_path_names_owner(qn, imp->module_path)) {
+            return true;
+        }
+    }
+    const char *ns = file->lang == CBM_LANG_CSHARP ? fth_csharp_namespace(rc, qn) : NULL;
+    if (!ns || !ns[0]) {
+        return false;
+    }
+    /* A C# file sees the types of its own namespace, of the ones around it, and of
+     * each `using`. */
+    size_t len = strlen(ns);
+    if (file->namespace_name && strncmp(file->namespace_name, ns, len) == 0 &&
+        (file->namespace_name[len] == '\0' || file->namespace_name[len] == '.')) {
+        return true;
+    }
+    for (int i = 0; i < file->imports->count; i++) {
+        const char *path = file->imports->items[i].module_path;
+        if (path && strcmp(path, ns) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Whether two owners of one name are parts of one C# partial class. */
+static bool fth_same_partial_class(const resolve_ctx_t *rc, CBMLanguage lang, const char *a,
+                                   const char *b) {
+    const char *a_ns = lang == CBM_LANG_CSHARP ? fth_csharp_namespace(rc, a) : NULL;
+    const char *b_ns = a_ns ? fth_csharp_namespace(rc, b) : NULL;
+    return b_ns && strcmp(a_ns, b_ns) == 0;
+}
+
+/* Whether the file imports `type_name` from outside the project, or from a
+ * definition in it: then no type that the import does not lead to can be meant.
+ * An import that leads to a module may still re-export the type. */
+static bool fth_import_settles(const fth_file_t *file, const char *type_name) {
+    for (int i = 0; i < file->imp_count; i++) {
+        if (file->imp_keys[i] && file->imp_vals[i] && strcmp(file->imp_keys[i], type_name) == 0) {
+            const char *leaf = strrchr(file->imp_vals[i], '.');
+            return leaf && strcmp(leaf + SKIP_ONE, type_name) == 0;
+        }
+    }
+    for (int i = 0; i < file->imports->count; i++) {
+        const char *local = file->imports->items[i].local_name;
+        if (local && strcmp(local, type_name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Choose among `cands` the member of the one type `type_name` that the call can
+ * mean. An owner in the caller's file comes first, then one that the file
+ * imports, then the only owner of that name that the caller's language can call.
+ * Returns false when no candidate has such an owner. Sets *out to NULL when
+ * several types are left or an import names another one. The candidates are in
+ * QN order, and only the parts of a partial class are chosen by it (#1935). */
+static bool fth_pick_owner(const resolve_ctx_t *rc, const fth_file_t *file, const char **cands,
+                           int cand_count, int64_t source_id, const char *type_name,
+                           const char **out) {
+    enum { OWN_FILE, IMPORTED, ANYWHERE, RANKS };
+    const cbm_gbuf_node_t *match[RANKS] = {NULL};
+    int matches[RANKS] = {0};
+    for (int ci = 0; ci < cand_count; ci++) {
+        if (!fth_owner_segment_is(cands[ci], type_name)) {
+            continue;
+        }
+        const cbm_resolution_t hint = {.qualified_name = cands[ci], .strategy = "field_type_hint"};
+        const cbm_gbuf_node_t *node = cbm_gbuf_find_by_qn(rc->main_gbuf, cands[ci]);
+        if (!node || node->id == source_id ||
+            cbm_registry_name_guess_vetoed(rc->registry, file->lang, &hint)) {
+            continue;
+        }
+        int rank = node->file_path && strcmp(node->file_path, file->rel) == 0 ? OWN_FILE
+                   : fth_imports_owner(rc, file, node, type_name)             ? IMPORTED
+                                                                              : ANYWHERE;
+        if (!match[rank]) {
+            match[rank] = node;
+            matches[rank] = 1;
+        } else if (!fth_same_partial_class(rc, file->lang, match[rank]->qualified_name,
+                                           cands[ci])) {
+            matches[rank]++;
+        }
+    }
+    int rank = matches[OWN_FILE] ? OWN_FILE : matches[IMPORTED] ? IMPORTED : ANYWHERE;
+    bool settled = rank == ANYWHERE && fth_import_settles(file, type_name);
+    *out = matches[rank] == 1 && !settled ? match[rank]->qualified_name : NULL;
+    return matches[rank] > 0;
+}
+
+/* Rebind an ambiguous match through the receiver's name: `_orderRepo.Save()`
+ * means OrderRepo.Save, or IOrderRepo.Save when no OrderRepo has the method.
+ * Without one clear owner, the earlier resolution stands. */
 static void try_field_type_hint(resolve_ctx_t *rc, cbm_resolution_t *res, const char *callee_name,
-                                int64_t source_id) {
+                                int64_t source_id, const fth_file_t *file) {
     if (!res->qualified_name || res->candidate_count <= SKIP_ONE) {
         return;
     }
@@ -2715,17 +2840,14 @@ static void try_field_type_hint(resolve_ctx_t *rc, cbm_resolution_t *res, const 
     const char **cands = NULL;
     int cand_count = 0;
     cbm_registry_find_by_name(rc->registry, method, &cands, &cand_count);
-    for (int ci = 0; ci < cand_count; ci++) {
-        if (fth_owner_segment_is(cands[ci], type_name) ||
-            fth_owner_segment_is(cands[ci], iface_name)) {
-            const cbm_gbuf_node_t *better = cbm_gbuf_find_by_qn(rc->main_gbuf, cands[ci]);
-            if (better && better->id != source_id) {
-                res->qualified_name = cands[ci];
-                res->confidence = PP_FIELD_HINT_CONF;
-                res->strategy = "field_type_hint";
-                return;
-            }
-        }
+    const char *target = NULL;
+    if (!fth_pick_owner(rc, file, cands, cand_count, source_id, type_name, &target)) {
+        fth_pick_owner(rc, file, cands, cand_count, source_id, iface_name, &target);
+    }
+    if (target) {
+        res->qualified_name = target;
+        res->confidence = PP_FIELD_HINT_CONF;
+        res->strategy = "field_type_hint";
     }
 }
 
@@ -3129,7 +3251,16 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * diverged), and the Go selector guard could not see them as the weak
          * pick they are. SCIP precision of Go field_type_hint: 0.016. */
         if (lang != CBM_LANG_GO) {
-            try_field_type_hint(rc, &res, call->callee_name, source_node->id);
+            const fth_file_t hint_file = {
+                .rel = rel,
+                .lang = lang,
+                .imports = &result->imports,
+                .imp_keys = imp_keys,
+                .imp_vals = imp_vals,
+                .imp_count = imp_count,
+                .namespace_name = result->namespace_name,
+            };
+            try_field_type_hint(rc, &res, call->callee_name, source_node->id, &hint_file);
         }
         /* Cross-language veto — the same predicate as pass_calls.c, applied
          * AFTER the field-type hint so the hint may still re-pick a compatible
