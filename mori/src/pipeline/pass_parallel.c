@@ -3161,6 +3161,20 @@ static void fth_find_rust_type(const resolve_ctx_t *rc, fth_file_t *file, const 
     }
 }
 
+/* How near a type's file is to the file of an `impl` block. A type in a parent
+ * module, such as `stamp.rs` for `stamp/labels.rs`, is nearer than its siblings. */
+static int fth_nearness(const char *type_path, const char *impl_path) {
+    size_t len = fth_module_path_len(type_path);
+    if (strncmp(type_path, impl_path, len) != 0 || impl_path[len] != '/') {
+        return PAIR_LEN * fth_shared_dirs(type_path, impl_path);
+    }
+    int modules = SKIP_ONE;
+    for (size_t i = 0; i < len; i++) {
+        modules += type_path[i] == '/';
+    }
+    return PAIR_LEN * modules + SKIP_ONE;
+}
+
 /* Whether a method belongs to the imported type. Its `impl` block can be in
  * another file: then it belongs to the nearest type of that name. */
 static bool fth_is_member_of_home(const resolve_ctx_t *rc, const fth_file_t *file,
@@ -3182,7 +3196,7 @@ static bool fth_is_member_of_home(const resolve_ctx_t *rc, const fth_file_t *fil
     fth_best_t best = {0};
     const cbm_gbuf_node_t *node;
     for (int next = 0; (node = fth_next_type(file, &file->types, &next)) != NULL;) {
-        fth_offer(&best, node, fth_shared_dirs(node->file_path, member->file_path));
+        fth_offer(&best, node, fth_nearness(node->file_path, member->file_path));
     }
     const cbm_gbuf_node_t *nearest = fth_winner(&best);
     return nearest && strcmp(nearest->file_path, home->file_path) == 0;

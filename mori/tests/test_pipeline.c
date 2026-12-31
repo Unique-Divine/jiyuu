@@ -18034,7 +18034,8 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
          "pub fn web_query() -> u8 { let query = crate::pool::take(); query.text() }\n"},
         /* The methods are in another file than the type, or than its alias. */
         {"src/stamp.rs", "mod labels;\npub struct Stamp { n: u8 }\n"},
-        {"src/stamp/labels.rs", "impl super::Stamp { pub fn mark(&self) -> u8 { 2 } }\n"},
+        {"src/stamp/labels.rs",
+         "use super::Stamp;\nimpl Stamp { pub fn mark(&self) -> u8 { 2 } }\n"},
         {"src/usestamp.rs",
          "use crate::stamp::Stamp;\n"
          "pub fn far_stamp() -> u8 { let stamp = crate::pool::take(); stamp.mark() }\n"},
