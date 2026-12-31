@@ -5209,20 +5209,40 @@ static int staged_run_rediscover(cbm_staged_run_t *run) {
     return staged_discovery(run, true);
 }
 
-static int staged_run_build_full(cbm_staged_run_t *run) {
+static bool staged_full_allocate_graph(cbm_staged_run_t *run) {
     cbm_pipeline_t *p = run->pipeline;
-    cbm_log_info("pipeline.route", "path", "full");
-    if (!p->route || strcmp(p->route, "full") != 0) {
-        cbm_pipeline_note_route(p, "full", NULL);
-    }
-
-    /* Phase 2: Create graph buffer and registry */
     p->gbuf = cbm_gbuf_new(p->project_name, p->repo_path);
-    p->registry = cbm_registry_new();
-    if (p->frozen && (!p->gbuf || !p->registry)) {
-        p->frozen->failure = CBM_PIPELINE_FROZEN_OOM;
-        return CBM_NOT_FOUND;
+    return p->gbuf != NULL;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static CBM_TLS bool *staged_frozen_registry_failure;
+
+void cbm_pipeline_test_fail_frozen_registry_once(bool *fired) {
+    staged_frozen_registry_failure = fired;
+}
+#endif
+
+static bool staged_full_allocate_registry(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (p->frozen && p->gbuf && staged_frozen_registry_failure) {
+        *staged_frozen_registry_failure = true;
+        staged_frozen_registry_failure = NULL;
+        p->registry = NULL;
+        return false;
     }
+#endif
+    p->registry = cbm_registry_new();
+    return p->registry != NULL;
+}
+
+static void staged_full_record_oom(cbm_staged_run_t *run) {
+    run->pipeline->frozen->failure = CBM_PIPELINE_FROZEN_OOM;
+}
+
+static int staged_full_build(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
 
     /* Phase 2b: Load build-tool path aliases (tsconfig/jsconfig today). NULL
      * when no usable configs are found — non-TS projects pay nothing. */
@@ -5247,16 +5267,49 @@ static int staged_run_build_full(cbm_staged_run_t *run) {
         .excluded_count = p->excluded_count,
     };
 
-    int rc = run_full_build(p, &ctx, run->files, run->file_count, run->baseline_manifest,
-                            run->baseline_count);
-    if (rc != 0) {
-        return rc;
-    }
+    return run_full_build(p, &ctx, run->files, run->file_count, run->baseline_manifest,
+                          run->baseline_count);
+}
 
+static void staged_full_finish(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
     cbm_log_info("pipeline.done", "nodes", itoa_buf(p->committed_nodes), "edges",
                  itoa_buf(p->committed_edges), "elapsed_ms", itoa_buf((int)elapsed_ms(run->t0)));
     CBM_PROF_END("pipeline", "TOTAL", run->t_pipeline_total);
-    return 0;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_staged_full_build_c(cbm_staged_run_t *run, bool frozen,
+                                          const cbm_staged_full_build_ops_t *ops) {
+    bool have_graph = ops->allocate_graph(run);
+    bool have_registry = ops->allocate_registry(run);
+    if (frozen && (!have_graph || !have_registry)) {
+        ops->record_frozen_oom(run);
+        return ops->not_found;
+    }
+    int rc = ops->build(run);
+    if (rc == 0) {
+        ops->finish(run);
+    }
+    return rc;
+}
+#endif
+
+static int staged_run_build_full(cbm_staged_run_t *run) {
+    static const cbm_staged_full_build_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .allocate_graph = staged_full_allocate_graph,
+        .allocate_registry = staged_full_allocate_registry,
+        .record_frozen_oom = staged_full_record_oom,
+        .build = staged_full_build,
+        .finish = staged_full_finish,
+    };
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_log_info("pipeline.route", "path", "full");
+    if (!p->route || strcmp(p->route, "full") != 0) {
+        cbm_pipeline_note_route(p, "full", NULL);
+    }
+    return cbm_rust_staged_full_build(run, p->frozen != NULL, &ops);
 }
 
 static void staged_cleanup_release_discovery(cbm_staged_run_t *run) {
@@ -5786,29 +5839,6 @@ static void sweep_orphan_stages(const char *final_path) {
     free(dir_path);
 }
 
-/* End a run whose exact no-op was proven on the live generation. Nothing was
- * staged, so nothing is sealed or renamed and the live database stays the
- * current generation. The checks publication makes on the run's sources and
- * destination still decide success, and the artifact is refreshed from the
- * live database exactly as it would be from a republished one. */
-static int finish_live_noop(cbm_pipeline_t *p, const char *final_path) {
-    cbm_userconfig_t *fresh_config = cbm_userconfig_load_with_source(p->repo_path);
-    bool source_matches = cbm_pipeline_project_source_matches(p, fresh_config);
-    cbm_userconfig_free(fresh_config);
-    struct stat final_st;
-    int rc = 0;
-    if (!source_matches) {
-        cbm_log_error("pipeline.err", "phase", "test_declarations_source_changed");
-        rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
-    } else if (stat(final_path, &final_st) != 0) {
-        /* The destination vanished during the run: someone else owns it. */
-        rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
-    } else {
-        rc = export_after_publish(p, final_path);
-    }
-    return rc;
-}
-
 struct cbm_source_publish {
     cbm_pipeline_t *pipeline;
     char *staging_path;
@@ -5822,10 +5852,9 @@ static bool source_publish_cancelled(cbm_source_publish_t *run) {
     return check_cancel(run->pipeline) != 0;
 }
 
-static int source_publish_finish_noop(cbm_source_publish_t *run) {
+static void source_publish_discard_placeholder(cbm_source_publish_t *run) {
     cleanup_staging_db(run->staging_path);
     run->stage_consumed = true;
-    return finish_live_noop(run->pipeline, run->final_path);
 }
 
 static bool source_publish_carry_links(cbm_source_publish_t *run) {
@@ -5860,6 +5889,42 @@ static bool source_publish_config_matches(cbm_source_publish_t *run) {
         cbm_log_error("pipeline.err", "phase", "test_declarations_source_changed");
     }
     return matches;
+}
+
+static bool source_publish_probe_live_destination(cbm_source_publish_t *run) {
+    struct stat final_st;
+    return stat(run->final_path, &final_st) == 0;
+}
+
+static int source_publish_export_live(cbm_source_publish_t *run) {
+    return export_after_publish(run->pipeline, run->final_path);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_finish_live_noop_c(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops) {
+    ops->discard_placeholder(run);
+    int rc;
+    if (!ops->source_matches(run)) {
+        rc = ops->abort_preserve_db;
+    } else if (!ops->probe_destination(run)) {
+        rc = ops->abort_preserve_db;
+    } else {
+        rc = ops->export_artifact(run);
+    }
+    return rc;
+}
+#endif
+
+/* The exact live generation remains current. Refresh only its artifact. */
+static int source_publish_finish_noop(cbm_source_publish_t *run) {
+    static const cbm_live_noop_ops_t ops = {
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .discard_placeholder = source_publish_discard_placeholder,
+        .source_matches = source_publish_config_matches,
+        .probe_destination = source_publish_probe_live_destination,
+        .export_artifact = source_publish_export_live,
+    };
+    return cbm_rust_finish_live_noop(run, &ops);
 }
 
 static bool source_publish_claim_lease(cbm_source_publish_t *run) {
