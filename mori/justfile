@@ -21,7 +21,8 @@ default_suites := (
     " hash_table index_resilience infrascan java_lsp_coverage java_typed_calls" +
     " kotlin_typed_calls lock_registry log lsp_resolution_probe lz4 mem mem_events" +
     " openapi parallel" +
-    " parse_coverage path_alias pipeline_objectscript_timeout platform" +
+    " parse_coverage path_alias pipeline_objectscript_timeout" +
+    " pipeline_semantic_manifest_repro platform" +
     " private_file_lock py_lsp_bench py_lsp_scale py_lsp_stress registry" +
     " repro_call_argument_matrix_a repro_call_argument_matrix_b" +
     " repro_call_argument_usages repro_call_node_behaviors" +
