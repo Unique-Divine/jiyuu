@@ -748,9 +748,12 @@ typedef struct {
     const cbm_gbuf_node_t *node; /* the one that cbm_script_spans_add reads */
 } cbm_script_spans_t;
 
-/* Collect the definitions of a node; other languages and labels are skipped. The
- * strings are borrowed until cbm_script_locals_finish. A node of the store has no
- * graph (NULL). */
+bool cbm_path_is_script(const char *path);
+
+/* Collect the places of a node, if one is in a script. `shop.py` beside `shop.ts`
+ * shares its nodes; a place in another language counts as top level. The strings
+ * are borrowed until cbm_script_locals_finish. A node of the store has no graph
+ * (NULL). */
 void cbm_script_spans_add(cbm_script_spans_t *spans, const cbm_gbuf_t *gbuf,
                           const cbm_gbuf_node_t *node);
 
@@ -2527,6 +2530,32 @@ const char *cbm_rust_refuse_stem_marks(const char *project, const void *data,
                                        int count);
 const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
                                               const char *const *paths, int count);
+/* Matches Language in path_names.rs. */
+typedef enum {
+    CBM_PATH_LANGUAGE_UNKNOWN = 0,
+    CBM_PATH_LANGUAGE_DATA = 1,
+    CBM_PATH_LANGUAGE_CODE = 2,
+    CBM_PATH_LANGUAGE_GO = 3,
+    CBM_PATH_LANGUAGE_RUST = 4,
+    CBM_PATH_LANGUAGE_SCRIPT = 5,
+} cbm_path_language_t;
+typedef struct {
+    const char *repo;
+    const char *path;
+    bool deleted;
+    cbm_path_language_t language;
+    /* The stored paths for a new file, the current ones for a deleted one. */
+    const char *const *others;
+    int other_count;
+    const cbm_path_alias_collection_t *aliases;
+} cbm_path_change_t;
+typedef void (*cbm_path_name_put_fn)(void *data, const char *name, size_t len, int kind);
+/* path_names.rs gives the names of a new or deleted file to `put`. Returns why
+ * a repair cannot find its users, or NULL. */
+const char *cbm_rust_path_names(const cbm_path_change_t *change, cbm_path_name_put_fn put,
+                                void *data);
+/* The names that a Python file binds. `surface` can be NULL. */
+void cbm_rust_bound_names(const char *surface, cbm_path_name_put_fn put, void *data);
 typedef struct {
     const char *const *files;
     int file_count;
@@ -2557,6 +2586,12 @@ void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
                                   const char *const *paths, int path_count,
                                   void (*put)(void *data, const char *rel), void *data);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The names that path_names.rs or the C code finds, one per line. */
+const char *cbm_pipeline_test_path_names(bool rust, cbm_pipeline_t *pipeline, const char *path,
+                                         bool deleted, cbm_file_info_t *files, int file_count,
+                                         const cbm_file_hash_t *stored, int stored_count,
+                                         cbm_path_alias_collection_t *aliases, const char *surface,
+                                         char *out, size_t size);
 const char *cbm_pipeline_test_edge_writers(bool rust, cbm_store_t *store, const char *project,
                                            cbm_file_info_t *files, int file_count, char **changed,
                                            int changed_count, const char *dependent,

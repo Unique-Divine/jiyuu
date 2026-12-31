@@ -2255,6 +2255,7 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
         cbm_free(CBM_MEM_CLASS_EXTRACT, def_starts);
         if (all_defs) {
             mori_kotlin_resolve_types(&closure->arena, all_defs, all_def_count);
+            cbm_pxc_mark_kotlin_members(all_defs, all_def_count);
             module_def_index = cbm_pxc_build_module_def_index(all_defs, all_def_count);
             /* The shared registries of the languages at hand, as a full build
              * resolves with them. The per-file fallback registers only the
@@ -4357,13 +4358,18 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
         .project = run->project,
     };
     int delta = run->n_changed + run->n_deleted;
-    cbm_node_t **nodes = calloc((size_t)delta + SKIP_ONE, sizeof(*nodes));
-    int *node_counts = calloc((size_t)delta + SKIP_ONE, sizeof(*node_counts));
+    /* For each file its own nodes, then its places in all nodes: `shop.js` beside
+     * `shop.ts` shares them, and only one of the files owns a node. */
+    int lists = delta * PAIR_LEN;
+    cbm_node_t **nodes = calloc((size_t)lists + SKIP_ONE, sizeof(*nodes));
+    int *node_counts = calloc((size_t)lists + SKIP_ONE, sizeof(*node_counts));
     cbm_script_spans_t spans = {0};
     bool ready = walk.stored && walk.fresh && nodes && node_counts;
-    for (int i = 0; ready && i < delta; i++) {
-        ready = cbm_store_find_nodes_by_file(run->store, run->project, run->changed_paths[i],
-                                             &nodes[i], &node_counts[i]) == CBM_STORE_OK;
+    for (int i = 0; ready && i < lists; i++) {
+        const char *path = run->changed_paths[i / PAIR_LEN];
+        ready = (i % PAIR_LEN == 0 ? cbm_store_find_nodes_by_file
+                                   : cbm_store_find_variant_spans_by_file)(
+                    run->store, run->project, path, &nodes[i], &node_counts[i]) == CBM_STORE_OK;
         for (int j = 0; ready && j < node_counts[i]; j++) {
             const cbm_node_t *n = &nodes[i][j];
             if (n->qualified_name) {
@@ -4371,10 +4377,9 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
             }
             const cbm_gbuf_node_t node = {.label = (char *)n->label,
                                           .qualified_name = (char *)n->qualified_name,
-                                          .file_path = (char *)n->file_path,
+                                          .file_path = (char *)path,
                                           .start_line = n->start_line,
-                                          .end_line = n->end_line,
-                                          .properties_json = (char *)n->properties_json};
+                                          .end_line = n->end_line};
             cbm_script_spans_add(&spans, NULL, &node);
         }
     }
@@ -4386,10 +4391,14 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
             ? closure_probe_surfaces(run->pipeline, run->project, run->probe_files, run->n_changed,
                                      &walk, &run->probe_rows, &run->probe_count)
             : 0;
-    for (int i = 0; nodes && node_counts && i < delta; i++) {
+    for (int i = 0; nodes && node_counts && i < lists; i++) {
+        const char *path = run->changed_paths[i / PAIR_LEN];
         for (int j = 0; probe_rc == 0 && j < node_counts[i]; j++) {
             const cbm_node_t *n = &nodes[i][j];
-            if (n->qualified_name && closure_label_has_name(n->label) &&
+            /* The name stays if another file has it too, but it can be nested there. */
+            bool matters = i % PAIR_LEN == 0 || cbm_path_is_script(path) ||
+                           (n->file_path && cbm_path_is_script(n->file_path));
+            if (matters && n->qualified_name && closure_label_has_name(n->label) &&
                 !cbm_ht_get(walk.fresh, n->qualified_name)) {
                 closure_names_add_definition(&run->names, n->label, n->name, n->qualified_name);
             }
@@ -4714,6 +4723,55 @@ static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t
     return mori_closure_probe_surfaces_and_dependents(&state, &ops);
 }
 
+static cbm_path_language_t closure_path_language(const char *rel) {
+    CBMLanguage language = cbm_language_for_filename(rel);
+    switch (language) {
+    case CBM_LANG_GO:
+        return CBM_PATH_LANGUAGE_GO;
+    case CBM_LANG_RUST:
+        return CBM_PATH_LANGUAGE_RUST;
+    case CBM_LANG_TYPESCRIPT:
+    case CBM_LANG_TSX:
+    case CBM_LANG_JAVASCRIPT:
+        return CBM_PATH_LANGUAGE_SCRIPT;
+    default:
+        return closure_language_writes_names(language) ? CBM_PATH_LANGUAGE_CODE
+               : closure_language_is_data(language)    ? CBM_PATH_LANGUAGE_DATA
+                                                       : CBM_PATH_LANGUAGE_UNKNOWN;
+    }
+}
+
+static void closure_names_put(void *data, const char *name, size_t len, int kind) {
+    closure_names_add_n(data, name, len, kind);
+}
+
+/* Names that the path of a new or deleted file gives or takes away. Returns a
+ * decline reason, or NULL. */
+static const char *closure_names_of_path(closure_plan_run_t *run, const char *rel, bool deleted) {
+    int count = deleted ? run->file_count : run->stored_count;
+    const char **others = malloc(((size_t)count + SKIP_ONE) * sizeof(*others));
+    if (!others) {
+        return "alloc";
+    }
+    for (int i = 0; i < count; i++) {
+        others[i] = deleted ? run->files[i].rel_path : run->stored[i].rel_path;
+    }
+    cbm_path_change_t change = {
+        .repo = cbm_pipeline_repo_path(run->pipeline),
+        .path = rel,
+        .deleted = deleted,
+        .language = closure_path_language(rel),
+        .others = others,
+        .other_count = count,
+        .aliases = run->plan_aliases,
+    };
+    const char *decline = cbm_rust_path_names(&change, closure_names_put, &run->names);
+    free(others);
+    return decline;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that path_names.rs replaces, for comparison. */
 /* Is a file under the folder rel[0..len) in the generation without the change?
  * `fresh` picks the current files instead of the previous ones. */
 static bool closure_folder_known(const closure_plan_run_t *run, const char *rel, size_t len,
@@ -4849,6 +4907,37 @@ static void closure_names_add_bindings(closure_names_t *names, const char *defs_
     yyjson_doc_free(doc);
 }
 
+const char *cbm_pipeline_test_path_names(bool rust, cbm_pipeline_t *pipeline, const char *path,
+                                         bool deleted, cbm_file_info_t *files, int file_count,
+                                         const cbm_file_hash_t *stored, int stored_count,
+                                         cbm_path_alias_collection_t *aliases, const char *surface,
+                                         char *out, size_t size) {
+    closure_plan_run_t run = {.pipeline = pipeline,
+                              .files = files,
+                              .file_count = file_count,
+                              .stored = (cbm_file_hash_t *)stored,
+                              .stored_count = stored_count,
+                              .plan_aliases = aliases};
+    cbm_arena_init(&run.names.arena);
+    const char *decline = rust ? closure_names_of_path(&run, path, deleted)
+                               : closure_names_add_path(&run, path, deleted);
+    if (rust) {
+        cbm_rust_bound_names(surface, closure_names_put, &run.names);
+    } else {
+        closure_names_add_bindings(&run.names, surface);
+    }
+    size_t used = 0;
+    out[0] = '\0';
+    for (size_t i = 0; i < run.names.count && used < size; i++) {
+        used += (size_t)snprintf(out + used, size - used, "%d %s\n", run.names.items[i].kind,
+                                 run.names.items[i].text);
+    }
+    free(run.names.items);
+    cbm_arena_destroy(&run.names.arena);
+    return decline;
+}
+#endif
+
 static const char *closure_defs_of(const cbm_lsp_surface_row_t *rows, int count,
                                    const char *rel_path) {
     for (int i = 0; i < count; i++) {
@@ -4881,14 +4970,14 @@ static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
             }
             continue;
         }
-        const char *decline = closure_names_add_path(run, rel, deleted);
+        const char *decline = closure_names_of_path(run, rel, deleted);
         if (decline) {
             return decline;
         }
-        closure_names_add_bindings(
-            &run->names, deleted
-                             ? closure_defs_of(run->plan->stored_rows, run->plan->stored_count, rel)
-                             : closure_defs_of(run->probe_rows, run->probe_count, rel));
+        const char *surface =
+            deleted ? closure_defs_of(run->plan->stored_rows, run->plan->stored_count, rel)
+                    : closure_defs_of(run->probe_rows, run->probe_count, rel);
+        cbm_rust_bound_names(surface, closure_names_put, &run->names);
     }
     if (run->names.failed) {
         return "alloc";
