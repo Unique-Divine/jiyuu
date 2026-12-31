@@ -57,8 +57,15 @@ const char *cbm_artifact_reconcile_basis_last_blocker(void);
 
 /* Import artifact from .codebase-memory/graph.db.zst to cache_db_path.
  * Decompresses, runs integrity check, recreates indexes.
- * Returns 0 on success, -1 on error. */
-int cbm_artifact_import(const char *repo_path, const char *cache_db_path);
+ * The index gets the name `project`. NULL keeps the name it was exported with.
+ * Returns 0 on success, -1 on error or if the index cannot have that name. */
+int cbm_artifact_import(const char *repo_path, const char *cache_db_path, const char *project);
+
+/* src/pipeline/artifact_rename.rs: give the index in file `database` another
+ * project name and root. Returns 0 if it has that name already, 1 if it was
+ * renamed and its search table must be filled again, 2 if the old or the new
+ * name is also the name of a folder, a file or a builtin, and -1 on error. */
+int cbm_rust_artifact_rename(const char *database, const char *project, const char *root);
 
 /* Check if a compatible artifact exists in repo_path/.codebase-memory/.
  * Returns true only if both graph.db.zst and artifact.json exist
