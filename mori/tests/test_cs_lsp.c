@@ -2102,14 +2102,14 @@ TEST(cslsp_cross_registry_parents) {
      .lang = CBM_LANG_CSHARP,              \
      __VA_ARGS__}
     CBMLSPDef defs[] = {
-        CS_TYPE("p.a.Base.Base", "Base", "p.a.Base", "K", 0),
-        CS_TYPE("p.b.Far.Far", "Far", "p.b.Far", "Lib.Deep", 0),
-        CS_TYPE("p.c.Two.Pair", "Pair", "p.c.Two", "K", 0),
+        CS_TYPE("p.a.Base.Base", "Base", "p.a.Base", "K", .is_partial = false),
+        CS_TYPE("p.b.Far.Far", "Far", "p.b.Far", "Lib.Deep", .is_partial = false),
+        CS_TYPE("p.c.Two.Pair", "Pair", "p.c.Two", "K", .is_partial = false),
         CS_TYPE("p.c.Two2.Pair", "Pair", "p.c.Two2", "K", .type_param_count = 1),
-        CS_TYPE("p.x.Same.Same", "Same", "p.x.Same", "K", 0),
-        CS_TYPE("p.y.Same.Same", "Same", "p.y.Same", "K", 0),
-        CS_TYPE("p.n.Nest.Item", "Item", "p.n.Nest", "K", 0),
-        CS_TYPE("p.n.Nest.Outer.Item", "Item", "p.n.Nest", "K", 0),
+        CS_TYPE("p.x.Same.Same", "Same", "p.x.Same", "K", .is_partial = false),
+        CS_TYPE("p.y.Same.Same", "Same", "p.y.Same", "K", .is_partial = false),
+        CS_TYPE("p.n.Nest.Item", "Item", "p.n.Nest", "K", .is_partial = false),
+        CS_TYPE("p.n.Nest.Outer.Item", "Item", "p.n.Nest", "K", .is_partial = false),
         /* From here on: types with parents. */
         CS_TYPE("p.a.Child.Child", "Child", "p.a.Child", "K", .embedded_types = "Base|IOutside"),
         CS_TYPE("p.a.Inner.Inner", "Inner", "p.a.Inner", "K.Sub", .embedded_types = "Base"),
