@@ -1110,6 +1110,35 @@ TEST(cv_incremental_two_languages) {
     PASS();
 }
 
+/* The Ruby constant and the message share a node, which is in the .proto file. */
+TEST(cv_incremental_constant_beside_message) {
+    char repo[300];
+    char dbdir[300];
+#define RB "class Stress\n  M = Protos::M\n  def pack\n    M.new(1)\n    M.encode(2)\n  end\nend\n"
+#define PROTO "syntax = \"proto3\";\nmessage M {\n  int32 a = 1;\n}\n"
+    static const cv_file_t files[] = {{"src/stress.rb", RB}, {"src/stress.proto", PROTO}};
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const cv_file_t steps[] = {{"src/stress.rb", RB "# x\n"},
+                                      {"src/stress.proto", PROTO "// x\n"},
+                                      {"src/stress.proto", NULL},
+                                      {"src/stress.proto", PROTO}};
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                        sizeof(sig), NULL));
+        if (strstr(sig, "pack>cvinc.src.stress.M\n") == NULL && i != 2) {
+            fprintf(stderr, "  step %d:\n%s", (int)i, sig);
+            FAIL("the call to the constant is lost");
+        }
+    }
+#undef RB
+#undef PROTO
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* A file beside `shop.ts` comes, changes and goes. The caller stays as it is, and
  * `price` stays local to `shop.ts`, until the other file has one at the top level. */
 TEST(cv_incremental_script_twin_file) {
@@ -1247,6 +1276,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_script_function_scope);
     RUN_TEST(cv_incremental_script_function_in_repeated_name);
     RUN_TEST(cv_incremental_two_languages);
+    RUN_TEST(cv_incremental_constant_beside_message);
     RUN_TEST(cv_incremental_script_twin_file);
     RUN_TEST(cv_incremental_platform_files);
 }

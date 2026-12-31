@@ -3570,6 +3570,16 @@ static bool registry_entry_fits(const cbm_registry_t *r, CBMLanguage caller_lang
     return false;
 }
 
+bool cbm_file_defines(const CBMFileResult *result, const char *qn) {
+    for (int i = 0; result && qn && i < result->defs.count; i++) {
+        const char *own = result->defs.items[i].qualified_name;
+        if (own && strcmp(own, qn) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* The cross-language veto (see cbm_lang_resolution_compatible). A name-only
  * answer carries no import or module evidence, so it only stands when the
  * caller's language can call the target: a JS `app.get` must not bind

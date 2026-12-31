@@ -774,6 +774,11 @@ void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
  * of the files and an update make no difference. */
 void cbm_registry_note_languages(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
 
+/* Does the file itself define `qn`? Its own calls then mean that definition, also if the
+ * shared node is in a file of another language: `M = Protos::M` in `stress.rb` beside
+ * `message M` in `stress.proto`. Only functions and types record all their places. */
+bool cbm_file_defines(const CBMFileResult *result, const char *qn);
+
 /* Whether `res` is a weak guess by name at a script function inside another function,
  * for a caller in another file (`module_qn`). A better guess can be right: `const { stop }
  * = start()` gives the function that `start` returns. A veto, not a re-pick: the next
