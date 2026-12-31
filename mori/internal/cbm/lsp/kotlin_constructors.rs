@@ -1,8 +1,9 @@
 //! Choose between the primary and the secondary constructors of a Kotlin class.
 //!
 //! The graph has no node for a primary constructor, so a call to it targets the class.
-//! A secondary constructor is the method `app.Box.Box`. The registry has a row for each:
-//! the primary one under a name that no source can spell.
+//! A secondary constructor is the method `app.Box.Box`. The registry has a row for each,
+//! under names that no source can spell. So a call `Box(..)` finds only a real method of
+//! that name on `this`.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
@@ -29,6 +30,7 @@ use crate::registry_overloads::{
 type Name = *const c_char;
 
 const PRIMARY: &CStr = c"<primary>";
+pub(crate) const SECONDARY: &CStr = c"<init>";
 
 #[repr(C)]
 struct View {
@@ -448,12 +450,12 @@ pub(crate) unsafe fn constructor_target(
         let arguments = arguments(ctx, &view, call);
         let qualified = CStr::from_ptr(class).to_bytes();
         let short = class.add(qualified.len() - last_part(qualified).len());
-        // The pass over one file has the name of its own source, the other pass that
-        // of the graph.
-        let secondary = [ffi_output::c_str(c"<init>"), short]
-            .into_iter()
-            .filter_map(|name| best(view.registry, class, name, &arguments))
-            .reduce(|a, b| if b > a { b } else { a });
+        let secondary = best(
+            view.registry,
+            class,
+            ffi_output::c_str(SECONDARY),
+            &arguments,
+        );
         let Some(secondary) = secondary else {
             return class;
         };
@@ -465,22 +467,4 @@ pub(crate) unsafe fn constructor_target(
             kt_join_dot(view.arena.cast(), class, short)
         }
     }
-}
-
-/// Whether a method is a stored secondary constructor, as `app.Box.Box`. A call `Box(..)`
-/// constructs the class and is no call on `this`.
-///
-/// # Safety
-///
-/// Both are C strings.
-pub(crate) unsafe fn is_stored_constructor(qn: Name, name: Name) -> bool {
-    // SAFETY: The caller lends both strings.
-    let (qn, name) = unsafe {
-        (
-            CStr::from_ptr(qn).to_bytes(),
-            CStr::from_ptr(name).to_bytes(),
-        )
-    };
-    let mut parts = qn.rsplit(|&byte| byte == b'.');
-    parts.next() == Some(name) && parts.next() == Some(name)
 }

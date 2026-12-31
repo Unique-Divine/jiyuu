@@ -32538,6 +32538,14 @@ TEST(pipeline_kotlin_constructor_choice) {
     "class Run(val n: Int) {\n"                                                       \
     "    constructor(n: Int, f: () -> Unit) : this(n)\n"                              \
     "}\n"                                                                             \
+    "class Same(val d: List<Int>) {\n"                                                \
+    "    fun Same(n: Int): Int = n\n"                                                 \
+    "    fun real(): Int = Same(1)\n"                                                 \
+    "}\n"                                                                             \
+    "class Zero(val d: List<Int>) {\n"                                                \
+    "    constructor() : this(listOf(1))\n"                                           \
+    "    fun none(): Any = Zero()\n"                                                  \
+    "}\n"                                                                             \
     "class Out { class Dog(val n: Int) { constructor(a: Int, b: Int) : this(a) } }\n" \
     "fun Box.extension(): Any = Box(d)\n"                                             \
     "fun applied(b: Box) { b.apply { Box(d) } }\n"
@@ -32564,16 +32572,20 @@ TEST(pipeline_kotlin_constructor_choice) {
 #undef CALLERS
     static const struct {
         const char *caller, *class;
-        bool second;
-    } calls[] = {
-        {".Box.own", "Box", false},    {".Box.ownTwo", "Box", true},   {".inner", "Box", false},
-        {".make", "Box", false},       {".inherited", "Box", false},   {".parent", "Old", true},
-        {".generic", "Gen", false},    {".extension", "Box", false},   {".applied", "Box", false},
-        {".outside", "Box", false},    {".outsideTwo", "Box", true},   {".onlySecond", "Old", true},
-        {".default", "Opt", false},    {".full", "Opt", false},        {".three", "Opt", true},
-        {".many", "Var", false},       {".text", "Var", true},         {".number", "Var", false},
-        {".named", "Var", true},       {".lambda", "Run", true},       {".plain", "Run", false},
-        {".nested", "Out.Dog", false}, {".nestedTwo", "Out.Dog", true}};
+        bool second; /* for `real`, a method with the name of the class */
+    } calls[] = {{".Box.own", "Box", false},      {".Box.ownTwo", "Box", true},
+                 {".inner", "Box", false},        {".make", "Box", false},
+                 {".inherited", "Box", false},    {".parent", "Old", true},
+                 {".generic", "Gen", false},      {".extension", "Box", false},
+                 {".applied", "Box", false},      {".outside", "Box", false},
+                 {".outsideTwo", "Box", true},    {".onlySecond", "Old", true},
+                 {".default", "Opt", false},      {".full", "Opt", false},
+                 {".three", "Opt", true},         {".many", "Var", false},
+                 {".text", "Var", true},          {".number", "Var", false},
+                 {".named", "Var", true},         {".lambda", "Run", true},
+                 {".plain", "Run", false},        {".nested", "Out.Dog", false},
+                 {".nestedTwo", "Out.Dog", true}, {".none", "Zero", true},
+                 {".real", "Same", true}};
     int wrong = 0;
     for (int packages = 1; packages <= 2; packages++) {
         ASSERT_EQ(setup_lang_repo(files, contents, 2 * packages), 0);
@@ -32593,7 +32605,9 @@ TEST(pipeline_kotlin_constructor_choice) {
             snprintf(second, sizeof(second), "%s.%s", class, leaf ? leaf + 1 : calls[i].class);
             int to_class = count_calls_with(s, project, calls[i].caller, class, NULL);
             int to_second = count_calls_with(s, project, calls[i].caller, second,
-                                             "\"strategy\":\"lsp_kt_constructor\"");
+                                             strcmp(calls[i].caller, ".real") == 0
+                                                 ? "\"strategy\":\"lsp_kt_this\""
+                                                 : "\"strategy\":\"lsp_kt_constructor\"");
             int to_any = count_calls_with(s, project, calls[i].caller, second, NULL);
             int expected = calls[i].second ? packages : 0;
             if (to_class != packages - expected || to_second != expected || to_any != expected) {

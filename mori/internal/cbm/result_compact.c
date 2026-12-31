@@ -283,7 +283,7 @@ static void cr_walk_def(cr_ctx_t *c, CBMDefinition *d) {
     cr_str(c, &d->variant_key);
     cr_str(c, &d->alias_target);
     cr_str(c, &d->usings);
-    cr_str(c, &d->primary_constructor);
+    cr_str(c, &d->constructor_parameters);
 }
 
 static void cr_walk_call(cr_ctx_t *c, CBMCall *call) {

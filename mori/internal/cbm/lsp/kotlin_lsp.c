@@ -1351,10 +1351,19 @@ typedef struct {
 
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index);
 
+/* A Java constructor is known by its name alone: it is that of its class. */
+static bool kt_is_constructor(const CBMLSPDef *def) {
+    if (def->lang == CBM_LANG_KOTLIN || !def->receiver_type || !def->short_name) {
+        return def->parameter_names != NULL;
+    }
+    return strcmp(kt_short(def->receiver_type), def->short_name) == 0;
+}
+
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) {
     const CBMLSPDef *d = &defs[index];
     return (KotlinCrossDefinition){
-        .qualified = d->qualified_name, .name = d->short_name, .label = d->label,
+        .qualified = d->qualified_name, .name = kt_is_constructor(d) ? "<init>" : d->short_name,
+        .label = d->label,
         .receiver = d->receiver_type, .extension_of = d->extension_of,
         .namespace_qn = d->namespace_name, .module = d->def_module_qn,
         .returns = d->return_types, .bases = d->embedded_types, .params = d->signature_param_types,

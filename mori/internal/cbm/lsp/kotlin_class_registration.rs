@@ -8,11 +8,10 @@ use crate::kotlin_ast_signature::{
     argument_range, cbm_kotlin_ast_signature, child_kind,
 };
 use crate::kotlin_class_fields::class_fields;
-use crate::kotlin_constructors::register_source_primary;
+use crate::kotlin_constructors::{SECONDARY, register_source_primary};
 use crate::kotlin_declarations::{Declaration, name_child};
 use crate::kotlin_destructuring::cbm_kotlin_bind_destructuring;
 use crate::kotlin_dsl_receiver::cbm_kotlin_method_dsl_receiver;
-use crate::kotlin_expression_nodes::cbm_kotlin_registered_func_qn;
 use crate::kotlin_function_declaration::cbm_kotlin_register_function_declaration;
 use crate::kotlin_inheritance::cbm_kotlin_inheritance;
 use crate::kotlin_member_lookup::kt_join_dot;
@@ -210,7 +209,7 @@ impl DeclarationView {
                     }
                     (text.cast_const(), true)
                 }
-                b"secondary_constructor" => (c"<init>".as_ptr(), false),
+                b"secondary_constructor" => (SECONDARY.as_ptr(), false),
                 b"class_declaration" => {
                     self.register_type(ctx, node, TypeKind::Class);
                     return;
@@ -307,15 +306,8 @@ unsafe extern "C" fn cbm_kotlin_find_materialized_constructor(
         if *name == 0 {
             return ptr::null();
         }
-        let named = cbm_registry_lookup_method(registry, class, name);
-        if !named.is_null() {
-            let target = cbm_kotlin_registered_func_qn(named);
-            if !target.is_null() {
-                return target;
-            }
-        }
         let secondary =
-            cbm_registry_lookup_method(registry, class, c"<init>".as_ptr());
+            cbm_registry_lookup_method(registry, class, SECONDARY.as_ptr());
         if secondary.is_null() {
             return ptr::null();
         }

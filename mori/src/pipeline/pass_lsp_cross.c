@@ -606,11 +606,11 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     dst->min_args = src->min_args;
     dst->max_args = src->max_args;
     if (lang == CBM_LANG_KOTLIN) {
-        dst->field_defs = cbm_arena_strdup(arena, src->primary_constructor);
-        /* A secondary constructor has the name of its class. */
-        const char *owner = src->parent_class ? strrchr(src->parent_class, '.') : NULL;
-        if (owner && strcmp(owner + 1, dst->short_name) == 0 && strcmp(src->label, "Method") == 0) {
-            dst->parameter_names = pxc_join_pipe(arena, src->param_names);
+        const char *parameters = cbm_arena_strdup(arena, src->constructor_parameters);
+        if (strcmp(src->label, "Method") == 0) {
+            dst->parameter_names = parameters;
+        } else {
+            dst->field_defs = parameters;
         }
     }
     dst->alias_target = (lang == CBM_LANG_GO && src->alias_target)

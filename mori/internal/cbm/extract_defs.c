@@ -4142,6 +4142,8 @@ static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition
     def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
 }
 
+extern const char *mori_kotlin_secondary_constructor(CBMArena *arena, TSNode node,
+                                                     const char *source, size_t source_len);
 extern const char *mori_kotlin_primary_constructor(CBMArena *arena, TSNode node,
                                                    const char *source, size_t source_len);
 
@@ -8381,7 +8383,7 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);
         if (strcmp(def.label, "Class") == 0 && ctx->source_len >= 0) {
-            def.primary_constructor = mori_kotlin_primary_constructor(
+            def.constructor_parameters = mori_kotlin_primary_constructor(
                 a, node, ctx->source, (size_t)ctx->source_len);
         }
     }
@@ -8894,6 +8896,11 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
     if (ctx->language == CBM_LANG_RUST &&
         strcmp(ts_node_type(child), "function_signature_item") == 0) {
         def.is_abstract = true;
+    }
+    if (ctx->language == CBM_LANG_KOTLIN && ctx->source_len >= 0 &&
+        strcmp(ts_node_type(child), "secondary_constructor") == 0) {
+        def.constructor_parameters = mori_kotlin_secondary_constructor(
+            a, child, ctx->source, (size_t)ctx->source_len);
     }
 
     TSNode params = find_function_params(child, ctx->language);
