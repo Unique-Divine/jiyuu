@@ -137,7 +137,9 @@ fn leave_wal(db: &Connection, last: &mut Option<[Stamp; 2]>) -> Result<(), i32> 
         return Err(SQLITE_ABORT);
     }
     #[cfg(test)]
-    tests::BEFORE_CHECKPOINT.take().map_or((), |step| step());
+    if let Some(step) = tests::BEFORE_CHECKPOINT.take() {
+        step();
+    }
     let (rc, log, done) = checkpoint(db, SQLITE_CHECKPOINT_TRUNCATE);
     *last = Some(stamps(db));
     if data_version(db)? != version {
