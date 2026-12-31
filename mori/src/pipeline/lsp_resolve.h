@@ -1295,8 +1295,7 @@ static inline bool cbm_pipeline_node_in_callee_package(const cbm_gbuf_node_t *no
         }
         const char *rest = callee_qn + (dot - package); /* `.Dog.speak` */
         size_t rest_len = strlen(rest);
-        if (node_len <= rest_len ||
-            strcmp(node->qualified_name + node_len - rest_len, rest) != 0) {
+        if (node_len <= rest_len || strcmp(node->qualified_name + node_len - rest_len, rest) != 0) {
             return false;
         }
         /* A file is `<module>.<extension>.__file__`. */

@@ -33898,15 +33898,16 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     enum { FILES = 7, PADDING = 60 };
 #define PETS "class Dog { fun speak() {} }\nclass Den { fun speak() {} }\n"
 #define SIZES "class Tank { fun size(): Int = 1 }\nclass Vat { fun size(): Int = 1 }\n"
-    const char *files[FILES + PADDING] = {"f1/A.kt",      "f2/A.kt",         "odd/Name.kt",
-                                          "jvm/Tank.kt", "native/Tank.kt", "use/Tanks.kt",
+    const char *files[FILES + PADDING] = {"f1/A.kt",       "f2/A.kt",        "odd/Name.kt",
+                                          "jvm/Tank.kt",   "native/Tank.kt", "use/Tanks.kt",
                                           "f1/Imported.kt"};
     const char *contents[FILES + PADDING] = {
         "package f1\n" PETS "fun one(d: Dog) { d.speak() }\n",
         "package f2\n" PETS "fun two(d: Dog) { d.speak() }\n",
         "package shop.pets\n" PETS "class Out {\n    class Dog { fun speak() {} }\n}\n"
         "fun three(d: Dog) { d.speak() }\n",
-        "package mill\n" SIZES, "package mill\n" SIZES,
+        "package mill\n" SIZES,
+        "package mill\n" SIZES,
         "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n",
         "package f1\nimport f2.Dog\nfun imported(d: Dog) { d.speak() }\n"};
 #undef PETS
@@ -34005,9 +34006,7 @@ TEST(pipeline_kotlin_star_imports) {
         ASSERT_EQ(1, count_calls_with(s, project, ".top", "Tools.show", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".nested", "", strong));
         ASSERT_EQ(1, count_calls_with(s, project, ".factory", "Tools.Wrench", strong));
-        /* The type of a result from another file is not known yet, so this should be 1:
-         * https://github.com/Unique-Divine/jiyuu/issues/2043 */
-        ASSERT_EQ(0, count_calls_with(s, project, ".factory", "Tools.Box.open", strong));
+        ASSERT_EQ(1, count_calls_with(s, project, ".factory", "Tools.Box.open", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".count", "println", strong));
         ASSERT_EQ(0, count_calls_with(s, project, ".external", "show", strong));
         /* A method that needs no default value comes first, even from a parent class. */
@@ -34458,7 +34457,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":6', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":7', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -34584,18 +34583,208 @@ TEST(pipeline_lua_anonymous_functions) {
     PASS();
 }
 
+/* The types of a definition in another file mean what they mean there: an import by name
+ * or by alias, a class of that package, or one of a star import. Each class has a method
+ * of its own, so a call is typed only when its receiver has the right class. A parent is
+ * loaded from a package that the calling file does not import, and a star import that the
+ * project does not have gives no typed call. The padding files make the second run a
+ * parallel one. */
+TEST(pipeline_kotlin_types_of_other_files) {
+    enum { FILES = 6, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"pets/Pets.kt", "far/Far.kt", "shop/Shop.kt",
+                                          "shop/Own.kt",  "use/Use.kt", "use/JUse.java"};
+    const char *contents[FILES + PADDING] = {
+        "package pets\n"
+        "open class Pet : Animal() {\n    fun bark() {}\n}\n"
+        "class Cat {\n    fun meow() {}\n    class Tail {\n        fun wag() {}\n    }\n}\n",
+        "package far\nclass Fox {\n    fun yip() {}\n}\nclass Own {\n    fun mine() {}\n}\n"
+        "class Cat {\n    fun meow() {}\n}\n",
+        "package shop\n"
+        "import pets.Pet\nimport pets.Cat as C\nimport far.*\nimport lib.*\n"
+        "class Shop(val first: Pet, private val hidden: Pet) {\n"
+        "    fun pet(): Pet = first\n    fun cat(): C? = null\n    fun tail(): C.Tail = C.Tail()\n"
+        "    fun fox(): Fox = Fox()\n    fun own(): Own = Own()\n    fun lib(): Out = Out()\n}\n"
+        "open class Pup : Pet()\n"
+        "fun make(a: Int): Own = Own()\nfun aliased(): C = C()\n"
+        "fun feed(block: C.() -> Unit) {}\nfun each(block: (C) -> Unit) {}\n",
+        "package shop\nclass Own {\n    fun mine() {}\n}\nclass Pet {\n    fun wrong() {}\n}\n",
+        "package use\nimport shop.Shop\nimport shop.Pup\nimport shop.make\nimport shop.aliased\n"
+        "import shop.feed\nimport shop.each\n"
+        "fun a1(s: Shop) { s.pet().bark() }\nfun a2(s: Shop) { s.cat()?.meow() }\n"
+        "fun a3(s: Shop) { s.tail().wag() }\nfun a4(s: Shop) { s.fox().yip() }\n"
+        "fun a5(s: Shop) { s.own().mine() }\nfun a6(s: Shop) { s.first.bark() }\n"
+        "fun a8() { make(1).mine() }\nfun a9() {\n    val m = make(1)\n    m.mine()\n}\n"
+        "fun c1() { aliased().meow() }\nfun c2() { feed { meow() } }\n"
+        "fun c3() { each { it.meow() } }\n"
+        "fun a7(p: Pup) { p.bark() }\nfun b1(s: Shop) { s.lib().mine() }\n"
+        "fun b2(s: Shop) { s.pet().wrong() }\nfun b3(s: Shop) { s.hidden.bark() }\n",
+        "package use;\nimport shop.Pup;\nclass JUse extends Pup {\n    void j1() { bark(); }\n}\n"};
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int typed;
+    } calls[] = {
+        {".a1", "Pet.bark", 1},
+        {".a2", "pets.Pets.Cat.meow", 1},
+        {".a3", "Tail.wag", 1},
+        {".a4", "Fox.yip", 1},
+        {".a5", "shop.Own.Own.mine", 1},
+        {".a6", "Pet.bark", 1},
+        {".a7", "Pet.bark", 1},
+        {".b1", "Own.mine", 0},
+        {".b2", "Pet.wrong", 0},
+        /* A class of the package goes before a star import, an import by name before both. */
+        {".a8", "shop.Own.Own.mine", 1},
+        {".a9", "shop.Own.Own.mine", 1},
+        {".c1", "pets.Pets.Cat.meow", 1},
+        {".c2", "pets.Pets.Cat.meow", 1},
+        {".c3", "pets.Pets.Cat.meow", 1},
+        {".b3", "Pet.bark", 0},
+        {".j1", "Pet.bark", -1},
+    };
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            /* The Java resolver has its own strategies: any edge will do there. */
+            const char *strategy = calls[i].typed < 0 ? "\"strategy\"" : "\"strategy\":\"lsp_kt_";
+            int found = count_calls_with(s, cbm_pipeline_project_name(p), calls[i].caller,
+                                         calls[i].callee, strategy);
+            if (found != (calls[i].typed != 0)) {
+                printf("  run %d: %s -> %s: %d typed calls\n", c, calls[i].caller, calls[i].callee,
+                       found);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* What a stored Kotlin definition tells other files: a type with an import by name has its
+ * full name after a '.', and any other type stays as written beside the star imports. */
+TEST(pipeline_kotlin_surface_has_type_names) {
+    const char *files[] = {"Box.kt"};
+    const char *contents[] = {
+        "package app\n"
+        "import pets.Pet\n"
+        "import pets.Cat as C\n"
+        "import far.*\n"
+        "typealias Fill = Pet.() -> Unit\n"
+        "open class Box<T>(private val hid: Pet, val open: Dog, plain: Pet, vararg val many: Pet)"
+        " : Pet(), C.Inner {\n"
+        "    class Dog\n"
+        "    private val own: C = C()\n"
+        "    val bare = 1\n"
+        "    val String.ext: Pet? get() = null\n"
+        "    fun named(block: suspend Pet.(C) -> Unit): C.Inner? = null\n"
+        "    fun nested(block: (Dog) -> Unit) {}\n"
+        "    fun param(block: (T.() -> Unit)?) {}\n"
+        "    fun alias(block: Fill) {}\n"
+        "    fun other(block: Else) {}\n"
+        "    fun Dog.inside() {}\n"
+        "    fun T.any() {}\n"
+        "}\n"
+        "fun Pet?.top() {}\n"
+        "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"};
+    static const struct {
+        const char *name;
+        const char *key;
+        const char *value; /* NULL: the row has no value */
+    } want[] = {
+        {"Box", "emb", ".pets.Pet|.pets.Cat.Inner"},
+        {"Box", "fd", "-hid:.pets.Pet|open:Dog|~plain:.pets.Pet|*many:.pets.Pet"},
+        {"Shut", "fd", "~n:Far|=pet:.pets.Pet|-far:Far"},
+        {"Shut", "us", NULL}, /* no other file reads a property of a short type */
+        {"Box", "us", "far"},
+        {"own", "ret", ".pets.Cat"},
+        {"bare", "ret", NULL},
+        {"ext", "ret", ".pets.Pet"},
+        {"ext", "ext", "String"},
+        {"named", "ret", ".pets.Cat.Inner"},
+        {"named", "lr", ".pets.Pet"},
+        {"named", "li", ".pets.Cat"},
+        {"nested", "ret", NULL},
+        {"nested", "lr", ""},
+        {"nested", "li", "Dog"},
+        {"param", "lr", "?"},
+        {"param", "li", NULL},
+        {"alias", "lr", ".pets.Pet"},
+        {"other", "lr", NULL},
+        {"other", "ext", NULL},
+        {"inside", "ext", "Dog"},
+        {"any", "ext", "T"},
+        {"top", "ext", "Pet?"},
+    };
+    ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    sqlite3_stmt *stmt = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(raw,
+                                 "SELECT json_extract(d.value, '$.' || ?2), "
+                                 "json_extract(d.value, '$.pv') FROM lsp_surface, "
+                                 "json_each(defs_json, '$.lsp') d "
+                                 "WHERE json_extract(d.value, '$.sn') = ?1",
+                                 -1, &stmt, NULL),
+              SQLITE_OK);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        sqlite3_reset(stmt);
+        sqlite3_bind_text(stmt, 1, want[i].name, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 2, want[i].key, -1, SQLITE_STATIC);
+        bool row = sqlite3_step(stmt) == SQLITE_ROW;
+        const char *got = row ? (const char *)sqlite3_column_text(stmt, 0) : NULL;
+        bool same = got && want[i].value ? strcmp(got, want[i].value) == 0 : got == want[i].value;
+        bool is_private = row && sqlite3_column_int(stmt, 1) != 0;
+        if (!row || !same || is_private != (strcmp(want[i].name, "own") == 0)) {
+            printf("  %s.%s: row %d, value %s, private %d\n", want[i].name, want[i].key, row,
+                   got ? got : "(null)", is_private);
+            wrong++;
+        }
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(raw);
+    teardown_lang_repo();
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A new field in the rows of one language must not make other projects read
  * all their files again. */
 TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 6}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 7}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 6; version++) {
+        for (int version = 3; version <= 7; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -44931,6 +45120,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
+    RUN_TEST(pipeline_kotlin_types_of_other_files);
+    RUN_TEST(pipeline_kotlin_surface_has_type_names);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_kotlin_stores_constructor_parameters);

@@ -24,7 +24,9 @@ pub(crate) const LAMBDA_IT: &[u8] = b"lambda_it:";
 pub(crate) const UNKNOWN: &CStr = c"?";
 
 /// The function type of a parameter, also as `(Page.() -> Unit)?`.
-fn function_type(parameter: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn function_type(
+    parameter: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
     let mut node = parameter;
     loop {
         node = node.indexed_children().find(|child| {
@@ -93,7 +95,9 @@ unsafe fn type_name<'a>(
 
 /// The type of the only parameter of a function type, as in `(Cart) -> Unit` or
 /// `(cart: Cart) -> Unit`. Such a lambda has an `it`.
-fn only_parameter(function: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn only_parameter(
+    function: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
     let list = child_kind(function, c"function_type_parameters")?;
     let mut types = list.named_children().filter(|node| {
         !matches!(
