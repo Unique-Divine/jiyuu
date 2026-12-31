@@ -18042,6 +18042,95 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
         {"src/rack/child.rs",
          "use super::Tray;\n"
          "pub fn super_tray() -> u8 { let tray = crate::pool::take(); tray.tilt() }\n"},
+        /* `#[path]` mounts shop_native.rs as shop::native. The unrelated native.rs
+         * files say nothing about it. */
+        {"src/a_wrong.rs",
+         "pub struct Badge { n: u8 }\nimpl Badge { pub fn show(&self) -> u8 { 1 } }\n"
+         "pub struct Rail { n: u8 }\nimpl Rail { pub fn ride(&self) -> u8 { 1 } }\n"
+         "pub struct Stamp { n: u8 }\nimpl Stamp { pub fn mark(&self) -> u8 { 1 } }\n"
+         "pub struct Valve { n: u8 }\nimpl Valve { pub fn poll(&self) -> u8 { 1 } }\n"},
+        {"src/net/native.rs", "pub fn socket() {}\n"},
+        {"src/shop_native.rs",
+         "pub struct Badge { n: u8 }\nimpl Badge { pub fn show(&self) -> u8 { 2 } }\n"},
+        {"src/useshop.rs",
+         "use crate::shop::native::Badge;\n"
+         "pub fn shop_badge() -> u8 { let badge = crate::pool::take(); badge.show() }\n"},
+        {"src/lane/lane_native.rs",
+         "pub struct Rail { n: u8 }\nimpl Rail { pub fn ride(&self) -> u8 { 2 } }\n"},
+        {"src/lane/deep/native.rs", "pub fn dig() {}\n"},
+        {"src/lane/walk.rs",
+         "use super::native::Rail;\n"
+         "pub fn lane_rail() -> u8 { let rail = crate::pool::take(); rail.ride() }\n"},
+        /* Two files fit the import. The nearest one is meant. */
+        {"src/bart/tins.rs",
+         "pub struct Jar { n: u8 }\nimpl Jar { pub fn open(&self) -> u8 { 1 } }\n"},
+        {"src/cart/tins.rs",
+         "pub struct Jar { n: u8 }\nimpl Jar { pub fn open(&self) -> u8 { 2 } }\n"},
+        {"src/cart/inner/pack.rs",
+         "use super::super::tins::Jar;\n"
+         "pub fn cart_jar() -> u8 { let jar = crate::pool::take(); jar.open() }\n"},
+        {"src/ask/deep/form.rs",
+         "pub struct Query { n: u8 }\nimpl Query { pub fn text(&self) -> u8 { 1 } }\n"},
+        {"src/web/form.rs",
+         "pub struct Query { n: u8 }\nimpl Query { pub fn text(&self) -> u8 { 2 } }\n"},
+        {"src/useform.rs",
+         "use crate::form::Query;\n"
+         "pub fn web_query() -> u8 { let query = crate::pool::take(); query.text() }\n"},
+        /* The methods are in another file than the type, or than its alias. */
+        {"src/stamp.rs", "mod labels;\npub struct Stamp { n: u8 }\n"},
+        {"src/stamp/labels.rs",
+         "use super::Stamp;\nimpl Stamp { pub fn mark(&self) -> u8 { 2 } }\n"},
+        {"src/usestamp.rs",
+         "use crate::stamp::Stamp;\n"
+         "pub fn far_stamp() -> u8 { let stamp = crate::pool::take(); stamp.mark() }\n"},
+        {"src/plant/server.rs", "pub type Valve = super::valve::Valve<u8>;\n"},
+        {"src/plant/valve.rs", "pub struct Valve<T> { n: T }\n"
+                               "impl<T> Valve<T> { pub fn poll(&self) -> u8 { 2 } }\n"},
+        /* Two files have methods for types of one name. The import in each decides. */
+        {"src/tag.rs", "pub struct Tag { n: u8 }\n"},
+        {"src/mail/tag.rs",
+         "pub struct Tag { n: u8 }\nimpl Tag { pub fn read(&self) -> u8 { 1 } }\n"},
+        {"src/mail/aprint.rs",
+         "use crate::tag::Tag;\nimpl Tag { pub fn read(&self) -> u8 { 2 } }\n"},
+        {"src/usemail.rs",
+         "use crate::mail::tag::Tag;\n"
+         "pub fn mail_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"},
+        {"src/useroot.rs",
+         "use crate::tag::Tag;\n"
+         "pub fn root_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"},
+        /* The methods in post/ext.rs are for a type of another crate. */
+        {"src/post/badger.rs", "pub struct Badger { n: u8 }\n"},
+        {"src/post/ext.rs", "use dep::Badger;\npub trait Show { fn dig(&self) -> u8; }\n"
+                            "impl Show for Badger { fn dig(&self) -> u8 { 1 } }\n"},
+        {"src/usebadger.rs",
+         "use crate::post::badger::Badger;\n"
+         "pub fn post_badger() -> u8 { let badger = crate::pool::take(); badger.dig() }\n"},
+        /* The alias can stand for any type. */
+        {"src/wire/mod.rs", "pub type Conn = dep::Conn;\npub mod pool;\n"},
+        {"src/wire/pool.rs",
+         "pub struct Conn { n: u8 }\nimpl Conn { pub fn dial(&self) -> u8 { 1 } }\n"},
+        {"src/wire/call.rs",
+         "use super::Conn;\n"
+         "pub fn alias_conn() -> u8 { let conn = crate::pool::take(); conn.dial() }\n"},
+        /* `java_native` is another module than the mounted `native`. */
+        {"src/lane/java_native.rs",
+         "pub struct Sled { n: u8 }\nimpl Sled { pub fn pull(&self) -> u8 { 1 } }\n"},
+        {"src/lane/backend/real.rs",
+         "pub struct Sled { n: u8 }\nimpl Sled { pub fn pull(&self) -> u8 { 2 } }\n"},
+        {"src/lane/tow.rs",
+         "use super::native::Sled;\n"
+         "pub fn lane_sled() -> u8 { let sled = crate::pool::take(); sled.pull() }\n"},
+        {"src/plant/jobs.rs",
+         "use super::server::Valve;\n"
+         "pub fn alias_valve() -> u8 { let valve = crate::pool::take(); valve.poll() }\n"},
+        /* A module that re-exports a type of another crate. */
+        {"src/porch/prelude.rs", "pub use lenses::Lens;\n"},
+        {"src/optic.rs",
+         "pub struct Lens { n: u8 }\nimpl Lens { pub fn focus(&self) -> u8 { 1 } }\n"
+         "pub struct Dial { n: u8 }\nimpl Dial { pub fn focus(&self) -> u8 { 1 } }\n"},
+        {"src/uselens.rs",
+         "use crate::prelude::Lens;\n"
+         "pub fn other_lens() -> u8 { let lens = crate::pool::take(); lens.focus() }\n"},
         {"jv/one/Cask.java", "package cellar;\npublic class Cask { public int tap() { return 1; }\n"
                              "    public int tap(int n) { return n; } }\n"},
         {"jv/two/Cask.java",
@@ -18100,12 +18189,15 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".callIface", ".IRadar.Sweep", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".callPart", ".Crate.Pack", "field_type_hint"), 1);
     static const char *const same_package[][2] = {
-        {".tankOwn", ".mp.common.Tank."},    {".tankNamed", ".mp.common.Tank."},
-        {".tankStar", ".mp.common.Tank."},   {".tankOver", ".mp.common.Tank."},
-        {".mount_latch", ".gate.Latch."},    {".mount_pin", ".hinge_impl.Pin."},
-        {".nest_bolt", ".src.nest.Bolt."},   {".super_tray", ".rack.mod.Tray."},
-        {".dep_bolt", ".dep.src.lib.Bolt."}, {".caskOwn", ".jv.one.Cask."},
-        {".caskStar", ".jv.one.Cask."},
+        {".tankOwn", ".mp.common.Tank."},     {".tankNamed", ".mp.common.Tank."},
+        {".tankStar", ".mp.common.Tank."},    {".tankOver", ".mp.common.Tank."},
+        {".mount_latch", ".gate.Latch."},     {".mount_pin", ".hinge_impl.Pin."},
+        {".nest_bolt", ".src.nest.Bolt."},    {".super_tray", ".rack.mod.Tray."},
+        {".dep_bolt", ".dep.src.lib.Bolt."},  {".caskOwn", ".jv.one.Cask."},
+        {".caskStar", ".jv.one.Cask."},       {".shop_badge", ".shop_native.Badge."},
+        {".lane_rail", ".lane_native.Rail."}, {".cart_jar", ".cart.tins.Jar."},
+        {".web_query", ".web.form.Query."},   {".far_stamp", ".stamp.labels.Stamp."},
+        {".mail_tag", ".mail.tag.Tag."},      {".root_tag", ".mail.aprint.Tag."},
     };
     for (size_t i = 0; i < sizeof(same_package) / sizeof(same_package[0]); i++) {
         if (hint_calls_into(s, project, same_package[i][0], "", same_package[i][1]) != 1) {
@@ -18117,6 +18209,15 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".tankNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".caskNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".gone_clasp", "", "field_type_hint"), 0);
+    static const char *const unknown[] = {".other_lens", ".alias_valve", ".alias_conn",
+                                          ".post_badger", ".lane_sled"};
+    for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
+        if (count_calls_with(s, project, unknown[i], "", "field_type_hint") != 0) {
+            printf("  field hint caller %s: a target without evidence\n", unknown[i]);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
     ASSERT_EQ(
         count_calls_with(s, project, ".prelude_strut", ".other.Strut.brace", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".renamed_wedge", "", "field_type_hint"), 0);
@@ -18124,6 +18225,31 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".bin_mallet", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".it_wedge", ".src.kit.Wedge.drive", "field_type_hint"),
               0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+
+    /* Only the callers change, so the second run does not read the imports of
+     * src/post/ext.rs. It must not take its methods for those of the near type. */
+    write_temp_file(
+        tmp, "src/usebadger.rs",
+        "use crate::post::badger::Badger;\n"
+        "pub fn post_badger() -> u8 { let badger = crate::pool::take(); badger.dig() }\n"
+        "// edited\n");
+    write_temp_file(tmp, "src/usemail.rs",
+                    "use crate::mail::tag::Tag;\n"
+                    "pub fn mail_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"
+                    "// edited\n");
+    p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "repair");
+    project = cbm_pipeline_project_name(p);
+    s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(count_calls_with(s, project, ".post_badger", "", "field_type_hint"), 0);
+    ASSERT_EQ(hint_calls_into(s, project, ".mail_tag", "", ".mail.tag.Tag."), 1);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
