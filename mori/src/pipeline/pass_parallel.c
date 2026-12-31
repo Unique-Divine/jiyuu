@@ -3498,6 +3498,14 @@ static bool lsp_idx_keep_best(CBMHashTable *index, const char *key, CBMResolvedC
     if (existing == LSP_IDX_AMBIGUOUS) {
         return true;
     }
+    bool existing_library = cbm_pipeline_kotlin_library_row(existing, gbuf, project_name);
+    if (existing_library != cbm_pipeline_kotlin_library_row(candidate, gbuf, project_name)) {
+        const char *stored_key = existing_library ? cbm_ht_get_key(index, key) : NULL;
+        if (stored_key) {
+            cbm_ht_set(index, stored_key, candidate);
+        }
+        return cbm_ht_get(index, key) != NULL;
+    }
     if (!cbm_pipeline_invocation_targets_equal(existing->callee_qn, candidate->callee_qn, gbuf,
                                                project_name, allow_tail_match)) {
         const char *stored_key = cbm_ht_get_key(index, key);
