@@ -1,8 +1,5 @@
 //! Which inputs a frozen build accepts.
 
-/// The most bytes of a text, its final zero byte included.
-const TEXT_BYTES: usize = 4096;
-
 fn is_absolute(path: &[u8]) -> bool {
     if cfg!(windows) {
         return matches!(path, [b'\\', b'\\', ..] | [b'/', b'/', ..])
@@ -27,7 +24,7 @@ fn is_listed_path(path: &[u8]) -> bool {
 
 #[cfg(feature = "native-engine-abi")]
 mod ffi {
-    use super::{TEXT_BYTES, is_absolute, is_commit, is_listed_path};
+    use super::{is_absolute, is_commit, is_listed_path};
     use std::ffi::{c_char, c_int, c_uint, c_void};
     use std::slice::from_raw_parts;
 
@@ -35,6 +32,8 @@ mod ffi {
     const ABSENT: c_int = 1;
     const PRESENT: c_int = 2;
 
+    /// The most bytes of a text, its final zero byte included.
+    const TEXT_BYTES: usize = 4096;
     const MOST_FILES: u64 = 10_000_000;
     const MOST_SOURCE_BYTES: u64 = 1 << 40;
 
