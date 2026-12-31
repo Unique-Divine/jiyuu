@@ -3212,18 +3212,19 @@ static int fth_nearness(const char *type_path, const char *impl_path) {
 
 /* What the import of `type_name` means in another Rust file. Returns false when
  * that file has no such import. Sets `*home` to NULL when the import leads out of
- * the crate or cannot be followed. */
+ * the crate or cannot be followed, or when this run did not read the file: an
+ * incremental run reads only the changed files and those that depend on them. */
 static bool fth_import_elsewhere(const resolve_ctx_t *rc, const char *path, const char *type_name,
                                  const cbm_gbuf_node_t **home) {
+    *home = NULL;
     intptr_t slot = rc->rust_files ? (intptr_t)cbm_ht_get(rc->rust_files, path) : 0;
-    if (slot == 0) {
-        return false;
-    }
     bool loaded = false;
-    CBMFileResult *result = cbm_pipeline_result_acquire(rc->pctx, rc->result_cache,
-                                                        (int)(slot - SKIP_ONE), NULL, &loaded);
+    CBMFileResult *result =
+        slot == 0 ? NULL
+                  : cbm_pipeline_result_acquire(rc->pctx, rc->result_cache, (int)(slot - SKIP_ONE),
+                                                NULL, &loaded);
     if (!result) {
-        return false;
+        return true;
     }
     bool imported = false;
     for (int i = 0; i < result->imports.count && !imported; i++) {
