@@ -17744,6 +17744,64 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     PASS();
 }
 
+TEST(pipeline_csharp_constructor_needs_visible_type) {
+    /* #1811: the resolver does not read global usings of other files, so it can
+     * only guess `Discount` in Cart.cs by its short name. The guess must not
+     * beat the name match with a private class of a test. `Vendor.Ui` is not in
+     * the project, so its Widget must not become the project's at a high
+     * confidence. */
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_ctor_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    write_temp_file(tmp, "src/Cart.cs",
+                    "namespace Shop.Orders;\n"
+                    "public class Cart { public void Total() { new Discount(1); } }\n");
+    write_temp_file(tmp, "src/Discount.cs",
+                    "namespace Shop.Rules;\n"
+                    "public class Discount { public Discount(int n) {} }\n");
+    write_temp_file(tmp, "src/GlobalUsings.cs", "global using Shop.Rules;\n");
+    write_temp_file(tmp, "src/Uses.cs",
+                    "using Vendor.Ui;\nnamespace Alone;\n"
+                    "public class Uses { public void Vendor() { new Widget(1); } }\n");
+    write_temp_file(tmp, "src/Widget.cs",
+                    "namespace Shop.Internal;\n"
+                    "public class Widget { public Widget(int n) {} }\n");
+    write_temp_file(tmp, "test/CartTests.cs",
+                    "namespace Shop.Tests;\n"
+                    "public class CartTests {\n"
+                    "    class Discount { public Discount(int n) {} }\n"
+                    "    public void Checks() { new Discount(2); }\n}\n");
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[64];
+        snprintf(name, sizeof(name), "pad/p%d.py", i);
+        snprintf(body, sizeof(body), "def pad%d():\n    return %d\n", i, i);
+        write_temp_file(tmp, name, body);
+    }
+
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/cs_ctor.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *project = cbm_pipeline_project_name(p);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+
+    ASSERT_EQ(count_calls_with(s, project, ".Total", ".src.Discount.Discount.Discount", NULL), 1);
+    ASSERT_EQ(count_calls_with(s, project, ".Total", ".CartTests.Discount.Discount", NULL), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".Checks", ".CartTests.Discount.Discount", "cs_ctor"),
+              1);
+    ASSERT_EQ(count_calls_with(s, project, ".Vendor", ".Widget.Widget", "cs_ctor"), 0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
 /* Fixture for the #1928 cross-language reference-guard probes (sequential and
  * parallel twins). pad_files > 0 adds filler files to push the index over the
  * parallel-pipeline threshold, since USAGE/WRITES/READS have one resolver per
@@ -41862,6 +41920,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file_parallel);
