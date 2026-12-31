@@ -163,24 +163,24 @@ fn strip_generics(arena: *mut Arena, name: &CStr) -> *mut c_char {
     }
 }
 
-/// The number of type arguments of the last name in `raw`: 1 for `Box<int>`, 2
-/// for `Box<,>` and none for `Map<K, V>.Entry`.
+/// The number of type arguments of the name that `strip_generics` keeps: 1 for
+/// `Box<int>` and `Box<int>.Empty`, 2 for `Box<,>`, and none for `Box`.
 fn type_arg_count(raw: &CStr) -> u8 {
     let mut depth = 0;
     let mut count = 0_u8;
-    for &byte in raw.to_bytes() {
+    let bytes = raw.to_bytes().iter().copied();
+    for byte in bytes.skip_while(|&byte| byte != b'<') {
         match byte {
             b'<' | b'(' | b'[' => {
                 depth += 1;
-                // `Box<int>[]` keeps the count of `Box`.
-                if depth == 1 && byte == b'<' {
-                    count = 1;
-                }
+                count = count.max(1);
             }
             b'>' | b')' | b']' => depth -= 1,
-            b',' if depth == 1 && count > 0 => count = count.saturating_add(1),
-            b'.' | b':' if depth == 0 => count = 0,
+            b',' if depth == 1 => count = count.saturating_add(1),
             _ => {}
+        }
+        if depth == 0 {
+            break;
         }
     }
     count
@@ -642,6 +642,10 @@ impl<'a> TypeNames<'a> {
                         return declared;
                     }
                 }
+                // The next search accepts any number of type parameters.
+                if self.passed_over.get() && self.type_args.get().is_some() {
+                    return ptr::null();
+                }
                 return unsafe {
                     cbm_arena_strdup(self.view.arena, using.target)
                 };
@@ -733,15 +737,16 @@ mod tests {
     use super::{in_one_folder, shared_parts, type_arg_count};
 
     #[test]
-    fn counts_the_type_arguments_of_the_last_name() {
+    fn counts_the_type_arguments_of_the_name_that_is_kept() {
         for (raw, count) in [
             (c"Box", 0),
             (c"Box<int>", 1),
             (c"Box<,>", 2),
             (c"Box<int, Map<string, int>>?", 2),
             (c"Box<(int, int)>", 1),
-            (c"Map<K, V>.Entry", 0),
-            (c"Shop.Map<K, V>.Entry<T>", 1),
+            (c"Map<K, V>.Entry", 2),
+            (c"Shop.Map<K, V>.Entry<T>", 2),
+            (c"Box<int>[]", 1),
         ] {
             assert_eq!(type_arg_count(raw), count, "{raw:?}");
         }

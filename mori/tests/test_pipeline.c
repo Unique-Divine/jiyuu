@@ -17660,7 +17660,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"src/Box.A.cs",
          "namespace Shop.Core;\n"
          "public class Box<T> { public Box(int n) {} public int Go() { return 1; }\n"
-         "}\n"},
+         "    public static Box<T> Empty; }\n"},
         {"src/Box.cs", "namespace Shop.Core;\n"
                        "public class Box { public Box(int n) {} public int Go() { return 2; } }\n"},
         {"src/UseBox.cs", "namespace Shop.Core;\n"
@@ -17668,6 +17668,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
                           "    public void Plain() { var a = new Box(1); a.Go(); }\n"
                           "    public void Many() { var a = new Box<int>(1); a.Go(); }\n"
                           "    public void Param(Box<string> b) { b.Go(); }\n"
+                          "    public void Static() { Box<int>.Empty.Go(); }\n"
                           "}\n"},
         /* The project file imports Shop.Core here, which Mori does not read. */
         {"app/Guess.cs", "namespace Elsewhere;\n"
@@ -17727,6 +17728,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".Plain", ".src.Box.Box.Box", "cs_ctor"},
         {".Plain", ".src.Box.Box.Go", "cs_method_typed"},
         {".Many", ".src.Box.A.Box.Box", "cs_ctor"},
+        {".Static", ".src.Box.A.Box.Go", "cs_static_typed"},
         {".Many", ".src.Box.A.Box.Go", "cs_method_typed"},
         {".Param", ".src.Box.A.Box.Go", "cs_method_typed"},
         {".Implicit", ".src.Box.A.Box.Go", "cs_method_typed"},
@@ -17735,7 +17737,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".OwnCopy", ".P2.Sink.Sink.Put", "cs_method_typed"},
         {".Versions", ".Lock.Lock", "cs_ctor"},
         {".Parts", ".lib.a.Policy.Policy.Policy", "cs_ctor"},
-        {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_typed"},
+        {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_inherited"},
     };
     int wrong = 0;
     for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
