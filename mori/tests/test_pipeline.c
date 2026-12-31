@@ -1442,14 +1442,16 @@ TEST(pipeline_adr_written_during_reindex_survives) {
         fclose(f);
     }
     cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
     cbm_pipeline_t *p2 = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p2);
-    ASSERT_EQ(cbm_pipeline_run(p2), 0);
-    /* Pin the route so this stays a full-rebuild test if routing changes. */
-    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
+    int rc = cbm_pipeline_run(p2);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(p2);
     cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, 0);
+    /* Pin the route so this stays a full-rebuild test if routing changes. */
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
 
     cbm_store_t *s = cbm_store_open_path(db_path);
     ASSERT_NOT_NULL(s);
@@ -8343,13 +8345,14 @@ TEST(pipeline_adr_written_during_delta_reindex_survives) {
                     "}\n");
 
     cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
     cbm_pipeline_t *incr = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(incr);
-    ASSERT_EQ(cbm_pipeline_run(incr), 0);
+    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
+    int rc = cbm_pipeline_run(incr);
     cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(incr);
     cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, 0);
     /* Must be the DELTA route, not a full rebuild — otherwise this proves nothing. */
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
 
@@ -12977,10 +12980,10 @@ TEST(pipeline_concurrent_sweep_must_not_remove_inflight_stage) {
 
     cbm_pipeline_incremental_test_reset_faults();
     racing_sweep_arg_t race_arg = {.tmp_dir = tmp, .db_path = db_path, .stage_survived = false};
-    cbm_pipeline_incremental_test_after_stage_created_once(racing_sweep_hook, &race_arg);
-
     cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
+    cbm_pipeline_incremental_test_after_stage_created_once(racing_sweep_hook, &race_arg);
+
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
     int rc = cbm_pipeline_run(p);
@@ -13337,10 +13340,10 @@ TEST(pipeline_source_addition_before_publication_is_left_to_the_next_run) {
         .replacement = "def LateDiscoveredGeneration():\n    return 3\n",
         .write_rc = -1,
     };
-    cbm_pipeline_incremental_test_before_final_manifest_once(
-        mutate_semantic_input_before_final_manifest, &mutation);
     cbm_pipeline_t *raced = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(raced);
+    cbm_pipeline_incremental_test_before_final_manifest_once(
+        mutate_semantic_input_before_final_manifest, &mutation);
     int raced_rc = cbm_pipeline_run(raced);
     cbm_pipeline_free(raced);
 
@@ -13463,10 +13466,10 @@ TEST(pipeline_tsconfig_mutation_before_publication_preserves_previous_generation
         .replacement = tsconfig_b,
         .write_rc = -1,
     };
-    cbm_pipeline_incremental_test_before_final_manifest_once(
-        mutate_semantic_input_before_final_manifest, &mutation);
     cbm_pipeline_t *raced = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(raced);
+    cbm_pipeline_incremental_test_before_final_manifest_once(
+        mutate_semantic_input_before_final_manifest, &mutation);
     int raced_rc = cbm_pipeline_run(raced);
     cbm_pipeline_free(raced);
 
@@ -13553,7 +13556,9 @@ TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds) {
     ASSERT_NOT_NULL(first);
     cbm_pipeline_incremental_test_before_final_manifest_once(
         fail_unresolved_capture_before_publication, first);
-    ASSERT_EQ(cbm_pipeline_run(first), 0);
+    int first_rc = cbm_pipeline_run(first);
+    cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(first_rc, 0);
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(first));
     cbm_pipeline_free(first);
@@ -15947,6 +15952,101 @@ TEST(pipeline_changed_names_match_c) {
     ASSERT_GT(seen[2], 0);
     ASSERT_GT(found_names, 0);
     ASSERT_GT(found_members, 0);
+    PASS();
+}
+
+TEST(pipeline_path_names_match_c) {
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s", th_mktempdir("cbm-path-names"));
+    ASSERT_EQ(
+        th_write_file(TH_PATH(repo, "package.json"), "{\"name\":\"shop\",\"main\":\"web/pay.ts\"}"),
+        0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "web/package.json"),
+                            "{\"name\":\"@shop/web\",\"files\":[\"cart.ts\"]}"),
+              0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "bad/package.json"), "{\"name\":\"x\", cart.ts"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "bad/no/package.json"), "{\"name\":7}"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "mod/go.mod"), "module shop\n"), 0);
+    static const char *const paths[] = {
+        "a.py",          "app/__init__.py",  "app/new/a.b.py",  "lib/x/__init__.py",
+        "web/cart.ts",   "web/new/cart.ts",  "web/index.tsx",   "web/pay.ts",
+        "bad/cart.ts",   "bad/no/cart.js",   "bad/no/index.js", "index.js",
+        ".rc.js",        "web/.js",          "mod/a.go",        "mod/sub/a.go",
+        "root.go",       "crate/src/lib.rs", "crate/mod.rs",    "crate/lib.py",
+        "docs/new/a.md", "docs/data.json",   "tool.zig",        "Makefile",
+        "deep/a/b/c.sh", "web/style.css",    "app/a.py",        "native/pick.c"};
+    enum { PATHS = sizeof(paths) / sizeof(paths[0]) };
+    static const char *const known[] = {"app/a.py", "web/cart.ts", "deep/a/x.sh", "webs/pay.ts",
+                                        "docs"};
+    enum { KNOWN = sizeof(known) / sizeof(known[0]) };
+    cbm_file_info_t files[KNOWN] = {0};
+    cbm_file_hash_t stored[KNOWN] = {0};
+    for (int i = 0; i < KNOWN; i++) {
+        files[i].rel_path = (char *)known[i];
+        stored[i].rel_path = known[i];
+    }
+    cbm_path_alias_t entries[] = {
+        {.alias_prefix = "~cart", .target_prefix = "web/new/cart"},
+        {.alias_prefix = "~web", .target_prefix = "web/"},
+        {.alias_prefix = "~deep", .target_prefix = "web/index/more"},
+        {.alias_prefix = "@/", .target_prefix = "web/", .has_wildcard = true},
+        {.alias_prefix = "~none"},
+        {.alias_prefix = "", .target_prefix = "web/"},
+    };
+    cbm_path_alias_map_t map = {.entries = entries, .count = sizeof(entries) / sizeof(entries[0])};
+    cbm_path_alias_scope_t scopes[] = {{.map = NULL}, {.map = &map}};
+    cbm_path_alias_collection_t aliases = {.scopes = scopes, .count = 2};
+    static const char *const surfaces[] = {
+        NULL,
+        "",
+        "{\"py\":{\"events\":[{\"n\":\"fee\"},{\"n\":\"\"},{\"n\":7},3,{\"m\":\"x\"}]}}",
+        "{\"py\":{\"events\":{\"n\":\"fee\"}}}",
+        "{\"py\":",
+        "[]"};
+    cbm_pipeline_t *pipeline = cbm_pipeline_new(repo, NULL, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(pipeline);
+    static const char *const wanted[] = {"new_file_language", "crate_root_changed",
+                                         "module_root_changed"};
+    int reasons[3] = {0};
+    int kinds[17] = {0};
+    int packages = 0;
+    int shortcuts = 0;
+    for (int i = 0; i < PATHS; i++) {
+        for (int variant = 0; variant < 8; variant++) {
+            bool deleted = variant & 1;
+            int count = variant & 2 ? KNOWN : 0;
+            char out[2][CBM_SZ_2K];
+            const char *reason[2];
+            for (int rust = 0; rust < 2; rust++) {
+                /* The other generation has no file, so a mix-up of both shows. */
+                reason[rust] = cbm_pipeline_test_path_names(
+                    rust, pipeline, paths[i], deleted, files, deleted ? count : 0, stored,
+                    deleted ? 0 : count, variant & 4 ? &aliases : NULL,
+                    surfaces[(i + variant) % (int)(sizeof(surfaces) / sizeof(surfaces[0]))],
+                    out[rust], sizeof(out[rust]));
+            }
+            ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
+            ASSERT_STR_EQ(out[0], out[1]);
+            for (int r = 0; r < 3; r++) {
+                reasons[r] += reason[0] && strcmp(reason[0], wanted[r]) == 0;
+            }
+            for (const char *line = out[0]; line && *line; line = strchr(line, '\n') + 1) {
+                kinds[atoi(line)]++;
+            }
+            packages += strstr(out[0], "2 @shop/web\n") != NULL;
+            shortcuts += strstr(out[0], "2 ~cart\n") != NULL;
+        }
+    }
+    cbm_pipeline_free(pipeline);
+    th_rmtree(repo);
+    for (int r = 0; r < 3; r++) {
+        ASSERT_GT(reasons[r], 0);
+    }
+    for (int kind = 1; kind <= 16; kind *= 2) {
+        ASSERT_GT(kinds[kind], 0);
+    }
+    ASSERT_GT(packages, 0);
+    ASSERT_GT(shortcuts, 0);
     PASS();
 }
 
@@ -46122,6 +46222,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_repair_refusals_match_c);
     RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_edge_writers_match_c);
+    RUN_TEST(pipeline_path_names_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
