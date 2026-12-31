@@ -401,6 +401,8 @@ mod tests {
             let name = if renamed { new } else { old };
             let root = if renamed { "/bob" } else { "/alice" };
             assert_eq!(row, (name.to_owned(), root.to_owned()));
+            // Windows does not remove a file that is open.
+            drop(db);
             std::fs::remove_file(&path).unwrap();
         }
     }
