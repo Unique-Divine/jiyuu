@@ -111,6 +111,30 @@ unsafe fn type_is_nothing(ty: Type) -> bool {
     unsafe { type_name(ty) == Some(c"kotlin.Nothing") }
 }
 
+/// The value of an `if` or a `when` has a known type when all branches agree.
+/// A branch that leaves the expression with `return` or `throw` does not count.
+unsafe fn common_type(branches: impl IntoIterator<Item = Type>) -> Type {
+    // SAFETY: The caller lends types whose names live in the arena.
+    unsafe {
+        let mut common: Option<Type> = None;
+        for ty in branches {
+            let Some(name) = type_name(ty) else {
+                return cbm_type_unknown();
+            };
+            match common {
+                Some(known) if type_name(known) == Some(name) => {}
+                Some(known) if !type_is_nothing(known) => {
+                    if !type_is_nothing(ty) {
+                        return cbm_type_unknown();
+                    }
+                }
+                _ => common = Some(ty),
+            }
+        }
+        common.unwrap_or_else(|| cbm_type_unknown())
+    }
+}
+
 unsafe fn debug_name<'a>(name: Name) -> std::borrow::Cow<'a, str> {
     if name.is_null() {
         "?".into()
@@ -145,8 +169,6 @@ impl ExpressionContext {
         }
     }
 
-    /// The value of an `if` has a known type when both branches agree, or when
-    /// one of them leaves the expression with `return` or `throw`.
     unsafe fn if_type(
         &self,
         ctx: *mut KotlinContext,
@@ -160,14 +182,9 @@ impl ExpressionContext {
             else {
                 return cbm_type_unknown();
             };
-            let types =
-                [then, otherwise].map(|branch| self.infer(ctx, Some(branch)));
-            match types.map(|ty| type_name(ty)) {
-                [Some(a), Some(b)] if a == b => types[0],
-                [Some(_), Some(_)] if type_is_nothing(types[0]) => types[1],
-                [Some(_), Some(_)] if type_is_nothing(types[1]) => types[0],
-                _ => cbm_type_unknown(),
-            }
+            common_type(
+                [then, otherwise].map(|branch| self.infer(ctx, Some(branch))),
+            )
         }
     }
 
@@ -298,18 +315,12 @@ impl ExpressionContext {
                         return self.if_type(ctx, node);
                     }
                     if kind == b"when_expression" {
-                        for child in (0..node.named_child_count())
-                            .filter_map(|i| node.named_child(i))
-                        {
-                            if child.kind() == c"when_entry" {
-                                let ty = self.infer(ctx, last_child(child));
-                                if !cbm_type_is_unknown(ty)
-                                    && !type_is_nothing(ty)
-                                {
-                                    return ty;
-                                }
-                            }
-                        }
+                        return common_type(
+                            (0..node.named_child_count())
+                                .filter_map(|i| node.named_child(i))
+                                .filter(|child| child.kind() == c"when_entry")
+                                .map(|entry| self.infer(ctx, last_child(entry))),
+                        );
                     }
                     if node.named_child_count() == 1 {
                         self.infer(ctx, node.named_child(0))

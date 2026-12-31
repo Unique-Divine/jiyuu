@@ -563,7 +563,10 @@ TEST(ktlsp_if_value_type) {
                          "fun cast(x: Any) { val y = if (x is Dog) x.pup() else return }\n"
                          "fun fails(a: Boolean) { val y = if (a) Dog() else throw E(); y.speak() }\n"
                          "fun other(n: Int) { val y = when (n) { 0 -> return\n else -> Dog() }\n"
-                         " y.speak() }\n";
+                         " y.speak() }\n"
+                         "fun agree(n: Int) { val y = when (n) { 0 -> Dog()\n 1 -> null\n"
+                         " else -> Dog() }\n y?.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun agree", "y?.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun same", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun leaves", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun first", "y.speak()", "test.Main.Dog.speak"));
@@ -572,11 +575,16 @@ TEST(ktlsp_if_value_type) {
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun cast", "x.pup()", "test.Main.Dog.pup"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun fails", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun other", "y.speak()", "test.Main.Dog.speak"));
-    /* Two types: neither branch may decide. */
+    /* Two types, or an unknown one: no branch may decide. */
     CBMFileResult *r = extract_kotlin(
         "class Dog { fun speak() {} }\n"
         "class Cat { fun speak() {} }\n"
-        "fun run(a: Boolean) { val y = if (a) Dog() else Cat(); y.speak() }\n");
+        "fun run(a: Boolean) { val y = if (a) Dog() else Cat(); y.speak() }\n"
+        "fun whens(n: Int) { val y = when (n) { 0 -> Dog()\n else -> Cat() }\n y.speak() }\n"
+        "fun unknown(n: Int) { val y = when (n) { 0 -> Dog()\n else -> make() }\n y.speak() }\n"
+        "fun nested(a: Boolean, n: Int) { val y = if (a) Dog() else when (n) { 0 -> Dog()\n"
+        " else -> Cat() }\n y.speak() }\n"
+        "fun tries() { val y = try { Dog() } catch (e: Exception) { Cat() }\n y.speak() }\n");
     ASSERT_NOT_NULL(r);
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const char *callee = r->resolved_calls.items[i].callee_qn;
