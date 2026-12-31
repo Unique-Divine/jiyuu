@@ -501,8 +501,12 @@ impl<'a> TypeNames<'a> {
             // SAFETY: The qualifier was copied into this file's arena above.
             let owner = unsafe {
                 let qualifier = CStr::from_ptr(qualifier);
-                Self::new(self.ctx, self.view, qualifier)
-                    .resolve(qualifier, depth + 1)
+                // A search without aliases stays one for the qualifier.
+                let names = Self {
+                    usings: self.usings,
+                    ..Self::new(self.ctx, self.view, qualifier)
+                };
+                names.resolve(qualifier, depth + 1)
             };
             if !owner.is_null() {
                 let nested = self.join(owner, short.as_ptr());

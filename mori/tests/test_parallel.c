@@ -3528,7 +3528,7 @@ TEST(parallel_csharp_parent_in_another_file) {
                                  "k/Unrelated.cs", "p/Tops.cs",    "p/PartA.cs",  "p/PartB.cs",
                                  "p/Kids.cs",      "p/UseKids.cs", "q/Lib1.cs",   "q/Other1.cs",
                                  "q/Same.cs",      "q/Renamed.cs", "q/Inside.cs", "q/UseAlias.cs",
-                                 "q/Own.cs"};
+                                 "q/Own.cs",       "q/Dotted.cs"};
     static const char *srcs[] = {
         "namespace Lib.Deep; public class Top { public int High() { return 1; } }\n",
         "using Lib.Deep;\nnamespace K; public class Base : Top { public int Own() { return 1; } "
@@ -3562,7 +3562,8 @@ TEST(parallel_csharp_parent_in_another_file) {
         "    public void C(Kid2 k) { k.Deep(); }\n"
         "}\n",
         "namespace Lib1; public class Far1 { public int Go() { return 1; } }\n",
-        "namespace Other1; public class Far1 { public int Go() { return 2; } }\n",
+        "namespace Other1; public class Far1 { public int Go() { return 2; } }\n"
+        "public class Shell { public class Core { public int Go() { return 2; } } }\n",
         "using Lib1;\nusing Far1 = Other1.Far1;\nnamespace Q; public class Same : Far1 { }\n",
         "using Lib1;\nusing Short = Other1.Far1;\nnamespace Q; public class Renamed : Short { }\n",
         "namespace Q { using Other1; public class Inside : Far1 { } }\n",
@@ -3571,11 +3572,19 @@ TEST(parallel_csharp_parent_in_another_file) {
         "    public void B(Renamed r) { r.Go(); }\n"
         "    public void C(Inside i) { i.Go(); }\n"
         "    public void D(R.Own o) { o.Go(); }\n"
+        "    public void E(R.InShell o) { o.Go(); }\n"
+        "    public void F(R.InCase o) { o.Go(); }\n"
         "}\n",
         /* The namespace of the type goes before the alias. */
         "using Far1 = Other1.Far1;\n"
         "namespace R; public class Own : Far1 { }\n"
         "public class Far1 { public int Go() { return 3; } }\n",
+        /* The same with a dotted name. The project does not have the second target. */
+        "using Shell = Other1.Shell;\n"
+        "using Case = Gone.Case;\n"
+        "namespace R; public class InShell : Shell.Core { } public class InCase : Case.Core { }\n"
+        "public class Shell { public class Core { public int Go() { return 4; } } }\n"
+        "public class Case { public class Core { public int Go() { return 5; } } }\n",
     };
     enum { N_FILES = sizeof(rels) / sizeof(rels[0]) };
     static const struct {
@@ -3601,6 +3610,9 @@ TEST(parallel_csharp_parent_in_another_file) {
         {"UseAlias.C", "cbm_cs_parent.q.Lib1.Far1.Go", false},
         {"UseAlias.D", "cbm_cs_parent.q.Own.Far1.Go", true},
         {"UseAlias.D", "cbm_cs_parent.q.Other1.Far1.Go", false},
+        {"UseAlias.E", "cbm_cs_parent.q.Dotted.Shell.Core.Go", true},
+        {"UseAlias.E", "cbm_cs_parent.q.Other1.Shell.Core.Go", false},
+        {"UseAlias.F", "cbm_cs_parent.q.Dotted.Case.Core.Go", true},
     };
     char tmpdir[256];
     snprintf(tmpdir, sizeof(tmpdir), "/tmp/cbm_par_cs_parent_XXXXXX");
