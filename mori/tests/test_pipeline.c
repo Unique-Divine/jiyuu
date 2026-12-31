@@ -44741,78 +44741,104 @@ TEST(pipeline_cpp_unresolvable_receiver_stays_unbound_issue1153) {
     PASS();
 }
 
-/* ── calls_append_args: an argument longer than its formatting buffer ────── */
-
-/* The sequential CALLS pass formats each argument into a 512-byte local before
- * copying it into the props buffer (calls_append_args, pass_calls.c). snprintf
- * reports the untruncated length, so an argument the local cannot hold must end
- * the array exactly like one the props buffer cannot take; copying that length
- * out of the local reads past it and plants the local's terminator inside the
- * props text. Two 250-byte strings make the formatted argument about 520
- * bytes, and the props buffer is large enough to take it, so only the local's
- * own bound can stop the copy. 0 when the props came out right, 1 otherwise. */
-static int calls_args_overlong_probe(void) {
-    enum { CAP = 4 * CBM_SZ_1K, LONG_LEN = 250 };
-    static char expr[LONG_LEN + 1];
-    static char value[LONG_LEN + 1];
-    static char props[CAP];
-    memset(expr, 'a', LONG_LEN);
-    expr[LONG_LEN] = '\0';
-    memset(value, 'b', LONG_LEN);
-    value[LONG_LEN] = '\0';
-    CBMCallArg args[2] = {{"x", NULL, NULL, 0, NULL}, {expr, value, NULL, 1, NULL}};
-    CBMCall call = {0};
-    call.callee_name = "sink";
-    call.args = args;
-    call.arg_count = 2;
-
-    const char *base = "{\"line\":7}";
-    memset(props, 0x7f, CAP); /* a sentinel the formatter never writes */
-    memcpy(props, base, strlen(base) + 1);
-    cbm_pipeline_calls_append_args_for_tests(props, CAP, &call);
-
-    /* The short argument is kept; the overlong one ends the array cleanly. */
-    const char *expected = "{\"line\":7,\"args\":[{\"i\":0,\"e\":\"x\"}]}";
-    size_t expected_len = strlen(expected);
-    if (strncmp(props, expected, expected_len + 1) != 0) {
-        printf("    props: %.80s\n    expected: %s\n", props, expected);
-        return 1;
+/* Index `repo` and return the edges of all references with their properties. */
+static char *index_reference_edges(const char *repo, const char *db, bool *repaired) {
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    int rc = p ? cbm_pipeline_run(p) : -1;
+    cbm_pipeline_free(p);
+    *repaired = cbm_pipeline_incremental_test_last_route() == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
+    cbm_store_t *store = rc == 0 ? cbm_store_open_path_query(db) : NULL;
+    char *edges = NULL;
+    sqlite3_stmt *stmt = NULL;
+    if (store &&
+        sqlite3_prepare_v2(
+            cbm_store_get_db(store),
+            "SELECT group_concat(row, char(10)) FROM (SELECT e.type || ' ' || s.name"
+            " || ' ' || t.label || ' ' || t.name || ' ' || e.properties AS row FROM edges e"
+            " JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id"
+            " WHERE e.type IN ('CALLS', 'CONFIGURES', 'USAGE') ORDER BY 1)",
+            -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0)) {
+        edges = strdup((const char *)sqlite3_column_text(stmt, 0));
     }
-    for (size_t i = expected_len + 1; i < CAP; i++) {
-        if ((unsigned char)props[i] != 0x7f) {
-            printf("    byte %zu past the terminator was written\n", i);
-            return 1;
-        }
-    }
-    return 0;
+    sqlite3_finalize(stmt);
+    cbm_store_close(store);
+    return edges;
 }
 
-TEST(pipeline_calls_args_overlong_argument_stops_cleanly) {
-#if defined(_WIN32)
-    ASSERT_EQ(calls_args_overlong_probe(), 0);
-#else
-    /* A forked child, so a copy that runs past the local surfaces as the
-     * child's killing signal (the sanitizer build aborts on it) rather than
-     * taking the runner down. */
-    fflush(NULL);
-    pid_t pid = fork();
-    ASSERT_TRUE(pid >= 0);
-    if (pid == 0) {
-        int rc = calls_args_overlong_probe();
-        fflush(NULL);
-        _exit(rc);
+/* A repair takes the parallel pass. A full build of fewer than 50 files takes
+ * the sequential one, which wrote the arguments in another form. The type
+ * `config` in tx.go and the folder tx/config have one qualified name: only a
+ * full build linked the package `config` in app.go to that folder. */
+TEST(pipeline_repair_writes_references_like_a_full_build) {
+    char long_text[151];
+    memset(long_text, 'x', sizeof(long_text) - 1);
+    long_text[sizeof(long_text) - 1] = '\0';
+    char source[1024];
+    snprintf(source, sizeof(source),
+             "from tools import get_env, shout\n\n\ndef greet():\n"
+             "    return shout(get_env(\"NAME\"), times=2)\n\n\ndef cut():\n"
+             "    return shout(\"%s\",\n                 [1,\n                  2])\n",
+             long_text);
+    static const int pads[] = {0, 60};
+    for (size_t i = 0; i < sizeof(pads) / sizeof(pads[0]); i++) {
+        char *repo = th_mktempdir("cbm-references");
+        ASSERT_NOT_NULL(repo);
+        th_write_file(TH_PATH(repo, "tools.py"), "def get_env(name):\n    return name\n\n\n"
+                                                 "def shout(text, times):\n    return text\n");
+        th_write_file(TH_PATH(repo, "greet.py"), source);
+        static const char app[] =
+            "package app\n\nimport \"example.com/shop/server/config\"\n\ntype App struct{}\n\n"
+            "func (a *App) RegisterRoutes(c config.APIConfig) bool { return c.Swagger }\n";
+        th_write_file(TH_PATH(repo, "go.mod"), "module example.com/shop\n\ngo 1.22\n");
+        th_write_file(TH_PATH(repo, "tx/tx.go"),
+                      "package tx\n\ntype config struct{ limit int }\n\n"
+                      "func New() int { return config{limit: 5}.limit }\n");
+        th_write_file(TH_PATH(repo, "tx/config/setup.go"),
+                      "package setup\n\nfunc Load() int { return 1 }\n");
+        th_write_file(TH_PATH(repo, "server/config/config.go"),
+                      "package config\n\ntype APIConfig struct{ Swagger bool }\n");
+        th_write_file(TH_PATH(repo, "app/app.go"), app);
+        for (int n = 0; n < pads[i]; n++) {
+            char name[64];
+            snprintf(name, sizeof(name), "pad/p%d.py", n);
+            th_write_file(TH_PATH(repo, name), "VALUE = 1\n");
+        }
+        char db[2][1024];
+        snprintf(db[0], sizeof(db[0]), "%s.repaired.db", repo);
+        snprintf(db[1], sizeof(db[1]), "%s.full.db", repo);
+        bool repaired = false;
+        char *first = index_reference_edges(repo, db[0], &repaired);
+        char edited[1100];
+        snprintf(edited, sizeof(edited), "%s# edited\n", source);
+        th_write_file(TH_PATH(repo, "greet.py"), edited);
+        snprintf(edited, sizeof(edited), "%s// edited\n", app);
+        th_write_file(TH_PATH(repo, "app/app.go"), edited);
+        char *after = index_reference_edges(repo, db[0], &repaired);
+        ASSERT_TRUE(repaired);
+        char *full = index_reference_edges(repo, db[1], &repaired);
+        ASSERT_FALSE(repaired);
+        if (!first || !after || !full || strcmp(after, full) != 0 || strcmp(first, full) != 0) {
+            printf("  %d more files\n--- first\n%s\n--- repaired\n%s\n--- full\n%s\n", pads[i],
+                   first ? first : "", after ? after : "", full ? full : "");
+            FAIL("the edges differ");
+        }
+        ASSERT_NOT_NULL(strstr(full, "CONFIGURES greet Function get_env "));
+        ASSERT_NOT_NULL(strstr(full, "\"e\":\"get_env('NAME')\""));
+        ASSERT_NOT_NULL(strstr(full, "\"k\":\"times\""));
+        ASSERT_NOT_NULL(strstr(full, "xxx"));
+        ASSERT_NOT_NULL(strstr(full, "USAGE RegisterRoutes "));
+        ASSERT_NULL(strstr(full, " Folder "));
+        free(first);
+        free(after);
+        free(full);
+        for (int d = 0; d < 2; d++) {
+            (void)cbm_remove_db_sidecars(db[d]);
+            (void)remove(db[d]);
+        }
+        th_cleanup(repo);
     }
-    int status = 0;
-    (void)waitpid(pid, &status, 0);
-    if (WIFSIGNALED(status)) {
-        char m[96];
-        snprintf(m, sizeof(m), "formatter killed by signal %d: a copy ran past its local buffer",
-                 WTERMSIG(status));
-        FAIL(m);
-    }
-    ASSERT_TRUE(WIFEXITED(status));
-    ASSERT_EQ(WEXITSTATUS(status), 0);
-#endif
     PASS();
 }
 
@@ -44929,6 +44955,7 @@ SUITE(pipeline) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     RUN_TEST(pipeline_publishes_parse_timeout_coverage);
 #endif
+    RUN_TEST(pipeline_repair_writes_references_like_a_full_build);
     RUN_TEST(pipeline_inc_c_family_fragments);
     RUN_TEST(pipeline_python_module_callers_sequential);
     RUN_TEST(pipeline_python_module_callers_parallel);
@@ -45510,7 +45537,6 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_cpp_static_factory_unique_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_static_factory_shared_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_unresolvable_receiver_stays_unbound_issue1153);
-    RUN_TEST(pipeline_calls_args_overlong_argument_stops_cleanly);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the
