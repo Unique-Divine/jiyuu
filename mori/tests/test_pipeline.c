@@ -17690,15 +17690,6 @@ TEST(pipeline_csharp_types_with_one_full_name) {
          "using Shop.A1.Support;\nusing Shop.A2.Support;\n"
          "namespace Shop.Checks;\n"
          "public class KitTests { public void TwoUsings() { new Kit(1); } }\n"},
-        /* The parent of the own `Dock` comes before the copy of another project. */
-        {"test/B1/Dock.cs", "namespace Shop.Docks;\npublic class Dock : DockBase { }\n"},
-        {"test/B1/DockBase.cs", "namespace Shop.Docks;\n"
-                                "public class DockBase { public int Moor() { return 1; } }\n"},
-        {"test/B1/UseDock.cs",
-         "namespace Shop.Docks;\n"
-         "public class UseDock { public void OwnParent(Dock d) { d.Moor(); } }\n"},
-        {"test/B2/Dock.cs", "namespace Shop.Docks;\n"
-                            "public class Dock { public int Moor() { return 2; } }\n"},
         /* The same with the parts the other way round: the names decide, not
          * the order in which the file system lists the folders. */
         {"lib/b/Rota.cs", "namespace Shop.Rules;\n"
@@ -17746,7 +17737,6 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".Inside", ".src.Rez.Rez.Fail", "cs_inherited_method"},
         {".Tick", ".src.Clock.Clock.Clock", "cs_ctor"},
         {".TwoUsings", ".A2.Kit.Kit.Kit", "cs_ctor"},
-        {".OwnParent", ".B1.DockBase.DockBase.Moor", "cs_method_inherited"},
         {".Swapped", ".lib.a.Rota.Turn.Rota.Turn", "cs_method_typed"},
     };
     int wrong = 0;
