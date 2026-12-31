@@ -19,6 +19,7 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_unary_operator_method, direct_token, kotlin_lookup_method,
     kotlin_resolve_function_name, kt_materialized_constructor_qn, kt_type_qn_of,
 };
+use crate::kotlin_member_lookup::ancestors;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
     cbm_kotlin_type_node_text, kotlin_resolve_class_name,
@@ -120,31 +121,6 @@ unsafe fn type_is_nothing(ty: Type) -> bool {
     unsafe { type_name(ty) == Some(c"kotlin.Nothing") }
 }
 
-/// The value of an `if` or a `when` has a known type when all branches agree.
-/// A branch that leaves the expression with `return` or `throw` does not count.
-/// The caller infers all types first, because that also records the calls.
-unsafe fn common_type(branches: &[Type]) -> Type {
-    // SAFETY: The caller lends types whose names live in the arena.
-    unsafe {
-        let mut common: Option<Type> = None;
-        for &ty in branches {
-            let Some(name) = type_name(ty) else {
-                return cbm_type_unknown();
-            };
-            match common {
-                Some(known) if type_name(known) == Some(name) => {}
-                Some(known) if !type_is_nothing(known) => {
-                    if !type_is_nothing(ty) {
-                        return cbm_type_unknown();
-                    }
-                }
-                _ => common = Some(ty),
-            }
-        }
-        common.unwrap_or_else(|| cbm_type_unknown())
-    }
-}
-
 unsafe fn debug_name<'a>(name: Name) -> std::borrow::Cow<'a, str> {
     if name.is_null() {
         "?".into()
@@ -179,6 +155,37 @@ impl ExpressionContext {
         }
     }
 
+    /// The value of an `if` or a `when` has a type when all branches have one:
+    /// the same, or the nearest class or interface that all of them extend. A
+    /// branch that leaves the expression with `return` or `throw` does not count.
+    /// The caller infers all types first, because that also records the calls.
+    unsafe fn common_type(&self, branches: &[Type]) -> Type {
+        // SAFETY: The names live in the arena, and the registry is live.
+        unsafe {
+            let mut types = branches.iter().filter(|&&ty| !type_is_nothing(ty));
+            let Some(&first) = types.next().or(branches.first()) else {
+                return cbm_type_unknown();
+            };
+            let names: Option<Vec<&CStr>> =
+                types.map(|&ty| type_name(ty)).collect();
+            let (Some(name), Some(others)) = (type_name(first), names) else {
+                return cbm_type_unknown();
+            };
+            if others.iter().all(|&other| other == name) {
+                return first;
+            }
+            let mut common = ancestors(self.registry, name);
+            for other in others {
+                let shared = ancestors(self.registry, other);
+                common.retain(|class| shared.contains(class));
+            }
+            common.first().map_or_else(
+                || cbm_type_unknown(),
+                |class| cbm_type_named(self.arena.cast(), class.as_ptr()),
+            )
+        }
+    }
+
     unsafe fn if_type(
         &self,
         ctx: *mut KotlinContext,
@@ -192,7 +199,7 @@ impl ExpressionContext {
             else {
                 return cbm_type_unknown();
             };
-            common_type(
+            self.common_type(
                 &[then, otherwise].map(|branch| self.branch_type(ctx, branch)),
             )
         }
@@ -400,7 +407,7 @@ impl ExpressionContext {
                             })
                             .collect();
                         *self.scope_slot = outer;
-                        return common_type(&branches);
+                        return self.common_type(&branches);
                     }
                     if node.named_child_count() == 1 {
                         self.infer(ctx, node.named_child(0))
