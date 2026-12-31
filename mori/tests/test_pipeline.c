@@ -32553,6 +32553,43 @@ TEST(pipeline_kotlin_nested_class_after_source_repair) {
     PASS();
 }
 
+/* The pass over one file has no type for `Out.Dog(1)` in Out itself, but the pass over the
+ * project has. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_property_of_own_nested_class) {
+    enum { PADDING = 60 };
+    const char *files[1 + PADDING] = {"Out.kt"};
+    const char *contents[1 + PADDING] = {"package app\n"
+                                         "class Out {\n"
+                                         "    val d = Out.Dog(1)\n"
+                                         "    fun go() { d.speak() }\n"
+                                         "    class Dog(val n: Int) { fun speak() {} }\n"
+                                         "}\n"
+                                         "class Cat { fun speak() {} }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[1 + i] = names[i];
+        contents[1 + i] = "package pad\n";
+    }
+    static const int counts[] = {1, 1 + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(1, count_calls_with(s, cbm_pipeline_project_name(p), "Out.go", "Dog.speak",
+                                      "\"strategy\":\"lsp_kt_method\""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
  * other.check, and println(1) is no call of the extension Any?.println. The
@@ -43194,6 +43231,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
+    RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
