@@ -658,11 +658,11 @@ TEST(ktlsp_if_value_type) {
     ASSERT_TRUE(ktlsp_call_reaches(subject, "fun inside", "d.speak()", "test.Main.Dog.speak"));
     /* Branches of different classes have the nearest type that all of them extend. */
     const char *shared =
-        "interface Named { fun name(): Int }\n"
-        "open class Pet : Named { open fun speak(): Int = 1\n override fun name(): Int = 1 }\n"
+        "abstract class Named { abstract fun name(): Int }\n"
+        "open class Pet : Named() { open fun speak(): Int = 1\n override fun name(): Int = 1 }\n"
         "class Rock { fun speak(): Int = 2\n fun name(): Int = 2 }\n"
         "open class Dog : Pet()\nclass Pup : Dog()\nclass Cat : Pet()\n"
-        "class Plant : Named { override fun name(): Int = 3 }\n"
+        "class Plant : Named() { override fun name(): Int = 3 }\n"
         "fun two(n: Int) { val y = if (n > 1) Dog() else Cat()\n y.speak() }\n"
         "fun child(n: Int) { val y = if (n > 1) Pup() else Dog()\n y.speak() }\n"
         "fun three(n: Int) { val y = when (n) { 0 -> Dog()\n 1 -> Pup()\n"
@@ -674,6 +674,11 @@ TEST(ktlsp_if_value_type) {
     ASSERT_TRUE(ktlsp_call_reaches(shared, "fun three", "y.name()", "test.Main.Named.name"));
     ASSERT_FALSE(ktlsp_call_reaches(shared, "fun none", "y.speak()", "test.Main.Pet.speak"));
     ASSERT_FALSE(ktlsp_call_reaches(shared, "fun none", "y.speak()", "test.Main.Rock.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches("interface Pet { fun speak(): Int }\n"
+                                   "class Dog : Pet\nclass Cat : Pet\n"
+                                   "fun go(d: Dog, c: Cat, n: Int) { val y = if (n > 1) d else c\n"
+                                   " y.speak() }\n",
+                                   "fun go", "y.speak()", "test.Main.Pet.speak"));
     /* A branch of unknown type does not hide the calls in the later ones. */
     const char *later = "class Dog { fun speak(): Int = 1 }\n"
                         "class Cat { fun speak(): Int = 2 }\n"
