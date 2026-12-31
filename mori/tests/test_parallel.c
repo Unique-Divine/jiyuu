@@ -3527,7 +3527,8 @@ TEST(parallel_csharp_parent_in_another_file) {
                                  "one/Dup.cs",     "one/Base1.cs", "two/Dup.cs",  "one/UseDup.cs",
                                  "k/Unrelated.cs", "p/Tops.cs",    "p/PartA.cs",  "p/PartB.cs",
                                  "p/Kids.cs",      "p/UseKids.cs", "q/Lib1.cs",   "q/Other1.cs",
-                                 "q/Same.cs",      "q/Renamed.cs", "q/Inside.cs", "q/UseAlias.cs"};
+                                 "q/Same.cs",      "q/Renamed.cs", "q/Inside.cs", "q/UseAlias.cs",
+                                 "q/Own.cs"};
     static const char *srcs[] = {
         "namespace Lib.Deep; public class Top { public int High() { return 1; } }\n",
         "using Lib.Deep;\nnamespace K; public class Base : Top { public int Own() { return 1; } "
@@ -3569,7 +3570,12 @@ TEST(parallel_csharp_parent_in_another_file) {
         "    public void A(Same s) { s.Go(); }\n"
         "    public void B(Renamed r) { r.Go(); }\n"
         "    public void C(Inside i) { i.Go(); }\n"
+        "    public void D(R.Own o) { o.Go(); }\n"
         "}\n",
+        /* The namespace of the type goes before the alias. */
+        "using Far1 = Other1.Far1;\n"
+        "namespace R; public class Own : Far1 { }\n"
+        "public class Far1 { public int Go() { return 3; } }\n",
     };
     enum { N_FILES = sizeof(rels) / sizeof(rels[0]) };
     static const struct {
@@ -3593,6 +3599,8 @@ TEST(parallel_csharp_parent_in_another_file) {
         {"UseAlias.B", "cbm_cs_parent.q.Lib1.Far1.Go", false},
         {"UseAlias.C", "cbm_cs_parent.q.Other1.Far1.Go", true},
         {"UseAlias.C", "cbm_cs_parent.q.Lib1.Far1.Go", false},
+        {"UseAlias.D", "cbm_cs_parent.q.Own.Far1.Go", true},
+        {"UseAlias.D", "cbm_cs_parent.q.Other1.Far1.Go", false},
     };
     char tmpdir[256];
     snprintf(tmpdir, sizeof(tmpdir), "/tmp/cbm_par_cs_parent_XXXXXX");
