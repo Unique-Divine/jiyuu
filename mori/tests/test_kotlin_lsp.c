@@ -558,6 +558,8 @@ TEST(ktlsp_if_value_type) {
                          "fun same(a: Boolean) { val y = if (a) Dog() else Dog(); y.speak() }\n"
                          "fun leaves(a: Boolean) { val y = if (a) Dog() else return; y.speak() }\n"
                          "fun first(a: Boolean) { val y = if (a) return else Dog(); y.speak() }\n"
+                         "fun orNull(a: Boolean) { val y = if (a) Dog() else null; y?.speak() }\n"
+                         "fun nullOr(a: Boolean) { val y = if (a) { null } else Dog(); y!!.speak() }\n"
                          "fun cast(x: Any) { val y = if (x is Dog) x.pup() else return }\n"
                          "fun fails(a: Boolean) { val y = if (a) Dog() else throw E(); y.speak() }\n"
                          "fun other(n: Int) { val y = when (n) { 0 -> return\n else -> Dog() }\n"
@@ -565,6 +567,8 @@ TEST(ktlsp_if_value_type) {
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun same", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun leaves", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun first", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun orNull", "y?.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun nullOr", "y!!.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun cast", "x.pup()", "test.Main.Dog.pup"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun fails", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun other", "y.speak()", "test.Main.Dog.speak"));

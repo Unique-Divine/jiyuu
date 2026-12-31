@@ -192,7 +192,8 @@ impl ExpressionContext {
                 | b"character_literal"
                 | b"number_literal"
                 | b"float_literal"
-                | b"boolean_literal" => cbm_kotlin_eval_literal_type(
+                | b"boolean_literal"
+                | b"null_literal" => cbm_kotlin_eval_literal_type(
                     self.arena.cast(),
                     self.source,
                     self.source_len,
