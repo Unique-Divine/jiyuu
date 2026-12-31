@@ -84,7 +84,7 @@ fn body_declaration(kind: &[u8]) -> bool {
 pub(crate) fn copy_into_arena<T: Copy>(
     arena: *mut Arena,
     values: &[T],
-) -> Option<*const T> {
+) -> Option<*mut T> {
     let bytes = mem::size_of_val(values);
     // SAFETY: The caller lends a live arena. The initialized array is lent back to C.
     unsafe {

@@ -460,10 +460,12 @@ impl Evaluator {
                     return_type(row).map_or_else(
                         || cbm_type_unknown(),
                         |ty| {
+                            let members = view_template(receiver)
+                                .and_then(|_| self.members(qualified));
                             self.substitute_receiver(
                                 ty,
                                 receiver,
-                                self.members(qualified).as_ref(),
+                                members.as_ref(),
                             )
                         },
                     )

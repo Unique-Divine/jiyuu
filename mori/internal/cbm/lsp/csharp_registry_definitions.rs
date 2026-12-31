@@ -155,7 +155,7 @@ fn local_parents(arena: *mut Arena, def: &Definition) -> *const Name {
         return ptr::null();
     }
     parents.push(ptr::null());
-    copy_into_arena(arena, &parents).unwrap_or(ptr::null())
+    copy_into_arena(arena, &parents).unwrap_or(ptr::null_mut())
 }
 
 fn cross_parents(arena: *mut Arena, def: &Definition) -> *const Name {
@@ -175,7 +175,7 @@ fn cross_parents(arena: *mut Arena, def: &Definition) -> *const Name {
             })
             .collect();
         parents.push(ptr::null());
-        copy_into_arena(arena, &parents).unwrap_or(ptr::null())
+        copy_into_arena(arena, &parents).unwrap_or(ptr::null_mut())
     }
 }
 
@@ -235,7 +235,8 @@ unsafe extern "C" fn cbm_cs_make_definition_signature(
     unsafe {
         let arena = cbm_cs_expression_view(ctx).arena;
         let returns = [parse_type_text(ctx, arena, returns), ptr::null()];
-        let returns = copy_into_arena(arena, &returns).unwrap_or(ptr::null());
+        let returns =
+            copy_into_arena(arena, &returns).unwrap_or(ptr::null_mut());
         let params = cbm_type_materialize_signature_params(
             arena,
             params,
@@ -299,7 +300,7 @@ unsafe extern "C" fn cbm_cs_seed_local_definitions(
                 };
                 let returns =
                     copy_into_arena(arena, &[cbm_type_unknown(), ptr::null()])
-                        .unwrap_or(ptr::null());
+                        .unwrap_or(ptr::null_mut());
                 let signature = cbm_type_func(
                     arena.cast(),
                     ptr::null(),

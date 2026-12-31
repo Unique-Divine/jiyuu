@@ -42,7 +42,6 @@
 #include "cs_lsp.h"
 #include "lsp_name_rows.h"
 #include "lsp_work.h"
-#include "lsp_node_iter.h"
 #include "../helpers.h"
 #include "../native_tree_ffi.h"
 #include <ctype.h>
@@ -76,34 +75,6 @@ static bool cs_node_is(TSNode n, const char *kind) {
     if (ts_node_is_null(n))
         return false;
     return strcmp(ts_node_type(n), kind) == 0;
-}
-
-static TSNode cs_child_named_kind(TSNode parent, const char *kind) {
-    if (ts_node_is_null(parent))
-        return parent;
-    uint32_t nc = ts_node_child_count(parent);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(parent, i);
-        if (!ts_node_is_null(c) && strcmp(ts_node_type(c), kind) == 0)
-            return c;
-    }
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    return null_node;
-}
-
-static TSNode cs_first_named_child(TSNode parent) {
-    if (ts_node_is_null(parent))
-        return parent;
-    uint32_t nc = ts_node_child_count(parent);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(parent, i);
-        if (!ts_node_is_null(c) && ts_node_is_named(c))
-            return c;
-    }
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    return null_node;
 }
 
 /* Last segment after '.'. */
@@ -261,12 +232,6 @@ const char *cs_namespace_qn(CSLSPContext *ctx) {
 }
 
 /* ── type-name resolution ───────────────────────────────────────── */
-
-static const CBMRegisteredType *cs_lookup_type_qn(CSLSPContext *ctx, const char *qn) {
-    if (!ctx->registry || !qn)
-        return NULL;
-    return cbm_registry_lookup_type(ctx->registry, qn);
-}
 
 typedef struct {
     CBMArena *arena;
@@ -484,12 +449,11 @@ static void cs_retarget_callable_carrier(CSLSPContext *ctx, TSNode site, const c
     }
 }
 
-typedef bool (*CBMCSFreeFunctionVisitor)(void *data, const char *qn, const char *short_name,
-                                         const char *receiver);
+typedef bool (*CBMCSFreeFunctionVisitor)(void *data, const char *qn);
 
 const char *cbm_cs_method_receiver(const CBMRegisteredFunc *method);
-void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, CBMCSFreeFunctionVisitor visit,
-                                 void *data);
+void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, const char *name,
+                                 CBMCSFreeFunctionVisitor visit, void *data);
 void cbm_cs_emit_call_site(CSLSPContext *ctx, const TSNode *node, const char *callee,
                            const char *strategy, float confidence, const char *reason,
                            bool reference);
@@ -500,14 +464,16 @@ const char *cbm_cs_method_receiver(const CBMRegisteredFunc *method) {
     return method->receiver_type;
 }
 
-void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, CBMCSFreeFunctionVisitor visit,
-                                 void *data) {
+void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, const char *name,
+                                 CBMCSFreeFunctionVisitor visit, void *data) {
     CBMFreeFuncIter it;
     cbm_registry_all_funcs_chain(reg, &it);
     int i;
     while ((i = cbm_free_func_iter_next(&it)) >= 0) {
         const CBMRegisteredFunc *row = &it.reg->funcs[i];
-        if (!visit(data, row->qualified_name, row->short_name, row->receiver_type))
+        if (row->receiver_type || !row->short_name || strcmp(row->short_name, name) != 0)
+            continue;
+        if (!visit(data, row->qualified_name))
             break;
     }
 }
@@ -739,8 +705,6 @@ static const char **cs_qn_snapshot(CBMArena *arena, const CBMTypeRegistry *reg, 
     return qns;
 }
 
-/* Walk the tree, finding method_declaration / property_declaration nodes
- * and recording (parent_class_qn + "." + method_name → return type). */
 /* ── parse return type from CBMDefinition.return_type ──────────── */
 
 typedef struct {

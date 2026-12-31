@@ -25,12 +25,13 @@ use crate::native_type_registry::{
 };
 
 pub(crate) type FreeFunctionVisitor =
-    unsafe extern "C" fn(*mut c_void, Name, Name, Name) -> bool;
+    unsafe extern "C" fn(*mut c_void, Name) -> bool;
 
 unsafe extern "C" {
     fn cbm_cs_method_receiver(method: *const RegisteredFunc) -> Name;
     pub(crate) fn cbm_cs_visit_free_functions(
         registry: *const TypeRegistry,
+        name: Name,
         visit: FreeFunctionVisitor,
         data: *mut c_void,
     );
@@ -52,7 +53,6 @@ unsafe extern "C" {
 }
 
 struct FreeFunctions<'a> {
-    method: &'a CStr,
     module: &'a [u8],
     best: Option<(usize, Name)>,
 }
@@ -60,15 +60,10 @@ struct FreeFunctions<'a> {
 unsafe extern "C" fn visit_free_function(
     data: *mut c_void,
     qualified: Name,
-    short: Name,
-    receiver: Name,
 ) -> bool {
     // SAFETY: The synchronous C iterator lends its names and the search context.
     unsafe {
         let search = &mut *data.cast::<FreeFunctions<'_>>();
-        if !receiver.is_null() || name(short) != Some(search.method) {
-            return true;
-        }
         let score = name(qualified).map_or(0, |qualified| {
             search
                 .module
@@ -278,12 +273,12 @@ impl Calls {
             }
             if !self.view.registry.is_null() {
                 let mut search = FreeFunctions {
-                    method,
                     module: name(self.view.module).unwrap_or(c"").to_bytes(),
                     best: None,
                 };
                 cbm_cs_visit_free_functions(
                     self.view.registry,
+                    method.as_ptr(),
                     visit_free_function,
                     (&raw mut search).cast(),
                 );
@@ -302,13 +297,18 @@ impl Calls {
             return;
         };
         for argument in arguments
-            .named_children()
+            .indexed_children()
             .filter(|child| child.kind() == c"argument")
         {
             let Some(value) = argument
                 .field(c"expression")
                 .or_else(|| argument.field(c"value"))
-                .or_else(|| argument.named_children().last())
+                .or_else(|| {
+                    argument
+                        .indexed_children()
+                        .rev()
+                        .find(|child| child.is_named())
+                })
             else {
                 continue;
             };
