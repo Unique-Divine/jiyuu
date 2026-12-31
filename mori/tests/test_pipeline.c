@@ -17790,6 +17790,8 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
                         "-> u8 { 2 } } }\n"},
         {"src/usenest.rs",
          "use crate::nest::inner::Bolt;\nuse crate::gone::Clasp;\n"
+         "use crate::gone::BorrowedWedge as Wedge;\n"
+         "pub fn renamed_wedge() -> u8 { let wedge = crate::pool::take(); wedge.drive() }\n"
          "pub fn nest_bolt() -> u8 { let bolt = crate::pool::take(); bolt.slide() }\n"
          "pub fn gone_clasp() -> u8 { let clasp = crate::pool::take(); clasp.slide() }\n"},
         /* `crate` in an integration test or in a binary is not the library. The path
@@ -17896,6 +17898,7 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".tankNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".caskNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".gone_clasp", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".renamed_wedge", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".it_mallet", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".bin_mallet", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".it_wedge", ".src.kit.Wedge.drive", "field_type_hint"),

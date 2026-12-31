@@ -2868,6 +2868,10 @@ static bool fth_rust_import(const resolve_ctx_t *rc, const fth_file_t *file, con
         p += separator;
     }
     dotted[used] = '\0';
+    const char *leaf = strrchr(dotted, '.');
+    if (strcmp(leaf ? leaf + SKIP_ONE : dotted, type_name) != 0) {
+        return false; /* `BorrowedNode as Node` is no type named Node */
+    }
     out->path = dotted;
     out->crate_len = fth_crate_dir_len(rc, file->rel);
     out->parent[0] = '\0';
