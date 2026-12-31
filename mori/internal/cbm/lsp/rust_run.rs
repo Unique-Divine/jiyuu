@@ -2,18 +2,21 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null_mut;
+use std::slice;
 
 use crate::ffi_output;
 use crate::native_parser::{
     ParseOptions, RawLanguage, RawParser, RawTree, cbm_parse_source,
     ts_parser_delete, ts_parser_new, ts_parser_set_language, ts_tree_delete,
 };
-use crate::native_tree::RawNode;
+use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, TypeRegistry, cbm_registry_finalize};
 use crate::rust_cargo::CargoManifest;
 use crate::rust_cross_defs::cbm_rust_cross_populate;
 use crate::rust_file_walk::cbm_rust_process_file;
-use crate::rust_imports::{add_pipeline_imports, cbm_rust_collect_uses};
+use crate::rust_imports::{
+    Resolved, add_pipeline_imports, cbm_rust_collect_uses, own_names,
+};
 
 type Name = *const c_char;
 type Context = c_void;
@@ -249,6 +252,11 @@ unsafe extern "C" fn cbm_rust_run_cross(run: &CrossRun) {
             run.scratch
         };
         run.run.start(registry, &parsed.root, run.run.module);
+        let source = slice::from_raw_parts(
+            run.run.source.cast::<u8>(),
+            run.run.length as usize,
+        );
+        let own_names = own_names(BorrowedNode::from_root(&parsed.root), source);
         add_pipeline_imports(
             run.run.context,
             (0..run.import_count.max(0) as usize).filter_map(|index| {
@@ -256,7 +264,10 @@ unsafe extern "C" fn cbm_rust_run_cross(run: &CrossRun) {
                 let name = text(*run.import_names.add(index))?;
                 Some((name, text(*run.import_paths.add(index))?))
             }),
-            Some(registry),
+            Some(Resolved {
+                registry,
+                own_names,
+            }),
         );
         cbm_rust_process_file(run.run.context, &parsed.root);
     }

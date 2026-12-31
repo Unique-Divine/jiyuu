@@ -7676,7 +7676,7 @@ TEST(rustlsp_use_collection_regression) {
         "    use nested::deep::*;\n"
         "    fn local() { use blocks::Hidden; }\n"
         "}\n"
-        "use crate::new::{self as parent, Thing as Alias, More,};\n"
+        "use crate::new::{\n    self as parent,\n    Thing as Alias,\n    More,\n};\n"
         "use std::fmt::*;\n";
     char wide[4096];
     size_t offset = 0;
@@ -9287,6 +9287,38 @@ TEST(rustlsp_import_is_no_method) {
     PASS();
 }
 
+TEST(rustlsp_own_function_or_import_by_cfg) {
+    /* The file has its own contains, or imports one, per platform. */
+    const char *caller = "#[cfg(not(windows))]\n"
+                         "fn contains() {}\n"
+                         "#[cfg(windows)]\n"
+                         "use paths::contains;\n"
+                         "fn run() { contains(); }\n";
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMRustLSPDef defs[2];
+    memset(defs, 0, sizeof(defs));
+    static const char *const modules[] = {"test.projects", "test.projects.paths"};
+    static const char *const functions[] = {"test.projects.contains",
+                                            "test.projects.paths.contains"};
+    for (int d = 0; d < 2; d++) {
+        defs[d].qualified_name = functions[d];
+        defs[d].short_name = "contains";
+        defs[d].label = "Function";
+        defs[d].def_module_qn = modules[d];
+    }
+    const char *names[] = {"contains"};
+    const char *paths[] = {functions[1]};
+    CBMResolvedCallArray out;
+    memset(&out, 0, sizeof(out));
+    cbm_run_rust_lsp_cross(&a, caller, (int)strlen(caller), modules[0], defs, 2, names,
+                           paths, 1, NULL, &out);
+    ASSERT_GTE(find_confident(&out, "run", functions[0]), 0);
+    ASSERT_LT(find_confident(&out, "run", functions[1]), 0);
+    cbm_arena_destroy(&a);
+    PASS();
+}
+
 TEST(rustlsp_resolved_import_paths) {
     /* Two modules have a Graph with a node method. The list of imports says
      * which one a `use` over several lines means. */
@@ -10677,6 +10709,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_nested_macro_sites);
     RUN_TEST(rustlsp_imported_impl_callers);
     RUN_TEST(rustlsp_inline_module_imports);
+    RUN_TEST(rustlsp_own_function_or_import_by_cfg);
     RUN_TEST(rustlsp_resolved_import_paths);
     RUN_TEST(rustlsp_super_in_inline_module);
     RUN_TEST(rustlsp_imported_impl_methods);

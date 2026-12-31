@@ -1,6 +1,6 @@
 //! Collect the Rust resolver's ordered use aliases and glob imports.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::{ptr, slice};
 
@@ -126,13 +126,42 @@ pub(super) unsafe extern "C" fn rust_lsp_add_use(
     }
 }
 
+/// What the project-wide run knows about graph names.
+pub(super) struct Resolved<'a> {
+    pub(super) registry: *const TypeRegistry,
+    pub(super) own_names: HashSet<&'a [u8]>,
+}
+
+/// The functions, types and traits that a file defines at its top level.
+pub(super) fn own_names<'a>(
+    root: BorrowedNode<'a>,
+    source: &'a [u8],
+) -> HashSet<&'a [u8]> {
+    root.children()
+        .filter(|item| {
+            matches!(
+                item.kind().to_bytes(),
+                b"function_item"
+                    | b"struct_item"
+                    | b"enum_item"
+                    | b"union_item"
+                    | b"type_item"
+                    | b"trait_item"
+            )
+        })
+        .filter_map(|item| item.field(c"name")?.text(source))
+        .collect()
+}
+
 /// Add the pipeline's imports. It lists them without their modules, so a name
 /// that the file already imports somewhere stays in the module it is in.
 ///
-/// With a `registry`, the paths are graph names. One replaces the text of a
+/// With `resolved`, the paths are graph names. One replaces the text of a
 /// `use` for a name that is imported once, unless the text already names a
 /// definition. For a name imported in several places, the list does not say
-/// which one it means. No `use` can import a method, so such a path is wrong.
+/// which one it means. The same goes for a name that the file also defines,
+/// which Rust allows only under different `cfg` conditions. No `use` can import
+/// a method, so such a path is wrong.
 ///
 /// # Safety
 /// The context is live and extends its table exclusively. Every name is
@@ -140,19 +169,24 @@ pub(super) unsafe extern "C" fn rust_lsp_add_use(
 pub(super) unsafe fn add_pipeline_imports<'a>(
     ctx: *mut c_void,
     imports: impl Iterator<Item = (&'a CStr, &'a CStr)>,
-    registry: Option<*const TypeRegistry>,
+    resolved: Option<Resolved<'_>>,
 ) {
     // SAFETY: The context lends its initialized import table fields.
     let table = unsafe { cbm_rust_import_table(ctx) };
-    // The only row of each name, or none once a second one is seen.
+    let registry = resolved.as_ref().map(|resolved| resolved.registry);
+    // The only row of each name, or none if the name has another meaning too.
     let mut bound = HashMap::<&CStr, Option<usize>>::new();
     // SAFETY: The table holds use_count rows with names in the live arena.
     unsafe {
         for row in 0..*table.use_count as usize {
+            let name = CStr::from_ptr(*(*table.local_names).add(row));
+            let own = resolved.as_ref().is_some_and(|resolved| {
+                resolved.own_names.contains(name.to_bytes())
+            });
             bound
-                .entry(CStr::from_ptr(*(*table.local_names).add(row)))
+                .entry(name)
                 .and_modify(|only| *only = None)
-                .or_insert(Some(row));
+                .or_insert((!own).then_some(row));
         }
     }
     for (local, path) in imports {
