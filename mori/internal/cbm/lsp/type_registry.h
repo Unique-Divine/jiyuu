@@ -84,6 +84,7 @@ typedef struct {
     // Tell project types with one full name apart. Zero for library types.
     uint8_t type_param_count;
     bool is_partial;
+    const char *file_path; // from the root of the project
 } CBMRegisteredType;
 
 // Hash-table bucket entry. Chains collisions via next-index list for overload sets.

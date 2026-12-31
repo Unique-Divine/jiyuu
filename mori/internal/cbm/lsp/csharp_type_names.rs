@@ -42,6 +42,7 @@ pub(crate) struct NameView {
     namespace_count: c_int,
     enclosing_class: Name,
     module: Name,
+    file_path: Name,
     type_param_names: *const Name,
     type_param_args: *const Type,
     type_param_count: c_int,
@@ -58,6 +59,7 @@ pub(crate) struct TypeCandidate {
     index: c_int,
     pub(crate) type_param_count: u8,
     partial: bool,
+    file_path: Name,
 }
 
 impl TypeCandidate {
@@ -192,12 +194,12 @@ fn type_arg_count(raw: &CStr) -> u8 {
     count
 }
 
-/// How many leading parts two dotted names share.
-fn shared_parts(a: &CStr, b: &CStr) -> usize {
-    let dot = |byte: &u8| *byte == b'.';
+/// How many leading parts two names or paths share.
+fn shared_parts(a: &CStr, b: &CStr, separator: u8) -> usize {
+    let end = |byte: &u8| *byte == separator;
     a.to_bytes()
-        .split(dot)
-        .zip(b.to_bytes().split(dot))
+        .split(end)
+        .zip(b.to_bytes().split(end))
         .take_while(|(a, b)| a == b)
         .count()
 }
@@ -207,7 +209,7 @@ fn shared_parts(a: &CStr, b: &CStr) -> usize {
 fn in_one_folder(a: &CStr, b: &CStr) -> bool {
     let parts =
         |name: &CStr| name.to_bytes().split(|&byte| byte == b'.').count();
-    let shared = shared_parts(a, b);
+    let shared = shared_parts(a, b, b'.');
     if parts(a) == parts(b) {
         shared + 2 >= parts(a)
     } else {
@@ -241,6 +243,25 @@ struct TypeNames<'a> {
 }
 
 impl NameView {
+    /// How near the type is to this file: the shared parts of their paths, then of
+    /// their names. By name alone, `Lib/Core/` would be nearer to `Lib.Core/` than
+    /// to `Lib/`. The names tell that `Lib.Core.Tests/` belongs to `Lib.Core/`.
+    ///
+    /// # Safety
+    ///
+    /// The file context and the registry of the candidate are live.
+    unsafe fn nearness(&self, candidate: &TypeCandidate) -> (usize, usize) {
+        let shared = |own, other, separator| {
+            // SAFETY: The caller keeps both strings live.
+            let (own, other) = unsafe { (name(own), name(other)) };
+            shared_parts(own.unwrap_or(c""), other.unwrap_or(c""), separator)
+        };
+        (
+            shared(self.file_path, candidate.file_path, b'/'),
+            shared(self.module, candidate.qualified, b'.'),
+        )
+    }
+
     /// The file context that supplied this view remains live for the borrow.
     pub(crate) unsafe fn usings(&self) -> &[Using] {
         if self.using_count > 0 {
@@ -441,9 +462,8 @@ impl<'a> TypeNames<'a> {
             return ptr::null();
         }
 
-        let module = unsafe { name(self.view.module) }.unwrap_or(c"");
         // By level, distance from the file, and place among the namespaces.
-        type Key = (usize, Reverse<usize>, usize);
+        type Key = (usize, Reverse<(usize, usize)>, usize);
         let mut best: Option<(Key, TypeCandidate)> = None;
         let mut undecided = false;
         self.short_types(short, |candidate| {
@@ -470,7 +490,7 @@ impl<'a> TypeNames<'a> {
                 // Several projects can declare one full name. The file means
                 // the declaration of its own project, which is the nearest.
                 let qualified = name(candidate.qualified).unwrap_or(c"");
-                let far = Reverse(shared_parts(module, qualified));
+                let far = Reverse(self.view.nearness(&candidate));
                 let key = (level, far, rank);
                 let Some((best_key, row)) = best else {
                     best = Some((key, candidate));
@@ -838,16 +858,14 @@ pub(crate) unsafe fn equal_copy_has_method(
         ) else {
             return false;
         };
-        let module = name(view.module).unwrap_or(c"");
-        let near = shared_parts(module, own);
+        let near = view.nearness(&row);
         let mut found = false;
         visit_short_types(view.registry, short, |candidate| {
             found = name(candidate.short) == Some(short)
                 && name(candidate.namespace) == Some(namespace)
                 && candidate.type_param_count == row.type_param_count
-                && name(candidate.qualified).is_some_and(|other| {
-                    other != own && shared_parts(module, other) == near
-                })
+                && name(candidate.qualified) != Some(own)
+                && view.nearness(&candidate) == near
                 && !row.is_same_type(&candidate)
                 && !cbm_registry_lookup_method(
                     view.registry,
@@ -932,8 +950,10 @@ mod tests {
 
     #[test]
     fn counts_shared_leading_parts_and_not_letters() {
-        assert_eq!(shared_parts(c"app.test.One", c"app.test.Two"), 2);
-        assert_eq!(shared_parts(c"app.tests", c"app.test"), 1);
-        assert_eq!(shared_parts(c"", c"app"), 0);
+        assert_eq!(shared_parts(c"app.test.One", c"app.test.Two", b'.'), 2);
+        assert_eq!(shared_parts(c"app.tests", c"app.test", b'.'), 1);
+        assert_eq!(shared_parts(c"", c"app", b'.'), 0);
+        assert_eq!(shared_parts(c"Lib/A.cs", c"Lib/B.cs", b'/'), 1);
+        assert_eq!(shared_parts(c"Lib/A.cs", c"Lib.Core/A.cs", b'/'), 0);
     }
 }
