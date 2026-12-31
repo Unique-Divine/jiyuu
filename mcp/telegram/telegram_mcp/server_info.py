@@ -162,6 +162,7 @@ def account_info(
 ) -> dict[str, Any]:
     """Describe one account by device identity and session fingerprint."""
     init = getattr(client, "_init_request", None)
+    owner = getattr(client, "owner", None)
     env_name = None if stored else _session_env_name(label, env)
     session_value = env.get(env_name, "") if env_name else ""
     return {
@@ -180,6 +181,7 @@ def account_info(
             )
         ),
         "sessionFingerprint": fingerprint(session_value) if session_value else None,
+        "connection": owner.info() if owner is not None else None,
     }
 
 
