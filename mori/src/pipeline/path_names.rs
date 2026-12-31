@@ -13,6 +13,8 @@ enum Language {
     Unknown = 0,
     /// Text such as Markdown or JSON, which nobody imports by a module name.
     Data = 1,
+    /// Only C makes this value.
+    #[allow(dead_code)]
     Code = 2,
     Go = 3,
     Rust = 4,
