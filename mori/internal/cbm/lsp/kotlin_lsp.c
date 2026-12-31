@@ -96,7 +96,6 @@ const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *cl
 char *kt_join_dot(CBMArena *a, const char *prefix, const char *name);
 static const char *kt_short(const char *qn);
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node);
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
 
@@ -1136,8 +1135,7 @@ void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *ow
 
 extern void cbm_kotlin_walk_top_level(
     KotlinLSPContext *ctx, CBMArena *arena, const char *package, const char **class_name,
-    const char **function, CBMScope **scope, const CBMType *const *this_type, bool debug,
-    const TSNode *root, const char *owner);
+    const char **function, CBMScope **scope, bool debug, const TSNode *root, const char *owner);
 void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, uint32_t index);
@@ -1145,8 +1143,8 @@ void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, 
 void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {
     cbm_ffi_ts_node_written(root);
     cbm_kotlin_walk_top_level(ctx, ctx->arena, ctx->package_qn, &ctx->enclosing_class_qn,
-                             &ctx->enclosing_func_qn, &ctx->current_scope, &ctx->this_type,
-                             ctx->debug, root, owner);
+                             &ctx->enclosing_func_qn, &ctx->current_scope, ctx->debug, root,
+                             owner);
 }
 
 void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {
@@ -1200,13 +1198,6 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
 
     cbm_kotlin_process_file(ctx, ctx->arena, &ctx->package_qn, ctx->source, ctx->source_len,
                             (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena, &root);
-}
-
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav) {
-    /* Currently a stub — smart-cast is applied during if/when traversal. */
-    (void)ctx;
-    (void)call_or_nav;
-    return NULL;
 }
 
 /* ── public entry point used by cbm.c dispatcher ──────────────────── */
