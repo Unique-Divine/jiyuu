@@ -564,6 +564,7 @@ typedef struct {
     const char *qualified;
     const char *short_name;
     const char *receiver;
+    bool extension;
 } CBMKotlinFunctionName;
 
 typedef struct {
@@ -593,7 +594,8 @@ CBMKotlinRegistryFunctions cbm_kotlin_registry_functions(const CBMTypeRegistry *
 }
 
 CBMKotlinFunctionName cbm_kotlin_function_name(const CBMRegisteredFunc *row) {
-    return (CBMKotlinFunctionName){row->qualified_name, row->short_name, row->receiver_type};
+    return (CBMKotlinFunctionName){row->qualified_name, row->short_name, row->receiver_type,
+                                   (row->flags & CBM_FUNC_FLAG_KOTLIN_EXTENSION) != 0};
 }
 
 CBMKotlinFunctionName cbm_kotlin_registry_function(const CBMTypeRegistry *reg, int row) {
@@ -1277,7 +1279,7 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
                                bool interface, const char **bases, const CBMHashTable *field_map);
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               const char *receiver, const CBMType *signature);
+                               const char *receiver, bool extension, const CBMType *signature);
 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
                                bool interface, const char **bases, const CBMHashTable *field_map) {
@@ -1294,9 +1296,10 @@ void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const cha
 }
 
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               const char *receiver, const CBMType *signature) {
+                               const char *receiver, bool extension, const CBMType *signature) {
     CBMRegisteredFunc func = {.qualified_name = qualified, .short_name = name,
-                              .receiver_type = receiver, .signature = signature, .min_params = -1};
+                              .receiver_type = receiver, .signature = signature, .min_params = -1,
+                              .flags = extension ? CBM_FUNC_FLAG_KOTLIN_EXTENSION : 0};
     cbm_registry_add_func(reg, func);
 }
 

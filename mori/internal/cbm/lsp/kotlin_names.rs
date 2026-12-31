@@ -38,6 +38,7 @@ struct FunctionName {
     qualified: *const c_char,
     short: *const c_char,
     receiver: *const c_char,
+    extension: bool,
 }
 
 #[repr(C)]
@@ -186,7 +187,7 @@ impl NameContext {
     unsafe fn sole_function(
         &self,
         name: &CStr,
-        accept: impl Fn(&CStr) -> bool,
+        accept: impl Fn(&FunctionName, &CStr) -> bool,
     ) -> *const c_char {
         let mut registry = self.registry;
         let mut only: Option<&CStr> = None;
@@ -206,7 +207,7 @@ impl NameContext {
                         continue;
                     }
                     let qn = CStr::from_ptr(row.qualified);
-                    if !accept(qn) {
+                    if !accept(&row, qn) {
                         continue;
                     }
                     if let Some(previous) = only {
@@ -382,11 +383,11 @@ unsafe extern "C" fn cbm_kotlin_resolve_function_name(
         let imported = scope.wildcard_or_default(name, Kind::Function);
         if !imported.is_null() {
             // The file's own package comes before the library.
-            let own = scope.sole_function(name, |qn| {
-                scope.shares_default_package(qn, name)
+            let own = scope.sole_function(name, |row, qn| {
+                !row.extension && scope.shares_default_package(qn, name)
             });
             return if own.is_null() { imported } else { own };
         }
-        scope.sole_function(name, |_| true)
+        scope.sole_function(name, |_, _| true)
     }
 }

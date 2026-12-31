@@ -52,6 +52,7 @@ unsafe extern "C" {
         name: Name,
         qualified: Name,
         receiver: Name,
+        extension: bool,
         signature: Type,
     );
 }
@@ -168,11 +169,14 @@ unsafe fn register_cross_def(
             }
             b"Method" | b"Function" | b"Constructor" => {
                 let ty = signature(arena, def);
+                // The extractor calls `fun T.f()` a method without a class.
+                let extension = label == b"Method" && def.receiver.is_null();
                 cbm_kotlin_add_cross_func(
                     reg,
                     def.name,
                     def.qualified,
                     def.receiver,
+                    extension,
                     ty,
                 );
             }

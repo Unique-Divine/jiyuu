@@ -24,6 +24,7 @@ typedef enum {
      * Ordinary call resolution keeps its historical language-specific choice,
      * but a function value cannot name one materialized definition exactly. */
     CBM_FUNC_FLAG_AMBIGUOUS_BINDING = 1 << 10,
+    CBM_FUNC_FLAG_KOTLIN_EXTENSION = 1 << 11, // `fun T.f()`: needs a receiver, is no member
 } CBMFuncFlags;
 
 // Registered function/method with full type signature.

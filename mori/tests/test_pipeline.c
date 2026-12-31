@@ -31228,16 +31228,19 @@ TEST(pipeline_go_grouped_types) {
 
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
- * other.check. The padding files make the second run a parallel one. */
+ * other.check, and println(1) is no call of the extension Any?.println. The
+ * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_default_package) {
     enum { FILES = 3, PADDING = 60 };
     const char *files[FILES + PADDING] = {"Prices.kt", "Main.kt", "other/Other.kt"};
     const char *contents[FILES + PADDING] = {
         "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
-        "class Pair(val left: Int)\n",
+        "class Pair(val left: Int)\n"
+        "fun Any?.println() {}\n",
         "fun best(a: Int, b: Int): Int = maxOf(a, b)\n"
         "fun both() { Pair(1) }\n"
-        "fun checked() { check(true) }\n",
+        "fun checked() { check(true) }\n"
+        "fun shown() { println(1) }\n",
         "package other\nfun check(ok: Boolean) {}\n"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
@@ -31259,6 +31262,7 @@ TEST(pipeline_kotlin_default_package) {
         ASSERT_TRUE(cross_file_call_exists(s, project, "best", "maxOf"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "both", "Pair"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "shown", "println"));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
