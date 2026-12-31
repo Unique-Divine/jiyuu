@@ -712,6 +712,70 @@ fn staged_writes_and_failed_retries_match_c() {
     assert_eq!(settled.graph, live.graph);
 }
 
+/// Leave stage files beside both builds' databases and compare what survives.
+#[test]
+fn orphaned_stage_sweeps_match_c() {
+    let fixture = Fixture::new();
+    let repo = fixture.0.join("source");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("part.py"), "def part():\n    return 1\n").unwrap();
+
+    let dead = [
+        "other.db.stage.aB3xyZ",
+        "other.db.stage.aB3xyZ-wal",
+        "other.db.stage.aB3xyZ-shm",
+        "other.db.stage.aB3xyZ-journal",
+        "other.db.stage.aB3xyZ.lock",
+        "unlocked.db.stage.aaaaaa",
+        "sidecar.db.stage.bbbbbb-wal",
+    ];
+    let kept = [
+        "live.db.stage.cccccc",
+        "live.db.stage.cccccc-wal",
+        "live.db.stage.cccccc.lock",
+        "other.db.corrupt",
+        "other.db.stage.aB3xy",
+        "other.db.stage.aB3xyZ0",
+        "other.db.stage.aB3x_Z",
+        "other.db.stage.aB3xyZ.bak",
+        "x.stage.y.db.stage.aB3xyZ",
+    ];
+    let run = |bin: PathBuf, side: &str| {
+        let mut session = IndexSession::with_bin(bin, fixture.0.join(side));
+        let cache = session.root.join("cache");
+        for name in dead.iter().chain(&kept) {
+            fs::write(cache.join(name), name).unwrap();
+        }
+        let lock =
+            fs::File::open(cache.join("live.db.stage.cccccc.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let (attempt, logs) = session.attempt(&repo);
+        for name in kept {
+            assert_eq!(
+                fs::read_to_string(cache.join(name)).unwrap(),
+                name,
+                "{side}"
+            );
+        }
+        for name in dead {
+            assert!(!cache.join(name).exists(), "{side}: {name}");
+        }
+        let mut reports: Vec<_> = logs
+            .lines()
+            .filter_map(|line| line.split_once("msg=pipeline.stage "))
+            .map(|(_, report)| report.replace(cache.to_str().unwrap(), "CACHE"))
+            .collect();
+        reports.sort_unstable();
+        (attempt, reports)
+    };
+    let rust = run(PathBuf::from(MORI), "rust");
+    assert_eq!(rust.0.status, "indexed");
+    assert_eq!(rust.1.len(), 4, "{:?}", rust.1);
+    let reference = support::c_reference_bin()
+        .expect("set MORI_C_REFERENCE_BIN or run just check-linked");
+    assert_eq!(rust, run(reference, "c"));
+}
+
 #[test]
 fn repeated_closure_publications_refresh_fts_from_live_nodes() {
     let fixture = Fixture::new();
