@@ -501,7 +501,9 @@ static bool artifact_basis_tree_clean(void *data) {
 
 static int artifact_basis_rows(void *data, const cbm_file_hash_t **rows, int *count) {
     artifact_basis_t *basis = data;
-    basis->store = cbm_store_open_path(basis->db_path);
+    /* A normal open would put the index into WAL mode. The next update could
+     * then not replace it while another program reads it. */
+    basis->store = cbm_store_open_path_query(basis->db_path);
     if (!basis->store) {
         return 1;
     }
