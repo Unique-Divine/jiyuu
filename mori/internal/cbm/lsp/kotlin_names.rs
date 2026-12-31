@@ -1010,7 +1010,14 @@ pub(crate) unsafe fn needs_no_other_receiver(
         let scope = cbm_kotlin_name_context(ctx);
         // Without a row here it is a method that an import names. The pass over one file
         // takes the file's own extensions, so this one has to give their type too.
-        let Some(row) = scope.named(name, function, |_| true) else {
+        // An extension can share the name with a plain function that takes the arguments.
+        let plain = |row: &FunctionName| {
+            row.extension_of.is_null() && row.takes(arguments)
+        };
+        let Some(row) = scope
+            .named(name, function, plain)
+            .or_else(|| scope.named(name, function, |_| true))
+        else {
             return true;
         };
         if scope.declares_extension(function) {

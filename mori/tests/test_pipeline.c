@@ -33952,13 +33952,14 @@ TEST(pipeline_kotlin_function_imports) {
  * the resolver gives no answer. An extension counts only with a receiver around the call. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_several_functions_fit) {
-    enum { FILES = 20, PADDING = 60 };
+    enum { FILES = 24, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
         "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
         "app/use/Socket.kt",  "app/own/Checks.kt",     "app/own/Use.kt",      "app/pub/Codecs.kt",
         "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt", "app/plug/Host.kt",
-        "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt"};
+        "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt",
+        "app/one/Codec.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
         "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
@@ -34003,7 +34004,17 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "fun namedImport() { host { install(1) } }\n",
         "package app.use\nimport app.plug.*\nimport app.plug.build.*\n"
         "private fun Host.open(a: Int): MemCache = MemCache()\n"
-        "fun keepsType() { host { open(1).reader() } }\n"};
+        "fun keepsType() { host { open(1).reader() } }\n",
+        "package app.one\nclass Codec(val a: Int)\nfun Codec(a: Int, b: Int): Codec = Codec(a + "
+        "b)\n",
+        "package app.use\nimport app.one.*\n"
+        "fun classInOneFile() { Codec(1) }\nfun functionInOneFile() { Codec(1, 2) }\n",
+        "package app.net\nclass Client\nclass Request { fun build(): Int = 1 }\n"
+        "class Loader { fun request(n: Long): Int = 1 }\nclass Cert { fun build(): Int = 2 }\n"
+        "fun Client.request(b: Request.() -> Unit): Int = 1\n"
+        "fun request(b: Request.() -> Unit): Request = Request()\n",
+        "package app.use\nimport app.net.*\n"
+        "fun plainAfterExtension() { unknown { request { }.build() } }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -34029,7 +34040,11 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".inBlock", ".Host.install", 0},
                  {".noObject", ".Host.start", 0},
                  {".namedImport", ".Host.install", 0},
-                 {".keepsType", ".MemCache.reader", 1}};
+                 {".keepsType", ".MemCache.reader", 1},
+                 {".classInOneFile", ".one.Codec.Codec", 1},
+                 {".functionInOneFile", ".one.Codec.Codec", 1},
+                 {".plainAfterExtension", ".Net.request", 1},
+                 {".plainAfterExtension", ".Request.build", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
