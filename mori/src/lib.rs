@@ -1774,6 +1774,9 @@ mod file_structure;
 #[path = "pipeline/frozen_driver.rs"]
 mod frozen_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/frozen_inputs.rs"]
+mod frozen_inputs;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/full_build_driver.rs"]
 mod full_build_driver;
 #[cfg(feature = "native-engine-abi")]
