@@ -96,7 +96,6 @@ const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *cl
 char *kt_join_dot(CBMArena *a, const char *prefix, const char *name);
 static const char *kt_short(const char *qn);
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node);
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
 
@@ -1200,13 +1199,6 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
 
     cbm_kotlin_process_file(ctx, ctx->arena, &ctx->package_qn, ctx->source, ctx->source_len,
                             (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena, &root);
-}
-
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav) {
-    /* Currently a stub — smart-cast is applied during if/when traversal. */
-    (void)ctx;
-    (void)call_or_nav;
-    return NULL;
 }
 
 /* ── public entry point used by cbm.c dispatcher ──────────────────── */
