@@ -32195,7 +32195,7 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     const char *contents[FILES + PADDING] = {
         "package f1\n" PETS "fun one(d: Dog) { d.speak() }\n",
         "package f2\n" PETS "fun two(d: Dog) { d.speak() }\n",
-        "package shop.pets\n" PETS "class Out { class Dog { fun speak() {} } }\n"
+        "package shop.pets\n" PETS "class Out {\n    class Dog { fun speak() {} }\n}\n"
         "fun three(d: Dog) { d.speak() }\nfun inner(d: Out.Dog) { d.speak() }\n",
         "package mill\n" SIZES, "package mill\n" SIZES,
         "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n"};
