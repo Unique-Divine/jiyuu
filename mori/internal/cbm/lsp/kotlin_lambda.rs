@@ -15,7 +15,6 @@ unsafe extern "C" {
     fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
     fn cbm_scope_pop(scope: *mut c_void) -> *mut c_void;
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
-    fn cbm_type_is_unknown(ty: Type) -> bool;
     pub(crate) fn cbm_kotlin_visit_lambda_statement(
         ctx: *mut KotlinContext,
         statement: &RawNode,
@@ -32,7 +31,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
     scope: *mut *mut c_void,
     it_type: *mut Type,
     this_type: *mut Type,
-    receiver_type: Type,
+    lambda_this: Type,
+    lambda_it: Type,
     lambda: &RawNode,
 ) {
     if lambda.is_null() {
@@ -45,9 +45,9 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
         *scope = cbm_scope_push(arena, *scope);
         let previous_it = *it_type;
         let previous_this = *this_type;
-        let has_receiver = !cbm_type_is_unknown(receiver_type);
-        if has_receiver {
-            *this_type = receiver_type;
+        // Null keeps the outer type, and the unknown type hides it.
+        if !lambda_this.is_null() {
+            *this_type = lambda_this;
         }
         if let Some(parameters) = child_kind(lambda, c"lambda_parameters") {
             for parameter in parameters.named_children() {
@@ -64,8 +64,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
                 );
                 cbm_scope_bind(*scope, cbm_arena_strdup(arena, name), ty);
             }
-        } else if has_receiver {
-            *it_type = receiver_type;
+        } else if !lambda_it.is_null() {
+            *it_type = lambda_it;
         }
         for statement in lambda.indexed_children().filter(|child| {
             child.is_named() && child.kind() != c"lambda_parameters"
