@@ -103,6 +103,16 @@ typedef struct {
     const char *base_db_path;
 } cbm_pipeline_frozen_inputs_t;
 
+/* frozen_destination.rs. Both return a cbm_pipeline_frozen_status_t. The buffers hold 4,096 bytes:
+ * the first call fills them, a later one compares them. */
+int cbm_rust_frozen_directories(const char *root, const char *db, char *seen_root,
+                                char *seen_parent, bool initial);
+int cbm_rust_frozen_absent(const char *db);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The same from Rust or from C, for comparison. */
+int cbm_pipeline_test_frozen_directories(bool rust, const char *root, const char *db,
+                                         char *seen_root, char *seen_parent, bool initial);
+#endif
 /* frozen_inputs.rs. `languages` is CBM_LANG_COUNT. */
 bool cbm_rust_frozen_inputs_valid(const cbm_pipeline_frozen_inputs_t *in, unsigned languages);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
