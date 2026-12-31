@@ -9,6 +9,7 @@ use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
 use crate::kotlin_call_dispatch::navigation_member;
+use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_cross_def::cross_field_qn;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
@@ -17,7 +18,7 @@ use crate::kotlin_member_lookup::{
     cbm_kotlin_lookup_property_type, kt_join_dot,
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
-use crate::kotlin_names::{is_class, own_extension};
+use crate::kotlin_names::{callee, is_class, own_extension};
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
@@ -130,13 +131,11 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             return cbm_type_unknown();
         }
         let receiver_kind = receiver.kind().to_bytes();
+        let arguments = argument_count(BorrowedNode::from_root(site));
         if receiver_kind == b"super_expression" {
             if !view.super_class.is_null() {
-                let target = qualified(kotlin_lookup_method(
-                    ctx,
-                    view.super_class,
-                    member,
-                ));
+                let target =
+                    qualified(callee(ctx, view.super_class, member, arguments));
                 if !target.is_null() {
                     emit(ctx, site, target, c"lsp_kt_super", 0.75);
                 }
@@ -145,7 +144,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
         }
         if receiver_kind == b"this_expression" {
             if !view.class.is_null() {
-                let method = kotlin_lookup_method(ctx, view.class, member);
+                let method = callee(ctx, view.class, member, arguments);
                 let target = qualified(method);
                 if !target.is_null() {
                     emit(ctx, site, target, c"lsp_kt_this", 0.70);
@@ -175,12 +174,17 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             receiver.as_raw(),
         ));
         if !owner.is_null() && !view.registry.is_null() {
-            let mut method = kotlin_lookup_method(ctx, owner, member);
+            let mut method = callee(ctx, owner, member, arguments);
             let mut target = qualified(method);
+            if method.is_null()
+                && !kotlin_lookup_method(ctx, owner, member).is_null()
+            {
+                // No method of this name takes the arguments.
+                return cbm_type_unknown();
+            }
             if !target.is_null()
                 && is_library(CStr::from_ptr(target))
-                && let Some(arguments) =
-                    argument_count(BorrowedNode::from_root(site))
+                && let Some(arguments) = arguments
             {
                 let own = own_extension(
                     ctx,
@@ -236,7 +240,18 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             if BorrowedNode::from_root(site).kind() == c"call_expression"
                 && is_class(ctx, class)
             {
-                emit(ctx, site, class, c"lsp_kt_constructor", 0.95);
+                let target = constructor_target(
+                    ctx,
+                    class,
+                    BorrowedNode::from_root(site),
+                );
+                emit(
+                    ctx,
+                    site,
+                    target.qualified,
+                    c"lsp_kt_constructor",
+                    target.confidence,
+                );
                 return cbm_type_named(view.arena.cast(), class);
             }
 

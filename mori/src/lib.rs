@@ -750,6 +750,10 @@ mod kotlin_for_statement;
 mod kotlin_lambda;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_constructors.rs"]
+mod kotlin_constructors;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_trailing_lambda.rs"]
 mod kotlin_trailing_lambda;
 
@@ -1405,6 +1409,9 @@ mod java_imports;
 #[path = "../internal/cbm/kotlin_imports.rs"]
 mod kotlin_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/kotlin_primary_constructor.rs"]
+mod kotlin_primary_constructor;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lua_imports.rs"]
 mod lua_imports;
 #[cfg(feature = "native-engine-abi")]
@@ -1768,6 +1775,15 @@ mod index_route;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/purge_folders.rs"]
+mod purge_folders;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/relatedness.rs"]
+mod relatedness;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/repair_refusals.rs"]
+mod repair_refusals;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/replace_generation.rs"]
 mod replace_generation;
