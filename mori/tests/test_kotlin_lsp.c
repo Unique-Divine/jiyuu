@@ -643,6 +643,19 @@ TEST(ktlsp_if_value_type) {
                                    "fun go(n: Int) { val y = when (n) { 0 -> Dog()\n"
                                    " else -> error(\"x\") }\n y.speak() }\n",
                                    "fun go", "y.speak()", "app.Dog.speak"));
+    /* The variable in the subject of a `when` hides one outside, in the entries only. */
+    const char *subject = "class Dog { fun speak(): Int = 1 }\n"
+                          "class Cat { fun speak(): Int = 2 }\n"
+                          "fun plain(d: Cat) { val y = when (val d = Dog()) { else -> d }\n"
+                          " y.speak()\n d.speak() }\n"
+                          "fun block(d: Cat) { val y = when (val d = Dog()) {\n"
+                          " else -> { println(1)\n d } }\n y.speak() }\n"
+                          "fun inside(d: Cat) {\n    when (val d = Dog()) {\n"
+                          "        else -> d.speak()\n    }\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun plain", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun plain", "d.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun block", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun inside", "d.speak()", "test.Main.Dog.speak"));
     /* A branch of unknown type does not hide the calls in the later ones. */
     const char *later = "class Dog { fun speak(): Int = 1 }\n"
                         "class Cat { fun speak(): Int = 2 }\n"

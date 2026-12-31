@@ -5,6 +5,8 @@ use std::ptr;
 
 use crate::go_eval::native::Type;
 use crate::kotlin_assignments::cbm_kotlin_invalidate_branch_aliases;
+use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_declarations::name_child;
 use crate::kotlin_inheritance::first_descendant;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
@@ -16,6 +18,10 @@ use crate::native_type_registry::{Arena, cbm_arena_strdup};
 unsafe extern "C" {
     fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
     fn cbm_scope_pop(scope: *mut c_void) -> *mut c_void;
+    fn cbm_kotlin_walk_bind_property(
+        ctx: *mut KotlinContext,
+        property: &RawNode,
+    );
     fn cbm_kotlin_visit_block_statements(
         ctx: *mut KotlinContext,
         block: &RawNode,
@@ -79,15 +85,25 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_when_expression(
 ) {
     // SAFETY: The context's tree remains live throughout this call.
     let expression = unsafe { BorrowedNode::from_root(node) };
-    let subject = expression
-        .children()
-        .find(|child| child.kind() == c"when_subject")
-        .and_then(|subject| subject.named_children().next());
+    let subject = child_kind(expression, c"when_subject");
+    let variable =
+        subject.and_then(|node| child_kind(node, c"variable_declaration"));
 
     // SAFETY: All callbacks borrow the live context, current scope, and tree.
     unsafe {
+        let outer = *scope;
         let mut subject_name = ptr::null();
-        if let Some(subject) = subject {
+        if let (Some(subject), Some(variable)) = (subject, variable) {
+            // `when (val x = ..)`: only the entries see `x`.
+            *scope = cbm_scope_push(arena, outer);
+            cbm_kotlin_walk_bind_property(ctx, subject.as_raw());
+            if let Some(name) = name_child(variable) {
+                subject_name =
+                    cbm_kotlin_type_node_text(ctx, name.as_raw()).cast_const();
+            }
+        } else if let Some(subject) =
+            subject.and_then(|subject| subject.named_children().next())
+        {
             cbm_kotlin_eval_expression_type(ctx, subject.as_raw());
             if matches!(
                 subject.kind().to_bytes(),
@@ -119,6 +135,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_when_expression(
             }
             *scope = cbm_scope_pop(*scope);
         }
+        *scope = outer;
         cbm_kotlin_invalidate_branch_aliases(ctx, *scope, node);
     }
 }

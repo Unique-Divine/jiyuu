@@ -5,6 +5,7 @@ use std::io::{Write, stderr};
 use std::ptr::null;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
+use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
@@ -379,6 +380,15 @@ impl ExpressionContext {
                         return self.if_type(ctx, node);
                     }
                     if kind == b"when_expression" {
+                        let outer = *self.scope_slot;
+                        if let Some(subject) = child_kind(node, c"when_subject")
+                            && child_kind(subject, c"variable_declaration")
+                                .is_some()
+                        {
+                            // Only the entries see `x` in `when (val x = ..)`.
+                            *self.scope_slot = cbm_scope_push(self.arena, outer);
+                            cbm_kotlin_walk_bind_property(ctx, subject.as_raw());
+                        }
                         let branches: Vec<Type> = node
                             .named_children()
                             .filter(|child| child.kind() == c"when_entry")
@@ -389,6 +399,7 @@ impl ExpressionContext {
                                 )
                             })
                             .collect();
+                        *self.scope_slot = outer;
                         return common_type(&branches);
                     }
                     if node.named_child_count() == 1 {
