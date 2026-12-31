@@ -86,14 +86,15 @@ int cbm_pxc_build_import_map(const cbm_gbuf_t *gbuf, const char *project_name, c
 /* As cbm_pxc_build_import_map (which is include_type_only = false, the CALLS
  * map), but with include_type_only also binding annotation-only imports
  * (Python `if TYPE_CHECKING:`), for the consumers that resolve annotations:
- * the Python LSP and the cross-file base/field-type resolution (#1277). */
+ * the Python LSP and the cross-file base/field-type resolution (#1277). It also
+ * has an entry for every star import of a Kotlin file. */
 int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name,
                                 const char *rel_path, CBMLanguage lang, const CBMFileResult *result,
                                 bool include_type_only, const char ***out_keys,
                                 const char ***out_vals, int *out_count);
-/* True when the file records an annotation-only import (the LSP map then
- * differs from the CALLS map and must be built separately). */
-bool cbm_pxc_result_has_type_only_import(const CBMFileResult *result);
+/* True when the file records an annotation-only import or a Kotlin star import
+ * (the LSP map then differs from the CALLS map and must be built separately). */
+bool cbm_pxc_needs_lsp_import_map(CBMLanguage lang, const CBMFileResult *result);
 
 void cbm_pxc_free_import_map(const char **keys, const char **vals, int count);
 

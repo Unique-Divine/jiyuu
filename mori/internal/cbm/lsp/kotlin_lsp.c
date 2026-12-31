@@ -696,6 +696,7 @@ typedef struct {
     const char *const *method_names;
     const char *const *embedded_types;
     const char *alias_of;
+    const char *qualified;
 } CBMKotlinTypeMembers;
 
 CBMKotlinTypeMembers cbm_kotlin_type_members(const CBMRegisteredType *type);
@@ -715,6 +716,7 @@ CBMKotlinTypeMembers cbm_kotlin_type_members(const CBMRegisteredType *type) {
         .method_names = type->method_names,
         .embedded_types = type->embedded_types,
         .alias_of = type->alias_of,
+        .qualified = type->qualified_name,
     };
 }
 

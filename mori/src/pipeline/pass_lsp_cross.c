@@ -1426,6 +1426,20 @@ static bool pxc_import_map_has_local(const char *const *keys, int count, const c
     return false;
 }
 
+static void pxc_import_map_add(const char **keys, const char **vals, int *count, const char *key,
+                               const char *val) {
+    char *key_copy = strdup(key);
+    char *val_copy = strdup(val);
+    if (!key_copy || !val_copy) {
+        free(key_copy);
+        free(val_copy);
+        return;
+    }
+    keys[*count] = key_copy;
+    vals[*count] = val_copy;
+    (*count)++;
+}
+
 /* Recover a Python import directly from extraction metadata when graph import
  * materialization produced no edge. Prefer an already materialized exact node
  * (including the shared project-prefix rule); otherwise accept only the
@@ -1488,9 +1502,14 @@ int cbm_pxc_build_import_map(const cbm_gbuf_t *gbuf, const char *project_name, c
                                        out_vals, out_count);
 }
 
-bool cbm_pxc_result_has_type_only_import(const CBMFileResult *result) {
+static bool pxc_is_kotlin_star(CBMLanguage lang, const char *local_name) {
+    return lang == CBM_LANG_KOTLIN && local_name && strcmp(local_name, "*") == 0;
+}
+
+bool cbm_pxc_needs_lsp_import_map(CBMLanguage lang, const CBMFileResult *result) {
     for (int i = 0; result && i < result->imports.count; i++) {
-        if (!cbm_import_binds_runtime_name(&result->imports.items[i]))
+        if (!cbm_import_binds_runtime_name(&result->imports.items[i]) ||
+            pxc_is_kotlin_star(lang, result->imports.items[i].local_name))
             return true;
     }
     return false;
@@ -1557,6 +1576,10 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
             continue;
         memcpy(local, start, n);
         local[n] = '\0';
+        if (include_type_only && pxc_is_kotlin_star(lang, local)) {
+            free(local); /* the metadata below has every star import */
+            continue;
+        }
         /* An annotation-only import (#1277) binds no CALLS name: it gets no value. */
         bool binds = include_type_only ||
                      cbm_imports_local_binds_runtime_name(result ? &result->imports : NULL, local);
@@ -1576,6 +1599,16 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
      * Python import. Add only locals not already represented by an edge. */
     for (int i = 0; i < metadata_count; i++) {
         const CBMImport *imp = &result->imports.items[i];
+        /* Every Kotlin star import has the local name `*`. In the LSP map each one
+         * adds the definitions of its own package, so none hides another. The
+         * lookup by name keeps the old map: an import there also lowers the
+         * confidence of every target that is not imported. */
+        if (include_type_only && pxc_is_kotlin_star(lang, imp->local_name)) {
+            if (imp->module_path) {
+                pxc_import_map_add(keys, vals, &count, imp->local_name, imp->module_path);
+            }
+            continue;
+        }
         if (!imp->local_name || !imp->local_name[0] || !imp->module_path ||
             (!include_type_only && !cbm_import_binds_runtime_name(imp)) ||
             pxc_import_map_has_local(keys, count, imp->local_name)) {

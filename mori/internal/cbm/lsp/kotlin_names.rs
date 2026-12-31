@@ -279,20 +279,69 @@ impl NameContext {
         }
     }
 
+    /// The declaration that a star import brings in, or else the library's. A star
+    /// import of a package gives only its top-level names, and one of a class gives
+    /// the classes in it.
     unsafe fn wildcard_or_default(
         &self,
         name: &CStr,
         kind: Kind,
+        arguments: Option<c_int>,
     ) -> *const c_char {
         // SAFETY: The caller lends live import rows.
         unsafe {
             for package in self.wildcards() {
                 let candidate = self.join(package, name);
-                if self.is_registered(candidate, kind) {
+                let visible = match kind {
+                    Kind::Class => {
+                        self.is_registered(candidate, kind)
+                            && (!cbm_kotlin_type_is_nested(
+                                self.registry,
+                                candidate,
+                            ) || self.is_registered(package, kind))
+                    }
+                    Kind::Function => self
+                        .named(name, candidate, |row| row.takes(arguments))
+                        .is_some(),
+                };
+                if visible {
                     return candidate;
                 }
             }
             self.library_name(name, kind)
+        }
+    }
+
+    /// Whether the file imports this name from outside of the project. Kotlin then
+    /// takes that one before any name from a package or a star import.
+    unsafe fn imports_external(
+        &self,
+        ctx: *mut KotlinContext,
+        name: &CStr,
+    ) -> bool {
+        // SAFETY: The import rows and the registry live as long as the context.
+        unsafe {
+            let mut row = kt_import_first(ctx, name.as_ptr());
+            while row >= 0 {
+                let target = *self.targets.add(row as usize);
+                if !target.is_null() {
+                    let path = CStr::from_ptr(target).to_bytes();
+                    let owner = path
+                        .iter()
+                        .rposition(|&byte| byte == b'.')
+                        .map(|dot| cbm_arena_strndup(self.arena, target, dot));
+                    if !self.is_registered(target, Kind::Class)
+                        && !self.is_registered(target, Kind::Function)
+                        && !owner.is_some_and(|owner| {
+                            self.is_registered(owner, Kind::Class)
+                        })
+                    {
+                        return true;
+                    }
+                }
+                row = kt_import_next(ctx, name.as_ptr(), row);
+            }
+            false
         }
     }
 
@@ -572,14 +621,21 @@ unsafe extern "C" fn cbm_kotlin_resolve_class_name(
             cbm_ht_get(scope.cross_type_short, name.as_ptr()).cast::<c_char>()
         };
         let short = (!short.is_null() && *short != 0).then_some(short);
-        let imported = scope.wildcard_or_default(name, Kind::Class);
+        let imported = scope.wildcard_or_default(name, Kind::Class, None);
         if !imported.is_null() {
             // The file's own package comes before the library.
             return short
                 .filter(|&qn| scope.is_default_class(CStr::from_ptr(qn), name))
                 .unwrap_or(imported);
         }
-        if let Some(qn) = short {
+        // The only class of this name can be nested in one that the file does not see.
+        // Then a function from a star import is what the name means.
+        if let Some(qn) = short.filter(|&qn| {
+            !cbm_kotlin_type_is_nested(scope.registry, qn)
+                || scope
+                    .wildcard_or_default(name, Kind::Function, None)
+                    .is_null()
+        }) {
             return qn;
         }
         if scope.has_package() {
@@ -631,6 +687,9 @@ pub(crate) unsafe fn resolve_function(
         {
             return imported;
         }
+        if scope.imports_external(ctx, name) {
+            return ptr::null();
+        }
         // A function of the package that does not fit yields to the library.
         let mut misfit = ptr::null();
         if scope.has_package() {
@@ -649,7 +708,8 @@ pub(crate) unsafe fn resolve_function(
         {
             return cbm_arena_strdup(scope.arena, name.as_ptr());
         }
-        let imported = scope.wildcard_or_default(name, Kind::Function);
+        let imported =
+            scope.wildcard_or_default(name, Kind::Function, arguments);
         if !imported.is_null() {
             // The file's own package comes before the library.
             let own = scope.sole_function(name, |row, qn| {
@@ -662,7 +722,7 @@ pub(crate) unsafe fn resolve_function(
         if !misfit.is_null() {
             return misfit;
         }
-        scope.copy_name(scope.sole_function(name, |_, _| true))
+        scope.copy_name(scope.sole_function(name, |row, _| row.takes(None)))
     }
 }
 

@@ -33345,6 +33345,89 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     PASS();
 }
 
+/* With several star imports, each package still gives its types. A type that is
+ * imported by name comes before one from a star import. The padding files make
+ * the second run a parallel one. */
+TEST(pipeline_kotlin_star_imports) {
+    enum { FILES = 7, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "shapes/Shapes.kt", "shapes/Other.kt", "tools/Tools.kt",      "use/Stars.kt",
+        "use/Named.kt",     "use/External.kt", "shapes/BaseReader.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.shapes\nclass Box { fun open(): Int = 1 }\n",
+        "package app.shapes\nclass Crate { fun open(): Int = 2\n fun hit(): Int = 2 }\n"
+        "object Log { fun check(a: Boolean) {}\n fun mix(a: Int): Int = 1 }\n"
+        "class Pen {\n    companion object { fun listOf(a: Int): Int = 1 }\n}\n"
+        "class Suite : Lid<List<String>> {\n"
+        "    object Wrench : Lid<List<String>> { override fun open(): Int = 4 }\n"
+        "}\n"
+        "interface Lid<T> { fun open(): Int }\n"
+        "interface Reader { fun <T> read(d: List<T>): Int }\n",
+        "package app.tools\nclass Hammer { fun hit(): Int = 1\n fun onlyOne(): Int = 1 }\n"
+        "class Box { fun open(): Int = 3 }\n"
+        "fun show(a: Int): Int = 1\nfun println(a: Any?, b: Int) {}\nfun Wrench(a: Int): Box = "
+        "Box()\n",
+        "package app.use\nimport kotlin.math.*\nimport app.shapes.*\n"
+        "fun stars(b: Box) { b.open() }\nfun guess(x: Lost) { x.onlyOne() }\n",
+        "package app.use\nimport app.shapes.*\nimport app.tools.*\nimport app.tools.Box\n"
+        "fun named(b: Box, h: Hammer) {\n    b.open()\n    h.hit()\n}\n"
+        "fun top() { show(1) }\n"
+        "fun nested() {\n    check(true)\n    mix(1)\n    listOf(1)\n}\n"
+        "fun factory() { Wrench(1).open() }\n"
+        "fun count() { println(\"x\") }\n",
+        "package app.use\nimport app.tools.*\nimport app.shapes.*\nimport org.lib.show\n"
+        "fun external() { show(1) }\n"
+        "class Own : BaseReader()\n"
+        "fun exact(l: List<Int>) { val x = Own()\n x.read(l) }\n"
+        "fun longer(l: List<Int>) { val x = Own()\n x.read(l, 1) }\n",
+        "package app.shapes\n"
+        "abstract class BaseReader : Reader {\n"
+        "    open fun <T> read(d: List<T>, old: T? = null): Int = 1\n}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, ".stars", "Shapes.Box.open", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Box.open", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Hammer.hit", typed));
+        /* Only the top-level names of a package, and an import by name comes first. */
+        const char *strong = "\"strategy\":\"lsp_kt_";
+        ASSERT_EQ(1, count_calls_with(s, project, ".top", "Tools.show", strong));
+        ASSERT_EQ(0, count_calls_with(s, project, ".nested", "", strong));
+        ASSERT_EQ(1, count_calls_with(s, project, ".factory", "Tools.Wrench", strong));
+        /* The type of a result from another file is not known yet, so this should be 1:
+         * https://github.com/Unique-Divine/jiyuu/issues/2043 */
+        ASSERT_EQ(0, count_calls_with(s, project, ".factory", "Tools.Box.open", strong));
+        ASSERT_EQ(0, count_calls_with(s, project, ".count", "println", strong));
+        ASSERT_EQ(0, count_calls_with(s, project, ".external", "show", strong));
+        /* A method that needs no default value comes first, even from a parent class. */
+        ASSERT_EQ(1, count_calls_with(s, project, ".exact", "Other.Reader.read", strong));
+        ASSERT_EQ(1, count_calls_with(s, project, ".longer", "BaseReader.read", strong));
+        /* A guess by name keeps its confidence. The sequential pass has an import map of its
+         * own, in which a star import makes other targets less likely. */
+        ASSERT_EQ(1, count_calls_with(s, project, ".guess", "Tools.Hammer.onlyOne",
+                                      c == 0 ? "\"confidence\":0.38" : "\"confidence\":0.75"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* An override inherits the default values of its parent and cannot state them. */
 TEST(pipeline_kotlin_override_inherits_defaults) {
     const char *files[] = {"a/Base.kt", "b/Use.kt"};
@@ -44534,6 +44617,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);
     RUN_TEST(pipeline_kotlin_constructor_choice);
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
