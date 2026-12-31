@@ -719,8 +719,8 @@ CBMFileResult *cbm_pipeline_result_acquire(const cbm_pipeline_ctx_t *ctx, CBMFil
  * give the registry the same verdict for the same symbol. */
 bool cbm_node_is_test(const cbm_gbuf_node_t *n);
 
-/* Give the entry of a QN that several definitions share the label and the test
- * verdict of the node that the graph kept. `lang`: the language of its file. */
+/* Give the entry of a QN that several definitions share the label, the language and the
+ * test verdict of the node that the graph kept. `lang`: the language of its file. */
 void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CBMLanguage lang);
 
 /* Whether the first part of a Go import path is that of the standard library. */
@@ -737,9 +737,9 @@ bool cbm_suppress_external_import_call(bool is_go, const char *callee_name,
                                        const char **import_map_keys, int import_map_count,
                                        const cbm_gbuf_t *gbuf);
 
-/* The JavaScript and TypeScript functions that lie inside another function or
- * method of their file. No other file can name them. Their qualified names do
- * not show it (`file.describe`), so the line ranges decide. */
+/* The JavaScript and TypeScript functions, also in Vue and Svelte files, that lie inside another
+ * function or method of their file. No other file can name them. Their qualified names do not show
+ * it (`file.describe`), so the line ranges decide. */
 typedef struct {
     struct cbm_script_span *items;
     int count;
@@ -748,6 +748,7 @@ typedef struct {
     const cbm_gbuf_node_t *node; /* the one that cbm_script_spans_add reads */
 } cbm_script_spans_t;
 
+CBMLanguage cbm_path_language(const char *path);
 bool cbm_path_is_script(const char *path);
 
 /* Collect the places of a node, if one is in a script. `shop.py` beside `shop.ts`
@@ -767,6 +768,11 @@ CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf);
  * that lands on one is refused; their own file still finds them. The full index
  * and the update call it with the complete graph, so both decide alike. */
 void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
+
+/* Tell the registry which names files of several languages define (`shop.py` beside
+ * `shop.ts`), from the places of their nodes. Called where the one above is, so the order
+ * of the files and an update make no difference. */
+void cbm_registry_note_languages(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
 
 /* Whether `res` is a weak guess by name at a script function inside another function,
  * for a caller in another file (`module_qn`). A better guess can be right: `const { stop }

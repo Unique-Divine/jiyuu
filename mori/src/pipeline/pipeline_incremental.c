@@ -1547,6 +1547,7 @@ static void registry_seed_from_gbuf(cbm_registry_t *registry, const cbm_gbuf_t *
     }
     cbm_gbuf_foreach_node(gbuf, registry_visitor, &seed);
     cbm_registry_mark_script_locals(registry, gbuf);
+    cbm_registry_note_languages(registry, gbuf);
     if (seed.lang_by_path) {
         cbm_ht_free(seed.lang_by_path);
     }
@@ -4395,9 +4396,11 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
         const char *path = run->changed_paths[i / PAIR_LEN];
         for (int j = 0; probe_rc == 0 && j < node_counts[i]; j++) {
             const cbm_node_t *n = &nodes[i][j];
-            /* The name stays if another file has it too, but it can be nested there. */
-            bool matters = i % PAIR_LEN == 0 || cbm_path_is_script(path) ||
-                           (n->file_path && cbm_path_is_script(n->file_path));
+            /* The name stays if another file has it too, but it can be nested there, or
+             * the callers in the language of this file lose it. */
+            bool matters = i % PAIR_LEN == 0 || cbm_path_is_script(path) || !n->file_path ||
+                           !cbm_lang_resolution_compatible(cbm_path_language(path),
+                                                           cbm_path_language(n->file_path));
             if (matters && n->qualified_name && closure_label_has_name(n->label) &&
                 !cbm_ht_get(walk.fresh, n->qualified_name)) {
                 closure_names_add_definition(&run->names, n->label, n->name, n->qualified_name);

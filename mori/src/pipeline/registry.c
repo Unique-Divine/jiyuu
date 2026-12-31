@@ -181,6 +181,9 @@ struct cbm_registry {
     /* Script functions inside another function (cbm_registry_mark_script_locals):
      * a set of exact's keys, NULL when there are none. */
     CBMHashTable *script_locals;
+    /* The languages of a name that files of several languages define
+     * (cbm_registry_note_languages): one of exact's keys -> shared_langs_t. */
+    CBMHashTable *shared_langs;
 };
 
 /* ── Helpers ─────────────────────────────────────────────────────── */
@@ -1787,8 +1790,9 @@ void cbm_registry_free(cbm_registry_t *r) {
     if (!r) {
         return;
     }
-    /* by_name and script_locals first: they borrow exact's keys. */
+    /* by_name, script_locals and shared_langs first: they borrow exact's keys. */
     cbm_ht_free(r->script_locals);
+    cbm_ht_free(r->shared_langs);
     cbm_ht_foreach(r->by_name, free_qn_array, NULL);
     cbm_ht_free(r->by_name);
     swift_owners_free(r->swift_owners);
@@ -2063,6 +2067,7 @@ void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CB
         if (arr->items[i] == owned_qn) {
             arr->is_test[i] = cbm_node_is_test(node) || cbm_is_test_file(node->file_path, lang) ||
                               cbm_registry_test_double_path(node->file_path);
+            arr->lang[i] = (uint8_t)(lang >= 0 && lang < CBM_LANG_COUNT ? lang : CBM_LANG_COUNT);
             break;
         }
     }
@@ -2212,12 +2217,17 @@ struct cbm_script_span {
 };
 
 static bool lang_is_script(CBMLanguage lang) {
-    return lang == CBM_LANG_JAVASCRIPT || lang == CBM_LANG_TYPESCRIPT || lang == CBM_LANG_TSX;
+    return lang == CBM_LANG_JAVASCRIPT || lang == CBM_LANG_TYPESCRIPT || lang == CBM_LANG_TSX ||
+           lang == CBM_LANG_VUE || lang == CBM_LANG_SVELTE;
+}
+
+CBMLanguage cbm_path_language(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return cbm_language_for_filename(slash ? slash + SKIP_ONE : path);
 }
 
 bool cbm_path_is_script(const char *path) {
-    const char *slash = strrchr(path, '/');
-    return lang_is_script(cbm_language_for_filename(slash ? slash + SKIP_ONE : path));
+    return lang_is_script(cbm_path_language(path));
 }
 
 static void script_span_push(const char *file, int start, int end, void *userdata) {
@@ -2364,6 +2374,60 @@ void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf) 
         }
     }
     cbm_ht_free(locals);
+}
+
+/* Up to eight languages, each as one byte that is the language plus one. */
+typedef uint64_t shared_langs_t;
+_Static_assert(sizeof(shared_langs_t) <= sizeof(void *), "the value of a hash table holds it");
+
+typedef struct {
+    cbm_registry_t *registry;
+    const cbm_gbuf_t *gbuf;
+    shared_langs_t langs; /* of the node being read */
+} shared_langs_walk_t;
+
+static void shared_langs_add(const char *file, int start, int end, void *userdata) {
+    (void)start;
+    (void)end;
+    shared_langs_t *langs = userdata;
+    uint8_t lang = (uint8_t)(cbm_path_language(file) + SKIP_ONE);
+    int shift = 0;
+    while (shift < 64 && (uint8_t)(*langs >> shift) != 0) {
+        if ((uint8_t)(*langs >> shift) == lang) {
+            return;
+        }
+        shift += 8;
+    }
+    if (shift < 64) {
+        *langs |= (shared_langs_t)lang << shift;
+    }
+}
+
+static void shared_langs_visit(const cbm_gbuf_node_t *node, void *userdata) {
+    shared_langs_walk_t *walk = userdata;
+    if (!cbm_label_is_registry_symbol(node->label)) {
+        return;
+    }
+    walk->langs = 0;
+    cbm_gbuf_foreach_span(walk->gbuf, node, shared_langs_add, &walk->langs);
+    if (walk->langs > UINT8_MAX) {
+        const char *owned = cbm_ht_get_key(walk->registry->exact, node->qualified_name);
+        if (owned) {
+            cbm_ht_set(walk->registry->shared_langs, owned, (void *)(uintptr_t)walk->langs);
+        }
+    }
+}
+
+void cbm_registry_note_languages(cbm_registry_t *r, const cbm_gbuf_t *gbuf) {
+    if (!r) {
+        return;
+    }
+    cbm_ht_free(r->shared_langs);
+    r->shared_langs = cbm_ht_create(CBM_SZ_16);
+    if (r->shared_langs && gbuf) {
+        shared_langs_walk_t walk = {.registry = r, .gbuf = gbuf};
+        cbm_gbuf_foreach_node(gbuf, shared_langs_visit, &walk);
+    }
 }
 
 /* Does `qn` name a script function that lies inside another function of a file
@@ -3490,6 +3554,22 @@ static CBMLanguage registry_entry_language(const cbm_registry_t *r, const char *
     return CBM_LANG_COUNT;
 }
 
+/* Can a caller in this language mean the entry `qn`? `price` of `shop.py` and of
+ * `shop.ts` is one entry, so one language that fits is enough. */
+static bool registry_entry_fits(const cbm_registry_t *r, CBMLanguage caller_lang, const char *qn) {
+    if (cbm_lang_resolution_compatible(caller_lang, registry_entry_language(r, qn))) {
+        return true;
+    }
+    shared_langs_t langs =
+        r->shared_langs ? (shared_langs_t)(uintptr_t)cbm_ht_get(r->shared_langs, qn) : 0;
+    for (; langs != 0; langs >>= 8) {
+        if (cbm_lang_resolution_compatible(caller_lang, (CBMLanguage)((uint8_t)langs - SKIP_ONE))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* The cross-language veto (see cbm_lang_resolution_compatible). A name-only
  * answer carries no import or module evidence, so it only stands when the
  * caller's language can call the target: a JS `app.get` must not bind
@@ -3513,8 +3593,7 @@ bool cbm_registry_name_guess_vetoed(const cbm_registry_t *r, CBMLanguage caller_
         strcmp(res->strategy, "same_module") != 0) {
         return false;
     }
-    return !cbm_lang_resolution_compatible(caller_lang,
-                                           registry_entry_language(r, res->qualified_name));
+    return !registry_entry_fits(r, caller_lang, res->qualified_name);
 }
 
 /* call_lang: the calling file's language for a CALLS resolve, CBM_LANG_COUNT
