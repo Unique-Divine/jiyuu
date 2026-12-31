@@ -1690,7 +1690,9 @@ static void surface_name_set_free(CBMHashTable *set) {
  *     or re-classify references in files with no edge into the changed file:
  *     FULL, exactly like an added name. A deleted file with a scope is GLOBAL.
  *     C#'s MSBuild project files come in here: each has a scope blob, and any
- *     change to it is GLOBAL (it sets the global usings of a whole project);
+ *     change to it is GLOBAL (it sets the global usings of a whole project).
+ *     The blob names no linked source files, so any change of a project file
+ *     that has or had such an element is GLOBAL too;
  *   - a REMOVED name can make another file's unresolved reference resolve (an
  *     overload group shrinks) or change its reason: the files whose rows
  *     mention it re-resolve with the closure;
@@ -1723,6 +1725,10 @@ static bool removed_name_put(void *ud, const char *name, size_t len) {
     return name_set_add_n((CBMHashTable *)ud, name, len);
 }
 
+/* Does this surface JSON (or NULL) belong to a C# project file with an element that can
+ * link source files or name an SDK? (csharp_doc_links/units/links.rs) */
+extern bool mori_cs_project_may_link(const char *defs_json);
+
 /* The doc-link view of one changed (fresh_json set) or deleted (fresh_json
  * NULL) file: the names it no longer declares go to `removed`. false when the
  * change cannot be repaired file by file (the rules above) or the stored data
@@ -1735,6 +1741,7 @@ static bool doc_scope_repairable(const char *stored_json, const char *fresh_json
               (!fresh_json || surface_dl_scope(fresh_json, &fresh_dl)) &&
               cbm_doclinks_scope_delta(stored_dl, fresh_dl, removed_name_put, removed) ==
                   CBM_DOCLINK_DELTA_LOCAL &&
+              !mori_cs_project_may_link(stored_json) && !mori_cs_project_may_link(fresh_json) &&
               cbm_rust_surface_removed_names(stored_json, fresh_json, removed_name_put, removed);
     cbm_free(CBM_MEM_CLASS_OTHER, stored_dl);
     cbm_free(CBM_MEM_CLASS_OTHER, fresh_dl);
@@ -2265,6 +2272,10 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
              * registry by reachable modules if that needs to be exact. */
             if (ci > CLOSURE_BUDGET_FLOOR_FILES || all_def_count <= CLOSURE_SHARED_DEFS_MAX) {
                 CBMArena *xa = &closure->arena;
+                run->cross_registries.cs_usings =
+                    cbm_doclinks_cs_global_usings(ctx, changed_files, ci, cache);
+                cbm_pxc_add_cs_global_usings(run->cross_registries.cs_usings, xa, all_defs,
+                                             all_def_count);
                 incr_build_shared_registries(&run->cross_registries, xa, changed_files, ci,
                                              all_defs, all_def_count);
                 run->shared_registries = true;
@@ -2325,6 +2336,8 @@ static int incr_run_parallel_resolve(incremental_file_run_t *run) {
         cbm_doclinks_end(run->ctx);
     }
     run->ctx->rust_modules = NULL;
+    cbm_doclinks_free(run->cross_registries.cs_usings);
+    run->cross_registries.cs_usings = NULL;
     if (run->module_def_index) {
         cbm_pxc_free_module_def_index(run->module_def_index);
     }
@@ -4510,7 +4523,9 @@ static const char *closure_partition_namespace(closure_surface_plan_t *state,
 static bool closure_partition_equal_hash(closure_surface_plan_t *state,
                                          const closure_partition_rows_t *rows) {
     closure_partition_trace(state, 'H', rows);
-    return strcmp(rows->stored->surface_sha, rows->fresh->surface_sha) == 0;
+    /* A changed link leaves an equal row; doc_scope_repairable declines it. */
+    return strcmp(rows->stored->surface_sha, rows->fresh->surface_sha) == 0 &&
+           !mori_cs_project_may_link(rows->stored->defs_json);
 }
 
 static bool closure_partition_adds_names(closure_surface_plan_t *state,

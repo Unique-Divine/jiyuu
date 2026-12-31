@@ -68,6 +68,13 @@ typedef struct {
     bool in_namespace;
 } CBMCSUsing;
 
+/* The global usings of one file's project, targets as written. */
+typedef struct {
+    CBMCSUsing *items;
+    int count;
+    bool open; /* the project may have others that could not be read */
+} CBMCSGlobalUsings;
+
 /* CSLSPContext — per-file type-evaluation state. */
 typedef struct {
     CBMArena *arena;
@@ -123,6 +130,14 @@ typedef struct {
      * type first, and a `using A = A.B;` alias cycles back into it. */
     int qualifier_depth;
 
+    /* The project may have global usings that could not be read. */
+    bool usings_open;
+
+    /* The types of other files that a name here led to by its short name alone. */
+    const char **guessed_types;
+    int guessed_count;
+    int guessed_cap;
+
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
 } CSLSPContext;
@@ -173,12 +188,13 @@ void cbm_run_cs_lsp_cross(CBMArena *arena, const char *source, int source_len,
  * by lang), shared READ-ONLY across resolve workers. Def-driven. */
 CBMTypeRegistry *cbm_cs_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count);
 
-/* Cross-file resolve using a pre-built shared registry (Tier 2). */
+/* Cross-file resolve using a pre-built shared registry (Tier 2). `global_usings` can
+ * be NULL. */
 void cbm_run_cs_lsp_cross_with_registry(CBMArena *arena, const char *source, int source_len,
                                         const char *file_path, const char *module_qn,
                                         CBMTypeRegistry *reg, const char **using_targets,
-                                        int using_count, TSTree *cached_tree,
-                                        CBMResolvedCallArray *out);
+                                        int using_count, const CBMCSGlobalUsings *global_usings,
+                                        TSTree *cached_tree, CBMResolvedCallArray *out);
 
 /* Batch cross-file entry for one CGo call from the parallel pipeline. */
 typedef struct {
