@@ -14820,6 +14820,171 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
 }
 #endif /* _WIN32 */
 
+/* Records each callback, so that two implementations can be compared. */
+struct cbm_stage_write {
+    char calls[256];
+    int begin, refresh, commit, rebuild;
+    bool open, written, cancelled, replaced;
+    int finalized;
+};
+
+static void stage_trace(cbm_stage_write_t *run, const char *call) {
+    size_t used = strlen(run->calls);
+    snprintf(run->calls + used, sizeof(run->calls) - used, "%s;", call);
+}
+
+#define STAGE_STATUS_OP(name, field)                  \
+    static int trace_##name(cbm_stage_write_t *run) { \
+        stage_trace(run, #name);                      \
+        return run->field;                            \
+    }
+#define STAGE_NOTE_OP(name)                            \
+    static void trace_##name(cbm_stage_write_t *run) { \
+        stage_trace(run, #name);                       \
+    }
+STAGE_STATUS_OP(rebuild, rebuild)
+STAGE_STATUS_OP(begin, begin)
+STAGE_STATUS_OP(refresh, refresh)
+STAGE_STATUS_OP(commit, commit)
+STAGE_STATUS_OP(finalize, finalized)
+STAGE_NOTE_OP(rollback)
+STAGE_NOTE_OP(unavailable)
+STAGE_NOTE_OP(close)
+STAGE_NOTE_OP(discard)
+
+static void trace_failed(cbm_stage_write_t *run, const char *phase) {
+    stage_trace(run, "failed");
+    stage_trace(run, phase);
+}
+
+static bool trace_open(cbm_stage_write_t *run) {
+    stage_trace(run, "open");
+    return run->open;
+}
+
+static bool trace_cancelled(cbm_stage_write_t *run) {
+    return run->cancelled;
+}
+
+static bool trace_write(cbm_stage_write_t *run) {
+    return run->written;
+}
+
+static bool trace_write_fts(cbm_stage_write_t *run, bool full_build) {
+    (void)full_build;
+    return run->written;
+}
+
+static void trace_mark(cbm_stage_write_t *run, const char *block) {
+    (void)run;
+    (void)block;
+}
+
+static bool trace_replace(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows, int count) {
+    for (int i = 0; i < count; i++) {
+        char row[96];
+        snprintf(row, sizeof(row), "%s:%d:%s:%s:%s", rows[i].rel_path, rows[i].line, rows[i].syntax,
+                 rows[i].raw, rows[i].reason);
+        stage_trace(run, row);
+    }
+    return run->replaced;
+}
+
+TEST(pipeline_stage_fts_steps_match_c) {
+    static const cbm_stage_fts_ops_t ops = {
+        .rebuild = trace_rebuild,
+        .begin = trace_begin,
+        .refresh = trace_refresh,
+        .commit = trace_commit,
+        .rollback = trace_rollback,
+        .unavailable = trace_unavailable,
+        .failed = trace_failed,
+    };
+    static const int statuses[] = {CBM_STORE_OK, CBM_STORE_ERR, CBM_STORE_NOT_FOUND,
+                                   CBM_STORE_CANCELLED};
+    /* Each digit in base 4 picks the status of one step. */
+    for (int i = 0; i < 256; i++) {
+        for (int full = 0; full < 2; full++) {
+            cbm_stage_write_t rust = {.begin = statuses[i & 3],
+                                      .refresh = statuses[(i >> 2) & 3],
+                                      .commit = statuses[(i >> 4) & 3],
+                                      .rebuild = statuses[(i >> 6) & 3]};
+            cbm_stage_write_t c = rust;
+            ASSERT_EQ(cbm_rust_stage_write_fts(&rust, &ops, full),
+                      cbm_pipeline_test_stage_write_fts_c(&c, &ops, full));
+            ASSERT_STR_EQ(rust.calls, c.calls);
+        }
+    }
+    cbm_stage_write_t failed = {.refresh = CBM_STORE_ERR};
+    ASSERT_EQ(cbm_rust_stage_write_fts(&failed, &ops, false), CBM_STORE_ERR);
+    ASSERT_STR_EQ(failed.calls, "begin;refresh;failed;refresh;rollback;");
+    cbm_stage_write_t cancelled = {.refresh = CBM_STORE_CANCELLED};
+    ASSERT_EQ(cbm_rust_stage_write_fts(&cancelled, &ops, false), CBM_STORE_CANCELLED);
+    ASSERT_STR_EQ(cancelled.calls, "begin;refresh;rollback;");
+    PASS();
+}
+
+TEST(pipeline_stage_doc_link_rows_match_c) {
+    static const cbm_doc_link_row_t rows[] = {
+        {.rel_path = "a.go", .line = 3, .syntax = "go", .raw = "b.T", .reason = "missing"},
+        {.rel_path = "b.go", .line = 7, .syntax = "go", .raw = "c.U", .reason = "external"},
+    };
+    for (int count = 0; count <= 2; count++) {
+        for (int bits = 0; bits < 4; bits++) {
+            cbm_stage_write_t rust = {.replaced = (bits & 1) != 0};
+            cbm_stage_write_t c = rust;
+            const cbm_doc_link_row_t *lent = count > 0 ? rows : NULL;
+            bool layer_failed = (bits & 2) != 0;
+            ASSERT_EQ(
+                cbm_rust_stage_write_doc_links(&rust, lent, count, layer_failed, trace_replace),
+                cbm_pipeline_test_stage_write_doc_links_c(&c, lent, count, layer_failed,
+                                                          trace_replace));
+            ASSERT_STR_EQ(rust.calls, c.calls);
+            ASSERT_EQ(strstr(rust.calls, ":0::doc-link layer failed:error;") != NULL, layer_failed);
+        }
+    }
+    PASS();
+}
+
+TEST(pipeline_stage_publish_outcomes_match_c) {
+    static const cbm_stage_publish_ops_t ops = {
+        .open = trace_open,
+        .write =
+            {
+                .hashes = trace_write,
+                .surfaces = trace_write,
+                .doc_candidates = trace_write,
+                .format = trace_write,
+                .coverage = trace_write,
+                .doc_links = trace_write,
+                .fts = trace_write_fts,
+                .advance = trace_write,
+                .integrity = trace_write,
+                .seal = trace_write,
+                .mark = trace_mark,
+            },
+        .close = trace_close,
+        .cancelled = trace_cancelled,
+        .finalize = trace_finalize,
+        .discard = trace_discard,
+    };
+    for (int bits = 0; bits < 16; bits++) {
+        cbm_stage_write_t rust = {.open = (bits & 1) != 0,
+                                  .written = (bits & 2) != 0,
+                                  .cancelled = (bits & 4) != 0,
+                                  .finalized = (bits & 8) ? CBM_PIPELINE_PERSIST_FAILED : 0};
+        cbm_stage_write_t c = rust;
+        ASSERT_EQ(cbm_rust_stage_publish(&rust, &ops, false, false, true,
+                                         CBM_PIPELINE_ABORT_PRESERVE_DB,
+                                         CBM_PIPELINE_PERSIST_FAILED),
+                  cbm_pipeline_test_stage_publish_c(&c, &ops, c.written));
+        ASSERT_STR_EQ(rust.calls, c.calls);
+        /* Finalization owns the stage, so nothing discards it twice. */
+        ASSERT_NEQ(strstr(rust.calls, "finalize;") != NULL, strstr(rust.calls, "discard;") != NULL);
+    }
+    PASS();
+}
+
 enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
 
 static int compare_names(const void *a, const void *b) {
@@ -42327,6 +42492,9 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_stage_fts_steps_match_c);
+    RUN_TEST(pipeline_stage_doc_link_rows_match_c);
+    RUN_TEST(pipeline_stage_publish_outcomes_match_c);
     RUN_TEST(pipeline_replacement_files_match_c);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
