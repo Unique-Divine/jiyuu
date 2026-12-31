@@ -35,6 +35,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_bind_function_parameters(
     let Some(parameters) = function
         .field(c"parameters")
         .or_else(|| child_kind(function, c"function_value_parameters"))
+        .or_else(|| child_kind(function, c"primary_constructor"))
     else {
         return;
     };
@@ -44,7 +45,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_bind_function_parameters(
     {
         if !matches!(
             parameter.kind().to_bytes(),
-            b"parameter" | b"_lambda_parameter"
+            b"parameter" | b"_lambda_parameter" | b"class_parameter"
         ) {
             continue;
         }

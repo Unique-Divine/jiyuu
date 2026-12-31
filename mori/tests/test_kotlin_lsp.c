@@ -586,6 +586,39 @@ TEST(ktlsp_if_value_type) {
     PASS();
 }
 
+TEST(ktlsp_primary_constructor_parameters) {
+    const char *source = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "class Kept(val f: Fox) { init { f.speak() } }\n"
+                         "class Plain(f: Fox) { init { f.speak() } }\n"
+                         "class Next(f: Owl) { init { f.speak() } }\n"
+                         "class Hidden(f: Fox) { init { val f = Owl()\n f.speak() } }\n"
+                         "class Second(val f: Fox) {\n"
+                         "    constructor(n: Int) : this(Fox()) { f.speak() }\n"
+                         "    constructor(o: Owl) : this(o.speak())\n"
+                         "}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Kept", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Plain", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Next", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Hidden", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Second", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "o: Owl", "o.speak()", "test.Main.Owl.speak"));
+    /* A property ends with its class. */
+    const char *leak = "class Fox { fun speak(): Int = 1 }\n"
+                       "class A { val f = Fox() }\n"
+                       "class B { init { f.speak() } }\n";
+    CBMFileResult *r = extract_kotlin(leak);
+    ASSERT_NOT_NULL(r);
+    int rows = 0;
+    for (int i = 0; i < r->resolved_calls.count; i++) {
+        const char *callee = r->resolved_calls.items[i].callee_qn;
+        rows += callee && strstr(callee, ".speak") != NULL;
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(rows, 0);
+    PASS();
+}
+
 TEST(ktlsp_secondary_constructor_body) {
     const char *source = "class Repo { fun load() {} }\n"
                          "class Cache { fun load() {} }\n"
@@ -5145,6 +5178,8 @@ TEST(ktlsp_class_registration_occurrences) {
          NULL},
     };
     static const KotlinExpectedCall expected_local[] = {
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
+         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
          0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
@@ -5161,6 +5196,8 @@ TEST(ktlsp_class_registration_occurrences) {
          0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
     };
     static const KotlinExpectedCall expected_cross[] = {
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
+         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
          0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
@@ -5873,6 +5910,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_secondary_constructor_body);
     RUN_TEST(ktlsp_if_value_type);
+    RUN_TEST(ktlsp_primary_constructor_parameters);
     RUN_TEST(ktlsp_smartcast_as);
     RUN_TEST(ktlsp_when_smartcast);
     RUN_TEST(ktlsp_safe_call);

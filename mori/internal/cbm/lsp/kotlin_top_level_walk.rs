@@ -153,11 +153,22 @@ impl Walk {
                         }
                         let old_class = *self.class;
                         *self.class = class;
+                        // Initializers and constructors see the parameters of
+                        // the primary constructor. No other class does.
+                        *self.scope = cbm_scope_push(self.arena, *self.scope);
+                        cbm_kotlin_bind_function_parameters(
+                            self.ctx,
+                            self.arena,
+                            *self.scope,
+                            *self.this_type,
+                            node.as_raw(),
+                        );
                         if let Some(body) = child_kind(node, c"class_body")
                             .or_else(|| child_kind(node, c"enum_class_body"))
                         {
                             self.visit(body, class);
                         }
+                        *self.scope = cbm_scope_pop(*self.scope);
                         *self.class = old_class;
                     }
                     b"companion_object" => {
@@ -206,6 +217,14 @@ impl Walk {
                                 *self.this_type,
                                 node.as_raw(),
                             );
+                            if let Some(arguments) =
+                                child_kind(node, c"constructor_delegation_call")
+                            {
+                                cbm_kotlin_resolve_call_child(
+                                    self.ctx,
+                                    arguments.as_raw(),
+                                );
+                            }
                             // The pinned grammar hides the block node.
                             if let Some(body) = child_kind(node, c"statements") {
                                 cbm_kotlin_visit_block_statements(
