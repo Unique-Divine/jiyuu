@@ -17727,6 +17727,108 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     PASS();
 }
 
+/* #1955: `#[path]` says which file a module is, whatever other files are called. */
+TEST(pipeline_rust_hint_follows_module_paths) {
+    static const char *const files[][2] = {
+        {"Cargo.toml", "[package]\nname = \"mounts\"\nversion = \"0.1.0\"\n"},
+        {"src/lib.rs",
+         "#[path = \"far/real_req.rs\"]\nmod req;\nmod app;\nmod mail;\nmod net;\nmod pool;\n"
+         "mod returns;\nmod ship;\nmod uses;\n"},
+        {"src/pool.rs", "pub fn take<T>() -> T { unimplemented!() }\n"},
+        {"src/far/real_req.rs", "pub struct Args;\nimpl Args { pub fn pack(&self) {} }\n"},
+        {"src/far/next_req.rs", "pub struct Args;\nimpl Args { pub fn pack(&self) {} }\n"},
+        {"src/mail/mod.rs", "mod req;\n"},
+        {"src/mail/req.rs", "pub struct Args;\nimpl Args { pub fn pack(&self) {} }\n"},
+        /* A module mounted inside a mounted module. */
+        {"src/ship.rs", "#[path = \"ship_parcel_log.rs\"]\npub mod parcel_log;\n"},
+        {"src/ship_parcel_log.rs",
+         "#[path = \"ship_parcel_log_write.rs\"]\npub(crate) mod writer;\n"},
+        {"src/ship_parcel_log_write.rs", "pub struct Log;\nimpl Log { pub fn finish(&self) {} }\n"},
+        {"src/returns.rs", "pub struct Log;\nimpl Log { pub fn finish(&self) {} }\n"},
+        /* A mounted module beside a file with the joined name. */
+        {"src/net/mod.rs", "#[path = \"imp/live.rs\"]\npub mod coil;\nmod net_coil;\nmod wire;\n"},
+        {"src/net/imp/live.rs", "pub struct Coil;\nimpl Coil { pub fn wind(&self) {} }\n"},
+        {"src/net/net_coil.rs", "pub struct Coil;\nimpl Coil { pub fn wind(&self) {} }\n"},
+        {"src/net/wire.rs", "use super::coil::Coil;\n"
+                            "pub fn run_coil() { let coil = crate::pool::take(); coil.wind() }\n"},
+        /* An alias in another file stands for the type. */
+        {"src/app/mod.rs", "mod next;\nmod server;\nmod state;\nmod watch;\n"},
+        {"src/app/server.rs", "use super::state;\npub type State = state::State<u8>;\n"},
+        {"src/app/state.rs",
+         "pub struct State<T>(T);\nimpl<T> State<T> { pub fn tick(&self) {} }\n"},
+        {"src/app/next.rs",
+         "pub struct State<T>(T);\nimpl<T> State<T> { pub fn tick(&self) {} }\n"},
+        {"src/app/watch.rs",
+         "use super::server::State;\n"
+         "pub fn run_state() { let state = crate::pool::take(); state.tick() }\n"},
+        {"src/uses.rs", "use crate::req::Args;\nuse crate::ship::parcel_log::writer::Log;\n"
+                        "pub fn run_args() { let args = crate::pool::take(); args.pack() }\n"
+                        "pub fn run_log() { let log = crate::pool::take(); log.finish() }\n"},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_mounts_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[96];
+        snprintf(name, sizeof(name), "pad/filler%d.rs", i);
+        snprintf(body, sizeof(body), "pub fn filler%d() -> u32 { %d }\n", i, i);
+        write_temp_file(tmp, name, body);
+    }
+    char db[512];
+    snprintf(db, sizeof(db), "%s/mounts.db", tmp);
+    int wrong = 0;
+    for (int run = 0; run < 3; run++) {
+        if (run == 1) {
+            char lib[CBM_SZ_512];
+            snprintf(lib, sizeof(lib), "%s", files[1][1]);
+            memcpy(strstr(lib, "real_req"), "next_req", strlen("next_req"));
+            write_temp_file(tmp, "src/lib.rs", lib);
+        }
+        if (run == 2) {
+            write_temp_file(tmp, "src/app/server.rs",
+                            "use super::next as state;\npub type State = state::State<u8>;\n");
+        }
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        const char *reason = NULL;
+        const char *route = cbm_pipeline_route(p, &reason);
+        if (run > 0 && (strcmp(route, "full") != 0 || !reason ||
+                        strcmp(reason, "rust_module_path_changed") != 0)) {
+            printf("  run %d: %s, %s\n", run, route, reason ? reason : "-");
+            wrong++;
+        }
+        const char *project = cbm_pipeline_project_name(p);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *const want[][3] = {
+            {".run_args", run ? ".next_req.Args.pack" : ".real_req.Args.pack", ".pack"},
+            {".run_log", ".ship_parcel_log_write.Log.finish", ".finish"},
+            {".run_coil", ".live.Coil.wind", ".wind"},
+            {".run_state", run == 2 ? ".next.State.tick" : ".state.State.tick", ".tick"},
+        };
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int right = count_calls_with(s, project, want[i][0], want[i][1], "field_type_hint");
+            int all = count_calls_with(s, project, want[i][0], want[i][2], NULL);
+            if (right != 1 || all != 1) {
+                printf("  run %d, %s: %d right of %d\n", run, want[i][0], right, all);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+    }
+    th_rmtree(tmp);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 TEST(pipeline_csharp_types_with_one_full_name) {
     /* #1946: `Box` and `Box<T>` share a full name, and so do the copies of a
      * helper in several projects. A call goes to the type with its number of
@@ -42919,6 +43021,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
+    RUN_TEST(pipeline_rust_hint_follows_module_paths);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file);
     RUN_TEST(pipeline_go_init_lsp_edges_per_file_parallel);

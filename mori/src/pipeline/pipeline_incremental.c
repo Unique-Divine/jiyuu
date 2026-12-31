@@ -1620,6 +1620,8 @@ typedef struct {
      * the arenas live exactly as long as cr.arena itself. */
     CBMArena *rehydrate_arenas;
     int rehydrate_arena_count;
+    /* The Rust modules of the files that this run does not read, then of all. */
+    cbm_rust_modules_t *rust_modules;
 } closure_resolve_t;
 
 typedef struct {
@@ -2191,6 +2193,13 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
             closure->fresh_rows = NULL;
             closure->fresh_count = 0;
         }
+        if (closure->rust_modules) {
+            for (int i = 0; i < closure->fresh_count; i++) {
+                cbm_lsp_surface_add_rust_modules(closure->rust_modules, &closure->fresh_rows[i]);
+            }
+            mori_rust_modules_link(closure->rust_modules);
+            ctx->rust_modules = closure->rust_modules;
+        }
         all_def_count = closure->base_def_count + fresh_count;
         if (all_def_count > 0) {
             all_defs = closure_join_defs(closure, changed_files, fresh_count > 0 ? ci : 0,
@@ -2265,6 +2274,7 @@ static int incr_run_parallel_resolve(incremental_file_run_t *run) {
                                   run->shared_registries ? &run->cross_registries : NULL);
         cbm_doclinks_end(run->ctx);
     }
+    run->ctx->rust_modules = NULL;
     if (run->module_def_index) {
         cbm_pxc_free_module_def_index(run->module_def_index);
     }
@@ -3691,7 +3701,12 @@ static const char *closure_python_namespace_decline(const char *stored_json,
     const char *after = cbm_lsp_surface_package(&arena, fresh_json);
     bool moved = strcmp(before ? before : "", after ? after : "") != 0;
     cbm_arena_destroy(&arena);
-    return moved ? "package_changed" : NULL;
+    if (moved) {
+        return "package_changed";
+    }
+    /* Any file can import through a module or an alias that now leads elsewhere. */
+    return cbm_lsp_surface_rust_leads_alike(stored_json, fresh_json) ? NULL
+                                                                     : "rust_module_path_changed";
 }
 
 extern bool mori_closure_swift_metadata_current(bool metadata_current,
@@ -5727,7 +5742,9 @@ static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64
     }
     run->cr.files = run->files;
     run->cr.file_count = run->file_count;
+    run->cr.rust_modules = mori_rust_modules_new();
     for (int i = 0; i < rehydrate->count; i++) {
+        cbm_lsp_surface_add_rust_modules(run->cr.rust_modules, rehydrate->eligible[i]);
         int count = rehydrate->row_counts[i];
         if (count > 0) {
             run->cr.base_files[run->cr.base_file_count++] =
@@ -6418,6 +6435,7 @@ static void closure_execute_finish(closure_run_t *run, int result) {
             cbm_arena_destroy(&run->cr.rehydrate_arenas[i]);
         }
         free(run->cr.rehydrate_arenas);
+        mori_rust_modules_free(run->cr.rust_modules);
         cbm_arena_destroy(&run->cr.arena);
     }
     free(run->cov);
