@@ -139,7 +139,7 @@ mod tests {
     use super::*;
 
     fn surface(defs: &[&str]) -> String {
-        format!(r#"{{"v":7,"lang":12,"lsp":[{}]}}"#, defs.join(","))
+        format!(r#"{{"v":8,"lang":12,"lsp":[{}]}}"#, defs.join(","))
     }
 
     #[test]
