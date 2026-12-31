@@ -7940,6 +7940,25 @@ static const char *cs_type_decl_namespace(CBMExtractCtx *ctx, TSNode node) {
     return ts_node_has_error(top) ? NULL : "";
 }
 
+/* The number of type parameters of a C# type, and whether it is `partial`. */
+static void cs_type_shape(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def) {
+    uint32_t count = ts_node_named_child_count(node);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode child = ts_node_named_child(node, i);
+        const char *kind = ts_node_type(child);
+        if (strcmp(kind, "type_parameter_list") == 0) {
+            uint32_t params = ts_node_named_child_count(child);
+            for (uint32_t p = 0; p < params && def->type_param_count < UINT8_MAX; p++) {
+                def->type_param_count +=
+                    strcmp(ts_node_type(ts_node_named_child(child, p)), "type_parameter") == 0;
+            }
+        } else if (strcmp(kind, "modifier") == 0) {
+            const char *text = cbm_node_text(ctx->arena, child, ctx->source);
+            def->is_partial = def->is_partial || (text && strcmp(text, "partial") == 0);
+        }
+    }
+}
+
 static void extract_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec) {
     CBMArena *a = ctx->arena;
     const char *kind = ts_node_type(node);
@@ -8347,8 +8366,11 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     def.end_line = ts_node_end_point(node).row + TS_LINE_OFFSET;
     def.lines = (int)(def.end_line - def.start_line + TS_LINE_OFFSET);
     def.is_exported = cbm_is_exported(name, ctx->language);
-    if (ctx->language == CBM_LANG_CSHARP && !ctx->enclosing_class_qn) {
-        def.decl_namespace = cs_type_decl_namespace(ctx, node);
+    if (ctx->language == CBM_LANG_CSHARP) {
+        cs_type_shape(ctx, node, &def);
+        if (!ctx->enclosing_class_qn) {
+            def.decl_namespace = cs_type_decl_namespace(ctx, node);
+        }
     }
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);

@@ -335,6 +335,10 @@ typedef struct {
      * for a defined type `type A B` (its method set is its own) and in every
      * other language. Tail field: zero-init stays valid. */
     const char *alias_target;
+    /* C# types only: the number of type parameters (`Box<T>` has 1), and whether
+     * the declaration is `partial`. They tell types with one full name apart. */
+    uint8_t type_param_count;
+    bool is_partial;
 } CBMDefinition;
 
 /* extra_props key of a generated member, one the compiler writes and the

@@ -317,14 +317,9 @@ impl Evaluator {
                         )
                 }
                 b"generic_name" => {
-                    let Some(base) = node.field(c"name").or_else(|| {
-                        node.indexed_children()
-                            .find(|child| child.kind() == c"identifier")
-                    }) else {
-                        return cbm_type_unknown();
-                    };
+                    // The number of type arguments tells `Box<T>` from `Box`.
                     let resolved =
-                        cbm_cs_resolve_type_name(self.ctx, self.text(base));
+                        cbm_cs_resolve_type_name(self.ctx, self.text(node));
                     if resolved.is_null() {
                         return cbm_type_unknown();
                     }
