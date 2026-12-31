@@ -17,7 +17,7 @@ use crate::kotlin_member_lookup::{
     cbm_kotlin_lookup_property_type, kt_join_dot,
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
-use crate::kotlin_names::own_extension;
+use crate::kotlin_names::{is_class, own_extension};
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
@@ -26,7 +26,6 @@ use crate::native_hash_table::HashTable;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_method,
-    cbm_registry_lookup_type,
 };
 
 type Name = *const c_char;
@@ -235,7 +234,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             // `Out.Dog()` makes a nested class.
             let class = kt_join_dot(view.arena.cast(), owner, member);
             if BorrowedNode::from_root(site).kind() == c"call_expression"
-                && !cbm_registry_lookup_type(view.registry, class).is_null()
+                && is_class(ctx, class)
             {
                 emit(ctx, site, class, c"lsp_kt_constructor", 0.95);
                 return cbm_type_named(view.arena.cast(), class);
