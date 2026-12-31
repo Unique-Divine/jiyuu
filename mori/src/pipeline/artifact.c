@@ -1452,6 +1452,10 @@ int cbm_artifact_test_import_c(void *data, cbm_artifact_import_step_fn step) {
 
 /* ── Existence check ─────────────────────────────────────────────── */
 
+bool cbm_artifact_is_current(const char *repo_path) {
+    return read_metadata_version(repo_path) == CBM_ARTIFACT_SCHEMA_VERSION;
+}
+
 bool cbm_artifact_exists(const char *repo_path) {
     if (!repo_path) {
         return false;

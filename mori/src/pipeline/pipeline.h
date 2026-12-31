@@ -55,6 +55,13 @@ cbm_pipeline_t *cbm_pipeline_new(const char *repo_path, const char *db_path, cbm
  * When enabled, the pipeline writes a compressed artifact after indexing. */
 void cbm_pipeline_set_persistence(cbm_pipeline_t *p, bool enabled);
 
+/* This run starts from the index in the checkout. If it changes nothing but the
+ * Git data, the files of that index stay as they are. */
+void cbm_pipeline_set_imported(cbm_pipeline_t *p, bool imported);
+
+/* The repair of this run refreshed the Git data and nothing else. */
+void cbm_pipeline_note_git_only(cbm_pipeline_t *p);
+
 /* Apply a validated discovery resource policy. The value is copied. */
 void cbm_pipeline_set_resource_policy(cbm_pipeline_t *p, const cbm_index_resource_policy_t *policy);
 
