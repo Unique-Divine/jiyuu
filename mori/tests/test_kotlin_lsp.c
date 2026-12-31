@@ -3492,7 +3492,7 @@ TEST(ktlsp_if_smart_cast_regression) {
         bool narrows;
     } cases[] = {
         {"x is demo.Item", true, true},
-        {"x !is demo.Item", true, true},
+        {"x !is demo.Item", true, false},
         {"x in items", true, false},
         {"holder.x is demo.Item", true, false},
         {"true", true, false},
@@ -3549,12 +3549,12 @@ TEST(ktlsp_when_smart_cast_regression) {
         const char *narrowed;
     } cases[] = {
         {"x", "is demo.Item -> 1", "demo.Item"},
-        {"x", "!is demo.Item -> 1", "demo.Item"},
+        {"x", "!is demo.Item -> 1", NULL},
         {"x", "in items -> 1", NULL},
         {"x", "else -> 0", NULL},
         {"lookup()", "is demo.Item -> 1", NULL},
-        {"x", "is demo.First, is demo.Last -> 1", "demo.Last"},
-        {"x", "is demo.Item, is demo.Item -> 1", "demo.Item"},
+        {"x", "is demo.First, is demo.Last -> 1", NULL},
+        {"x", "is demo.Item, is demo.Item -> 1", NULL},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -4286,7 +4286,7 @@ TEST(ktlsp_when_expression_regression) {
         {"when (x) {\n else -> { ref = missing }\n }", true, 0, {NULL}},
         {"when (x) {\n else -> {}\n }", false, 0, {NULL}},
         {"when (x) {\n is demo.Other, is demo.Item -> x.work()\n else -> 0\n }",
-         false, 2, {"demo.Item.work", "demo.Item.work"}},
+         false, 0, {NULL}},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
