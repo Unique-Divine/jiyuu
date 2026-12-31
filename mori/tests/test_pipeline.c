@@ -15853,6 +15853,94 @@ TEST(pipeline_related_steps_match_c) {
     PASS();
 }
 
+/* changed_names.rs and the C rules find the same names and the same documents. */
+TEST(pipeline_changed_names_match_c) {
+    static const char *const surfaces[] = {
+        "{\"lsp\":[{\"sn\":\"open\"},{\"sn\":\"close\"}],\"reg\":[{\"n\":\"Shop\"}]}",
+        "{\"lsp\":[{\"sn\":\"open\"}],\"reg\":[{\"n\":\"Shop\"},{\"n\":\"caf\\u00e9\"}]}",
+        "{\"lsp\":[{\"sn\":\"Shop\"},{\"sn\":\"open\"},{\"sn\":\"close\"}]}",
+        "{\"lsp\":[{\"sn\":\"\"},{\"sn\":7},{\"n\":\"open\"},3],\"reg\":{\"n\":\"open\"}}",
+        "{}",
+        "[]",
+        "null",
+        "",
+        "{\"lsp\":",
+        NULL};
+    static const char *const names[] = {"open", "close", "Shop", "caf\xc3\xa9", "n", ""};
+    static const cbm_doc_link_row_t rows[] = {
+        {"a.md", 1, "code", "shop.open()", "external"},
+        {"b.md", 1, "code", "reopen open_all", "external"},
+        {"c.md", 1, "code", "le caf\xc3\xa9!", "external"},
+        {"d.md", 1, "code", "caf\xc3\xa9s", "external"},
+        {"e.md", 1, "link", "../src/shop.rs::open", "missing"},
+        {"f.md", 1, "link", "shop.rs::a::b", "ambiguous"},
+        {"g.md", 1, "link", "shop.rs::x", "external"},
+        {"h.md", 1, "link", "workshop.rs::x", "missing"},
+        {"i.md", 1, "link", "::x", "missing"},
+        {"j.md", 1, "link", "src/shop.rs", "missing"},
+        {"k.md", 1, "link", "gone.py::x", NULL},
+        {"k.md", 2, "link", "lib/gone.py::x", "missing"},
+        {"l.md", 1, "link", NULL, "missing"},
+        {"", 0, "", "open shop.rs::open", "missing"},
+    };
+    enum {
+        SURFACES = sizeof(surfaces) / sizeof(surfaces[0]),
+        NAMES = sizeof(names) / sizeof(names[0]),
+        ROWS = sizeof(rows) / sizeof(rows[0]),
+    };
+    char *paths[] = {(char *)"src/shop.rs", (char *)"gone.py"};
+    int seen[3] = {0};
+    int found_names = 0;
+    int found_members = 0;
+    for (int i = 0; i < SURFACES - 1; i++) {
+        for (int j = 0; j < SURFACES; j++) {
+            for (int count = 0; count <= 2; count++) {
+                int adds[2];
+                CBMHashTable *sets[2][3];
+                for (int rust = 0; rust < 2; rust++) {
+                    for (int k = 0; k < 3; k++) {
+                        sets[rust][k] = cbm_ht_create(0);
+                        ASSERT_NOT_NULL(sets[rust][k]);
+                    }
+                    adds[rust] = cbm_pipeline_test_surface_names(rust, surfaces[i], surfaces[j],
+                                                                 sets[rust][0]);
+                    cbm_pipeline_test_doc_rows(rust, rows, ROWS, sets[rust][0], paths, count,
+                                               sets[rust][1], sets[rust][2]);
+                }
+                ASSERT_EQ(adds[0], adds[1]);
+                seen[adds[0] + 1]++;
+                for (int k = 0; k < 3; k++) {
+                    ASSERT_EQ(cbm_ht_count(sets[0][k]), cbm_ht_count(sets[1][k]));
+                }
+                for (int n = 0; n < NAMES; n++) {
+                    ASSERT_EQ(cbm_ht_get(sets[0][0], names[n]) != NULL,
+                              cbm_ht_get(sets[1][0], names[n]) != NULL);
+                }
+                for (int r = 0; r < ROWS; r++) {
+                    for (int k = 1; k < 3; k++) {
+                        ASSERT_EQ(cbm_ht_get(sets[0][k], rows[r].rel_path) != NULL,
+                                  cbm_ht_get(sets[1][k], rows[r].rel_path) != NULL);
+                    }
+                }
+                found_names += (int)cbm_ht_count(sets[0][1]);
+                found_members += (int)cbm_ht_count(sets[0][2]);
+                for (int rust = 0; rust < 2; rust++) {
+                    cbm_pipeline_test_names_free(sets[rust][0]);
+                    cbm_ht_free(sets[rust][1]);
+                    cbm_ht_free(sets[rust][2]);
+                }
+            }
+        }
+    }
+    /* Unreadable, nothing added and a name added all came up. */
+    ASSERT_GT(seen[0], 0);
+    ASSERT_GT(seen[1], 0);
+    ASSERT_GT(seen[2], 0);
+    ASSERT_GT(found_names, 0);
+    ASSERT_GT(found_members, 0);
+    PASS();
+}
+
 /* Every path, once changed and once deleted, with a readable index, without
  * its edges, without its nodes and without GraphQL files. */
 TEST(pipeline_repair_refusals_match_c) {
@@ -41795,6 +41883,9 @@ typedef struct {
     cbm_pipeline_test_hook_fn during;
     /* The same, but before a repair reads the Git history. */
     cbm_pipeline_test_hook_fn early;
+    /* The patch steps of the last run, as in closure_patch_result. */
+    char steps[32];
+    bool no_candidates; /* index without document candidates */
 } commit_fixture_t;
 
 static int commit_git(const commit_fixture_t *f, const char *args) {
@@ -41806,25 +41897,32 @@ static int commit_git(const commit_fixture_t *f, const char *args) {
     return run_cmd(cmd);
 }
 
-static void commit_early_step(void *data, char step, int result, cbm_store_t *staging) {
-    const commit_fixture_t *f = data;
+static void commit_patch_step(void *data, char step, int result, cbm_store_t *staging) {
+    commit_fixture_t *f = data;
     (void)result;
     (void)staging;
-    if (step == 'a') {
+    size_t count = strlen(f->steps);
+    if (count + 1 < sizeof(f->steps)) {
+        f->steps[count] = step;
+        f->steps[count + 1] = '\0';
+    }
+    if (step == 'a' && f->early) {
         f->early(data);
     }
 }
 
-static int commit_index(const commit_fixture_t *f, const char *db, cbm_incremental_route_t *route) {
+static int commit_index(commit_fixture_t *f, const char *db, cbm_incremental_route_t *route) {
     cbm_pipeline_incremental_test_reset_faults();
+    f->steps[0] = '\0';
     cbm_pipeline_t *p = cbm_pipeline_new(f->repo, db, CBM_MODE_FULL);
     if (!p) {
         return -1;
     }
-    cbm_pipeline_incremental_test_before_final_manifest_once(f->during, (void *)f);
-    if (f->early) {
-        cbm_pipeline_incremental_test_patch_once(commit_early_step, (void *)f);
+    if (f->no_candidates) {
+        cbm_pipeline_set_doc_candidates_enabled(p, false);
     }
+    cbm_pipeline_incremental_test_before_final_manifest_once(f->during, f);
+    cbm_pipeline_incremental_test_patch_once(commit_patch_step, f);
     /* 0.3 admits the near-duplicates, as in the semantic tests above. */
     cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
     int rc = cbm_pipeline_run(p);
@@ -41833,6 +41931,8 @@ static int commit_index(const commit_fixture_t *f, const char *db, cbm_increment
     if (route) {
         *route = cbm_pipeline_incremental_test_last_route();
     }
+    /* A run that repairs nothing leaves the hooks armed, with a pointer to `f`. */
+    cbm_pipeline_incremental_test_reset_faults();
     return rc;
 }
 
@@ -41867,7 +41967,7 @@ static int graph_only_in(sqlite3 *db, const char *rows, const char *has, const c
 /* Rows that differ between the updated index and a full build of the tree as
  * it is now, over every node and edge with all properties, the vectors, and the
  * document candidates; -1 on an error. */
-static int commit_graph_differences(const commit_fixture_t *f) {
+static int commit_graph_differences(commit_fixture_t *f) {
     static const char *const rows[] = {
         "SELECT printf('%%s|%%s|%%s|%%s|%%d|%%d|%%s', label, name, qualified_name, file_path, "
         "start_line, end_line, " COMMIT_PROPS("n") ") FROM %s.nodes n",
@@ -41911,6 +42011,7 @@ static int commit_fixture_setup(commit_fixture_t *f) {
     }
     f->during = NULL;
     f->early = NULL;
+    f->no_candidates = false;
     snprintf(f->root, sizeof(f->root), "%s", created);
     snprintf(f->repo, sizeof(f->repo), "%s/repo", f->root);
     snprintf(f->db, sizeof(f->db), "%s/updated.db", f->root);
@@ -41945,6 +42046,20 @@ TEST(pipeline_commit_without_file_change_repairs) {
     }
     commit_fixture_t f;
     ASSERT_EQ(commit_fixture_setup(&f), 0);
+    /* A section that describes functions in words, so it has candidates. */
+    ASSERT_EQ(th_write_file(TH_PATH(f.repo, "docs/mail.md"),
+                            "# Mail configuration\n\n"
+                            "The mail config file is parsed by ParseMailConfig, which loads the "
+                            "mail config from disk and validates the mail config fields before "
+                            "anything reads them. Missing fields fail the validation, and the "
+                            "parsed mail config can be written back to disk afterwards.\n"),
+              0);
+    ASSERT_EQ(commit_git(&f, "add -A"), 0);
+    ASSERT_EQ(commit_git(&f, "commit -m mail"), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    static const char candidates[] = "SELECT COUNT(*) FROM doc_link_candidates";
+    const int described = k8s_inc_count(f.db, candidates);
+    ASSERT_GT(described, 0);
     static const char *const moves[] = {
         "commit --allow-empty -m empty",
         "checkout -b feature/same-files",
@@ -41958,10 +42073,36 @@ TEST(pipeline_commit_without_file_change_repairs) {
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         printf("  %s\n", moves[i]);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_STR_EQ(f.steps, "G"); /* only the Git layer */
+        ASSERT_EQ(k8s_inc_count(f.db, candidates), described);
         ASSERT_EQ(commit_graph_differences(&f), 0);
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_NOOP);
     }
+    /* A run that does not want the document candidates removes them. */
+    f.no_candidates = true;
+    ASSERT_EQ(commit_git(&f, "commit --allow-empty -m without"), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    ASSERT_STR_EQ(f.steps, "G");
+    ASSERT_EQ(k8s_inc_count(f.db, candidates), 0);
+    ASSERT_EQ(commit_graph_differences(&f), 0);
+    /* Rows that this version cannot read come from an older one. Its graph is
+     * out of date too, so the index is built again. */
+    sqlite3 *db = NULL;
+    ASSERT_EQ(sqlite3_open(f.db, &db), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(db,
+                           "UPDATE lsp_surface SET defs_json = '{' WHERE rel_path = "
+                           "'User_config.go'; UPDATE nodes SET name = 'stale' WHERE name = "
+                           "'LoadUserConfig';",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(db), 1);
+    sqlite3_close(db);
+    ASSERT_EQ(commit_git(&f, "commit --allow-empty -m older"), 0);
+    cbm_incremental_route_t route;
+    ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(commit_graph_differences(&f), 0);
     th_rmtree(f.root);
     PASS();
 }
@@ -42001,6 +42142,7 @@ TEST(pipeline_commit_of_code_repairs) {
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         routes[i] = (int)route;
+        ASSERT_STR_EQ(f.steps, "IDBEaAPMRGVCS");
         differences[i] = commit_graph_differences(&f);
         printf("  route %d differences %d\n", routes[i], differences[i]);
     }
@@ -45123,6 +45265,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_emptied_folders_match_c);
     RUN_TEST(pipeline_related_steps_match_c);
     RUN_TEST(pipeline_repair_refusals_match_c);
+    RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
