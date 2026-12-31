@@ -126,6 +126,19 @@ void cbm_doclinks_take_rows(cbm_doclinks_t *dl, cbm_doc_link_row_t **rows, int *
 void cbm_doclinks_free_rows(cbm_doc_link_row_t *rows, int count);
 void cbm_doclinks_free(cbm_doclinks_t *dl);
 
+/* The global usings of the C# projects, from their files and project files, for the
+ * pass that resolves calls: it runs before the graph is complete. NULL if the run
+ * has no C# file or memory ran out. Free with cbm_doclinks_free. */
+cbm_doclinks_t *cbm_doclinks_cs_global_usings(const cbm_pipeline_ctx_t *ctx,
+                                              const cbm_file_info_t *files, int file_count,
+                                              CBMFileResult **cache);
+/* `kind`: n namespace, s static, a alias. */
+typedef void (*cbm_cs_global_using_fn)(void *ud, char kind, const char *alias, const char *target);
+/* Those that apply to a file. False if its project may have others that could not be
+ * read. Threads can share `dl`; it can be NULL. */
+bool cbm_doclinks_each_cs_global_using(const cbm_doclinks_t *dl, const char *rel_path,
+                                       cbm_cs_global_using_fn visit, void *ud);
+
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Test seam: the next cbm_doclinks_build fails the way an allocation failure
  * does (logged, NULL), so a test can follow a failed doc-link layer through
@@ -238,6 +251,10 @@ typedef struct {
 } cbm_doclink_resolver_t;
 
 extern const cbm_doclink_resolver_t cbm_doclink_cs_resolver;
+/* An index of the C# resolver with the global usings only. */
+void *cbm_doclink_cs_build_usings(const cbm_doclink_build_in_t *in);
+bool cbm_doclink_cs_each_global_using(const void *index, const char *rel_path,
+                                      cbm_cs_global_using_fn visit, void *ud);
 /* Markdown documents use "markdown" for via. */
 extern const cbm_doclink_resolver_t cbm_doclink_md_resolver;
 /* PDF documents (doc_links_pdf.c): via "pdf". */

@@ -2494,7 +2494,8 @@ typedef struct {
     void *(*failed)(cs_index_t *, const char *, const char *, const char *);
 } cs_index_builder_t;
 
-extern void *mori_cs_doclink_build(const cs_index_builder_t *api, const cbm_doclink_build_in_t *in);
+extern void *mori_cs_doclink_build(const cs_index_builder_t *api, const cbm_doclink_build_in_t *in,
+                                   bool usings_only);
 
 static cs_index_t *allocate_index(void) {
     return cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(cs_index_t));
@@ -2515,7 +2516,7 @@ static void publish_index(cs_index_t *ix, const cs_msb_totals_t *totals) {
     log_index(ix, totals);
 }
 
-static void *cs_build(const cbm_doclink_build_in_t *in) {
+static void *build_index(const cbm_doclink_build_in_t *in, bool usings_only) {
     static const cs_index_builder_t api = {
         .allocate = allocate_index,
         .tables = build_tables,
@@ -2538,7 +2539,40 @@ static void *cs_build(const cbm_doclink_build_in_t *in) {
         .finish = publish_index,
         .failed = build_failed,
     };
-    return mori_cs_doclink_build(&api, in);
+    return mori_cs_doclink_build(&api, in, usings_only);
+}
+
+static void *cs_build(const cbm_doclink_build_in_t *in) {
+    return build_index(in, false);
+}
+
+void *cbm_doclink_cs_build_usings(const cbm_doclink_build_in_t *in) {
+    cs_index_t *ix = build_index(in, true);
+    if (ix) {
+        ix->rejected = 0; /* the complete index reports them */
+    }
+    return ix;
+}
+
+static int file_path_cmp(const void *rel_path, const void *file) {
+    return strcmp(rel_path, ((const cs_file_t *)file)->rel_path);
+}
+
+bool cbm_doclink_cs_each_global_using(const void *index, const char *rel_path,
+                                      cbm_cs_global_using_fn visit, void *ud) {
+    const cs_index_t *ix = index;
+    const cs_file_t *file =
+        bsearch(rel_path, ix->files, (size_t)ix->nfiles, sizeof(*ix->files), file_path_cmp);
+    if (!file || file->unit < 0) {
+        return ix->nprojects == 0;
+    }
+    const cs_unit_t *unit = &ix->units[file->unit];
+    for (int i = 0; i < unit->nusings; i++) {
+        const cs_using_t *u = &unit->usings[i];
+        visit(ud, u->kind, u->alias, u->target);
+    }
+    /* A file outside every project can be compiled by any of them. */
+    return !unit->open && (unit->group != CS_NONE || ix->nprojects == 0);
 }
 
 /* The working state of one file's references: the memo of their lookups. */

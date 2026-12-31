@@ -91,6 +91,11 @@ unsafe extern "C" {
         index: c_int,
     ) -> TypeCandidate;
     fn cbm_cs_type_param_count(row: *const RegisteredType) -> u8;
+    fn cbm_cs_note_guessed_type(ctx: *mut CSharpContext, qualified: Name);
+    pub(crate) fn cbm_cs_is_guessed_type(
+        ctx: *const CSharpContext,
+        qualified: Name,
+    ) -> bool;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
@@ -531,7 +536,32 @@ impl<'a> TypeNames<'a> {
         ptr::null()
     }
 
-    fn short_name_fallback(&self, bare: &CStr) -> Option<Name> {
+    /// Whether the file can name the type that a guess led to. `args.Outcome` can
+    /// be a property whose type the file sees as `Outcome`, and a class sees the
+    /// types nested in its other parts.
+    fn is_in_sight(
+        &self,
+        row: &TypeCandidate,
+        short: &CStr,
+        depth: c_int,
+    ) -> bool {
+        fn owner(nested: &CStr) -> Option<&[u8]> {
+            nested.to_bytes().rsplit(|&byte| byte == b'.').nth(1)
+        }
+        // SAFETY: The registry and the context keep their names live.
+        let (qualified, class, visible) = unsafe {
+            (
+                name(row.qualified),
+                name(self.view.enclosing_class),
+                name(self.resolve_visible(short, depth)),
+            )
+        };
+        let class = class.map(|class| name_parts(class).1.to_bytes());
+        qualified == visible
+            || class.is_some() && qualified.and_then(owner) == class
+    }
+
+    fn short_name_fallback(&self, bare: &CStr, depth: c_int) -> Option<Name> {
         let (_, short) = name_parts(bare);
         if short.is_empty() {
             return None;
@@ -564,7 +594,14 @@ impl<'a> TypeNames<'a> {
                 best = Some((score, candidate));
             }
         });
-        best.map(|(_, row)| row.qualified)
+        let (_, row) = best?;
+        // The built-in types of the library have no file. The SDK's own global
+        // usings, which no project file shows, often lead to them.
+        if !row.file_path.is_null() && !self.is_in_sight(&row, short, depth) {
+            // SAFETY: The registry keeps the name for as long as the context.
+            unsafe { cbm_cs_note_guessed_type(self.ctx, row.qualified) };
+        }
+        Some(row.qualified)
     }
 
     /// The name without `global::` and type arguments.
@@ -590,7 +627,8 @@ impl<'a> TypeNames<'a> {
         if !visible.is_null() {
             return visible;
         }
-        self.short_name_fallback(bare).unwrap_or(bare.as_ptr())
+        self.short_name_fallback(bare, depth)
+            .unwrap_or(bare.as_ptr())
     }
 
     /// The type that the file's scopes and usings lead to, or null when only a

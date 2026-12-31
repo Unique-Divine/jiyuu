@@ -2264,6 +2264,10 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
              * registry by reachable modules if that needs to be exact. */
             if (ci > CLOSURE_BUDGET_FLOOR_FILES || all_def_count <= CLOSURE_SHARED_DEFS_MAX) {
                 CBMArena *xa = &closure->arena;
+                run->cross_registries.cs_usings =
+                    cbm_doclinks_cs_global_usings(ctx, changed_files, ci, cache);
+                cbm_pxc_add_cs_global_usings(run->cross_registries.cs_usings, xa, all_defs,
+                                             all_def_count);
                 incr_build_shared_registries(&run->cross_registries, xa, changed_files, ci,
                                              all_defs, all_def_count);
                 run->shared_registries = true;
@@ -2324,6 +2328,8 @@ static int incr_run_parallel_resolve(incremental_file_run_t *run) {
         cbm_doclinks_end(run->ctx);
     }
     run->ctx->rust_modules = NULL;
+    cbm_doclinks_free(run->cross_registries.cs_usings);
+    run->cross_registries.cs_usings = NULL;
     if (run->module_def_index) {
         cbm_pxc_free_module_def_index(run->module_def_index);
     }
