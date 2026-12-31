@@ -15,7 +15,7 @@ use crate::csharp_member_lookup::{
 };
 use crate::csharp_type_names::{
     CSharpContext, Name, cbm_cs_resolve_type_name, cbm_cs_strip_generic_args,
-    cs_namespace_qn, name, name_parts,
+    cs_namespace_qn, name, name_parts, type_name_is_visible,
 };
 use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup_callable};
 use crate::native_tree::{BorrowedNode, RawNode};
@@ -381,10 +381,32 @@ pub(crate) unsafe fn cbm_cs_resolve_object_creation(
             ctx,
             view: cbm_cs_expression_view(ctx),
         };
-        if constructor.is_null() {
-            resolver.emit(call, qualified.as_ptr(), c"cs_ctor_synthetic", 0.85);
+        let target = if constructor.is_null() {
+            qualified.as_ptr()
         } else {
-            resolver.emit(call, cbm_cs_method_qn(constructor), c"cs_ctor", 0.95);
-        }
+            cbm_cs_method_qn(constructor)
+        };
+        // A type this registry lacks is often declared in another file, and a
+        // type the file cannot see was picked by its short name alone. Both rows
+        // stay below the join floor. A confident row for the first would conflict
+        // with the cross-file row for the same call, and both would be dropped.
+        let (strategy, confidence) = if cbm_registry_lookup_type(
+            resolver.view.registry,
+            qualified.as_ptr(),
+        )
+        .is_null()
+        {
+            (c"cs_ctor_unindexed", 0.55)
+        } else if !type_name_is_visible(
+            ctx,
+            cbm_cs_node_text(ctx, node.as_raw()),
+        ) {
+            (c"cs_ctor_short_name", 0.55)
+        } else if constructor.is_null() {
+            (c"cs_ctor_synthetic", 0.85)
+        } else {
+            (c"cs_ctor", 0.95)
+        };
+        resolver.emit(call, target, strategy, confidence);
     }
 }

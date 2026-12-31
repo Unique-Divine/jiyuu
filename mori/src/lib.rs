@@ -1699,6 +1699,9 @@ mod index_route;
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/replace_generation.rs"]
+mod replace_generation;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/resolver_driver.rs"]
 mod resolver_driver;
 #[cfg(feature = "native-engine-abi")]
@@ -1707,6 +1710,9 @@ mod sequential_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/stage_files.rs"]
+mod stage_files;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;

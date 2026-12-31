@@ -2,6 +2,7 @@
 #![cfg(all(feature = "c-backend", unix))]
 
 use rusqlite::{Connection, OpenFlags};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -9,6 +10,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+mod support;
+
+const MORI: &str = env!("CARGO_BIN_EXE_mori");
 
 struct Fixture(PathBuf);
 
@@ -33,24 +38,34 @@ impl Drop for Fixture {
 }
 
 struct IndexSession {
+    bin: PathBuf,
     root: PathBuf,
     seen_logs: HashSet<PathBuf>,
 }
 
 impl IndexSession {
     fn new(root: PathBuf) -> Self {
+        Self::with_bin(PathBuf::from(MORI), root)
+    }
+
+    fn with_bin(bin: PathBuf, root: PathBuf) -> Self {
         let mut dirs = fs::DirBuilder::new();
         dirs.recursive(true).mode(0o700);
         dirs.create(root.join("cache")).unwrap();
         dirs.create(root.join("rt")).unwrap();
         Self {
+            bin,
             root,
             seen_logs: HashSet::new(),
         }
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mori"));
+        self.command_for(&self.bin)
+    }
+
+    fn command_for(&self, bin: &Path) -> Command {
+        let mut command = Command::new(bin);
         command
             .current_dir("/")
             .env_clear()
@@ -200,11 +215,13 @@ impl IndexSession {
     }
 
     fn state(&self, name: &str) -> (String, Vec<String>) {
-        let db = Connection::open_with_flags(
-            self.db_path(name),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
+        Self::state_at(&self.db_path(name))
+    }
+
+    fn state_at(path: &Path) -> (String, Vec<String>) {
+        let db =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
         let generation: String = db
             .query_row(
                 "SELECT (SELECT v FROM store_meta WHERE k='db_uid') || ':' ||
@@ -224,8 +241,13 @@ impl IndexSession {
     }
 
     fn graph(&self, name: &str) -> String {
+        self.graph_at(&self.db_path(name))
+    }
+
+    fn graph_at(&self, path: &Path) -> String {
+        // The C reference has no export command, so mori reads both databases.
         let output = self
-            .command()
+            .command_for(Path::new(MORI))
             .args([
                 "dev",
                 "export",
@@ -233,7 +255,7 @@ impl IndexSession {
                 "nodes,edges,file_hashes",
                 "--db",
             ])
-            .arg(self.db_path(name))
+            .arg(path)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -304,14 +326,7 @@ impl IndexSession {
             fs::rename(&saved_sidecar, &adr_path).unwrap();
         }
 
-        let response = [failed.stdout.as_slice(), failed.stderr.as_slice()]
-            .into_iter()
-            .flat_map(|stream| stream.split(|&byte| byte == b'\n'))
-            .filter_map(|line| {
-                serde_json::from_slice::<serde_json::Value>(line).ok()
-            })
-            .find(|reply| reply["status"].is_string())
-            .unwrap_or_else(|| panic!("missing failure response: {failed:?}"));
+        let response = index_reply(&failed);
         assert_eq!(
             response["status"], "aborted_previous_preserved",
             "{failed:?}"
@@ -336,6 +351,18 @@ impl IndexSession {
             "The route kept the serving generation after ADR migration failed"
         );
     }
+}
+
+/// Find the index status in either stream. Failures reply on stderr.
+fn index_reply(output: &Output) -> serde_json::Value {
+    [output.stdout.as_slice(), output.stderr.as_slice()]
+        .into_iter()
+        .flat_map(|stream| stream.split(|&byte| byte == b'\n'))
+        .filter_map(|line| {
+            serde_json::from_slice::<serde_json::Value>(line).ok()
+        })
+        .find(|reply| reply["status"].is_string())
+        .unwrap_or_else(|| panic!("missing index response: {output:?}"))
 }
 
 impl Drop for IndexSession {
@@ -465,6 +492,290 @@ fn rust_routing_matches_clean_rebuilds_and_preserves_generation() {
     assert_eq!(session.graph(&name), clean.graph(&name));
 }
 
+/// What one index attempt did to the published database.
+#[derive(Debug, PartialEq)]
+struct Attempt {
+    project: String,
+    status: String,
+    route: Option<&'static str>,
+    generation: Option<String>,
+    republished: bool,
+    graph: Option<String>,
+    /// Names beside the database, which include any stage left behind.
+    files: Vec<String>,
+}
+
+impl IndexSession {
+    fn attempt(&mut self, repo: &Path) -> (Attempt, String) {
+        let databases = |session: &Self| -> Vec<(PathBuf, Vec<u8>)> {
+            fs::read_dir(session.root.join("cache"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.is_file())
+                .map(|path| (path.clone(), fs::read(path).unwrap()))
+                .collect()
+        };
+        let before = databases(self);
+        let output = self.run_index(repo);
+        let reply = index_reply(&output);
+        let project = reply["project"].as_str().unwrap().to_owned();
+        let logs = self.take_worker_logs();
+        let route = [
+            ("msg=incremental.noop", "noop"),
+            ("msg=incremental.route route=closure_repair", "closure"),
+            ("msg=pipeline.route path=full", "full"),
+        ]
+        .into_iter()
+        .find_map(|(witness, route)| logs.contains(witness).then_some(route));
+        let database = self.db_path(&project);
+        // Read a copy. SQLite cannot open the database while a fault blocks
+        // its WAL, and a published generation has no WAL of its own.
+        let copy = self.root.join("published.db");
+        let exists = database.exists();
+        if exists {
+            let wal = self.root.join(format!("cache/{project}.db-wal"));
+            assert!(!wal.is_file());
+            fs::copy(&database, &copy).unwrap();
+        }
+        let mut files: Vec<_> = fs::read_dir(self.root.join("cache"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(&project))
+            .collect();
+        files.sort_unstable();
+        let attempt = Attempt {
+            status: reply["status"].as_str().unwrap().to_owned(),
+            route,
+            // The database ID is random. The counter after it is comparable.
+            generation: exists.then(|| {
+                Self::state_at(&copy)
+                    .0
+                    .split_once(':')
+                    .unwrap()
+                    .1
+                    .to_owned()
+            }),
+            republished: exists
+                && !before
+                    .contains(&(database.clone(), fs::read(&database).unwrap())),
+            graph: exists.then(|| self.graph_at(&copy)),
+            files,
+            project,
+        };
+        (attempt, logs)
+    }
+}
+
+/// Drive the pinned C build and this build through the same source edits.
+#[test]
+fn staged_writes_and_failed_retries_match_c() {
+    let reference = support::c_reference_bin()
+        .expect("set MORI_C_REFERENCE_BIN or run just check-linked");
+    eprintln!(
+        "C reference sha256={:x}",
+        Sha256::digest(fs::read(&reference).unwrap())
+    );
+    let fixture = Fixture::new();
+    let repo = fixture.0.join("source");
+    fs::create_dir(&repo).unwrap();
+    let write =
+        |path: &str, text: &str| fs::write(repo.join(path), text).unwrap();
+    // The standalone C reference registers no GraphQL route planner, so it
+    // emits no Route for a root type. This schema defines none.
+    write("schema.graphqls", "type Item { value: Int }\n");
+    write("op.graphql", "query Operation { value }\n");
+    write("arith.py", "def add(a, b):\n    return a + b\n");
+    write(
+        "stats.py",
+        "from arith import add\n\ndef total(a, b):\n    return add(a, b)\n",
+    );
+
+    let mut rust = IndexSession::new(fixture.0.join("rust"));
+    let mut c = IndexSession::with_bin(reference, fixture.0.join("c"));
+    let caches = [&rust, &c].map(|session| session.root.join("cache"));
+    let mut compare = |step: &str| {
+        let (attempt, logs) = rust.attempt(&repo);
+        assert!(
+            attempt.route != Some("full")
+                || logs.contains(
+                    "msg=pipeline.full_build_driver implementation=rust"
+                ),
+            "{step}: {logs}"
+        );
+        let (expected, c_logs) = c.attempt(&repo);
+        assert!(!c_logs.contains("implementation=rust"), "{step}: {c_logs}");
+        assert_eq!(attempt, expected, "{step}\nRust: {logs}\nC: {c_logs}");
+        eprintln!(
+            "{step}: status={} route={:?} generation={:?} republished={} rows={}",
+            attempt.status,
+            attempt.route,
+            attempt.generation,
+            attempt.republished,
+            attempt
+                .graph
+                .as_ref()
+                .map_or(0, |graph| graph.lines().count()),
+        );
+        (attempt, logs)
+    };
+    let indexed = |attempt: &Attempt, route: &str| {
+        assert_eq!((&*attempt.status, attempt.route), ("indexed", Some(route)));
+    };
+
+    // A project config that is not a regular file fails staged preparation.
+    let config = repo.join(".codebase-memory.json");
+    fs::create_dir(&config).unwrap();
+    let (first_failure, _) = compare("config failure before any generation");
+    assert_ne!(first_failure.status, "indexed");
+    assert_eq!((first_failure.graph, first_failure.files), (None, vec![]));
+
+    fs::remove_dir(&config).unwrap();
+    let (full, _) = compare("full write on retry");
+    indexed(&full, "full");
+    let (noop, _) = compare("unchanged input");
+    indexed(&noop, "noop");
+    assert!(!noop.republished);
+
+    write("op.graphql", "query OperationRenamed { value }\n");
+    let (mut live, _) = compare("changed file");
+    indexed(&live, "closure");
+    assert_ne!(live.graph, noop.graph);
+
+    // Each fault stops a later point of the full write that replaces `live`.
+    let sidecar = |tail: &str| {
+        caches
+            .clone()
+            .map(|cache| cache.join(format!("{}.db{tail}", live.project)))
+    };
+    let faults = [
+        ("config", [config.clone(), config.clone()], "", None),
+        (
+            "ADR migration",
+            sidecar(".adr.db"),
+            "reason=adr_migrate_failed",
+            None,
+        ),
+        (
+            // The replacement is built and sealed before publication sees
+            // that it cannot preserve the destination's sidecars.
+            "publication",
+            sidecar("-wal"),
+            "reason=backup_failed_sidecars_preserved",
+            Some("full"),
+        ),
+    ];
+    for (i, (fault, blocked, witness, route)) in faults.into_iter().enumerate() {
+        write(
+            "schema.graphqls",
+            &format!("type Item {{ value: Int another{i}: Int }}\n"),
+        );
+        let mut saved = Vec::new();
+        for path in &blocked {
+            if path.is_file() {
+                saved.push((path, fs::read(path).unwrap()));
+                fs::remove_file(path).unwrap();
+            }
+            if !path.exists() {
+                fs::create_dir(path).unwrap();
+                fs::write(path.join("occupied"), "").unwrap();
+            }
+        }
+        let (failed, logs) = compare(&format!("{fault} failure"));
+        assert!(logs.contains(witness), "{fault}: {logs}");
+        assert_eq!(failed.route, route, "{fault}");
+        assert_ne!(failed.status, "indexed", "{fault}");
+        assert!(!failed.republished, "{fault}");
+        assert_eq!(failed.generation, live.generation, "{fault}");
+        assert_eq!(failed.graph, live.graph, "{fault}");
+        assert!(
+            !failed.files.iter().any(|name| name.contains(".stage.")),
+            "{fault}: {:?}",
+            failed.files
+        );
+        for path in &blocked {
+            if path.exists() {
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+        for (path, contents) in saved {
+            fs::write(path, contents).unwrap();
+        }
+
+        let (retried, _) = compare(&format!("retry after {fault} failure"));
+        indexed(&retried, "full");
+        assert_ne!(retried.graph, live.graph, "{fault}");
+        live = retried;
+    }
+    let (settled, _) = compare("unchanged input after the retries");
+    indexed(&settled, "noop");
+    assert!(!settled.republished);
+    assert_eq!(settled.graph, live.graph);
+}
+
+/// Leave stage files beside both builds' databases and compare what survives.
+#[test]
+fn orphaned_stage_sweeps_match_c() {
+    let fixture = Fixture::new();
+    let repo = fixture.0.join("source");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("part.py"), "def part():\n    return 1\n").unwrap();
+
+    let dead = [
+        "other.db.stage.aB3xyZ",
+        "other.db.stage.aB3xyZ-wal",
+        "other.db.stage.aB3xyZ-shm",
+        "other.db.stage.aB3xyZ-journal",
+        "other.db.stage.aB3xyZ.lock",
+        "unlocked.db.stage.aaaaaa",
+        "sidecar.db.stage.bbbbbb-wal",
+    ];
+    let kept = [
+        "live.db.stage.cccccc",
+        "live.db.stage.cccccc-wal",
+        "live.db.stage.cccccc.lock",
+        "other.db.corrupt",
+        "other.db.stage.aB3xy",
+        "other.db.stage.aB3xyZ0",
+        "other.db.stage.aB3x_Z",
+        "other.db.stage.aB3xyZ.bak",
+        "x.stage.y.db.stage.aB3xyZ",
+    ];
+    let run = |bin: PathBuf, side: &str| {
+        let mut session = IndexSession::with_bin(bin, fixture.0.join(side));
+        let cache = session.root.join("cache");
+        for name in dead.iter().chain(&kept) {
+            fs::write(cache.join(name), name).unwrap();
+        }
+        let lock =
+            fs::File::open(cache.join("live.db.stage.cccccc.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let (attempt, logs) = session.attempt(&repo);
+        for name in kept {
+            assert_eq!(
+                fs::read_to_string(cache.join(name)).unwrap(),
+                name,
+                "{side}"
+            );
+        }
+        for name in dead {
+            assert!(!cache.join(name).exists(), "{side}: {name}");
+        }
+        let mut reports: Vec<_> = logs
+            .lines()
+            .filter_map(|line| line.split_once("msg=pipeline.stage "))
+            .map(|(_, report)| report.replace(cache.to_str().unwrap(), "CACHE"))
+            .collect();
+        reports.sort_unstable();
+        (attempt, reports)
+    };
+    let rust = run(PathBuf::from(MORI), "rust");
+    assert_eq!(rust.0.status, "indexed");
+    assert_eq!(rust.1.len(), 4, "{:?}", rust.1);
+    let reference = support::c_reference_bin()
+        .expect("set MORI_C_REFERENCE_BIN or run just check-linked");
+    assert_eq!(rust, run(reference, "c"));
+}
+
 #[test]
 fn repeated_closure_publications_refresh_fts_from_live_nodes() {
     let fixture = Fixture::new();
@@ -569,14 +880,7 @@ function total(xs: number[]): number { return sum(xs) }
     let previous_db = fs::read(&db_path).unwrap();
     fs::write(&path, &edited).unwrap();
     let failed = warm.run_index(&repo);
-    let response = [failed.stdout.as_slice(), failed.stderr.as_slice()]
-        .into_iter()
-        .flat_map(|stream| stream.split(|&byte| byte == b'\n'))
-        .filter_map(|line| {
-            serde_json::from_slice::<serde_json::Value>(line).ok()
-        })
-        .find(|reply| reply["status"].is_string())
-        .unwrap_or_else(|| panic!("missing failure response: {failed:?}"));
+    let response = index_reply(&failed);
     assert_eq!(response["status"], "persist_failed", "{failed:?}");
     let logs = warm.take_worker_logs();
     assert!(

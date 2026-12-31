@@ -2964,6 +2964,30 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
     return idx;
 }
 
+size_t cbm_pxc_declaring_module(const CBMModuleDefIndex *idx, const CBMLSPDef *all_defs,
+                                const char *member_qn, const char **out_namespace) {
+    *out_namespace = NULL;
+    char *module = idx && idx->ht && all_defs && member_qn ? cbm_strdup(member_qn) : NULL;
+    char *dot = module ? strrchr(module, '.') : NULL;
+    size_t len = 0;
+    if (dot) {
+        *dot = '\0'; /* the member's own name */
+    }
+    while (dot && len == 0) {
+        const pxc_module_entry_t *entry = (const pxc_module_entry_t *)cbm_ht_get(idx->ht, module);
+        if (entry && entry->count > 0) {
+            *out_namespace = all_defs[entry->indices[0]].namespace_name;
+            len = strlen(module);
+        }
+        dot = strrchr(module, '.');
+        if (dot) {
+            *dot = '\0';
+        }
+    }
+    free(module);
+    return len;
+}
+
 void cbm_pxc_free_module_def_index(CBMModuleDefIndex *idx) {
     if (!idx) {
         return;

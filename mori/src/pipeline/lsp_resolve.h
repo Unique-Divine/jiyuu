@@ -648,6 +648,23 @@ static inline bool cbm_pipeline_java_external_target(CBMLanguage lang, const CBM
            strchr(lsp->callee_qn, '.') != NULL;
 }
 
+/* A call that the LSP placed on a JVM library, from Java or from Kotlin
+ * (`check(ok)` -> `kotlin.check`). Without an exact node it gets no edge: a
+ * project function with the same last name is not its target. Kotlin nodes are
+ * named by path, so in a project that declares the package itself (the Kotlin
+ * library) the last name is the only join. A call that needs the LSP answer
+ * stays exact there too. */
+static inline bool cbm_pipeline_jvm_external_target(CBMLanguage lang, const CBMCall *call,
+                                                    const CBMResolvedCall *lsp,
+                                                    const CBMHashTable *declared_packages) {
+    if (cbm_pipeline_java_external_target(lang, lsp)) {
+        return true;
+    }
+    return lsp && cbm_pipeline_kotlin_external_target(lang, lsp->callee_qn) &&
+           (call->requires_lsp_resolution ||
+            !cbm_registry_names_declared_package(declared_packages, lsp->callee_qn));
+}
+
 /* Rust (#2053): true when the Rust LSP positively resolved a call to a
  * registered symbol that lives OUTSIDE the project — a std/core/alloc seed
  * method (`root.join()` on `root: &Path` -> std.path.Path.join) or a seeded
@@ -1323,6 +1340,47 @@ static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_target_node_policy(
         return NULL;
     }
     return callable_ambiguous ? NULL : unique_callable;
+}
+
+/* True when the file imports `type_name` and that import leads to the type that
+ * owns `member_qn`: the import value is the owner's QN or a module above it. */
+static inline bool cbm_pipeline_import_names_owner(const char *member_qn, const char *type_name,
+                                                   const char **imp_keys, const char **imp_vals,
+                                                   int imp_count) {
+    const char *last_dot = strrchr(member_qn, '.');
+    size_t owner_len = last_dot ? (size_t)(last_dot - member_qn) : 0;
+    for (int i = 0; i < imp_count; i++) {
+        if (!imp_keys[i] || !imp_vals[i] || strcmp(imp_keys[i], type_name) != 0) {
+            continue;
+        }
+        size_t len = strlen(imp_vals[i]);
+        if (len > 0 && len <= owner_len && strncmp(member_qn, imp_vals[i], len) == 0 &&
+            member_qn[len] == '.') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* True when the package path of an import (`shop.rules.Discount`) ends the QN of
+ * the type that owns `member_qn`. A type in a file of its own name repeats that
+ * name in its QN (`src.shop.rules.Discount.Discount`), an import does not. */
+static inline bool cbm_pipeline_import_path_names_owner(const char *member_qn, const char *path) {
+    const char *end = strrchr(member_qn, '.');
+    const char *leaf = strrchr(path, '.');
+    if (!end || !leaf) {
+        return false;
+    }
+    size_t leaf_len = strlen(leaf);
+    size_t path_len = strlen(path);
+    size_t owner_len = (size_t)(end - member_qn);
+    if (owner_len > leaf_len * PAIR_LEN &&
+        strncmp(end - leaf_len * PAIR_LEN, leaf, leaf_len) == 0 &&
+        strncmp(end - leaf_len, leaf, leaf_len) == 0) {
+        owner_len -= leaf_len;
+    }
+    return owner_len > path_len && member_qn[owner_len - path_len - SKIP_ONE] == '.' &&
+           strncmp(member_qn + owner_len - path_len, path, path_len) == 0;
 }
 
 #endif /* CBM_PIPELINE_LSP_RESOLVE_H */
