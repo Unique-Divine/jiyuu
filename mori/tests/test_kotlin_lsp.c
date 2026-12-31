@@ -77,7 +77,8 @@ extern void cbm_kotlin_process_call_with_lambda(
     const CBMType **it_type, const CBMType **this_type, const TSNode *call);
 extern void cbm_kotlin_process_lambda(KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope,
                                       const CBMType **it_type, const CBMType **this_type,
-                                      const CBMType *receiver_type, const TSNode *lambda);
+                                      const CBMType *lambda_this, const CBMType *lambda_it,
+                                      const TSNode *lambda);
 extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *arena,
                                               CBMScope **scope, const TSNode *node);
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
@@ -995,6 +996,236 @@ TEST(ktlsp_scope_apply) {
     /* `Builder()` is a constructor */
     ASSERT_GTE(require_resolved(r, "build", "Builder"), 0);
     cbm_free_result(r);
+    PASS();
+}
+
+/* The type before `.()` receives the calls in the lambda, never the return type. */
+TEST(ktlsp_lambda_receiver_from_declaration) {
+    CBMFileResult *r = extract_kotlin("class Dog { fun speak() {} }\n"
+                                      "class Fox { fun speak() {} }\n"
+                                      "class Den<P> {\n"
+                                      "    fun speak() {}\n"
+                                      "    fun make(block: Dog.() -> Fox) {}\n"
+                                      "    fun unit(block: (suspend Dog?.() -> Unit)?) {}\n"
+                                      "    fun last(a: Fox.() -> Unit, b: Dog.() -> Unit) {}\n"
+                                      "    fun each(block: (Dog) -> Fox) {}\n"
+                                      "    fun <T> with(value: T, block: T.() -> Fox) {}\n"
+                                      "    fun part(block: P.() -> Fox) {}\n"
+                                      "}\n"
+                                      "fun useMake(d: Den<Int>) { d.make { speak() } }\n"
+                                      "fun useUnit(d: Den<Int>) { d.unit { speak() } }\n"
+                                      "fun useLast(d: Den<Int>) { d.last({ }) { speak() } }\n"
+                                      "fun useEach(d: Den<Int>) { d.each { speak() } }\n"
+                                      "fun useWith(d: Den<Int>) { d.with(1) { speak() } }\n"
+                                      "fun usePart(d: Den<Int>) { d.part { speak() } }\n");
+    ASSERT_NOT_NULL(r);
+    static const struct {
+        const char *caller;
+        bool dog;
+    } cases[] = {{"useMake", true},  {"useUnit", true},  {"useLast", true},
+                 {"useEach", false}, {"useWith", false}, {"usePart", false}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int dog = count_resolved(r, cases[i].caller, "Dog.speak");
+        int other = count_resolved(r, cases[i].caller, "Fox.speak") +
+                    count_resolved(r, cases[i].caller, "Den.speak");
+        if (dog != (cases[i].dog ? 1 : 0) || other != 0) {
+            printf("  %s: Dog.speak %d, others %d\n", cases[i].caller, dog, other);
+            wrong++;
+        }
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(0, wrong);
+    PASS();
+}
+
+/* The block of an unknown function hides only the receiver that a builder gave. That of
+ * the function around the call stays, also for a method beside a property of its name. */
+TEST(ktlsp_lambda_unknown_block_keeps_own_receiver) {
+    static const char *types = "package app\n"
+                               "class Row { fun speak() {} }\n"
+                               "class Page { fun speak() {}\n fun row(block: Row.() -> Unit) {} }\n"
+                               "fun twice(block: () -> Unit) {}\n";
+    static const struct {
+        const char *code;
+        const char *right; /* NULL: no strong call at all */
+    } cases[] = {
+        {"fun Page.run() { launch { speak() } }", "Page.speak"},
+        {"fun Page.run() { withContext(1) { speak() } }", "Page.speak"},
+        {"fun Page.run() { List(3) { speak() } }", "Page.speak"},
+        {"fun Page.run() { twice { speak() } }", "Page.speak"},
+        {"fun Page.run() { buildString { launch { speak() } } }", "Page.speak"},
+        {"fun Page.run() { launch { launch { speak() } } }", "Page.speak"},
+        {"fun Page.run() { with(unknown()) { speak() } }", "Page.speak"},
+        {"fun Page.run() { row { launch { speak() } } }", NULL},
+        {"fun run(r: Row) { r.apply { launch { speak() } } }", "Row.speak"},
+        {"fun run(r: Row) { with(r) { twice { speak() } } }", "Row.speak"},
+        {"fun run(r: Row) { r.let { launch { it.speak() } } }", "Row.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n fun run() { speak() } }", "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n fun run() { buildString { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n fun run() { launch { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n"
+         " fun run() { with(StringBuilder()) { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n"
+         " fun run() { StringBuilder().apply { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n"
+         " fun run() { buildString { if (speak.isNotEmpty()) { val e = speak() } } } }",
+         "Use.speak"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[2048];
+        snprintf(source, sizeof(source), "%s%s\n", types, cases[i].code);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int all = count_resolved(r, "run", ".speak");
+        int right = cases[i].right ? count_resolved(r, "run", cases[i].right) : 0;
+        /* A call inside `if` or a value can be reported twice, with one target. */
+        if (all != right || (right > 0) != (cases[i].right != NULL)) {
+            printf("  %s: %d right of %d\n", cases[i].code, right, all);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A builder that is called without an object belongs to the block around it, then to
+ * the class around the call. The block of an unknown function hides the receiver. */
+TEST(ktlsp_lambda_builder_without_object) {
+    static const char *types = "package app\n"
+                               "class Cell { fun speak() {} }\n"
+                               "class Row {\n"
+                               "    fun speak() {}\n"
+                               "    fun add(n: Int) {}\n"
+                               "    fun append(n: Int) {}\n"
+                               "    fun put(k: Int, v: Int) {}\n"
+                               "    fun cell(block: Cell.() -> Unit) {}\n"
+                               "    fun plain(block: () -> Unit) {}\n"
+                               "    fun <T> tee(v: T, block: T.() -> Unit) {}\n"
+                               "}\n"
+                               "class Page { fun row(block: Row.() -> Unit) {} }\n"
+                               "typealias Fill = Cell.() -> Unit\n"
+                               "class Both { fun speak() {}\n fun fill(block: Fill) {} }\n"
+                               "class Only { fun fill(block: Fill) {} }\n"
+                               "fun Row.foot(block: Cell.() -> Unit) {}\n";
+    static const struct {
+        const char *code;
+        const char *right; /* NULL: no strong call at all */
+    } cases[] = {
+        {"fun run(p: Page) { p.row { cell { speak() } } }", "Cell"},
+        {"fun run(p: Page) { p.row { if (true) cell { speak() } } }", "Cell"},
+        {"fun run(p: Page) { p.row { foot { speak() } } }", NULL},
+        {"fun run(p: Page) { p.row { plain { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { repeat(2) { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { runCatching { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { buildList<Int> { speak() } } }", "Row"},
+        {"fun Row.run() = buildMap<Int, Int> { speak() }", "Row"},
+        {"fun run(p: Page) { p.row { buildList<Int> { add(1) } } }", NULL},
+        {"fun run(p: Page) { p.row { buildList<Int> { buildString { add(1) } } } }", NULL},
+        {"fun run(p: Page) { p.row { buildString { append(1) } } }", NULL},
+        {"fun run(p: Page) { p.row { buildMap<Int, Int> { put(1, 2) } } }", NULL},
+        {"fun run(p: Page) { p.row { buildString { add(1) } } }", "Row"},
+        {"fun run(p: Page) { buildList<Int> { p.row { add(1) } } }", "Row"},
+        {"class Use { fun add(n: Int) {}\n fun run() { buildList<Int> { add(1) } } }", NULL},
+        {"fun run(p: Page) { with(p) { row { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.apply { row { speak() } } }", "Row"},
+        {"fun run(p: Page, c: Cell) { p.row { tee(c) { speak() } } }", NULL},
+        {"fun run(p: Page) { p.row { elsewhere { speak() } } }", NULL},
+        {"class Use { fun mk(block: Cell.() -> Unit) {}\n fun run() { mk { speak() } } }", "Cell"},
+        {"class Use { fun mk(block: Cell.() -> Unit) {}\n"
+         " fun run(p: Page) { p.row { mk { speak() } } } }",
+         "Cell"},
+        {"class Use { fun with(p: Page, block: Cell.() -> Unit) {}\n"
+         " fun run(p: Page) { with(p) { speak() } } }",
+         "Cell"},
+        {"class Use { fun speak() {}\n fun run(b: Both) { b.fill { speak() } } }", "both"},
+        {"class Use { fun speak() {}\n fun run(o: Only) { o.fill { speak() } } }", "Use"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[2048];
+        snprintf(source, sizeof(source), "%s%s\n", types, cases[i].code);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int cell = count_resolved(r, "run", "Cell.speak");
+        int row = count_resolved(r, "run", "Row.speak") + count_resolved(r, "run", "Row.add") +
+                  count_resolved(r, "run", "Row.append") + count_resolved(r, "run", "Row.put");
+        bool want_cell = cases[i].right && strcmp(cases[i].right, "Cell") == 0;
+        bool want_row = cases[i].right && strcmp(cases[i].right, "Row") == 0;
+        int own = count_resolved(r, "run", "Use.speak") + count_resolved(r, "run", "Use.add");
+        int other = count_resolved(r, "run", "Both.speak");
+        /* Two targets for one call leave it open. */
+        bool want_both = cases[i].right && strcmp(cases[i].right, "both") == 0;
+        bool want_own = want_both || (cases[i].right && strcmp(cases[i].right, "Use") == 0);
+        if (cell != want_cell || row != want_row || own != want_own || other != want_both) {
+            printf("  %s: Cell.speak %d, Row.speak %d, own %d, other %d\n", cases[i].code, cell,
+                   row, own, other);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A lambda inside a builder block has its own `this` and `it`. One that Mori does not
+ * know must not leave the outer type in place. */
+TEST(ktlsp_lambda_hides_outer_types) {
+    const char *source = "class Cart { fun add(n: Int) {} }\n"
+                         "class Shelf { fun add(n: Int) {} }\n"
+                         "typealias Fill = Shelf.() -> Unit\n"
+                         "class Desk : Store() { fun sub() { shelf(1) { add(1) } } }\n"
+                         "open class Store {\n"
+                         "    fun shelf(size: Int, block: Shelf.() -> Unit) {}\n"
+                         "    fun taking(block: (Cart) -> Unit) {}\n"
+                         "    fun withArg(block: Shelf.(Int) -> Unit) {}\n"
+                         "    fun plain(block: () -> Unit) {}\n"
+                         "    fun named(block: Fill) {}\n"
+                         "    fun add(n: Int) {}\n"
+                         "    fun <T> generic(value: T, block: T.() -> Unit) {}\n"
+                         "}\n"
+                         "fun arg(s: Store) { s.withArg { it.add(1) } }\n"
+                         "fun own(s: Store) { s.withArg { add(it) } }\n"
+                         "fun taken(s: Store) { s.shelf(1) { s.taking { it.add(1) } } }\n"
+                         "fun within(s: Store, c: Cart) { s.shelf(1) { with(c) { add(1) } } }\n"
+                         "fun lost(s: Store) { s.shelf(1) { with(gone()) { add(1) } } }\n"
+                         "fun gone1(s: Store) { s.shelf(1) { gone().apply { add(1) } } }\n"
+                         "fun gone2(s: Store) { s.taking { gone().let { it.add(1) } } }\n"
+                         "fun generic1(s: Store) { s.shelf(1) { s.generic(Cart()) { add(1) } } }\n"
+                         "fun plain1(s: Store) { s.shelf(1) { s.plain { add(1) } } }\n"
+                         "fun named1(s: Store) { s.named { add(1) } }\n"
+                         "fun let1(s: Store, c: Cart) { s.shelf(1) { c.let { add(1) } } }\n"
+                         "fun let2(s: Store, c: Cart) { s.shelf(1) { c.let { it.add(1) } } }\n"
+                         "fun apply1(s: Store, c: Cart) { s.shelf(1) { c.apply { add(1) } } }\n";
+    static const struct {
+        const char *caller;
+        int cart;
+        int shelf;
+    } cases[] = {{".arg", 0, 0},    {".own", 0, 1},    {".taken", 1, 0}, {".within", 1, 0},
+                 {".lost", 0, 0},   {".gone1", 0, 0},  {".gone2", 0, 0}, {".generic1", 0, 0},
+                 {".plain1", 0, 1}, {".named1", 0, 0}, {".sub", 0, 1},   {".let1", 0, 1},
+                 {".let2", 1, 0},   {".apply1", 1, 0}};
+    CBMFileResult *r = extract_kotlin(source);
+    ASSERT_NOT_NULL(r);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int cart = count_resolved(r, cases[i].caller, "Cart.add");
+        int shelf = count_resolved(r, cases[i].caller, "Shelf.add");
+        int own = count_resolved(r, cases[i].caller, "Store.add");
+        if (cart != cases[i].cart || shelf != cases[i].shelf || own != 0) {
+            printf("  %s: Cart.add %d, Shelf.add %d, Store.add %d\n", cases[i].caller, cart, shelf,
+                   own);
+            wrong++;
+        }
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(0, wrong);
     PASS();
 }
 
@@ -2465,12 +2696,8 @@ TEST(ktlsp_source_repair_keeps_return_types) {
 TEST(ktlsp_source_repair_regression) {
     char wide_interface[2048] = "interface Wide {\n";
     char wide_repaired[2048] = "interface Wide {\n";
-    char wide_receivers[4096] = {0};
-    char wide_cuts[4096] = {0};
     size_t interface_len = strlen(wide_interface);
     size_t repaired_len = strlen(wide_repaired);
-    size_t receivers_len = 0;
-    size_t cuts_len = 0;
     for (int i = 0; i < 65; i++) {
         int n = snprintf(wide_interface + interface_len, sizeof(wide_interface) - interface_len,
                          "fun close%d()\n", i);
@@ -2480,14 +2707,6 @@ TEST(ktlsp_source_repair_regression) {
                      "fun close%d()%s\n", i, i < 64 ? ": Unit" : "");
         ASSERT_TRUE(n > 0 && (size_t)n < sizeof(wide_repaired) - repaired_len);
         repaired_len += (size_t)n;
-        n = snprintf(wide_receivers + receivers_len, sizeof(wide_receivers) - receivers_len,
-                     "val f%d: Receiver.() -> Unit = {}\n", i);
-        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(wide_receivers) - receivers_len);
-        receivers_len += (size_t)n;
-        n = snprintf(wide_cuts + cuts_len, sizeof(wide_cuts) - cuts_len,
-                     "val f%d: %s() -> Unit = {}\n", i, i < 64 ? "" : "Receiver.");
-        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(wide_cuts) - cuts_len);
-        cuts_len += (size_t)n;
     }
     ASSERT_TRUE(interface_len + 2 <= sizeof(wide_interface));
     ASSERT_TRUE(repaired_len + 2 <= sizeof(wide_repaired));
@@ -2505,8 +2724,9 @@ TEST(ktlsp_source_repair_regression) {
          "interface Gate { fun close(): Unit; fun ready(): Boolean; }"},
         {"interface Gate { fun close() = Unit; fun ready() {} }", NULL},
         {"interface Gate { fun unclosed(", "interface Gate { fun unclosed(: Unit"},
-        {"val block: Receiver.() -> Unit = {}", "val block: () -> Unit = {}"},
-        {"val block: path.Receiver.()->Unit = {}", "val block: path.()->Unit = {}"},
+        /* The receiver of a function type stays. */
+        {"val block: Receiver.() -> Unit = {}", NULL},
+        {"val block: path.Receiver.()->Unit = {}", NULL},
         {"class First : Base {}\ninterface Base { fun keep() {} }", NULL},
         {"interface Base {}\nclass Child : Base {}",
          "interface Base {}\nclass Child : Base (){}"},
@@ -2519,9 +2739,11 @@ TEST(ktlsp_source_repair_regression) {
          "val lambda: Base {}\nval got: Base\n    get(): Base { return lambda }\nclass Last", NULL},
         {"// interface Gate { fun close() }\n"
          "val quoted = \"Receiver.() -> Unit\"\n"
-         "/* interface Gate { fun close() } */\n", NULL},
+         "/* interface Gate { fun close() } */\n",
+         NULL},
+        {"interface Gate { fun open(block: Dog.() -> Fox) }",
+         "interface Gate { fun open(block: Dog.() -> Fox): Unit }"},
         {wide_interface, wide_repaired},
-        {wide_receivers, wide_cuts},
     };
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -3322,16 +3544,34 @@ TEST(ktlsp_method_dsl_receiver_regression) {
     const struct {
         const char *source;
         const char *decorator;
+        const char *it;
     } cases[] = {
-        {"", NULL},
-        {"fun plain(label: String) {}\n", NULL},
-        /* The pinned grammar wraps the receiver and exposes the return type
-         * as the first direct user_type child of the function type. */
-        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Unit"},
-        {"fun both(label: String, a: First.() -> FirstResult, b: Second.() -> SecondResult) {}\n",
-         "lambda_receiver:demo.FirstResult"},
+        {"", NULL, NULL},
+        {"fun plain(label: String) {}\n", NULL, NULL},
+        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Head", NULL},
+        {"fun make(block: Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: suspend Dog.(Fox) -> Fox) {}\n", "lambda_receiver:demo.Dog",
+         "lambda_it:demo.Fox"},
+        {"fun make(block: Dog.(Fox, Fox) -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: Dog?.() -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: (Dog.() -> Fox)?) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: Box<Dog>.() -> Fox) {}\n", "lambda_receiver:demo.Box", NULL},
+        {"fun make(block: @Ann Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
         {"fun qualified(block: ui.widgets.Box.() -> ui.widgets.Result) {}\n",
-         "lambda_receiver:ui.widgets.Result"},
+         "lambda_receiver:ui.widgets.Box", NULL},
+        /* A lambda after the call belongs to the last parameter. */
+        {"fun both(label: String, a: First.() -> FirstResult, b: Second.() -> SecondResult) {}\n",
+         "lambda_receiver:demo.Second", NULL},
+        {"fun first(a: First.() -> Unit, label: String) {}\n", NULL, NULL},
+        /* No receiver, or one that only the call knows. */
+        {"fun each(block: (Dog) -> Fox) {}\n", "lambda_receiver:", "lambda_it:demo.Dog"},
+        {"fun each(block: (dog: Dog?) -> Fox) {}\n", "lambda_receiver:", "lambda_it:demo.Dog"},
+        {"fun <T> each(block: (T) -> Fox) {}\n", "lambda_receiver:", "lambda_it:?"},
+        {"fun each(block: () -> Fox) {}\n", "lambda_receiver:", NULL},
+        {"fun each(block: (Dog.() -> Unit) -> Fox) {}\n", "lambda_receiver:", "lambda_it:?"},
+        {"fun <T> with(block: T.() -> Fox) {}\n", "lambda_receiver:?", NULL},
+        {"fun <T> with(block: T?.() -> Fox) {}\n", "lambda_receiver:?", NULL},
+        {"fun list(blocks: List<Dog.() -> Unit>) {}\n", NULL, NULL},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3355,7 +3595,13 @@ TEST(ktlsp_method_dsl_receiver_regression) {
         ASSERT_EQ(cases[i].decorator == NULL, actual == NULL);
         if (actual) {
             ASSERT_STR_EQ(cases[i].decorator, actual[0]);
-            ASSERT_TRUE(actual[1] == NULL);
+            if (cases[i].it) {
+                ASSERT_NOT_NULL(actual[1]);
+                ASSERT_STR_EQ(cases[i].it, actual[1]);
+                ASSERT_NULL(actual[2]);
+            } else {
+                ASSERT_NULL(actual[1]);
+            }
         }
         ts_tree_delete(tree);
     }
@@ -3375,7 +3621,7 @@ TEST(ktlsp_method_dsl_receiver_regression) {
     const CBMRegisteredFunc *head = cbm_registry_lookup_func(&registry, "demo.Page.head");
     ASSERT_NOT_NULL(head);
     ASSERT_NOT_NULL(head->decorator_qns);
-    ASSERT_STR_EQ("lambda_receiver:demo.Unit", head->decorator_qns[0]);
+    ASSERT_STR_EQ("lambda_receiver:demo.Head", head->decorator_qns[0]);
     ASSERT_NULL(head->decorator_qns[1]);
     ts_tree_delete(tree);
     cbm_arena_destroy(&arena);
@@ -3898,17 +4144,23 @@ TEST(ktlsp_for_variable_shadows_callable_alias) {
 TEST(ktlsp_lambda_walk_regression) {
     const struct {
         const char *lambda;
-        bool known_receiver;
+        enum { OUTER, KNOWN, HIDDEN } types;
         const char *targets[2];
         int count;
     } cases[] = {
-        {"{ }", true, {NULL}, 0},
-        {"{ it.touch()\n it.touch() }", true, {"demo.Receiver.touch", "demo.Receiver.touch"}, 2},
-        {"{ touch() }", true, {"demo.Receiver.touch"}, 1},
-        {"{ value -> it.touch()\n touch() }", true,
-         {"demo.PreviousIt.touch", "demo.Receiver.touch"}, 2},
-        {"{ it.touch()\n touch() }", false, {"demo.PreviousIt.touch", "demo.PreviousThis.touch"}, 2},
-        {"{ value: demo.Receiver -> value() }", true, {NULL}, 0},
+        {"{ }", KNOWN, {NULL}, 0},
+        {"{ it.touch()\n it.touch() }", KNOWN, {"demo.Receiver.touch", "demo.Receiver.touch"}, 2},
+        {"{ touch() }", KNOWN, {"demo.Receiver.touch"}, 1},
+        {"{ value -> it.touch()\n touch() }",
+         KNOWN,
+         {"demo.PreviousIt.touch", "demo.Receiver.touch"},
+         2},
+        {"{ it.touch()\n touch() }",
+         OUTER,
+         {"demo.PreviousIt.touch", "demo.PreviousThis.touch"},
+         2},
+        {"{ it.touch()\n touch() }", HIDDEN, {NULL}, 0},
+        {"{ value: demo.Receiver -> value() }", KNOWN, {NULL}, 0},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3955,9 +4207,11 @@ TEST(ktlsp_lambda_walk_regression) {
         ctx.this_type = prev_this;
         CBMScope *outer = ctx.current_scope;
         cbm_scope_bind_callable(outer, "value", cbm_type_unknown(), "demo.outerCallable");
-        const CBMType *receiver = cases[i].known_receiver ? known_receiver : cbm_type_unknown();
-        cbm_kotlin_process_lambda(&ctx, &arena, &ctx.current_scope, &ctx.it_type,
-                                   &ctx.this_type, receiver, &lambda);
+        const CBMType *type = cases[i].types == KNOWN    ? known_receiver
+                              : cases[i].types == HIDDEN ? cbm_type_unknown()
+                                                         : NULL;
+        cbm_kotlin_process_lambda(&ctx, &arena, &ctx.current_scope, &ctx.it_type, &ctx.this_type,
+                                  type, type, &lambda);
         ASSERT_TRUE(ctx.current_scope == outer);
         ASSERT_TRUE(ctx.it_type == prev_it);
         ASSERT_TRUE(ctx.this_type == prev_this);
@@ -4000,7 +4254,8 @@ TEST(ktlsp_trailing_lambda_calls_regression) {
         {"obj.build { touch() }", {"demo.Outer.build", "demo.Receiver.touch"}, 2},
         {"obj.run { it.touch() }", {"demo.Outer.run", "demo.Outer.touch"}, 2},
         {"build { touch() }", {"demo.build", "demo.Receiver.touch"}, 2},
-        {"missing { touch() }", {"demo.Ambient.touch"}, 1},
+        /* A function that nothing shows can have a receiver for its block. */
+        {"missing { touch() }", {NULL}, 0},
         {"accept { }", {"demo.accept"}, 1},
     };
     TSParser *parser = ts_parser_new();
@@ -6262,6 +6517,10 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_lambda_it_object);
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
+    RUN_TEST(ktlsp_lambda_receiver_from_declaration);
+    RUN_TEST(ktlsp_lambda_builder_without_object);
+    RUN_TEST(ktlsp_lambda_unknown_block_keeps_own_receiver);
+    RUN_TEST(ktlsp_lambda_hides_outer_types);
     RUN_TEST(ktlsp_typealias);
     RUN_TEST(ktlsp_enum_class);
     RUN_TEST(ktlsp_sealed_when);
