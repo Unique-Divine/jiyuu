@@ -1350,7 +1350,7 @@ TEST(contract_edge_semantically_related) {
 /* ── P6 (continued): the remaining pipeline edge types ─────────────────
  *  TESTS + DEPENDS_ON are produced in any pipeline path. The service-protocol
  *  edges (GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS) and INFRA_MAPS are tested in the
- *  PARALLEL path (50 files and more), and FILE_CHANGES_WITH needs real git
+ *  PARALLEL path (more than 50 files), and FILE_CHANGES_WITH needs real git
  *  history — so those use a padded / git-initialised fixture. All fixtures here
  *  were empirically verified to produce their edge against the prod binary. */
 
@@ -1963,7 +1963,7 @@ TEST(contract_calls_keep_edges_in_service_named_project) {
 #define GO_MOD \
     { "go.mod", "module example.com/shop\n\ngo 1.21\n" }
 
-/* Mori resolves calls in another way from 50 files on. False when the answer
+/* Mori resolves calls in another way with more than 50 files. False when the answer
  * depends on that. */
 static bool same_in_a_small_project(const char *name, const LangFile *files, int count,
                                     const char *sql, char *out, size_t out_sz) {
@@ -2033,20 +2033,32 @@ TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
          "package pb\n\ntype StockServiceClient interface {\n\tGet(id int) int\n}\n"},
         {"cmd/look.go", "package cmd\n\nimport pb \"example.com/shop/pb\"\n\n"
                         "func Look(client pb.StockServiceClient) int { return client.Get(2) }\n"},
+        /* A generated server handler calls the server, not the client. */
+        {"pb/ship_grpc.pb.go",
+         "package pb\n\ntype ShipServiceClient interface {\n\tShip(id int) int\n}\n\n"
+         "type ShipServiceServer interface {\n\tShip(id int) int\n"
+         "\tmustEmbedUnimplementedShipServiceServer()\n}\n\n"
+         "type UnimplementedShipServiceServer struct{}\n\n"
+         "func (UnimplementedShipServiceServer) Ship(id int) int { return 0 }\n"
+         "func (UnimplementedShipServiceServer) mustEmbedUnimplementedShipServiceServer() {}\n\n"
+         "func shipHandler(srv interface{}) int { return srv.(ShipServiceServer).Ship(1) }\n"},
         {"client.ts",
          "export function createTRPCProxyClient(opts: any): any {\n  return { invoke: () => opts "
          "};\n"
          "}\n\nexport function load(id: string) {\n  return createTRPCProxyClient({ id });\n}\n"}};
     char got[1024];
     ASSERT_TRUE(same_in_a_small_project(
-        NULL, files, 6,
-        "SELECT group_concat(line, ' ') FROM (SELECT e.type || ':' || s.name || '>' || t.name AS "
+        NULL, files, 7,
+        "SELECT group_concat(line, ' ') FROM (SELECT e.type || ':' || s.name || '>' || "
+        "replace(t.qualified_name, e.project || '.', '') AS "
         "line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
-        "WHERE s.name IN ('Buy', 'Look', 'load') AND e.type LIKE '%CALLS' ORDER BY line);",
+        "WHERE s.name IN ('Buy', 'Look', 'load', 'shipHandler') AND e.type LIKE '%CALLS' ORDER BY "
+        "line);",
         got, sizeof(got)));
-    ASSERT_STR_EQ(
-        got, "CALLS:Buy>NewCartServiceClient CALLS:Look>Get GRPC_CALLS:Buy>CartService/GetCart "
-             "TRPC_CALLS:load>createTRPCProxyClient");
+    ASSERT_STR_EQ(got, "CALLS:Buy>pb.NewCartServiceClient CALLS:Look>pb.StockServiceClient.Get "
+                       "CALLS:shipHandler>pb.UnimplementedShipServiceServer.Ship "
+                       "GRPC_CALLS:Buy>__grpc__CartService/GetCart "
+                       "TRPC_CALLS:load>__trpc__createTRPCProxyClient");
     PASS();
 }
 

@@ -2613,7 +2613,7 @@ void cbm_cross_repo_set_after_insert_hook_for_tests(cbm_cross_repo_after_insert_
                                                     void *context);
 
 /* The gRPC and tRPC edges of one call, shared by pass_calls.c and
- * pass_parallel.c: a project gets the same ones with fewer than 50 files.
+ * pass_parallel.c: a project gets the same ones with 50 files or fewer.
  * `graph` has all definitions of the project; `gbuf` gets the route and the
  * edge. The gRPC function returns false when it wrote no edge. */
 bool cbm_pipeline_is_grpc_stub(const cbm_gbuf_node_t *target, const char *qn, const char *project);

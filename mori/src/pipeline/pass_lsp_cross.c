@@ -1585,6 +1585,19 @@ void cbm_pxc_ts_modes(CBMLanguage lang, const char *rel_path, bool *out_js, bool
 }
 
 /* Returns true when this language has a cross-file LSP wired up. */
+bool cbm_pxc_is_generated_file(const char *rel) {
+    static const char *const marks[] = {
+        ".pb.go",  "zz_generated", "_generated.go", ".gen.go", "/applyconfigurations/",
+        "_pb2.py", "_pb2_grpc.py", ".pb.cc",        ".pb.h",   ".pb-c.c",
+        ".pb-c.h"};
+    for (size_t i = 0; rel && i < sizeof(marks) / sizeof(marks[0]); i++) {
+        if (strstr(rel, marks[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool cbm_pxc_has_cross_lsp(CBMLanguage lang) {
     switch (lang) {
     case CBM_LANG_GO:
@@ -2669,7 +2682,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
             break;
         }
         CBMLanguage lang = files[i].language;
-        if (!cbm_pxc_has_cross_lsp(lang)) {
+        if (!cbm_pxc_has_cross_lsp(lang) || cbm_pxc_is_generated_file(files[i].rel_path)) {
             if (cache[i]->has_test_definition_owners) {
                 cbm_pipeline_test_owner_error(cache[i]);
                 (void)cbm_pipeline_test_result_ok(ctx, cache[i]);
