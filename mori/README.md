@@ -573,10 +573,12 @@ what changed. The clone can be at another path.
   each rewrite as a new blob. Commit it at a chosen cadence, such as a
   release or a nightly job, not on every change. One team reached about
   6 GB of history across 350 commits of this one path.
-- Mori builds the index in full if the project has the same name as one of its
-  own top-level folders or files. Default names come from the whole path, so
-  this mostly concerns a short `name` argument or a project at a path such as
-  `/app`. Pass the same `name` on both sides to share the index anyway.
+- Mori builds the index in full if the exported or the local project name is a
+  word in one of the project's files, or the name of a top-level folder or
+  file. It could then be a package or an import, which Mori cannot tell from
+  its own names. Default names come from the whole path, so this mostly
+  concerns a short `name` argument or a project at a path such as `/app`. Pass
+  the same `name` on both sides to share the index anyway.
 - To move it through Git LFS, track only the `.zst` from the repo-root
   `.gitattributes` and leave the generated `.codebase-memory/.gitattributes`
   in place:

@@ -19,6 +19,12 @@ unsafe extern "C" {
         room: usize,
         level: c_int,
     ) -> i64;
+    fn cbm_zstd_decompress(
+        from: *const c_char,
+        len: usize,
+        to: *mut c_char,
+        room: usize,
+    ) -> i64;
 }
 
 const CONTENT: [&str; 11] = [
@@ -105,6 +111,8 @@ impl Team<'_> {
             let rows = query.query_map([], |row| row.get(0)).unwrap();
             rows.map(Result::unwrap).collect()
         };
+        // Bob's name and path can start with Alice's.
+        let path = self.bob.to_str().unwrap();
         let own = project(&self.alice);
         let mut found = Vec::new();
         // The search table keeps words only. Its own tables hold no text.
@@ -119,7 +127,7 @@ impl Team<'_> {
                 for alice in [own.as_str(), self.alice.to_str().unwrap()] {
                     found.extend(
                         texts(&format!(
-                            "SELECT CAST(\"{column}\" AS TEXT) FROM \"{table}\" WHERE instr(\"{column}\", '{alice}')"
+                            "SELECT CAST(\"{column}\" AS TEXT) FROM \"{table}\" WHERE instr(replace(replace(\"{column}\", '{name}', ''), '{path}', ''), '{alice}')"
                         ))
                         .into_iter()
                         .map(|value| format!("{table}.{column}: {value}")),
@@ -138,14 +146,36 @@ impl Team<'_> {
         found
     }
 
+    /// Give Bob the files that Alice shared. Every run writes them again.
+    fn share_again(&self) {
+        for file in ["graph.db.zst", "artifact.json"] {
+            let file = Path::new(".codebase-memory").join(file);
+            fs::copy(self.alice.join(&file), self.bob.join(&file)).unwrap();
+        }
+    }
+
     /// Give Bob a shared index that somebody changed with `sql`.
     fn tamper(&self, sql: &str) {
+        self.share_again();
+        let folder = self.bob.join(".codebase-memory");
+        let about = folder.join("artifact.json");
+        let mut meta: Value =
+            serde_json::from_slice(&fs::read(&about).unwrap()).unwrap();
+        let packed = fs::read(folder.join("graph.db.zst")).unwrap();
+        let size = meta["original_size"].as_u64().unwrap();
+        let mut data = vec![0u8; usize::try_from(size).unwrap()];
+        // SAFETY: Both buffers live through the call and have these lengths.
+        let len = unsafe {
+            cbm_zstd_decompress(
+                packed.as_ptr().cast(),
+                packed.len(),
+                data.as_mut_ptr().cast(),
+                data.len(),
+            )
+        };
+        assert_eq!(u64::try_from(len).unwrap(), size);
         let file = self.cache.join("tampered");
-        let _ = fs::remove_file(&file);
-        Connection::open(self.database(&project(&self.alice)))
-            .unwrap()
-            .execute("VACUUM INTO ?1", [file.to_str().unwrap()])
-            .unwrap();
+        fs::write(&file, data).unwrap();
         let db = Connection::open(&file).unwrap();
         db.pragma_update(None, "foreign_keys", false).unwrap();
         db.execute_batch(sql).unwrap();
@@ -164,18 +194,22 @@ impl Team<'_> {
             )
         };
         packed.truncate(usize::try_from(len).unwrap());
-        let folder = self.bob.join(".codebase-memory");
         fs::write(folder.join("graph.db.zst"), packed).unwrap();
-        let about = folder.join("artifact.json");
-        let mut meta: Value =
-            serde_json::from_slice(&fs::read(&about).unwrap()).unwrap();
         meta["original_size"] = json!(data.len());
         fs::write(about, meta.to_string()).unwrap();
     }
 
+    /// Remove the local index and its decision record. Files of an import
+    /// stay, because the tests look for them.
     fn forget(&self, name: &str) {
-        for end in ["db", "db-wal", "db-shm"] {
-            let _ = fs::remove_file(self.database(name).with_extension(end));
+        for file in fs::read_dir(self.cache).unwrap() {
+            let file = file.unwrap();
+            let text = file.file_name().into_string().unwrap();
+            if text.starts_with(&format!("{name}."))
+                && !text.contains("import_tmp")
+            {
+                fs::remove_file(file.path()).unwrap();
+            }
         }
     }
 
@@ -429,6 +463,7 @@ fn leftover_file_does_not_stop_the_next_import() {
     shared(None, |team| {
         let name = project(&team.bob);
         for left in [&b""[..], b"half a file", &[0; 100_000]] {
+            team.share_again();
             fs::write(team.cache.join(format!("{name}.db.import_tmp")), left)
                 .unwrap();
             let result = team.index(&team.bob, &[]);
@@ -508,9 +543,6 @@ fn package_named_like_the_new_project_is_built_in_full() {
         &PACKAGES,
         |_| elsewhere.0.join("shop"),
         |team| {
-            let shared =
-                fs::read(team.bob.join(".codebase-memory/graph.db.zst"))
-                    .unwrap();
             for name in ["com", "pay", "Acme", "rates"] {
                 let team = Team {
                     server: Server::new(),
@@ -519,16 +551,11 @@ fn package_named_like_the_new_project_is_built_in_full() {
                     bob: team.bob.clone(),
                     name: Some(name.to_owned()),
                 };
-                fs::write(
-                    team.bob.join(".codebase-memory/graph.db.zst"),
-                    &shared,
-                )
-                .unwrap();
+                team.share_again();
                 team.index_like_a_fresh_one("full");
             }
             // The same files are reused under a name that they do not use.
-            fs::write(team.bob.join(".codebase-memory/graph.db.zst"), &shared)
-                .unwrap();
+            team.share_again();
             team.index_like_a_fresh_one("repair");
         },
     );
