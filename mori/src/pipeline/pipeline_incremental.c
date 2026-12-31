@@ -4525,7 +4525,9 @@ static const char *closure_partition_namespace(closure_surface_plan_t *state,
 static bool closure_partition_equal_hash(closure_surface_plan_t *state,
                                          const closure_partition_rows_t *rows) {
     closure_partition_trace(state, 'H', rows);
-    return strcmp(rows->stored->surface_sha, rows->fresh->surface_sha) == 0;
+    /* A changed link leaves an equal row; doc_scope_repairable declines it. */
+    return strcmp(rows->stored->surface_sha, rows->fresh->surface_sha) == 0 &&
+           !mori_cs_project_may_link(rows->stored->defs_json);
 }
 
 static bool closure_partition_adds_names(closure_surface_plan_t *state,
