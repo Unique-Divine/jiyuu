@@ -1270,6 +1270,56 @@ static inline const cbm_gbuf_node_t *cbm_pipeline_c_member_call_resolve(
 extern _Atomic uint64_t g_lsp_tail_lookups;
 extern _Atomic uint64_t g_lsp_tail_candidates;
 
+CBMHashTable *cbm_pipeline_get_nsmap(void); /* pipeline_internal.h */
+
+/* True when a node is what a package-qualified callee names. The callee
+ * `f1.Dog.speak` is the node `f1.A.Dog.speak` if the file f1/A.kt declares the
+ * package `f1`: the node has the file in front of what follows the package. */
+static inline bool cbm_pipeline_node_in_callee_package(const cbm_gbuf_node_t *node,
+                                                       const char *callee_qn,
+                                                       const CBMHashTable *declared_packages) {
+    static const char file_leaf[] = ".__file__";
+    char package[CBM_SZ_512];
+    size_t callee_len = strlen(callee_qn);
+    size_t node_len = strlen(node->qualified_name);
+    if (!declared_packages || callee_len >= sizeof(package)) {
+        return false;
+    }
+    memcpy(package, callee_qn, callee_len + 1U);
+    /* The longest declared package comes first: the rest is the class path. */
+    for (char *dot = strrchr(package, '.'); dot; dot = strrchr(package, '.')) {
+        *dot = '\0';
+        const char *files = (const char *)cbm_ht_get(declared_packages, package);
+        if (!files) {
+            continue;
+        }
+        const char *rest = callee_qn + (dot - package); /* `.Dog.speak` */
+        size_t rest_len = strlen(rest);
+        if (node_len <= rest_len ||
+            strcmp(node->qualified_name + node_len - rest_len, rest) != 0) {
+            return false;
+        }
+        /* A file is `<module>.<extension>.__file__`. */
+        size_t module_len = node_len - rest_len;
+        while (files) {
+            const char *end = strchr(files, '\n');
+            size_t len = end ? (size_t)(end - files) : strlen(files);
+            if (len > module_len + sizeof(file_leaf) && files[module_len] == '.' &&
+                strncmp(files, node->qualified_name, module_len) == 0) {
+                const char *extension = files + module_len + 1U;
+                size_t extension_len = len - module_len - sizeof(file_leaf);
+                if (!memchr(extension, '.', extension_len) &&
+                    strncmp(extension + extension_len, file_leaf, sizeof(file_leaf) - 1U) == 0) {
+                    return true;
+                }
+            }
+            files = end ? end + SKIP_ONE : NULL;
+        }
+        return false;
+    }
+    return false;
+}
+
 static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_target_node_policy(
     const cbm_gbuf_t *gbuf, const char *project_name, const char *callee_qn, bool allow_tail_match,
     bool allow_unique_callable_fallback) {
@@ -1367,8 +1417,27 @@ static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_target_node_policy(
         }
         match = cand;
     }
+    if (match && tail_ambiguous) {
+        /* Several packages have this Class.method. The callee's own package
+         * decides, unless it has more than one, as with `actual` classes. */
+        const CBMHashTable *packages = cbm_pipeline_get_nsmap();
+        match = NULL;
+        for (int i = 0; packages && i < hit_count; i++) {
+            const cbm_gbuf_node_t *cand = hits[i];
+            if (!cand || !cand->label || !cand->qualified_name ||
+                (strcmp(cand->label, "Function") != 0 && strcmp(cand->label, "Method") != 0) ||
+                !cbm_pipeline_node_in_callee_package(cand, callee_qn, packages)) {
+                continue;
+            }
+            if (match && match->id != cand->id) {
+                return NULL;
+            }
+            match = cand;
+        }
+        return match;
+    }
     if (match) {
-        return tail_ambiguous ? NULL : match;
+        return match;
     }
     if (!allow_unique_callable_fallback) {
         return NULL;
