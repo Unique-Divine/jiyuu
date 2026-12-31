@@ -464,6 +464,18 @@ const char *cbm_lsp_surface_package(CBMArena *arena, const char *json) {
     return name;
 }
 
+void cbm_lsp_surface_add_rust_modules(cbm_rust_modules_t *modules,
+                                      const cbm_lsp_surface_row_t *row) {
+    size_t len = row->rel_path ? strlen(row->rel_path) : 0;
+    if (len < strlen(".rs") || strcmp(row->rel_path + len - strlen(".rs"), ".rs") != 0) {
+        return;
+    }
+    char *scope = NULL;
+    (void)cbm_doclinks_scope_from_surface_json(row->defs_json, &scope);
+    mori_rust_modules_add(modules, row->rel_path, scope);
+    cbm_free(CBM_MEM_CLASS_OTHER, scope);
+}
+
 /* Serialize one file's surface: its slice of all_defs plus the registry-only
  * symbols from its raw extraction defs. Returns a malloc'd JSON string and its
  * length. */

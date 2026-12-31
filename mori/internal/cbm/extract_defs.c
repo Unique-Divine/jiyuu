@@ -5528,6 +5528,11 @@ static bool is_signature_non_parameter(TSNode param, const char *source, CBMLang
         return true;
     }
 
+    /* The Kotlin grammar puts `vararg` and default values beside their parameter. */
+    if (lang == CBM_LANG_KOTLIN) {
+        return strcmp(pk, "parameter") != 0;
+    }
+
     /* In C-family declarations `(void)` means zero parameters.  The grammar
      * exposes `void` as a named primitive_type child rather than a parameter. */
     if ((lang == CBM_LANG_C || lang == CBM_LANG_CPP || lang == CBM_LANG_CUDA ||
@@ -5611,6 +5616,12 @@ static char *resolve_signature_param_type_text(CBMArena *a, TSNode param, const 
             if (type_text && type_text[0]) {
                 return type_text;
             }
+        }
+    }
+    if (lang == CBM_LANG_KOTLIN) {
+        TSNode nullable = cbm_find_child_by_kind(param, "nullable_type");
+        if (!ts_node_is_null(nullable)) {
+            return cbm_node_text(a, nullable, source);
         }
     }
     return resolve_param_type_text(a, param, source, lang);

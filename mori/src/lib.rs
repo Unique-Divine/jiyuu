@@ -1426,6 +1426,10 @@ mod r_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/ruby_imports.rs"]
 mod ruby_imports;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+#[path = "pipeline/rust_module_tree.rs"]
+mod rust_module_tree;
 
 // Its callers need the C program. The pure test build runs its tests alone.
 #[cfg(any(feature = "native-engine-abi", test))]
