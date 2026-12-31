@@ -15041,6 +15041,706 @@ TEST(pipeline_delta_reads_match_c) {
     PASS();
 }
 
+typedef struct {
+    char *text;
+    size_t len;
+    size_t cap;
+} delta_nodes_t;
+
+static void delta_node_line(const cbm_gbuf_node_t *n, void *userdata) {
+    delta_nodes_t *out = userdata;
+    int len = snprintf(out->text + out->len, out->cap - out->len, "%lld|%s|%s|%s|%s|%d|%d|%s\n",
+                       (long long)n->id, n->label, n->name, n->qualified_name, n->file_path,
+                       n->start_line, n->end_line, n->properties_json);
+    if (len > 0 && out->len + (size_t)len < out->cap) {
+        out->len += (size_t)len;
+    }
+}
+
+TEST(pipeline_delta_preseed_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,start_line,end_line,"
+        "properties) VALUES"
+        " (3,'shop','Module','api','shop.api','api.ts',1,9,"
+        "'{\"http_client\":\"axios\",\"http_base_url\":\"/v1\",\"x\":1}'),"
+        " (4,'shop','Variable','c','shop.api.c','api.ts',2,2,"
+        "'{\"http_client\":\"axios\",\"parent_class\":\"shop.api.Api\"}'),"
+        " (5,'shop','Method','add','shop.a.add','a.swift',3,4,"
+        "'{\"param_default_mask\":2,\"selector_param_count\":2,\"call_selector\":\"add(_:to:)\","
+        "\"return_type\":\"Int\",\"parent_class\":\"shop.a\"}'),"
+        " (6,'shop','Class','Cart','shop.a.Cart','a.swift',5,9,"
+        "'{\"swift_type_path\":\"Shop.Cart\",\"base_classes\":[\"Base\"]}'),"
+        " (7,'shop','Class','Ext','shop.a.Ext','a.swift',5,9,"
+        "'{\"swift_extension\":true,\"swift_imports\":[\"UIKit\"]}'),"
+        " (8,'shop','Class','Sub','shop.b.Sub','b.py',1,2,'{\"base_classes\":[\"Base\",\"B\"]}'),"
+        " (9,'shop','Method','Reset','shop.order.Reset','order.go',7,8,"
+        "'{\"parent_class\":\"shop.order.Order\",\"is_test\":true}'),"
+        " (10,'shop','Method','id','shop.R.id','R.java',1,1,"
+        "'{\"generated\":\"record \\\"accessor\\\" \\\\\",\"parent_class\":\"shop.R\"}'),"
+        " (11,'shop','Method','odd','shop.odd','R.java',1,1,"
+        "'{\"generated\":true,\"parent_class\":7}'),"
+        " (12,'shop','Function','t','shop.t','t.py',1,1,'{\"is_test\":true}'),"
+        " (13,'shop','Function','caf\xc3\xa9','shop.caf\xc3\xa9',NULL,NULL,NULL,'{}'),"
+        " (14,'shop','Macro','M','shop.M','m.h',1,1,'{}'),"
+        " (15,'shop','Section','S','shop.S','m.md',1,1,'{}'),"
+        " (16,'shop','Method','from','shop.AppError.from','e.rs',1,1,"
+        "'{\"several_impls\":\"From<IoError>\",\"parent_class\":\"shop.AppError\"}'),"
+        " (17,'shop','Function','from','shop.from','e.rs',1,1,'{\"several_impls\":\"From<A>\"}'),"
+        " (90,'far','Function','f','far.f','f.py',1,1,'{}');";
+    static const char *const extra[] = {
+        "",
+        "DELETE FROM nodes;",
+        "UPDATE nodes SET properties = '{\"base_classes\"' WHERE id = 8;",
+        "DROP TABLE nodes;",
+    };
+    static const int64_t expected[] = {90, 0, -1, -1};
+    enum { NODES_CAP = 8192 };
+    for (size_t c = 0; c < sizeof(extra) / sizeof(extra[0]); c++) {
+        delta_nodes_t nodes[2];
+        int64_t max_id[2];
+        int64_t next_id[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(gbuf);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_store_exec(store, extra[c]), CBM_STORE_OK);
+            max_id[side] = side == 0 ? cbm_delta_preseed(store, "shop", gbuf)
+                                     : cbm_pipeline_test_delta_preseed_c(store, "shop", gbuf);
+            next_id[side] = cbm_gbuf_next_id(gbuf);
+            nodes[side] = (delta_nodes_t){calloc(1, NODES_CAP), 0, NODES_CAP};
+            ASSERT_NOT_NULL(nodes[side].text);
+            cbm_gbuf_foreach_node(gbuf, delta_node_line, &nodes[side]);
+            cbm_gbuf_free(gbuf);
+            cbm_store_close(store);
+        }
+        bool same_ids = max_id[0] == max_id[1] && next_id[0] == next_id[1];
+        bool same_nodes = strcmp(nodes[0].text, nodes[1].text) == 0;
+        bool owner =
+            strstr(nodes[0].text, "{\"parent_class\":\"shop.order.Order\",\"is_test\":true}");
+        bool macro = strstr(nodes[0].text, "shop.M|");
+        if (!same_nodes) {
+            fprintf(stderr, "case %zu\nRust:\n%sC:\n%s", c, nodes[0].text, nodes[1].text);
+        }
+        free(nodes[0].text);
+        free(nodes[1].text);
+        ASSERT_TRUE(same_ids);
+        ASSERT_TRUE(same_nodes);
+        ASSERT_EQ(max_id[0], expected[c]);
+        ASSERT_EQ(owner, c == 0);
+        ASSERT_FALSE(macro);
+    }
+    PASS();
+}
+
+/* One text value, or "error" if the query fails. The caller frees it. */
+static char *delta_query_text(cbm_store_t *store, const char *sql) {
+    sqlite3_stmt *stmt = NULL;
+    char *out = NULL;
+    if (sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        const char *text = (const char *)sqlite3_column_text(stmt, 0);
+        out = strdup(text ? text : "");
+    }
+    sqlite3_finalize(stmt);
+    return out ? out : strdup("error");
+}
+
+TEST(pipeline_delta_patch_matches_c) {
+    /* Row 3 is a macro, which gets no proxy. */
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,start_line,end_line,"
+        "properties) VALUES"
+        " (1,'shop','Function','a','shop.a','a.py',1,2,'{\"kept\":1}'),"
+        " (2,'shop','Function','b','shop.b','b.py',1,2,'{}'),"
+        " (3,'shop','Macro','M','shop.M','m.h',1,1,'{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,2,'CALLS','{\"old\":1}');";
+    static const struct {
+        const char *after_preseed;
+        int saved;
+        int rc;
+    } cases[] = {
+        {"", 3, 0},
+        {"", 0, 0},
+        {"INSERT INTO nodes(id,project,label,name,qualified_name,file_path) VALUES"
+         " (4,'shop','Class','T','shop.T','t.py');",
+         3, -1},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON edges BEGIN SELECT RAISE(ABORT,'no'); END;", 3,
+         -1},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON edges WHEN NEW.type = 'USAGE'"
+         " BEGIN SELECT RAISE(ABORT,'no'); END;",
+         3, -1},
+        {"DROP TABLE edges;", 0, -1},
+        {"BEGIN;", 3, -1},
+    };
+    static const char nodes_sql[] =
+        "SELECT group_concat(id||'|'||label||'|'||name||'|'||qualified_name||'|'||file_path||'|'||"
+        "COALESCE(start_line,'-')||'|'||COALESCE(end_line,'-')||'|'||properties, char(10))"
+        " FROM (SELECT * FROM nodes ORDER BY id)";
+    static const char edges_sql[] =
+        "SELECT group_concat(source_id||'|'||type||'|'||target_id||'|'||properties, char(10))"
+        " FROM (SELECT * FROM edges ORDER BY source_id, target_id, type)";
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *nodes[2];
+        char *edges[2];
+        char *before = NULL;
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_delta_saved_edge_t saved[] = {
+                {.source_qn = "shop.b", .target_qn = "shop.new", .type = "USAGE", .props = "{}"},
+                {.source_qn = "shop.b", .target_qn = "shop.gone", .type = "USAGE", .props = "{}"},
+                {.source_qn = "shop.a", .target_qn = "shop.b", .type = "CALLS", .props = "{}"},
+            };
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(gbuf);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            int64_t max_id = cbm_delta_preseed(store, "shop", gbuf);
+            ASSERT_EQ(max_id, 3);
+            int64_t fresh = cbm_gbuf_upsert_node(gbuf, "Function", "new", "shop.new", "n.py", 4, 9,
+                                                 "{\"x\":\"caf\xc3\xa9\"}");
+            /* Two definitions of one name, whose spans are settled late. */
+            (void)cbm_gbuf_upsert_node(gbuf, "Function", "twice", "shop.twice", "n.py", 10, 12,
+                                       "{}");
+            (void)cbm_gbuf_upsert_node(gbuf, "Function", "twice", "shop.twice", "n.py", 20, 25,
+                                       "{}");
+            int64_t macro =
+                cbm_gbuf_upsert_node(gbuf, "Macro", "M", "shop.M", "other.h", 7, 7, "{}");
+            ASSERT_EQ(fresh, max_id + 1);
+            (void)cbm_gbuf_insert_edge(gbuf, fresh, macro, "USAGE", "{\"y\":2}");
+            (void)cbm_gbuf_insert_edge(gbuf, 1, 2, "CALLS", "{\"new\":1}");
+            (void)cbm_gbuf_insert_edge(gbuf, 2, 1, "HANDLES", "{}");
+            ASSERT_EQ(cbm_store_exec(store, cases[c].after_preseed), CBM_STORE_OK);
+            if (side == 0) {
+                before = delta_query_text(store, nodes_sql);
+            }
+            rc[side] = side == 0
+                           ? cbm_delta_patch(store, "shop", gbuf, max_id, saved, cases[c].saved)
+                           : cbm_pipeline_test_delta_patch_c(store, "shop", gbuf, max_id, saved,
+                                                             cases[c].saved);
+            nodes[side] = delta_query_text(store, nodes_sql);
+            edges[side] = delta_query_text(store, edges_sql);
+            cbm_gbuf_free(gbuf);
+            cbm_store_close(store);
+        }
+        bool same = strcmp(nodes[0], nodes[1]) == 0 && strcmp(edges[0], edges[1]) == 0;
+        if (!same) {
+            fprintf(stderr, "case %zu\nRust:\n%s\n%s\nC:\n%s\n%s\n", c, nodes[0], edges[0],
+                    nodes[1], edges[1]);
+        }
+        bool kept = strcmp(nodes[0], before) == 0;
+        bool to_macro = strstr(edges[0], "4|USAGE|3|{\"y\":2}");
+        bool relinked = strstr(edges[0], "2|USAGE|4|{}");
+        bool old_edge = strstr(edges[0], "1|CALLS|2|{\"old\":1}");
+        for (int side = 0; side < 2; side++) {
+            free(nodes[side]);
+            free(edges[side]);
+        }
+        free(before);
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(kept, cases[c].rc != 0);
+        ASSERT_EQ(to_macro, cases[c].rc == 0);
+        ASSERT_EQ(relinked, cases[c].rc == 0 && cases[c].saved > 0);
+        ASSERT_EQ(old_edge, c != 5); /* case 5 has no edges table */
+    }
+    PASS();
+}
+
+TEST(pipeline_delta_write_routes_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Function','a','shop.a','a.py','{}'),"
+        " (2,'shop','Function','b','shop.b','b.py','{}'),"
+        " (3,'shop','Route','/old','__route__GET__/old','','{\"method\":\"GET\"}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,3,'HANDLES','{\"handler\":\"a\"}'),"
+        " ('shop',2,3,'HANDLES','{\"source\":\"infra_match\"}'),"
+        " ('shop',2,3,'HTTP_CALLS','{}'),"
+        " ('shop',2,1,'DATA_FLOWS','{\"via\":\"/old\"}'),"
+        " ('shop',1,2,'CALLS','{}');";
+    static const struct {
+        const char *after_load;
+        int rc;
+    } cases[] = {
+        {"", 0},
+        /* The id of the new route is taken. */
+        {"INSERT INTO nodes(id,project,label,name,qualified_name) VALUES"
+         " (7,'shop','Class','T','shop.T');",
+         -1},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON edges WHEN NEW.type = 'DATA_FLOWS'"
+         " BEGIN SELECT RAISE(ABORT,'no'); END;",
+         -1},
+        {"DROP TABLE edges;", -1},
+        {"BEGIN;", -1},
+    };
+    static const char nodes_sql[] =
+        "SELECT group_concat(id||'|'||label||'|'||name||'|'||qualified_name||'|'||"
+        "COALESCE(file_path,'-')||'|'||COALESCE(start_line,'-')||'|'||COALESCE(end_line,'-')||'|'||"
+        "properties, char(10)) FROM (SELECT * FROM nodes ORDER BY id)";
+    static const char edges_sql[] =
+        "SELECT group_concat(source_id||'|'||type||'|'||target_id||'|'||properties, char(10))"
+        " FROM (SELECT * FROM edges ORDER BY source_id, target_id, type)";
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *nodes[2];
+        char *edges[2];
+        char *before[2] = {NULL, NULL};
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(gbuf);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_delta_load_related(store, "shop", gbuf), 0);
+            int64_t first_new_id = cbm_gbuf_next_id(gbuf);
+            ASSERT_EQ(first_new_id, 7); /* three nodes and three edges are loaded */
+            int64_t route =
+                cbm_gbuf_upsert_node(gbuf, "Route", "/caf\xc3\xa9", "__route__GET__/caf\xc3\xa9",
+                                     "", 0, 0, "{\"method\":\"GET\"}");
+            (void)cbm_gbuf_insert_edge(gbuf, 1, route, "HANDLES", "{\"source\":\"infra_match\"}");
+            (void)cbm_gbuf_insert_edge(gbuf, 2, route, "DATA_FLOWS", "{\"via\":\"new\"}");
+            /* Not a kind that the route pass writes. */
+            (void)cbm_gbuf_insert_edge(gbuf, 2, 1, "USAGE", "{}");
+            ASSERT_EQ(cbm_store_exec(store, cases[c].after_load), CBM_STORE_OK);
+            if (side == 0) {
+                before[0] = delta_query_text(store, nodes_sql);
+                before[1] = delta_query_text(store, edges_sql);
+            }
+            rc[side] = side == 0 ? cbm_delta_write_routes(store, "shop", gbuf, first_new_id)
+                                 : cbm_pipeline_test_delta_write_routes_c(store, "shop", gbuf,
+                                                                          first_new_id);
+            nodes[side] = delta_query_text(store, nodes_sql);
+            edges[side] = delta_query_text(store, edges_sql);
+            cbm_gbuf_free(gbuf);
+            cbm_store_close(store);
+        }
+        bool same = strcmp(nodes[0], nodes[1]) == 0 && strcmp(edges[0], edges[1]) == 0;
+        if (!same) {
+            fprintf(stderr, "case %zu\nRust:\n%s\n%s\nC:\n%s\n%s\n", c, nodes[0], edges[0],
+                    nodes[1], edges[1]);
+        }
+        bool kept = strcmp(nodes[0], before[0]) == 0 && strcmp(edges[0], before[1]) == 0;
+        /* The derived edges are new, and the edges they came from stay. */
+        bool replaced = strstr(edges[0], "2|DATA_FLOWS|7|{\"via\":\"new\"}") &&
+                        !strstr(edges[0], "2|DATA_FLOWS|1|") && !strstr(edges[0], "2|HANDLES|3|") &&
+                        strstr(edges[0], "1|HANDLES|3|{\"handler\":\"a\"}") &&
+                        !strstr(edges[0], "USAGE");
+        for (int side = 0; side < 2; side++) {
+            free(nodes[side]);
+            free(edges[side]);
+            free(before[side]);
+        }
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(kept, cases[c].rc != 0);
+        ASSERT_EQ(replaced, cases[c].rc == 0);
+    }
+    PASS();
+}
+
+TEST(pipeline_delta_write_related_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Method','a','shop.a','a.py',"
+        "'{\"decorators\":[\"@x\"],\"decorator_tags\":[\"old\"]}'),"
+        " (2,'shop','Method','b','shop.b','b.py',"
+        "'{\"decorators\":[\"@y\"],\"decorator_tags\":[\"old\"]}'),"
+        " (3,'shop','Method','c','shop.c','c.go','{\"x\":1}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,2,'SIMILAR_TO','{}'),('shop',2,1,'SEMANTICALLY_RELATED','{}'),"
+        " ('shop',1,3,'OVERRIDE','{}'),('shop',3,1,'OVERRIDE','{}'),"
+        " ('shop',1,2,'CALLS','{}');";
+    static const struct {
+        const char *after_load;
+        int rc;
+    } cases[] = {
+        {"", 0},
+        {"CREATE TABLE node_vectors (node_id INTEGER PRIMARY KEY, project TEXT NOT NULL,"
+         " vector BLOB NOT NULL);INSERT INTO node_vectors VALUES (1,'shop',x'00'),(9,'far',x'01');",
+         0},
+        {"CREATE TRIGGER refuse BEFORE UPDATE ON nodes BEGIN SELECT RAISE(ABORT,'no'); END;", -1},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON edges BEGIN SELECT RAISE(ABORT,'no'); END;", -1},
+        {"CREATE TABLE token_vectors (id INTEGER PRIMARY KEY);", -1},
+        {"BEGIN;", -1},
+    };
+    static const char *const sql[] = {
+        "SELECT group_concat(id||'|'||properties, char(10)) FROM (SELECT * FROM nodes ORDER BY id)",
+        "SELECT group_concat(source_id||'|'||type||'|'||target_id||'|'||properties, char(10))"
+        " FROM (SELECT * FROM edges ORDER BY source_id, target_id, type)",
+        "SELECT group_concat(node_id||'|'||project||'|'||hex(vector), char(10))"
+        " FROM (SELECT * FROM node_vectors ORDER BY node_id)",
+        "SELECT group_concat(id||'|'||project||'|'||token||'|'||hex(vector)||'|'||idf, char(10))"
+        " FROM (SELECT * FROM token_vectors ORDER BY id)",
+    };
+    enum { TEXTS = sizeof(sql) / sizeof(sql[0]) };
+    static const uint8_t vector[] = {1, 0, 255, 128};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *before[TEXTS];
+        char *after[2][TEXTS];
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(gbuf);
+            /* The memory store has the vector tables only if a case makes them. */
+            ASSERT_EQ(cbm_store_exec(store, "DROP TABLE IF EXISTS node_vectors;"
+                                            "DROP TABLE IF EXISTS token_vectors;"),
+                      CBM_STORE_OK);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_delta_load_related(store, "shop", gbuf), 0);
+            static const char *const props[] = {
+                "{\"decorators\":[\"@x\"],\"decorator_tags\":[\"new\",\"caf\xc3\xa9\"]}",
+                "{\"decorators\":[\"@y\"]}",
+                "{\"decorator_tags\":[\"ignored\"]}",
+            };
+            for (int64_t id = 1; id <= 3; id++) {
+                cbm_gbuf_node_t *node = (cbm_gbuf_node_t *)cbm_gbuf_find_by_id(gbuf, id);
+                ASSERT_NOT_NULL(node);
+                (void)cbm_gbuf_node_set_properties_json(node, props[id - 1]);
+            }
+            (void)cbm_gbuf_insert_edge(gbuf, 2, 3, "SIMILAR_TO", "{\"jaccard\":0.9}");
+            (void)cbm_gbuf_insert_edge(gbuf, 2, 1, "OVERRIDE", "{}");
+            (void)cbm_gbuf_insert_edge(gbuf, 3, 2, "CALLS", "{}"); /* not a kind it writes */
+            ASSERT_EQ(cbm_gbuf_store_vector(gbuf, 1, vector, sizeof(vector)), 0);
+            ASSERT_EQ(cbm_gbuf_store_token_vector(gbuf, "cart", vector, 2, 1.2345F), 0);
+            ASSERT_EQ(cbm_gbuf_store_token_vector(gbuf, "order", vector, 3, 0.0F), 0);
+            ASSERT_EQ(cbm_store_exec(store, cases[c].after_load), CBM_STORE_OK);
+            for (int t = 0; side == 0 && t < TEXTS; t++) {
+                before[t] = delta_query_text(store, sql[t]);
+            }
+            rc[side] = side == 0 ? cbm_delta_write_related(store, "shop", gbuf)
+                                 : cbm_pipeline_test_delta_write_related_c(store, "shop", gbuf);
+            for (int t = 0; t < TEXTS; t++) {
+                after[side][t] = delta_query_text(store, sql[t]);
+            }
+            cbm_gbuf_free(gbuf);
+            cbm_store_close(store);
+        }
+        bool same = true;
+        bool kept = true;
+        for (int t = 0; t < TEXTS; t++) {
+            if (strcmp(after[0][t], after[1][t]) != 0) {
+                same = false;
+                fprintf(stderr, "case %zu\nRust:\n%s\nC:\n%s\n", c, after[0][t], after[1][t]);
+            }
+            kept = kept && strcmp(after[0][t], before[t]) == 0;
+        }
+        bool written =
+            strstr(after[0][0], "\"new\"") && !strstr(after[0][0], "\"old\"") &&
+            !strstr(after[0][0], "ignored") &&
+            strcmp(after[0][1], "1|CALLS|2|{}\n2|OVERRIDE|1|{}\n"
+                                "2|SIMILAR_TO|3|{\"jaccard\":0.9}\n3|OVERRIDE|1|{}") == 0 &&
+            strstr(after[0][2], "1|shop|0100FF80") && strstr(after[0][3], "0100|1234");
+        for (int t = 0; t < TEXTS; t++) {
+            free(before[t]);
+            free(after[0][t]);
+            free(after[1][t]);
+        }
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(kept, cases[c].rc != 0);
+        ASSERT_EQ(written, cases[c].rc == 0);
+    }
+    PASS();
+}
+
+TEST(pipeline_delta_merge_candidates_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path) VALUES"
+        " (1,'shop','Section','s','shop.kept','a.md'),"
+        " (2,'shop','Section','s','shop.changed','b.md');"
+        "INSERT INTO doc_link_candidates(project,section_qn,target_qn,rank,score,p,evidence) VALUES"
+        " ('shop','shop.kept','shop.f',1,1.5,0.5,'{}'),"
+        " ('shop','shop.changed','shop.f',1,1.5,0.5,'{}'),"
+        " ('shop','shop.gone','shop.f',1,1.5,0.5,'{}');";
+    static const char *const paths[] = {"b.md", "c.md"};
+    static const cbm_doc_candidate_t fresh[] = {
+        {"shop.changed", "shop.caf\xc3\xa9", 1, 0.1, 0.875, "{\"terms\":3}"},
+        {NULL, "shop.f", 2, 1.0, 1.0, "{}"},
+        {"shop.changed", NULL, 2, 1.0, 1.0, "{}"},
+        {"shop.changed", "shop.g", 3, 1.0 / 3.0, 0.0, NULL},
+    };
+    static const struct {
+        const char *before_merge;
+        int paths;
+        int rows;
+        int rc;
+    } cases[] = {
+        {"", 2, 4, 0},
+        {"", 0, 0, 0},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON doc_link_candidates"
+         " BEGIN SELECT RAISE(ABORT,'no'); END;",
+         2, 4, -1},
+        {"DROP TABLE doc_link_candidates;", 2, 4, -1},
+        {"BEGIN;", 2, 4, -1},
+    };
+    static const char sql[] =
+        "SELECT group_concat(section_qn||'|'||target_qn||'|'||rank||'|'||printf('%!.17g',score)"
+        "||'|'||p||'|'||evidence, char(10))"
+        " FROM (SELECT * FROM doc_link_candidates ORDER BY section_qn, rank)";
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *before = NULL;
+        char *after[2];
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            ASSERT_NOT_NULL(store);
+            /* The first write creates the table. */
+            ASSERT_EQ(cbm_store_doc_candidates_replace(store, "shop", NULL, 0), CBM_STORE_OK);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_store_exec(store, cases[c].before_merge), CBM_STORE_OK);
+            if (side == 0) {
+                before = delta_query_text(store, sql);
+            }
+            rc[side] = side == 0 ? cbm_delta_merge_doc_candidates(
+                                       store, "shop", paths, cases[c].paths, fresh, cases[c].rows)
+                                 : cbm_pipeline_test_delta_merge_candidates_c(
+                                       store, "shop", paths, cases[c].paths, fresh, cases[c].rows);
+            after[side] = delta_query_text(store, sql);
+            cbm_store_close(store);
+        }
+        bool same = strcmp(after[0], after[1]) == 0;
+        if (!same) {
+            fprintf(stderr, "case %zu\nRust:\n%s\nC:\n%s\n", c, after[0], after[1]);
+        }
+        bool unchanged = strcmp(after[0], before) == 0;
+        bool gone = !strstr(after[0], "shop.gone|") && strstr(after[0], "shop.kept|shop.f|1|");
+        bool merged = strstr(after[0], "shop.changed|shop.caf\xc3\xa9|1|") &&
+                      strstr(after[0], "shop.changed|shop.g|3|") &&
+                      !strstr(after[0], "shop.changed|shop.f|");
+        free(before);
+        free(after[0]);
+        free(after[1]);
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(unchanged, cases[c].rc != 0);
+        ASSERT_EQ(gone, cases[c].rc == 0);
+        ASSERT_EQ(merged, c == 0);
+    }
+    PASS();
+}
+
+TEST(pipeline_delta_write_git_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Project','shop','shop','','{}'),"
+        " (2,'shop','Branch','old','shop.branch.old','','{\"head\":\"a\"}'),"
+        " (3,'shop','File','a.py','shop.a','a.py','{\"ext\":\"py\"}'),"
+        " (4,'shop','File','b.py','shop.b','d/b.py','{\"ext\":\"py\"}'),"
+        " (5,'shop','Folder','d','shop.d','d','{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,2,'HAS_BRANCH','{\"head\":\"a\"}'),"
+        " ('shop',4,3,'FILE_CHANGES_WITH','{\"old\":1}');";
+    static const struct {
+        const char *after_load;
+        const char *name;
+        int rc;
+    } cases[] = {
+        {"", "caf\xc3\xa9", 0},
+        {"", NULL, -1}, /* a node needs a name */
+        /* The pair is stored for another project, and the row is unique. */
+        {"INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+         " ('far',3,4,'FILE_CHANGES_WITH','{}');",
+         "main", -1},
+        {"CREATE TRIGGER refuse BEFORE UPDATE ON nodes WHEN NEW.label = 'File'"
+         " BEGIN SELECT RAISE(ABORT,'no'); END;",
+         "main", -1},
+        {"DROP TABLE edges;", "main", -1},
+        {"BEGIN;", "main", -1},
+    };
+    static const char *const sql[] = {
+        "SELECT group_concat(id||'|'||name||'|'||qualified_name||'|'||properties, char(10))"
+        " FROM (SELECT * FROM nodes ORDER BY id)",
+        "SELECT group_concat(project||'|'||source_id||'|'||type||'|'||target_id||'|'||properties,"
+        " char(10)) FROM (SELECT * FROM edges ORDER BY source_id, target_id, type)",
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *before[2];
+        char *after[2][2];
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *files = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(files);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_delta_load_files(store, "shop", files), 0);
+            cbm_gbuf_node_t *file = (cbm_gbuf_node_t *)cbm_gbuf_find_by_id(files, 3);
+            ASSERT_NOT_NULL(file);
+            (void)cbm_gbuf_node_set_properties_json(file, "{\"ext\":\"py\",\"changes\":4}");
+            (void)cbm_gbuf_insert_edge(files, 3, 4, "FILE_CHANGES_WITH", "{\"score\":0.5}");
+            ASSERT_EQ(cbm_store_exec(store, cases[c].after_load), CBM_STORE_OK);
+            for (int t = 0; side == 0 && t < 2; t++) {
+                before[t] = delta_query_text(store, sql[t]);
+            }
+            rc[side] =
+                side == 0
+                    ? cbm_delta_write_git(store, "shop", files, cases[c].name, "shop.branch.new",
+                                          "{\"head\":\"b\"}")
+                    : cbm_pipeline_test_delta_write_git_c(store, "shop", files, cases[c].name,
+                                                          "shop.branch.new", "{\"head\":\"b\"}");
+            for (int t = 0; t < 2; t++) {
+                after[side][t] = delta_query_text(store, sql[t]);
+            }
+            cbm_gbuf_free(files);
+            cbm_store_close(store);
+        }
+        bool same = true;
+        bool kept = true;
+        for (int t = 0; t < 2; t++) {
+            if (strcmp(after[0][t], after[1][t]) != 0) {
+                same = false;
+                fprintf(stderr, "case %zu\nRust:\n%s\nC:\n%s\n", c, after[0][t], after[1][t]);
+            }
+            kept = kept && strcmp(after[0][t], before[t]) == 0;
+        }
+        bool written = strstr(after[0][0], "2|caf\xc3\xa9|shop.branch.new|{\"head\":\"b\"}") &&
+                       strstr(after[0][0], "\"changes\":4") &&
+                       strcmp(after[0][1], "shop|1|HAS_BRANCH|2|{\"head\":\"b\"}\n"
+                                           "shop|2|CONTAINS_FILE|3|{}\n"
+                                           "shop|2|CONTAINS_FOLDER|5|{}\n"
+                                           "shop|3|FILE_CHANGES_WITH|4|{\"score\":0.5}") == 0;
+        for (int t = 0; t < 2; t++) {
+            free(before[t]);
+            free(after[0][t]);
+            free(after[1][t]);
+        }
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(kept, cases[c].rc != 0);
+        ASSERT_EQ(written, cases[c].rc == 0);
+    }
+    PASS();
+}
+
+static void delta_edge_line(const cbm_gbuf_edge_t *e, void *userdata) {
+    delta_nodes_t *out = userdata;
+    int len =
+        snprintf(out->text + out->len, out->cap - out->len, "%lld>%lld|%s|%s\n",
+                 (long long)e->source_id, (long long)e->target_id, e->type, e->properties_json);
+    if (len > 0 && out->len + (size_t)len < out->cap) {
+        out->len += (size_t)len;
+    }
+}
+
+TEST(pipeline_delta_loads_match_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,start_line,end_line,"
+        "properties) VALUES"
+        " (2,'shop','File','a.py','shop.a','a.py',1,9,"
+        "'{\"ext\":\"py\",\"last_modified\":5,\"change_count\":2}'),"
+        " (4,'shop','Function','caf\xc3\xa9','shop.caf\xc3\xa9','a.py',3,4,"
+        "'{\"x\":1,\"variants\":[[3,4],[7,8]]}'),"
+        " (5,'shop','File','b.md','shop.b','b.md',1,1,'{}'),"
+        " (6,'shop','Section','S','shop.b.S','b.md',1,1,'{}'),"
+        " (7,'shop','Route','/x','__route__GET__/x','',0,0,'{\"method\":\"GET\"}'),"
+        " (9,'far','File','c.py','far.c','c.py',1,1,'{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',4,7,'HANDLES','{\"handler\":\"f\"}'),"
+        " ('shop',2,7,'HANDLES','{\"source\":\"infra_match\"}'),"
+        " ('shop',5,7,'HANDLES','{\"source\":\"prefix_decorator_bridge\"}'),"
+        " ('shop',2,4,'DEFINES','{\"dropped\":1}'),"
+        " ('shop',6,4,'MENTIONS','{}'),"
+        " ('shop',4,7,'HTTP_CALLS','{\"url_path\":\"/x\"}'),"
+        " ('shop',4,2,'DATA_FLOWS','{}'),"
+        " ('shop',2,5,'IMPORTS','{}');";
+    static const char *const before_load[] = {"", "DROP TABLE edges;", "DROP TABLE nodes;"};
+    static const char *const paths[] = {"a.py", "b.md", "c.py", ""};
+    enum { CAP = 8192, LOADS = 2 };
+    for (size_t c = 0; c < sizeof(before_load) / sizeof(before_load[0]); c++) {
+        delta_nodes_t graph[2][LOADS];
+        int rc[2][LOADS];
+        int64_t next_id[2][LOADS];
+        int defines[2][4];
+        bool stored[2][4];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            ASSERT_NOT_NULL(store);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_store_exec(store, before_load[c]), CBM_STORE_OK);
+            for (int load = 0; load < LOADS; load++) {
+                cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+                ASSERT_NOT_NULL(gbuf);
+                if (load == 0) {
+                    rc[side][load] =
+                        side == 0 ? cbm_delta_load_files(store, "shop", gbuf)
+                                  : cbm_pipeline_test_delta_load_files_c(store, "shop", gbuf);
+                } else {
+                    rc[side][load] =
+                        side == 0 ? cbm_delta_load_related(store, "shop", gbuf)
+                                  : cbm_pipeline_test_delta_load_related_c(store, "shop", gbuf);
+                }
+                next_id[side][load] = cbm_gbuf_next_id(gbuf);
+                graph[side][load] = (delta_nodes_t){calloc(1, CAP), 0, CAP};
+                ASSERT_NOT_NULL(graph[side][load].text);
+                cbm_gbuf_foreach_node(gbuf, delta_node_line, &graph[side][load]);
+                cbm_gbuf_foreach_edge(gbuf, delta_edge_line, &graph[side][load]);
+                cbm_gbuf_free(gbuf);
+            }
+            for (int i = 0; i < 4; i++) {
+                stored[side][i] = false;
+                defines[side][i] =
+                    side == 0 ? cbm_delta_file_defines(store, "shop", paths[i], &stored[side][i])
+                              : cbm_pipeline_test_delta_file_defines_c(store, "shop", paths[i],
+                                                                       &stored[side][i]);
+            }
+            cbm_store_close(store);
+        }
+        bool same = memcmp(rc[0], rc[1], sizeof(rc[0])) == 0 &&
+                    memcmp(next_id[0], next_id[1], sizeof(next_id[0])) == 0 &&
+                    memcmp(defines[0], defines[1], sizeof(defines[0])) == 0 &&
+                    memcmp(stored[0], stored[1], sizeof(stored[0])) == 0;
+        for (int load = 0; load < LOADS; load++) {
+            if (strcmp(graph[0][load].text, graph[1][load].text) != 0) {
+                same = false;
+                fprintf(stderr, "case %zu load %d\nRust:\n%sC:\n%s", c, load, graph[0][load].text,
+                        graph[1][load].text);
+            }
+        }
+        const char *files = graph[0][0].text;
+        const char *related = graph[0][1].text;
+        bool history = strstr(files, "change_count") || strstr(files, "last_modified");
+        bool variants = strstr(related, "variants");
+        bool derived = strstr(related, "infra_match") || strstr(related, "DATA_FLOWS") ||
+                       strstr(related, "prefix_decorator_bridge") || strstr(related, "dropped");
+        bool followed = strstr(related, "4>7|HANDLES|{\"handler\":\"f\"}\n") &&
+                        strstr(related, "2>4|DEFINES|{}\n") && strstr(related, "6>4|MENTIONS|");
+        for (int side = 0; side < 2; side++) {
+            free(graph[side][0].text);
+            free(graph[side][1].text);
+        }
+        ASSERT_TRUE(same);
+        ASSERT_FALSE(history);
+        ASSERT_FALSE(variants);
+        ASSERT_FALSE(derived);
+        ASSERT_EQ(followed, c == 0);
+        ASSERT_EQ(rc[0][0], c == 2 ? -1 : 0);
+        ASSERT_EQ(rc[0][1], c == 0 ? 0 : -1);
+        ASSERT_EQ(defines[0][0], c == 2 ? -1 : 1);
+        ASSERT_EQ(defines[0][1], c == 2 ? -1 : 0);
+        ASSERT_EQ(stored[0][1], c != 2);
+        ASSERT_FALSE(stored[0][2]);
+    }
+    PASS();
+}
+
 enum { REPLACEMENT_FILES = 6, REPLACEMENT_LISTING = 2048 };
 
 static int compare_names(const void *a, const void *b) {
@@ -43693,6 +44393,13 @@ SUITE(pipeline_semantic_manifest_repro) {
 #endif
     RUN_TEST(pipeline_delta_rows_match_c);
     RUN_TEST(pipeline_delta_reads_match_c);
+    RUN_TEST(pipeline_delta_preseed_matches_c);
+    RUN_TEST(pipeline_delta_patch_matches_c);
+    RUN_TEST(pipeline_delta_write_routes_matches_c);
+    RUN_TEST(pipeline_delta_write_related_matches_c);
+    RUN_TEST(pipeline_delta_merge_candidates_matches_c);
+    RUN_TEST(pipeline_delta_write_git_matches_c);
+    RUN_TEST(pipeline_delta_loads_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
