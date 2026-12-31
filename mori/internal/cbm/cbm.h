@@ -349,8 +349,12 @@ typedef struct {
      * on the call, and NULL a declaration that does not show one. */
     const char *lambda_receiver;
     const char *lambda_it;
-    /* Kotlin properties: the declared type. Not `return_type`, which the node shows. */
-    const char *property_type;
+    /* Kotlin properties and functions: the declared type. Not `return_type`, which the
+     * node shows. */
+    const char *declared_type;
+    /* Kotlin classes: the parents as written, "C.Inner|Pet". `base_classes`, which the
+     * graph shows, has only the first name of each. */
+    const char *parent_types;
     /* Kotlin classes: the `val` and `var` of the primary constructor, as
      * "open:.pets.Dog|-hid:Dog". '-' is private, and '.' starts a full name. */
     const char *constructor_properties;

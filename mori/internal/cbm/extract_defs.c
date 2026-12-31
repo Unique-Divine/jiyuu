@@ -4175,8 +4175,10 @@ extern void mori_kotlin_lambda(CBMArena *arena, TSNode node, const char *source,
                                const char **receiver, const char **it);
 extern const char *mori_kotlin_constructor_properties(CBMArena *arena, TSNode node,
                                                       const char *source, size_t source_len);
-extern void mori_kotlin_property(CBMArena *arena, TSNode node, const char *source,
-                                 size_t source_len, const char **type, const char **receiver);
+extern const char *mori_kotlin_parents(CBMArena *arena, TSNode node, const char *source,
+                                       size_t source_len);
+extern void mori_kotlin_declared_type(CBMArena *arena, TSNode node, const char *source,
+                                      size_t source_len, const char **type, const char **receiver);
 
 /* What other files need to read the types of a Kotlin declaration. */
 static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def) {
@@ -4186,12 +4188,16 @@ static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def
     size_t len = (size_t)ctx->source_len;
     def->usings = mori_kotlin_type_imports(ctx->arena, node, ctx->source, len);
     if (strcmp(def->label, "Variable") == 0) {
-        mori_kotlin_property(ctx->arena, node, ctx->source, len, &def->property_type,
-                             &def->receiver);
+        mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
+                                  &def->receiver);
     } else if (cbm_label_is_type_like(def->label)) {
         def->constructor_properties =
             mori_kotlin_constructor_properties(ctx->arena, node, ctx->source, len);
+        def->parent_types = mori_kotlin_parents(ctx->arena, node, ctx->source, len);
     } else {
+        const char *receiver = NULL;
+        mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
+                                  &receiver);
         mori_kotlin_lambda(ctx->arena, node, ctx->source, len, &def->lambda_receiver,
                            &def->lambda_it);
     }
