@@ -67,6 +67,8 @@ typedef struct {
     int max_args;
     /* C# types with parents only, as in CBMDefinition. */
     const char *usings;
+    /* Kotlin secondary constructors only: "|"-separated parameter names. */
+    const char *parameter_names;
 } CBMLSPDef;
 
 // Parse source, build registry from defs + stdlib, run LSP.
