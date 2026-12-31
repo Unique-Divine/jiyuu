@@ -1131,6 +1131,8 @@ int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *fi
     return rc == SQLITE_DONE ? 0 : CBM_NOT_FOUND;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* Run one statement that binds `count` texts from ?1. */
 static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *texts, int count) {
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
@@ -1143,6 +1145,7 @@ static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *te
     sqlite3_finalize(stmt);
     return ok;
 }
+#endif
 
 /* Edges that the route pass draws from other edges (pass_route_nodes.c). An
  * edge without a source must not make this NULL: NOT NULL drops the row. */
@@ -1456,7 +1459,6 @@ int cbm_pipeline_test_delta_merge_candidates_c(cbm_store_t *store, const char *p
     }
     return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
 }
-#endif
 
 typedef struct {
     sqlite3_stmt *stmt;
@@ -1485,9 +1487,9 @@ static void delta_write_coupling(const cbm_gbuf_edge_t *edge, void *userdata) {
     ctx->failed = ctx->failed || sqlite3_step(ctx->stmt) != SQLITE_DONE;
 }
 
-/* Run one statement that binds `count` texts from ?1. */
-int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_t *files,
-                        const char *branch_name, const char *branch_qn, const char *branch_props) {
+int cbm_pipeline_test_delta_write_git_c(cbm_store_t *store, const char *project,
+                                        const cbm_gbuf_t *files, const char *branch_name,
+                                        const char *branch_qn, const char *branch_props) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
         return CBM_NOT_FOUND;
@@ -1540,3 +1542,4 @@ int cbm_delta_write_git(cbm_store_t *store, const char *project, const cbm_gbuf_
     }
     return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
 }
+#endif

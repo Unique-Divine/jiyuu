@@ -15624,6 +15624,101 @@ TEST(pipeline_delta_merge_candidates_matches_c) {
     PASS();
 }
 
+TEST(pipeline_delta_write_git_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Project','shop','shop','','{}'),"
+        " (2,'shop','Branch','old','shop.branch.old','','{\"head\":\"a\"}'),"
+        " (3,'shop','File','a.py','shop.a','a.py','{\"ext\":\"py\"}'),"
+        " (4,'shop','File','b.py','shop.b','d/b.py','{\"ext\":\"py\"}'),"
+        " (5,'shop','Folder','d','shop.d','d','{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,2,'HAS_BRANCH','{\"head\":\"a\"}'),"
+        " ('shop',4,3,'FILE_CHANGES_WITH','{\"old\":1}');";
+    static const struct {
+        const char *after_load;
+        const char *name;
+        int rc;
+    } cases[] = {
+        {"", "caf\xc3\xa9", 0},
+        {"", NULL, -1}, /* a node needs a name */
+        /* The pair is stored for another project, and the row is unique. */
+        {"INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+         " ('far',3,4,'FILE_CHANGES_WITH','{}');",
+         "main", -1},
+        {"CREATE TRIGGER refuse BEFORE UPDATE ON nodes WHEN NEW.label = 'File'"
+         " BEGIN SELECT RAISE(ABORT,'no'); END;",
+         "main", -1},
+        {"DROP TABLE edges;", "main", -1},
+        {"BEGIN;", "main", -1},
+    };
+    static const char *const sql[] = {
+        "SELECT group_concat(id||'|'||name||'|'||qualified_name||'|'||properties, char(10))"
+        " FROM (SELECT * FROM nodes ORDER BY id)",
+        "SELECT group_concat(project||'|'||source_id||'|'||type||'|'||target_id||'|'||properties,"
+        " char(10)) FROM (SELECT * FROM edges ORDER BY source_id, target_id, type)",
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *before[2];
+        char *after[2][2];
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *files = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(files);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_delta_load_files(store, "shop", files), 0);
+            cbm_gbuf_node_t *file = (cbm_gbuf_node_t *)cbm_gbuf_find_by_id(files, 3);
+            ASSERT_NOT_NULL(file);
+            (void)cbm_gbuf_node_set_properties_json(file, "{\"ext\":\"py\",\"changes\":4}");
+            (void)cbm_gbuf_insert_edge(files, 3, 4, "FILE_CHANGES_WITH", "{\"score\":0.5}");
+            ASSERT_EQ(cbm_store_exec(store, cases[c].after_load), CBM_STORE_OK);
+            for (int t = 0; side == 0 && t < 2; t++) {
+                before[t] = delta_query_text(store, sql[t]);
+            }
+            rc[side] =
+                side == 0
+                    ? cbm_delta_write_git(store, "shop", files, cases[c].name, "shop.branch.new",
+                                          "{\"head\":\"b\"}")
+                    : cbm_pipeline_test_delta_write_git_c(store, "shop", files, cases[c].name,
+                                                          "shop.branch.new", "{\"head\":\"b\"}");
+            for (int t = 0; t < 2; t++) {
+                after[side][t] = delta_query_text(store, sql[t]);
+            }
+            cbm_gbuf_free(files);
+            cbm_store_close(store);
+        }
+        bool same = true;
+        bool kept = true;
+        for (int t = 0; t < 2; t++) {
+            if (strcmp(after[0][t], after[1][t]) != 0) {
+                same = false;
+                fprintf(stderr, "case %zu\nRust:\n%s\nC:\n%s\n", c, after[0][t], after[1][t]);
+            }
+            kept = kept && strcmp(after[0][t], before[t]) == 0;
+        }
+        bool written = strstr(after[0][0], "2|caf\xc3\xa9|shop.branch.new|{\"head\":\"b\"}") &&
+                       strstr(after[0][0], "\"changes\":4") &&
+                       strcmp(after[0][1], "shop|1|HAS_BRANCH|2|{\"head\":\"b\"}\n"
+                                           "shop|2|CONTAINS_FILE|3|{}\n"
+                                           "shop|2|CONTAINS_FOLDER|5|{}\n"
+                                           "shop|3|FILE_CHANGES_WITH|4|{\"score\":0.5}") == 0;
+        for (int t = 0; t < 2; t++) {
+            free(before[t]);
+            free(after[0][t]);
+            free(after[1][t]);
+        }
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(kept, cases[c].rc != 0);
+        ASSERT_EQ(written, cases[c].rc == 0);
+    }
+    PASS();
+}
+
 struct cbm_generation_dump {
     char calls[16];
     char fails;
@@ -43320,6 +43415,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_write_routes_matches_c);
     RUN_TEST(pipeline_delta_write_related_matches_c);
     RUN_TEST(pipeline_delta_merge_candidates_matches_c);
+    RUN_TEST(pipeline_delta_write_git_matches_c);
     RUN_TEST(pipeline_generation_dump_order_matches_c);
     RUN_TEST(pipeline_live_generation_check_matches_c);
     RUN_TEST(pipeline_staged_generation_open_matches_c);

@@ -15,7 +15,7 @@ unsafe extern "C" {
         visit: Option<Visit<CNode>>,
         data: *mut c_void,
     );
-    fn cbm_gbuf_foreach_edge(
+    pub(crate) fn cbm_gbuf_foreach_edge(
         graph: *const c_void,
         visit: Option<Visit<CEdge>>,
         data: *mut c_void,
@@ -31,7 +31,7 @@ struct Visitor<'db> {
 
 /// # Safety
 /// `raw` is null or a terminated string that outlives the result.
-unsafe fn optional<'a>(raw: *const c_char) -> Option<&'a [u8]> {
+pub(crate) unsafe fn optional<'a>(raw: *const c_char) -> Option<&'a [u8]> {
     // SAFETY: the caller upholds it.
     (!raw.is_null()).then(|| unsafe { bytes(raw) })
 }

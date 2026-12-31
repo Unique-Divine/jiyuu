@@ -1,12 +1,15 @@
 //! C entry points of [`crate::delta_derived`].
 
-use crate::delta_derived::{self as derived, Candidate, Token};
+use crate::delta_derived::{self as derived, Branch, Candidate, Token};
 use crate::delta_patch::{Edge, Node};
-use crate::delta_patch_ffi::{cbm_gbuf_foreach_node, edge_view, node_view};
+use crate::delta_patch_ffi::{
+    cbm_gbuf_foreach_edge, cbm_gbuf_foreach_node, edge_view, node_view, optional,
+};
 use crate::delta_rows_ffi::{FAILED, Store, bytes, connection, list};
 use crate::graph_buffer::{DumpTokenVector, DumpVector};
 use crate::native_graph_buffer::{
-    Node as CNode, cbm_gbuf_find_by_label, cbm_gbuf_find_edges_by_type,
+    Edge as CEdge, Node as CNode, cbm_gbuf_find_by_label,
+    cbm_gbuf_find_edges_by_type,
 };
 use crate::store_doc_candidates_ffi::Row as DocCandidate;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -42,7 +45,36 @@ unsafe extern "C" fn collect_properties(node: *const CNode, data: *mut c_void) {
     // SAFETY: the caller upholds it.
     unsafe {
         let nodes = &mut *data.cast::<Vec<(i64, &[u8])>>();
-        nodes.push(((*node).id, bytes((*node).properties_json)));
+        if let Some(properties) = optional((*node).properties_json) {
+            nodes.push(((*node).id, properties));
+        }
+    }
+}
+
+/// The id and the properties of every node that has properties.
+///
+/// # Safety
+/// `graph` is live, and does not change while the result is in use.
+unsafe fn node_properties<'a>(graph: *const c_void) -> Vec<(i64, &'a [u8])> {
+    let mut nodes: Vec<(i64, &[u8])> = Vec::new();
+    // SAFETY: the caller upholds it. The visitor runs only inside this call.
+    unsafe {
+        cbm_gbuf_foreach_node(
+            graph,
+            Some(collect_properties),
+            (&raw mut nodes).cast(),
+        );
+    }
+    nodes
+}
+
+/// # Safety
+/// `edge` is live, and `data` is a `Vec<Edge>` that nothing else borrows and
+/// that does not outlive the edge.
+unsafe extern "C" fn collect_edge(edge: *const CEdge, data: *mut c_void) {
+    // SAFETY: the caller upholds it.
+    unsafe {
+        (*data.cast::<Vec<Edge<'_>>>()).push(edge_view(&*edge));
     }
 }
 
@@ -132,12 +164,6 @@ unsafe extern "C" fn cbm_delta_write_related(
         let Some(db) = connection(store) else {
             return FAILED;
         };
-        let mut nodes: Vec<(i64, &[u8])> = Vec::new();
-        cbm_gbuf_foreach_node(
-            graph,
-            Some(collect_properties),
-            (&raw mut nodes).cast(),
-        );
         let mut count = 0;
         let vectors = cbm_gbuf_vectors(graph, &mut count);
         let vectors = rows(vectors, count);
@@ -147,7 +173,7 @@ unsafe extern "C" fn cbm_delta_write_related(
             &db,
             bytes(project),
             edges_of(graph, KINDS),
-            nodes,
+            node_properties(graph),
             vectors
                 .iter()
                 .map(|v| (v.node_id, rows(v.vector, v.vector_len))),
@@ -193,6 +219,41 @@ unsafe extern "C" fn cbm_delta_merge_doc_candidates(
                 evidence: bytes(c.evidence),
             });
         derived::merge_doc_candidates(&db, bytes(project), &paths, candidates)
+            .map_or(FAILED, |()| 0)
+    }
+}
+
+/// Write the Git layer: the File properties and `FILE_CHANGES_WITH` edges of
+/// `files`, and the Branch node with its edges. Returns 0, or -1 with the
+/// database unchanged.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_delta_write_git(
+    store: Store,
+    project: *const c_char,
+    files: *const c_void,
+    branch_name: *const c_char,
+    branch_qn: *const c_char,
+    branch_props: *const c_char,
+) -> c_int {
+    // SAFETY: C lends the store, the strings and the graph for this call, and
+    // nothing changes the graph meanwhile.
+    unsafe {
+        let Some(db) = connection(store) else {
+            return FAILED;
+        };
+        let branch = Branch {
+            name: optional(branch_name),
+            qualified_name: optional(branch_qn),
+            properties: optional(branch_props),
+        };
+        let mut edges: Vec<Edge<'_>> = Vec::new();
+        cbm_gbuf_foreach_edge(
+            files,
+            Some(collect_edge),
+            (&raw mut edges).cast(),
+        );
+        let files = node_properties(files);
+        derived::write_git(&db, bytes(project), &branch, files, edges)
             .map_or(FAILED, |()| 0)
     }
 }

@@ -217,6 +217,82 @@ pub(crate) fn merge_doc_candidates<'a>(
     db.commit()
 }
 
+/// What the Branch node says.
+pub(crate) struct Branch<'a> {
+    pub(crate) name: Option<&'a [u8]>,
+    pub(crate) qualified_name: Option<&'a [u8]>,
+    pub(crate) properties: Option<&'a [u8]>,
+}
+
+/// Write the Git layer: the Branch node with its edges, the properties of
+/// `files`, and the edges between files that change together.
+pub(crate) fn write_git<'a>(
+    db: &Connection,
+    project: &[u8],
+    branch: &Branch<'_>,
+    files: impl IntoIterator<Item = (i64, &'a [u8])>,
+    edges: impl IntoIterator<Item = Edge<'a>>,
+) -> Result<()> {
+    let db = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    let project = Text(project);
+    let properties = branch.properties.map(Text);
+    db.execute(
+        "UPDATE nodes SET name = ?2, qualified_name = ?3, properties = ?4 \
+         WHERE project = ?1 AND label = 'Branch'",
+        params![
+            project,
+            branch.name.map(Text),
+            branch.qualified_name.map(Text),
+            properties,
+        ],
+    )?;
+    db.execute(
+        "UPDATE edges SET properties = ?2 \
+         WHERE project = ?1 AND type = 'HAS_BRANCH'",
+        params![project, properties],
+    )?;
+    // The top level hangs from the Branch node.
+    db.execute(
+        "INSERT OR IGNORE INTO edges \
+         (project, source_id, target_id, type, properties) \
+         SELECT ?1, top.id, n.id, CASE n.label WHEN 'File' \
+         THEN 'CONTAINS_FILE' ELSE 'CONTAINS_FOLDER' END, '{}' \
+         FROM nodes top CROSS JOIN nodes n WHERE top.project = ?1 \
+         AND top.label = 'Branch' AND n.project = ?1 \
+         AND n.label IN ('File', 'Folder') AND instr(n.file_path, '/') = 0",
+        [&project],
+    )?;
+    db.execute(
+        "DELETE FROM edges WHERE project = ?1 AND type = 'FILE_CHANGES_WITH'",
+        [&project],
+    )?;
+    {
+        let mut update = db.prepare(
+            "UPDATE nodes SET properties = ?2 \
+             WHERE id = ?1 AND properties <> ?2",
+        )?;
+        for (id, properties) in files {
+            update.execute(params![id, Text(properties)])?;
+        }
+        // Unlike in `insert_edges`, an edge that is still stored is an error.
+        let mut insert = db.prepare(
+            "INSERT INTO edges \
+             (project, source_id, target_id, type, properties) \
+             VALUES (?1,?2,?3,?4,?5)",
+        )?;
+        for edge in edges {
+            insert.execute(params![
+                project,
+                edge.ends.0,
+                edge.ends.1,
+                edge.kind.map(Text),
+                edge.properties.map(Text),
+            ])?;
+        }
+    }
+    db.commit()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,6 +464,57 @@ mod tests {
         let twice = [new, new];
         assert!(merge_doc_candidates(&db, b"p", &[b"b.md"], twice).is_err());
         assert_eq!(rows(), expected);
+    }
+
+    #[test]
+    fn the_git_layer_is_replaced_or_left_alone() {
+        let db = stored();
+        db.execute_batch(
+            r#"DELETE FROM nodes; DELETE FROM edges;
+            INSERT INTO nodes VALUES
+                (1, 'p', 'Branch', 'old', 'b.old', '', 0, 0, '{}'),
+                (2, 'p', 'File', 'a', 'a', 'a.py', 0, 0, '{}'),
+                (3, 'p', 'File', 'b', 'b', 'd/b.py', 0, 0, '{}'),
+                (4, 'p', 'Folder', 'd', 'd', 'd', 0, 0, '{}');
+            INSERT INTO edges VALUES
+                ('p', 0, 1, 'HAS_BRANCH', '{}'),
+                ('p', 3, 2, 'FILE_CHANGES_WITH', '{}');"#,
+        )
+        .unwrap();
+        let branch = Branch {
+            name: Some(b"main"),
+            qualified_name: Some(b"b.main"),
+            properties: Some(b"{\"head\":1}"),
+        };
+        let files: [(i64, &[u8]); 1] = [(2, b"{\"changes\":4}")];
+        let pair = Edge {
+            ends: (2, 3),
+            kind: Some(b"FILE_CHANGES_WITH"),
+            properties: Some(b"{}"),
+        };
+        let all = || -> String {
+            db.query_row(
+                "SELECT (SELECT group_concat(name || properties, ' ') \
+                         FROM (SELECT * FROM nodes ORDER BY id)) || ' ' || \
+                        (SELECT group_concat(source_id || type || target_id \
+                         || properties, ' ') FROM (SELECT * FROM edges \
+                         ORDER BY source_id, target_id))",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        write_git(&db, b"p", &branch, files, [pair]).unwrap();
+        let expected = concat!(
+            r#"main{"head":1} a{"changes":4} b{} d{} "#,
+            r#"0HAS_BRANCH1{"head":1} 1CONTAINS_FILE2{} "#,
+            r#"1CONTAINS_FOLDER4{} 2FILE_CHANGES_WITH3{}"#,
+        );
+        assert_eq!(all(), expected);
+        // One pair twice is an error, and the new properties go with it.
+        let files: [(i64, &[u8]); 1] = [(2, b"{}")];
+        assert!(write_git(&db, b"p", &branch, files, [pair, pair]).is_err());
+        assert_eq!(all(), expected);
     }
 
     #[test]
