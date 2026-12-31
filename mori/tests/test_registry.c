@@ -2103,6 +2103,11 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
         cbm_resolution_t res = cbm_registry_resolve(r, defs[i].name, "p.test", keys, vals, 1);
         ASSERT_STR_EQ(res.qualified_name ? res.qualified_name : "",
                       defs[i].guessed ? defs[i].qn : "");
+        /* For a call, the resolver asks after the hint from the receiver's name. */
+        res = cbm_registry_resolve_call_lang(r, defs[i].name, "p.test", keys, vals, 1,
+                                             CBM_LANG_TYPESCRIPT);
+        ASSERT_STR_EQ(res.qualified_name, defs[i].qn);
+        ASSERT_EQ(cbm_registry_script_local_vetoed(r, "p.test", &res), !defs[i].guessed);
         /* A better one can mean a function that the outer one returned. */
         res = cbm_registry_resolve(r, defs[i].name, "p.test", NULL, NULL, 0);
         ASSERT_STR_EQ(res.qualified_name, defs[i].qn);

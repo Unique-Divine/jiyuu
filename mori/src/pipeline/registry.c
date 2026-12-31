@@ -2358,6 +2358,12 @@ static bool script_local_elsewhere(const cbm_registry_t *r, const char *qn, cons
            (module_qn[len] != '\0' && strcmp(module_qn + len, ".index") != 0);
 }
 
+bool cbm_registry_script_local_vetoed(const cbm_registry_t *r, const char *module_qn,
+                                      const cbm_resolution_t *res) {
+    return res->confidence < CONF_SUFFIX_MATCH && weak_short_name_strategy(res->strategy) &&
+           script_local_elsewhere(r, res->qualified_name, module_qn);
+}
+
 /* Several strategies take the first candidate that fits, or look at the first
  * 256. Files arrive in another order in a repair than in a full build. */
 void cbm_registry_sort_names(cbm_registry_t *r) {
@@ -3442,11 +3448,9 @@ static cbm_resolution_t registry_resolve_chain(const cbm_registry_t *r, const ch
         /* Strategy 3+4: name lookup */
         res = resolve_name_lookup(r, callee_name, module_qn, import_map_vals, import_map_count,
                                   skip_members, lang, caller_test);
-        /* A better guess can be right: `const { stop } = start()` in another file
-         * gives the function that `start` returns. It is a veto, not a re-pick: the
-         * next candidate would be a worse guess. */
-        if (res.confidence < CONF_SUFFIX_MATCH &&
-            script_local_elsewhere(r, res.qualified_name, module_qn)) {
+        /* The resolvers of calls ask cbm_registry_script_local_vetoed themselves, after
+         * the hint from the receiver's name. */
+        if (lang == CBM_LANG_COUNT && cbm_registry_script_local_vetoed(r, module_qn, &res)) {
             res = empty_result();
         }
     }
