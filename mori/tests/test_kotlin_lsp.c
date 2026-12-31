@@ -573,7 +573,8 @@ TEST(ktlsp_nested_class_names) {
                          "fun plain(d: Dog) { d.speak() }\n"
                          "fun Out.receiver(d: Dog) { d.speak() }\n"
                          "fun dotted(d: Out.Dog) { d.speak() }\n"
-                         "fun built() { val d = Out.Dog()\n d.speak() }\n";
+                         "fun built() { val d = Out.Dog()\n d.speak() }\n"
+                         "fun direct() { Out.Dog().speak() }\n";
     ASSERT_TRUE(ktlsp_call_reaches(nested, "fun inner", "d.speak()", "test.Main.Out.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(nested, "fun made", "d.speak()", "test.Main.Out.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(nested, "fun deep", "d.speak()", "test.Main.Out.Dog.speak"));
@@ -583,6 +584,9 @@ TEST(ktlsp_nested_class_names) {
     ASSERT_TRUE(ktlsp_call_reaches(nested, "Out.receiver", "d.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(nested, "fun dotted", "d.speak()", "test.Main.Out.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(nested, "fun built", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun built", "Out.Dog()", "test.Main.Out.Dog"));
+    ASSERT_TRUE(
+        ktlsp_call_reaches(nested, "fun direct", "Out.Dog().speak()", "test.Main.Out.Dog.speak"));
     const char *imported = "package app\n"
                            "import other.Pet\n"
                            "class Pet { fun speak() {} }\n"
@@ -2602,7 +2606,7 @@ TEST(ktlsp_names_and_imports_regression) {
         const char *expected;
     } classes[] = {
         {NULL, NULL}, {"", NULL}, {"outside.Type", "outside.Type"},
-        {"PackageFirst", "demo.use.PackageFirst"}, {"BareFirst", "BareFirst"},
+        {"PackageFirst", "external.PackageFirst"}, {"BareFirst", "external.BareFirst"},
         {"Alias", "external.Network"}, {"Leaf", "external.Leaf"},
         {"Dup", "external.First"}, {"WildcardType", "wildcard.WildcardType"},
         {"String", "kotlin.String"}, {"Across", "external.Across"},
@@ -5449,7 +5453,7 @@ TEST(ktlsp_class_registration_occurrences) {
         {"demo.Outer.Nested.label", "label", "demo.Outer.Nested", {NULL}, "demo.String"},
         {"demo.Outer.Alone.label", "label", "demo.Outer.Alone", {NULL}, "demo.String"},
         {"demo.Outer.Tools.build", "build", "demo.Outer.Tools", {NULL}, "demo.Outer"},
-        {"demo.inspect", "inspect", NULL, {"Outer.Nested", "remote.Remote", NULL}, NULL},
+        {"demo.inspect", "inspect", NULL, {"demo.Outer.Nested", "remote.Remote", NULL}, NULL},
         {"demo.nestedTarget",
          "nestedTarget",
          NULL,
@@ -5470,6 +5474,8 @@ TEST(ktlsp_class_registration_occurrences) {
          0.95f, 506, 514, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.label", "lsp_kt_method",
          0.90f, 506, 522, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method",
          0.90f, 711, 724, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static",
@@ -5487,6 +5493,8 @@ TEST(ktlsp_class_registration_occurrences) {
         {"demo.inspect", "demo.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "remote.Remote.label", "lsp_kt_method", 0.90f, 596, 610,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
