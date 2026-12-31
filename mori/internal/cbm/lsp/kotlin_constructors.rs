@@ -239,12 +239,14 @@ fn is_final(name: &[u8]) -> bool {
     )
 }
 
-/// Whether the type of the name `it` is certain. In a lambda of `forEach` or of a function
-/// that Mori does not know, the resolver only has the type of something near it.
-unsafe fn is_certain_it(
+/// The value that the name `it` means here. In the lambda of `text.let { .. }` that is
+/// `text`. None in a lambda of `forEach` or of a function that Mori does not know: there the
+/// resolver only has the type of something near it. Outside a lambda without parameters, `it`
+/// is a name like any other.
+unsafe fn meant_by_it<'tree>(
     ctx: *mut KotlinContext,
-    value: BorrowedNode<'_>,
-) -> bool {
+    value: BorrowedNode<'tree>,
+) -> Option<BorrowedNode<'tree>> {
     let mut node = value;
     while let Some(parent) = node.parent() {
         node = parent;
@@ -259,22 +261,19 @@ unsafe fn is_certain_it(
                 break;
             }
         }
-        return child_kind(node, c"navigation_expression").is_some_and(
-            |callee| {
-                // SAFETY: The callee belongs to the tree of the context.
-                unsafe {
-                    let member =
-                        cbm_kotlin_navigation_member_text(ctx, callee.as_raw());
-                    !member.is_null()
-                        && matches!(
-                            CStr::from_ptr(member).to_bytes(),
-                            b"let" | b"also" | b"takeIf" | b"takeUnless"
-                        )
-                }
-            },
-        );
+        let callee = child_kind(node, c"navigation_expression")?;
+        // SAFETY: The callee belongs to the tree of the context.
+        let passes_receiver = unsafe {
+            let member = cbm_kotlin_navigation_member_text(ctx, callee.as_raw());
+            !member.is_null()
+                && matches!(
+                    CStr::from_ptr(member).to_bytes(),
+                    b"let" | b"also" | b"takeIf" | b"takeUnless"
+                )
+        };
+        return callee.named_children().next().filter(|_| passes_receiver);
     }
-    true
+    Some(value)
 }
 
 /// The value of each argument between the parentheses.
@@ -310,6 +309,18 @@ unsafe fn is_certain(
         |node: BorrowedNode<'_>| node.kind().to_bytes().ends_with(b"_literal");
     if is_literal(value) || matches!(text(value), Some(b"true" | b"false")) {
         return true;
+    }
+    if !value.kind().to_bytes().ends_with(b"identifier") {
+        return false;
+    }
+    if text(value) == Some(b"it") {
+        // SAFETY: The value belongs to the tree of the context.
+        match unsafe { meant_by_it(ctx, value) } {
+            Some(meant) if meant.same_as(value) => {}
+            // SAFETY: As above.
+            Some(meant) => return unsafe { is_certain(ctx, meant, class) },
+            None => return false,
+        }
     }
     let names = |node: BorrowedNode<'_>| {
         child_kind(node, c"simple_identifier").and_then(text) == text(value)
@@ -854,7 +865,7 @@ impl KnownArguments {
                 let name = cbm_kotlin_type_node_text(ctx, value.as_raw());
                 name.is_null()
                     || CStr::from_ptr(name) != c"it"
-                    || is_certain_it(ctx, value)
+                    || meant_by_it(ctx, value).is_some()
             });
             cbm_kotlin_redirect_calls(ctx, calls);
             let likely = arguments.clone();

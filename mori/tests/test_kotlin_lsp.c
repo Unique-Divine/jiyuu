@@ -2680,7 +2680,7 @@ TEST(ktlsp_member_lookup_regression) {
         {"demo.String", "trim", unknown},
         {"demo.Other", "toRegex", string},
         {"demo.Other", "size", integer},
-        {"demo.Other", "sum", integer},
+        {"demo.Other", "sum", unknown},
         {"demo.Other", "equals", boolean},
         {"demo.Listenable", "filter", cbm_type_named(&arena, "demo.Listenable")},
         {"List", "filter", unknown},

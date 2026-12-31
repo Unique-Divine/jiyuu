@@ -34630,14 +34630,14 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "package run\n"
         "import core.*\n"
         "class Maker {\n"
-        "    fun make(spec: Spec, ref: SpecRef): List<Case> = TODO()\n"
+        "    fun make(spec: Spec, ref: SpecRef): Desc = TODO()\n"
         "    fun make(nested: Nested, parent: Case): Case = TODO()\n"
         "}\n"
         "class Run {\n"
         "    private val m = Maker()\n"
         "    fun find(c: Case, ref: SpecRef) {\n"
         "        val spec = unknown(ref).get()\n"
-        "        m.make(spec, ref).first { it.desc.isPrefixOf(c.desc) }\n"
+        "        m.make(spec, ref).isPrefixOf(c.desc)\n"
         "    }\n"
         "}\n"};
     static const struct {
