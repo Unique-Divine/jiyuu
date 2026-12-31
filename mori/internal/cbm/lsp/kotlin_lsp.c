@@ -608,6 +608,14 @@ bool cbm_kotlin_function_takes(const CBMRegisteredFunc *row, int arguments) {
            (arguments >= row->min_args && (row->max_args < 0 || arguments <= row->max_args));
 }
 
+/* Whether a class of the project has a method with the name of this extension that takes
+ * this many arguments. A negative count is an unknown one. */
+bool cbm_kotlin_member_takes(const CBMRegisteredFunc *row, int arguments);
+bool cbm_kotlin_member_takes(const CBMRegisteredFunc *row, int arguments) {
+    uint32_t counts = arguments < 0 ? UINT32_MAX : UINT32_C(1) << (arguments < 31 ? arguments : 31);
+    return (row->member_args & counts) != 0;
+}
+
 bool cbm_kotlin_knows_arguments(const CBMRegisteredFunc *row);
 bool cbm_kotlin_knows_arguments(const CBMRegisteredFunc *row) {
     return (row->flags & CBM_FUNC_FLAG_KOTLIN_ARGS) != 0;
@@ -1361,6 +1369,7 @@ typedef struct {
     const char *lambda_it;
     const char *primary;
     const char *parameter_names;
+    uint32_t member_args;
     bool is_private;
 } KotlinCrossDefinition;
 
@@ -1395,6 +1404,7 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
         .max_args = d->lang == CBM_LANG_KOTLIN ? d->max_args : -1,
         .primary = d->lang == CBM_LANG_KOTLIN ? d->field_defs : NULL,
         .parameter_names = d->parameter_names,
+        .member_args = d->member_args,
         .lambda_receiver = d->lambda_receiver,
         .lambda_it = d->lambda_it,
         .is_private = d->is_private,
@@ -1447,6 +1457,7 @@ void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition
                               .flags = CBM_FUNC_FLAG_KOTLIN_ARGS,
                               .extension_of = def->extension_of,
                               .is_nested = def->nested,
+                              .member_args = def->member_args,
                               .decorator_qns = kt_cross_lambda(reg->arena, def)};
     cbm_registry_add_func(reg, func);
 }
