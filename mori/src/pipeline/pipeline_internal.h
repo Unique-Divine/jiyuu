@@ -2676,6 +2676,22 @@ typedef struct {
 int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
                              const cbm_final_manifest_gate_ops_t *ops);
 
+/* One dump of a finished full build. A status of 0 lets the next step run. */
+typedef struct cbm_generation_dump cbm_generation_dump_t;
+typedef struct {
+    int (*prepare)(cbm_generation_dump_t *);
+    int (*manifest)(cbm_generation_dump_t *);
+    void (*coverage)(cbm_generation_dump_t *);
+    void (*count)(cbm_generation_dump_t *);
+    int (*publish)(cbm_generation_dump_t *);
+    void (*report)(cbm_generation_dump_t *);
+    void (*report_capped)(cbm_generation_dump_t *);
+    void (*release)(cbm_generation_dump_t *);
+} cbm_generation_dump_ops_t;
+
+int cbm_rust_generation_dump(cbm_generation_dump_t *dump, const cbm_generation_dump_ops_t *ops,
+                             int ignored_stored, int ignored_total);
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef int (*cbm_closure_variant_test_query_fn)(void *, const char *const *, int,
                                                  const char *const **, int *);
@@ -2803,6 +2819,9 @@ void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_
 void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_hook_fn hook,
                                                             void *userdata);
 /* The C routing code that src/pipeline/existing_generation.rs replaces. */
+int cbm_pipeline_test_generation_dump_c(cbm_generation_dump_t *dump,
+                                        const cbm_generation_dump_ops_t *ops, int ignored_stored,
+                                        int ignored_total);
 bool cbm_pipeline_test_live_generation_current_c(cbm_live_generation_t *live,
                                                  const cbm_live_generation_ops_t *ops);
 bool cbm_pipeline_test_staged_generation_open_c(cbm_staged_generation_t *stage,

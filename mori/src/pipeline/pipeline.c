@@ -4668,17 +4668,21 @@ static void final_manifest_release(cbm_final_manifest_gate_t *run) {
     final_manifest_observe(run, 'R');
 }
 
-/* Dump graph to SQLite and persist file hashes for incremental indexing. */
-static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *baseline_manifest,
-                                   int baseline_count, struct timespec *t) {
-    cbm_clock_gettime(CLOCK_MONOTONIC, t);
-    char *db_path = resolve_db_path(p);
-    if (!db_path) {
-        return CBM_NOT_FOUND;
-    }
-    char *db_dir = strdup(db_path);
+/* One dump of a finished full build. Rust orders its steps. */
+struct cbm_generation_dump {
+    cbm_pipeline_t *pipeline;
+    struct timespec started;
+    char *db_path;
+    cbm_final_manifest_gate_t gate;
+    bool manifest_accepted; /* the gate frees a manifest that it refuses */
+    cbm_coverage_row_t *coverage;
+    cbm_pipeline_generation_t generation;
+};
+
+static int generation_dump_prepare(cbm_generation_dump_t *dump) {
+    dump->db_path = resolve_db_path(dump->pipeline);
+    char *db_dir = dump->db_path ? strdup(dump->db_path) : NULL;
     if (!db_dir) {
-        free(db_path);
         return CBM_NOT_FOUND;
     }
     char *last_slash = strrchr(db_dir, '/');
@@ -4692,7 +4696,11 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         *last_slash = '\0';
         cbm_mkdir_p_ex(db_dir, CBM_DIR_PERMS, CBM_MKDIR_FOLLOW_OWNED);
     }
+    free(db_dir);
+    return 0;
+}
 
+static int generation_dump_manifest(cbm_generation_dump_t *dump) {
     static const cbm_final_manifest_gate_ops_t manifest_ops = {
         .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
         .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
@@ -4706,24 +4714,17 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         .report_mismatch = final_manifest_report_mismatch,
         .release = final_manifest_release,
     };
-    cbm_final_manifest_gate_t gate = {
-        .pipeline = p,
-        .baseline = baseline_manifest,
-        .baseline_count = baseline_count,
-    };
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    gate.test = final_manifest_next_observer;
+    dump->gate.test = final_manifest_next_observer;
     final_manifest_next_observer = (final_manifest_observer_t){0};
 #endif
-    int gate_rc = mori_final_manifest_gate(&gate, p->frozen != NULL, &manifest_ops);
-    if (gate_rc != 0) {
-        free(db_dir);
-        free(db_path);
-        return gate_rc;
-    }
-    cbm_file_hash_t *manifest = gate.manifest;
-    int manifest_count = gate.manifest_count;
+    int rc = mori_final_manifest_gate(&dump->gate, dump->pipeline->frozen != NULL, &manifest_ops);
+    dump->manifest_accepted = rc == 0;
+    return rc;
+}
 
+static void generation_dump_coverage(cbm_generation_dump_t *dump) {
+    cbm_pipeline_t *p = dump->pipeline;
     cbm_full_coverage_input_t coverage_input = {
         .unresolved = p->unresolved_rows,
         .unresolved_count = p->unresolved_count,
@@ -4737,19 +4738,19 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
     };
     size_t capacity = 0;
     bool valid = full_coverage_capacity(&coverage_input, &capacity);
-    cbm_coverage_row_t *cov = valid && capacity > 0 ? malloc(capacity * sizeof(*cov)) : NULL;
-    bool available = valid && (capacity == 0 || cov != NULL);
+    dump->coverage = valid && capacity > 0 ? malloc(capacity * sizeof(*dump->coverage)) : NULL;
+    bool available = valid && (capacity == 0 || dump->coverage != NULL);
     coverage_input.capture_failed = p->unresolved_capture_failed;
     cbm_full_coverage_result_t coverage;
-    full_coverage_build_rust(&coverage_input, cov, capacity, available, &coverage);
-    cbm_pipeline_generation_t generation = {
+    full_coverage_build_rust(&coverage_input, dump->coverage, capacity, available, &coverage);
+    dump->generation = (cbm_pipeline_generation_t){
         .gbuf = p->gbuf,
-        .final_db_path = db_path,
+        .final_db_path = dump->db_path,
         .project = p->project_name,
         .cancelled = p->cancelled,
-        .manifest = manifest,
-        .manifest_count = manifest_count,
-        .coverage = cov,
+        .manifest = dump->gate.manifest,
+        .manifest_count = dump->gate.manifest_count,
+        .coverage = dump->coverage,
         .coverage_count = coverage.count,
         .coverage_meta =
             {
@@ -4771,40 +4772,97 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         .doc_candidates = p->doc_candidates,
         .doc_candidate_count = p->doc_candidate_count,
     };
+}
 
-    free(db_dir);
-    /* Capture committed counts BEFORE the dump. cbm_gbuf_dump_to_sqlite calls
-     * release_gbuf_indexes(), which frees node_by_qn (graph_buffer.c), after
-     * which cbm_gbuf_node_count() returns 0. Reading these post-dump left
-     * committed_nodes at 0, so the #334 plausibility gate never fired. */
-    final_manifest_observe(&gate, 'D');
+/* cbm_gbuf_dump_to_sqlite frees node_by_qn, after which cbm_gbuf_node_count()
+ * returns 0 and the #334 plausibility gate would never fire. */
+static void generation_dump_count(cbm_generation_dump_t *dump) {
+    cbm_pipeline_t *p = dump->pipeline;
+    final_manifest_observe(&dump->gate, 'D');
     if (p->before_dump_hook) {
         p->before_dump_hook(p->gbuf, p->before_dump_hook_ctx);
     }
     p->committed_nodes = cbm_gbuf_node_count(p->gbuf);
     p->committed_edges = cbm_gbuf_edge_count(p->gbuf);
-    final_manifest_observe(&gate, 'W');
-    int rc = publish_generation_impl(&generation, p->frozen ? p : NULL);
-    free(cov);
-    cbm_pipeline_free_semantic_manifest(manifest, manifest_count);
+}
+
+static int generation_dump_publish(cbm_generation_dump_t *dump) {
+    final_manifest_observe(&dump->gate, 'W');
+    return publish_generation_impl(&dump->generation,
+                                   dump->pipeline->frozen ? dump->pipeline : NULL);
+}
+
+static void generation_dump_report(cbm_generation_dump_t *dump) {
+    cbm_log_info("pass.timing", "pass", "dump_and_persist", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(dump->started)), "files",
+                 itoa_buf(dump->gate.manifest_count));
+    pipeline_phase_mark("dump_and_persist");
+}
+
+static void generation_dump_report_capped(cbm_generation_dump_t *dump) {
+    cbm_log_warn("index.ignored_capped", "stored", itoa_buf(dump->pipeline->ignored_count), "total",
+                 itoa_buf(dump->pipeline->ignored_total));
+}
+
+static void generation_dump_release(cbm_generation_dump_t *dump) {
+    free(dump->coverage);
+    if (dump->manifest_accepted) {
+        cbm_pipeline_free_semantic_manifest(dump->gate.manifest, dump->gate.manifest_count);
+    }
+    free(dump->db_path);
+}
+
+/* Dump graph to SQLite and persist file hashes for incremental indexing. */
+static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *baseline_manifest,
+                                   int baseline_count) {
+    static const cbm_generation_dump_ops_t ops = {
+        .prepare = generation_dump_prepare,
+        .manifest = generation_dump_manifest,
+        .coverage = generation_dump_coverage,
+        .count = generation_dump_count,
+        .publish = generation_dump_publish,
+        .report = generation_dump_report,
+        .report_capped = generation_dump_report_capped,
+        .release = generation_dump_release,
+    };
+    cbm_generation_dump_t dump = {
+        .pipeline = p,
+        .gate = {.pipeline = p, .baseline = baseline_manifest, .baseline_count = baseline_count},
+    };
+    cbm_clock_gettime(CLOCK_MONOTONIC, &dump.started);
+    return cbm_rust_generation_dump(&dump, &ops, p->ignored_count, p->ignored_total);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The order that src/pipeline/generation_dump.rs replaces. */
+int cbm_pipeline_test_generation_dump_c(cbm_generation_dump_t *dump,
+                                        const cbm_generation_dump_ops_t *ops, int ignored_stored,
+                                        int ignored_total) {
+    int rc = ops->prepare(dump);
     if (rc != 0) {
-        /* db_path is this function's strdup (resolve_db_path); every return
-         * must release it. LSan on the Linux leg caught exactly this pair of
-         * exits leaking. */
-        free(db_path);
+        ops->release(dump);
         return rc;
     }
-    cbm_log_info("pass.timing", "pass", "dump_and_persist", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(*t)), "files", itoa_buf(manifest_count));
-    pipeline_phase_mark("dump_and_persist");
-    if (p->ignored_total > p->ignored_count) {
-        cbm_log_warn("index.ignored_capped", "stored", itoa_buf(p->ignored_count), "total",
-                     itoa_buf(p->ignored_total));
+    rc = ops->manifest(dump);
+    if (rc != 0) {
+        ops->release(dump);
+        return rc;
     }
-
-    free(db_path);
+    ops->coverage(dump);
+    ops->count(dump);
+    rc = ops->publish(dump);
+    if (rc != 0) {
+        ops->release(dump);
+        return rc;
+    }
+    ops->report(dump);
+    if (ignored_total > ignored_stored) {
+        ops->report_capped(dump);
+    }
+    ops->release(dump);
     return 0;
 }
+#endif
 
 int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result) {
     return mori_pipeline_githistory_apply(ctx->gbuf, ctx->project_name, result);
@@ -5101,9 +5159,8 @@ static void full_inject_predump_cancel(cbm_full_build_t *run) {
 }
 
 static int full_stage_write(cbm_full_build_t *run) {
-    struct timespec t;
     CBM_PROF_START(t_dump);
-    int rc = dump_and_persist_hashes(run->pipeline, run->baseline, run->baseline_count, &t);
+    int rc = dump_and_persist_hashes(run->pipeline, run->baseline, run->baseline_count);
     CBM_PROF_END("pipeline", "4_dump_and_persist", t_dump);
     return rc;
 }

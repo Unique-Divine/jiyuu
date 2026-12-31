@@ -14866,6 +14866,58 @@ static void route_staged_full(cbm_staged_generation_t *run, const char *reason, 
     (void)route_answer(&run->trace, warn ? "warn" : "info", 0);
 }
 
+struct cbm_generation_dump {
+    char calls[16];
+    char fails;
+};
+
+static int dump_trace_step(cbm_generation_dump_t *dump, char step) {
+    dump->calls[strlen(dump->calls)] = step;
+    return dump->fails == step ? step : 0;
+}
+
+#define DUMP_STATUS(name, step)                                 \
+    static int dump_trace_##name(cbm_generation_dump_t *dump) { \
+        return dump_trace_step(dump, step);                     \
+    }
+#define DUMP_ACTION(name, step)                                  \
+    static void dump_trace_##name(cbm_generation_dump_t *dump) { \
+        (void)dump_trace_step(dump, step);                       \
+    }
+DUMP_STATUS(prepare, 'p')
+DUMP_STATUS(manifest, 'm')
+DUMP_ACTION(coverage, 'c')
+DUMP_ACTION(count, 'n')
+DUMP_STATUS(publish, 'w')
+DUMP_ACTION(report, 'r')
+DUMP_ACTION(report_capped, 'i')
+DUMP_ACTION(release, 'f')
+
+TEST(pipeline_generation_dump_order_matches_c) {
+    static const cbm_generation_dump_ops_t ops = {
+        .prepare = dump_trace_prepare,
+        .manifest = dump_trace_manifest,
+        .coverage = dump_trace_coverage,
+        .count = dump_trace_count,
+        .publish = dump_trace_publish,
+        .report = dump_trace_report,
+        .report_capped = dump_trace_report_capped,
+        .release = dump_trace_release,
+    };
+    static const char fails[] = {0, 'p', 'm', 'w'};
+    for (size_t i = 0; i < sizeof(fails); i++) {
+        for (int total = 1; total <= 3; total++) {
+            cbm_generation_dump_t rust = {.fails = fails[i]};
+            cbm_generation_dump_t c = rust;
+            int rc = cbm_rust_generation_dump(&rust, &ops, 2, total);
+            ASSERT_EQ(rc, fails[i]);
+            ASSERT_EQ(rc, cbm_pipeline_test_generation_dump_c(&c, &ops, 2, total));
+            ASSERT_STR_EQ(rust.calls, c.calls);
+        }
+    }
+    PASS();
+}
+
 TEST(pipeline_live_generation_check_matches_c) {
     static const cbm_live_generation_ops_t ops = {
         .current_format = CBM_INDEX_FORMAT_VERSION,
@@ -42444,6 +42496,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_generation_dump_order_matches_c);
     RUN_TEST(pipeline_live_generation_check_matches_c);
     RUN_TEST(pipeline_staged_generation_open_matches_c);
     RUN_TEST(pipeline_stage_fts_steps_match_c);
