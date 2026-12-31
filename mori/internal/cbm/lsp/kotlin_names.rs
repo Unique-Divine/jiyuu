@@ -7,7 +7,8 @@ use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_get};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_strdup, cbm_arena_strndup,
-    cbm_registry_lookup_func, cbm_registry_lookup_type,
+    cbm_registry_lookup_func, cbm_registry_lookup_method,
+    cbm_registry_lookup_method_by_args, cbm_registry_lookup_type,
 };
 
 const UNKNOWN: c_int = 0;
@@ -163,8 +164,57 @@ impl NameContext {
         None
     }
 
-    /// The graph name of an imported member of an object: `a.K.check` is
-    /// `a.check` there.
+    /// The method `check` of the object `K` for `import a.K.check`. Without
+    /// one that takes this many arguments, the name means something else.
+    unsafe fn imported_method(
+        &self,
+        ctx: *mut KotlinContext,
+        name: &CStr,
+        arguments: Option<c_int>,
+    ) -> Option<*const c_char> {
+        // SAFETY: The import rows and the registry live as long as the context.
+        unsafe {
+            let mut row = kt_import_first(ctx, name.as_ptr());
+            while row >= 0 {
+                let target = *self.targets.add(row as usize);
+                if matches!(*self.kinds.add(row as usize), FUNCTION | UNKNOWN)
+                    && !target.is_null()
+                    && let path = CStr::from_ptr(target).to_bytes()
+                    && let Some(dot) = path.iter().rposition(|&b| b == b'.')
+                {
+                    let object = cbm_arena_strndup(self.arena, target, dot);
+                    let method = target.add(dot + 1);
+                    let first = cbm_registry_lookup_method(
+                        self.registry,
+                        object,
+                        method,
+                    );
+                    let overload = cbm_registry_lookup_method_by_args(
+                        self.registry,
+                        object,
+                        method,
+                        arguments.unwrap_or(-1),
+                    );
+                    let found = [first, overload].into_iter().find(|&row| {
+                        !row.is_null()
+                            && arguments.is_none_or(|count| {
+                                cbm_kotlin_function_takes(row, count)
+                            })
+                    });
+                    if let Some(function) = found {
+                        return Some(
+                            cbm_kotlin_function_name(function).qualified,
+                        );
+                    }
+                }
+                row = kt_import_next(ctx, name.as_ptr(), row);
+            }
+        }
+        None
+    }
+
+    /// The graph name of a member of an object that parsed as an expression:
+    /// `a.K.check` is `a.check` there.
     unsafe fn member_qn(&self, target: *const c_char) -> Option<*const c_char> {
         // SAFETY: The import target is a C string and the registry is live.
         unsafe {
@@ -453,7 +503,10 @@ pub(crate) unsafe fn resolve_function(
         if name.to_bytes().contains(&b'.') {
             return cbm_arena_strdup(scope.arena, name.as_ptr());
         }
-        if let Some(imported) = scope.imported_name(ctx, name, Kind::Function) {
+        if let Some(imported) = scope
+            .imported_name(ctx, name, Kind::Function)
+            .or_else(|| scope.imported_method(ctx, name, arguments))
+        {
             return imported;
         }
         // A function of the package that does not fit yields to the library.
@@ -515,8 +568,9 @@ fn library_takes(name: &CStr, arguments: Option<c_int>) -> bool {
 
 /// How sure it is that a bare name means this function. If the library has a
 /// function that takes as many arguments, only their types can decide, and
-/// nothing compares those. An import of the name settles it. So does the pass
-/// over one file, which knows only functions that the file itself declares.
+/// nothing compares those. An import of the name does not settle it: if no
+/// imported function fits, Kotlin takes the library's. The pass over one file
+/// is sure, since it knows only functions that the file itself declares.
 ///
 /// # Safety
 ///
@@ -535,7 +589,6 @@ pub(crate) unsafe fn function_confidence(
             || library.is_null()
             || CStr::from_ptr(library) == CStr::from_ptr(function)
             || !library_takes(name, arguments)
-            || scope.imported_name(ctx, name, Kind::Function).is_some()
         {
             0.95
         } else {

@@ -31496,7 +31496,8 @@ TEST(pipeline_kotlin_default_package) {
         "object Gate {\n"
         "    fun check(ok: Boolean) {}\n"
         "}\n",
-        "import gate.Gate.check\nfun passed() { check(true) }\n"};
+        "import gate.Gate.check\nfun passed() { check(true) }\n"
+        "fun crowded() { check(true, 2, 3) }\n"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -31541,7 +31542,11 @@ TEST(pipeline_kotlin_default_package) {
         ASSERT_FALSE(cross_file_call_exists(s, project, "listed", "listOf"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "demanded", "requireNotNull"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "mapped", "mapOf"));
-        ASSERT_TRUE(cross_file_call_exists(s, project, "passed", "check"));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "passed", "check",
+                                                 "\"strategy\":\"lsp_kt_top_level\""));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "passed", "check",
+                                                 "\"confidence\":0.75"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "crowded", "check"));
         /* An explicit import comes before the default package. */
         ASSERT_FALSE(cross_file_call_exists(s, project, "imported", "maxOf"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));
