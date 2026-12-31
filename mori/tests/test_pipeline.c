@@ -16186,6 +16186,127 @@ TEST(pipeline_file_structure_matches_c) {
     PASS();
 }
 
+TEST(pipeline_infra_routes_match_c) {
+    static const char *const files[] = {"push.yaml",
+                                        "a/b.yml",
+                                        "main.tf",
+                                        "x.hcl",
+                                        "app.toml",
+                                        "x.yaml.tpl",
+                                        "main.go",
+                                        ".github/w/ci.yml",
+                                        "a/.gitlab/x.yml",
+                                        ".circleci/c.yml",
+                                        ".travis.yml",
+                                        "sub/codecov.yml",
+                                        "my.travis.yml",
+                                        "prod.tfvars",
+                                        "a.tfvars.json",
+                                        ".env",
+                                        "deploy/prod.env",
+                                        ".env.yaml",
+                                        ".env.d/x.yaml",
+                                        "env.yaml",
+                                        ".golangci.yaml",
+                                        "appveyor.yml",
+                                        "a.yaml/run.txt",
+                                        ".gitlab-ci.yml",
+                                        ".golangci.yml",
+                                        ".pre-commit-config.yaml",
+                                        ".pre-commit-hooks.yaml",
+                                        "azure-pipelines.yml",
+                                        "bitbucket-pipelines.yml",
+                                        ".readthedocs.yaml",
+                                        ".readthedocs.yml",
+                                        ".codecov.yml",
+                                        ".goreleaser.yaml",
+                                        ".goreleaser.yml",
+                                        "gone/missing.yaml"};
+    static const char *const texts[] = {"push_endpoint: https://shop.example/pay\n",
+                                        "PostURL = \"https://shop.example\"\n",
+                                        "url: https://shop.example/webhook-docs\n",
+                                        "url: https://shop.example\n",
+                                        "call-back: shop.example\n",
+                                        "Call_Back: x\nurl: :://x\n",
+                                        "wewebhook ::/ :/ \n",
+                                        "",
+                                        "pushend https://"};
+    static const char *const urls[] = {"https://shop.example/pay",
+                                       "https://me:pw@shop.example/pay?t=1#x",
+                                       "https://a@b@shop.example#x@y",
+                                       "https://shop.example?to=a@b",
+                                       "https://shop.example/a@b?c#d",
+                                       "shop.example/pay",
+                                       "://",
+                                       "",
+                                       "a://b://c/d",
+                                       "a://u@b://c/d",
+                                       "curl https://shop.example || exit 1",
+                                       "https://shop.example/AKIAIOSFODNN7EXAMPLE",
+                                       "http://h\xc3\xa9.example/\xff"};
+    static const char *const keys[] = {NULL,
+                                       "",
+                                       ".",
+                                       "webhook",
+                                       "spec.push_endpoint",
+                                       "a.Callback-URL",
+                                       "a.webhook_url",
+                                       "webhook.url",
+                                       "url",
+                                       "data.webhook",
+                                       "data",
+                                       "dataset.webhook",
+                                       "stringData.webhook",
+                                       "binaryData.a.webhook",
+                                       "metadata.data.POST_URL",
+                                       "_web-hook_",
+                                       "webhooks",
+                                       "a.webhook."};
+    enum {
+        FILES = sizeof(files) / sizeof(files[0]),
+        TEXTS = sizeof(texts) / sizeof(texts[0]),
+        URLS = sizeof(urls) / sizeof(urls[0]),
+        KEYS = sizeof(keys) / sizeof(keys[0]),
+    };
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s", th_mktempdir("cbm-infra-routes"));
+    int yes[4] = {0};
+    int no[4] = {0};
+    for (int f = 0; f < FILES; f++) {
+        for (int t = 0; t < TEXTS; t++) {
+            if (strncmp(files[f], "gone/", 5) != 0) {
+                ASSERT_EQ(th_write_file(TH_PATH(repo, files[f]), texts[t]), 0);
+            }
+            /* The rules for a file and for a URL do not depend on each other. */
+            int from = t * URLS * KEYS / TEXTS;
+            int to = (t + 1) * URLS * KEYS / TEXTS;
+            for (int i = f ? to - 1 : from; i < to; i++) {
+                for (size_t size = 8; size <= CBM_SZ_128; size += CBM_SZ_128 - 8) {
+                    char route[2][CBM_SZ_128];
+                    unsigned rules[2];
+                    for (int rust = 0; rust < 2; rust++) {
+                        rules[rust] =
+                            cbm_pipeline_test_infra_rules(rust, repo, files[f], urls[i / KEYS],
+                                                          keys[i % KEYS], route[rust], size);
+                    }
+                    ASSERT_EQ(rules[0], rules[1]);
+                    ASSERT_STR_EQ(route[0], route[1]);
+                    for (int bit = 0; bit < 4; bit++) {
+                        (rules[0] >> bit & 1U ? yes : no)[bit]++;
+                    }
+                }
+            }
+        }
+    }
+    th_rmtree(repo);
+    /* Every rule said yes and no. */
+    for (int bit = 0; bit < 4; bit++) {
+        ASSERT_GT(yes[bit], 0);
+        ASSERT_GT(no[bit], 0);
+    }
+    PASS();
+}
+
 /* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
@@ -16215,25 +16336,47 @@ TEST(pipeline_edge_writers_match_c) {
     static const char *const broken[] = {"", "DROP TABLE edges;",
                                          "UPDATE nodes SET properties = '{\"variants\":[1]}';"};
     static const char *const names[] = {
-        "type.go",    "method.go", "face.go",  "shape.rs", "show.rs",   "impl.rs",
-        "first.c",    "second.c",  "first.h",  "first.md", "routes.py", "handler.py",
-        "source.cpp", "class.cpp", "other.rs", "plain.py", "caller.py"};
+        "type.go",  "method.go", "face.go",   "shape.rs",  "show.rs",    "impl.rs",    "first.c",
+        "second.c", "first.h",   "first.md",  "routes.py", "handler.py", "source.cpp", "class.cpp",
+        "other.rs", "plain.py",  "caller.py", "path.rs",   "name.rs",    "far.rs"};
     enum { FILES = sizeof(names) / sizeof(names[0]) };
     cbm_file_info_t files[FILES] = {0};
     for (int i = 0; i < FILES; i++) {
         files[i].rel_path = (char *)names[i];
     }
     cbm_lsp_surface_row_t surfaces[] = {
-        {.rel_path = "impl.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "impl.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}],"
+                      "\"dl\":\"rs1\\nU\\t0\\t-\\tb\\tS\\tcrate::shape::S\\n"
+                      "I\\t0\\t0\\t0\\tS\\tShow\\n\"}"},
         {.rel_path = "other.rs", .defs_json = "{\"lsp\":[{\"t\":\"shop.S\"}]}"},
-        {.rel_path = "gone.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "gone.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}],"
+                      "\"dl\":\"rs1\\nU\\t0\\t-\\tb\\tS\\tcrate::shape::S\\n"
+                      "I\\t0\\t0\\t0\\tS\\tShow\\n\"}"},
         {.rel_path = "plain.py", .defs_json = NULL},
+        /* These name S by its path and by another name, and `far.rs` another S. */
+        {.rel_path = "lib.rs", .defs_json = "{\"lsp\":[],\"dl\":\"rs1\\n\"}"},
+        {.rel_path = "shape.rs",
+         .defs_json = "{\"lsp\":[],\"dl\":\"rs1\\nT\\t0\\t0\\t0\\tp\\tS\\tS\\tS=\\t-\\n\"}"},
+        {.rel_path = "path.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.path.crate::shape::S\"}],"
+                      "\"dl\":\"rs1\\nI\\t0\\t0\\t0\\tcrate::shape::S\\tShow\\n\"}"},
+        {.rel_path = "name.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.name.Form\"}],"
+                      "\"dl\":\"rs1\\nU\\t0\\t-\\tb\\tForm\\tcrate::shape::S\\n"
+                      "I\\t0\\t0\\t0\\tForm\\tShow\\n\"}"},
+        {.rel_path = "far.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.far.dep::S\"}],"
+                      "\"dl\":\"rs1\\nI\\t0\\t0\\t0\\tdep::S\\tShow\\n\"}"},
     };
     enum { SURFACES = sizeof(surfaces) / sizeof(surfaces[0]) };
     static const char *const dependents[] = {NULL, "shape.rs", "gone.py"};
     int found = 0;
     int refused = 0;
     int implementors = 0;
+    int by_path = 0;
+    int by_name = 0;
     for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
         cbm_store_t *store = cbm_store_open_memory();
         ASSERT_NOT_NULL(store);
@@ -16254,6 +16397,9 @@ TEST(pipeline_edge_writers_match_c) {
                 refused += reason[0] != NULL;
                 found += !dependents[d] && out[0][0];
                 implementors += strstr(out[0], "impl.rs\n") != NULL;
+                by_path += strstr(out[0], "path.rs\n") != NULL;
+                by_name += strstr(out[0], "name.rs\n") != NULL;
+                ASSERT_TRUE(strstr(out[0], "far.rs\n") == NULL);
             }
         }
         cbm_store_close(store);
@@ -16261,6 +16407,8 @@ TEST(pipeline_edge_writers_match_c) {
     /* Each kind of writer came up: types, impls, variants, routes and names. */
     ASSERT_GT(found, 8);
     ASSERT_GT(implementors, 0);
+    ASSERT_GT(by_path, 0);
+    ASSERT_GT(by_name, 0);
     ASSERT_GT(refused, 0);
     PASS();
 }
@@ -44350,6 +44498,13 @@ TEST(pipeline_new_files_repair) {
         {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n"
                          "    return pick.chosen()\n"},
         {"rs/src/io.rs", "pub trait Io {\n    fn apply(&self);\n}\n"},
+        /* Two types of one name, and impls that name them by path or another name. */
+        {"rs/src/card_a.rs", "pub struct Card;\n"},
+        {"rs/src/card_b.rs", "pub struct Card;\n"},
+        {"rs/src/card_path.rs", "use crate::card_b;\nuse crate::io::Io;\n\n"
+                                "impl Io for card_b::Card {\n    fn apply(&self) {}\n}\n"},
+        {"rs/src/card_name.rs", "use crate::card_a::Card as First;\nuse crate::io::Io;\n\n"
+                                "impl Io for First {\n    fn apply(&self) {}\n}\n"},
         {"rs/src/fake_test.rs", "use crate::io::Io;\n\nstruct Fake;\n\n"
                                 "impl Io for Fake {\n    fn apply(&self) {}\n}\n\n"
                                 "#[test]\nfn uses_options() {\n    for options in [1, 2] {\n"
@@ -44446,6 +44601,14 @@ TEST(pipeline_new_files_repair) {
          {{"py/pick/a_first.py", "class Beta:\n    def chosen(self):\n        return 3\n"},
           {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n    # More.\n"
                            "    return len(str(pick.chosen()))\n"}},
+         NULL,
+         REPAIR},
+        {"edited type whose impl names it by path",
+         {{"rs/src/card_b.rs", "// Edited.\npub struct Card;\n"}},
+         NULL,
+         REPAIR},
+        {"edited type whose impl has another name for it",
+         {{"rs/src/card_a.rs", "// Edited.\npub struct Card;\n"}},
          NULL,
          REPAIR},
         {"edited users of a shared name and of a trait",
@@ -46857,6 +47020,24 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_cpp_static_factory_unique_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_static_factory_shared_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_unresolvable_receiver_stays_unbound_issue1153);
+    /* Rust and the C code that it replaced. */
+    RUN_TEST(pipeline_delta_rows_match_c);
+    RUN_TEST(pipeline_delta_reads_match_c);
+    RUN_TEST(pipeline_delta_preseed_matches_c);
+    RUN_TEST(pipeline_delta_patch_matches_c);
+    RUN_TEST(pipeline_delta_write_routes_matches_c);
+    RUN_TEST(pipeline_delta_write_related_matches_c);
+    RUN_TEST(pipeline_delta_merge_candidates_matches_c);
+    RUN_TEST(pipeline_delta_write_git_matches_c);
+    RUN_TEST(pipeline_delta_loads_match_c);
+    RUN_TEST(pipeline_emptied_folders_match_c);
+    RUN_TEST(pipeline_related_steps_match_c);
+    RUN_TEST(pipeline_repair_refusals_match_c);
+    RUN_TEST(pipeline_changed_names_match_c);
+    RUN_TEST(pipeline_edge_writers_match_c);
+    RUN_TEST(pipeline_path_names_match_c);
+    RUN_TEST(pipeline_file_structure_matches_c);
+    RUN_TEST(pipeline_infra_routes_match_c);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the
@@ -47040,22 +47221,6 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
-    RUN_TEST(pipeline_delta_rows_match_c);
-    RUN_TEST(pipeline_delta_reads_match_c);
-    RUN_TEST(pipeline_delta_preseed_matches_c);
-    RUN_TEST(pipeline_delta_patch_matches_c);
-    RUN_TEST(pipeline_delta_write_routes_matches_c);
-    RUN_TEST(pipeline_delta_write_related_matches_c);
-    RUN_TEST(pipeline_delta_merge_candidates_matches_c);
-    RUN_TEST(pipeline_delta_write_git_matches_c);
-    RUN_TEST(pipeline_delta_loads_match_c);
-    RUN_TEST(pipeline_emptied_folders_match_c);
-    RUN_TEST(pipeline_related_steps_match_c);
-    RUN_TEST(pipeline_repair_refusals_match_c);
-    RUN_TEST(pipeline_changed_names_match_c);
-    RUN_TEST(pipeline_edge_writers_match_c);
-    RUN_TEST(pipeline_path_names_match_c);
-    RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

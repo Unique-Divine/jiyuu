@@ -2022,6 +2022,40 @@ TEST(contract_grpc_client_meets_proto_route) {
     PASS();
 }
 
+/* Which type and trait an impl names, when others have the same names. */
+TEST(contract_rust_impl_names_the_right_type) {
+#define CARD_IMPL(type) "impl Show for " type " {\n    fn show(&self) {}\n}\n"
+    const LangFile files[] = {
+        {"app/Cargo.toml", "[package]\nname = \"app\"\n\n[dependencies]\nkit = \"1\"\n"},
+        {"app/src/lib.rs", "pub use b::Card;\n"},
+        {"app/src/a.rs", "pub struct Card;\npub trait Show {}\n"},
+        {"app/src/b.rs", "pub struct Card;\n"},
+        {"app/src/c.rs", "pub struct Card;\n"},
+        {"app/src/show.rs", "pub trait Show {\n    fn show(&self);\n}\n"},
+        {"app/src/tag.rs", "pub struct Tag;\nuse crate::show::Show;\n" CARD_IMPL("Tag")},
+        {"app/src/by_use.rs", "use crate::b::Card;\nuse crate::show::Show;\n" CARD_IMPL("Card")},
+        {"app/src/by_path.rs", "use crate::show::Show;\n" CARD_IMPL("crate::c::Card")},
+        {"app/src/outside.rs", "use other::Card;\nuse crate::a::Show;\n" CARD_IMPL("Card")},
+        {"kit/Cargo.toml", "[package]\nname = \"my-kit\"\n\n[lib]\nname = \"kit\"\n"},
+        {"kit/src/lib.rs", "pub struct Card;\npub trait Show {}\n"},
+        {"app/src/by_crate.rs", "use kit::Card;\nuse crate::a::Show;\n" CARD_IMPL("Card")},
+        {"app/src/inline.rs",
+         "use crate::b::Card;\nmod inner {\n    use crate::a::{Card, Show};\n" CARD_IMPL(
+             "Card") "}\n"}};
+#undef CARD_IMPL
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, sizeof(files) / sizeof(files[0]),
+        "SELECT group_concat(line, ' ') FROM (SELECT s.file_path || ':' || s.name || '>' || "
+        "t.file_path AS line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON "
+        "t.id = e.target_id WHERE e.type = 'IMPLEMENTS' ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "app/src/a.rs:Card>app/src/a.rs app/src/b.rs:Card>app/src/show.rs "
+                       "app/src/c.rs:Card>app/src/show.rs "
+                       "app/src/tag.rs:Tag>app/src/show.rs kit/src/lib.rs:Card>app/src/a.rs");
+    PASS();
+}
+
 /* jiyuu#2031, second point: these edges depended on the number of files. */
 TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
     const LangFile files[] = {
@@ -2268,6 +2302,7 @@ SUITE(lang_contract) {
     RUN_TEST(contract_calls_keep_edges_in_service_named_project);
     RUN_TEST(contract_grpc_client_meets_proto_route);
     RUN_TEST(contract_grpc_same_named_services_stay_apart);
+    RUN_TEST(contract_rust_impl_names_the_right_type);
     RUN_TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files);
     RUN_TEST(contract_grpc_server_handler_never_calls_the_client);
     RUN_TEST(contract_small_project_types_calls_of_generated_files);
