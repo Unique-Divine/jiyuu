@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 
 use crate::kotlin_bare_call::cbm_kotlin_emit_bare_call;
-use crate::kotlin_constructors::only_extension_accepts;
+use crate::kotlin_constructors::KnownArguments;
 use crate::kotlin_expression_nodes::kotlin_lookup_method;
 use crate::kotlin_member_lookup::{ancestors, overload_for};
 use crate::kotlin_type_node::KotlinContext;
@@ -1156,21 +1156,14 @@ pub(crate) unsafe fn member_for(
         }
         let own = own_extension(ctx, owner, name, arguments);
         if own.is_null() {
-            cbm_kotlin_emit_bare_call(
-                ctx,
-                site,
-                cbm_kotlin_function_name(found).qualified,
-                c"lsp_kt_rejected".as_ptr(),
-                ptr::null(),
-                0.0,
-            );
+            reject(ctx, site, found);
         }
         own
     }
 }
 
-/// Like [`member_for`], but if the type of an argument rules the member out, an extension
-/// that takes it comes first. The member stays if there is none.
+/// Like [`member_for`], but not a member that the type of an argument rules out. An extension
+/// that takes the arguments comes then, and null if there is none.
 ///
 /// # Safety
 ///
@@ -1192,25 +1185,41 @@ pub(crate) unsafe fn callee(
         if member.receiver.is_null() || !member.extension_of.is_null() {
             return found;
         }
+        let types = KnownArguments::new(ctx, BorrowedNode::from_root(site));
+        if !types.rule_out(member.receiver, name) {
+            return found;
+        }
         let extension = own_extension(
             ctx,
             CStr::from_ptr(owner),
             CStr::from_ptr(name),
             count,
         );
-        if !extension.is_null()
-            && only_extension_accepts(
-                ctx,
-                member.receiver,
-                name,
-                extension,
-                BorrowedNode::from_root(site),
-            )
-        {
-            extension
-        } else {
-            found
+        if !extension.is_null() && types.fit(extension) {
+            return extension;
         }
+        reject(ctx, site, found);
+        ptr::null()
+    }
+}
+
+/// Record that a call does not mean this function, so that the lookup by name does not
+/// bring it back.
+unsafe fn reject(
+    ctx: *mut KotlinContext,
+    site: &RawNode,
+    function: *const RegisteredFunc,
+) {
+    // SAFETY: The caller lends the context, whose registry owns the row.
+    unsafe {
+        cbm_kotlin_emit_bare_call(
+            ctx,
+            site,
+            cbm_kotlin_function_name(function).qualified,
+            c"lsp_kt_rejected".as_ptr(),
+            ptr::null(),
+            0.0,
+        );
     }
 }
 

@@ -34446,6 +34446,7 @@ TEST(pipeline_kotlin_argument_types_choose_extension) {
         "}\n"
         "class Json : Format {\n"
         "    override fun decode(loader: Loader, text: String): Any = text\n"
+        "    fun only(loader: Loader, mode: Mode): Any = mode\n"
         "    fun alias(text: Text, mode: Mode): Any = text\n"
         "    fun <Element> generic(item: Element, mode: Mode): Any = mode\n"
         "}\n",
@@ -34458,14 +34459,17 @@ TEST(pipeline_kotlin_argument_types_choose_extension) {
         "fun byType(json: Json, mode: Mode): Any = json.decode(\"a\", mode)\n"
         "fun byMember(json: Json, loader: Loader): Any = json.decode(loader, \"a\")\n"
         "fun byAlias(json: Json, mode: Mode): Any = json.alias(\"a\", mode)\n"
-        "fun byGeneric(json: Json, mode: Mode): Any = json.generic(\"a\", mode)\n"};
+        "fun byGeneric(json: Json, mode: Mode): Any = json.generic(\"a\", mode)\n"
+        "fun byNone(json: Json, mode: Mode): Any = json.only(\"a\", mode)\n"
+        "fun byOnly(json: Json, loader: Loader, mode: Mode): Any = json.only(loader, mode)\n"};
     static const struct {
         const char *caller, *callee;
         int edges;
     } calls[] = {{".byType", ".Ext.decode", 1},      {".byType", ".Json.decode", 0},
                  {".byMember", ".Json.decode", 1},   {".byMember", ".Ext.decode", 0},
                  {".byAlias", ".Json.alias", 1},     {".byAlias", ".Ext.alias", 0},
-                 {".byGeneric", ".Json.generic", 1}, {".byGeneric", ".Ext.generic", 0}};
+                 {".byGeneric", ".Json.generic", 1}, {".byGeneric", ".Ext.generic", 0},
+                 {".byNone", ".Json.only", 0},       {".byOnly", ".Json.only", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

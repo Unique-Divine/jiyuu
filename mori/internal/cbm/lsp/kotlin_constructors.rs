@@ -312,6 +312,7 @@ unsafe fn is_pair(ctx: *mut KotlinContext, value: BorrowedNode<'_>) -> bool {
 unsafe fn arguments<'a>(
     ctx: *mut KotlinContext,
     call: BorrowedNode<'_>,
+    counts: impl Fn(BorrowedNode<'_>) -> bool,
 ) -> Vec<Argument<'a>> {
     let suffix = child_kind(call, c"call_suffix").unwrap_or(call);
     let mut found: Vec<_> = child_kind(suffix, c"value_arguments")
@@ -338,7 +339,7 @@ unsafe fn arguments<'a>(
                 let ty = argument
                     .named_children()
                     .last()
-                    .filter(|_| !spread)
+                    .filter(|&value| !spread && counts(value))
                     .map_or(Known::Nothing, |value| argument_type(ctx, value));
                 Argument { name, spread, ty }
             }
@@ -598,7 +599,7 @@ pub(crate) unsafe fn constructor_target(
         if calls.is_null() {
             return certain(class);
         }
-        let arguments = arguments(ctx, call);
+        let arguments = arguments(ctx, call, |_| true);
         cbm_kotlin_redirect_calls(ctx, calls);
 
         let secondary = fit_of(SECONDARY, &arguments);
@@ -622,54 +623,97 @@ pub(crate) unsafe fn constructor_target(
     }
 }
 
-/// Whether the type of an argument rules out every method `class.name`, but not the
-/// extension. Only a value of a final class says enough about its type. A parameter
-/// counts only if it names a class for certain: the text `Text` can be an alias of
-/// `String`, and `Element` a type parameter.
-///
-/// # Safety
-///
-/// The context is live, the names are C strings, the registry owns the extension, and
-/// the call belongs to the tree of the context.
-pub(crate) unsafe fn only_extension_accepts(
-    ctx: *mut KotlinContext,
-    class: Name,
-    name: Name,
-    extension: *const RegisteredFunc,
-    call: BorrowedNode<'_>,
-) -> bool {
-    // SAFETY: The caller lends the context, whose registry owns every row.
-    unsafe {
-        let view = cbm_kotlin_constructor_view(ctx);
-        // Only the types of the arguments are of interest here.
-        let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
-        if calls.is_null() {
-            return false;
-        }
-        let mut arguments = arguments(ctx, call);
-        cbm_kotlin_redirect_calls(ctx, calls);
-        for argument in &mut arguments {
-            if matches!(argument.ty, Known::Class(name) if !is_final(name)) {
-                argument.ty = Known::Nothing;
-            }
-        }
-        let known = |ty| match class_of(ty) {
-            Known::Class(name) if !is_final(name) => {
-                let row =
-                    cbm_registry_lookup_type(view.registry, kt_type_qn_of(ty));
-                if row.is_null()
-                    || !cbm_kotlin_type_members(row).alias_of.is_null()
-                {
-                    Known::Nothing
-                } else {
-                    Known::Class(name)
+/// The arguments of a call, with the types that say for certain what a parameter is not.
+pub(crate) struct KnownArguments {
+    registry: *const TypeRegistry,
+    arguments: Vec<Argument<'static>>,
+}
+
+impl KnownArguments {
+    /// Only literals and plain names count. The type of a nested call would be worked out
+    /// once more for each call around it.
+    ///
+    /// # Safety
+    ///
+    /// The context is live, and the call belongs to its tree.
+    pub(crate) unsafe fn new(
+        ctx: *mut KotlinContext,
+        call: BorrowedNode<'_>,
+    ) -> Self {
+        // SAFETY: The caller lends the context and the call.
+        unsafe {
+            // Only the types are of interest here, not the uses of the names.
+            let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
+            let mut arguments = arguments(ctx, call, |value| {
+                let kind = value.kind().to_bytes();
+                kind.ends_with(b"identifier") || kind.ends_with(b"_literal")
+            });
+            cbm_kotlin_redirect_calls(ctx, calls);
+            for argument in &mut arguments {
+                // A value of a class that others extend can be of any of them.
+                if matches!(argument.ty, Known::Class(name) if !is_final(name)) {
+                    argument.ty = Known::Nothing;
                 }
             }
-            known => known,
-        };
-        best(view.registry, class, name, &arguments, &known)
+            Self {
+                registry: cbm_kotlin_constructor_view(ctx).registry,
+                arguments,
+            }
+        }
+    }
+
+    /// The class of a parameter, if it names one for certain. The text `Text` can be an
+    /// alias of `String`, and `Element` a type parameter.
+    unsafe fn class(&self, ty: Type) -> Known<'static> {
+        // SAFETY: The registry owns the type and its row.
+        unsafe {
+            match class_of(ty) {
+                Known::Class(name) if !is_final(name) => {
+                    let row = cbm_registry_lookup_type(
+                        self.registry,
+                        kt_type_qn_of(ty),
+                    );
+                    if row.is_null()
+                        || !cbm_kotlin_type_members(row).alias_of.is_null()
+                    {
+                        Known::Nothing
+                    } else {
+                        Known::Class(name)
+                    }
+                }
+                known => known,
+            }
+        }
+    }
+
+    /// Whether they rule out every method `class.name`.
+    ///
+    /// # Safety
+    ///
+    /// The registry is live, and the names are C strings.
+    pub(crate) unsafe fn rule_out(&self, class: Name, name: Name) -> bool {
+        self.arguments.iter().any(|argument| {
+            matches!(argument.ty, Known::Class(_) | Known::Integer)
+        })
+            // SAFETY: The caller lends the registry and the names.
+            && unsafe {
+                best(self.registry, class, name, &self.arguments, &|ty| {
+                    self.class(ty)
+                })
+            }
             .is_some_and(|score| score.0 < Fit::Types)
-            && fit(extension, &arguments, &known).0 >= Fit::Types
+    }
+
+    /// Whether the function can take them.
+    ///
+    /// # Safety
+    ///
+    /// The registry owns the row.
+    pub(crate) unsafe fn fit(&self, function: *const RegisteredFunc) -> bool {
+        // SAFETY: The caller lends the row.
+        unsafe {
+            fit(function, &self.arguments, &|ty| self.class(ty)).0 >= Fit::Types
+        }
     }
 }
 
