@@ -1606,42 +1606,54 @@ TEST(go_bare_ref_never_binds_field) {
     PASS();
 }
 
-TEST(go_bare_init_never_binds_init_namesake) {
+TEST(go_bare_name_never_binds_method) {
     /* Go cannot refer to a package init function, and a method or field
      * named init needs a selector, so a bare `init` (a closure, a parameter,
      * a `package init` clause) is always a local name. */
     /* Every Go Function named init is a package init: refused for every
      * registry strategy, same_module included (the pre-#1915 binding). */
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "same_module", "Function"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Function"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "import_map", "Function"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", NULL, "Function"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "same_module", "Function"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Function"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "import_map", "Function"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", NULL, "Function"));
     /* A Method or Field namesake found by the name alone is refused. */
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Method"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "unique_name", "Method"));
-    ASSERT_TRUE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Field"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Method"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "unique_name", "Method"));
+    ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Field"));
     /* ... but not one that an import- or module-aware strategy produced. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "same_module", "Method"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "import_map", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "same_module", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "import_map", "Method"));
     /* lsp_* answers are kept: the sequential resolver emits them before its
      * registry guards run, so refusing one here would split the resolvers. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "lsp_direct", "Function"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "lsp_direct", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "lsp_direct", "Function"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "lsp_direct", "Method"));
+    /* Any other bare name (`int64(n)`, `check(err)`) can be a function of the
+     * package, but no method and no field either. */
+    static const char *const names[] = {"int64", "string", "len", "check"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, names[i], "unique_name", "Method"));
+        ASSERT_TRUE(cbm_go_suppress_bare_bind(true, false, names[i], "suffix_match", "Field"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, names[i], "unique_name", "Function"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, names[i], "unique_name", "Class"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, names[i], "lsp_direct", "Method"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(true, true, names[i], "unique_name", "Method"));
+        ASSERT_FALSE(cbm_go_suppress_bare_bind(false, false, names[i], "unique_name", "Method"));
+    }
     /* The member half of a selector (`w.init()`, `e.init`) is not bare. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, true, "init", "suffix_match", "Method"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, true, "init", "suffix_match", "Field"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, true, "init", "suffix_match", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, true, "init", "suffix_match", "Field"));
     /* Other names and other target kinds are untouched. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "initAll", "suffix_match", "Method"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "Init", "suffix_match", "Function"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Variable"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", "Module"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "initAll", "suffix_match", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "Init", "suffix_match", "Function"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Variable"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Module"));
     /* Go only: elsewhere a bare `init()` is an ordinary call (a Java or C++
      * method body calls its own init, a C or Python init is a function). */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(false, false, "init", "suffix_match", "Method"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(false, false, "init", "same_module", "Function"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(false, false, "init", "suffix_match", "Method"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(false, false, "init", "same_module", "Function"));
     /* Degenerate input → nothing to judge. */
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, NULL, "suffix_match", "Function"));
-    ASSERT_FALSE(cbm_go_suppress_bare_init_bind(true, false, "init", "suffix_match", NULL));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, NULL, "suffix_match", "Function"));
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", NULL));
     PASS();
 }
 
@@ -3827,7 +3839,7 @@ SUITE(registry) {
     RUN_TEST(registry_tie_prefers_csharp_implementation_over_ref_stub);
     RUN_TEST(cross_language_ref_drops_go_vs_c);
     RUN_TEST(go_bare_ref_never_binds_field);
-    RUN_TEST(go_bare_init_never_binds_init_namesake);
+    RUN_TEST(go_bare_name_never_binds_method);
     RUN_TEST(c_bare_ref_never_binds_field);
     RUN_TEST(registry_receiver_gate_judges_value_receivers);
     RUN_TEST(registry_receiver_gate_runs_by_measured_language);

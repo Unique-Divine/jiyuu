@@ -18149,7 +18149,7 @@ static int assert_go_bare_init_edges(cbm_store_t *s, const char *project) {
 }
 
 /* R45 (follow-up to #1915): a bare Go `init` never binds a package init or,
- * by name alone, an init method (cbm_go_suppress_bare_init_bind). */
+ * by name alone, an init method (cbm_go_suppress_bare_bind). */
 TEST(pipeline_go_bare_init_binds_nothing) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_bare_init_XXXXXX");

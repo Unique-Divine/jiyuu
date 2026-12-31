@@ -1075,8 +1075,8 @@ bool cbm_go_suppress_weak_method_match(bool is_go, bool is_method, const char *s
     return confidence < CONF_UNIQUE_NAME;
 }
 
-bool cbm_go_suppress_bare_init_bind(bool is_go, bool is_member, const char *name,
-                                    const char *strategy, const char *target_label) {
+bool cbm_go_suppress_bare_bind(bool is_go, bool is_member, const char *name, const char *strategy,
+                               const char *target_label) {
     /* The Go spec gives `init` no binding in the package block: the
      * identifier declares init functions and nothing else, and "init
      * functions cannot be referred to from anywhere in a program". A method
@@ -1097,17 +1097,22 @@ bool cbm_go_suppress_bare_init_bind(bool is_go, bool is_member, const char *name
      * untouched: the sequential resolver emits them before its registry
      * guards run, so refusing one here would split the two resolvers.
      *
+     * The same holds for every other bare name: Go reaches a method or a field
+     * only through a selector. `int64(n)` and `string(b)` are conversions, and
+     * `check(err)` calls a local or a package function, never a method that
+     * has the same name.
+     *
      * Go-gated: elsewhere `init` is an ordinary name. A bare `init()` in a
      * Java, C#, C++, Kotlin or Ruby method calls the class's own method, and
      * a C, Python or JS `init` function is called by its bare name. */
-    if (!is_go || is_member || !name || strcmp(name, "init") != 0 || !target_label) {
+    if (!is_go || is_member || !name || !target_label) {
         return false;
     }
     if (strategy && strncmp(strategy, "lsp_", strlen("lsp_")) == 0) {
         return false;
     }
     if (strcmp(target_label, "Function") == 0) {
-        return true;
+        return strcmp(name, "init") == 0;
     }
     if (strcmp(target_label, "Method") == 0 || strcmp(target_label, "Field") == 0) {
         return weak_short_name_strategy(strategy);

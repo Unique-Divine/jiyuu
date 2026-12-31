@@ -1711,10 +1711,10 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     }
     /* A bare Go `init(...)` calls a local closure or parameter: never a
      * package init (unreferable in Go) and never a same-named method found
-     * by name alone — see cbm_go_suppress_bare_init_bind. MUST match
+     * by name alone — see cbm_go_suppress_bare_bind. MUST match
      * pass_parallel.c exactly. */
-    if (cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, call->is_method, call->callee_name,
-                                       res.strategy, target_node->label)) {
+    if (cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, call->is_method, call->callee_name,
+                                  res.strategy, target_node->label)) {
         return 0;
     }
     evidence->candidate_qn = target_node->qualified_name;
