@@ -3,6 +3,7 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
+use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_dsl_receiver::{LAMBDA_IT, LAMBDA_RECEIVER, UNKNOWN};
@@ -14,6 +15,7 @@ use crate::kotlin_lambda::cbm_kotlin_process_lambda;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_strndup,
@@ -21,6 +23,9 @@ use crate::native_type_registry::{
 };
 
 unsafe extern "C" {
+    fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
+    fn cbm_scope_pop(scope: *mut c_void) -> *mut c_void;
+    fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
     fn cbm_type_is_unknown(ty: Type) -> bool;
     fn cbm_kotlin_resolve_outer_call(ctx: *mut KotlinContext, call: &RawNode);
     fn cbm_kotlin_resolve_call_child(ctx: *mut KotlinContext, child: &RawNode);
@@ -67,15 +72,19 @@ fn trailing_lambda(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
 
 /// What a call gives its lambda for `this` and `it`. Null keeps the outer one. The
 /// unknown type hides it, because a wrong type is worse than none.
+#[derive(Clone, Copy)]
 struct LambdaTypes {
     this: Type,
     it: Type,
+    /// `this` is the value before `apply`, `run` or in `with`, not that of a builder.
+    scoped: bool,
 }
 
 impl LambdaTypes {
     const OUTER: Self = Self {
         this: ptr::null(),
         it: ptr::null(),
+        scoped: false,
     };
 
     fn unknown() -> Self {
@@ -84,13 +93,40 @@ impl LambdaTypes {
             Self {
                 this: cbm_type_unknown(),
                 it: cbm_type_unknown(),
+                scoped: false,
+            }
+        }
+    }
+
+    /// The types for the block of a function that Mori does not know. It can have a
+    /// receiver, so one that a builder gave is hidden. That of the function around the
+    /// call, bound as `this` in the scope, stays: it is right for most of such blocks.
+    unsafe fn unknown_block(scope: *mut c_void, this: Type) -> Self {
+        // SAFETY: The scope and both types are live.
+        unsafe {
+            let own = kt_type_qn_of(cbm_scope_lookup(
+                scope.cast(),
+                ffi_output::c_str(c"this"),
+            ));
+            let current = without_library_builders(kt_type_qn_of(this));
+            let from_builder = !this.is_null()
+                && (own.is_null()
+                    || current.is_null()
+                    || CStr::from_ptr(own) != CStr::from_ptr(current));
+            Self {
+                this: if from_builder {
+                    cbm_type_unknown()
+                } else {
+                    ptr::null()
+                },
+                ..Self::OUTER
             }
         }
     }
 
     /// The types for a function that no file of the project shows. Only library
     /// functions whose lambda has no receiver keep the outer one.
-    fn library(name: &CStr) -> Self {
+    fn library(name: &CStr, unknown_block: Self) -> Self {
         match name.to_bytes() {
             b"run" | b"runCatching" | b"apply" | b"synchronized" | b"lazy"
             | b"require" | b"check" | b"assert" | b"measureTime"
@@ -100,7 +136,7 @@ impl LambdaTypes {
                 it: Self::unknown().it,
                 ..Self::OUTER
             },
-            _ => Self::unknown(),
+            _ => unknown_block,
         }
     }
 }
@@ -186,6 +222,21 @@ pub(crate) unsafe fn around_library_builders(
     }
 }
 
+/// The receiver around all library builders in `receiver`.
+unsafe fn without_library_builders(
+    mut receiver: *const c_char,
+) -> *const c_char {
+    // SAFETY: Each step stays inside the live string.
+    unsafe {
+        while !receiver.is_null()
+            && let [UNDECIDED, _, b'|', ..] = CStr::from_ptr(receiver).to_bytes()
+        {
+            receiver = receiver.add(3);
+        }
+    }
+    receiver
+}
+
 unsafe fn named_receiver(arena: *mut Arena, name: &[u8]) -> Type {
     // SAFETY: The arena copies the name and keeps it for the type.
     unsafe {
@@ -248,18 +299,20 @@ unsafe fn declared_types(
         this.map(|this| LambdaTypes {
             this,
             it: it.unwrap_or(ptr::null()),
+            scoped: false,
         })
     }
 }
 
 /// The types that a method of the project gives its lambda. Without a record of its
-/// lambda both are unknown: they are not those of the object before the dot. `None`
+/// lambda it gives `missing`. `None`
 /// for a method that is not found and for one of the library.
 unsafe fn method_types(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     class: *const c_char,
     name: *const c_char,
+    missing: LambdaTypes,
 ) -> Option<LambdaTypes> {
     // SAFETY: The names and the registry of the context are live.
     unsafe {
@@ -278,7 +331,7 @@ unsafe fn method_types(
             );
             let library = !qn.is_null()
                 && CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.");
-            (!scope_function && !library).then(LambdaTypes::unknown)
+            (!scope_function && !library).then_some(missing)
         })
     }
 }
@@ -296,6 +349,7 @@ unsafe fn lambda_types(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     registry: *const TypeRegistry,
+    scope: *mut c_void,
     this: Type,
     call: BorrowedNode<'_>,
     callee: BorrowedNode<'_>,
@@ -304,6 +358,18 @@ unsafe fn lambda_types(
     unsafe {
         let known = |ty: Type| {
             if ty.is_null() { cbm_type_unknown() } else { ty }
+        };
+        let unknown_block = LambdaTypes::unknown_block(scope, this);
+        let value = |ty: Type| {
+            if ty.is_null() || cbm_type_is_unknown(ty) {
+                unknown_block
+            } else {
+                LambdaTypes {
+                    this: ty,
+                    scoped: true,
+                    ..LambdaTypes::OUTER
+                }
+            }
         };
         match callee.kind().to_bytes() {
             b"navigation_expression" => {
@@ -318,8 +384,13 @@ unsafe fn lambda_types(
                     return LambdaTypes::OUTER;
                 }
                 let class = kt_type_qn_of(outer);
-                if let Some(mut types) = method_types(ctx, arena, class, member)
-                {
+                if let Some(mut types) = method_types(
+                    ctx,
+                    arena,
+                    class,
+                    member,
+                    LambdaTypes::unknown(),
+                ) {
                     if !types.this.is_null() && cbm_type_is_unknown(types.this) {
                         types.this = undecided_type(arena, class);
                     }
@@ -331,12 +402,13 @@ unsafe fn lambda_types(
                         ..LambdaTypes::OUTER
                     },
                     b"apply" | b"run" => LambdaTypes {
-                        this: known(outer),
                         it: known_or_outer(outer),
+                        ..value(outer)
                     },
                     _ => LambdaTypes {
                         this: known_or_outer(outer),
                         it: known_or_outer(outer),
+                        ..LambdaTypes::OUTER
                     },
                 }
             }
@@ -353,7 +425,9 @@ unsafe fn lambda_types(
                 )
                 .unwrap_or(ptr::null());
                 for class in [receiver, cbm_kotlin_enclosing_class(ctx)] {
-                    if let Some(types) = method_types(ctx, arena, class, name) {
+                    if let Some(types) =
+                        method_types(ctx, arena, class, name, unknown_block)
+                    {
                         return types;
                     }
                 }
@@ -370,18 +444,15 @@ unsafe fn lambda_types(
                 let library = qn.is_null()
                     || CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.");
                 if library && CStr::from_ptr(name) == c"with" {
-                    return LambdaTypes {
-                        this: first_argument(call).map_or_else(
-                            || cbm_type_unknown(),
-                            |value| {
-                                known(cbm_kotlin_eval_expression_type(
-                                    ctx,
-                                    value.as_raw(),
-                                ))
-                            },
-                        ),
-                        ..LambdaTypes::OUTER
-                    };
+                    return first_argument(call).map_or(
+                        unknown_block,
+                        |argument| {
+                            value(cbm_kotlin_eval_expression_type(
+                                ctx,
+                                argument.as_raw(),
+                            ))
+                        },
+                    );
                 }
                 if library
                     && let Some(builder) = library_builder(CStr::from_ptr(name))
@@ -396,9 +467,9 @@ unsafe fn lambda_types(
                     };
                 }
                 if library {
-                    LambdaTypes::library(CStr::from_ptr(name))
+                    LambdaTypes::library(CStr::from_ptr(name), unknown_block)
                 } else {
-                    LambdaTypes::unknown()
+                    unknown_block
                 }
             }
             _ => LambdaTypes::OUTER,
@@ -445,8 +516,13 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
             && let Some(callee) =
                 call.indexed_children().find(|child| child.is_named())
         {
-            let types =
-                lambda_types(ctx, arena, registry, *this_type, call, callee);
+            let types = lambda_types(
+                ctx, arena, registry, *scope, *this_type, call, callee,
+            );
+            if types.scoped {
+                *scope = cbm_scope_push(arena, *scope);
+                cbm_scope_bind(*scope, ffi_output::c_str(c"this"), types.this);
+            }
             cbm_kotlin_process_lambda(
                 ctx,
                 arena,
@@ -457,6 +533,9 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
                 types.it,
                 lambda.as_raw(),
             );
+            if types.scoped {
+                *scope = cbm_scope_pop(*scope);
+            }
         }
     }
 }

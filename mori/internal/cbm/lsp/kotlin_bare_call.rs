@@ -88,19 +88,16 @@ unsafe fn method(
 
 unsafe fn yields_to_member(
     ctx: *mut KotlinContext,
-    this_type: Type,
+    this_qn: Name,
     name: Name,
     bound: Type,
 ) -> bool {
-    if bound.is_null() {
+    if bound.is_null() || this_qn.is_null() {
         return false;
     }
     // SAFETY: The context, type and non-null names remain live.
     unsafe {
-        if cbm_type_is_unknown(bound)
-            || this_type.is_null()
-            || cbm_type_is_unknown(this_type)
-        {
+        if cbm_type_is_unknown(bound) {
             return false;
         }
         let value_qn = kt_type_qn_of(bound);
@@ -108,10 +105,6 @@ unsafe fn yields_to_member(
             && !kotlin_lookup_method(ctx, value_qn, ffi_output::c_str(c"invoke"))
                 .is_null()
         {
-            return false;
-        }
-        let this_qn = kt_type_qn_of(this_type);
-        if this_qn.is_null() {
             return false;
         }
         let (_, qn) = method(ctx, this_qn, name);
@@ -213,6 +206,10 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             return cbm_type_unknown();
         }
 
+        let receiver = around_library_builders(
+            known_qn(view.this_type),
+            CStr::from_ptr(name),
+        );
         if cbm_scope_contains(view.scope.cast(), name) {
             let target = cbm_scope_lookup_callable(view.scope.cast(), name);
             let bound = cbm_scope_lookup(view.scope.cast(), name);
@@ -239,19 +236,18 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
                 return binding.returns;
             }
             // Unknown and callable values shadow methods. A known value without
-            // invoke can yield to a method declared on the current receiver.
+            // invoke can yield to a method of the current receiver or the class around it.
             if binding.callable
                 || binding.function
-                || !yields_to_member(ctx, view.this_type, name, bound)
+                || ![receiver.unwrap_or(ptr::null()), view.enclosing_class]
+                    .into_iter()
+                    .any(|owner| yields_to_member(ctx, owner, name, bound))
             {
                 return cbm_type_unknown();
             }
         }
 
-        let Some(this_qn) = around_library_builders(
-            known_qn(view.this_type),
-            CStr::from_ptr(name),
-        ) else {
+        let Some(this_qn) = receiver else {
             return cbm_type_unknown();
         };
         if let Some(result) = dispatch_receiver(ctx, site, this_qn, name) {
