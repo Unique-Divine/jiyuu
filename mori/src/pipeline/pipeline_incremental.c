@@ -1662,40 +1662,6 @@ static bool surface_name_set_put(CBMHashTable *set, const char *name) {
     return true;
 }
 
-/* Short names a surface JSON defines ("lsp"[].sn plus "reg"[].n), as a
- * heap-keyed set. Returns NULL on parse failure — callers decline to FULL. */
-static CBMHashTable *surface_name_set(const char *defs_json) {
-    yyjson_doc *doc = yyjson_read(defs_json, strlen(defs_json), 0);
-    if (!doc) {
-        return NULL;
-    }
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *lsp = root ? yyjson_obj_get(root, "lsp") : NULL;
-    yyjson_val *reg = root ? yyjson_obj_get(root, "reg") : NULL;
-    CBMHashTable *set = cbm_ht_create(CBM_SZ_64);
-    if (!set) {
-        yyjson_doc_free(doc);
-        return NULL;
-    }
-    const char *arr_keys[] = {"sn", "n"};
-    yyjson_val *arrs[] = {lsp, reg};
-    for (int a = 0; a < 2; a++) {
-        if (!arrs[a] || !yyjson_is_arr(arrs[a])) {
-            continue;
-        }
-        size_t idx, max;
-        yyjson_val *item;
-        yyjson_arr_foreach(arrs[a], idx, max, item) {
-            const char *name = yyjson_get_str(yyjson_obj_get(item, arr_keys[a]));
-            if (name) {
-                (void)surface_name_set_put(set, name);
-            }
-        }
-    }
-    yyjson_doc_free(doc);
-    return set;
-}
-
 static void surface_name_free_visitor(const char *key, void *value, void *userdata) {
     (void)key;
     (void)userdata;
@@ -1708,38 +1674,6 @@ static void surface_name_set_free(CBMHashTable *set) {
     }
     cbm_ht_foreach(set, surface_name_free_visitor, NULL);
     cbm_ht_free(set);
-}
-
-typedef struct {
-    CBMHashTable *stored_set;
-    bool added;
-} surface_added_check_t;
-
-static void surface_added_visitor(const char *key, void *value, void *userdata) {
-    (void)value;
-    surface_added_check_t *check = (surface_added_check_t *)userdata;
-    if (!check->added && !cbm_ht_get(check->stored_set, key)) {
-        check->added = true;
-    }
-}
-
-/* Does `fresh_json` define any short name absent from `stored_json`? An
- * added name can re-route references in files that have NO edge into this
- * file yet (call-the-helper-you-just-wrote, shadowing), which the
- * edge-derived dependent set cannot see — those cases go to FULL. */
-static int surface_added_names(const char *stored_json, const char *fresh_json, bool *out_added) {
-    *out_added = true; /* fail closed */
-    CBMHashTable *stored_set = surface_name_set(stored_json);
-    CBMHashTable *fresh_set = surface_name_set(fresh_json);
-    int rc = (stored_set && fresh_set) ? 0 : -1;
-    if (rc == 0) {
-        surface_added_check_t check = {.stored_set = stored_set, .added = false};
-        cbm_ht_foreach(fresh_set, surface_added_visitor, &check);
-        *out_added = check.added;
-    }
-    surface_name_set_free(stored_set);
-    surface_name_set_free(fresh_set);
-    return rc;
 }
 
 /* ── Doc-link closure rules ───────────────────────────────────────
@@ -1788,6 +1722,102 @@ static bool removed_name_put(void *ud, const char *name, size_t len) {
     return name_set_add_n((CBMHashTable *)ud, name, len);
 }
 
+/* The doc-link view of one changed (fresh_json set) or deleted (fresh_json
+ * NULL) file: the names it no longer declares go to `removed`. false when the
+ * change cannot be repaired file by file (the rules above) or the stored data
+ * cannot be read -- either way the caller declines. */
+static bool doc_scope_repairable(const char *stored_json, const char *fresh_json,
+                                 CBMHashTable *removed) {
+    char *stored_dl = NULL;
+    char *fresh_dl = NULL;
+    bool ok = surface_dl_scope(stored_json, &stored_dl) &&
+              (!fresh_json || surface_dl_scope(fresh_json, &fresh_dl)) &&
+              cbm_doclinks_scope_delta(stored_dl, fresh_dl, removed_name_put, removed) ==
+                  CBM_DOCLINK_DELTA_LOCAL &&
+              cbm_rust_surface_removed_names(stored_json, fresh_json, removed_name_put, removed);
+    cbm_free(CBM_MEM_CLASS_OTHER, stored_dl);
+    cbm_free(CBM_MEM_CLASS_OTHER, fresh_dl);
+    return ok;
+}
+
+/* A file to read again. The key is borrowed from its row. */
+static void doc_row_put(void *out_paths, const char *rel) {
+    if (!cbm_ht_get(out_paths, rel)) {
+        cbm_ht_set(out_paths, rel, (void *)rel);
+    }
+}
+
+static bool doc_row_has_name(const void *removed, const char *name) {
+    return cbm_ht_get(removed, name) != NULL;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* Short names a surface JSON defines ("lsp"[].sn plus "reg"[].n), as a
+ * heap-keyed set. Returns NULL on parse failure — callers decline to FULL. */
+static CBMHashTable *surface_name_set(const char *defs_json) {
+    yyjson_doc *doc = yyjson_read(defs_json, strlen(defs_json), 0);
+    if (!doc) {
+        return NULL;
+    }
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *lsp = root ? yyjson_obj_get(root, "lsp") : NULL;
+    yyjson_val *reg = root ? yyjson_obj_get(root, "reg") : NULL;
+    CBMHashTable *set = cbm_ht_create(CBM_SZ_64);
+    if (!set) {
+        yyjson_doc_free(doc);
+        return NULL;
+    }
+    const char *arr_keys[] = {"sn", "n"};
+    yyjson_val *arrs[] = {lsp, reg};
+    for (int a = 0; a < 2; a++) {
+        if (!arrs[a] || !yyjson_is_arr(arrs[a])) {
+            continue;
+        }
+        size_t idx, max;
+        yyjson_val *item;
+        yyjson_arr_foreach(arrs[a], idx, max, item) {
+            const char *name = yyjson_get_str(yyjson_obj_get(item, arr_keys[a]));
+            if (name) {
+                (void)surface_name_set_put(set, name);
+            }
+        }
+    }
+    yyjson_doc_free(doc);
+    return set;
+}
+
+typedef struct {
+    CBMHashTable *stored_set;
+    bool added;
+} surface_added_check_t;
+
+static void surface_added_visitor(const char *key, void *value, void *userdata) {
+    (void)value;
+    surface_added_check_t *check = (surface_added_check_t *)userdata;
+    if (!check->added && !cbm_ht_get(check->stored_set, key)) {
+        check->added = true;
+    }
+}
+
+/* Does `fresh_json` define any short name absent from `stored_json`? An
+ * added name can re-route references in files that have NO edge into this
+ * file yet (call-the-helper-you-just-wrote, shadowing), which the
+ * edge-derived dependent set cannot see — those cases go to FULL. */
+static int surface_added_names(const char *stored_json, const char *fresh_json, bool *out_added) {
+    *out_added = true; /* fail closed */
+    CBMHashTable *stored_set = surface_name_set(stored_json);
+    CBMHashTable *fresh_set = surface_name_set(fresh_json);
+    int rc = (stored_set && fresh_set) ? 0 : -1;
+    if (rc == 0) {
+        surface_added_check_t check = {.stored_set = stored_set, .added = false};
+        cbm_ht_foreach(fresh_set, surface_added_visitor, &check);
+        *out_added = check.added;
+    }
+    surface_name_set_free(stored_set);
+    surface_name_set_free(fresh_set);
+    return rc;
+}
+
 typedef struct {
     CBMHashTable *fresh;
     CBMHashTable *removed;
@@ -1819,24 +1849,6 @@ static int surface_removed_names(const char *stored_json, const char *fresh_json
     surface_name_set_free(stored_set);
     surface_name_set_free(fresh_set);
     return walk.failed ? CBM_NOT_FOUND : 0;
-}
-
-/* The doc-link view of one changed (fresh_json set) or deleted (fresh_json
- * NULL) file: the names it no longer declares go to `removed`. false when the
- * change cannot be repaired file by file (the rules above) or the stored data
- * cannot be read -- either way the caller declines. */
-static bool doc_scope_repairable(const char *stored_json, const char *fresh_json,
-                                 CBMHashTable *removed) {
-    char *stored_dl = NULL;
-    char *fresh_dl = NULL;
-    bool ok = surface_dl_scope(stored_json, &stored_dl) &&
-              (!fresh_json || surface_dl_scope(fresh_json, &fresh_dl)) &&
-              cbm_doclinks_scope_delta(stored_dl, fresh_dl, removed_name_put, removed) ==
-                  CBM_DOCLINK_DELTA_LOCAL &&
-              surface_removed_names(stored_json, fresh_json, removed) == 0;
-    cbm_free(CBM_MEM_CLASS_OTHER, stored_dl);
-    cbm_free(CBM_MEM_CLASS_OTHER, fresh_dl);
-    return ok;
 }
 
 /* Files whose unresolved doc-link rows mention a removed name as an
@@ -1944,6 +1956,39 @@ static void doc_row_member_dependents(const cbm_doc_link_row_t *rows, int n, cha
     }
     cbm_ht_free(bases);
 }
+
+/* The rules of changed_names.rs in Rust or in C, for comparison. */
+int cbm_pipeline_test_surface_names(bool rust, const char *stored, const char *fresh,
+                                    CBMHashTable *removed) {
+    bool added = false;
+    int adds = CBM_NOT_FOUND;
+    if (rust) {
+        adds = fresh ? cbm_rust_surface_adds_names(stored, fresh) : 0;
+    } else if (!fresh || surface_added_names(stored, fresh, &added) == 0) {
+        adds = added;
+    }
+    bool ok = rust ? cbm_rust_surface_removed_names(stored, fresh, removed_name_put, removed)
+                   : surface_removed_names(stored, fresh, removed) == 0;
+    return ok ? adds : CBM_NOT_FOUND;
+}
+
+void cbm_pipeline_test_names_free(CBMHashTable *names) {
+    surface_name_set_free(names);
+}
+
+void cbm_pipeline_test_doc_rows(bool rust, const cbm_doc_link_row_t *rows, int count,
+                                const CBMHashTable *removed, char *const *paths, int path_count,
+                                CBMHashTable *of_names, CBMHashTable *of_members) {
+    if (rust) {
+        cbm_rust_doc_rows_of_names(rows, count, doc_row_has_name, removed, doc_row_put, of_names);
+        cbm_rust_doc_rows_of_members(rows, count, (const char *const *)paths, path_count,
+                                     doc_row_put, of_members);
+    } else {
+        doc_row_name_dependents(rows, count, removed, of_names);
+        doc_row_member_dependents(rows, count, paths, path_count, of_members);
+    }
+}
+#endif
 
 typedef struct {
     cbm_pipeline_ctx_t *ctx;
@@ -4377,18 +4422,17 @@ static bool closure_partition_equal_hash(closure_surface_plan_t *state,
 static bool closure_partition_adds_names(closure_surface_plan_t *state,
                                          const closure_partition_rows_t *rows) {
     closure_partition_trace(state, 'N', rows);
-    bool added = false;
-    int rc;
+    int adds;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     if (state->test_partition && state->test_partition->fail_name_check) {
-        rc = CBM_NOT_FOUND;
+        adds = CBM_NOT_FOUND;
     } else
 #endif
     {
-        rc = surface_added_names(rows->stored->defs_json, rows->fresh->defs_json, &added);
+        adds = cbm_rust_surface_adds_names(rows->stored->defs_json, rows->fresh->defs_json);
     }
-    return rc != 0 ||
-           (added && !closure_language_writes_names(cbm_language_for_filename(rows->path)));
+    return adds < 0 ||
+           (adds && !closure_language_writes_names(cbm_language_for_filename(rows->path)));
 }
 
 static bool closure_partition_scope_repairable(closure_surface_plan_t *state,
@@ -5012,14 +5056,17 @@ static void closure_member_count_line(closure_plan_run_t *run) {
 
 static void closure_member_name_rows(closure_plan_run_t *run) {
     closure_member_trace(run, 'N', NULL);
-    doc_row_name_dependents(run->plan->doc_rows, run->plan->doc_row_count, run->removed_names,
-                            run->row_deps);
+    if (cbm_ht_count(run->removed_names) > 0) {
+        cbm_rust_doc_rows_of_names(run->plan->doc_rows, run->plan->doc_row_count, doc_row_has_name,
+                                   run->removed_names, doc_row_put, run->row_deps);
+    }
 }
 
 static void closure_member_path_rows(closure_plan_run_t *run) {
     closure_member_trace(run, 'M', NULL);
-    doc_row_member_dependents(run->plan->doc_rows, run->plan->doc_row_count, run->changed_paths,
-                              run->n_changed + run->n_deleted, run->row_deps);
+    cbm_rust_doc_rows_of_members(run->plan->doc_rows, run->plan->doc_row_count,
+                                 (const char *const *)run->changed_paths,
+                                 run->n_changed + run->n_deleted, doc_row_put, run->row_deps);
 }
 
 typedef struct closure_member_ops closure_member_ops_t;

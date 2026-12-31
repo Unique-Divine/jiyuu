@@ -15853,6 +15853,94 @@ TEST(pipeline_related_steps_match_c) {
     PASS();
 }
 
+/* changed_names.rs and the C rules find the same names and the same documents. */
+TEST(pipeline_changed_names_match_c) {
+    static const char *const surfaces[] = {
+        "{\"lsp\":[{\"sn\":\"open\"},{\"sn\":\"close\"}],\"reg\":[{\"n\":\"Shop\"}]}",
+        "{\"lsp\":[{\"sn\":\"open\"}],\"reg\":[{\"n\":\"Shop\"},{\"n\":\"caf\\u00e9\"}]}",
+        "{\"lsp\":[{\"sn\":\"Shop\"},{\"sn\":\"open\"},{\"sn\":\"close\"}]}",
+        "{\"lsp\":[{\"sn\":\"\"},{\"sn\":7},{\"n\":\"open\"},3],\"reg\":{\"n\":\"open\"}}",
+        "{}",
+        "[]",
+        "null",
+        "",
+        "{\"lsp\":",
+        NULL};
+    static const char *const names[] = {"open", "close", "Shop", "caf\xc3\xa9", "n", ""};
+    static const cbm_doc_link_row_t rows[] = {
+        {"a.md", 1, "code", "shop.open()", "external"},
+        {"b.md", 1, "code", "reopen open_all", "external"},
+        {"c.md", 1, "code", "le caf\xc3\xa9!", "external"},
+        {"d.md", 1, "code", "caf\xc3\xa9s", "external"},
+        {"e.md", 1, "link", "../src/shop.rs::open", "missing"},
+        {"f.md", 1, "link", "shop.rs::a::b", "ambiguous"},
+        {"g.md", 1, "link", "shop.rs::x", "external"},
+        {"h.md", 1, "link", "workshop.rs::x", "missing"},
+        {"i.md", 1, "link", "::x", "missing"},
+        {"j.md", 1, "link", "src/shop.rs", "missing"},
+        {"k.md", 1, "link", "gone.py::x", NULL},
+        {"k.md", 2, "link", "lib/gone.py::x", "missing"},
+        {"l.md", 1, "link", NULL, "missing"},
+        {"", 0, "", "open shop.rs::open", "missing"},
+    };
+    enum {
+        SURFACES = sizeof(surfaces) / sizeof(surfaces[0]),
+        NAMES = sizeof(names) / sizeof(names[0]),
+        ROWS = sizeof(rows) / sizeof(rows[0]),
+    };
+    char *paths[] = {(char *)"src/shop.rs", (char *)"gone.py"};
+    int seen[3] = {0};
+    int found_names = 0;
+    int found_members = 0;
+    for (int i = 0; i < SURFACES - 1; i++) {
+        for (int j = 0; j < SURFACES; j++) {
+            for (int count = 0; count <= 2; count++) {
+                int adds[2];
+                CBMHashTable *sets[2][3];
+                for (int rust = 0; rust < 2; rust++) {
+                    for (int k = 0; k < 3; k++) {
+                        sets[rust][k] = cbm_ht_create(0);
+                        ASSERT_NOT_NULL(sets[rust][k]);
+                    }
+                    adds[rust] = cbm_pipeline_test_surface_names(rust, surfaces[i], surfaces[j],
+                                                                 sets[rust][0]);
+                    cbm_pipeline_test_doc_rows(rust, rows, ROWS, sets[rust][0], paths, count,
+                                               sets[rust][1], sets[rust][2]);
+                }
+                ASSERT_EQ(adds[0], adds[1]);
+                seen[adds[0] + 1]++;
+                for (int k = 0; k < 3; k++) {
+                    ASSERT_EQ(cbm_ht_count(sets[0][k]), cbm_ht_count(sets[1][k]));
+                }
+                for (int n = 0; n < NAMES; n++) {
+                    ASSERT_EQ(cbm_ht_get(sets[0][0], names[n]) != NULL,
+                              cbm_ht_get(sets[1][0], names[n]) != NULL);
+                }
+                for (int r = 0; r < ROWS; r++) {
+                    for (int k = 1; k < 3; k++) {
+                        ASSERT_EQ(cbm_ht_get(sets[0][k], rows[r].rel_path) != NULL,
+                                  cbm_ht_get(sets[1][k], rows[r].rel_path) != NULL);
+                    }
+                }
+                found_names += (int)cbm_ht_count(sets[0][1]);
+                found_members += (int)cbm_ht_count(sets[0][2]);
+                for (int rust = 0; rust < 2; rust++) {
+                    cbm_pipeline_test_names_free(sets[rust][0]);
+                    cbm_ht_free(sets[rust][1]);
+                    cbm_ht_free(sets[rust][2]);
+                }
+            }
+        }
+    }
+    /* Unreadable, nothing added and a name added all came up. */
+    ASSERT_GT(seen[0], 0);
+    ASSERT_GT(seen[1], 0);
+    ASSERT_GT(seen[2], 0);
+    ASSERT_GT(found_names, 0);
+    ASSERT_GT(found_members, 0);
+    PASS();
+}
+
 /* Every path, once changed and once deleted, with a readable index, without
  * its edges, without its nodes and without GraphQL files. */
 TEST(pipeline_repair_refusals_match_c) {
@@ -45177,6 +45265,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_emptied_folders_match_c);
     RUN_TEST(pipeline_related_steps_match_c);
     RUN_TEST(pipeline_repair_refusals_match_c);
+    RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);
