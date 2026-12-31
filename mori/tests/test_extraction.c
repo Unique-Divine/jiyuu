@@ -7603,6 +7603,49 @@ TEST(json_empty_object) {
     PASS();
 }
 
+/* CPU seconds to extract `[{"":` repeated `count` times, closed or left open;
+ * negative when it fails. */
+static double nested_json_seconds(int count, bool closed) {
+    static const char open_part[] = "[{\"\":";
+    size_t open_len = sizeof(open_part) - 1;
+    char *text = malloc((size_t)count * (open_len + 2) + 2);
+    if (!text) {
+        return -1.0;
+    }
+    size_t len = 0;
+    for (int i = 0; i < count; i++, len += open_len) {
+        memcpy(text + len, open_part, open_len);
+    }
+    if (closed) {
+        text[len++] = '1';
+        for (int i = 0; i < count; i++) {
+            text[len++] = '}';
+            text[len++] = ']';
+        }
+    }
+    text[len] = '\0';
+    clock_t start = clock();
+    CBMFileResult *r = extract(text, CBM_LANG_JSON, "t", "a.json");
+    double seconds = r ? (double)(clock() - start) / CLOCKS_PER_SEC : -1.0;
+    cbm_free_result(r);
+    free(text);
+    return seconds;
+}
+
+/* jiyuu#2050: the time grew with the square of the nesting depth. A file that
+ * does not parse has all its nodes in one flat list, and each lookup of a child
+ * by its index counted from the first one. In a file that parses, every array
+ * was searched again for a YAML mapping. */
+TEST(json_deep_nesting_takes_linear_time) {
+    enum { REPEATS = 50000, LIMIT_SECONDS = 20 };
+    double open_file = nested_json_seconds(REPEATS, false);
+    double closed_file = nested_json_seconds(REPEATS, true);
+    printf("[open %.2f s, closed %.2f s] ", open_file, closed_file);
+    ASSERT_TRUE(open_file >= 0 && open_file < LIMIT_SECONDS);
+    ASSERT_TRUE(closed_file >= 0 && closed_file < LIMIT_SECONDS);
+    PASS();
+}
+
 TEST(json_boolean_null_values) {
     CBMFileResult *r = extract("{\"enabled\": true, \"value\": null, \"name\": \"test\"}",
                                CBM_LANG_JSON, "t", "config.json");
@@ -17666,6 +17709,7 @@ SUITE(extraction) {
     RUN_TEST(toml_basic);
     RUN_TEST(cmake_function);
     RUN_TEST(json_object);
+    RUN_TEST(json_deep_nesting_takes_linear_time);
     RUN_TEST(protobuf_message);
     RUN_TEST(graphql_type);
     RUN_TEST(graphql_field_type_and_deprecation);
