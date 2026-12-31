@@ -6075,80 +6075,152 @@ static int closure_patch_git(void *data) {
     return closure_patch_result(run, 'G', rc);
 }
 
-/* One definition changes the word weights, and with them the vectors, scores,
- * and document candidates of all others, so a repair that touched one runs
- * these passes again over the whole staged graph. The stored properties hold
- * all they read. Without one, only the changed documents need new candidates. */
+typedef struct {
+    closure_run_t *run;
+    cbm_pipeline_ctx_t ctx;
+    struct timespec started;
+} closure_related_t;
+
+static int closure_related_defines(void *data, int file) {
+    closure_run_t *run = ((closure_related_t *)data)->run;
+    bool stored = false;
+    return cbm_delta_file_defines(run->staging, run->project, run->purge_paths[file], &stored);
+}
+
+static int closure_related_load(closure_related_t *related) {
+    closure_run_t *run = related->run;
+    int rc = related->ctx.gbuf
+                 ? cbm_delta_load_related(run->staging, run->project, related->ctx.gbuf)
+                 : CBM_NOT_FOUND;
+    cbm_log_info("pass.timing", "pass", "delta_related_load", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(related->started)));
+    return rc;
+}
+
+static int closure_related_routes(closure_related_t *related) {
+    cbm_gbuf_t *gbuf = related->ctx.gbuf;
+    int64_t first_new_id = cbm_gbuf_next_id(gbuf);
+    cbm_pipeline_create_route_nodes(gbuf);
+    return cbm_delta_write_routes(related->run->staging, related->run->project, gbuf, first_new_id);
+}
+
+static int closure_related_write(closure_related_t *related) {
+    struct timespec writing;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &writing);
+    int rc =
+        cbm_delta_write_related(related->run->staging, related->run->project, related->ctx.gbuf);
+    cbm_log_info("pass.timing", "pass", "delta_related_write", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(writing)));
+    return rc;
+}
+
+static int closure_related_documents(closure_related_t *related) {
+    closure_run_t *run = related->run;
+    const cbm_semantic_docs_t docs = {
+        .paths = run->purge_paths,
+        .stored = run->purge_stored,
+        .changed_count = run->changed_count,
+        .path_count = run->changed_count + run->deleted_count,
+    };
+    run->doc_candidates_merged = cbm_pipeline_pass_semantic_docs(&related->ctx, &docs);
+    if (!run->doc_candidates_merged) {
+        return 0;
+    }
+    int count = 0;
+    const cbm_doc_candidate_t *rows = cbm_pipeline_doc_candidates(run->pipeline, &count);
+    return cbm_delta_merge_doc_candidates(run->staging, run->project, run->purge_paths,
+                                          run->changed_count, rows, count);
+}
+
+static int closure_related_step(void *data, cbm_related_step_t step) {
+    closure_related_t *related = data;
+    switch (step) {
+    case CBM_RELATED_LOAD:
+        return closure_related_load(related);
+    case CBM_RELATED_ROUTES:
+        return closure_related_routes(related);
+    case CBM_RELATED_DECORATOR_TAGS:
+        (void)mori_pipeline_pass_decorator_tags(related->ctx.gbuf, related->run->project);
+        return 0;
+    case CBM_RELATED_SIMILARITY:
+        return cbm_pipeline_pass_similarity(&related->ctx);
+    case CBM_RELATED_SEMANTIC_EDGES:
+        return cbm_pipeline_pass_semantic_edges(&related->ctx);
+    case CBM_RELATED_OVERRIDES:
+        (void)cbm_pipeline_override_explicit(&related->ctx);
+        return 0;
+    case CBM_RELATED_WRITE:
+        return closure_related_write(related);
+    case CBM_RELATED_DOCUMENTS:
+        return closure_related_documents(related);
+    }
+    return CBM_NOT_FOUND;
+}
+
 static int closure_patch_relatedness(void *data) {
     closure_run_t *run = data;
-    struct timespec started;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &started);
-    int defines = run->purged_definitions;
-    for (int i = 0; i < run->changed_count && defines == 0; i++) {
-        bool stored = false;
-        defines = cbm_delta_file_defines(run->staging, run->project, run->purge_paths[i], &stored);
-    }
-    cbm_pipeline_ctx_t ctx = {
-        .project_name = run->project,
-        .repo_path = cbm_pipeline_repo_path(run->pipeline),
-        .gbuf = cbm_gbuf_new(run->project, cbm_pipeline_repo_path(run->pipeline)),
-        .cancelled = cbm_pipeline_cancelled_ptr(run->pipeline),
-        .pipeline = run->pipeline,
-        .mode = cbm_pipeline_get_mode(run->pipeline),
+    static const cbm_related_ops_t ops = {
+        .defines = closure_related_defines,
+        .step = closure_related_step,
     };
-    int rc = defines >= 0 && ctx.gbuf ? cbm_delta_load_related(run->staging, run->project, ctx.gbuf)
-                                      : CBM_NOT_FOUND;
-    cbm_log_info("pass.timing", "pass", "delta_related_load", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(started)));
-    if (rc == 0) {
-        /* A Route can join two files, and some have no edge that would bring
-         * them back with the file. */
-        int64_t first_new_id = cbm_gbuf_next_id(ctx.gbuf);
-        cbm_pipeline_create_route_nodes(ctx.gbuf);
-        rc = cbm_delta_write_routes(run->staging, run->project, ctx.gbuf, first_new_id);
-    }
-    if (rc == 0 && defines) {
-        (void)mori_pipeline_pass_decorator_tags(ctx.gbuf, run->project);
-        if (ctx.mode != CBM_MODE_FAST) {
-            rc = cbm_pipeline_pass_similarity(&ctx);
-        }
-        if (rc == 0) { /* does nothing in FAST mode without candidates */
-            rc = cbm_pipeline_pass_semantic_edges(&ctx);
-        }
-        if (rc == 0) {
-            /* A method and the one it overrides can be in two files. */
-            (void)cbm_pipeline_override_explicit(&ctx);
-            struct timespec writing;
-            cbm_clock_gettime(CLOCK_MONOTONIC, &writing);
-            rc = cbm_delta_write_related(run->staging, run->project, ctx.gbuf);
-            cbm_log_info("pass.timing", "pass", "delta_related_write", "elapsed_ms",
-                         itoa_buf((int)elapsed_ms(writing)));
-        }
-    } else if (rc == 0) {
-        const cbm_semantic_docs_t docs = {
-            .paths = run->purge_paths,
-            .stored = run->purge_stored,
-            .changed_count = run->changed_count,
-            .path_count = run->changed_count + run->deleted_count,
-        };
-        run->doc_candidates_merged = cbm_pipeline_pass_semantic_docs(&ctx, &docs);
-        if (run->doc_candidates_merged) {
-            int count = 0;
-            const cbm_doc_candidate_t *rows = cbm_pipeline_doc_candidates(run->pipeline, &count);
-            rc = cbm_delta_merge_doc_candidates(run->staging, run->project, run->purge_paths,
-                                                run->changed_count, rows, count);
-        }
-    }
-    cbm_gbuf_free(ctx.gbuf);
+    closure_related_t related = {
+        .run = run,
+        .ctx =
+            {
+                .project_name = run->project,
+                .repo_path = cbm_pipeline_repo_path(run->pipeline),
+                .gbuf = cbm_gbuf_new(run->project, cbm_pipeline_repo_path(run->pipeline)),
+                .cancelled = cbm_pipeline_cancelled_ptr(run->pipeline),
+                .pipeline = run->pipeline,
+                .mode = cbm_pipeline_get_mode(run->pipeline),
+            },
+    };
+    cbm_clock_gettime(CLOCK_MONOTONIC, &related.started);
+    bool whole = false;
+    int rc = cbm_rust_related_steps(&related, &ops, run->purged_definitions, run->changed_count,
+                                    related.ctx.mode == CBM_MODE_FAST, &whole);
+    cbm_gbuf_free(related.ctx.gbuf);
     if (rc != 0) {
         cbm_log_error("delta.err", "phase", "relatedness");
     } else {
         cbm_log_info("pass.timing", "pass", "delta_relatedness", "scope",
-                     defines ? "all" : "documents", "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(started)));
+                     whole ? "all" : "documents", "elapsed_ms",
+                     itoa_buf((int)elapsed_ms(related.started)));
     }
     return closure_patch_result(run, 'V', rc);
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C decision that src/pipeline/relatedness.rs replaces, for comparison. */
+int cbm_pipeline_test_related_steps_c(void *data, const cbm_related_ops_t *ops, int purged,
+                                      int changed, bool fast, bool *whole) {
+    int defines = purged;
+    for (int i = 0; i < changed && defines == 0; i++) {
+        defines = ops->defines(data, i);
+    }
+    *whole = defines != 0;
+    int rc = defines >= 0 ? ops->step(data, CBM_RELATED_LOAD) : CBM_NOT_FOUND;
+    if (rc == 0) {
+        rc = ops->step(data, CBM_RELATED_ROUTES);
+    }
+    if (rc == 0 && defines) {
+        (void)ops->step(data, CBM_RELATED_DECORATOR_TAGS);
+        if (!fast) {
+            rc = ops->step(data, CBM_RELATED_SIMILARITY);
+        }
+        if (rc == 0) {
+            rc = ops->step(data, CBM_RELATED_SEMANTIC_EDGES);
+        }
+        if (rc == 0) {
+            (void)ops->step(data, CBM_RELATED_OVERRIDES);
+            rc = ops->step(data, CBM_RELATED_WRITE);
+        }
+    } else if (rc == 0) {
+        rc = ops->step(data, CBM_RELATED_DOCUMENTS);
+    }
+    return rc;
+}
+#endif
 
 /* After patching and restoring inbound edges, scoring sees the complete graph. */
 static int closure_patch_complexity(void *data) {
