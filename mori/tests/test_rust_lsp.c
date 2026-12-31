@@ -443,14 +443,7 @@ TEST(rustlsp_vec_macro_with_inner_call) {
         "    let v = vec![val(), val()];\n"
         "}\n");
     ASSERT_NOT_NULL(r);
-    /* The val() calls inside vec! should be attributed to run() if the
-     * tree-sitter macro grammar exposes them as call_expression nodes.
-     * Some grammars represent macro arguments as raw token streams, in
-     * which case the inner calls cannot be recovered without a real
-     * macro expander. We accept either behaviour as long as it does not
-     * crash. */
-    int n = count_resolved(r, "run", "val");
-    ASSERT_GTE(n, 0);
+    ASSERT_EQ(2, count_resolved(r, "run", "val"));
     cbm_free_result(r);
     PASS();
 }
@@ -8504,6 +8497,7 @@ TEST(rustlsp_statement_binding_regression) {
 TEST(rustlsp_bounds_regression) {
     static const CBMRustTypeParamBound generics[] = {
         {"T", "core.clone.Clone"}, {"T", "core.fmt.Debug"}, {"U", "core.fmt.Display"},
+        {"V", "core.iter.Iterator"},
     };
     static const CBMRustTypeParamBound where_clause[] = {
         {"X", "core.iter.Iterator"}, {"X", "core.marker.Send"},
@@ -8513,6 +8507,9 @@ TEST(rustlsp_bounds_regression) {
     };
     static const CBMRustTypeParamBound nested[] = {
         {"T", "core.iter.Iterator"}, {"T", "core.marker.Send"},
+    };
+    static const CBMRustTypeParamBound arrow[] = {
+        {"F", "demo.main.Fn"}, {"T", "core.clone.Clone"},
     };
     static const CBMRustTypeParamBound growth[] = {
         {"A", "core.clone.Clone"}, {"B", "core.clone.Clone"}, {"C", "core.clone.Clone"},
@@ -8526,23 +8523,41 @@ TEST(rustlsp_bounds_regression) {
         const char *lookup;
         const char *first_bound;
     } cases[] = {
-        {NULL, NULL, 0, NULL, NULL},
         {"", NULL, 0, "T", NULL},
-        {"where T: Clone", NULL, 0, "T", NULL},
+        {"where T: Clone", generics, 1, "T", "core.clone.Clone"},
+        {"<T: Clone>", generics, 1, "T", "core.clone.Clone"},
+        {"where T: Clone + Debug", generics, 2, "T", "core.clone.Clone"},
+        {"where F: Fn(T) -> Vec<T>, T: Clone", arrow, 2, "T", "core.clone.Clone"},
+        {"where F: for<'a> Fn(&'a T), T: Clone", arrow, 2, "T", "core.clone.Clone"},
+        {"where &'a T: Eq, for<'b> &'b T: Eq, Vec<T>: Eq, T: Clone", generics, 1, "T",
+         "core.clone.Clone"},
+        {"where\n    // T: Eq\n    T: Clone", generics, 1, "T", "core.clone.Clone"},
+        {"<T: 'static + ?Sized + Clone>", generics, 1, "T", "core.clone.Clone"},
         {"<T: Clone + Debug, U: core::fmt::Display, V: Iterator<Item = U>>",
-         generics, 3, "T", "core.clone.Clone"},
+         generics, 4, "T", "core.clone.Clone"},
         {"where X: Iterator<Item = U>, X: Send\n", where_clause, 2, "X", "core.iter.Iterator"},
         {"<'a, E, T: \t Eq  , V: Local,>", lifetimes, 2, "V", "demo.main.Local"},
         {"<T: Iterator<Item = ([A; 2], B)> + Send,>", nested, 2, "Missing", NULL},
         {"<A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone, I: Clone,>",
          growth, 9, "I", "core.clone.Clone"},
     };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         CBMArena arena;
         cbm_arena_init(&arena);
+        bool where = strncmp(cases[i].text, "where", 5) == 0;
+        const char *source = cbm_arena_sprintf(&arena, "fn run%s() %s {}\n",
+                                              where ? "" : cases[i].text,
+                                              where ? cases[i].text : "");
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+        ASSERT_NOT_NULL(tree);
+        ASSERT_TRUE(!ts_node_has_error(ts_tree_root_node(tree)));
+        TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
         RustLSPContext actual;
-        rust_lsp_init(&actual, &arena, "", 0, NULL, "demo.main", NULL);
-        cbm_rust_collect_bounds_from_text(&actual, cases[i].text);
+        rust_lsp_init(&actual, &arena, source, (int)strlen(source), NULL, "demo.main", NULL);
+        cbm_rust_collect_bounds(&actual, source, &function);
         ASSERT_EQ(cases[i].count, actual.type_param_bound_count);
         for (int row = 0; row < cases[i].count; row++) {
             const CBMRustTypeParamBound *expected = &cases[i].rows[row];
@@ -8552,8 +8567,10 @@ TEST(rustlsp_bounds_regression) {
         }
         const char *bound = cbm_rust_lookup_type_param_bound(&actual, cases[i].lookup);
         ASSERT_STR_EQ(cases[i].first_bound, bound);
+        ts_tree_delete(tree);
         cbm_arena_destroy(&arena);
     }
+    ts_parser_delete(parser);
     printf("\n  Verified %zu Rust trait bound regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
@@ -8798,7 +8815,9 @@ TEST(rustlsp_macro_expansion_regression) {
          "fn run() { recursive!(); }", 1},
         {"macro_rules! first_rule { ($x:expr) => { target() }; "
          "() => { other() }; } fn run() { first_rule!(); }", 1},
-        {"fn run() { println!(); vec![target(); 2]; }", 0},
+        {"fn run() { println!(); vec![target(); 2]; }", 1},
+        {"fn run() { vec![target(), target()]; vec!(target(); 2); }", 3},
+        {"fn run() { vec![]; }", 0},
         {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target())))))))); }", 1},
         {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target()))))))))); }", 0},
         {"fn run() { println!(target(); 2); }", 0},
@@ -9061,6 +9080,108 @@ TEST(rustlsp_substitution_regression) {
     }
     cbm_arena_destroy(&arena);
     printf("\n  Verified %zu Rust type substitution regression cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+/* The first occurrence of `call` in the source has one row for `callee`. */
+static bool rustlsp_call_reaches(const char *source, const char *call, const char *callee) {
+    const char *site = strstr(source, call);
+    CBMFileResult *r = extract_rust(source);
+    int found = 0;
+    for (int i = 0; site && r && i < r->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &r->resolved_calls.items[i];
+        found += row->site_start_byte == (uint32_t)(site - source) &&
+                 row->site_end_byte == row->site_start_byte + strlen(call) && row->callee_qn &&
+                 strcmp(row->callee_qn, callee) == 0;
+    }
+    if (found != 1) {
+        printf("\n  %s has %d rows for %s\n", call, found, callee);
+    }
+    cbm_free_result(r);
+    return found == 1;
+}
+
+TEST(rustlsp_reexport_targets) {
+    const char *map = "pub use std::collections::HashMap as Map;\n"
+                      "fn run() { let m = Map::new(); m.len(); }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(map, "Map::new()", "alloc.collections.HashMap.new"));
+    ASSERT_TRUE(rustlsp_call_reaches(map, "m.len()", "alloc.collections.HashMap.len"));
+    /* From mori/src/daemon/ipc/mod.rs. */
+    const char *ipc = "pub(crate) use seams::set_write_failure;\n"
+                      "pub(crate) unsafe fn fail_publication() {\n"
+                      "    set_write_failure(libc::ENOSPC);\n"
+                      "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(ipc, "set_write_failure(libc::ENOSPC)",
+                                    "seams.set_write_failure"));
+    const char *list = "pub use std::collections::{BTreeMap, HashMap as Map};\n"
+                       "fn run() { Map::new(); BTreeMap::new(); }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(list, "Map::new()", "alloc.collections.HashMap.new"));
+    ASSERT_TRUE(rustlsp_call_reaches(list, "BTreeMap::new()", "alloc.collections.BTreeMap.new"));
+    PASS();
+}
+
+TEST(rustlsp_vec_macro_targets) {
+    /* From the pane picker tests in herdr-jiyuu/src/app.rs. */
+    const char *list = "fn picker_layout(focused: &str) -> Value { todo!() }\n"
+                       "fn picker_pane(pane_id: &str, focused: bool) -> Value { todo!() }\n"
+                       "fn run() {\n"
+                       "    let replies = vec![\n"
+                       "        picker_layout(\"w1:p1\"),\n"
+                       "        picker_pane(\"w1:p1\", true),\n"
+                       "    ];\n"
+                       "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(list, "picker_layout(\"w1:p1\")",
+                                    "test.src.main.picker_layout"));
+    ASSERT_TRUE(rustlsp_call_reaches(list, "picker_pane(\"w1:p1\", true)",
+                                    "test.src.main.picker_pane"));
+    const char *repeat = "fn run() { let rows = vec![first(); width(2)]; }\n"
+                         "fn first() -> u8 { 1 }\n"
+                         "fn width(n: usize) -> usize { n }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(repeat, "first()", "test.src.main.first"));
+    ASSERT_TRUE(rustlsp_call_reaches(repeat, "width(2)", "test.src.main.width"));
+    PASS();
+}
+
+TEST(rustlsp_nested_macro_sites) {
+    /* Equal argument text at two source sites gives each caller its own row. */
+    CBMFileResult *r = extract_rust("fn event() -> u8 { 1 }\n"
+                                    "fn first() { assert_eq!(got(), vec![event()]); }\n"
+                                    "fn second() { assert_eq!(got(), vec![event()]); }\n"
+                                    "fn both() { assert_eq!(vec![event()], vec![event()]); }\n"
+                                    "fn mixed() { assert!(dbg!(event()) > 0); }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(1, count_resolved(r, "first", "event"));
+    ASSERT_EQ(1, count_resolved(r, "second", "event"));
+    ASSERT_EQ(2, count_resolved(r, "both", "event"));
+    ASSERT_EQ(1, count_resolved(r, "mixed", "event"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_param_bound_targets) {
+    /* From mori/src/watcher/named_watch.rs. */
+    const char *inline_bound = "pub(crate) trait Registry {\n"
+                               "    fn check(&mut self, index: usize) -> Check;\n"
+                               "}\n"
+                               "pub(crate) fn reconcile<R: Registry>(registry: &mut R) {\n"
+                               "    let check = registry.check(0);\n"
+                               "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(inline_bound, "registry.check(0)",
+                                    "test.src.main.Registry.check"));
+    /* write_picker in herdr-jiyuu/src/app.rs, with its bound moved to a where clause. */
+    const char *where_bound = "use std::io::Write;\n"
+                              "fn write_picker<W>(writer: &mut W) -> Result<(), HerdrError>\n"
+                              "where\n"
+                              "    W: Write,\n"
+                              "{\n"
+                              "    writer.flush()?;\n"
+                              "    Ok(())\n"
+                              "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(where_bound, "writer.flush()", "std.io.Write.flush"));
+    const char *last_bound = "trait Greet { fn hello(&self); }\n"
+                             "fn run<F, T>(f: F, t: T)\n"
+                             "where F: Fn(i32) -> i32, T: Greet { t.hello(); }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(last_bound, "t.hello()", "test.src.main.Greet.hello"));
     PASS();
 }
 
@@ -10384,6 +10505,10 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_expr_calls_regression);
     RUN_TEST(rustlsp_registry_trait_regression);
     RUN_TEST(rustlsp_substitution_regression);
+    RUN_TEST(rustlsp_reexport_targets);
+    RUN_TEST(rustlsp_vec_macro_targets);
+    RUN_TEST(rustlsp_nested_macro_sites);
+    RUN_TEST(rustlsp_param_bound_targets);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
     RUN_TEST(rustlsp_macro_rules_regression);
