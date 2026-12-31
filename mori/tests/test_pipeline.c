@@ -1442,14 +1442,16 @@ TEST(pipeline_adr_written_during_reindex_survives) {
         fclose(f);
     }
     cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
     cbm_pipeline_t *p2 = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p2);
-    ASSERT_EQ(cbm_pipeline_run(p2), 0);
-    /* Pin the route so this stays a full-rebuild test if routing changes. */
-    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
+    int rc = cbm_pipeline_run(p2);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(p2);
     cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, 0);
+    /* Pin the route so this stays a full-rebuild test if routing changes. */
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
 
     cbm_store_t *s = cbm_store_open_path(db_path);
     ASSERT_NOT_NULL(s);
@@ -8343,13 +8345,14 @@ TEST(pipeline_adr_written_during_delta_reindex_survives) {
                     "}\n");
 
     cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
     cbm_pipeline_t *incr = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(incr);
-    ASSERT_EQ(cbm_pipeline_run(incr), 0);
+    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
+    int rc = cbm_pipeline_run(incr);
     cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(incr);
     cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, 0);
     /* Must be the DELTA route, not a full rebuild — otherwise this proves nothing. */
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
 
@@ -12977,10 +12980,10 @@ TEST(pipeline_concurrent_sweep_must_not_remove_inflight_stage) {
 
     cbm_pipeline_incremental_test_reset_faults();
     racing_sweep_arg_t race_arg = {.tmp_dir = tmp, .db_path = db_path, .stage_survived = false};
-    cbm_pipeline_incremental_test_after_stage_created_once(racing_sweep_hook, &race_arg);
-
     cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
+    cbm_pipeline_incremental_test_after_stage_created_once(racing_sweep_hook, &race_arg);
+
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
     int rc = cbm_pipeline_run(p);
@@ -13337,10 +13340,10 @@ TEST(pipeline_source_addition_before_publication_is_left_to_the_next_run) {
         .replacement = "def LateDiscoveredGeneration():\n    return 3\n",
         .write_rc = -1,
     };
-    cbm_pipeline_incremental_test_before_final_manifest_once(
-        mutate_semantic_input_before_final_manifest, &mutation);
     cbm_pipeline_t *raced = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(raced);
+    cbm_pipeline_incremental_test_before_final_manifest_once(
+        mutate_semantic_input_before_final_manifest, &mutation);
     int raced_rc = cbm_pipeline_run(raced);
     cbm_pipeline_free(raced);
 
@@ -13463,10 +13466,10 @@ TEST(pipeline_tsconfig_mutation_before_publication_preserves_previous_generation
         .replacement = tsconfig_b,
         .write_rc = -1,
     };
-    cbm_pipeline_incremental_test_before_final_manifest_once(
-        mutate_semantic_input_before_final_manifest, &mutation);
     cbm_pipeline_t *raced = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(raced);
+    cbm_pipeline_incremental_test_before_final_manifest_once(
+        mutate_semantic_input_before_final_manifest, &mutation);
     int raced_rc = cbm_pipeline_run(raced);
     cbm_pipeline_free(raced);
 
@@ -13553,7 +13556,9 @@ TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds) {
     ASSERT_NOT_NULL(first);
     cbm_pipeline_incremental_test_before_final_manifest_once(
         fail_unresolved_capture_before_publication, first);
-    ASSERT_EQ(cbm_pipeline_run(first), 0);
+    int first_rc = cbm_pipeline_run(first);
+    cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(first_rc, 0);
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(first));
     cbm_pipeline_free(first);
