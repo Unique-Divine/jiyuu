@@ -2612,6 +2612,17 @@ typedef void (*cbm_cross_repo_after_insert_test_hook_t)(const char *project, con
 void cbm_cross_repo_set_after_insert_hook_for_tests(cbm_cross_repo_after_insert_test_hook_t hook,
                                                     void *context);
 
+/* The gRPC and tRPC edges of one call, shared by pass_calls.c and
+ * pass_parallel.c: a project gets the same ones with fewer than 50 files.
+ * `graph` has all definitions of the project; `gbuf` gets the route and the
+ * edge. The gRPC function returns false when it wrote no edge. */
+bool cbm_pipeline_is_grpc_stub(const cbm_gbuf_node_t *target, const char *qn, const char *project);
+bool cbm_pipeline_emit_grpc_call(cbm_gbuf_t *gbuf, const cbm_gbuf_t *graph,
+                                 const cbm_gbuf_node_t *source, const cbm_gbuf_node_t *target,
+                                 const CBMCall *call, const cbm_resolution_t *res);
+void cbm_pipeline_emit_trpc_call(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
+                                 const CBMCall *call, const cbm_resolution_t *res);
+
 /* Parse a gRPC stub call "<service-stub>.<method>" into the canonical proto
  * service name + method. Returns true ONLY when a recognized gRPC stub/client
  * suffix is present (the stub-type signal that gates Route emission, #294).

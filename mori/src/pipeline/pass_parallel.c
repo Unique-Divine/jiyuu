@@ -2411,7 +2411,7 @@ bool extract_grpc_service_method(const char *callee, char *service, size_t srv_s
  * generated gRPC client or servicer. The project and the folders come first in
  * a qualified name and may contain the same words, so only the part that the
  * target's file defines counts. */
-static bool grpc_stub_in_file(const cbm_gbuf_node_t *target, const char *qn, const char *project) {
+bool cbm_pipeline_is_grpc_stub(const cbm_gbuf_node_t *target, const char *qn, const char *project) {
     static const char *const words[] = {"ServiceClient", "ServiceGrpc", "Servicer"};
     enum { WORDS = sizeof(words) / sizeof(words[0]) };
     bool found = false;
@@ -2487,9 +2487,9 @@ static void grpc_name_as_in_proto(const cbm_gbuf_t *graph, const cbm_gbuf_node_t
 
 /* Emit GRPC_CALLS edge via gRPC Route node. False when neither the callee nor
  * the resolved name gives a service and a method: no edge was written. */
-static bool emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_t *main_gbuf,
-                           const cbm_gbuf_node_t *source, const cbm_gbuf_node_t *target,
-                           const CBMCall *call, const cbm_resolution_t *res) {
+bool cbm_pipeline_emit_grpc_call(cbm_gbuf_t *gbuf, const cbm_gbuf_t *main_gbuf,
+                                 const cbm_gbuf_node_t *source, const cbm_gbuf_node_t *target,
+                                 const CBMCall *call, const cbm_resolution_t *res) {
     char service[CBM_SZ_256];
     char method[CBM_SZ_256];
     /* Try callee_name first (e.g., "pb.NewCartServiceClient.GetCart") */
@@ -2527,8 +2527,8 @@ static bool emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_t *main_gbuf,
 }
 
 /* Emit TRPC_CALLS edge. Extract procedure path from callee chain. */
-static void emit_trpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, const CBMCall *call,
-                           const cbm_resolution_t *res) {
+void cbm_pipeline_emit_trpc_call(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
+                                 const CBMCall *call, const cbm_resolution_t *res) {
     /* tRPC calls: trpc.user.getById.query() → extract "user.getById" */
     const char *callee = call->callee_name;
     if (!callee) {
@@ -2594,7 +2594,7 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
      * Tree-sitter extracts GetCart as the callee, which resolves to the
      * generated pb interface method (QN contains "ServiceClient"). */
     if (svc == CBM_SVC_NONE && res->qualified_name &&
-        grpc_stub_in_file(target, res->qualified_name, project_name)) {
+        cbm_pipeline_is_grpc_stub(target, res->qualified_name, project_name)) {
         svc = CBM_SVC_GRPC;
     }
 
@@ -2621,7 +2621,8 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
         http_edge_emitted = svc == CBM_SVC_HTTP;
     } else if (svc == CBM_SVC_GRPC) {
         /* A constructor or a helper class has no service method: an ordinary call. */
-        if (!emit_grpc_edge(gbuf, main_gbuf, source, target, call, res) && !suppress_plain_calls) {
+        if (!cbm_pipeline_emit_grpc_call(gbuf, main_gbuf, source, target, call, res) &&
+            !suppress_plain_calls) {
             calls_emitted = emit_normal_calls_edge(gbuf, source, target, call, res);
         }
     } else if (svc == CBM_SVC_GRAPHQL) {
@@ -2632,7 +2633,7 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
             calls_emitted = emit_normal_calls_edge(gbuf, source, target, call, res);
         }
     } else if (svc == CBM_SVC_TRPC) {
-        emit_trpc_edge(gbuf, source, call, res);
+        cbm_pipeline_emit_trpc_call(gbuf, source, call, res);
     } else if (svc == CBM_SVC_CONFIG) {
         emit_config_edge(gbuf, source, target, call, res, arg);
     } else if (!suppress_plain_calls) {

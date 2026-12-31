@@ -1349,8 +1349,8 @@ TEST(contract_edge_semantically_related) {
 
 /* ── P6 (continued): the remaining pipeline edge types ─────────────────
  *  TESTS + DEPENDS_ON are produced in any pipeline path. The service-protocol
- *  edges (GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS) and INFRA_MAPS are emitted ONLY
- *  in the PARALLEL path (file_count > 50), and FILE_CHANGES_WITH needs real git
+ *  edges (GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS) and INFRA_MAPS are tested in the
+ *  PARALLEL path (50 files and more), and FILE_CHANGES_WITH needs real git
  *  history — so those use a padded / git-initialised fixture. All fixtures here
  *  were empirically verified to produce their edge against the prod binary. */
 
@@ -1768,8 +1768,7 @@ TEST(contract_edge_depends_on) {
 }
 
 /* Index `meaningful` files plus enough trivial pad files to cross the
- * MIN_FILES_FOR_PARALLEL (=50) threshold, forcing the PARALLEL pipeline path
- * (the only path that emits GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS/INFRA_MAPS). */
+ * MIN_FILES_FOR_PARALLEL (=50) threshold, forcing the PARALLEL pipeline path. */
 enum { PARALLEL_PAD_FILES = 52 };
 
 static cbm_store_t *index_parallel_fixture(LangProj *lp, const LangFile *meaningful, int n_mean) {
@@ -1790,8 +1789,8 @@ static cbm_store_t *index_parallel_fixture(LangProj *lp, const LangFile *meaning
     return lang_index_files(lp, files, n);
 }
 
-/* GRAPHQL_CALLS + GRPC_CALLS + TRPC_CALLS + INFRA_MAPS — all parallel-path-only,
- * so they share one padded (>50-file) index. Each edge is triggered by an
+/* GRAPHQL_CALLS + GRPC_CALLS + TRPC_CALLS + INFRA_MAPS in the parallel path:
+ * they share one padded (>50-file) index. Each edge is triggered by an
  * independent in-repo symbol whose resolved QN carries the relevant library
  * substring; combining them in one repo doesn't couple them. */
 TEST(contract_edge_parallel_service_edges) {
@@ -1964,18 +1963,32 @@ TEST(contract_calls_keep_edges_in_service_named_project) {
 #define GO_MOD \
     { "go.mod", "module example.com/shop\n\ngo 1.21\n" }
 
+/* Mori resolves calls in another way from 50 files on. False when the answer
+ * depends on that. */
+static bool same_in_a_small_project(const char *name, const LangFile *files, int count,
+                                    const char *sql, char *out, size_t out_sz) {
+    char small[1024];
+    bool ok = padded_index_text("/tmp/cbm_svc_XXXXXX", name, files, count, 60, sql, out, out_sz) &&
+              padded_index_text("/tmp/cbm_svc_XXXXXX", name, files, count, count, sql, small,
+                                sizeof(small));
+    if (strcmp(out, small) != 0) {
+        fprintf(stderr, "  60 files: %s\n  %d files: %s\n", out, count, small);
+        return false;
+    }
+    return ok;
+}
+
 /* Each call of a gRPC method with the .proto file that its route leads to, or
  * with "-" when no file does. */
 static bool grpc_links(const char *name, const LangFile *files, int count, char *out,
                        size_t out_sz) {
-    return padded_index_text(
-        "/tmp/cbm_grpc_XXXXXX", name, files, count, 60,
+    const char *sql =
         "SELECT group_concat(line, ' ') FROM (SELECT s.name || '>' || coalesce((SELECT "
         "group_concat(h.file_path, '+') FROM edges x JOIN nodes h ON h.id = x.source_id "
         "WHERE x.target_id = e.target_id AND x.type = 'HANDLES'), '-') AS line FROM edges e "
         "JOIN nodes s ON s.id = e.source_id WHERE e.type = 'GRPC_CALLS' "
-        "AND s.name LIKE 'Buy%' ORDER BY line);",
-        out, out_sz);
+        "AND s.name LIKE 'Buy%' ORDER BY line);";
+    return same_in_a_small_project(name, files, count, sql, out, out_sz);
 }
 
 /* jiyuu#2031: the route of a call through a generated client held the project
@@ -2006,6 +2019,34 @@ TEST(contract_grpc_client_meets_proto_route) {
                                          go[3]};
     ASSERT_TRUE(grpc_links(NULL, beside_generated, 5, got, sizeof(got)));
     ASSERT_STR_EQ(got, "Buy>-");
+    PASS();
+}
+
+/* jiyuu#2031, second point: these edges depended on the number of files. */
+TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
+    const LangFile files[] = {
+        GO_MOD,
+        {"pb/cart.pb.go", GO_CART_CLIENT("pb")},
+        {"cmd/buy.go", GO_CART_CALL("pb", "pb", "Buy")},
+        /* `Get` is also a verb of route registrations: an ordinary call. */
+        {"pb/stock.pb.go",
+         "package pb\n\ntype StockServiceClient interface {\n\tGet(id int) int\n}\n"},
+        {"cmd/look.go", "package cmd\n\nimport pb \"example.com/shop/pb\"\n\n"
+                        "func Look(client pb.StockServiceClient) int { return client.Get(2) }\n"},
+        {"client.ts",
+         "export function createTRPCProxyClient(opts: any): any {\n  return { invoke: () => opts "
+         "};\n"
+         "}\n\nexport function load(id: string) {\n  return createTRPCProxyClient({ id });\n}\n"}};
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, 6,
+        "SELECT group_concat(line, ' ') FROM (SELECT e.type || ':' || s.name || '>' || t.name AS "
+        "line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+        "WHERE s.name IN ('Buy', 'Look', 'load') AND e.type LIKE '%CALLS' ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(
+        got, "CALLS:Buy>NewCartServiceClient CALLS:Look>Get GRPC_CALLS:Buy>CartService/GetCart "
+             "TRPC_CALLS:load>createTRPCProxyClient");
     PASS();
 }
 
@@ -2157,5 +2198,6 @@ SUITE(lang_contract) {
     RUN_TEST(contract_calls_keep_edges_in_service_named_project);
     RUN_TEST(contract_grpc_client_meets_proto_route);
     RUN_TEST(contract_grpc_same_named_services_stay_apart);
+    RUN_TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files);
     RUN_TEST(contract_edge_file_changes_with);
 }

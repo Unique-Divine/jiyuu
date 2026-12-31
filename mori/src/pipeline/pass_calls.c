@@ -1124,6 +1124,21 @@ static bool emit_classified_edge(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
     if (svc == CBM_SVC_HTTP || svc == CBM_SVC_ASYNC) {
         return emit_http_async_edge(ctx, call, source, target, res, svc, suppress_plain_calls);
     }
+    /* A method of a generated gRPC client. MUST match pass_parallel.c, where a
+     * callee that names a route verb is a route registration first. */
+    if (svc == CBM_SVC_NONE && cbm_service_pattern_route_method(call->callee_name) == NULL &&
+        res->qualified_name &&
+        cbm_pipeline_is_grpc_stub(target, res->qualified_name, ctx->project_name)) {
+        svc = CBM_SVC_GRPC;
+    }
+    if (svc == CBM_SVC_GRPC &&
+        cbm_pipeline_emit_grpc_call(ctx->gbuf, ctx->gbuf, source, target, call, res)) {
+        return false;
+    }
+    if (svc == CBM_SVC_TRPC) {
+        cbm_pipeline_emit_trpc_call(ctx->gbuf, source, call, res);
+        return false;
+    }
     if (svc == CBM_SVC_GRAPHQL) {
         /* The GraphQL edges come in addition to the plain CALLS edge below:
          * an in-project client wrapper keeps its callers. */
