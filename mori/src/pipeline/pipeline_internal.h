@@ -539,6 +539,8 @@ typedef struct {
      * resolve. */
     CBMArena seq_cross_arena;
     bool seq_cross_arena_live;
+    /* Which file holds which Rust module, while calls resolve, or NULL. Borrowed. */
+    const struct cbm_rust_modules *rust_modules;
     /* Sequential lsp_cross only: the per-file module-QN strings the collected
      * defs (and through them the shared cross registries in seq_cross_arena)
      * borrow. The registries outlive the pass so pass_calls can read borrowed

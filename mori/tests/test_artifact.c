@@ -792,8 +792,8 @@ TEST(artifact_metadata_matches_c) {
     ASSERT_EQ(refused, 2);
 
     static const char *const stored[] = {
-        "{\"schema_version\":2,\"original_size\":1000,\"commit\":\"ab\","
-        "\"reconcile_basis\":\"git-clean-head\"}",
+        ("{\"schema_version\":2,\"original_size\":1000,\"commit\":\"ab\","
+         "\"reconcile_basis\":\"git-clean-head\"}"),
         "{\"schema_version\":2.0,\"original_size\":1e3,\"commit\":\"\"}",
         "{\"schema_version\":-3,\"original_size\":18446744073709551615}",
         "{\"schema_version\":4294967298,\"original_size\":18446744073709551616}",

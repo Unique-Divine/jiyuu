@@ -106,9 +106,10 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
 /* Write each fixture file into a fresh temp project, index it via the MCP
  * production flow (discover -> extract -> registry -> resolve -> dump), and open
  * the resulting graph DB. Returns the store (NULL on any failure). */
-static cbm_store_t *lang_index_files(LangProj *lp, const LangFile *files, int nfiles) {
+static cbm_store_t *lang_index_files_at(LangProj *lp, const char *dir_template,
+                                        const LangFile *files, int nfiles) {
     memset(lp, 0, sizeof(*lp));
-    snprintf(lp->tmpdir, sizeof(lp->tmpdir), "/tmp/cbm_lc_XXXXXX");
+    snprintf(lp->tmpdir, sizeof(lp->tmpdir), "%s", dir_template);
     if (!cbm_mkdtemp(lp->tmpdir)) {
         return NULL;
     }
@@ -137,6 +138,10 @@ static cbm_store_t *lang_index_files(LangProj *lp, const LangFile *files, int nf
     }
 
     return lang_open_indexed(lp);
+}
+
+static cbm_store_t *lang_index_files(LangProj *lp, const LangFile *files, int nfiles) {
+    return lang_index_files_at(lp, "/tmp/cbm_lc_XXXXXX", files, nfiles);
 }
 
 /* Convenience: index a single fixture file. */
@@ -1866,6 +1871,69 @@ TEST(contract_edge_parallel_service_edges) {
     PASS();
 }
 
+/* Index the fixture padded to `total` files, in a project whose own name holds
+ * "ServiceClient", and list its call edges outside the pad files. */
+static bool service_name_call_edges(int total, char *out, size_t out_sz) {
+    static const LangFile fixture[] = {
+        /* Only the project name holds the word. */
+        {"app/two.py", "def helper(x):\n    return x\n"},
+        {"app/one.py", "from app.two import helper\n\n\ndef run(x):\n    return helper(x)\n"},
+        /* A Go package folder does, directly before the function. */
+        {"go.mod", "module example.com/shop\n\ngo 1.21\n"},
+        {"PayServiceClient/pay.go",
+         "package PayServiceClient\n\nfunc Charge(n int) int { return n }\n"},
+        {"cmd/buy.go", "package cmd\n\nimport \"example.com/shop/PayServiceClient\"\n\n"
+                       "func Buy() int { return PayServiceClient.Charge(2) }\n"},
+        /* A class of the file does, but it is no generated client. */
+        {"api/factory.py", "class CartServiceClientFactory:\n    def make(self, x):\n"
+                           "        return x\n\n\n"
+                           "def build(x):\n    return CartServiceClientFactory().make(x)\n"}};
+    enum { FIXTURE = sizeof(fixture) / sizeof(fixture[0]), MOST = 60 };
+    static char pad_name[MOST][40];
+    static char pad_body[MOST][64];
+    LangFile files[MOST] = {0};
+    for (int i = 0; i < total; i++) {
+        if (i < FIXTURE) {
+            files[i] = fixture[i];
+            continue;
+        }
+        snprintf(pad_name[i], sizeof(pad_name[i]), "pad/pad_%02d.py", i);
+        snprintf(pad_body[i], sizeof(pad_body[i]), "def pad_%02d():\n    return %d\n", i, i);
+        files[i] = (LangFile){pad_name[i], pad_body[i]};
+    }
+    LangProj lp;
+    cbm_store_t *store = lang_index_files_at(&lp, "/tmp/CartServiceClient_XXXXXX", files, total);
+    sqlite3_stmt *stmt = NULL;
+    bool ok = store &&
+              sqlite3_prepare_v2(cbm_store_get_db(store),
+                                 "SELECT group_concat(line, ' ') FROM (SELECT DISTINCT e.type || "
+                                 "':' || s.name || '>' || t.name AS line FROM edges e "
+                                 "JOIN nodes s ON s.id = e.source_id "
+                                 "JOIN nodes t ON t.id = e.target_id "
+                                 "WHERE e.type LIKE '%CALLS' ORDER BY line);",
+                                 -1, &stmt, NULL) == SQLITE_OK &&
+              sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0) != NULL;
+    snprintf(out, out_sz, "%s", ok ? (const char *)sqlite3_column_text(stmt, 0) : "");
+    sqlite3_finalize(stmt);
+    lang_cleanup(&lp, store);
+    return ok;
+}
+
+/* jiyuu#2026: from 50 files on, a call lost its edge when the callee's
+ * qualified name held "ServiceClient" anywhere, the project and the folders
+ * included. The size of a project must not change these edges. */
+TEST(contract_calls_keep_edges_in_service_named_project) {
+    char few[1024];
+    char many[1024];
+    ASSERT_TRUE(service_name_call_edges(49, few, sizeof(few)));
+    ASSERT_TRUE(service_name_call_edges(60, many, sizeof(many)));
+    ASSERT_NOT_NULL(strstr(few, "CALLS:run>helper"));
+    ASSERT_NOT_NULL(strstr(few, "CALLS:Buy>Charge"));
+    ASSERT_NOT_NULL(strstr(few, "CALLS:build>make"));
+    ASSERT_STR_EQ(many, few);
+    PASS();
+}
+
 /* Run "git -C <dir> <args>"; direct git invocation (no shell builtins) so it
  * works under both POSIX shells and cmd.exe. Returns the command exit status. */
 static int run_git(const char *dir, const char *args) {
@@ -1984,5 +2052,6 @@ SUITE(lang_contract) {
     RUN_TEST(contract_edge_commonjs_require_call_resolves_issue871);
     RUN_TEST(contract_edge_depends_on);
     RUN_TEST(contract_edge_parallel_service_edges);
+    RUN_TEST(contract_calls_keep_edges_in_service_named_project);
     RUN_TEST(contract_edge_file_changes_with);
 }
