@@ -1202,31 +1202,74 @@ int cbm_rmdir(const char *path) {
     return rmdir(path);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static struct {
+    void (*run)(void *);
+    void *context;
+} lockfile_hooks[CBM_LOCKFILE_HOOK_COUNT];
+
+void cbm_lockfile_hook_once_for_tests(cbm_lockfile_hook_t when, void (*run)(void *),
+                                      void *context) {
+    lockfile_hooks[when].run = run;
+    lockfile_hooks[when].context = context;
+}
+
+static void run_lockfile_hook(cbm_lockfile_hook_t when) {
+    void (*run)(void *) = lockfile_hooks[when].run;
+    if (run) {
+        int saved = errno;
+        lockfile_hooks[when].run = NULL;
+        run(lockfile_hooks[when].context);
+        errno = saved;
+    }
+}
+#else
+#define run_lockfile_hook(when) ((void)0)
+#endif
+
 int cbm_lockfile_open(const char *path, bool create) {
     int flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | (create ? O_CREAT : 0);
-    int fd;
-    do {
-        fd = open(path, flags, S_IRUSR | S_IWUSR);
-    } while (fd < 0 && errno == EINTR);
-    if (fd < 0) {
-        return -1;
-    }
-    int rc;
-    do {
-        rc = flock(fd, LOCK_EX | LOCK_NB);
-    } while (rc != 0 && errno == EINTR);
-    if (rc != 0) {
+    for (;;) {
+        run_lockfile_hook(CBM_LOCKFILE_BEFORE_OPEN);
+        int fd;
+        do {
+            fd = open(path, flags, S_IRUSR | S_IWUSR);
+        } while (fd < 0 && errno == EINTR);
+        run_lockfile_hook(CBM_LOCKFILE_AFTER_OPEN);
+        if (fd < 0) {
+            return -1;
+        }
+        int rc;
+        do {
+            rc = flock(fd, LOCK_EX | LOCK_NB);
+        } while (rc != 0 && errno == EINTR);
+        struct stat held;
+        struct stat named;
+        if (rc == 0 && fstat(fd, &held) == 0) {
+            if (lstat(path, &named) == 0) {
+                if (held.st_dev == named.st_dev && held.st_ino == named.st_ino) {
+                    return fd;
+                }
+                errno = ENOENT;
+            }
+            /* The last owner deleted this file between open and flock. A lock
+             * on it excludes nobody, so lock whatever the path names now. */
+            if (errno == ENOENT) {
+                (void)close(fd);
+                continue;
+            }
+        }
         int saved = errno;
         (void)close(fd);
         errno = saved;
         return -1;
     }
-    return fd;
 }
 
 void cbm_lockfile_close(int fd) {
     if (fd >= 0) {
         (void)close(fd);
+        run_lockfile_hook(CBM_LOCKFILE_AFTER_CLOSE);
     }
 }
 

@@ -133,15 +133,25 @@ mod native {
     }
 
     /// Release a lock and report whether its sidecar is gone.
+    ///
+    /// The unlink comes first. After the close, another process could lock
+    /// the sidecar, and deleting it then would hide that process's lock.
+    /// Windows cannot delete an open file, so there the close comes first and
+    /// the delete fails if the sidecar has a new owner.
     fn drop_lock(stage: &CStr, lock: c_int) -> bool {
         let sidecar = with_tail(stage.to_bytes(), LOCK);
-        // SAFETY: this call consumes the descriptor. Windows cannot delete
-        // an open file, so the lock closes first. Its stage is already gone.
-        unsafe {
-            cbm_lockfile_close(lock);
-            cbm_unlink(sidecar.as_ptr());
+        // SAFETY: the path is terminated and this call consumes the lock.
+        let unlink = || unsafe { cbm_unlink(sidecar.as_ptr()) };
+        if cfg!(windows) {
+            // SAFETY: as above.
+            unsafe { cbm_lockfile_close(lock) };
+            unlink();
+            return path_info(&sidecar).0 == ABSENT;
         }
-        path_info(&sidecar).0 == ABSENT
+        let gone = unlink() == 0 || path_info(&sidecar).0 == ABSENT;
+        // SAFETY: as above.
+        unsafe { cbm_lockfile_close(lock) };
+        gone
     }
 
     /// Release this process's lock. An unowned path is already released.
@@ -360,15 +370,21 @@ mod native {
         }
     }
 
+    /// A listed stage, and whether the listing showed more than its lock.
+    struct Listed {
+        name: Vec<u8>,
+        has_data: bool,
+    }
+
     /// List each stage in a directory once, however many files it has.
-    fn stages_in(directory: &CStr) -> Vec<Vec<u8>> {
+    fn stages_in(directory: &CStr) -> Vec<Listed> {
         // SAFETY: the directory path is terminated.
         let handle = unsafe { cbm_opendir(directory.as_ptr()) };
         if handle.is_null() {
             return Vec::new();
         }
         let directory = Directory(handle);
-        let mut stages: Vec<Vec<u8>> = Vec::new();
+        let mut stages: Vec<Listed> = Vec::new();
         loop {
             // SAFETY: an entry starts with its terminated name, which lives
             // until the next read.
@@ -377,19 +393,30 @@ mod native {
                 return stages;
             }
             let name = unsafe { CStr::from_ptr(entry) }.to_bytes();
-            if let Some(stage) = entry_stage(name)
-                && !stages.iter().any(|known| known == stage)
-            {
-                stages.push(stage.to_vec());
+            let Some(stage) = entry_stage(name) else {
+                continue;
+            };
+            let has_data = &name[stage.len()..] != LOCK;
+            match stages.iter_mut().find(|known| known.name == stage) {
+                Some(known) => known.has_data |= has_data,
+                None => stages.push(Listed {
+                    name: stage.to_vec(),
+                    has_data,
+                }),
             }
         }
     }
 
-    fn sweep_stage(stage: &CStr) {
+    fn sweep_stage(stage: &CStr, has_data: bool) {
         let sidecar = with_tail(stage.to_bytes(), LOCK);
         let mut error = 0;
         // SAFETY: the sidecar path is terminated and error is writable.
         let lock = unsafe { cbm_stage_lock_probe(sidecar.as_ptr(), &mut error) };
+        if lock < 0 && error == libc::ENOENT && !has_data {
+            // Another sweep removed the lock file listed here. Its writer may
+            // be creating the stage under a new lock by now.
+            return;
+        }
         // A stage from before ownership has no lock file at all.
         if lock < 0 && error != libc::ENOENT {
             let live =
@@ -474,7 +501,7 @@ mod native {
             directory
         };
         for stage in stages_in(&with_tail(listed, b"")) {
-            sweep_stage(&with_tail(directory, &stage));
+            sweep_stage(&with_tail(directory, &stage.name), stage.has_data);
         }
     }
 }
