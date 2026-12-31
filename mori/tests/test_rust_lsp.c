@@ -8497,6 +8497,7 @@ TEST(rustlsp_statement_binding_regression) {
 TEST(rustlsp_bounds_regression) {
     static const CBMRustTypeParamBound generics[] = {
         {"T", "core.clone.Clone"}, {"T", "core.fmt.Debug"}, {"U", "core.fmt.Display"},
+        {"V", "core.iter.Iterator"},
     };
     static const CBMRustTypeParamBound where_clause[] = {
         {"X", "core.iter.Iterator"}, {"X", "core.marker.Send"},
@@ -8506,6 +8507,9 @@ TEST(rustlsp_bounds_regression) {
     };
     static const CBMRustTypeParamBound nested[] = {
         {"T", "core.iter.Iterator"}, {"T", "core.marker.Send"},
+    };
+    static const CBMRustTypeParamBound arrow[] = {
+        {"F", "demo.main.Fn"}, {"T", "core.clone.Clone"},
     };
     static const CBMRustTypeParamBound growth[] = {
         {"A", "core.clone.Clone"}, {"B", "core.clone.Clone"}, {"C", "core.clone.Clone"},
@@ -8519,23 +8523,41 @@ TEST(rustlsp_bounds_regression) {
         const char *lookup;
         const char *first_bound;
     } cases[] = {
-        {NULL, NULL, 0, NULL, NULL},
         {"", NULL, 0, "T", NULL},
-        {"where T: Clone", NULL, 0, "T", NULL},
+        {"where T: Clone", generics, 1, "T", "core.clone.Clone"},
+        {"<T: Clone>", generics, 1, "T", "core.clone.Clone"},
+        {"where T: Clone + Debug", generics, 2, "T", "core.clone.Clone"},
+        {"where F: Fn(T) -> Vec<T>, T: Clone", arrow, 2, "T", "core.clone.Clone"},
+        {"where F: for<'a> Fn(&'a T), T: Clone", arrow, 2, "T", "core.clone.Clone"},
+        {"where &'a T: Eq, for<'b> &'b T: Eq, Vec<T>: Eq, T: Clone", generics, 1, "T",
+         "core.clone.Clone"},
+        {"where\n    // T: Eq\n    T: Clone", generics, 1, "T", "core.clone.Clone"},
+        {"<T: 'static + ?Sized + Clone>", generics, 1, "T", "core.clone.Clone"},
         {"<T: Clone + Debug, U: core::fmt::Display, V: Iterator<Item = U>>",
-         generics, 3, "T", "core.clone.Clone"},
+         generics, 4, "T", "core.clone.Clone"},
         {"where X: Iterator<Item = U>, X: Send\n", where_clause, 2, "X", "core.iter.Iterator"},
         {"<'a, E, T: \t Eq  , V: Local,>", lifetimes, 2, "V", "demo.main.Local"},
         {"<T: Iterator<Item = ([A; 2], B)> + Send,>", nested, 2, "Missing", NULL},
         {"<A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone, I: Clone,>",
          growth, 9, "I", "core.clone.Clone"},
     };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         CBMArena arena;
         cbm_arena_init(&arena);
+        bool where = strncmp(cases[i].text, "where", 5) == 0;
+        const char *source = cbm_arena_sprintf(&arena, "fn run%s() %s {}\n",
+                                              where ? "" : cases[i].text,
+                                              where ? cases[i].text : "");
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+        ASSERT_NOT_NULL(tree);
+        ASSERT_TRUE(!ts_node_has_error(ts_tree_root_node(tree)));
+        TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
         RustLSPContext actual;
-        rust_lsp_init(&actual, &arena, "", 0, NULL, "demo.main", NULL);
-        cbm_rust_collect_bounds_from_text(&actual, cases[i].text);
+        rust_lsp_init(&actual, &arena, source, (int)strlen(source), NULL, "demo.main", NULL);
+        cbm_rust_collect_bounds(&actual, source, &function);
         ASSERT_EQ(cases[i].count, actual.type_param_bound_count);
         for (int row = 0; row < cases[i].count; row++) {
             const CBMRustTypeParamBound *expected = &cases[i].rows[row];
@@ -8545,8 +8567,10 @@ TEST(rustlsp_bounds_regression) {
         }
         const char *bound = cbm_rust_lookup_type_param_bound(&actual, cases[i].lookup);
         ASSERT_STR_EQ(cases[i].first_bound, bound);
+        ts_tree_delete(tree);
         cbm_arena_destroy(&arena);
     }
+    ts_parser_delete(parser);
     printf("\n  Verified %zu Rust trait bound regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
@@ -9131,6 +9155,33 @@ TEST(rustlsp_nested_macro_sites) {
     ASSERT_EQ(2, count_resolved(r, "both", "event"));
     ASSERT_EQ(1, count_resolved(r, "mixed", "event"));
     cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_param_bound_targets) {
+    /* From mori/src/watcher/named_watch.rs. */
+    const char *inline_bound = "pub(crate) trait Registry {\n"
+                               "    fn check(&mut self, index: usize) -> Check;\n"
+                               "}\n"
+                               "pub(crate) fn reconcile<R: Registry>(registry: &mut R) {\n"
+                               "    let check = registry.check(0);\n"
+                               "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(inline_bound, "registry.check(0)",
+                                    "test.src.main.Registry.check"));
+    /* write_picker in herdr-jiyuu/src/app.rs, with its bound moved to a where clause. */
+    const char *where_bound = "use std::io::Write;\n"
+                              "fn write_picker<W>(writer: &mut W) -> Result<(), HerdrError>\n"
+                              "where\n"
+                              "    W: Write,\n"
+                              "{\n"
+                              "    writer.flush()?;\n"
+                              "    Ok(())\n"
+                              "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(where_bound, "writer.flush()", "std.io.Write.flush"));
+    const char *last_bound = "trait Greet { fn hello(&self); }\n"
+                             "fn run<F, T>(f: F, t: T)\n"
+                             "where F: Fn(i32) -> i32, T: Greet { t.hello(); }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(last_bound, "t.hello()", "test.src.main.Greet.hello"));
     PASS();
 }
 
@@ -10457,6 +10508,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_reexport_targets);
     RUN_TEST(rustlsp_vec_macro_targets);
     RUN_TEST(rustlsp_nested_macro_sites);
+    RUN_TEST(rustlsp_param_bound_targets);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
     RUN_TEST(rustlsp_macro_rules_regression);

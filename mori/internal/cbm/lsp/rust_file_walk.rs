@@ -10,7 +10,7 @@ use crate::native_type_registry::{Arena, cbm_arena_sprintf};
 use crate::node_helpers::cbm_node_text;
 use crate::php_scopes::{cbm_scope_bind, cbm_scope_push};
 use crate::rust_body_walk::{cbm_rust_resolve_body, ffi_node};
-use crate::rust_bounds::cbm_rust_collect_bounds_from_text;
+use crate::rust_bounds::cbm_rust_collect_bounds;
 use crate::rust_call_output::cbm_rust_emit_resolved;
 use crate::rust_macro_rules::cbm_rust_collect_macro_rules;
 use crate::rust_path::cbm_rust_path_strip_impl_args;
@@ -97,11 +97,7 @@ impl File {
                 self.view.scope,
                 cbm_scope_push(self.view.arena, saved_scope),
             );
-            for clause in [c"type_parameters", c"where_clause"] {
-                if let Some(text) = node.field(clause) {
-                    cbm_rust_collect_bounds_from_text(self.ctx, self.text(text));
-                }
-            }
+            cbm_rust_collect_bounds(self.ctx, self.view.source, ffi_node(&node));
             if let Some(parameters) = node.field(c"parameters") {
                 for param in parameters.named_children() {
                     match param.kind().to_bytes() {
