@@ -4142,6 +4142,9 @@ static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition
     def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
 }
 
+extern const char *mori_kotlin_primary_constructor(CBMArena *arena, TSNode node,
+                                                   const char *source, size_t source_len);
+
 /* The parameters, their modifiers and their defaults are siblings:
  * `(` parameter_modifiers parameter `=` expression `,` parameter `)`. */
 static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
@@ -8377,6 +8380,10 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     }
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);
+        if (strcmp(def.label, "Class") == 0 && ctx->source_len >= 0) {
+            def.primary_constructor = mori_kotlin_primary_constructor(
+                a, node, ctx->source, (size_t)ctx->source_len);
+        }
     }
     if (ctx->language == CBM_LANG_SWIFT && ctx->module_qn) {
         TSNode kind_node = ts_node_child_by_field_name(node, TS_FIELD("declaration_kind"));

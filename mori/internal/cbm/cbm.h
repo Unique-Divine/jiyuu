@@ -302,6 +302,9 @@ typedef struct {
     bool is_nested; /* not at the top level of the file */
     int16_t min_args;
     int16_t max_args;
+    /* Kotlin classes only: the parameters of the primary constructor, as
+     * mori_kotlin_primary_constructor writes them. */
+    const char *primary_constructor;
     const char *call_selector;
     /* C# only: declared namespace of a TOP-LEVEL type, "" for the global
      * namespace (proven only by a clean parse), NULL for nested types, an

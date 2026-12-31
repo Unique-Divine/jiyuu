@@ -32862,7 +32862,7 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 5}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 6}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
@@ -32926,6 +32926,72 @@ TEST(pipeline_csharp_old_surface_rebuilds) {
     cbm_store_close(s);
     cbm_pipeline_free(p);
     teardown_lang_repo();
+    PASS();
+}
+
+/* Another file sees which constructor a call means only through these entries. */
+TEST(pipeline_kotlin_stores_constructor_parameters) {
+    const char *files[] = {"A.kt"};
+    const char *contents[] = {
+        "package app\n"
+        "class All<T>(val d: Dog?, private val n: Int = 1, t: T, f: () -> Unit,\n"
+        "             vararg xs: List<String>) {\n"
+        "    constructor(one: Int, two: a.b.Dog = Dog()) : this(two, one, two, {})\n"
+        "}\n"
+        "class Empty()\n"
+        "class Bare\n"
+        "class Second {\n"
+        "    constructor(n: Int)\n"
+        "}\n"
+        "interface Face\n"};
+    static const struct {
+        const char *name, *label, *key, *value;
+    } rows[] = {{"All", "Class", "$.fd", "d:Dog|-=n:Int|~t:?|~f:?|~*xs:List"},
+                {"All", "Method", "$.pn", "one|two"},
+                {"Empty", "Class", "$.fd", ""},
+                {"Bare", "Class", "$.fd", ""},
+                {"Second", "Class", "$.fd", NULL},
+                {"Second", "Method", "$.pn", "n"},
+                {"Face", "Interface", "$.fd", NULL}};
+    ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    sqlite3_stmt *query = NULL;
+    ASSERT_EQ(sqlite3_prepare_v2(raw,
+                                 "SELECT json_extract(d.value, ?3) FROM lsp_surface, "
+                                 "json_each(defs_json, '$.lsp') d "
+                                 "WHERE json_extract(d.value, '$.sn') = ?1 "
+                                 "AND json_extract(d.value, '$.lb') = ?2",
+                                 -1, &query, NULL),
+              SQLITE_OK);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        sqlite3_reset(query);
+        sqlite3_bind_text(query, 1, rows[i].name, -1, SQLITE_STATIC);
+        sqlite3_bind_text(query, 2, rows[i].label, -1, SQLITE_STATIC);
+        sqlite3_bind_text(query, 3, rows[i].key, -1, SQLITE_STATIC);
+        bool found = sqlite3_step(query) == SQLITE_ROW;
+        const char *value = found ? (const char *)sqlite3_column_text(query, 0) : NULL;
+        bool same =
+            value && rows[i].value ? strcmp(value, rows[i].value) == 0 : value == rows[i].value;
+        if (!found || !same) {
+            printf("  %s %s %s: %s\n", rows[i].label, rows[i].name, rows[i].key,
+                   !found  ? "no row"
+                   : value ? value
+                           : "null");
+            wrong++;
+        }
+    }
+    sqlite3_finalize(query);
+    sqlite3_close(raw);
+    teardown_lang_repo();
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
@@ -43054,6 +43120,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
+    RUN_TEST(pipeline_kotlin_stores_constructor_parameters);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
