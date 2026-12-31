@@ -69,6 +69,7 @@ static const char *itoa_buf(int v) {
     return bufs[i];
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* Same rotating-buffer trick for 64-bit values. mtime_ns does not fit an int,
  * and a diagnostic that truncates the number it is there to explain is worse
  * than no diagnostic. */
@@ -80,6 +81,7 @@ static const char *i64_buf(int64_t v) {
     snprintf(bufs[i], sizeof(bufs[i]), "%lld", (long long)v);
     return bufs[i];
 }
+#endif
 
 const char *cbm_artifact_export_last_error(void) {
     return g_export_error[0] ? g_export_error : NULL;
@@ -120,25 +122,6 @@ static int artifact_export_fail(const char *stage, const char *path, const char 
     return CBM_NOT_FOUND;
 }
 
-typedef struct {
-    const char *err;
-    int err_no;
-} artifact_file_error_t;
-
-static void file_error_clear(artifact_file_error_t *out) {
-    if (out) {
-        out->err = NULL;
-        out->err_no = 0;
-    }
-}
-
-static void file_error_set(artifact_file_error_t *out, const char *err, int err_no) {
-    if (out) {
-        out->err = err;
-        out->err_no = err_no;
-    }
-}
-
 /* Build path: <repo>/.codebase-memory/<name> into caller-owned buf. */
 static bool artifact_path(char *buf, size_t bufsz, const char *repo_path, const char *name) {
     int n = snprintf(buf, bufsz, "%s/%s/%s", repo_path, CBM_ARTIFACT_DIR, name);
@@ -173,9 +156,24 @@ static char *read_file_alloc(const char *path, size_t *out_len) {
     return buf;
 }
 
-/* Write buffer to file atomically (write to tmp, rename). Returns 0 on success. */
-static int write_file_atomic(const char *path, const char *data, size_t len,
-                             artifact_file_error_t *out_err) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_file.rs replaces, for comparison. */
+static void file_error_clear(cbm_artifact_file_error_t *out) {
+    if (out) {
+        out->err = NULL;
+        out->err_no = 0;
+    }
+}
+
+static void file_error_set(cbm_artifact_file_error_t *out, const char *err, int err_no) {
+    if (out) {
+        out->err = err;
+        out->err_no = err_no;
+    }
+}
+
+int cbm_artifact_test_write_file_c(const char *path, const void *data, size_t len,
+                                   cbm_artifact_file_error_t *out_err) {
     file_error_clear(out_err);
 
     char tmp[CBM_SZ_4K];
@@ -220,6 +218,7 @@ static int write_file_atomic(const char *path, const char *data, size_t len,
     }
     return 0;
 }
+#endif
 
 #ifdef _WIN32
 #define ARTIFACT_NULL_DEV "NUL"
@@ -289,30 +288,6 @@ static void iso_timestamp(char *buf, size_t bufsz) {
  * loudly. DOUBLE quotes are honored by both POSIX sh and cmd.exe and are the
  * only form used below. For the same reason no argument here contains `^`:
  * that is cmd.exe's escape character. */
-
-/* Non-NULL sentinel value stored in a membership hash set (key presence is all
- * that matters; the value is never dereferenced). */
-static int g_reconcile_sentinel;
-
-/* Validate s is a hex git object id: 40 chars (SHA-1) or 64 chars (SHA-256).
- * Repo-controlled strings reach this check, so it is a hard gate before any
- * commit value is interpolated into a git command string. */
-static bool is_hex_oid(const char *s) {
-    if (!s) {
-        return false;
-    }
-    size_t len = strlen(s);
-    if (len != ART_OID_SHA1_LEN && len != ART_OID_SHA256_LEN) {
-        return false;
-    }
-    for (size_t i = 0; i < len; i++) {
-        char c = s[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
-            return false;
-        }
-    }
-    return true;
-}
 
 /* Portable mtime in nanoseconds. MUST stay bit-identical to
  * pipeline_incremental.c's stat_mtime_ns: that is the function the incremental
@@ -503,28 +478,43 @@ static bool tree_clean_for_reconcile(const char *repo_path) {
     return clean;
 }
 
-/* True for file_hashes rows that are not repository files. The pipeline stores
- * synthetic "semantic input" digests under .codebase-memory/.semantic-input/
- * (pipeline_internal.h's CBM_SEMANTIC_INPUT_PREFIX), and the artifact itself
- * lives in the same directory. Neither is a plain file the indexer parsed, so
- * neither can be stat()ed or vouched for by git — find_deleted_files skips the
- * same class for the same reason.
- *
- * Testing the whole .codebase-memory/ subtree (rather than the semantic-input
- * prefix alone) keeps this in lockstep with the ":(exclude).codebase-memory"
- * pathspec used by the clean-tree probe: both halves of the trust check must
- * agree on what counts as a repository file, or export can never mark a basis
- * it would then refuse to act on. */
-static bool reconcile_is_synthetic_row(const char *rel_path) {
-    static const char prefix[] = CBM_ARTIFACT_DIR "/";
-    return rel_path && strncmp(rel_path, prefix, sizeof(prefix) - ART_NUL) == 0;
+/* Description of why the last export on THIS thread withheld the clean-basis
+ * marker; empty when it wrote one. See cbm_artifact_reconcile_basis_last_blocker. */
+static _Thread_local char g_basis_blocker[CBM_SZ_512];
+
+const char *cbm_artifact_reconcile_basis_last_blocker(void) {
+    return g_basis_blocker[0] ? g_basis_blocker : NULL;
 }
 
-/* True iff every file_hashes row for project has an on-disk file whose
- * mtime_ns + size matches the stored stamp. Any stat failure, path overflow,
- * or mismatch makes the artifact untrusted for reconciliation — this is the
- * belt-and-suspenders that catches a stale/swapped DB even when the tree looks
- * clean.
+typedef struct {
+    const char *repo_path;
+    const char *db_path;
+    const char *project;
+    cbm_store_t *store;
+    cbm_file_hash_t *rows;
+    int row_count;
+} artifact_basis_t;
+
+static bool artifact_basis_tree_clean(void *data) {
+    return tree_clean_for_reconcile(((artifact_basis_t *)data)->repo_path);
+}
+
+static int artifact_basis_rows(void *data, const cbm_file_hash_t **rows, int *count) {
+    artifact_basis_t *basis = data;
+    basis->store = cbm_store_open_path(basis->db_path);
+    if (!basis->store) {
+        return 1;
+    }
+    if (cbm_store_get_file_hashes(basis->store, basis->project, &basis->rows, &basis->row_count) !=
+        CBM_STORE_OK) {
+        return 2;
+    }
+    *rows = basis->rows;
+    *count = basis->row_count;
+    return 0;
+}
+
+/* The stamp of one file.
  *
  * The disk side MUST be read with cbm_path_info_utf8, because that is the
  * function that WROTE the rows being compared: the semantic manifest stamps
@@ -542,64 +532,132 @@ static bool reconcile_is_synthetic_row(const char *rel_path) {
  * them, so the is_symlink/is_regular guard below preserves exactly the
  * refusal reconcile_stat_no_symlink provides (git tracks a symlink's link
  * text, not its target's bytes). */
-static bool db_hashes_match_disk(const char *repo_path, const char *db_path, const char *project,
-                                 char *detail, size_t detail_sz) {
-    snprintf(detail, detail_sz, "store_unreadable");
-    cbm_store_t *s = cbm_store_open_path(db_path);
+static int artifact_basis_disk(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size) {
+    char abs[CBM_SZ_4K];
+    int n = snprintf(abs, sizeof(abs), "%s/%s", ((artifact_basis_t *)data)->repo_path, rel_path);
+    if (n < 0 || n >= (int)sizeof(abs)) {
+        return 1;
+    }
+    cbm_path_info_t info;
+    if (cbm_path_info_utf8(abs, &info) != 0 || !info.is_regular || info.is_symlink) {
+        return 2;
+    }
+    *mtime_ns = info.mtime_ns;
+    *size = info.size;
+    return 0;
+}
+
+/* Whether the index matches a clean checkout of `commit`. artifact_basis.rs
+ * decides. The reason is kept in g_basis_blocker, because a later check would
+ * find another one: the export leaves an untracked .gitattributes behind. */
+static bool reconcile_basis_trusted(const char *repo_path, const char *db_path,
+                                    const char *project_name, const char *commit) {
+    static const cbm_artifact_basis_ops_t ops = {
+        .tree_clean = artifact_basis_tree_clean,
+        .rows = artifact_basis_rows,
+        .disk = artifact_basis_disk,
+    };
+    artifact_basis_t basis = {.repo_path = repo_path, .db_path = db_path, .project = project_name};
+    bool trusted = cbm_rust_artifact_basis(&basis, &ops, commit, project_name, g_basis_blocker,
+                                           sizeof(g_basis_blocker));
+    cbm_store_free_file_hashes(basis.rows, basis.row_count);
+    if (basis.store) {
+        cbm_store_close(basis.store);
+    }
+    return trusted;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_basis.rs replaces, for comparison. */
+static bool is_hex_oid(const char *s) {
     if (!s) {
         return false;
     }
-    cbm_file_hash_t *hashes = NULL;
-    int count = 0;
-    bool match = true;
-    if (cbm_store_get_file_hashes(s, project, &hashes, &count) != CBM_STORE_OK) {
-        snprintf(detail, detail_sz, "file_hashes_unreadable project=%s", project);
-        cbm_store_close(s);
+    size_t len = strlen(s);
+    if (len != ART_OID_SHA1_LEN && len != ART_OID_SHA256_LEN) {
         return false;
     }
-    detail[0] = '\0';
+    for (size_t i = 0; i < len; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool reconcile_is_synthetic_row(const char *rel_path) {
+    static const char prefix[] = CBM_ARTIFACT_DIR "/";
+    return rel_path && strncmp(rel_path, prefix, sizeof(prefix) - ART_NUL) == 0;
+}
+
+static bool basis_rows_match_c(void *data, const cbm_artifact_basis_ops_t *ops, const char *project,
+                               char *detail, size_t detail_sz) {
+    const cbm_file_hash_t *hashes = NULL;
+    int count = 0;
+    int rc = ops->rows(data, &hashes, &count);
+    if (rc == 1) {
+        snprintf(detail, detail_sz, "store_unreadable");
+        return false;
+    }
+    if (rc != 0) {
+        snprintf(detail, detail_sz, "file_hashes_unreadable project=%s", project);
+        return false;
+    }
     for (int i = 0; i < count; i++) {
         if (reconcile_is_synthetic_row(hashes[i].rel_path)) {
             continue;
         }
-        char abs[CBM_SZ_4K];
-        int n = snprintf(abs, sizeof(abs), "%s/%s", repo_path, hashes[i].rel_path);
-        if (n < 0 || n >= (int)sizeof(abs)) {
-            match = false;
-            snprintf(detail, detail_sz, "path=%s reason=path_too_long", hashes[i].rel_path);
-            break;
+        int64_t mtime_ns = 0;
+        int64_t size = 0;
+        rc = ops->disk(data, hashes[i].rel_path, &mtime_ns, &size);
+        if (rc != 0) {
+            snprintf(detail, detail_sz, "path=%s reason=%s", hashes[i].rel_path,
+                     rc == 1 ? "path_too_long" : "not_a_readable_regular_file");
+            return false;
         }
-        cbm_path_info_t info;
-        if (cbm_path_info_utf8(abs, &info) != 0 || !info.is_regular || info.is_symlink) {
-            match = false;
-            snprintf(detail, detail_sz, "path=%s reason=not_a_readable_regular_file",
-                     hashes[i].rel_path);
-            break;
-        }
-        if (info.mtime_ns != hashes[i].mtime_ns || info.size != hashes[i].size) {
-            match = false;
-            /* BOTH stamps are reported: a stale/swapped DB and a stamp-encoding
-             * mismatch look identical at the boolean, and the numbers are the
-             * only thing that separates them on a platform we cannot attach a
-             * debugger to. */
+        if (mtime_ns != hashes[i].mtime_ns || size != hashes[i].size) {
             snprintf(detail, detail_sz,
                      "path=%s reason=%s stored_mtime_ns=%s disk_mtime_ns=%s stored_size=%s "
                      "disk_size=%s",
-                     hashes[i].rel_path,
-                     info.size != hashes[i].size ? "size_differs" : "mtime_differs",
-                     i64_buf(hashes[i].mtime_ns), i64_buf(info.mtime_ns), i64_buf(hashes[i].size),
-                     i64_buf(info.size));
-            break;
+                     hashes[i].rel_path, size != hashes[i].size ? "size_differs" : "mtime_differs",
+                     i64_buf(hashes[i].mtime_ns), i64_buf(mtime_ns), i64_buf(hashes[i].size),
+                     i64_buf(size));
+            return false;
         }
     }
-    cbm_store_free_file_hashes(hashes, count);
-    cbm_store_close(s);
-    return match;
+    return true;
 }
 
-/* Read the optional reconcile_basis marker from artifact.json. True only when it
- * is exactly "git-clean-head" (the sole trusted basis this code emits). */
-static bool read_metadata_reconcile_trusted(const char *repo_path) {
+bool cbm_artifact_test_basis_c(void *data, const cbm_artifact_basis_ops_t *ops, const char *commit,
+                               const char *project, char *reason, size_t capacity) {
+    reason[0] = '\0';
+    if (!commit[0]) {
+        snprintf(reason, capacity, "head_unresolved");
+        return false;
+    }
+    if (!is_hex_oid(commit)) {
+        snprintf(reason, capacity, "head_not_hex_oid");
+        return false;
+    }
+    if (!ops->tree_clean(data)) {
+        snprintf(reason, capacity, "tree_not_clean");
+        return false;
+    }
+    char detail[CBM_SZ_256] = "";
+    if (!basis_rows_match_c(data, ops, project, detail, sizeof(detail))) {
+        snprintf(reason, capacity, "db_hashes_differ_from_disk %s", detail);
+        return false;
+    }
+    return true;
+}
+#endif
+
+/* ── Metadata read/write ─────────────────────────────────────────── */
+
+/* Read artifact.json. False if it is missing or not JSON. `commit` is optional;
+ * the caller frees it. */
+static bool read_metadata(const char *repo_path, cbm_artifact_metadata_t *out, char **commit) {
     char meta_path[CBM_SZ_4K];
     if (!artifact_path(meta_path, sizeof(meta_path), repo_path, CBM_ARTIFACT_META)) {
         return false;
@@ -609,113 +667,15 @@ static bool read_metadata_reconcile_trusted(const char *repo_path) {
     if (!json) {
         return false;
     }
-    yyjson_doc *doc = yyjson_read(json, len, 0);
+    bool ok = cbm_rust_artifact_metadata_read(json, len, out, commit);
     free(json);
-    if (!doc) {
-        return false;
-    }
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *val = yyjson_obj_get(root, "reconcile_basis");
-    bool trusted = false;
-    if (val) {
-        const char *s = yyjson_get_str(val);
-        trusted = (s && strcmp(s, "git-clean-head") == 0);
-    }
-    yyjson_doc_free(doc);
-    return trusted;
+    return ok;
 }
-
-/* Description of why the last export on THIS thread withheld the clean-basis
- * marker; empty when it wrote one. See cbm_artifact_reconcile_basis_last_blocker. */
-static _Thread_local char g_basis_blocker[CBM_SZ_512];
-
-const char *cbm_artifact_reconcile_basis_last_blocker(void) {
-    return g_basis_blocker[0] ? g_basis_blocker : NULL;
-}
-
-/* Evaluate export's four clean-basis preconditions, recording the first one
- * that fails in g_basis_blocker. Returns true iff all four hold.
- *
- * Split out of cbm_artifact_export deliberately: as one short-circuiting &&
- * chain the four gates collapsed into a single bool, and a marker that went
- * missing on one platform gave no way to tell "HEAD unresolved" from "tree
- * dirty" from "DB does not match disk" — which is exactly how a Windows-only
- * stamp-encoding bug hid behind a suspected quoting bug for two diagnoses.
- * The reason is recorded rather than merely logged so a caller can quote it
- * verbatim: recomputing it after the fact reports a DIFFERENT gate, because
- * export's own ensure_gitattributes leaves an untracked .gitattributes behind
- * and every later evaluation then answers tree_not_clean. */
-static bool reconcile_basis_trusted(const char *repo_path, const char *db_path,
-                                    const char *project_name, const char *commit, bool has_commit) {
-    g_basis_blocker[0] = '\0';
-    if (!has_commit) {
-        snprintf(g_basis_blocker, sizeof(g_basis_blocker), "head_unresolved");
-        return false;
-    }
-    if (!is_hex_oid(commit)) {
-        snprintf(g_basis_blocker, sizeof(g_basis_blocker), "head_not_hex_oid");
-        return false;
-    }
-    if (!tree_clean_for_reconcile(repo_path)) {
-        snprintf(g_basis_blocker, sizeof(g_basis_blocker), "tree_not_clean");
-        return false;
-    }
-    char detail[CBM_SZ_256] = "";
-    if (!db_hashes_match_disk(repo_path, db_path, project_name, detail, sizeof(detail))) {
-        snprintf(g_basis_blocker, sizeof(g_basis_blocker), "db_hashes_differ_from_disk %s", detail);
-        return false;
-    }
-    return true;
-}
-
-/* ── Metadata read/write ─────────────────────────────────────────── */
 
 /* Read schema_version from artifact.json. Returns -1 if missing/invalid. */
 static int read_metadata_version(const char *repo_path) {
-    char meta_path[CBM_SZ_4K];
-    artifact_path(meta_path, sizeof(meta_path), repo_path, CBM_ARTIFACT_META);
-
-    size_t len = 0;
-    char *json = read_file_alloc(meta_path, &len);
-    if (!json) {
-        return CBM_NOT_FOUND;
-    }
-
-    yyjson_doc *doc = yyjson_read(json, len, 0);
-    free(json);
-    if (!doc) {
-        return CBM_NOT_FOUND;
-    }
-
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *ver = yyjson_obj_get(root, "schema_version");
-    int version = ver ? yyjson_get_int(ver) : CBM_NOT_FOUND;
-    yyjson_doc_free(doc);
-    return version;
-}
-
-/* Read original_size from artifact.json. Returns 0 on error. */
-static size_t read_metadata_original_size(const char *repo_path) {
-    char meta_path[CBM_SZ_4K];
-    artifact_path(meta_path, sizeof(meta_path), repo_path, CBM_ARTIFACT_META);
-
-    size_t len = 0;
-    char *json = read_file_alloc(meta_path, &len);
-    if (!json) {
-        return 0;
-    }
-
-    yyjson_doc *doc = yyjson_read(json, len, 0);
-    free(json);
-    if (!doc) {
-        return 0;
-    }
-
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *val = yyjson_obj_get(root, "original_size");
-    size_t result = val ? (size_t)yyjson_get_uint(val) : 0;
-    yyjson_doc_free(doc);
-    return result;
+    cbm_artifact_metadata_t meta;
+    return read_metadata(repo_path, &meta, NULL) ? meta.schema_version : CBM_NOT_FOUND;
 }
 
 /* Write artifact.json metadata. */
@@ -724,30 +684,19 @@ static int write_metadata(const char *repo_path, const char *project_name, const
                           int compression_level, bool reconcile_trusted) {
     char ts[CBM_SZ_64];
     iso_timestamp(ts, sizeof(ts));
-
-    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
-    yyjson_mut_val *root = yyjson_mut_obj(doc);
-    yyjson_mut_doc_set_root(doc, root);
-
-    yyjson_mut_obj_add_int(doc, root, "schema_version", CBM_ARTIFACT_SCHEMA_VERSION);
-    yyjson_mut_obj_add_str(doc, root, "commit", commit);
-    yyjson_mut_obj_add_str(doc, root, "indexed_at", ts);
-    yyjson_mut_obj_add_str(doc, root, "project", project_name);
-    yyjson_mut_obj_add_int(doc, root, "nodes", nodes);
-    yyjson_mut_obj_add_int(doc, root, "edges", edges);
-    yyjson_mut_obj_add_uint(doc, root, "original_size", (uint64_t)original_size);
-    yyjson_mut_obj_add_uint(doc, root, "compressed_size", (uint64_t)compressed_size);
-    yyjson_mut_obj_add_int(doc, root, "compression_level", compression_level);
-    /* Optional clean-basis marker: present only when export verified the DB
-     * matches a clean checked-out tree at `commit` (see cbm_artifact_export).
-     * Older binaries ignore this unknown field, so no schema_version bump. */
-    if (reconcile_trusted) {
-        yyjson_mut_obj_add_str(doc, root, "reconcile_basis", "git-clean-head");
-    }
-
-    size_t json_len = 0;
-    char *json = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY, &json_len);
-    yyjson_mut_doc_free(doc);
+    const cbm_artifact_metadata_write_t meta = {
+        .schema_version = CBM_ARTIFACT_SCHEMA_VERSION,
+        .commit = commit,
+        .indexed_at = ts,
+        .project = project_name,
+        .nodes = nodes,
+        .edges = edges,
+        .original_size = original_size,
+        .compressed_size = compressed_size,
+        .compression_level = compression_level,
+        .reconcile_trusted = reconcile_trusted,
+    };
+    char *json = cbm_rust_artifact_metadata_write(&meta);
     if (!json) {
         return artifact_export_fail("write_metadata", NULL, "json_encode", 0);
     }
@@ -757,14 +706,64 @@ static int write_metadata(const char *repo_path, const char *project_name, const
         free(json);
         return artifact_export_fail("write_metadata", repo_path, "path_too_long", 0);
     }
-    artifact_file_error_t ioerr;
-    int rc = write_file_atomic(meta_path, json, json_len, &ioerr);
+    cbm_artifact_file_error_t ioerr;
+    int rc = cbm_rust_artifact_write_file(meta_path, json, strlen(json), &ioerr);
     free(json);
     if (rc != 0) {
         return artifact_export_fail("write_metadata", meta_path, ioerr.err, ioerr.err_no);
     }
     return rc;
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_metadata.rs replaces, for comparison. */
+char *cbm_artifact_test_metadata_write_c(const cbm_artifact_metadata_write_t *meta) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_int(doc, root, "schema_version", meta->schema_version);
+    yyjson_mut_obj_add_str(doc, root, "commit", meta->commit);
+    yyjson_mut_obj_add_str(doc, root, "indexed_at", meta->indexed_at);
+    yyjson_mut_obj_add_str(doc, root, "project", meta->project);
+    yyjson_mut_obj_add_int(doc, root, "nodes", meta->nodes);
+    yyjson_mut_obj_add_int(doc, root, "edges", meta->edges);
+    yyjson_mut_obj_add_uint(doc, root, "original_size", meta->original_size);
+    yyjson_mut_obj_add_uint(doc, root, "compressed_size", meta->compressed_size);
+    yyjson_mut_obj_add_int(doc, root, "compression_level", meta->compression_level);
+    if (meta->reconcile_trusted) {
+        yyjson_mut_obj_add_str(doc, root, "reconcile_basis", "git-clean-head");
+    }
+    char *json = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY, NULL);
+    yyjson_mut_doc_free(doc);
+    return json;
+}
+
+bool cbm_artifact_test_metadata_read_c(const char *json, size_t len, cbm_artifact_metadata_t *out,
+                                       char **commit) {
+    yyjson_doc *doc = yyjson_read(json, len, 0);
+    if (!doc) {
+        return false;
+    }
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *ver = yyjson_obj_get(root, "schema_version");
+    out->schema_version = ver ? yyjson_get_int(ver) : CBM_NOT_FOUND;
+    yyjson_val *size = yyjson_obj_get(root, "original_size");
+    out->original_size = size ? yyjson_get_uint(size) : 0;
+    const char *basis = yyjson_get_str(yyjson_obj_get(root, "reconcile_basis"));
+    out->reconcile_trusted = basis && strcmp(basis, "git-clean-head") == 0;
+    const char *text = yyjson_get_str(yyjson_obj_get(root, "commit"));
+    *commit = NULL;
+    if (text && text[0]) {
+        size_t text_len = strlen(text);
+        *commit = malloc(text_len + ART_NUL);
+        if (*commit) {
+            memcpy(*commit, text, text_len + ART_NUL);
+        }
+    }
+    yyjson_doc_free(doc);
+    return true;
+}
+#endif
 
 /* ── .gitattributes setup ────────────────────────────────────────── */
 
@@ -814,19 +813,6 @@ static void ensure_gitattributes(const char *repo_path) {
         (void)cbm_pclose(p);
     }
 }
-
-/* ── Index stripping ─────────────────────────────────────────────── */
-
-/* SQL to drop all user-created indexes (not autoindexes, not FTS5). */
-static const char *DROP_INDEXES_SQL = "DROP INDEX IF EXISTS idx_nodes_label;"
-                                      "DROP INDEX IF EXISTS idx_nodes_name;"
-                                      "DROP INDEX IF EXISTS idx_nodes_file;"
-                                      "DROP INDEX IF EXISTS idx_edges_source;"
-                                      "DROP INDEX IF EXISTS idx_edges_target;"
-                                      "DROP INDEX IF EXISTS idx_edges_type;"
-                                      "DROP INDEX IF EXISTS idx_edges_target_type;"
-                                      "DROP INDEX IF EXISTS idx_edges_source_type;"
-                                      "DROP INDEX IF EXISTS idx_edges_url_path;";
 
 /* ── Export helpers ───────────────────────────────────────────────── */
 
@@ -884,6 +870,55 @@ static void artifact_snapshot_tmp_close(artifact_snapshot_tmp_t *tmp) {
     tmp->dir[0] = '\0';
 }
 
+/* Copy the index as one consistent state and read the copy. `strip_indexes` drops
+ * the indexes that an import builds again. Returns malloc'd buffer or NULL. */
+static char *prepare_snapshot_db(const char *db_path, size_t *out_size, bool strip_indexes,
+                                 const cbm_adr_t *adr) {
+    artifact_snapshot_tmp_t tmp;
+    if (!artifact_snapshot_tmp_open(&tmp)) {
+        artifact_export_fail("prepare_snapshot_dir", cbm_tmpdir(), "private_tmpdir_failed", errno);
+        return NULL;
+    }
+    /* Fresh private directory ⇒ the destination is absent by construction, which
+     * is exactly what VACUUM INTO requires. The old unlink-the-stale-file step
+     * is gone with the fixed name it existed to clear. */
+    const char *tmp_path = tmp.db;
+
+    char *error = NULL;
+    int rc = cbm_rust_artifact_snapshot(db_path, tmp_path, strip_indexes, adr, &error);
+    if (rc != 0) {
+        artifact_export_fail(rc == 1 ? "open_source_db" : "vacuum_into",
+                             rc == 1 ? db_path : tmp_path, error, 0);
+        free(error);
+        artifact_snapshot_tmp_close(&tmp);
+        return NULL;
+    }
+
+    /* Reopened by path rather than held on a descriptor across VACUUM INTO,
+     * because sqlite owns the create. The private directory is what makes that
+     * safe: an attacker who cannot enter it cannot swap the file underneath. */
+    char *data = read_file_alloc(tmp_path, out_size);
+    if (!data || *out_size == 0) {
+        artifact_export_fail("read_stripped_db", tmp_path, "empty_or_unreadable", errno);
+    }
+    /* Removes the copy, its WAL/SHM sidecars, and the private directory. */
+    artifact_snapshot_tmp_close(&tmp);
+    return data;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_snapshot.rs replaces, for comparison. */
+/* SQL to drop all user-created indexes (not autoindexes, not FTS5). */
+static const char *DROP_INDEXES_SQL = "DROP INDEX IF EXISTS idx_nodes_label;"
+                                      "DROP INDEX IF EXISTS idx_nodes_name;"
+                                      "DROP INDEX IF EXISTS idx_nodes_file;"
+                                      "DROP INDEX IF EXISTS idx_edges_source;"
+                                      "DROP INDEX IF EXISTS idx_edges_target;"
+                                      "DROP INDEX IF EXISTS idx_edges_type;"
+                                      "DROP INDEX IF EXISTS idx_edges_target_type;"
+                                      "DROP INDEX IF EXISTS idx_edges_source_type;"
+                                      "DROP INDEX IF EXISTS idx_edges_url_path;";
+
 /* Make the snapshot's project_summaries carry exactly the current ADR — and
  * nothing stale. ADRs now live in the "<db>.adr.db" sidecar, but a legacy
  * pre-sidecar row can still linger in the graph DB and gets copied into the
@@ -924,49 +959,20 @@ static void snapshot_inject_adr(const char *snapshot_path, const cbm_adr_t *adr)
     sqlite3_close(db);
 }
 
-/* Prepare a stripped DB copy for best-quality export.
- * VACUUM INTO → (optionally) drop indexes → VACUUM → (optionally) inject the
- * ADR. Returns malloc'd buffer or NULL. VACUUM INTO runs on BOTH quality
- * levels: it is the consistent snapshot — the store runs in WAL mode, so raw
- * main-file bytes miss committed transactions still in the -wal and can be
- * mid-checkpoint torn (#895). Only the index-stripping is BEST-only. */
-static char *prepare_snapshot_db(const char *db_path, size_t *out_size, bool strip_indexes,
+int cbm_artifact_test_snapshot_c(const char *db_path, const char *tmp_path, bool strip_indexes,
                                  const cbm_adr_t *adr) {
-    artifact_snapshot_tmp_t tmp;
-    if (!artifact_snapshot_tmp_open(&tmp)) {
-        artifact_export_fail("prepare_snapshot_dir", cbm_tmpdir(), "private_tmpdir_failed", errno);
-        return NULL;
-    }
-    /* Fresh private directory ⇒ the destination is absent by construction, which
-     * is exactly what VACUUM INTO requires. The old unlink-the-stale-file step
-     * is gone with the fixed name it existed to clear. */
-    const char *tmp_path = tmp.db;
-
-    /* VACUUM INTO: clean compacted copy. Use raw sqlite3 to bypass store authorizer
-     * (which blocks ATTACH, used internally by VACUUM INTO). */
     sqlite3 *raw_db = NULL;
     if (sqlite3_open_v2(db_path, &raw_db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
-        const char *err = raw_db ? sqlite3_errmsg(raw_db) : "sqlite_open";
-        artifact_export_fail("open_source_db", db_path, err, 0);
         sqlite3_close(raw_db);
-        artifact_snapshot_tmp_close(&tmp);
-        return NULL;
+        return 1;
     }
-
     char vacuum_sql[CBM_SZ_4K];
     snprintf(vacuum_sql, sizeof(vacuum_sql), "VACUUM INTO '%s';", tmp_path);
-    char *errmsg = NULL;
-    int vrc = sqlite3_exec(raw_db, vacuum_sql, NULL, NULL, &errmsg);
+    int vrc = sqlite3_exec(raw_db, vacuum_sql, NULL, NULL, NULL);
     sqlite3_close(raw_db);
-
     if (vrc != SQLITE_OK) {
-        artifact_export_fail("vacuum_into", tmp_path, errmsg ? errmsg : sqlite3_errstr(vrc), 0);
-        sqlite3_free(errmsg);
-        artifact_snapshot_tmp_close(&tmp);
-        return NULL;
+        return 2;
     }
-
-    /* Strip indexes from the copy for better compression (BEST only). */
     if (strip_indexes) {
         sqlite3 *tmp_db = NULL;
         if (sqlite3_open_v2(tmp_path, &tmp_db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK) {
@@ -975,39 +981,36 @@ static char *prepare_snapshot_db(const char *db_path, size_t *out_size, bool str
             sqlite3_close(tmp_db);
         }
     }
-
-    /* Carry the ADR (from the sidecar) into the snapshot so the exported
-     * artifact ships the team's decision record. After the strip/VACUUM, so the
-     * row is not dropped. */
     snapshot_inject_adr(tmp_path, adr);
-
-    /* Reopened by path rather than held on a descriptor across VACUUM INTO,
-     * because sqlite owns the create. The private directory is what makes that
-     * safe: an attacker who cannot enter it cannot swap the file underneath. */
-    char *data = read_file_alloc(tmp_path, out_size);
-    if (!data || *out_size == 0) {
-        artifact_export_fail("read_stripped_db", tmp_path, "empty_or_unreadable", errno);
-    }
-    /* Removes the copy, its WAL/SHM sidecars, and the private directory. */
-    artifact_snapshot_tmp_close(&tmp);
-    return data;
+    return 0;
 }
+#endif
 
 /* ── Export ───────────────────────────────────────────────────────── */
 
-int cbm_artifact_export(const char *db_path, const char *repo_path, const char *project_name,
-                        int quality) {
-    clear_export_error();
+/* One export. The artifact_step_* functions fill it in step by step. */
+typedef struct {
+    const char *db_path;
+    const char *repo_path;
+    const char *project;
+    int quality;
+    int level;
+    char *db_data;
+    size_t db_size;
+    char *compressed;
+    size_t compressed_size;
+    char zst_path[CBM_SZ_4K];
+    int nodes;
+    int edges;
+    char commit[CBM_SZ_64];
+    bool reconcile_trusted;
+} artifact_export_t;
 
-    if (!db_path || !repo_path || !project_name) {
-        return artifact_export_fail("validate_args", NULL, "missing_argument", 0);
-    }
-
-    /* Ensure .codebase-memory/ directory exists */
+static int artifact_step_folder(artifact_export_t *run) {
     char art_dir[CBM_SZ_4K];
-    int dir_len = snprintf(art_dir, sizeof(art_dir), "%s/%s", repo_path, CBM_ARTIFACT_DIR);
+    int dir_len = snprintf(art_dir, sizeof(art_dir), "%s/%s", run->repo_path, CBM_ARTIFACT_DIR);
     if (dir_len < 0 || (size_t)dir_len >= sizeof(art_dir)) {
-        return artifact_export_fail("prepare_artifact_dir", repo_path, "path_too_long", 0);
+        return artifact_export_fail("prepare_artifact_dir", run->repo_path, "path_too_long", 0);
     }
     /* Deliberately the STRICT walk: art_dir is inside the checkout being
      * indexed, where a symlink is a checked-in file owned by whoever cloned.
@@ -1021,112 +1024,172 @@ int cbm_artifact_export(const char *db_path, const char *repo_path, const char *
     if (!cbm_is_dir(art_dir)) {
         return artifact_export_fail("prepare_artifact_dir", art_dir, "not_directory", 0);
     }
-
-    size_t db_size = 0;
-    char *db_data = NULL;
-    int compression_level = ART_ZSTD_FAST;
-
-    /* Fetch the ADR from the sidecar (read-only; does not create it) so the
-     * snapshot can carry it — the team-shared artifact used to include the ADR
-     * via project_summaries, and the sidecar must not silently break that. */
-    cbm_adr_t adr = {0};
-    bool have_adr = false;
-    cbm_store_t *adr_src = cbm_store_open_path_query(db_path);
-    if (adr_src) {
-        have_adr = cbm_store_adr_get(adr_src, project_name, &adr) == CBM_STORE_OK;
-        cbm_store_close(adr_src);
-    }
-    const cbm_adr_t *adr_arg = have_adr ? &adr : NULL;
-
-    if (quality == CBM_ARTIFACT_BEST) {
-        compression_level = ART_ZSTD_BEST;
-        db_data = prepare_snapshot_db(db_path, &db_size, true, adr_arg);
-    } else {
-        /* FAST keeps zstd-3 and its indexes, but still snapshots via
-         * VACUUM INTO: the raw main-file bytes of a live WAL store are a
-         * torn copy (#895). */
-        db_data = prepare_snapshot_db(db_path, &db_size, false, adr_arg);
-    }
-    cbm_store_adr_free(&adr);
-
-    if (!db_data || db_size == 0) {
-        free(db_data);
-        if (cbm_artifact_export_last_error()) {
-            return CBM_NOT_FOUND;
-        }
-        return artifact_export_fail("read_db", db_path, "empty_or_unreadable", errno);
-    }
-
-    /* Compress with zstd */
-    size_t bound = cbm_zstd_compress_bound(db_size);
-    char *compressed = malloc(bound);
-    if (!compressed) {
-        free(db_data);
-        return artifact_export_fail("compress", NULL, "alloc_compressed_buffer", 0);
-    }
-
-    int64_t clen = cbm_zstd_compress(db_data, db_size, compressed, bound, compression_level);
-    free(db_data);
-
-    if (clen <= 0) {
-        free(compressed);
-        return artifact_export_fail("compress", NULL, "zstd_compress", 0);
-    }
-
-    /* Write compressed artifact */
-    char zst_path[CBM_SZ_4K];
-    if (!artifact_path(zst_path, sizeof(zst_path), repo_path, CBM_ARTIFACT_FILENAME)) {
-        free(compressed);
-        return artifact_export_fail("write_artifact", repo_path, "path_too_long", 0);
-    }
-    artifact_file_error_t ioerr;
-    int wrc = write_file_atomic(zst_path, compressed, (size_t)clen, &ioerr);
-    free(compressed);
-
-    if (wrc != 0) {
-        return artifact_export_fail("write_artifact", zst_path, ioerr.err, ioerr.err_no);
-    }
-
-    /* Get node/edge counts for metadata */
-    int nodes = 0;
-    int edges = 0;
-    cbm_store_t *count_store = cbm_store_open_path_query(db_path);
-    if (count_store) {
-        nodes = cbm_store_count_nodes(count_store, project_name);
-        edges = cbm_store_count_edges(count_store, project_name);
-        cbm_store_close(count_store);
-    }
-
-    /* Compute the optional clean-basis trust marker. An imported DB can be
-     * fast-reconciled against git only if export can prove it was built from a
-     * clean checked-out tree at a known commit. Any doubt omits the marker and
-     * bootstrap falls back to today's slow-safe full re-parse. */
-    char commit[CBM_SZ_64] = "";
-    bool has_commit = git_head_hash(repo_path, commit, sizeof(commit));
-    bool reconcile_trusted =
-        reconcile_basis_trusted(repo_path, db_path, project_name, commit, has_commit);
-    if (!reconcile_trusted) {
-        cbm_log_info("artifact.reconcile_basis_omitted", "reason", g_basis_blocker);
-    }
-
-    /* Write metadata */
-    if (write_metadata(repo_path, project_name, commit, nodes, edges, db_size, (size_t)clen,
-                       compression_level, reconcile_trusted) != 0) {
-        cbm_unlink(zst_path);
-        return CBM_NOT_FOUND;
-    }
-
-    /* Ensure .gitattributes for merge conflict prevention */
-    ensure_gitattributes(repo_path);
-
-    double ratio = db_size > 0 ? (double)db_size / (double)clen : 0.0;
-    cbm_log_info("artifact.export", "quality", quality == CBM_ARTIFACT_BEST ? "best" : "fast",
-                 "original_mb", itoa_buf((int)(db_size / ART_BYTES_PER_MB)), "compressed_mb",
-                 itoa_buf((int)((size_t)clen / ART_BYTES_PER_MB)), "ratio",
-                 itoa_buf((int)(ratio * ART_RATIO_SCALE)));
-
     return 0;
 }
+
+static int artifact_step_copy(artifact_export_t *run) {
+    /* The ADR is stored beside the index (read-only here; not created), and the
+     * copy has to carry it. */
+    cbm_adr_t adr = {0};
+    bool have_adr = false;
+    cbm_store_t *adr_src = cbm_store_open_path_query(run->db_path);
+    if (adr_src) {
+        have_adr = cbm_store_adr_get(adr_src, run->project, &adr) == CBM_STORE_OK;
+        cbm_store_close(adr_src);
+    }
+    run->db_data = prepare_snapshot_db(run->db_path, &run->db_size,
+                                       run->quality == CBM_ARTIFACT_BEST, have_adr ? &adr : NULL);
+    cbm_store_adr_free(&adr);
+    if (run->db_data && run->db_size > 0) {
+        return 0;
+    }
+    if (cbm_artifact_export_last_error()) {
+        return CBM_NOT_FOUND;
+    }
+    return artifact_export_fail("read_db", run->db_path, "empty_or_unreadable", errno);
+}
+
+static int artifact_step_compress(artifact_export_t *run) {
+    size_t bound = cbm_zstd_compress_bound(run->db_size);
+    run->compressed = malloc(bound);
+    if (!run->compressed) {
+        return artifact_export_fail("compress", NULL, "alloc_compressed_buffer", 0);
+    }
+    int64_t clen =
+        cbm_zstd_compress(run->db_data, run->db_size, run->compressed, bound, run->level);
+    /* Both can be large, so neither is kept longer than needed. */
+    free(run->db_data);
+    run->db_data = NULL;
+    if (clen <= 0) {
+        return artifact_export_fail("compress", NULL, "zstd_compress", 0);
+    }
+    run->compressed_size = (size_t)clen;
+    return 0;
+}
+
+static int artifact_step_store(artifact_export_t *run) {
+    if (!artifact_path(run->zst_path, sizeof(run->zst_path), run->repo_path,
+                       CBM_ARTIFACT_FILENAME)) {
+        return artifact_export_fail("write_artifact", run->repo_path, "path_too_long", 0);
+    }
+    cbm_artifact_file_error_t ioerr;
+    int rc =
+        cbm_rust_artifact_write_file(run->zst_path, run->compressed, run->compressed_size, &ioerr);
+    free(run->compressed);
+    run->compressed = NULL;
+    if (rc != 0) {
+        return artifact_export_fail("write_artifact", run->zst_path, ioerr.err, ioerr.err_no);
+    }
+    return 0;
+}
+
+static void artifact_step_count(artifact_export_t *run) {
+    cbm_store_t *store = cbm_store_open_path_query(run->db_path);
+    if (store) {
+        run->nodes = cbm_store_count_nodes(store, run->project);
+        run->edges = cbm_store_count_edges(store, run->project);
+        cbm_store_close(store);
+    }
+}
+
+static void artifact_step_basis(artifact_export_t *run) {
+    /* The commit stays empty if git does not name one. */
+    (void)git_head_hash(run->repo_path, run->commit, sizeof(run->commit));
+    run->reconcile_trusted =
+        reconcile_basis_trusted(run->repo_path, run->db_path, run->project, run->commit);
+    if (!run->reconcile_trusted) {
+        cbm_log_info("artifact.reconcile_basis_omitted", "reason", g_basis_blocker);
+    }
+}
+
+static void artifact_step_report(const artifact_export_t *run) {
+    double ratio = (double)run->db_size / (double)run->compressed_size;
+    cbm_log_info("artifact.export", "quality", run->quality == CBM_ARTIFACT_BEST ? "best" : "fast",
+                 "original_mb", itoa_buf((int)(run->db_size / ART_BYTES_PER_MB)), "compressed_mb",
+                 itoa_buf((int)(run->compressed_size / ART_BYTES_PER_MB)), "ratio",
+                 itoa_buf((int)(ratio * ART_RATIO_SCALE)));
+}
+
+static int artifact_step(void *data, cbm_artifact_step_t step) {
+    artifact_export_t *run = data;
+    switch (step) {
+    case CBM_ARTIFACT_STEP_FOLDER:
+        return artifact_step_folder(run);
+    case CBM_ARTIFACT_STEP_COPY:
+        return artifact_step_copy(run);
+    case CBM_ARTIFACT_STEP_COMPRESS:
+        return artifact_step_compress(run);
+    case CBM_ARTIFACT_STEP_STORE:
+        return artifact_step_store(run);
+    case CBM_ARTIFACT_STEP_COUNT:
+        artifact_step_count(run);
+        return 0;
+    case CBM_ARTIFACT_STEP_BASIS:
+        artifact_step_basis(run);
+        return 0;
+    case CBM_ARTIFACT_STEP_DESCRIBE:
+        return write_metadata(run->repo_path, run->project, run->commit, run->nodes, run->edges,
+                              run->db_size, run->compressed_size, run->level,
+                              run->reconcile_trusted);
+    case CBM_ARTIFACT_STEP_DISCARD:
+        cbm_unlink(run->zst_path);
+        return 0;
+    case CBM_ARTIFACT_STEP_ATTRIBUTES:
+        ensure_gitattributes(run->repo_path);
+        return 0;
+    case CBM_ARTIFACT_STEP_REPORT:
+        artifact_step_report(run);
+        return 0;
+    case CBM_ARTIFACT_STEP_RELEASE:
+        free(run->db_data);
+        free(run->compressed);
+        return 0;
+    }
+    return CBM_NOT_FOUND;
+}
+
+int cbm_artifact_export(const char *db_path, const char *repo_path, const char *project_name,
+                        int quality) {
+    clear_export_error();
+
+    if (!db_path || !repo_path || !project_name) {
+        return artifact_export_fail("validate_args", NULL, "missing_argument", 0);
+    }
+    artifact_export_t run = {
+        .db_path = db_path,
+        .repo_path = repo_path,
+        .project = project_name,
+        .quality = quality,
+        .level = quality == CBM_ARTIFACT_BEST ? ART_ZSTD_BEST : ART_ZSTD_FAST,
+    };
+    return cbm_rust_artifact_export(&run, artifact_step);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The order that src/pipeline/artifact_export.rs replaces, for comparison. */
+int cbm_artifact_test_export_c(void *data, cbm_artifact_step_fn step) {
+    static const cbm_artifact_step_t first[] = {CBM_ARTIFACT_STEP_FOLDER, CBM_ARTIFACT_STEP_COPY,
+                                                CBM_ARTIFACT_STEP_COMPRESS,
+                                                CBM_ARTIFACT_STEP_STORE};
+    int rc = 0;
+    for (size_t i = 0; rc == 0 && i < sizeof(first) / sizeof(first[0]); i++) {
+        rc = step(data, first[i]);
+    }
+    if (rc == 0) {
+        (void)step(data, CBM_ARTIFACT_STEP_COUNT);
+        (void)step(data, CBM_ARTIFACT_STEP_BASIS);
+        rc = step(data, CBM_ARTIFACT_STEP_DESCRIBE);
+        if (rc != 0) {
+            (void)step(data, CBM_ARTIFACT_STEP_DISCARD);
+        } else {
+            (void)step(data, CBM_ARTIFACT_STEP_ATTRIBUTES);
+            (void)step(data, CBM_ARTIFACT_STEP_REPORT);
+        }
+    }
+    (void)step(data, CBM_ARTIFACT_STEP_RELEASE);
+    return rc;
+}
+#endif
 
 /* ── Import ──────────────────────────────────────────────────────── */
 
@@ -1152,30 +1215,36 @@ static void artifact_import_restore_adr(const char *cache_db_path) {
     cbm_store_close(restore);
 }
 
-int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
-    if (!repo_path || !cache_db_path) {
-        return CBM_NOT_FOUND;
-    }
+/* One import. The import_step_* functions fill it in step by step. */
+typedef struct {
+    const char *repo_path;
+    const char *cache_db_path;
+    size_t original_size; /* as the description names it */
+    char *data;
+    size_t size;
+    char tmp_path[CBM_SZ_4K];
+} artifact_import_t;
 
-    /* Check schema version compatibility */
-    int version = read_metadata_version(repo_path);
+static int import_step_describe(artifact_import_t *run) {
+    cbm_artifact_metadata_t meta = {.schema_version = CBM_NOT_FOUND};
+    (void)read_metadata(run->repo_path, &meta, NULL);
+    int version = meta.schema_version;
     if (version < 0 || version > CBM_ARTIFACT_SCHEMA_VERSION) {
         cbm_log_info("artifact.import", "skip", "schema_version_mismatch", "artifact_ver",
                      itoa_buf(version), "current_ver", itoa_buf(CBM_ARTIFACT_SCHEMA_VERSION));
         return CBM_NOT_FOUND;
     }
-
-    /* Get original_size for decompression buffer */
-    size_t original_size = read_metadata_original_size(repo_path);
-    if (original_size == 0) {
+    run->original_size = (size_t)meta.original_size;
+    if (run->original_size == 0) {
         cbm_log_error("artifact.import", "err", "missing_original_size");
         return CBM_NOT_FOUND;
     }
+    return 0;
+}
 
-    /* Read compressed artifact */
+static int import_step_load(artifact_import_t *run) {
     char zst_path[CBM_SZ_4K];
-    artifact_path(zst_path, sizeof(zst_path), repo_path, CBM_ARTIFACT_FILENAME);
-
+    artifact_path(zst_path, sizeof(zst_path), run->repo_path, CBM_ARTIFACT_FILENAME);
     size_t clen = 0;
     char *compressed = read_file_alloc(zst_path, &clen);
     if (!compressed) {
@@ -1183,109 +1252,159 @@ int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
         return CBM_NOT_FOUND;
     }
 
-    /* Decompress */
     /* Size the destination from the zstd frame's own content-size header, not
      * from the separately-stored (attacker-controllable) original_size field.
      * The allocation and the decoder capacity are then the SAME size_t value,
      * so a crafted size can never make the capacity exceed the real buffer
      * (the int-truncation that used to do exactly that is gone with the size_t
      * signature). Require the metadata field to agree, and cap the total. */
-    size_t frame_size = cbm_zstd_frame_content_size(compressed, clen);
-    if (frame_size == 0 || frame_size > ART_MAX_DECOMPRESSED_BYTES || frame_size != original_size) {
+    run->size = cbm_zstd_frame_content_size(compressed, clen);
+    if (run->size == 0 || run->size > ART_MAX_DECOMPRESSED_BYTES ||
+        run->size != run->original_size) {
         free(compressed);
         cbm_log_error("artifact.import", "err", "bad_decompressed_size");
         return CBM_NOT_FOUND;
     }
-
-    char *decompressed = malloc(frame_size);
-    if (!decompressed) {
+    run->data = malloc(run->size);
+    if (!run->data) {
         free(compressed);
         return CBM_NOT_FOUND;
     }
-
-    int64_t dlen = cbm_zstd_decompress(compressed, clen, decompressed, frame_size);
+    int64_t dlen = cbm_zstd_decompress(compressed, clen, run->data, run->size);
     free(compressed);
-
-    if (dlen <= 0 || (size_t)dlen != frame_size) {
-        free(decompressed);
+    if (dlen <= 0 || (size_t)dlen != run->size) {
         cbm_log_error("artifact.import", "err", "zstd_decompress");
         return CBM_NOT_FOUND;
     }
+    return 0;
+}
 
-    /* Write to temp file, then rename for atomicity */
-    char tmp_path[CBM_SZ_4K];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.import_tmp", cache_db_path);
-
-    /* Ensure cache directory exists */
+static int import_step_store(artifact_import_t *run) {
     char cache_dir[CBM_SZ_1K];
-    snprintf(cache_dir, sizeof(cache_dir), "%s", cache_db_path);
+    snprintf(cache_dir, sizeof(cache_dir), "%s", run->cache_db_path);
     char *last_slash = strrchr(cache_dir, '/');
     if (last_slash) {
         *last_slash = '\0';
         cbm_mkdir_p_ex(cache_dir, ART_DIR_PERMS, CBM_MKDIR_FOLLOW_OWNED);
     }
 
-    artifact_file_error_t ioerr;
-    int wrc = write_file_atomic(tmp_path, decompressed, (size_t)dlen, &ioerr);
-    free(decompressed);
-
-    if (wrc != 0) {
-        if (ioerr.err_no != 0) {
-            cbm_log_error("artifact.import", "err", "write_temp_db", "detail", ioerr.err, "errno",
-                          itoa_buf(ioerr.err_no), "path", tmp_path);
-        } else {
-            cbm_log_error("artifact.import", "err", "write_temp_db", "detail", ioerr.err, "path",
-                          tmp_path);
-        }
-        return CBM_NOT_FOUND;
+    cbm_artifact_file_error_t ioerr;
+    int rc = cbm_rust_artifact_write_file(run->tmp_path, run->data, run->size, &ioerr);
+    free(run->data); /* large, so not kept while the file is checked */
+    run->data = NULL;
+    if (rc == 0) {
+        return 0;
     }
+    if (ioerr.err_no != 0) {
+        cbm_log_error("artifact.import", "err", "write_temp_db", "detail", ioerr.err, "errno",
+                      itoa_buf(ioerr.err_no), "path", run->tmp_path);
+    } else {
+        cbm_log_error("artifact.import", "err", "write_temp_db", "detail", ioerr.err, "path",
+                      run->tmp_path);
+    }
+    return CBM_NOT_FOUND;
+}
 
-    /* Open with cbm_store_open_path to auto-create missing indexes + FTS5 */
-    cbm_store_t *store = cbm_store_open_path(tmp_path);
+static int import_step_verify(const artifact_import_t *run) {
+    /* cbm_store_open_path creates missing indexes and the search table. */
+    cbm_store_t *store = cbm_store_open_path(run->tmp_path);
     if (!store) {
         cbm_log_error("artifact.import", "err", "open_imported_db");
-        cbm_unlink(tmp_path);
         return CBM_NOT_FOUND;
     }
-
-    /* Deep integrity check — refuse corrupted artifacts. The shallow check
-     * only sanity-checks the projects table, so page-corrupted (torn)
-     * artifacts installed cleanly (#895); quick_check catches them. */
-    if (!cbm_store_check_integrity_deep(store)) {
+    /* The shallow check reads only the projects table, so a file with damaged
+     * pages was installed (#895). */
+    bool intact = cbm_store_check_integrity_deep(store);
+    if (!intact) {
         cbm_log_error("artifact.import", "err", "integrity_check_failed");
-        cbm_store_close(store);
-        cbm_unlink(tmp_path);
-        return CBM_NOT_FOUND;
     }
-
     cbm_store_close(store);
+    return intact ? 0 : CBM_NOT_FOUND;
+}
 
-    /* Atomic rename to final path. Drop the DESTINATION's leftover
-     * -wal/-shm first: the import cleans the tmp file's sidecars, but a
-     * stale WAL next to the cache path would be replayed on top of the
-     * imported file at the next open (#897). */
-    cbm_remove_db_sidecars(cache_db_path);
-    if (cbm_rename_replace(tmp_path, cache_db_path) != 0) {
+static int import_step_install(const artifact_import_t *run) {
+    if (cbm_rename_replace(run->tmp_path, run->cache_db_path) != 0) {
         cbm_log_error("artifact.import", "err", "rename_to_cache");
-        cbm_unlink(tmp_path);
         return CBM_NOT_FOUND;
     }
-
-    /* Clean up any stale WAL/SHM from the temp open */
-    char wal[CBM_SZ_4K];
-    char shm[CBM_SZ_4K];
-    snprintf(wal, sizeof(wal), "%s-wal", tmp_path);
-    snprintf(shm, sizeof(shm), "%s-shm", tmp_path);
-    cbm_unlink(wal);
-    cbm_unlink(shm);
-
-    artifact_import_restore_adr(cache_db_path);
-
-    cbm_log_info("artifact.import", "db", cache_db_path, "size_mb",
-                 itoa_buf((int)((size_t)dlen / ART_BYTES_PER_MB)));
-
     return 0;
 }
+
+static int artifact_import_step(void *data, cbm_artifact_import_step_t step) {
+    artifact_import_t *run = data;
+    switch (step) {
+    case CBM_IMPORT_STEP_DESCRIBE:
+        return import_step_describe(run);
+    case CBM_IMPORT_STEP_LOAD:
+        return import_step_load(run);
+    case CBM_IMPORT_STEP_STORE:
+        return import_step_store(run);
+    case CBM_IMPORT_STEP_VERIFY:
+        return import_step_verify(run);
+    case CBM_IMPORT_STEP_CLEAR_OLD:
+        cbm_remove_db_sidecars(run->cache_db_path); /* (#897) */
+        return 0;
+    case CBM_IMPORT_STEP_INSTALL:
+        return import_step_install(run);
+    case CBM_IMPORT_STEP_DISCARD:
+        cbm_unlink(run->tmp_path);
+        return 0;
+    case CBM_IMPORT_STEP_TIDY:
+        cbm_remove_db_sidecars(run->tmp_path);
+        return 0;
+    case CBM_IMPORT_STEP_DECISION:
+        artifact_import_restore_adr(run->cache_db_path);
+        return 0;
+    case CBM_IMPORT_STEP_REPORT:
+        cbm_log_info("artifact.import", "db", run->cache_db_path, "size_mb",
+                     itoa_buf((int)(run->size / ART_BYTES_PER_MB)));
+        return 0;
+    case CBM_IMPORT_STEP_RELEASE:
+        free(run->data);
+        return 0;
+    }
+    return CBM_NOT_FOUND;
+}
+
+int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
+    if (!repo_path || !cache_db_path) {
+        return CBM_NOT_FOUND;
+    }
+    artifact_import_t run = {.repo_path = repo_path, .cache_db_path = cache_db_path};
+    snprintf(run.tmp_path, sizeof(run.tmp_path), "%s.import_tmp", cache_db_path);
+    return cbm_rust_artifact_import(&run, artifact_import_step);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The order that src/pipeline/artifact_import.rs replaces, for comparison. */
+int cbm_artifact_test_import_c(void *data, cbm_artifact_import_step_fn step) {
+    int rc = step(data, CBM_IMPORT_STEP_DESCRIBE);
+    if (rc == 0) {
+        rc = step(data, CBM_IMPORT_STEP_LOAD);
+    }
+    if (rc == 0) {
+        rc = step(data, CBM_IMPORT_STEP_STORE);
+    }
+    if (rc != 0) {
+        (void)step(data, CBM_IMPORT_STEP_RELEASE);
+        return rc;
+    }
+    rc = step(data, CBM_IMPORT_STEP_VERIFY);
+    if (rc == 0) {
+        (void)step(data, CBM_IMPORT_STEP_CLEAR_OLD);
+        rc = step(data, CBM_IMPORT_STEP_INSTALL);
+    }
+    if (rc != 0) {
+        (void)step(data, CBM_IMPORT_STEP_DISCARD);
+    } else {
+        (void)step(data, CBM_IMPORT_STEP_TIDY);
+        (void)step(data, CBM_IMPORT_STEP_DECISION);
+        (void)step(data, CBM_IMPORT_STEP_REPORT);
+    }
+    (void)step(data, CBM_IMPORT_STEP_RELEASE);
+    return rc;
+}
+#endif
 
 /* ── Existence check ─────────────────────────────────────────────── */
 
@@ -1321,81 +1440,98 @@ char *cbm_artifact_commit(const char *repo_path) {
         return NULL;
     }
 
-    char meta_path[CBM_SZ_4K];
-    artifact_path(meta_path, sizeof(meta_path), repo_path, CBM_ARTIFACT_META);
-
-    size_t len = 0;
-    char *json = read_file_alloc(meta_path, &len);
-    if (!json) {
-        return NULL;
-    }
-
-    yyjson_doc *doc = yyjson_read(json, len, 0);
-    free(json);
-    if (!doc) {
-        return NULL;
-    }
-
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *val = yyjson_obj_get(root, "commit");
-    char *result = NULL;
-    if (val) {
-        const char *s = yyjson_get_str(val);
-        if (s && s[0]) {
-            size_t slen = strlen(s);
-            result = malloc(slen + ART_NUL);
-            if (result) {
-                memcpy(result, s, slen + ART_NUL);
-            }
-        }
-    }
-    yyjson_doc_free(doc);
-    return result;
+    cbm_artifact_metadata_t meta;
+    char *commit = NULL;
+    (void)read_metadata(repo_path, &meta, &commit);
+    return commit;
 }
 
 /* ── Bootstrap reconciliation ─────────────────────────────────────── */
 
-/* The three git outputs plus the two membership sets built from them.
- * The sets BORROW their keys from the buffers, so the tables must be freed
- * before the buffers — reconcile_sets_free() is the single place that
- * ordering is expressed. */
+/* One reuse of an imported index's rows. artifact_reuse.rs chooses the rows. */
 typedef struct {
-    char *diff_out;
-    size_t diff_len;
-    char *ls_out;
-    size_t ls_len;
-    char *tracked_out;
-    size_t tracked_len;
-    CBMHashTable *changed; /* paths modified since the artifact commit */
-    CBMHashTable *tracked; /* paths tracked AT the artifact commit */
-} reconcile_sets_t;
+    const char *repo_path;
+    const char *cache_db_path;
+    const char *project;
+    cbm_store_t *store;
+    cbm_file_hash_t *rows;
+    int row_count;
+} artifact_reuse_t;
 
-static void reconcile_sets_free(reconcile_sets_t *s) {
-    /* Tables FIRST: every key points into the buffers freed just below. */
-    cbm_ht_free(s->changed);
-    cbm_ht_free(s->tracked);
-    s->changed = NULL;
-    s->tracked = NULL;
-    free(s->diff_out);
-    free(s->ls_out);
-    free(s->tracked_out);
-    s->diff_out = NULL;
-    s->ls_out = NULL;
-    s->tracked_out = NULL;
+static int artifact_reuse_rows(void *data, const cbm_file_hash_t **rows, int *count) {
+    artifact_reuse_t *run = data;
+    run->store = cbm_store_open_path(run->cache_db_path);
+    if (!run->store || cbm_store_get_file_hashes(run->store, run->project, &run->rows,
+                                                 &run->row_count) != CBM_STORE_OK) {
+        return 1;
+    }
+    *rows = run->rows;
+    *count = run->row_count;
+    return 0;
 }
 
-/* Add every NUL-delimited entry in buf (length len) to the membership set ht.
- * git -z output NUL-terminates every entry including the last, so each non-empty
- * entry buf+i is already a C string terminated by its trailing NUL. Keys are
- * borrowed from buf (the table does not copy keys), so buf must outlive ht.
- * Empty entries (consecutive NULs) are skipped.
- *
- * Returns false if ANY entry failed to land. cbm_ht_set discards the return of
- * the underlying insert (hash_table.c), so an allocation failure drops an entry
- * SILENTLY — and a dropped entry in `changed` means a genuinely modified file
- * reads as unchanged and gets restamped, i.e. a silently stale graph. Presence
- * is therefore verified per entry and any failure aborts the whole
- * reconciliation (fail closed). */
+/* art_stat_mtime_ns, NOT cbm_path_info_utf8 (which db_hashes_match_disk
+ * uses): the two disagree on Windows and each side must match ITS OWN
+ * consumer. A restamped row exists to be read by the incremental
+ * classifier (pipeline_incremental.c classify_files) and by
+ * check_index_coverage (mcp_project_tools.c coverage_path_freshness) — both stat()
+ * the file and encode whole seconds on Windows. Stamping a 100-ns
+ * FILETIME value here would make every restamped row read as changed
+ * there and reconcile would buy nothing. Do not unify these two call
+ * sites without changing those consumers first. */
+static int artifact_reuse_disk(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size) {
+    char abs[CBM_SZ_4K];
+    int n = snprintf(abs, sizeof(abs), "%s/%s", ((artifact_reuse_t *)data)->repo_path, rel_path);
+    struct stat st;
+    if (n < 0 || n >= (int)sizeof(abs) || reconcile_stat_no_symlink(abs, &st) != 0) {
+        return 1;
+    }
+    *mtime_ns = art_stat_mtime_ns(&st);
+    *size = (int64_t)st.st_size;
+    return 0;
+}
+
+static int artifact_reuse_save(void *data, const cbm_file_hash_t *rows, int count) {
+    return cbm_store_upsert_file_hash_batch(((artifact_reuse_t *)data)->store, rows, count) ==
+                   CBM_STORE_OK
+               ? 0
+               : 1;
+}
+
+/* Ask git what differs from `commit`. The caller frees the three texts, also
+ * after a failure. */
+static bool artifact_reuse_lists(const char *repo_path, const char *commit, char *text[3],
+                                 size_t len[3]) {
+    /* diff: content changed between the artifact commit and the working tree.
+     * ls-files --others: untracked files (git cannot vouch for them).
+     * ls-tree: the paths tracked AT the artifact commit — the eligibility set.
+     *
+     * NUL-delimited (-z) output is parsed directly; line-oriented parsing
+     * cannot handle paths containing newlines or quotes. The tracked set
+     * exists because git diff/ls-files are blind to files git IGNORES: a
+     * gitignored-yet-indexed file (a .cbmignore negation un-skipping a
+     * generated dir, #500) would otherwise be restamped as "unchanged" while
+     * its content is not under git's control at all. */
+    char changed[CBM_SZ_256];
+    char tracked[CBM_SZ_256];
+    int cn = snprintf(changed, sizeof(changed), "diff -z --name-only --no-renames %s --", commit);
+    int tn = snprintf(tracked, sizeof(tracked), "ls-tree -r -z --name-only %s --", commit);
+    if (cn < 0 || (size_t)cn >= sizeof(changed) || tn < 0 || (size_t)tn >= sizeof(tracked)) {
+        return false;
+    }
+    const char *const args[] = {changed, "ls-files -z --others --exclude-standard --", tracked};
+    for (int i = 0; i < 3; i++) {
+        if (git_capture_full(repo_path, args[i], &text[i], &len[i]) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_reuse.rs replaces, for comparison. */
+static int g_reconcile_sentinel;
+
 static bool reconcile_add_nul_entries(CBMHashTable *ht, const char *buf, size_t len) {
     if (!ht) {
         return false;
@@ -1421,148 +1557,67 @@ static bool reconcile_add_nul_entries(CBMHashTable *ht, const char *buf, size_t 
     return true;
 }
 
-/* Capture the git outputs and build the changed/tracked membership sets.
- * Returns true only if every step succeeded; on false the caller must still
- * call reconcile_sets_free (partial state is freed correctly). */
-static bool reconcile_sets_build(const char *repo_path, const char *commit,
-                                 reconcile_sets_t *sets) {
-    /* diff: content changed between the artifact commit and the working tree.
-     * ls-files --others: untracked files (git cannot vouch for them).
-     * ls-tree: the paths tracked AT the artifact commit — the eligibility set.
-     *
-     * NUL-delimited (-z) output is parsed directly; line-oriented parsing
-     * cannot handle paths containing newlines or quotes. The tracked set
-     * exists because git diff/ls-files are blind to files git IGNORES: a
-     * gitignored-yet-indexed file (a .cbmignore negation un-skipping a
-     * generated dir, #500) would otherwise be restamped as "unchanged" while
-     * its content is not under git's control at all. */
-    char diff_args[CBM_SZ_256];
-    char lstree_args[CBM_SZ_256];
-    int dn =
-        snprintf(diff_args, sizeof(diff_args), "diff -z --name-only --no-renames %s --", commit);
-    int ln = snprintf(lstree_args, sizeof(lstree_args), "ls-tree -r -z --name-only %s --", commit);
-    if (dn < 0 || (size_t)dn >= sizeof(diff_args) || ln < 0 || (size_t)ln >= sizeof(lstree_args)) {
-        return false;
+int cbm_artifact_test_reuse_c(void *data, const cbm_artifact_reuse_ops_t *ops,
+                              const cbm_artifact_lists_t *lists, const char *project,
+                              cbm_artifact_reuse_counts_t *counts) {
+    const cbm_artifact_list_t *all[] = {&lists->changed, &lists->untracked, &lists->tracked};
+    for (int i = 0; i < 3; i++) {
+        if (all[i]->len > 0 && all[i]->text[all[i]->len - 1] != '\0') {
+            return 1;
+        }
     }
-    if (git_capture_full(repo_path, diff_args, &sets->diff_out, &sets->diff_len) != 0) {
-        return false;
-    }
-    if (git_capture_full(repo_path, "ls-files -z --others --exclude-standard --", &sets->ls_out,
-                         &sets->ls_len) != 0) {
-        return false;
-    }
-    if (git_capture_full(repo_path, lstree_args, &sets->tracked_out, &sets->tracked_len) != 0) {
-        return false;
-    }
-
-    /* Parse-invariant guard: git -z NUL-terminates every entry including the
-     * last; a non-empty buffer not ending in NUL means truncated/corrupt output
-     * → untrusted → skip rather than risk misclassifying a changed file as
-     * unchanged (graph corruption). */
-    if ((sets->diff_len > 0 && sets->diff_out[sets->diff_len - ART_NUL] != '\0') ||
-        (sets->ls_len > 0 && sets->ls_out[sets->ls_len - ART_NUL] != '\0') ||
-        (sets->tracked_len > 0 && sets->tracked_out[sets->tracked_len - ART_NUL] != '\0')) {
-        return false;
-    }
-
-    /* cbm_ht_create returns NULL on OOM. Checking BOTH is load-bearing: with a
-     * NULL `changed` and a live `tracked`, every tracked row would look
-     * unchanged and get restamped — including genuinely modified files. Note
-     * the polarity difference from classify_files, which uses the same
-     * primitive where a dropped entry merely means "re-parse" (safe); here it
-     * means "unchanged" (unsafe). Fail closed. */
-    sets->changed = cbm_ht_create(CBM_SZ_64);
-    sets->tracked = cbm_ht_create(CBM_SZ_64);
-    if (!sets->changed || !sets->tracked) {
-        return false;
-    }
-    return reconcile_add_nul_entries(sets->changed, sets->diff_out, sets->diff_len) &&
-           reconcile_add_nul_entries(sets->changed, sets->ls_out, sets->ls_len) &&
-           reconcile_add_nul_entries(sets->tracked, sets->tracked_out, sets->tracked_len);
-}
-
-/* Restamp every row that is tracked at the artifact commit and not in the
- * changed set, with local stat() values. Returns the number of rows restamped,
- * or CBM_NOT_FOUND if the store could not be read/written. */
-static int reconcile_restamp_rows(const char *repo_path, const char *cache_db_path,
-                                  const char *project_name, const reconcile_sets_t *sets,
-                                  int *out_skipped) {
-    *out_skipped = 0;
-    cbm_store_t *store = cbm_store_open_path(cache_db_path);
-    if (!store) {
-        return CBM_NOT_FOUND;
-    }
-    cbm_file_hash_t *stored = NULL;
+    CBMHashTable *changed = cbm_ht_create(CBM_SZ_64);
+    CBMHashTable *tracked = cbm_ht_create(CBM_SZ_64);
+    cbm_file_hash_t *batch = NULL;
+    const cbm_file_hash_t *stored = NULL;
     int stored_count = 0;
-    if (cbm_store_get_file_hashes(store, project_name, &stored, &stored_count) != CBM_STORE_OK) {
-        cbm_store_close(store);
-        return CBM_NOT_FOUND;
-    }
-    if (stored_count <= 0) {
-        cbm_store_free_file_hashes(stored, stored_count);
-        cbm_store_close(store);
-        return 0;
-    }
-    cbm_file_hash_t *batch = malloc((size_t)stored_count * sizeof(*batch));
-    if (!batch) {
-        cbm_store_free_file_hashes(stored, stored_count);
-        cbm_store_close(store);
-        return CBM_NOT_FOUND;
-    }
-
     int batch_n = 0;
     int skipped = 0;
+    int rc = 1;
+    if (!changed || !tracked ||
+        !reconcile_add_nul_entries(changed, lists->changed.text, lists->changed.len) ||
+        !reconcile_add_nul_entries(changed, lists->untracked.text, lists->untracked.len) ||
+        !reconcile_add_nul_entries(tracked, lists->tracked.text, lists->tracked.len)) {
+        goto done;
+    }
+    rc = 2;
+    if (ops->rows(data, &stored, &stored_count) != 0) {
+        goto done;
+    }
+    batch = calloc((size_t)stored_count + 1, sizeof(*batch));
+    if (!batch) {
+        goto done;
+    }
     for (int i = 0; i < stored_count; i++) {
         if (reconcile_is_synthetic_row(stored[i].rel_path)) {
-            continue; /* synthetic semantic input — not a repository file */
+            continue;
         }
-        if (!cbm_ht_get(sets->tracked, stored[i].rel_path) ||
-            cbm_ht_get(sets->changed, stored[i].rel_path)) {
-            continue; /* untracked or changed → stays foreign → re-parsed */
+        if (!cbm_ht_get(tracked, stored[i].rel_path) || cbm_ht_get(changed, stored[i].rel_path)) {
+            continue;
         }
-        char abs[CBM_SZ_4K];
-        int n = snprintf(abs, sizeof(abs), "%s/%s", repo_path, stored[i].rel_path);
-        if (n < 0 || n >= (int)sizeof(abs)) {
+        cbm_file_hash_t *row = &batch[batch_n];
+        if (ops->disk(data, stored[i].rel_path, &row->mtime_ns, &row->size) != 0) {
             skipped++;
             continue;
         }
-        struct stat st;
-        if (reconcile_stat_no_symlink(abs, &st) != 0) {
-            skipped++;
-            continue; /* missing locally → find_deleted_files purges the row */
-        }
-        /* Borrow project from the caller and rel_path/sha256 from the row; all
-         * outlive the batch upsert below, which is issued before `stored` is
-         * freed. */
-        batch[batch_n].project = project_name;
-        batch[batch_n].rel_path = stored[i].rel_path;
-        batch[batch_n].sha256 = stored[i].sha256;
-        /* art_stat_mtime_ns, NOT cbm_path_info_utf8 (which db_hashes_match_disk
-         * uses): the two disagree on Windows and each side must match ITS OWN
-         * consumer. A restamped row exists to be read by the incremental
-         * classifier (pipeline_incremental.c classify_files) and by
-         * check_index_coverage (mcp_project_tools.c coverage_path_freshness) — both stat()
-         * the file and encode whole seconds on Windows. Stamping a 100-ns
-         * FILETIME value here would make every restamped row read as changed
-         * there and reconcile would buy nothing. Do not unify these two call
-         * sites without changing those consumers first. */
-        batch[batch_n].mtime_ns = art_stat_mtime_ns(&st);
-        batch[batch_n].size = (int64_t)st.st_size;
+        row->project = project;
+        row->rel_path = stored[i].rel_path;
+        row->sha256 = stored[i].sha256;
         batch_n++;
     }
-
-    int restamped = 0;
-    if (batch_n > 0) {
-        restamped = (cbm_store_upsert_file_hash_batch(store, batch, batch_n) == CBM_STORE_OK)
-                        ? batch_n
-                        : CBM_NOT_FOUND;
+    if (batch_n == 0 || ops->save(data, batch, batch_n) == 0) {
+        rc = 0;
+        counts->restamped = batch_n;
+        counts->changed = (int)cbm_ht_count(changed);
+        counts->skipped = skipped;
     }
+done:
     free(batch);
-    cbm_store_free_file_hashes(stored, stored_count);
-    cbm_store_close(store);
-    *out_skipped = skipped;
-    return restamped;
+    cbm_ht_free(changed);
+    cbm_ht_free(tracked);
+    return rc;
 }
+#endif
 
 /* See artifact.h for the contract and the trust trade-off this implements.
  *
@@ -1578,11 +1633,12 @@ int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_pa
     /* 1. The producer-written clean-basis marker must be present. This alone is
      *    NOT trust (see artifact.h) — it only opens the door to the git checks
      *    below, each of which is evaluated against the LOCAL repository. */
-    if (!read_metadata_reconcile_trusted(repo_path)) {
+    cbm_artifact_metadata_t meta;
+    if (!read_metadata(repo_path, &meta, NULL) || !meta.reconcile_trusted) {
         return CBM_NOT_FOUND;
     }
     char *commit = cbm_artifact_commit(repo_path);
-    if (!commit || !is_hex_oid(commit)) {
+    if (!commit || !cbm_rust_artifact_is_object_id(commit)) {
         /* Hard gate: repo-controlled metadata never reaches a git command
          * unless it is pure hex. */
         free(commit);
@@ -1595,27 +1651,36 @@ int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_pa
         return CBM_NOT_FOUND;
     }
 
-    /* 3. Build the changed / tracked-at-commit sets from git. */
-    reconcile_sets_t sets = {0};
-    bool built = reconcile_sets_build(repo_path, commit, &sets);
+    /* 3. Ask git, and stamp the rows of unchanged files. */
+    static const cbm_artifact_reuse_ops_t ops = {
+        .rows = artifact_reuse_rows,
+        .disk = artifact_reuse_disk,
+        .save = artifact_reuse_save,
+    };
+    artifact_reuse_t run = {
+        .repo_path = repo_path, .cache_db_path = cache_db_path, .project = project_name};
+    cbm_artifact_reuse_counts_t counts = {0};
+    char *text[3] = {NULL, NULL, NULL};
+    size_t len[3] = {0, 0, 0};
+    int rc = 1;
+    if (artifact_reuse_lists(repo_path, commit, text, len)) {
+        cbm_artifact_lists_t lists = {{text[0], len[0]}, {text[1], len[1]}, {text[2], len[2]}};
+        rc = cbm_rust_artifact_reuse(&run, &ops, &lists, project_name, &counts);
+    }
     free(commit);
-    if (!built) {
-        reconcile_sets_free(&sets);
-        cbm_log_info("artifact.reconcile_skipped", "reason", "git_sets_unavailable");
+    for (int i = 0; i < 3; i++) {
+        free(text[i]);
+    }
+    cbm_store_free_file_hashes(run.rows, run.row_count);
+    if (run.store) {
+        cbm_store_close(run.store);
+    }
+    if (rc != 0) {
+        cbm_log_info("artifact.reconcile_skipped", "reason",
+                     rc == 1 ? "git_sets_unavailable" : "store_unavailable");
         return CBM_NOT_FOUND;
     }
-
-    /* 4. Restamp the eligible rows. */
-    int skipped = 0;
-    int restamped = reconcile_restamp_rows(repo_path, cache_db_path, project_name, &sets, &skipped);
-    int changed_count = (int)cbm_ht_count(sets.changed);
-    reconcile_sets_free(&sets);
-
-    if (restamped < 0) {
-        cbm_log_info("artifact.reconcile_skipped", "reason", "store_unavailable");
-        return CBM_NOT_FOUND;
-    }
-    cbm_log_info("artifact.reconcile", "restamped", itoa_buf(restamped), "changed",
-                 itoa_buf(changed_count), "skipped", itoa_buf(skipped));
-    return restamped;
+    cbm_log_info("artifact.reconcile", "restamped", itoa_buf(counts.restamped), "changed",
+                 itoa_buf(counts.changed), "skipped", itoa_buf(counts.skipped));
+    return counts.restamped;
 }
