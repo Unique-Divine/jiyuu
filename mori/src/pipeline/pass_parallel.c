@@ -1787,6 +1787,8 @@ typedef struct {
      * cbm_run_X_lsp_cross_with_registry — skip per-file build entirely.
      * Stored as CBMCrossLspRegistries* (typedef from pass_lsp_cross.h). */
     CBMCrossLspRegistries *cross_registries;
+    /* Path of each Rust file -> its index plus one. Read-only for the workers. */
+    CBMHashTable *rust_files;
 
     /* Parsed once on the coordinator thread and borrowed read-only by resolve
      * workers.  The pointer is installed into each worker's TLS slot so Rust's
@@ -2684,6 +2686,8 @@ typedef struct {
     int count;
     bool imported; /* by a path that starts with `crate`, `self` or `super` */
     const cbm_gbuf_node_t *home;
+    const char *impl_path; /* the last other file with methods of such a type */
+    bool impl_of_home;     /* and whether they belong to `home` */
 } fth_types_t;
 
 typedef struct {
@@ -2925,24 +2929,67 @@ static size_t fth_module_path_len(const char *path) {
     return 0;
 }
 
-/* Whether the file's path ends with the modules. With `joined`, `go_eval_native`
- * also ends with the module `native`, and `ui/atlas` with `ui_atlas`: files that
- * `#[path]` mounts often have such names. */
-static bool fth_path_ends_with(const char *path, const char *modules, size_t modules_len,
-                               bool joined) {
+/* Whether the start of a file name repeats the folder of the file or of the crate:
+ * `lane/lane_native.rs`. `name` points at the file name, `len` ends before `_`. */
+static bool fth_repeats_folder(const char *path, const char *name, size_t len, size_t crate_len) {
+    const size_t ends[] = {(size_t)(name - path), crate_len};
+    for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+        if (ends[i] < len + SKIP_ONE) {
+            continue;
+        }
+        const char *folder = path + ends[i] - SKIP_ONE - len;
+        bool same = folder == path || folder[-1] == '/';
+        for (size_t c = 0; same && c < len; c++) {
+            same = folder[c] == name[c] || (folder[c] == '-' && name[c] == '_');
+        }
+        if (same) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Whether the file's path ends with the modules. */
+static bool fth_path_ends_with(const char *path, const char *modules, size_t modules_len) {
     size_t len = fth_module_path_len(path);
     if (modules_len == 0 || len < modules_len) {
         return false;
     }
     const char *tail = path + len - modules_len;
     for (size_t i = 0; i < modules_len; i++) {
-        bool file_gap = tail[i] == '/' || (joined && tail[i] == '_');
-        bool module_gap = modules[i] == '.' || (joined && modules[i] == '_');
+        if ((tail[i] == '/') != (modules[i] == '.') || (tail[i] != '/' && tail[i] != modules[i])) {
+            return false;
+        }
+    }
+    return tail == path || tail[-1] == '/';
+}
+
+/* The same for file names that join modules, as `#[path]` often mounts them:
+ * `go_eval_native` is `go_eval::native`, and `ui/atlas` is `ui_atlas`. What comes
+ * before the modules in the name must say nothing new. */
+static bool fth_joined_path_ends_with(const char *path, const char *modules, size_t modules_len,
+                                      size_t crate_len) {
+    size_t len = fth_module_path_len(path);
+    if (modules_len == 0 || len < modules_len) {
+        return false;
+    }
+    const char *tail = path + len - modules_len;
+    for (size_t i = 0; i < modules_len; i++) {
+        bool file_gap = tail[i] == '/' || tail[i] == '_';
+        bool module_gap = modules[i] == '.' || modules[i] == '_';
         if (file_gap != module_gap || (!file_gap && tail[i] != modules[i])) {
             return false;
         }
     }
-    return tail == path || tail[-1] == '/' || (joined && tail[-1] == '_');
+    if (tail == path || tail[-1] == '/') {
+        return true;
+    }
+    const char *name = tail;
+    while (name > path && name[-1] != '/') {
+        name--;
+    }
+    return tail[-1] == '_' &&
+           fth_repeats_folder(path, name, (size_t)(tail - SKIP_ONE - name), crate_len);
 }
 
 /* The folder that holds the modules a `self::` or `super::` path starts from. */
@@ -2983,12 +3030,11 @@ static bool fth_module_has_file(const resolve_ctx_t *rc, const fth_file_t *file,
             if (!path) {
                 continue;
             }
-            bool named =
-                import->from_crate
-                    ? fth_path_ends_with(path, module, (size_t)(end - module), false)
-                    : strncmp(path, file->rel, scope) == 0 &&
-                          fth_module_path_len(path) == scope + import->modules_len &&
-                          fth_path_ends_with(path, import->path, import->modules_len, false);
+            bool named = import->from_crate
+                             ? fth_path_ends_with(path, module, (size_t)(end - module))
+                             : strncmp(path, file->rel, scope) == 0 &&
+                                   fth_module_path_len(path) == scope + import->modules_len &&
+                                   fth_path_ends_with(path, import->path, import->modules_len);
             if (named && fth_compare_crates(file, path) != FTH_OTHER_PACKAGE) {
                 return true;
             }
@@ -3087,9 +3133,10 @@ static const cbm_gbuf_node_t *fth_lost_type(const resolve_ctx_t *rc, const fth_f
         /* `crate::request` is the file nearest to the crate's root, and
          * `super::request` the one nearest to the caller. */
         int near = import->from_crate ? 0 : fth_shared_dirs(path, file->rel);
-        if (fth_path_ends_with(path, import->path, import->modules_len, false)) {
+        if (fth_path_ends_with(path, import->path, import->modules_len)) {
             fth_offer(&exact, node, import->from_crate ? -fth_depth(path) : near);
-        } else if (fth_path_ends_with(path, import->path, import->modules_len, true)) {
+        } else if (fth_joined_path_ends_with(path, import->path, import->modules_len,
+                                             file->crate_len)) {
             fth_offer(&joined, node, near);
         }
     }
@@ -3127,21 +3174,9 @@ static const cbm_gbuf_node_t *fth_find_home(const resolve_ctx_t *rc, const fth_f
     } else if (!home) {
         home = fth_lost_type(rc, file, import, types);
     }
-    if (!home || strcmp(home->label, "Type") != 0) {
-        return home;
-    }
-    /* `type State = state::State<App>;` has the methods of the type behind it. */
-    const char *slash = strrchr(home->file_path, '/');
-    size_t dir = slash ? (size_t)(slash - home->file_path) + SKIP_ONE : 0;
-    fth_best_t behind = {0};
-    for (int next = 0; (node = fth_next_type(file, types, &next)) != NULL;) {
-        if (strcmp(node->label, "Type") != 0 &&
-            strncmp(node->file_path, home->file_path, dir) == 0 &&
-            !strchr(node->file_path + dir, '/')) {
-            fth_offer(&behind, node, 0);
-        }
-    }
-    return behind.node ? fth_winner(&behind) : home;
+    /* The graph does not say what an alias stands for, as in `type Conn =
+     * dep::Conn;`. Then only methods of the alias itself are found. */
+    return home;
 }
 
 /* Find what the file's Rust import of `type_name` means, once per type. */
@@ -3175,31 +3210,81 @@ static int fth_nearness(const char *type_path, const char *impl_path) {
     return PAIR_LEN * modules + SKIP_ONE;
 }
 
-/* Whether a method belongs to the imported type. Its `impl` block can be in
- * another file: then it belongs to the nearest type of that name. */
-static bool fth_is_member_of_home(const resolve_ctx_t *rc, const fth_file_t *file,
-                                  const cbm_gbuf_node_t *member) {
-    const cbm_gbuf_node_t *home = file->types.home;
-    if (!home || !member->file_path) {
+/* What the import of `type_name` means in another Rust file. Returns false when
+ * that file has no such import. Sets `*home` to NULL when the import leads out of
+ * the crate or cannot be followed. */
+static bool fth_import_elsewhere(const resolve_ctx_t *rc, const char *path, const char *type_name,
+                                 const cbm_gbuf_node_t **home) {
+    intptr_t slot = rc->rust_files ? (intptr_t)cbm_ht_get(rc->rust_files, path) : 0;
+    if (slot == 0) {
         return false;
     }
-    if (strcmp(member->file_path, home->file_path) == 0) {
-        return true;
+    bool loaded = false;
+    CBMFileResult *result = cbm_pipeline_result_acquire(rc->pctx, rc->result_cache,
+                                                        (int)(slot - SKIP_ONE), NULL, &loaded);
+    if (!result) {
+        return false;
+    }
+    bool imported = false;
+    for (int i = 0; i < result->imports.count && !imported; i++) {
+        const char *local = result->imports.items[i].local_name;
+        imported = local && strcmp(local, type_name) == 0;
+    }
+    if (imported) {
+        fth_file_t file = {.rel = path, .lang = CBM_LANG_RUST, .imports = &result->imports};
+        cbm_pxc_build_import_map(rc->main_gbuf, rc->project_name, path, CBM_LANG_RUST, result,
+                                 &file.imp_keys, &file.imp_vals, &file.imp_count);
+        fth_find_rust_type(rc, &file, type_name);
+        *home = file.types.home;
+        cbm_pxc_free_import_map(file.imp_keys, file.imp_vals, file.imp_count);
+    }
+    cbm_pipeline_result_release(result, loaded);
+    return imported;
+}
+
+/* Whether the `impl` blocks of another file belong to the imported type. An import
+ * of that name in the other file decides, and otherwise the nearest type does. */
+static bool fth_impl_of_home(const resolve_ctx_t *rc, const fth_file_t *file, const char *path) {
+    const cbm_gbuf_node_t *home = file->types.home;
+    const cbm_gbuf_node_t *meant = NULL;
+    if (!fth_import_elsewhere(rc, path, file->types.name, &meant)) {
+        fth_best_t best = {0};
+        const cbm_gbuf_node_t *node;
+        for (int next = 0; (node = fth_next_type(file, &file->types, &next)) != NULL;) {
+            fth_offer(&best, node, fth_nearness(node->file_path, path));
+        }
+        meant = fth_winner(&best);
+    }
+    return meant && strcmp(meant->file_path, home->file_path) == 0;
+}
+
+typedef enum { FTH_NOT_OF_HOME, FTH_IN_HOME_FILE, FTH_IN_OTHER_FILE } fth_member_t;
+
+/* Whether a method belongs to the imported type, and where its `impl` block is. */
+static fth_member_t fth_member_of_home(const resolve_ctx_t *rc, fth_file_t *file,
+                                       const cbm_gbuf_node_t *member) {
+    fth_types_t *types = &file->types;
+    if (!types->home || !member->file_path) {
+        return FTH_NOT_OF_HOME;
+    }
+    if (strcmp(member->file_path, types->home->file_path) == 0) {
+        return FTH_IN_HOME_FILE;
+    }
+    if (fth_compare_crates(file, member->file_path) != FTH_SAME_CRATE) {
+        return FTH_NOT_OF_HOME;
     }
     const char *dot = strrchr(member->qualified_name, '.');
     char *owner = cbm_strndup(member->qualified_name, (size_t)(dot - member->qualified_name));
     const cbm_gbuf_node_t *own = owner ? cbm_gbuf_find_by_qn(rc->main_gbuf, owner) : NULL;
     free(owner);
     if (own && cbm_label_is_type_like(own->label)) {
-        return false;
+        return FTH_NOT_OF_HOME;
     }
-    fth_best_t best = {0};
-    const cbm_gbuf_node_t *node;
-    for (int next = 0; (node = fth_next_type(file, &file->types, &next)) != NULL;) {
-        fth_offer(&best, node, fth_nearness(node->file_path, member->file_path));
+    if (!types->impl_path || strcmp(types->impl_path, member->file_path) != 0) {
+        types->impl_path = member->file_path;
+        types->impl_of_home = fth_impl_of_home(rc, file, member->file_path);
     }
-    const cbm_gbuf_node_t *nearest = fth_winner(&best);
-    return nearest && strcmp(nearest->file_path, home->file_path) == 0;
+    return types->impl_of_home ? FTH_IN_OTHER_FILE : FTH_NOT_OF_HOME;
 }
 
 /* Whether an import of the file names the type that owns `qn`. */
@@ -3278,7 +3363,7 @@ static bool fth_import_settles(const fth_file_t *file, const char *type_name) {
 static bool fth_pick_owner(const resolve_ctx_t *rc, fth_file_t *file, const char **cands,
                            int cand_count, int64_t source_id, const char *type_name,
                            const char **out) {
-    enum { OWN_FILE, HOME, IMPORTED, VISIBLE, ANYWHERE, RANKS };
+    enum { OWN_FILE, HOME, HOME_ELSEWHERE, IMPORTED, VISIBLE, ANYWHERE, RANKS };
     if (file->lang == CBM_LANG_RUST) {
         fth_find_rust_type(rc, file, type_name);
     }
@@ -3301,8 +3386,11 @@ static bool fth_pick_owner(const resolve_ctx_t *rc, fth_file_t *file, const char
         if (file->types.imported && fth_compare_crates(file, path) == FTH_OTHER_ROOT) {
             continue;
         }
-        int rank = strcmp(path, file->rel) == 0                    ? OWN_FILE
-                   : fth_is_member_of_home(rc, file, node)         ? HOME
+        bool own = strcmp(path, file->rel) == 0;
+        fth_member_t member = own ? FTH_NOT_OF_HOME : fth_member_of_home(rc, file, node);
+        int rank = own                                             ? OWN_FILE
+                   : member == FTH_IN_HOME_FILE                    ? HOME
+                   : member == FTH_IN_OTHER_FILE                   ? HOME_ELSEWHERE
                    : fth_imports_owner(file, qn, &type, type_name) ? IMPORTED
                    : fth_sees_type(file, &type, type_name)         ? VISIBLE
                                                                    : ANYWHERE;
@@ -5197,7 +5285,15 @@ static void resolver_dispatch(cbm_resolver_run_t *run) {
     CBM_PROF_START(t_resolve_dispatch);
     cbm_parallel_for_opts_t opts = {.max_workers = worker_count, .force_pthreads = false};
     cbm_scale_begin(&rc->scale, "parallel_resolve", (long)file_count);
+    rc->rust_files = cbm_ht_create((uint32_t)file_count);
+    for (int i = 0; rc->rust_files && i < file_count; i++) {
+        if (files[i].language == CBM_LANG_RUST) {
+            cbm_ht_set(rc->rust_files, files[i].rel_path, (void *)(intptr_t)(i + SKIP_ONE));
+        }
+    }
     cbm_parallel_for(worker_count, resolve_worker, rc, opts);
+    cbm_ht_free(rc->rust_files);
+    rc->rust_files = NULL;
     cbm_scale_end(&rc->scale);
     CBM_PROF_END_N("parallel_resolve", "1_dispatch_workers_parallel", t_resolve_dispatch,
                    file_count);
