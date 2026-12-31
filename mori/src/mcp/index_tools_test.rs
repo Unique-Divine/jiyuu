@@ -185,7 +185,8 @@ fn unknown_name() {
     });
 }
 
-fn docs(repo: &Path) {
+/// Go code and a README whose text matches it, but names no link.
+pub(super) fn docs(repo: &Path) {
     for subject in ["User", "Server", "Cache", "Mail"] {
         let body = "package main\n\n// Parse%sConfig reads the %s config file and returns the parsed %s config.\nfunc Parse%sConfig(path string) (*%sConfig, error) {\n\treturn Load%sConfig(path)\n}\n\n// Load%sConfig loads the %s config from disk and validates it.\nfunc Load%sConfig(path string) (*%sConfig, error) {\n\tcfg := &%sConfig{}\n\tValidate%sConfig(cfg)\n\treturn cfg, nil\n}\n\n// Validate%sConfig checks the %s config for missing fields.\nfunc Validate%sConfig(cfg *%sConfig) bool {\n\treturn cfg != nil\n}\n\ntype %sConfig struct{ Name string }\n";
         fs::write(
