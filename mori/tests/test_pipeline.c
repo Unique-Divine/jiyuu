@@ -31231,8 +31231,9 @@ TEST(pipeline_go_grouped_types) {
  * other.check, and println(1) is no call of the extension Any?.println. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_default_package) {
-    enum { FILES = 3, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"Prices.kt", "Main.kt", "other/Other.kt"};
+    enum { FILES = 4, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"Prices.kt", "Main.kt", "other/Other.kt",
+                                          "Imported.kt"};
     const char *contents[FILES + PADDING] = {
         "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
         "class Pair(val left: Int)\n"
@@ -31241,7 +31242,9 @@ TEST(pipeline_kotlin_default_package) {
         "fun both() { Pair(1) }\n"
         "fun checked() { check(true) }\n"
         "fun shown() { println(1) }\n",
-        "package other\nfun check(ok: Boolean) {}\n"};
+        "package other\nfun check(ok: Boolean) {}\n",
+        "import kotlin.comparisons.maxOf\n"
+        "fun imported(a: Int, b: Int): Int = maxOf(a, b)\n"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -31261,6 +31264,8 @@ TEST(pipeline_kotlin_default_package) {
         const char *project = cbm_pipeline_project_name(p);
         ASSERT_TRUE(cross_file_call_exists(s, project, "best", "maxOf"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "both", "Pair"));
+        /* An explicit import comes before the default package. */
+        ASSERT_FALSE(cross_file_call_exists(s, project, "imported", "maxOf"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "shown", "println"));
         cbm_store_close(s);
