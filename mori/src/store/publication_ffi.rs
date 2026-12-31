@@ -6,8 +6,11 @@ use crate::{
 };
 use rusqlite::{Connection, ffi::*};
 use std::{
-    ffi::{CStr, CString, c_char},
+    ffi::{CStr, CString, c_char, c_void},
+    fs,
     ptr::{null, null_mut},
+    thread::sleep,
+    time::{Duration, Instant, SystemTime},
 };
 unsafe extern "C" {
     fn cbm_store_get_db(s: Store) -> *mut sqlite3;
@@ -89,24 +92,80 @@ pub(crate) unsafe extern "C" fn cbm_store_checkpoint(s: Store) -> i32 {
         cbm_store_exec(s, c_str(c"PRAGMA optimize;"))
     }
 }
-fn prepare(db: &Connection) -> i32 {
-    let (rc, log, done) = checkpoint(db, SQLITE_CHECKPOINT_TRUNCATE);
-    if rc != SQLITE_OK || (log >= 0 && done != log) {
-        return -1;
+/// How long a publication waits for the readers of the index.
+const READERS_WAIT: Duration = Duration::from_secs(10);
+
+type Stamp = Option<(u64, SystemTime)>;
+
+/// Size and time of the index and of its WAL. An empty WAL counts as none. A
+/// write by another connection changes one of the two. `PRAGMA data_version`
+/// cannot tell, because it also changes after a failed switch of our own.
+fn stamps(db: &Connection) -> [Stamp; 2] {
+    let path = db.path().unwrap_or_default();
+    [path.to_owned(), format!("{path}-wal")].map(|file| {
+        let file = fs::metadata(file).ok().filter(|file| file.len() > 0)?;
+        Some((file.len(), file.modified().ok()?))
+    })
+}
+
+/// Empty the WAL and leave WAL mode, or return SQLite's error code. A write
+/// by another connection since the last attempt is an error, because the
+/// caller is about to replace the file.
+fn leave_wal(db: &Connection, last: &mut Option<[Stamp; 2]>) -> Result<(), i32> {
+    let before = stamps(db);
+    if last.is_some_and(|last| last != before) {
+        return Err(SQLITE_ABORT);
     }
-    if db
+    let (rc, log, done) = checkpoint(db, SQLITE_CHECKPOINT_TRUNCATE);
+    // The checkpoint changes the index, and it leaves the WAL or empties it.
+    let after = stamps(db);
+    if after[1].is_some() && after[1] != before[1] {
+        return Err(SQLITE_ABORT);
+    }
+    *last = Some(after);
+    if rc != SQLITE_OK {
+        return Err(rc);
+    }
+    if log >= 0 && done != log {
+        return Err(SQLITE_ERROR);
+    }
+    let mode = db
         .query_row("PRAGMA journal_mode=DELETE;", [], |r| r.get::<_, String>(0))
-        .is_ok_and(|s| s == "delete")
-    {
-        0
+        .map_err(|error| {
+            error
+                .sqlite_error()
+                .map_or(SQLITE_ERROR, |e| e.extended_code & 0xff)
+        })?;
+    if mode == "delete" {
+        Ok(())
     } else {
-        -1
+        Err(SQLITE_ERROR)
+    }
+}
+
+/// SQLite ignores the busy timeout for the switch out of WAL mode, and also
+/// if a reader that closes the index runs a checkpoint of its own. So one
+/// reader can refuse a single attempt. Try again every millisecond while
+/// `wait` allows it.
+fn prepare(db: &Connection, mut wait: impl FnMut() -> bool) -> i32 {
+    let start = Instant::now();
+    let mut last = None;
+    loop {
+        match leave_wal(db, &mut last) {
+            Ok(()) => return 0,
+            Err(SQLITE_BUSY) if start.elapsed() < READERS_WAIT && wait() => {
+                sleep(Duration::from_millis(1));
+            }
+            Err(_) => return -1,
+        }
     }
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_store_prepare_for_publish(s: Store) -> i32 {
     // SAFETY: The caller supplies the exclusive publishing connection.
-    unsafe { borrowed(s) }.as_ref().map_or(-1, prepare)
+    unsafe { borrowed(s) }
+        .as_ref()
+        .map_or(-1, |db| prepare(db, || false))
 }
 unsafe fn normalize(path: Text) -> Option<[c_char; 4096]> {
     let mut api = [0; 4096];
@@ -141,15 +200,19 @@ fn open(
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_store_prepare_path_for_replace(
     path: Text,
+    stop: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
+    context: *mut c_void,
 ) -> i32 {
     // SAFETY: The path is borrowed until normalization completes.
     let Some(api) = (unsafe { normalize(path) }) else {
         return -1;
     };
-    let Ok(db) = open(&api, SQLITE_OPEN_READWRITE, true) else {
+    // With `stop`, all the waiting is in `prepare`, which asks it.
+    let Ok(db) = open(&api, SQLITE_OPEN_READWRITE, stop.is_none()) else {
         return -1;
     };
-    let rc = prepare(&db);
+    // SAFETY: The caller lends the context to `stop` for this call.
+    let rc = prepare(&db, || stop.is_some_and(|stop| !unsafe { stop(context) }));
     if db.close().is_err() { -1 } else { rc }
 }
 fn backup(
@@ -313,5 +376,142 @@ unsafe extern "C" fn cbm_store_dump_to_file(s: Store, dest: Text) -> i32 {
             return -1;
         }
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct Index(PathBuf);
+    impl Index {
+        /// An index in WAL mode, as after a run that linked repositories.
+        fn new(name: &str) -> Self {
+            let name = format!("mori-readers-{name}-{}.db", std::process::id());
+            let index = Self(std::env::temp_dir().join(name));
+            index.remove();
+            index
+                .open()
+                .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(a);")
+                .unwrap();
+            index
+        }
+        fn open(&self) -> Connection {
+            Connection::open(&self.0).unwrap()
+        }
+        fn reader(&self) -> Connection {
+            let db = self.open();
+            db.query_row("SELECT count(*) FROM t", [], |_| Ok(()))
+                .unwrap();
+            db
+        }
+        fn state(&self) -> (String, i64) {
+            let db = self.open();
+            let one = |sql| db.query_row(sql, [], |r| r.get(0)).unwrap();
+            let rows = db
+                .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+                .unwrap();
+            (one("PRAGMA journal_mode"), rows)
+        }
+        fn remove(&self) {
+            for end in ["", "-wal", "-shm"] {
+                let mut path = self.0.clone().into_os_string();
+                path.push(end);
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    impl Drop for Index {
+        fn drop(&mut self) {
+            self.remove();
+        }
+    }
+
+    #[test]
+    fn a_publication_waits_until_the_reader_has_closed_the_index() {
+        let index = Index::new("closes");
+        let mut reader = Some(index.reader());
+        let mut tries = 0;
+        let rc = prepare(&index.open(), || {
+            tries += 1;
+            if tries == 5 {
+                reader = None;
+            }
+            true
+        });
+        assert_eq!((rc, tries), (0, 5));
+        assert_eq!(index.state(), ("delete".into(), 0));
+    }
+
+    #[test]
+    fn a_write_during_the_wait_is_not_replaced() {
+        // An open connection, and one in the middle of a read, which keeps an
+        // earlier write in the WAL.
+        for (read, earlier) in
+            [("SELECT 1;", 0), ("BEGIN; SELECT count(*) FROM t;", 1)]
+        {
+            let index = Index::new("writes");
+            let mut reader = Some(index.reader());
+            reader.as_ref().unwrap().execute_batch(read).unwrap();
+            let write = || {
+                index
+                    .open()
+                    .execute("INSERT INTO t VALUES (1)", [])
+                    .unwrap()
+            };
+            for _ in 0..earlier {
+                write();
+            }
+            let db = index.open();
+            db.busy_timeout(Duration::ZERO).unwrap();
+            let mut tries = 0;
+            let rc = prepare(&db, || {
+                tries += 1;
+                if tries == 3 {
+                    write();
+                    reader = None;
+                }
+                true
+            });
+            drop(db);
+            assert_eq!((rc, tries), (-1, 3), "{read}");
+            assert_eq!(index.state(), ("wal".into(), earlier + 1), "{read}");
+        }
+    }
+
+    unsafe extern "C" fn third(tries: *mut c_void) -> bool {
+        // SAFETY: the test lends its counter.
+        let tries = unsafe { &mut *tries.cast::<i32>() };
+        *tries += 1;
+        *tries == 3
+    }
+
+    #[test]
+    fn the_wait_ends_when_the_run_is_cancelled() {
+        let index = Index::new("cancelled");
+        let path = CString::new(index.0.to_str().unwrap()).unwrap();
+        let reader = index.reader();
+        // An open connection, and then one in the middle of a read with a
+        // later write in the WAL.
+        for read in ["SELECT 1;", "BEGIN; SELECT count(*) FROM t;"] {
+            reader.execute_batch(read).unwrap();
+            index
+                .open()
+                .execute("INSERT INTO t VALUES (1)", [])
+                .unwrap();
+            let mut tries = 0;
+            let start = Instant::now();
+            // SAFETY: the path and the counter outlive the call.
+            let rc = unsafe {
+                cbm_store_prepare_path_for_replace(
+                    c_str(&path),
+                    Some(third),
+                    (&raw mut tries).cast(),
+                )
+            };
+            assert_eq!((rc, tries), (-1, 3));
+            assert!(start.elapsed() < READERS_WAIT / 2);
+        }
     }
 }
