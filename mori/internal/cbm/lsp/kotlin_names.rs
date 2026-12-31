@@ -5,7 +5,7 @@ use std::ptr;
 
 use crate::native_hash_table::{HashTable, cbm_ht_get};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, TypeRegistry, cbm_arena_strdup,
+    Arena, RegisteredFunc, TypeRegistry, cbm_arena_strdup, cbm_arena_strndup,
     cbm_registry_lookup_func, cbm_registry_lookup_type,
 };
 
@@ -29,6 +29,8 @@ struct NameContext {
     kinds: *const c_int,
     count: c_int,
     cross_type_short: *const HashTable,
+    module: *const c_char,
+    project: *const c_char,
 }
 
 #[repr(C)]
@@ -180,7 +182,12 @@ impl NameContext {
         ptr::null()
     }
 
-    unsafe fn sole_function(&self, name: &CStr) -> *const c_char {
+    /// The only top-level function with this name that `accept` takes.
+    unsafe fn sole_function(
+        &self,
+        name: &CStr,
+        accept: impl Fn(&CStr) -> bool,
+    ) -> *const c_char {
         let mut registry = self.registry;
         let mut only: Option<&CStr> = None;
         // SAFETY: The caller keeps the registry chain and function strings live.
@@ -199,6 +206,9 @@ impl NameContext {
                         continue;
                     }
                     let qn = CStr::from_ptr(row.qualified);
+                    if !accept(qn) {
+                        continue;
+                    }
                     if let Some(previous) = only {
                         if previous != qn {
                             return ptr::null();
@@ -215,9 +225,66 @@ impl NameContext {
         }
     }
 
+    /// Whether this file and a top-level declaration are both in the default
+    /// package. A file without a `package` line has its module as the package,
+    /// or none. Such declarations keep their graph name, which starts with the
+    /// project, or have a package that was guessed from their folder.
+    unsafe fn shares_default_package(&self, qn: &CStr, name: &CStr) -> bool {
+        // SAFETY: The context lends NUL-terminated names or null.
+        let [package, module, project] =
+            [self.package, self.module, self.project].map(|text| {
+                if text.is_null() {
+                    b"".as_slice()
+                } else {
+                    unsafe { CStr::from_ptr(text) }.to_bytes()
+                }
+            });
+        if !package.is_empty() && package != module {
+            return false;
+        }
+        let Some(owner) = parent(qn.to_bytes(), name.to_bytes()) else {
+            return false;
+        };
+        let folder = module
+            .iter()
+            .rposition(|&byte| byte == b'.')
+            .map_or(b"".as_slice(), |dot| &module[..dot]);
+        let within = |text: &[u8], prefix: &[u8]| {
+            !prefix.is_empty()
+                && text
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with(b"."))
+        };
+        within(owner, project)
+            || folder
+                .strip_suffix(owner)
+                .is_some_and(|rest| rest.ends_with(b"."))
+    }
+
+    /// Like `shares_default_package`, but not for a class inside another one.
+    unsafe fn is_default_class(&self, qn: &CStr, name: &CStr) -> bool {
+        // SAFETY: The registry is live and the owner name stays in the arena.
+        unsafe {
+            self.shares_default_package(qn, name)
+                && parent(qn.to_bytes(), name.to_bytes()).is_some_and(|owner| {
+                    let owner = cbm_arena_strndup(
+                        self.arena,
+                        owner.as_ptr().cast(),
+                        owner.len(),
+                    );
+                    !self.is_registered(owner, Kind::Class)
+                })
+        }
+    }
+
     unsafe fn has_package(&self) -> bool {
         !self.package.is_null() && unsafe { *self.package != 0 }
     }
+}
+
+/// `shop.Cart` without its last name `Cart`.
+fn parent<'a>(qn: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    qn.strip_suffix(name)?.strip_suffix(b".")
 }
 
 /// # Safety
@@ -254,16 +321,21 @@ unsafe extern "C" fn cbm_kotlin_resolve_class_name(
         if let Some(imported) = scope.imported_name(ctx, name, Kind::Class) {
             return imported;
         }
+        let short = if scope.cross_type_short.is_null() {
+            ptr::null()
+        } else {
+            cbm_ht_get(scope.cross_type_short, name.as_ptr()).cast::<c_char>()
+        };
+        let short = (!short.is_null() && *short != 0).then_some(short);
         let imported = scope.wildcard_or_default(name, Kind::Class);
         if !imported.is_null() {
-            return imported;
+            // The file's own package comes before the library.
+            return short
+                .filter(|&qn| scope.is_default_class(CStr::from_ptr(qn), name))
+                .unwrap_or(imported);
         }
-        if !scope.cross_type_short.is_null() {
-            let qn = cbm_ht_get(scope.cross_type_short, name.as_ptr())
-                .cast::<c_char>();
-            if !qn.is_null() && *qn != 0 {
-                return qn;
-            }
+        if let Some(qn) = short {
+            return qn;
         }
         if scope.has_package() {
             scope.join(scope.package, name)
@@ -309,8 +381,12 @@ unsafe extern "C" fn cbm_kotlin_resolve_function_name(
         }
         let imported = scope.wildcard_or_default(name, Kind::Function);
         if !imported.is_null() {
-            return imported;
+            // The file's own package comes before the library.
+            let own = scope.sole_function(name, |qn| {
+                scope.shares_default_package(qn, name)
+            });
+            return if own.is_null() { imported } else { own };
         }
-        scope.sole_function(name)
+        scope.sole_function(name, |_| true)
     }
 }

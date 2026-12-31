@@ -556,6 +556,8 @@ typedef struct {
     const CBMKotlinUseKind *kinds;
     int count;
     const CBMHashTable *cross_type_short;
+    const char *module_qn;
+    const char *project_name;
 } CBMKotlinNameContext;
 
 typedef struct {
@@ -581,7 +583,8 @@ extern const char *cbm_kotlin_resolve_function_name(KotlinLSPContext *ctx, const
 CBMKotlinNameContext cbm_kotlin_name_context(const KotlinLSPContext *ctx) {
     return (CBMKotlinNameContext){
         ctx->arena, ctx->registry, ctx->package_qn, ctx->import_locals, ctx->import_targets,
-        ctx->import_kinds, ctx->import_count, ctx->cross_type_short,
+        ctx->import_kinds, ctx->import_count, ctx->cross_type_short, ctx->module_qn,
+        ctx->project_name,
     };
 }
 

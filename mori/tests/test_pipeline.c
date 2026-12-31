@@ -31226,6 +31226,46 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* A Kotlin file without a package line sees the other files without one before
+ * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
+ * other.check. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_default_package) {
+    enum { FILES = 3, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"Prices.kt", "Main.kt", "other/Other.kt"};
+    const char *contents[FILES + PADDING] = {
+        "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
+        "class Pair(val left: Int)\n",
+        "fun best(a: Int, b: Int): Int = maxOf(a, b)\n"
+        "fun both() { Pair(1) }\n"
+        "fun checked() { check(true) }\n",
+        "package other\nfun check(ok: Boolean) {}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        ASSERT_TRUE(cross_file_call_exists(s, project, "best", "maxOf"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "both", "Pair"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 TEST(pipeline_kotlin_project) {
     /* Port of TestPipelineKotlinProject */
     const char *files[] = {"Main.kt", "Service.kt"};
@@ -41620,6 +41660,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_type_classification);
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
+    RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
     RUN_TEST(pipeline_bom_stripping);
