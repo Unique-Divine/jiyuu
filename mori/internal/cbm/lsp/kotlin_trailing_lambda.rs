@@ -23,6 +23,7 @@ unsafe extern "C" {
     fn cbm_type_is_unknown(ty: Type) -> bool;
     fn cbm_kotlin_resolve_outer_call(ctx: *mut KotlinContext, call: &RawNode);
     fn cbm_kotlin_resolve_call_child(ctx: *mut KotlinContext, child: &RawNode);
+    fn cbm_kotlin_enclosing_class(ctx: *const KotlinContext) -> *const c_char;
     fn cbm_kotlin_navigation_member_text(
         ctx: *mut KotlinContext,
         navigation: &RawNode,
@@ -75,6 +76,32 @@ impl LambdaTypes {
         this: ptr::null(),
         it: ptr::null(),
     };
+
+    fn unknown() -> Self {
+        // SAFETY: The unknown type is a static value.
+        unsafe {
+            Self {
+                this: cbm_type_unknown(),
+                it: cbm_type_unknown(),
+            }
+        }
+    }
+
+    /// The types for a function that no file of the project shows. Only library
+    /// functions whose lambda has no receiver keep the outer one.
+    fn library(name: &CStr) -> Self {
+        match name.to_bytes() {
+            b"run" | b"runCatching" | b"apply" | b"synchronized" | b"lazy"
+            | b"require" | b"check" | b"assert" | b"measureTime"
+            | b"measureTimeMillis" | b"measureNanoTime" => Self::OUTER,
+            b"let" | b"also" | b"repeat" | b"requireNotNull"
+            | b"checkNotNull" => Self {
+                it: Self::unknown().it,
+                ..Self::OUTER
+            },
+            _ => Self::unknown(),
+        }
+    }
 }
 
 // The types that the declaration gives its lambda, `None` when it says nothing.
@@ -123,12 +150,11 @@ unsafe fn declared_types(
 unsafe fn method_types(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
-    owner: Type,
+    class: *const c_char,
     name: *const c_char,
 ) -> Option<LambdaTypes> {
-    // SAFETY: The type, the name and the registry of the context are live.
+    // SAFETY: The names and the registry of the context are live.
     unsafe {
-        let class = kt_type_qn_of(owner);
         if class.is_null() {
             return None;
         }
@@ -144,10 +170,7 @@ unsafe fn method_types(
             );
             let library = !qn.is_null()
                 && CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.");
-            (!scope_function && !library).then(|| LambdaTypes {
-                this: cbm_type_unknown(),
-                it: cbm_type_unknown(),
-            })
+            (!scope_function && !library).then(LambdaTypes::unknown)
         })
     }
 }
@@ -186,7 +209,9 @@ unsafe fn lambda_types(
                 if member.is_null() {
                     return LambdaTypes::OUTER;
                 }
-                if let Some(types) = method_types(ctx, arena, outer, member) {
+                if let Some(types) =
+                    method_types(ctx, arena, kt_type_qn_of(outer), member)
+                {
                     return types;
                 }
                 match CStr::from_ptr(member).to_bytes() {
@@ -209,9 +234,14 @@ unsafe fn lambda_types(
                 if name.is_null() {
                     return LambdaTypes::OUTER;
                 }
-                // A method of the current receiver goes before other functions.
-                if let Some(types) = method_types(ctx, arena, this, name) {
-                    return types;
+                // A method of the current receiver goes first, then one of the class
+                // around the call, then other functions.
+                for class in
+                    [kt_type_qn_of(this), cbm_kotlin_enclosing_class(ctx)]
+                {
+                    if let Some(types) = method_types(ctx, arena, class, name) {
+                        return types;
+                    }
                 }
                 let qn = kotlin_resolve_function_name(ctx, name);
                 if !qn.is_null()
@@ -223,8 +253,8 @@ unsafe fn lambda_types(
                 {
                     return types;
                 }
-                let library =
-                    qn.is_null() || CStr::from_ptr(qn) == c"kotlin.with";
+                let library = qn.is_null()
+                    || CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.");
                 if library && CStr::from_ptr(name) == c"with" {
                     return LambdaTypes {
                         this: first_argument(call).map_or_else(
@@ -239,7 +269,11 @@ unsafe fn lambda_types(
                         ..LambdaTypes::OUTER
                     };
                 }
-                LambdaTypes::OUTER
+                if library {
+                    LambdaTypes::library(CStr::from_ptr(name))
+                } else {
+                    LambdaTypes::unknown()
+                }
             }
             _ => LambdaTypes::OUTER,
         }

@@ -955,6 +955,61 @@ TEST(ktlsp_lambda_receiver_from_declaration) {
     PASS();
 }
 
+/* A builder that is called without an object belongs to the block around it, then to
+ * the class around the call. The block of an unknown function hides the receiver. */
+TEST(ktlsp_lambda_builder_without_object) {
+    static const char *types = "package app\n"
+                               "class Cell { fun speak() {} }\n"
+                               "class Row {\n"
+                               "    fun speak() {}\n"
+                               "    fun cell(block: Cell.() -> Unit) {}\n"
+                               "    fun plain(block: () -> Unit) {}\n"
+                               "    fun <T> tee(v: T, block: T.() -> Unit) {}\n"
+                               "}\n"
+                               "class Page { fun row(block: Row.() -> Unit) {} }\n"
+                               "fun Row.foot(block: Cell.() -> Unit) {}\n";
+    static const struct {
+        const char *code;
+        const char *right; /* NULL: no strong call at all */
+    } cases[] = {
+        {"fun run(p: Page) { p.row { cell { speak() } } }", "Cell"},
+        {"fun run(p: Page) { p.row { if (true) cell { speak() } } }", "Cell"},
+        {"fun run(p: Page) { p.row { foot { speak() } } }", "Cell"},
+        {"fun run(p: Page) { p.row { plain { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { repeat(2) { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { run { speak() } } }", "Row"},
+        {"fun run(p: Page) { with(p) { row { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.apply { row { speak() } } }", "Row"},
+        {"fun run(p: Page, c: Cell) { p.row { tee(c) { speak() } } }", NULL},
+        {"fun run(p: Page) { p.row { elsewhere { speak() } } }", NULL},
+        {"class Use { fun mk(block: Cell.() -> Unit) {}\n fun run() { mk { speak() } } }", "Cell"},
+        {"class Use { fun mk(block: Cell.() -> Unit) {}\n"
+         " fun run(p: Page) { p.row { mk { speak() } } } }",
+         "Cell"},
+        {"class Use { fun with(p: Page, block: Cell.() -> Unit) {}\n"
+         " fun run(p: Page) { with(p) { speak() } } }",
+         "Cell"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[2048];
+        snprintf(source, sizeof(source), "%s%s\n", types, cases[i].code);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int cell = count_resolved(r, "run", "Cell.speak");
+        int row = count_resolved(r, "run", "Row.speak");
+        bool want_cell = cases[i].right && strcmp(cases[i].right, "Cell") == 0;
+        bool want_row = cases[i].right && strcmp(cases[i].right, "Row") == 0;
+        if (cell != want_cell || row != want_row) {
+            printf("  %s: Cell.speak %d, Row.speak %d\n", cases[i].code, cell, row);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A lambda inside a builder block has its own `this` and `it`. One that Mori does not
  * know must not leave the outer type in place. */
 TEST(ktlsp_lambda_hides_outer_types) {
@@ -6261,6 +6316,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
     RUN_TEST(ktlsp_lambda_receiver_from_declaration);
+    RUN_TEST(ktlsp_lambda_builder_without_object);
     RUN_TEST(ktlsp_lambda_hides_outer_types);
     RUN_TEST(ktlsp_typealias);
     RUN_TEST(ktlsp_enum_class);

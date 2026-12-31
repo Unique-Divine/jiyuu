@@ -674,6 +674,11 @@ const CBMRegisteredFunc *cbm_kotlin_synth_method(CBMArena *arena, const char *cl
     return rf;
 }
 
+const char *cbm_kotlin_enclosing_class(const KotlinLSPContext *ctx);
+const char *cbm_kotlin_enclosing_class(const KotlinLSPContext *ctx) {
+    return ctx->enclosing_class_qn;
+}
+
 const CBMRegisteredFunc *kotlin_lookup_method(KotlinLSPContext *ctx, const char *class_qn,
                                               const char *method_name) {
     return ctx ? cbm_kotlin_lookup_method(ctx->registry, ctx->arena, class_qn, method_name) : NULL;
