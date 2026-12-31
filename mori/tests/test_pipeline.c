@@ -33700,6 +33700,99 @@ TEST(pipeline_kotlin_function_imports) {
     PASS();
 }
 
+/* If the file sees several functions that take the arguments, only their types can decide, and
+ * the resolver gives no answer. An extension counts only with a receiver around the call. The
+ * padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_several_functions_fit) {
+    enum { FILES = 15, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",    "app/aa/OwnStar.kt",
+        "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",    "app/ws/Creator.kt",
+        "app/use/Socket.kt",  "app/own/Checks.kt",     "app/own/Use.kt",     "app/pub/Codecs.kt",
+        "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
+        "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
+        "package app.use\nimport app.aa.*\nimport app.bb.*\n"
+        "fun byStars() { query(\"x\") }\nfun byCount() { pair(1, 2) }\n",
+        "package app.aa\nimport app.bb.*\nfun ownAndStar() { query(\"x\") }\n",
+        "package app.db\nclass Session\nfun Session.assertEquals(a: Any, b: Any) {}\n"
+        "fun assertTrue(a: Boolean) {}\n",
+        "package app.use\nimport app.db.*\nimport app.db.assertEquals\n"
+        "import kotlin.test.*\nimport kotlin.test.assertEquals\n"
+        "fun noReceiver() { assertEquals(1, 2) }\n"
+        "fun withMessage() { unknown { assertEquals(1, 2, \"x\") } }\n"
+        "fun Session.asReceiver() { assertEquals(1, 2) }\n"
+        "fun inLambda() { unknown { assertEquals(1, 2) } }\n"
+        "fun starTrue() { assertTrue(true) }\n",
+        "package app.ws\nclass Sockets(val a: Int, val b: Int)\n"
+        "fun makesInFile() { Sockets(1) }\nfun constructsInFile() { Sockets(1, 2) }\n",
+        "package app.ws\nfun Sockets(a: Int): Sockets = Sockets(a, 1)\n",
+        "package app.use\nimport app.ws.Sockets\n"
+        "fun makes() { Sockets(1) }\nfun constructs() { Sockets(1, 2) }\n",
+        "package app.own\nfun assertFails(a: Int) {}\n",
+        "package app.own\nimport kotlin.test.*\nfun ownFirst() { assertFails(1) }\n",
+        "package app.pub\nfun IntCodec(): Int = 1\n",
+        "package app.inner\nimport app.pub.*\nobject IntCodec\nfun otherPackage() { IntCodec() }\n",
+        "package app.use\nimport app.db.*\nimport app.db.assertEquals\nimport "
+        "kotlin.test.assertEquals\n"
+        "fun outer() {\n    fun check() { assertEquals(1, 2) }\n}\n",
+        "package app.use\nimport app.db.*\nimport app.db.assertEquals\nimport "
+        "kotlin.test.assertEquals\n"
+        "fun Session.outer() {\n    fun check() { assertEquals(1, 2) }\n}\n"};
+    static const struct {
+        const char *caller, *callee;
+        int count;
+    } calls[] = {{".byStars", ".query", 0},
+                 {".byCount", ".bb.Query.pair", 1},
+                 {".ownAndStar", ".query", 0},
+                 {".noReceiver", ".Session.assertEquals", 0},
+                 {".withMessage", ".Session.assertEquals", 0},
+                 {".asReceiver", ".Session.assertEquals", 1},
+                 {".inLambda", ".Session.assertEquals", 1},
+                 {".starTrue", ".Session.assertTrue", 0},
+                 {".LocalPlain.kt.__file__", ".Session.assertEquals", 0},
+                 {".LocalExt.kt.__file__", ".Session.assertEquals", 1},
+                 {".ownFirst", ".Checks.assertFails", 1},
+                 {".otherPackage", ".Codecs.IntCodec", 1},
+                 {".makes", ".Creator.Sockets", 1},
+                 {".makesInFile", ".Creator.Sockets", 1},
+                 {".constructsInFile", ".Creator.Sockets", 0},
+                 {".constructs", ".Creator.Sockets", 0}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].count) {
+                printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
+                       calls[i].callee);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The calls in a constructor, an `init` block and an `else` branch reach the
  * type of their receiver in another file. By name alone, load could be either.
  * The padding files make the second run a parallel one. */
@@ -44941,6 +45034,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_function_imports);
+    RUN_TEST(pipeline_kotlin_several_functions_fit);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);

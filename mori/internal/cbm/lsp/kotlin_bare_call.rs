@@ -5,13 +5,14 @@ use std::ptr;
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
+use crate::kotlin_ast_signature::is_extension;
 use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
 use crate::kotlin_names::{
-    callee, function_confidence, imports_other, is_class,
-    needs_no_other_receiver, resolve_function,
+    Around, called_function, callee, function_confidence, imports_other,
+    is_class, is_function_like_class, needs_no_other_receiver,
 };
 use crate::kotlin_trailing_lambda::{
     UNDECIDED, argument_count, around_library_builders,
@@ -197,6 +198,31 @@ fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
     })
 }
 
+/// Whether an object can be the receiver of this call that the resolver does not know:
+/// in a lambda, in an object expression, in a nested class, or in a local function of an
+/// extension.
+fn has_other_receiver(call: BorrowedNode<'_>) -> bool {
+    let (mut classes, mut functions) = (0, 0);
+    let mut node = call;
+    while let Some(parent) = node.parent() {
+        match parent.kind().to_bytes() {
+            b"lambda_literal" | b"object_literal" | b"anonymous_function" => {
+                return true;
+            }
+            b"class_body" | b"enum_class_body" => classes += 1,
+            b"function_declaration" => {
+                functions += 1;
+                if functions > 1 && is_extension(parent) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        node = parent;
+    }
+    classes > 1
+}
+
 /// # Safety
 /// The context, call node, view, and non-null callee name are live through resolution.
 #[unsafe(no_mangle)]
@@ -293,22 +319,41 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
 
         let class = kotlin_resolve_class_name(ctx, name);
         if !class.is_null() && !view.registry.is_null() && is_class(ctx, class) {
-            let target =
-                constructor_target(ctx, class, BorrowedNode::from_root(site));
+            let call = BorrowedNode::from_root(site);
+            let target = constructor_target(ctx, class, call);
+            // A function can have the name of a class, and the arguments decide. Its
+            // confidence is above that of the pass over one file, which may see only the
+            // class.
+            let (strategy, confidence) = if CStr::from_ptr(target.qualified)
+                == CStr::from_ptr(class)
+                && is_function_like_class(ctx, class, argument_count(call))
+            {
+                (c"lsp_kt_top_level", 0.96)
+            } else {
+                (c"lsp_kt_constructor", target.confidence)
+            };
             cbm_kotlin_emit_bare_call(
                 ctx,
                 site,
                 target.qualified,
-                ffi_output::c_str(c"lsp_kt_constructor"),
+                ffi_output::c_str(strategy),
                 ptr::null(),
-                target.confidence,
+                confidence,
             );
             return cbm_type_named(view.arena.cast(), class);
         }
 
         let arguments = argument_count(BorrowedNode::from_root(site));
-        let function =
-            resolve_function(ctx, CStr::from_ptr(name), arguments, false);
+        let call = BorrowedNode::from_root(site);
+        let function = called_function(
+            ctx,
+            CStr::from_ptr(name),
+            arguments,
+            &Around {
+                known: [this_qn, view.enclosing_class],
+                other: &|| has_other_receiver(call),
+            },
+        );
         if !function.is_null()
             && needs_no_other_receiver(
                 ctx,

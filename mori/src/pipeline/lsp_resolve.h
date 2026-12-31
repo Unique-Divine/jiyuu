@@ -1465,7 +1465,9 @@ static inline bool cbm_pipeline_qn_is_constructor(const char *qn) {
 
 /* The node that a resolved call targets. A Kotlin call that constructs a class through its
  * primary constructor names the class. The search by name knows only callables, so it would
- * take the secondary constructor `Box.Box` for `Box`, which the resolver has ruled out. */
+ * take the secondary constructor `Box.Box` for `Box`, which the resolver has ruled out. It
+ * would also take a function `Box` of the same package, but the resolver reports that one as a
+ * function. */
 static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_call_target_node(const cbm_gbuf_t *gbuf,
                                                                        const char *project_name,
                                                                        const CBMResolvedCall *lsp,
@@ -1473,9 +1475,11 @@ static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_call_target_node(const cbm
     const cbm_gbuf_node_t *node =
         cbm_pipeline_lsp_target_node(gbuf, project_name, lsp->callee_qn, allow_tail_match);
     if (node && lsp->strategy && strcmp(lsp->strategy, "lsp_kt_constructor") == 0 &&
-        strcmp(node->label, "Method") == 0 &&
-        cbm_pipeline_qn_is_constructor(node->qualified_name) &&
-        !cbm_pipeline_qn_is_constructor(lsp->callee_qn)) {
+        ((strcmp(node->label, "Function") == 0 &&
+          cbm_pipeline_node_in_callee_package(node, lsp->callee_qn, cbm_pipeline_get_nsmap())) ||
+         (strcmp(node->label, "Method") == 0 &&
+          cbm_pipeline_qn_is_constructor(node->qualified_name) &&
+          !cbm_pipeline_qn_is_constructor(lsp->callee_qn)))) {
         return NULL;
     }
     return node;

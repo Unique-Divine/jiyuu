@@ -362,6 +362,47 @@ impl NameContext {
         ptr::null()
     }
 
+    /// The top-level functions that the file imports by this name.
+    unsafe fn imported_functions(
+        &self,
+        ctx: *mut KotlinContext,
+        name: &CStr,
+    ) -> Vec<*const c_char> {
+        let mut found = Vec::new();
+        // SAFETY: The import rows and the registry live as long as the context.
+        unsafe {
+            let mut row = kt_import_first(ctx, name.as_ptr());
+            while row >= 0 {
+                let target = *self.targets.add(row as usize);
+                if matches!(*self.kinds.add(row as usize), FUNCTION | UNKNOWN)
+                    && !target.is_null()
+                {
+                    found.extend(self.top_level_qn(target));
+                }
+                row = kt_import_next(ctx, name.as_ptr(), row);
+            }
+        }
+        found
+    }
+
+    /// Whether a top-level function with this full name has a row that `accept` takes.
+    unsafe fn has_row(
+        &self,
+        qn: *const c_char,
+        accept: impl Fn(&FunctionName) -> bool,
+    ) -> bool {
+        // SAFETY: The name is a live C string, and its last part ends with it.
+        unsafe {
+            let bytes = CStr::from_ptr(qn).to_bytes();
+            let start = bytes
+                .iter()
+                .rposition(|&b| b == b'.')
+                .map_or(0, |dot| dot + 1);
+            self.named(CStr::from_ptr(qn.add(start)), qn, accept)
+                .is_some()
+        }
+    }
+
     /// Whether a class in the registry has a method with this name.
     unsafe fn has_method(&self, name: &CStr) -> bool {
         let mut registry = self.registry;
@@ -756,6 +797,140 @@ pub(crate) unsafe fn resolve_function(
     }
 }
 
+/// What `kotlin.test` declares. The registry does not know it, and test code often
+/// declares helpers with the same names.
+const KOTLIN_TEST: [&CStr; 16] = [
+    c"assertContains",
+    c"assertContentEquals",
+    c"assertEquals",
+    c"assertFails",
+    c"assertFailsWith",
+    c"assertFalse",
+    c"assertIs",
+    c"assertIsNot",
+    c"assertNotEquals",
+    c"assertNotNull",
+    c"assertNotSame",
+    c"assertNull",
+    c"assertSame",
+    c"assertTrue",
+    c"expect",
+    c"fail",
+];
+
+/// The objects around a call that can be its receiver without being written.
+pub(crate) struct Around<'a> {
+    pub(crate) known: [*const c_char; 2],
+    /// Whether there can be another one, as in a lambda.
+    pub(crate) other: &'a dyn Fn() -> bool,
+}
+
+/// The function that a call without a receiver means. No answer if the file sees
+/// several that take the arguments, or one beside a function of a library.
+///
+/// # Safety
+///
+/// The context is live, and the names around the call are C strings or null. The
+/// context owns the result or lends it from the import table.
+pub(crate) unsafe fn called_function(
+    ctx: *mut KotlinContext,
+    name: &CStr,
+    arguments: Option<c_int>,
+    around: &Around<'_>,
+) -> *const c_char {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let scope = cbm_kotlin_name_context(ctx);
+        let mut visible = scope.imported_functions(ctx, name);
+        let imported = !visible.is_empty();
+        if !imported && kt_import_first(ctx, name.as_ptr()) >= 0 {
+            // The import names a method, or something outside of the project.
+            return resolve_function(ctx, name, arguments, false);
+        }
+        let library = if imported {
+            scope.imports_external(ctx, name)
+        } else {
+            let own = scope
+                .has_package()
+                .then(|| scope.join(scope.package, name))
+                .filter(|&qn| scope.has_row(qn, |row| row.takes(arguments)));
+            visible = scope
+                .wildcards()
+                .map(|package| scope.join(package, name))
+                .chain(own)
+                .collect();
+            // The file's own package comes before a star import of the library.
+            own.is_none()
+                && KOTLIN_TEST.contains(&name)
+                && scope
+                    .wildcards()
+                    .any(|package| CStr::from_ptr(package) == c"kotlin.test")
+        };
+        visible.sort_by_key(|&qn| CStr::from_ptr(qn));
+        visible.dedup_by_key(|qn| CStr::from_ptr(*qn));
+        visible.retain(|&qn| scope.has_row(qn, |row| row.takes(arguments)));
+        if visible.is_empty() && !(imported && library)
+            || visible.len() == 1 && !library
+        {
+            return resolve_function(ctx, name, arguments, false);
+        }
+        visible.retain(|&qn| {
+            scope.has_row(qn, |row| {
+                row.takes(arguments)
+                    && if row.extension_of.is_null() {
+                        !library
+                    } else {
+                        extends_any(&scope, row, &around.known)
+                            || (around.other)()
+                    }
+            })
+        });
+        match visible[..] {
+            [only] => only,
+            _ => ptr::null(),
+        }
+    }
+}
+
+/// Whether a top-level function has the name of this class and takes the arguments, as
+/// a function `Json(..)` beside the class `Json`.
+///
+/// # Safety
+///
+/// The context is live, and the class is a C string.
+pub(crate) unsafe fn is_function_like_class(
+    ctx: *mut KotlinContext,
+    class: *const c_char,
+    arguments: Option<c_int>,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        cbm_kotlin_name_context(ctx).has_row(class, |row| {
+            row.extension_of.is_null() && row.takes(arguments)
+        })
+    }
+}
+
+/// Whether one of these classes, or a parent of it, is the one that the row extends.
+unsafe fn extends_any(
+    scope: &NameContext,
+    row: &FunctionName,
+    classes: &[*const c_char],
+) -> bool {
+    // SAFETY: The registry owns the row, and the classes are C strings or null.
+    unsafe {
+        let class = receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes());
+        // A name such as `T` can be a type parameter.
+        class == b"Any"
+            || class.len() <= 2
+            || classes.iter().filter(|qn| !qn.is_null()).any(|&qn| {
+                ancestors(scope.registry, CStr::from_ptr(qn))
+                    .iter()
+                    .any(|own| receiver_leaf(own.to_bytes()) == class)
+            })
+    }
+}
+
 /// The methods of `StringBuilder`, which the registry does not know. `buildString` runs its
 /// lambda on one.
 const STRING_BUILDER_METHODS: [&CStr; 6] = [
@@ -798,19 +973,7 @@ pub(crate) unsafe fn needs_no_other_receiver(
             return true;
         }
         let fits = |row: &FunctionName| {
-            if row.extension_of.is_null() {
-                return true;
-            }
-            let class =
-                receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes());
-            // A name such as `T` can be a type parameter.
-            class == b"Any"
-                || class.len() <= 2
-                || around.iter().filter(|qn| !qn.is_null()).any(|&qn| {
-                    ancestors(scope.registry, CStr::from_ptr(qn))
-                        .iter()
-                        .any(|own| receiver_leaf(own.to_bytes()) == class)
-                })
+            row.extension_of.is_null() || extends_any(&scope, row, &around)
         };
         // Without a row here it is a method that an import names.
         scope.named(name, function, fits).is_some()
