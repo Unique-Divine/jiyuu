@@ -331,3 +331,49 @@ fn absolute() {
 fn symlink() {
     by_path(true);
 }
+
+/// A record has a file of its own, so writing it leaves the index in delete
+/// mode. In WAL mode the update below would fail.
+#[test]
+fn index_can_be_updated_during_a_read_after_a_record_was_written() {
+    indexing(&[], |cache| {
+        let parent = TempDir::new();
+        let root = parent.0.join("shop");
+        fs::create_dir_all(root.join(".codebase-memory")).unwrap();
+        fs::write(root.join("pay.py"), "def fee(a):\n    return a\n").unwrap();
+        fs::write(root.join(".codebase-memory/adr.md"), "## PURPOSE\nOld.\n")
+            .unwrap();
+        let s = Server::new();
+        let index = || {
+            let r = s.call(
+                "index_repository",
+                json!({"repo_path":root,"name":"shop","mode":"fast"}),
+            );
+            assert!(r.contains("indexed"), "{r}");
+        };
+        index();
+        let db = rusqlite::Connection::open_with_flags(
+            cache.join("shop.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mut query = db.prepare("SELECT id FROM nodes").unwrap();
+        let mut rows = query.query([]).unwrap();
+        assert!(rows.next().unwrap().is_some());
+
+        // The first read moves the old file into the store.
+        let get = json!({"project":"shop","mode":"get"});
+        check(&s.call(TOOL, get.clone()), &["Old."], &[]);
+        fs::remove_file(root.join(".codebase-memory/adr.md")).unwrap();
+        check(&s.call(TOOL, get.clone()), &["Old."], &[]);
+        let r = s.call(
+            TOOL,
+            json!({"project":"shop","mode":"update","content":"## PURPOSE\nNew.\n"}),
+        );
+        assert!(r.contains("updated"), "{r}");
+        fs::write(root.join("pay.py"), "def fee(a):\n    return a + 1\n")
+            .unwrap();
+        index();
+        check(&s.call(TOOL, get), &["New."], &["Old."]);
+    });
+}

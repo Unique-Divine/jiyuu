@@ -2338,7 +2338,7 @@ POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"while busy\\\"}
 calls
     refuse good
 state
-    0 watches, files corrupt.db folder.db good.db good.db.adr.db new.db new.db.adr.db
+    0 watches, files corrupt.db folder.db good.db good.db-shm good.db-wal good.db.adr.db new.db new.db.adr.db
 # adr-bare
 POST /api/adr 
     HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"invalid body\"}
@@ -2431,7 +2431,7 @@ stored
 POST /api/adr {\\\"project\\\":\\\"good\\\",\\\"content\\\":\\\"while busy\\\"}
     HTTP/1.1 200 OK\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"saved\":true}
 state
-    0 watches, files corrupt.db folder.db good.db good.db.adr.db new.db new.db.adr.db
+    0 watches, files corrupt.db folder.db good.db good.db-shm good.db-wal good.db.adr.db new.db new.db.adr.db
 # delete
 DELETE /api/project
     HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: application/json\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n{\"error\":\"missing name\"}

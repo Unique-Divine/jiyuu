@@ -239,7 +239,7 @@ fn migrate<'a>(
         store = request.recover(project, true).ok()?;
     }
     // Declared after the lease, so it closes first.
-    let writer = request.writer(store)?;
+    let writer = request.record_writer(store)?;
     stored(&writer, project).or_else(|| {
         replace(&writer, project, legacy)
             .then(|| stored(&writer, project))
@@ -268,10 +268,12 @@ struct WriteError {
     error: Option<String>,
 }
 
-fn write_error(error: Option<String>) -> Reply {
+fn write_error(store: &Store<'_>) -> Reply {
+    // SAFETY: The store owns the message, which is copied here.
+    let error = unsafe { optional(store_api::error(store.as_ptr())) };
     Reply::error(&json(&WriteError {
         status: "write_error",
-        error,
+        error: error.filter(|error| !error.is_empty()).map(text),
     }))
 }
 
@@ -320,9 +322,7 @@ fn set_sections(
         // SAFETY: The store is live.
         unsafe { store_api::adr_delete(store.as_ptr(), c_str(project)) };
     }
-    // SAFETY: The store owns the message, which is copied here.
-    let error = unsafe { optional(store_api::error(store.as_ptr())) };
-    write_error(error.filter(|error| !error.is_empty()).map(text))
+    write_error(store)
 }
 
 /// `cbm_adr_heading_t`.
@@ -480,7 +480,7 @@ fn manage(request: &Request<'_>) -> Result<Reply, Reply> {
         let _lease = request.active_lease(project)?;
         let store = request.recovered_store(project, true)?;
         let store = request
-            .writer(store)
+            .record_writer(store)
             .ok_or_else(|| Reply::error(c"failed to open writable ADR store"))?;
         return Ok(match &mode {
             Mode::SetSections(updates) => set_sections(&store, project, updates),
@@ -490,7 +490,7 @@ fn manage(request: &Request<'_>) -> Result<Reply, Reply> {
                     semantics: "whole_document_replaced",
                 }))
             }
-            _ => write_error(None),
+            _ => write_error(&store),
         });
     }
 
