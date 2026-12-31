@@ -382,7 +382,20 @@ pub(crate) unsafe fn cbm_cs_resolve_object_creation(
             view: cbm_cs_expression_view(ctx),
         };
         if constructor.is_null() {
-            resolver.emit(call, qualified.as_ptr(), c"cs_ctor_synthetic", 0.85);
+            // A type this registry lacks is often declared in another file. Its
+            // row stays below the join floor, or it would conflict with the
+            // cross-file row for the same call and both would be dropped.
+            let (strategy, confidence) = if cbm_registry_lookup_type(
+                resolver.view.registry,
+                qualified.as_ptr(),
+            )
+            .is_null()
+            {
+                (c"cs_ctor_unindexed", 0.55)
+            } else {
+                (c"cs_ctor_synthetic", 0.85)
+            };
+            resolver.emit(call, qualified.as_ptr(), strategy, confidence);
         } else {
             resolver.emit(call, cbm_cs_method_qn(constructor), c"cs_ctor", 0.95);
         }

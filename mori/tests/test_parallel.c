@@ -3378,6 +3378,10 @@ TEST(parallel_csharp_nested_type_and_global_namespace_binding) {
                          "Result.Code";
     const char *pf_handle = "cbm_cs_nested.src.Partner.Cqrs.GrainCommand.GrainCommand."
                            "Handler.Handle";
+    const char *pf_ctor = "cbm_cs_nested.src.Partner.Cqrs.GrainCommand.GrainCommand."
+                          "Result.Result";
+    const char *pf_handler_ctor = "cbm_cs_nested.src.Partner.Cqrs.GrainCommand.GrainCommand."
+                                  "Handler.Handler";
     const char *bo_code = "cbm_cs_nested.src.BackOffice.Cqrs.GrainCommand.GrainCommand."
                           "Result.Code";
     const char *decoy_code = "cbm_cs_nested.src.Decoy.Layouts.GrainCommand.GrainCommand."
@@ -3386,6 +3390,8 @@ TEST(parallel_csharp_nested_type_and_global_namespace_binding) {
                               "Handler.Handle";
     const char *global_check = "cbm_cs_nested.src.Globals.UpdateService.UpdateService.Check";
     const char *other_check = "cbm_cs_nested.src.Decoy.OtherUpdate.UpdateService.Check";
+    const char *global_type = "cbm_cs_nested.src.Globals.UpdateService.UpdateService";
+    const char *other_type = "cbm_cs_nested.src.Decoy.OtherUpdate.UpdateService";
     bool ok[2][N_CHECKS];
     bool all = true;
     for (int g = 0; g < 2; g++) {
@@ -3393,41 +3399,25 @@ TEST(parallel_csharp_nested_type_and_global_namespace_binding) {
         ok[g][0] = has_edge_from_callable_to_qn(gb, "NestedUser.Run", pf_code, "CALLS");
         ok[g][1] = !has_edge_from_callable_to_qn(gb, "NestedUser.Run", bo_code, "CALLS") &&
                    !has_edge_from_callable_to_qn(gb, "NestedUser.Run", decoy_code, "CALLS");
-        /* The ctor EDGE itself joins through the pipeline's textual carrier and
-         * is out of scope here (see PR notes); what must hold is that the
-         * nested type RESOLUTION is right, proven by the Code()/Handle() edges
-         * above, and that no ctor edge binds to a variant the caller cannot
-         * see: neither the BackOffice nor the registry-first decoy. */
-        ok[g][2] = !has_edge_from_callable_to_qn(
-                       gb, "NestedUser.Run",
-                       "cbm_cs_nested.src.BackOffice.Cqrs.GrainCommand.GrainCommand.Result",
-                       "CALLS") &&
-                   !has_edge_from_callable_to_qn(
-                       gb, "NestedUser.Run",
-                       "cbm_cs_nested.src.BackOffice.Cqrs.GrainCommand.GrainCommand."
-                       "Result.Result",
-                       "CALLS");
-        ok[g][3] = !has_edge_from_callable_to_qn(gb, "NestedUser.Run",
-                                                 "cbm_cs_nested.src.Decoy.Layouts.GrainCommand."
-                                                 "GrainCommand.Result.Result",
-                                                 "CALLS");
+        /* The constructor calls bind the visible type: its declared constructor. */
+        ok[g][2] = has_edge_from_callable_to_qn(gb, "NestedUser.Run", pf_ctor, "CALLS") &&
+                   !callable_has_call_target_fragment(gb, "NestedUser.Run", ".BackOffice.") &&
+                   !callable_has_call_target_fragment(gb, "NestedUser.Run", ".Decoy.");
+        ok[g][3] = has_edge_from_callable_to_qn(gb, "ChainedUser.Run", pf_handler_ctor, "CALLS") &&
+                   !callable_has_call_target_fragment(gb, "ChainedUser.Run", ".Decoy.");
         ok[g][4] = has_edge_from_callable_to_qn(gb, "ChainedUser.Run", pf_handle, "CALLS");
         ok[g][5] = !has_edge_from_callable_to_qn(gb, "ChainedUser.Run", decoy_handle, "CALLS");
-        ok[g][6] = has_edge_from_callable_to_qn(gb, "Boot.Boot1", global_check, "CALLS");
-        ok[g][7] = !has_edge_from_callable_to_qn(gb, "Boot.Boot1", other_check, "CALLS");
-        ok[g][8] = has_edge_from_callable_to_qn(gb, "ImportUser.Run2", global_check, "CALLS");
-        ok[g][9] = !has_edge_from_callable_to_qn(gb, "ImportUser.Run2", other_check, "CALLS");
-        ok[g][10] = has_edge_from_callable_to_qn(gb, "NsUsingUser.Run3", other_check, "CALLS");
-        ok[g][11] = !has_edge_from_callable_to_qn(gb, "NsUsingUser.Run3", global_check, "CALLS");
+        /* UpdateService declares no constructor, so `new` binds the class. */
+        ok[g][6] = has_edge_from_callable_to_qn(gb, "Boot.Boot1", global_check, "CALLS") &&
+                   has_edge_from_callable_to_qn(gb, "Boot.Boot1", global_type, "CALLS");
+        ok[g][7] = !callable_has_call_target_fragment(gb, "Boot.Boot1", ".Decoy.");
+        ok[g][8] = has_edge_from_callable_to_qn(gb, "ImportUser.Run2", global_check, "CALLS") &&
+                   has_edge_from_callable_to_qn(gb, "ImportUser.Run2", global_type, "CALLS");
+        ok[g][9] = !callable_has_call_target_fragment(gb, "ImportUser.Run2", ".Decoy.");
+        ok[g][10] = has_edge_from_callable_to_qn(gb, "NsUsingUser.Run3", other_check, "CALLS") &&
+                    has_edge_from_callable_to_qn(gb, "NsUsingUser.Run3", other_type, "CALLS");
+        ok[g][11] = !callable_has_call_target_fragment(gb, "NsUsingUser.Run3", ".Globals.");
         for (int k = 0; k < N_CHECKS; k++) {
-            /* The ctor-edge checks 2/3 gate the parallel path only. In the
-             * sequential path the `new GrainCommand.Result(true)` edge is
-             * still drawn by the textual ctor carrier, not by the resolved
-             * type (the out-of-scope carrier join above); on current main it
-             * lands on the BackOffice Result already with the nested-type
-             * resolution alone. The diagnostic below still prints both. */
-            if (g == 0 && (k == 2 || k == 3))
-                continue;
             all = all && ok[g][k];
         }
     }
