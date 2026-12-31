@@ -42,6 +42,9 @@ mod artifact_import;
 #[path = "pipeline/artifact_metadata.rs"]
 mod artifact_metadata;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_rename.rs"]
+mod artifact_rename;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/artifact_reuse.rs"]
 mod artifact_reuse;
 #[cfg(any(feature = "native-engine-abi", test))]
