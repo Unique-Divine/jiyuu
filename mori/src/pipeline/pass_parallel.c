@@ -1056,6 +1056,7 @@ static void pp_extract_file(extract_ctx_t *ec, int worker_id, int file_idx, int 
         pp_err_add(errs, fi->rel_path, size_text, "lsp_skipped");
     }
 
+    cbm_script_top_level_last(&result->defs, fi->rel_path);
     /* Create definition nodes in local gbuf */
     for (int d = 0; d < result->defs.count; d++) {
         CBMDefinition *def = &result->defs.items[d];
@@ -3986,9 +3987,6 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * classification, and a static-import route registration is a bare call
          * bound by a package specifier. Suppress only the plain-CALLS
          * fall-through so every Route node stays main-identical. */
-        char bound_buf[CBM_SZ_256];
-        const char *import_bound_name = cbm_import_bound_name(
-            lang == CBM_LANG_GO, call->callee_name, bound_buf, sizeof(bound_buf));
         bool drop_plain_call =
             (cbm_suppress_weak_member_match(suppress_weak_member, call->is_method, res.strategy) &&
              !cbm_weak_member_unique_name_exempt(lang == CBM_LANG_PYTHON,
@@ -4005,9 +4003,9 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
              cbm_python_import_binding_contradicts(&result->imports, call->callee_name,
                                                    res.qualified_name, rc->main_gbuf,
                                                    rc->project_name, rel)) ||
-            cbm_suppress_external_import_shadow(import_bound_name, res.strategy, &result->imports,
-                                                imp_keys, imp_count, cbm_pipeline_get_pkgmap(),
-                                                cbm_pipeline_get_nsmap()) ||
+            cbm_suppress_external_import_call(lang == CBM_LANG_GO, call->callee_name, &res,
+                                              &result->imports, imp_keys, imp_count,
+                                              rc->main_gbuf) ||
             /* MUST match pass_calls.c exactly. */
             (lang == CBM_LANG_PHP && cbm_suppress_weak_member_match(true, true, res.strategy) &&
              cbm_pipeline_php_receiver_type_unindexed(&result->resolved_calls, call,

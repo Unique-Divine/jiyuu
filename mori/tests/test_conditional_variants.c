@@ -795,7 +795,10 @@ TEST(cv_incremental_script_function_scope) {
                                  "    return label;\n  }\n  return describe('a');\n}\n";
     static const cv_file_t files[] = {
         {"src/card.ts", open_scope},
-        {"src/card.test.ts", "function check() {\n  describe('card');\n}\n"},
+        {"src/util.ts", "export function helper() {}\n"},
+        /* The import makes `describe` a weak guess: it does not reach card.ts. */
+        {"src/card.test.ts", "import { helper } from './util';\n"
+                             "function check() {\n  helper();\n  describe('card');\n}\n"},
     };
     ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
                                     (int)(sizeof(files) / sizeof(files[0]))));

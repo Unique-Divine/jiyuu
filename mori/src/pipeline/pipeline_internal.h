@@ -721,6 +721,17 @@ bool cbm_node_is_test(const cbm_gbuf_node_t *n);
  * verdict of the node that the graph kept. `lang`: the language of its file. */
 void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CBMLanguage lang);
 
+/* Can the Go package of this import path have a function in `file_path`? The folder
+ * of a package has the name of the last part of its path. This holds without a go.mod. */
+bool cbm_go_import_can_hold(const char *import_path, const char *file_path);
+
+/* Does the file import the callee, or the Go package in front of it, from outside of
+ * the project, so that this guess at a project function is wrong? */
+bool cbm_suppress_external_import_call(bool is_go, const char *callee_name,
+                                       const cbm_resolution_t *res, const CBMImportArray *imports,
+                                       const char **import_map_keys, int import_map_count,
+                                       const cbm_gbuf_t *gbuf);
+
 /* The JavaScript and TypeScript functions that lie inside another function or
  * method of their file. No other file can name them. Their qualified names do
  * not show it (`file.describe`), so the line ranges decide. */
@@ -741,6 +752,11 @@ void cbm_script_spans_add(cbm_script_spans_t *spans, const char *label, const ch
 CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans);
 
 CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf);
+
+/* Two functions of a file with the same name share one node, which describes the
+ * last of them. Put a top-level function behind those inside other functions, since
+ * it is the one that other files can name. */
+void cbm_script_top_level_last(CBMDefArray *defs, const char *rel_path);
 
 /* Tell the registry about these functions. A guess by name from another file
  * that lands on one is refused; their own file still finds them. The full index

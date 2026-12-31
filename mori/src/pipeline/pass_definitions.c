@@ -791,6 +791,7 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
                 "test_declarations");
         }
 
+        cbm_script_top_level_last(&result->defs, rel);
         /* Create nodes for each definition. A Python file's module QN bounds
          * the registry's function-local detection to this file. */
         const char *file_doc = result->module_doc; /* goes with the first def */

@@ -2070,7 +2070,8 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
         {"Function", "Card", "p.card.Card", "src/card.tsx", 1, 11, CBM_LANG_TSX, true},
         {"Function", "describe", "p.card.describe", "src/card.tsx", 2, 4, CBM_LANG_TSX, false},
         {"Function", "deep", "p.card.deep", "src/card.tsx", 3, 3, CBM_LANG_TSX, false},
-        {"Function", "after", "p.card.after", "src/card.tsx", 12, 13, CBM_LANG_TSX, true},
+        /* `} function after() {` starts on the last line of Card. */
+        {"Function", "after", "p.card.after", "src/card.tsx", 11, 11, CBM_LANG_TSX, true},
         /* A method is reached through its object, also in a local class. */
         {"Method", "show", "p.card.Box.show", "src/card.tsx", 5, 6, CBM_LANG_TSX, true},
         {"Method", "run", "p.job.Job.run", "src/job.js", 2, 9, CBM_LANG_JAVASCRIPT, true},
@@ -2095,21 +2096,27 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
                   0);
     }
     cbm_registry_mark_script_locals(r, graph);
+    const char *keys[] = {"helper"};
+    const char *vals[] = {"p.util.helper"};
     for (int i = 0; i < DEFS; i++) {
-        cbm_resolution_t res = cbm_registry_resolve(r, defs[i].name, "p.test", NULL, NULL, 0);
+        /* The imports of the file do not reach the function: a weak guess. */
+        cbm_resolution_t res = cbm_registry_resolve(r, defs[i].name, "p.test", keys, vals, 1);
         ASSERT_STR_EQ(res.qualified_name ? res.qualified_name : "",
                       defs[i].guessed ? defs[i].qn : "");
+        /* A better one can mean a function that the outer one returned. */
+        res = cbm_registry_resolve(r, defs[i].name, "p.test", NULL, NULL, 0);
+        ASSERT_STR_EQ(res.qualified_name, defs[i].qn);
     }
     /* Its own file finds it. The names in `ui/index.ts` leave out `index`. */
     static const char *const own[][2] = {{"describe", "p.card"}, {"stop", "p.ui.index"}};
     for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
-        cbm_resolution_t res = cbm_registry_resolve(r, own[i][0], own[i][1], NULL, NULL, 0);
+        cbm_resolution_t res = cbm_registry_resolve(r, own[i][0], own[i][1], keys, vals, 1);
         ASSERT_NOT_NULL(res.qualified_name);
         ASSERT_STR_EQ(strrchr(res.qualified_name, '.') + 1, own[i][0]);
     }
     static const char *const other_file[] = {"p.ui.indexes", "p.ui.index.x", "p.u", NULL};
     for (size_t i = 0; i < sizeof(other_file) / sizeof(other_file[0]); i++) {
-        ASSERT_NULL(cbm_registry_resolve(r, "stop", other_file[i], NULL, NULL, 0).qualified_name);
+        ASSERT_NULL(cbm_registry_resolve(r, "stop", other_file[i], keys, vals, 1).qualified_name);
     }
     /* A veto, not a removal: with two candidates the qualified call still
      * picks the method, and the next guess does not move up. */
@@ -2122,6 +2129,60 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
     cbm_registry_mark_script_locals(r, NULL);
     cbm_gbuf_free(graph);
     cbm_registry_free(r);
+    PASS();
+}
+
+TEST(script_top_level_function_describes_the_shared_node) {
+    CBMDefinition items[] = {
+        {.label = "Class", .name = "Box", .qualified_name = "p.card.Box"},
+        {.label = "Function", .name = "describe", .qualified_name = "p.card.describe"},
+        {.label = "Function", .name = "other", .qualified_name = "p.card.other"},
+        {.label = "Function", .name = "describe", .qualified_name = "p.card.describe"},
+    };
+    static const uint32_t lines[][2] = {{1, 2}, {3, 5}, {6, 12}, {7, 9}};
+    for (int i = 0; i < 4; i++) {
+        items[i].start_line = lines[i][0];
+        items[i].end_line = lines[i][1];
+    }
+    CBMDefArray defs = {.items = items, .count = 4};
+    cbm_script_top_level_last(&defs, "src/card.py"); /* another language */
+    ASSERT_EQ(items[3].start_line, 7);
+    for (int run = 0; run < 2; run++) { /* the second run changes nothing */
+        cbm_script_top_level_last(&defs, "src/card.ts");
+        ASSERT_EQ(items[3].start_line, 3);
+        ASSERT_EQ(items[1].start_line, 7);
+        ASSERT_STR_EQ(items[0].name, "Box");
+        ASSERT_STR_EQ(items[2].name, "other");
+    }
+    PASS();
+}
+
+TEST(go_import_path_names_the_folder_of_its_package) {
+    static const struct {
+        const char *path;
+        const char *file;
+        bool can_hold;
+    } cases[] = {
+        {"time", "clock/c.go", false},
+        {"time", "internal/time/t.go", true},
+        {"github.com/acme/shop/clock", "clock/c.go", true},
+        {"acme/clock", "src/acme/clock/c.go", true},
+        {"ext.org/clock", "third/clock/c.go", true},
+        {"example.com/clock/v2", "clock/c.go", true},
+        {"example.com/clock/v2", "clock/v2/c.go", true},
+        {"example.com/clock/vx", "clock/c.go", false},
+        {"example.com/clock/v", "clock/c.go", false},
+        {"example.com/big-clock", "clock/c.go", false},
+        {"v2", "clock/c.go", false},
+        {"github.com/acme/shop", "shop.go", true}, /* the folder of the project */
+        {"net/http", "shop.go", false},
+        {"time", "shop.go", false},
+        {NULL, "clock/c.go", false},
+        {"time", NULL, false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(cbm_go_import_can_hold(cases[i].path, cases[i].file), cases[i].can_hold);
+    }
     PASS();
 }
 
@@ -3946,6 +4007,8 @@ SUITE(registry) {
     RUN_TEST(java_call_never_binds_data_member);
     RUN_TEST(generated_member_registers_by_qn_only);
     RUN_TEST(script_local_function_is_found_in_its_own_file_only);
+    RUN_TEST(script_top_level_function_describes_the_shared_node);
+    RUN_TEST(go_import_path_names_the_folder_of_its_package);
     RUN_TEST(generated_member_mark_on_defs_and_nodes);
     RUN_TEST(dynamic_suppress_drops_weak_method_matches);
     RUN_TEST(dynamic_suppress_keeps_high_confidence_and_non_methods);

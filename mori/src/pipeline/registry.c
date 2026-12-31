@@ -1062,6 +1062,70 @@ const char *cbm_import_bound_name(bool is_go, const char *callee_name, char *buf
     return buf;
 }
 
+static bool is_path_part(const char *part, size_t len, const char *dir, size_t dir_len) {
+    return len == dir_len && memcmp(part, dir, len) == 0;
+}
+
+bool cbm_go_import_can_hold(const char *import_path, const char *file_path) {
+    const char *file = file_path ? strrchr(file_path, '/') : NULL;
+    size_t len = import_path ? strlen(import_path) : 0;
+    if (!file) {
+        /* The folder of the project itself: its name is not known here. A path of
+         * the standard library has no host. */
+        const char *slash = import_path ? strchr(import_path, '/') : NULL;
+        return slash && memchr(import_path, '.', (size_t)(slash - import_path));
+    }
+    const char *dir = file;
+    while (dir > file_path && dir[-SKIP_ONE] != '/') {
+        dir--;
+    }
+    size_t dir_len = (size_t)(file - dir);
+    const char *part = import_path + len;
+    while (part > import_path && part[-SKIP_ONE] != '/') {
+        part--;
+    }
+    size_t part_len = (size_t)(import_path + len - part);
+    if (is_path_part(part, part_len, dir, dir_len)) {
+        return true;
+    }
+    /* `example.com/clock/v2` can lie in `clock`. */
+    if (part == import_path || part_len < PAIR_LEN || part[0] != 'v' ||
+        strspn(part + SKIP_ONE, "0123456789") != part_len - SKIP_ONE) {
+        return false;
+    }
+    const char *end = part - SKIP_ONE;
+    part = end;
+    while (part > import_path && part[-SKIP_ONE] != '/') {
+        part--;
+    }
+    return is_path_part(part, (size_t)(end - part), dir, dir_len);
+}
+
+bool cbm_suppress_external_import_call(bool is_go, const char *callee_name,
+                                       const cbm_resolution_t *res, const CBMImportArray *imports,
+                                       const char **import_map_keys, int import_map_count,
+                                       const cbm_gbuf_t *gbuf) {
+    char buf[CBM_SZ_256];
+    const char *name = cbm_import_bound_name(is_go, callee_name, buf, sizeof(buf));
+    if (!cbm_suppress_external_import_shadow(name, res->strategy, imports, import_map_keys,
+                                             import_map_count, cbm_pipeline_get_pkgmap(),
+                                             cbm_pipeline_get_nsmap())) {
+        return false;
+    }
+    if (name == callee_name) {
+        return true;
+    }
+    const cbm_gbuf_node_t *target = cbm_gbuf_find_by_qn(gbuf, res->qualified_name);
+    for (int i = 0; target && i < imports->count; i++) {
+        const CBMImport *imp = &imports->items[i];
+        if (imp->local_name && strcmp(imp->local_name, name) == 0 &&
+            cbm_go_import_can_hold(imp->module_path, target->file_path)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool cbm_go_suppress_weak_method_match(bool is_go, bool is_method, const char *strategy,
                                        double confidence) {
     /* Go analog of the TS/JS guard above, same failure class: a selector call
@@ -2134,7 +2198,9 @@ struct cbm_script_span {
     const char *qn;
     int start;
     int end;
+    int def; /* its position among the definitions of the file */
     bool is_function;
+    bool is_local; /* inside another one; set by script_spans_sort */
 };
 
 static bool lang_is_script(CBMLanguage lang) {
@@ -2164,8 +2230,11 @@ void cbm_script_spans_add(cbm_script_spans_t *spans, const char *label, const ch
         spans->items = grown;
         spans->cap = cap;
     }
-    spans->items[spans->count++] =
-        (struct cbm_script_span){file_path, qualified_name, start_line, end_line, is_function};
+    spans->items[spans->count++] = (struct cbm_script_span){.file = file_path,
+                                                            .qn = qualified_name,
+                                                            .start = start_line,
+                                                            .end = end_line,
+                                                            .is_function = is_function};
 }
 
 /* By file, then the outer one first. */
@@ -2179,23 +2248,79 @@ static int script_span_cmp(const void *a, const void *b) {
     return c != 0 ? c : (y->end > x->end) - (y->end < x->end);
 }
 
+/* Sort the spans and find the functions inside another one. A function on the
+ * first or the last line of another one could stand beside it: not counted. */
+static void script_spans_sort(cbm_script_spans_t *spans) {
+    if (spans->count == 0) {
+        return;
+    }
+    qsort(spans->items, (size_t)spans->count, sizeof(*spans->items), script_span_cmp);
+    const struct cbm_script_span *outer = &spans->items[0];
+    for (int i = SKIP_ONE; i < spans->count; i++) {
+        struct cbm_script_span *s = &spans->items[i];
+        if (strcmp(s->file, outer->file) != 0 || s->end > outer->end) {
+            outer = s;
+        } else {
+            s->is_local = s->is_function && s->start > outer->start && s->start < outer->end;
+        }
+    }
+}
+
+static void script_spans_free(cbm_script_spans_t *spans) {
+    free(spans->items);
+    *spans = (cbm_script_spans_t){0};
+}
+
 CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans) {
     CBMHashTable *locals = spans->failed ? NULL : cbm_ht_create(CBM_SZ_256);
-    if (locals && spans->count > 0) {
-        qsort(spans->items, (size_t)spans->count, sizeof(*spans->items), script_span_cmp);
-        const struct cbm_script_span *outer = &spans->items[0];
-        for (int i = SKIP_ONE; i < spans->count; i++) {
-            const struct cbm_script_span *s = &spans->items[i];
-            if (strcmp(s->file, outer->file) != 0 || s->end > outer->end) {
-                outer = s;
-            } else if (s->is_function && (s->start > outer->start || s->end < outer->end)) {
-                cbm_ht_set(locals, s->qn, (void *)s->qn);
+    if (locals) {
+        script_spans_sort(spans);
+        for (int i = 0; i < spans->count; i++) {
+            if (spans->items[i].is_local) {
+                cbm_ht_set(locals, spans->items[i].qn, (void *)spans->items[i].qn);
             }
         }
     }
-    free(spans->items);
-    *spans = (cbm_script_spans_t){0};
+    script_spans_free(spans);
     return locals;
+}
+
+void cbm_script_top_level_last(CBMDefArray *defs, const char *rel_path) {
+    cbm_script_spans_t spans = {0};
+    for (int i = 0; i < defs->count; i++) {
+        const CBMDefinition *def = &defs->items[i];
+        int before = spans.count;
+        cbm_script_spans_add(&spans, def->label, rel_path, def->qualified_name,
+                             (int)def->start_line, (int)def->end_line);
+        if (spans.count > before) {
+            spans.items[before].def = i;
+        }
+    }
+    CBMHashTable *top = spans.count > SKIP_ONE ? cbm_ht_create(CBM_SZ_64) : NULL;
+    if (top) {
+        script_spans_sort(&spans);
+        for (int i = 0; i < spans.count; i++) {
+            const struct cbm_script_span *s = &spans.items[i];
+            const struct cbm_script_span *other = cbm_ht_get(top, s->qn);
+            if (!s->is_local && s->is_function && (!other || other->def < s->def)) {
+                cbm_ht_set(top, s->qn, (void *)s);
+            }
+        }
+        for (int i = 0; i < spans.count; i++) {
+            struct cbm_script_span *s = &spans.items[i];
+            struct cbm_script_span *last = s->is_local ? cbm_ht_get(top, s->qn) : NULL;
+            if (last && last->def < s->def) {
+                CBMDefinition def = defs->items[last->def];
+                defs->items[last->def] = defs->items[s->def];
+                defs->items[s->def] = def;
+                int position = last->def;
+                last->def = s->def;
+                s->def = position;
+            }
+        }
+        cbm_ht_free(top);
+    }
+    script_spans_free(&spans);
 }
 
 static void script_span_visit(const cbm_gbuf_node_t *node, void *userdata) {
@@ -3334,8 +3459,11 @@ static cbm_resolution_t registry_resolve_chain(const cbm_registry_t *r, const ch
         /* Strategy 3+4: name lookup */
         res = resolve_name_lookup(r, callee_name, module_qn, import_map_vals, import_map_count,
                                   skip_members, lang, caller_test);
-        /* A veto, not a re-pick: the next candidate would be a worse guess. */
-        if (script_local_elsewhere(r, res.qualified_name, module_qn)) {
+        /* A better guess can be right: `const { stop } = start()` in another file
+         * gives the function that `start` returns. It is a veto, not a re-pick: the
+         * next candidate would be a worse guess. */
+        if (res.confidence < CONF_SUFFIX_MATCH &&
+            script_local_elsewhere(r, res.qualified_name, module_qn)) {
             res = empty_result();
         }
     }
