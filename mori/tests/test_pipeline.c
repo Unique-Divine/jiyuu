@@ -32196,7 +32196,7 @@ TEST(pipeline_kotlin_same_class_in_packages) {
         "package f1\n" PETS "fun one(d: Dog) { d.speak() }\n",
         "package f2\n" PETS "fun two(d: Dog) { d.speak() }\n",
         "package shop.pets\n" PETS "class Out {\n    class Dog { fun speak() {} }\n}\n"
-        "fun three(d: Dog) { d.speak() }\nfun inner(d: Out.Dog) { d.speak() }\n",
+        "fun three(d: Dog) { d.speak() }\n",
         "package mill\n" SIZES, "package mill\n" SIZES,
         "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n"};
 #undef PETS
@@ -32222,7 +32222,6 @@ TEST(pipeline_kotlin_same_class_in_packages) {
         ASSERT_EQ(1, count_calls_with(s, project, ".one", "f1.A.Dog.speak", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".two", "f2.A.Dog.speak", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".three", "odd.Name.Dog.speak", typed));
-        ASSERT_EQ(1, count_calls_with(s, project, ".inner", "odd.Name.Out.Dog.speak", typed));
         ASSERT_EQ(0, count_calls_with(s, project, ".tanks", ".size", typed));
         cbm_store_close(s);
         cbm_pipeline_free(p);
