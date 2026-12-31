@@ -15,7 +15,7 @@ use crate::csharp_member_lookup::{
 };
 use crate::csharp_type_names::{
     CSharpContext, Name, cbm_cs_resolve_type_name, cbm_cs_strip_generic_args,
-    cs_namespace_qn, name, name_parts, type_has_equal_copy,
+    cs_namespace_qn, equal_copy_has_method, name, name_parts,
     type_name_is_visible,
 };
 use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup_callable};
@@ -119,14 +119,14 @@ impl Calls {
         }
     }
 
-    /// A method of a type that has an equally near copy can be the wrong one.
-    fn typed_confidence(&self, receiver: Name) -> f32 {
-        // SAFETY: The receiver is a type name of the context's registry.
-        if unsafe { type_has_equal_copy(self.ctx, receiver) } {
-            0.55
-        } else {
-            0.95
-        }
+    /// Without a way to choose between two copies of a type, a method that both
+    /// have can be the wrong one.
+    fn typed_confidence(&self, row: *const RegisteredFunc, method: Name) -> f32 {
+        // SAFETY: The registry owns the row and its receiver's name.
+        let undecided = unsafe {
+            equal_copy_has_method(self.ctx, cbm_cs_method_receiver(row), method)
+        };
+        if undecided { 0.55 } else { 0.95 }
     }
 
     fn member(&self, call: BorrowedNode<'_>, function: BorrowedNode<'_>) {
@@ -162,7 +162,7 @@ impl Calls {
                         call,
                         cbm_cs_method_qn(row),
                         c"cs_static_typed",
-                        self.typed_confidence(qualified),
+                        self.typed_confidence(row, bare),
                     );
                 }
                 return;
@@ -187,7 +187,7 @@ impl Calls {
                     call,
                     cbm_cs_method_qn(row),
                     strategy,
-                    self.typed_confidence(qualified),
+                    self.typed_confidence(row, bare),
                 );
                 return;
             }

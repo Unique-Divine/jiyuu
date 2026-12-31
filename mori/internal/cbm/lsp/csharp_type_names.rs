@@ -8,7 +8,8 @@ use std::{ptr, slice};
 use crate::go_eval::native::{TYPE_NAMED, Type};
 use crate::native_type_registry::{
     Arena, RegisteredType, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf,
-    cbm_arena_strdup, cbm_arena_strndup, cbm_registry_lookup_type,
+    cbm_arena_strdup, cbm_arena_strndup, cbm_registry_lookup_method,
+    cbm_registry_lookup_type,
 };
 
 const USING_NAMESPACE: c_int = 0;
@@ -713,10 +714,12 @@ pub(crate) unsafe fn type_name_is_visible(
 }
 
 /// C lends the file context, its arena, and any non-null raw name.
-/// Whether another type with the full name of `qualified` is as near to the file.
-pub(crate) unsafe fn type_has_equal_copy(
+/// Whether another type with the full name of `qualified` is as near to the file
+/// and has the method too.
+pub(crate) unsafe fn equal_copy_has_method(
     ctx: *mut CSharpContext,
     qualified: Name,
+    method: Name,
 ) -> bool {
     // SAFETY: The registry owns the rows, and the context and name are live.
     unsafe {
@@ -743,7 +746,13 @@ pub(crate) unsafe fn type_has_equal_copy(
                 && name(candidate.qualified).is_some_and(|other| {
                     other != own && shared_parts(module, other) == near
                 })
-                && !row.is_same_type(&candidate);
+                && !row.is_same_type(&candidate)
+                && !cbm_registry_lookup_method(
+                    view.registry,
+                    candidate.qualified,
+                    method,
+                )
+                .is_null();
             !found
         });
         found

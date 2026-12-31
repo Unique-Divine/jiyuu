@@ -17634,13 +17634,15 @@ TEST(pipeline_csharp_types_with_one_full_name) {
          "public class Sink { public Sink(int n) {} public int Put() { return 1; } }\n"},
         {"test/P2/Sink.cs",
          "namespace Shop.Support;\n"
-         "public class Sink { public Sink(int n) {} public int Put() { return 2; } }\n"},
+         "public class Sink { public Sink(int n) {} public int Put() { return 2; }\n"
+         "    public int Flush() { return 3; } }\n"},
         {"test/P2/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P2;\n"
                                  "public class SinkTests { public void OwnCopy() { "
                                  "var s = new Sink(1); s.Put(); } }\n"},
         {"test/P3/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P3;\n"
                                  "public class SinkTests { public void NoCopy() { "
-                                 "var s = new Sink(1); s.Put(); } }\n"},
+                                 "var s = new Sink(1); s.Put(); }\n"
+                                 "    public void OneHasIt(Sink s) { s.Flush(); } }\n"},
         /* The build picks one of two versions in one folder. */
         {"src/Lock.Mutex.cs", "#if MUTEX\nnamespace Shop.Core;\n"
                               "public class Lock { public Lock(int n) {} }\n#endif\n"},
@@ -17731,6 +17733,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".OwnCopy", ".P2.Sink.Sink.Sink", "cs_ctor"},
         {".OwnCopy", ".P2.Sink.Sink.Put", "cs_method_typed"},
         {".Versions", ".Lock.Lock", "cs_ctor"},
+        {".OneHasIt", ".P2.Sink.Sink.Flush", "\"confidence\":0.95"},
         {".Parts", ".lib.a.Policy.Policy.Policy", "cs_ctor"},
         {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_inherited"},
         {".Swapped", ".lib.b.Rota.Rota.Rota", "cs_ctor"},
