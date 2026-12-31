@@ -34085,7 +34085,7 @@ TEST(pipeline_kotlin_function_imports) {
  * the resolver gives no answer. An extension counts only with a receiver around the call. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_several_functions_fit) {
-    enum { FILES = 26, PADDING = 60 };
+    enum { FILES = 28, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
         "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
@@ -34093,7 +34093,7 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt", "app/plug/Host.kt",
         "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt",
         "app/one/Types.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt",
-        "app/one/Own.kt",     "app/use/OneByName.kt"};
+        "app/one/Own.kt",     "app/use/OneByName.kt",  "app/tp/Slots.kt",     "app/use/Slots.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
         "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
@@ -34150,7 +34150,18 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "package app.use\nimport app.net.*\n"
         "fun plainAfterExtension() { unknown { request { }.build() } }\n",
         "package app.one\nfun classInOwnPackage() { Codec(1) }\n",
-        "package app.use\nimport app.one.Codec\nfun classByName() { Codec(1) }\n"};
+        "package app.use\nimport app.one.Codec\nfun classByName() { Codec(1) }\n",
+        "package app.tp\nclass Slot<TOuter>\nopen class Page\nclass Ab\n"
+        "fun <TOuter> TOuter.insert(slot: Slot<TOuter>) {}\n"
+        "fun <TPage : Page> TPage.append(n: Int) {}\nfun Ab.setLength(n: Int) {}\n"
+        "open class Wrap<T : Any> protected constructor(val from: Slot<T>, id: T?) {\n"
+        "    constructor(id: T, from: Slot<T>) : this(from, id)\n}\n",
+        "package app.use\nimport app.tp.*\n"
+        "fun longTypeParameter(s: Slot<String>) { unknown { insert(s) } }\n"
+        "class Home : Page() {\n    fun insideBound() { append(1) }\n}\n"
+        "class Shed {\n    fun shortClass() { setLength(1) }\n"
+        "    fun Home.inExtension() { append(1) }\n}\n"
+        "fun <K : Any> wraps(id: K, from: Slot<K>) { Wrap(id, from) }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -34182,7 +34193,12 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".classByName", ".one.Types.Codec", 1},
                  {".functionInOneFile", ".one.Types.Codec", 1},
                  {".plainAfterExtension", ".Net.request", 1},
-                 {".plainAfterExtension", ".Request.build", 1}};
+                 {".plainAfterExtension", ".Request.build", 1},
+                 {".longTypeParameter", ".Slots.insert", 1},
+                 {".insideBound", ".Slots.append", 1},
+                 {".inExtension", ".Slots.append", 1},
+                 {".wraps", ".Slots.Wrap.Wrap", 1},
+                 {".shortClass", ".Slots.setLength", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -34209,6 +34225,9 @@ TEST(pipeline_kotlin_several_functions_fit) {
                 wrong++;
             }
         }
+        /* `K` is no Slot, so only the second constructor takes it first. */
+        ASSERT_TRUE(
+            cross_file_call_has_strategy(s, project, "wraps", "Wrap", "\"confidence\":0.95"));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
@@ -34896,7 +34915,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":7', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":8', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -35142,7 +35161,18 @@ TEST(pipeline_kotlin_surface_has_type_names) {
         "    fun T.any() {}\n"
         "}\n"
         "fun Pet?.top() {}\n"
-        "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"};
+        "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"
+        "class Element\n"
+        "fun <Element, Rest> generic(one: Element?, two: Dog, three: Rest) {}\n"
+        "fun real(one: Element) {}\n"
+        "fun <String> library(one: String): String = one\n"
+        "class Holder<Element> {\n    fun ofClass(one: Element, vararg two: Element) {}\n"
+        "    fun listOf(one: List<Element>) {}\n}\n"
+        "fun <TOuter> TOuter.longName() {}\n"
+        "fun <TPet : Pet, TNear : TPet> TNear.bounded(one: TPet) {}\n"
+        "fun <TPet> TPet.where(one: Int) where TPet : Pet {}\n"
+        "class Outer<Pet : Dog> {\n    fun <Pet : Box<Int>> Pet.shadow(one: Pet) {}\n    fun "
+        "Pet.shadowOuter() {}\n}\n"};
     static const struct {
         const char *name;
         const char *key;
@@ -35169,7 +35199,23 @@ TEST(pipeline_kotlin_surface_has_type_names) {
         {"other", "lr", NULL},
         {"other", "ext", NULL},
         {"inside", "ext", "Dog"},
-        {"any", "ext", "T"},
+        {"any", "ext", "?"},
+        {"generic", "spt[0]", "?"},
+        {"generic", "spt[1]", "Dog"},
+        {"generic", "spt[2]", "?"},
+        {"real", "spt[0]", "Element"},
+        {"library", "spt[0]", "?"},
+        {"library", "ret", NULL},
+        {"ofClass", "spt[0]", "?"},
+        {"ofClass", "spt[1]", "?"},
+        {"listOf", "spt[0]", "List<Element>"},
+        {"longName", "ext", "?"},
+        {"bounded", "ext", "?"},
+        {"bounded", "spt[0]", "?"},
+        {"shadow", "ext", "?"},
+        {"shadowOuter", "ext", "?"},
+        {"where", "ext", "?"},
+        {"where", "spt[0]", "Int"},
         {"top", "ext", "Pet?"},
     };
     ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
@@ -35218,12 +35264,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 7}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 8}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 7; version++) {
+        for (int version = 3; version <= 8; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
