@@ -473,6 +473,11 @@ impl Pipeline {
             .to_owned()
     }
 
+    pub(super) fn set_imported(&self, imported: bool) {
+        // SAFETY: The pipeline is live.
+        unsafe { cbm_pipeline_set_imported(self.0, imported) }
+    }
+
     pub(super) fn configure(
         &self,
         background: bool,
@@ -691,28 +696,30 @@ pub(super) fn has_artifact(root: &CStr) -> bool {
 /// Nothing checks that the rows of an artifact describe the code. A row counts
 /// as current only when the local git proves that its file did not change since
 /// a commit in this clone. The next run parses the other files again. A failure
-/// here only costs that work.
-pub(super) fn import_artifact(project: &CStr, root: &CStr) {
+/// here only costs that work. Returns whether the index was imported.
+pub(super) fn import_artifact(project: &CStr, root: &CStr) -> bool {
     let database = database_path(project);
     // SAFETY: C reads terminated strings.
     unsafe {
         if cbm_file_size(c_str(&database)) >= 0 || !has_artifact(root) {
-            return;
+            return false;
         }
         log(
             Level::Info,
             c"index.artifact_bootstrap",
             &[(c"project", project)],
         );
-        if cbm_artifact_import(c_str(root), c_str(&database), c_str(project))
-            == 0
-        {
+        let imported =
+            cbm_artifact_import(c_str(root), c_str(&database), c_str(project))
+                == 0;
+        if imported {
             cbm_artifact_reconcile_hashes(
                 c_str(root),
                 c_str(&database),
                 c_str(project),
             );
         }
+        imported
     }
 }
 
@@ -1166,6 +1173,7 @@ unsafe extern "C" {
     fn cbm_pipeline_project_name(pipeline: *const c_void) -> Text;
     fn cbm_pipeline_set_background(pipeline: *mut c_void, background: bool);
     fn cbm_pipeline_set_persistence(pipeline: *mut c_void, enabled: bool);
+    fn cbm_pipeline_set_imported(pipeline: *mut c_void, imported: bool);
     fn cbm_pipeline_set_resource_policy(
         pipeline: *mut c_void,
         policy: *const Policy,
