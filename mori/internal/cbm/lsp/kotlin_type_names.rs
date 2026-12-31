@@ -5,7 +5,6 @@
 //! With the definitions of all files at hand, both become `pets.Pet`.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::ffi::{CStr, c_char, c_int};
 
 use crate::ffi_output;
@@ -24,13 +23,14 @@ unsafe fn bytes<'a>(name: Name) -> &'a [u8] {
     unsafe { CStr::from_ptr(name) }.to_bytes()
 }
 
-#[derive(Clone, Copy)]
+/// All classes with one registered name.
 struct Class<'a> {
     nested: bool,
-    /// Its file, or none if several files have a class of this name.
-    module: Option<&'a [u8]>,
-    /// The file that alone sees a private class.
-    private_in: Option<&'a [u8]>,
+    private: bool,
+    /// Whether another file can write the short name of one of them.
+    open: bool,
+    /// The files of the private and the nested ones.
+    files: Vec<&'a [u8]>,
 }
 
 /// The place of a definition, which decides what a short name means.
@@ -46,7 +46,7 @@ struct Classes<'a>(HashMap<&'a [u8], Class<'a>>);
 
 impl<'a> Classes<'a> {
     unsafe fn of(defs: &[CrossDefinition]) -> Self {
-        let mut classes = HashMap::new();
+        let mut classes = HashMap::<_, Class<'_>>::new();
         for def in defs
             .iter()
             .filter(|def| def.language == KOTLIN || def.language == JAVA)
@@ -58,30 +58,26 @@ impl<'a> Classes<'a> {
             if !matches!(label, b"Class" | b"Interface" | b"Enum" | b"Type") {
                 continue;
             }
-            let class = Class {
-                nested: def.nested,
-                module: Some(module),
-                private_in: def.private.then_some(module),
-            };
-            match classes.entry(name) {
-                Entry::Vacant(slot) => {
-                    slot.insert(class);
-                }
-                Entry::Occupied(mut slot) => {
-                    let known: &mut Class<'_> = slot.get_mut();
-                    known.nested &= class.nested;
-                    known.module =
-                        known.module.filter(|_| known.module == class.module);
-                    known.private_in = known.private_in.and(class.private_in);
-                }
+            let class = classes.entry(name).or_insert(Class {
+                nested: true,
+                private: true,
+                open: false,
+                files: Vec::new(),
+            });
+            class.nested &= def.nested;
+            class.private &= def.private;
+            if def.nested || def.private {
+                class.files.push(module);
+            } else {
+                class.open = true;
             }
         }
         Self(classes)
     }
 
-    fn get(&self, name: &[u8], place: &Place<'_>) -> Option<Class<'a>> {
-        self.0.get(name).copied().filter(|class| {
-            class.private_in.is_none_or(|module| module == place.module)
+    fn get(&self, name: &[u8], place: &Place<'_>) -> Option<&Class<'a>> {
+        self.0.get(name).filter(|class| {
+            !class.private || class.files.contains(&place.module)
         })
     }
 
@@ -113,7 +109,7 @@ impl<'a> Classes<'a> {
         let within = |package: &[u8]| {
             // Another file has to name the class around a nested one.
             self.get(&[package, b".", first].concat(), place).filter(
-                |class| !class.nested || class.module == Some(place.module),
+                |class| class.open || class.files.contains(&place.module),
             )?;
             self.registered(&[package, b".", name].concat(), place)
         };
@@ -248,33 +244,29 @@ mod tests {
 
     #[test]
     fn names_follow_package_nesting_and_star_imports() {
-        let open = |nested| Class {
+        let class = |nested, private, open, files: &[&'static [u8]]| Class {
             nested,
-            module: Some(b"A"),
-            private_in: None,
+            private,
+            open,
+            files: files.to_vec(),
         };
-        let hidden = Class {
-            nested: false,
-            module: Some(b"A"),
-            private_in: Some(b"A"),
-        };
+        let top = || class(false, false, true, &[]);
         let classes = Classes(
             [
-                ("app.Pet", open(false)),
-                ("app.Hid", hidden),
-                ("far.Hid", open(false)),
-                ("far.Cat", open(false)),
-                ("far.Inner", open(true)),
-                ("app.Cat", open(true)),
-                (
-                    "app.Own",
-                    Class {
-                        module: Some(b"B"),
-                        ..open(true)
-                    },
-                ),
-                ("far.Two", open(false)),
-                ("off.Two", open(false)),
+                ("app.Pet", top()),
+                ("app.Hid", class(false, true, false, &[b"A"])),
+                ("far.Hid", top()),
+                ("far.Cat", top()),
+                ("far.Inner", class(true, false, false, &[b"A"])),
+                ("app.Cat", class(true, false, false, &[b"A"])),
+                ("app.Own", class(true, false, false, &[b"B"])),
+                // A private class in one file and a nested one in another.
+                ("app.Far", class(false, false, false, &[b"A", b"C"])),
+                ("far.Far", top()),
+                ("app.Near", class(false, false, false, &[b"A", b"B"])),
+                ("far.Near", top()),
+                ("far.Two", top()),
+                ("off.Two", top()),
             ]
             .map(|(name, class)| (name.as_bytes(), class))
             .into(),
@@ -298,6 +290,8 @@ mod tests {
             ("Cat.Inner", Some("far.Inner")),
             ("Inner", None),
             ("Own", Some("app.Own")),
+            ("Far", Some("far.Far")),
+            ("Near", Some("app.Near")),
             (".far.Cat.Inner", Some("far.Inner")),
             ("Hid", Some("far.Hid")),
             ("Two", None),
