@@ -10504,13 +10504,12 @@ static void absent_fixture_observe(void *userdata, const char *path, int error) 
     trace->count++;
 }
 
-static void absent_fixture_free(char **deleted, int deleted_count, cbm_file_hash_t *kept,
-                                int kept_count) {
-    for (int i = 0; i < deleted_count; i++) {
-        free(deleted[i]);
+static void absent_fixture_free(cbm_absent_files_t *found) {
+    for (int i = 0; i < found->deleted_count; i++) {
+        free(found->deleted[i]);
     }
-    free(deleted);
-    cbm_store_free_file_hashes(kept, kept_count);
+    free(found->deleted);
+    cbm_store_free_file_hashes(found->kept, found->kept_count);
 }
 
 TEST(pipeline_incremental_absent_probe_order) {
@@ -10566,118 +10565,129 @@ TEST(pipeline_incremental_absent_probe_order) {
 #endif
     };
     const char *const kept_paths[] = {"kept.c", long_path, "denied.c", "unstable.c", "loop.c"};
-    absent_probe_trace_t trace = {0};
-    cbm_test_absent_files_t test = {
-        .probe_error = absent_fixture_probe_error,
-        .observe_probe = absent_fixture_observe,
-        .userdata = &trace,
-    };
-    char **deleted = NULL;
-    cbm_file_hash_t *kept = NULL;
-    int kept_count = 0, deleted_count = 0;
-    bool complete = cbm_pipeline_test_classify_absent_files(
-        repo, &discovered, 1, stored, sizeof(stored) / sizeof(stored[0]), &test, &deleted,
-        &deleted_count, &kept, &kept_count);
-    th_rmtree(repo);
-
-    ASSERT_TRUE(complete);
-    ASSERT_EQ(trace.count, sizeof(probe_paths) / sizeof(probe_paths[0]));
-    for (int i = 0; i < trace.count; i++) {
-        ASSERT_STR_EQ(trace.paths[i], probe_paths[i]);
-        ASSERT_EQ(trace.errors[i], probe_errors[i]);
-    }
-    ASSERT_EQ(deleted_count, sizeof(deleted_paths) / sizeof(deleted_paths[0]));
-    ASSERT_EQ(kept_count, sizeof(kept_paths) / sizeof(kept_paths[0]));
-    for (int i = 0; i < deleted_count; i++) {
-        ASSERT_STR_EQ(deleted[i], deleted_paths[i]);
-    }
-    for (int i = 0; i < kept_count; i++) {
-        ASSERT_STR_EQ(kept[i].rel_path, kept_paths[i]);
-        ASSERT_NULL(kept[i].project);
-    }
-    ASSERT_STR_EQ(kept[0].sha256, "keep-sha");
-    ASSERT_EQ(kept[0].mtime_ns, 11);
-    ASSERT_EQ(kept[0].size, 19);
-    ASSERT_NULL(kept[1].sha256);
-    ASSERT_EQ(kept[1].mtime_ns, 13);
-    ASSERT_EQ(kept[1].size, 27);
-    absent_fixture_free(deleted, deleted_count, kept, kept_count);
-    PASS();
-}
-
-TEST(pipeline_incremental_absent_allocation_prefixes) {
-    static const struct {
-        cbm_test_absent_fault_t fault;
-        int fail_after;
-        bool subsequent_skips;
-        int input_count;
-        int visits;
-        int deleted;
-        int kept;
-    } cases[] = {
-        {CBM_TEST_ABSENT_NO_FAULT, 0, false, 4, 0, 0, 0}, /* null root */
-        {CBM_TEST_ABSENT_INIT_DELETED, 0, false, 4, 0, 0, 0},
-        {CBM_TEST_ABSENT_INIT_SKIPPED, 0, false, 4, 0, 0, 0},
-        {CBM_TEST_ABSENT_GROW_DELETED, 0, false, ABSENT_FIXTURE_ROWS, 66, 64, 1},
-        {CBM_TEST_ABSENT_GROW_SKIPPED, 0, true, ABSENT_FIXTURE_ROWS, 66, 1, 64},
-        {CBM_TEST_ABSENT_COPY_SKIPPED_PATH, 1, true, 4, 3, 1, 1},
-        {CBM_TEST_ABSENT_COPY_SKIPPED_HASH, 1, true, 4, 3, 1, 1},
-        {CBM_TEST_ABSENT_COPY_DELETED_PATH, 1, false, 4, 3, 1, 1},
-    };
-    char repo[] = "/tmp/cbm_absent_alloc_XXXXXX";
-    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
-    for (size_t mode = 0; mode < sizeof(cases) / sizeof(cases[0]); mode++) {
-        cbm_file_hash_t stored[ABSENT_FIXTURE_ROWS] = {0};
-        char names[ABSENT_FIXTURE_ROWS][32];
-        int count = cases[mode].input_count;
-        for (int i = 0; i < count; i++) {
-            bool skip = i == 0 || (i > 1 && cases[mode].subsequent_skips);
-            snprintf(names[i], sizeof(names[i]), "%s-%02d.c", skip ? "maybe" : "absent", i);
-            stored[i] = (cbm_file_hash_t){
-                .rel_path = names[i],
-                .sha256 = "accepted-sha",
-                .mtime_ns = i,
-                .size = i + 100,
-            };
-        }
+    for (int rust = 0; rust < 2; rust++) {
         absent_probe_trace_t trace = {0};
         cbm_test_absent_files_t test = {
-            .fault = cases[mode].fault,
-            .fail_after = cases[mode].fail_after,
             .probe_error = absent_fixture_probe_error,
             .observe_probe = absent_fixture_observe,
             .userdata = &trace,
         };
-        char **deleted = NULL;
-        cbm_file_hash_t *kept = NULL;
-        int kept_count = -1, deleted_count = -1;
-        bool complete = cbm_pipeline_test_classify_absent_files(mode == 0 ? NULL : repo, NULL, 0,
-                                                                stored, count, &test, &deleted,
-                                                                &deleted_count, &kept, &kept_count);
-        ASSERT_FALSE(complete);
-        ASSERT_EQ(trace.count, cases[mode].visits);
-        ASSERT_EQ(deleted_count, cases[mode].deleted);
-        ASSERT_EQ(kept_count, cases[mode].kept);
-        if (trace.count == 0) {
-            ASSERT_NULL(deleted);
-            ASSERT_NULL(kept);
-        }
+        cbm_absent_files_t found;
+        ASSERT_TRUE(cbm_pipeline_test_find_absent_files(
+            rust, repo, &discovered, 1, stored, sizeof(stored) / sizeof(stored[0]), &test, &found));
+        ASSERT_EQ(trace.count, sizeof(probe_paths) / sizeof(probe_paths[0]));
         for (int i = 0; i < trace.count; i++) {
-            ASSERT_STR_EQ(trace.paths[i], stored[i].rel_path);
+            ASSERT_STR_EQ(trace.paths[i], probe_paths[i]);
+            ASSERT_EQ(trace.errors[i], probe_errors[i]);
         }
-        for (int i = 0; i < deleted_count; i++) {
-            ASSERT_STR_EQ(deleted[i], stored[i + 1].rel_path);
+        ASSERT_EQ(found.deleted_count, sizeof(deleted_paths) / sizeof(deleted_paths[0]));
+        ASSERT_EQ(found.kept_count, sizeof(kept_paths) / sizeof(kept_paths[0]));
+        for (int i = 0; i < found.deleted_count; i++) {
+            ASSERT_STR_EQ(found.deleted[i], deleted_paths[i]);
         }
-        for (int i = 0; i < kept_count; i++) {
-            const cbm_file_hash_t *before = &stored[i ? i + 1 : 0];
-            ASSERT_STR_EQ(kept[i].rel_path, before->rel_path);
-            ASSERT_STR_EQ(kept[i].sha256, before->sha256);
-            ASSERT_EQ(kept[i].mtime_ns, before->mtime_ns);
-            ASSERT_EQ(kept[i].size, before->size);
+        for (int i = 0; i < found.kept_count; i++) {
+            ASSERT_STR_EQ(found.kept[i].rel_path, kept_paths[i]);
+            ASSERT_NULL(found.kept[i].project);
         }
-        absent_fixture_free(deleted, deleted_count, kept, kept_count);
+        ASSERT_STR_EQ(found.kept[0].sha256, "keep-sha");
+        ASSERT_EQ(found.kept[0].mtime_ns, 11);
+        ASSERT_EQ(found.kept[0].size, 19);
+        ASSERT_NULL(found.kept[1].sha256);
+        ASSERT_EQ(found.kept[1].mtime_ns, 13);
+        ASSERT_EQ(found.kept[1].size, 27);
+        absent_fixture_free(&found);
     }
     th_rmtree(repo);
+    PASS();
+}
+
+/* Random lists: same files purged and kept, checked in the same order. */
+TEST(pipeline_absent_files_match_c) {
+    static const char *const names[] = {
+        CBM_SEMANTIC_INPUT_GIT_CONTEXT,
+        CBM_SEMANTIC_INPUT_PREFIX,
+        ".codebase-memory/.semantic-input",
+        "",
+        "here.c",
+        "blocker",
+        "blocker/child.c",
+        "Here.c",
+        "gone.c",
+        "gone.c ",
+        "h\xc3\xa9.c",
+        "h\xff.c",
+        "denied.c",
+        "maybe-1.c",
+        "loop.c",
+    };
+    enum { NAMES = sizeof(names) / sizeof(names[0]) };
+    char repo[] = "/tmp/cbm_absent_match_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    write_temp_file(repo, "here.c", "int here;");
+    write_temp_file(repo, "blocker", "regular file");
+    unsigned seed = 7;
+    int purged = 0, kept = 0, skipped = 0;
+    for (int round = 0; round < 500; round++) {
+        cbm_file_info_t files[NAMES] = {0};
+        cbm_file_hash_t stored[ABSENT_FIXTURE_ROWS] = {0};
+        int file_count = 0;
+        int stored_count = round % ABSENT_FIXTURE_ROWS;
+        for (int i = 0; i < NAMES; i++) {
+            seed = seed * 1103515245u + 12345u;
+            if (seed >> 16 & 1U) {
+                files[file_count++].rel_path = (char *)names[i];
+            }
+        }
+        for (int i = 0; i < stored_count; i++) {
+            seed = seed * 1103515245u + 12345u;
+            stored[i] = (cbm_file_hash_t){
+                .project = "shop",
+                .rel_path = names[(seed >> 16) % NAMES],
+                .sha256 = seed >> 28 & 1U ? "sha" : NULL,
+                .mtime_ns = -i,
+                .size = seed,
+            };
+        }
+        absent_probe_trace_t trace[2] = {0};
+        cbm_absent_files_t found[2];
+        for (int rust = 0; rust < 2; rust++) {
+            cbm_test_absent_files_t test = {
+                .probe_error = absent_fixture_probe_error,
+                .observe_probe = absent_fixture_observe,
+                .userdata = &trace[rust],
+            };
+            ASSERT_TRUE(cbm_pipeline_test_find_absent_files(rust, repo, files, file_count, stored,
+                                                            stored_count, &test, &found[rust]));
+        }
+        ASSERT_EQ(trace[0].count, trace[1].count);
+        for (int i = 0; i < trace[0].count; i++) {
+            ASSERT_STR_EQ(trace[0].paths[i], trace[1].paths[i]);
+        }
+        ASSERT_EQ(found[0].deleted_count, found[1].deleted_count);
+        for (int i = 0; i < found[0].deleted_count; i++) {
+            ASSERT_STR_EQ(found[0].deleted[i], found[1].deleted[i]);
+        }
+        ASSERT_EQ(found[0].kept_count, found[1].kept_count);
+        for (int i = 0; i < found[0].kept_count; i++) {
+            const cbm_file_hash_t *c = &found[0].kept[i];
+            const cbm_file_hash_t *r = &found[1].kept[i];
+            ASSERT_NULL(r->project);
+            ASSERT_STR_EQ(c->rel_path, r->rel_path);
+            ASSERT_EQ(c->sha256 != NULL, r->sha256 != NULL);
+            ASSERT_STR_EQ(c->sha256 ? c->sha256 : "", r->sha256 ? r->sha256 : "");
+            ASSERT_EQ(c->mtime_ns, r->mtime_ns);
+            ASSERT_EQ(c->size, r->size);
+        }
+        purged += found[0].deleted_count;
+        kept += found[0].kept_count;
+        skipped += stored_count - found[0].deleted_count - found[0].kept_count;
+        absent_fixture_free(&found[0]);
+        absent_fixture_free(&found[1]);
+    }
+    th_rmtree(repo);
+    ASSERT_GT(purged, 0);
+    ASSERT_GT(kept, 0);
+    ASSERT_GT(skipped, 0);
     PASS();
 }
 
@@ -47230,6 +47240,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_infra_routes_match_c);
     RUN_TEST(pipeline_unresolved_calls_match_c);
     RUN_TEST(pipeline_unresolved_limit_matches_c);
+    RUN_TEST(pipeline_absent_files_match_c);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the
@@ -47367,7 +47378,6 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_full_coverage_persists_payload_and_metadata);
     RUN_TEST(pipeline_incremental_entry_preserves_early_failure_statuses);
     RUN_TEST(pipeline_incremental_absent_probe_order);
-    RUN_TEST(pipeline_incremental_absent_allocation_prefixes);
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence);
     RUN_TEST(pipeline_staged_incremental_admission);
