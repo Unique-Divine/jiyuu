@@ -18744,6 +18744,83 @@ TEST(pipeline_hint_goes_before_nested_script_functions) {
     PASS();
 }
 
+/* A function inside another one can leave it as a property. A file that takes a property of
+ * that name out of an object keeps its weak match, another file does not. */
+TEST(pipeline_unpacked_names_keep_nested_script_functions) {
+#define NESTED(name) "  function " name "(a) {\n    return a;\n  }\n"
+#define USE_FORM "import { useForm } from '../form/use';\n"
+    static const char *const files[][2] = {
+        {"form/control.ts",
+         "export function createControl() {\n" NESTED("register") NESTED("watch") NESTED("reset")
+             NESTED("trigger") NESTED("getState") NESTED("submit") NESTED(
+                 "other") "  return { register, watch, reset, trigger, getState, submit };\n}\n"},
+        {"form/use.ts", "import { createControl } from './control';\n"
+                        "export function useForm<T>(): any {\n  return createControl();\n}\n"},
+        {"app/typed.ts", USE_FORM "export function typed() {\n  const { register } = useForm<{\n"
+                                  "    a: string;\n  }>();\n  register('a');\n}\n"},
+        {"app/variable.ts", USE_FORM "export function variable() {\n  const methods = useForm();\n"
+                                     "  const { watch = null } = methods;\n  watch('a');\n}\n"},
+        {"app/parameter.ts", USE_FORM "export const parameter = ({ reset }: any) => {\n"
+                                      "  useForm();\n  reset('a');\n};\n"},
+        {"app/member.ts", USE_FORM "let trigger: any;\nexport function member() {\n"
+                                   "  trigger('a');\n}\nexport function setup() {\n"
+                                   "  const methods = useForm();\n"
+                                   "  trigger = methods.trigger;\n}\n"},
+        {"app/renamed.ts", USE_FORM "let getState: any;\nexport function renamed() {\n"
+                                    "  const { getState: other } = useForm();\n"
+                                    "  getState = other;\n  getState('a');\n  other('a');\n}\n"},
+        {"app/callback.ts", USE_FORM "export function callback(submit: any) {\n  useForm();\n"
+                                     "  submit('a');\n}\n"},
+    };
+#undef NESTED
+#undef USE_FORM
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int calls;
+    } want[] = {
+        {".typed", ".register", 1},  {".variable", ".watch", 1},   {".parameter", ".reset", 1},
+        {".member", ".trigger", 1},  {".renamed", ".getState", 1}, {".renamed", ".other", 0},
+        {".callback", ".submit", 0},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_unpacked_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.ts", i);
+            snprintf(body, sizeof(body), "export function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/unpacked.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int calls = count_calls_with(s, project, want[i].caller, want[i].callee, NULL);
+            if (calls != want[i].calls) {
+                printf("  %d fillers: %s -> %s: %d\n", fillers, want[i].caller, want[i].callee,
+                       calls);
+            }
+            ASSERT_EQ(calls, want[i].calls);
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
 /* #1955: `#[path]` says which file a module is, whatever other files are called. */
 TEST(pipeline_rust_hint_follows_module_paths) {
     static const char *const files[][2] = {
@@ -44568,6 +44645,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
+    RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);

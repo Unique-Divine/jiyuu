@@ -429,6 +429,9 @@ typedef struct {
                                      // parameter of an enclosing function, so it cannot be the
                                      // module-level foo. Python only today. Read by the
                                      // weak-local-binding guard. Default false.
+    bool callee_is_unpacked;         // JS/TS bare call foo() in a file that takes a property foo
+                                     // out of an object, as in `const { foo } = useForm()`.
+                                     // It can be a function inside another one. Default false.
     bool receiver_is_amd_dependency; // JS/TS member call x.foo() whose receiver root x is a
                                      // parameter the factory of an enclosing AMD
                                      // define([...], fn) / require([...], fn) binds to a

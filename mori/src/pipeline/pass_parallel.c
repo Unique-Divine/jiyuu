@@ -3933,7 +3933,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * candidate first, and BEFORE the empty-resolution fallbacks below so a
          * vetoed call still reaches route/HTTP classification. */
         if (cbm_registry_name_guess_vetoed(rc->registry, lang, &res) ||
-            cbm_registry_script_local_vetoed(rc->registry, module_qn, &res)) {
+            (!call->callee_is_unpacked &&
+             cbm_registry_script_local_vetoed(rc->registry, module_qn, &res))) {
             res = (cbm_resolution_t){0};
         }
         atomic_fetch_add_explicit(&rc->time_ns_rc_hint, extract_now_ns() - _rc_t0,
