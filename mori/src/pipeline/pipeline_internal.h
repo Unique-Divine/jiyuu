@@ -2845,6 +2845,27 @@ int cbm_pipeline_test_delta_envjoin_base_c(cbm_store_t *store, const char *proje
                                            cbm_envjoin_base_t *out);
 int cbm_pipeline_test_delta_image_holds_any_c(cbm_store_t *store, const char *project,
                                               const char *const *paths, int path_count);
+int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *project,
+                                          cbm_gbuf_t *gbuf);
+int cbm_pipeline_test_delta_write_routes_c(cbm_store_t *store, const char *project,
+                                           const cbm_gbuf_t *gbuf, int64_t first_new_id);
+int cbm_pipeline_test_delta_write_related_c(cbm_store_t *store, const char *project,
+                                            const cbm_gbuf_t *gbuf);
+int cbm_pipeline_test_delta_merge_candidates_c(cbm_store_t *store, const char *project,
+                                               const char *const *paths, int path_count,
+                                               const cbm_doc_candidate_t *rows, int row_count);
+int cbm_pipeline_test_delta_write_git_c(cbm_store_t *store, const char *project,
+                                        const cbm_gbuf_t *files, const char *branch_name,
+                                        const char *branch_qn, const char *branch_props);
+int cbm_pipeline_test_delta_load_files_c(cbm_store_t *store, const char *project,
+                                         cbm_gbuf_t *files);
+int cbm_pipeline_test_delta_load_related_c(cbm_store_t *store, const char *project,
+                                           cbm_gbuf_t *gbuf);
+int cbm_pipeline_test_delta_file_defines_c(cbm_store_t *store, const char *project,
+                                           const char *path, bool *stored);
+int cbm_pipeline_test_delta_patch_c(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf,
+                                    int64_t max_db_id, const cbm_delta_saved_edge_t *snapshot,
+                                    int snapshot_count);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 
