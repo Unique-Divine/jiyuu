@@ -72,8 +72,7 @@ struct WriteOps {
     mark: unsafe extern "C" fn(*mut StageWrite, *const c_char),
 }
 
-#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
-unsafe extern "C" fn cbm_rust_stage_write(
+unsafe fn write_stage(
     run: *mut StageWrite,
     ops: &WriteOps,
     surfaces_in_place: bool,
@@ -102,6 +101,167 @@ unsafe extern "C" fn cbm_rust_stage_write(
         ok = ok && (ops.seal)(run);
         (ops.mark)(run, c"seal".as_ptr());
         ok
+    }
+}
+
+const STORE_OK: c_int = 0;
+const STORE_ERR: c_int = -1;
+const STORE_NOT_FOUND: c_int = -2;
+const STORE_CANCELLED: c_int = -3;
+
+type StoreOp = unsafe extern "C" fn(*mut StageWrite) -> c_int;
+type NoteOp = unsafe extern "C" fn(*mut StageWrite);
+
+#[repr(C)]
+struct FtsOps {
+    rebuild: StoreOp,
+    begin: StoreOp,
+    refresh: StoreOp,
+    commit: StoreOp,
+    rollback: NoteOp,
+    unavailable: NoteOp,
+    failed: unsafe extern "C" fn(*mut StageWrite, *const c_char),
+}
+
+/// Bring full-text search up to date and return a store status. Closure
+/// repair refreshes its own rows in a transaction. A build without FTS5 still
+/// publishes, and a cancelled refresh is not logged as a failure.
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn cbm_rust_stage_write_fts(
+    run: *mut StageWrite,
+    ops: &FtsOps,
+    full_build: bool,
+) -> c_int {
+    // SAFETY: C lends the stage and its matching callbacks for this call.
+    unsafe {
+        if full_build {
+            return match (ops.rebuild)(run) {
+                STORE_OK => STORE_OK,
+                _ => STORE_ERR,
+            };
+        }
+        let begun = (ops.begin)(run);
+        let (phase, status) = if begun != STORE_OK {
+            (c"begin", begun)
+        } else {
+            match (ops.refresh)(run) {
+                STORE_OK => (c"commit", (ops.commit)(run)),
+                STORE_NOT_FOUND => {
+                    (ops.unavailable)(run);
+                    (c"commit", (ops.commit)(run))
+                }
+                status => (c"refresh", status),
+            }
+        };
+        if status == STORE_OK {
+            return STORE_OK;
+        }
+        if status != STORE_CANCELLED {
+            // Rollback may replace the store error that this reports.
+            (ops.failed)(run, phase.as_ptr());
+        }
+        if begun == STORE_OK {
+            (ops.rollback)(run);
+        }
+        status
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DocLinkRow {
+    rel_path: *const c_char,
+    line: c_int,
+    syntax: *const c_char,
+    raw: *const c_char,
+    reason: *const c_char,
+}
+
+type ReplaceDocLinks =
+    unsafe extern "C" fn(*mut StageWrite, *const DocLinkRow, c_int) -> bool;
+
+/// Write the unresolved documentation links. A failed layer adds one row that
+/// says so, because an empty table would read as "no unresolved links".
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn cbm_rust_stage_write_doc_links(
+    run: *mut StageWrite,
+    rows: *const DocLinkRow,
+    count: c_int,
+    layer_failed: bool,
+    replace: ReplaceDocLinks,
+) -> bool {
+    if !layer_failed {
+        // SAFETY: C lends the stage, its rows and the matching callback.
+        return unsafe { replace(run, rows, count) };
+    }
+    let found = usize::try_from(count).unwrap_or(0);
+    let mut marked = Vec::new();
+    if marked.try_reserve_exact(found + 1).is_err() {
+        return false;
+    }
+    if found > 0 {
+        // SAFETY: C lends `count` rows. The copies borrow the same strings.
+        marked.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(rows, found)
+        });
+    }
+    marked.push(DocLinkRow {
+        rel_path: c"".as_ptr(),
+        line: 0,
+        syntax: c"".as_ptr(),
+        raw: c"doc-link layer failed".as_ptr(),
+        reason: c"error".as_ptr(),
+    });
+    let Ok(count) = c_int::try_from(marked.len()) else {
+        return false;
+    };
+    // SAFETY: the rows live until this synchronous call returns.
+    unsafe { replace(run, marked.as_ptr(), count) }
+}
+
+#[repr(C)]
+struct PublishOps {
+    open: unsafe extern "C" fn(*mut StageWrite) -> bool,
+    write: WriteOps,
+    close: NoteOp,
+    cancelled: unsafe extern "C" fn(*mut StageWrite) -> bool,
+    finalize: StoreOp,
+    discard: NoteOp,
+}
+
+/// Fill a private stage and install it. Finalization takes over the stage
+/// file, so only a stage that was not filled is discarded here.
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn cbm_rust_stage_publish(
+    run: *mut StageWrite,
+    ops: &PublishOps,
+    surfaces_in_place: bool,
+    doc_candidates_in_place: bool,
+    full_build: bool,
+    abort_preserve_db: c_int,
+    persist_failed: c_int,
+) -> c_int {
+    // SAFETY: C lends the stage and its matching callbacks for this call.
+    unsafe {
+        if (ops.open)(run) {
+            let written = write_stage(
+                run,
+                &ops.write,
+                surfaces_in_place,
+                doc_candidates_in_place,
+                full_build,
+            );
+            (ops.close)(run);
+            if written {
+                return (ops.finalize)(run);
+            }
+        }
+        (ops.discard)(run);
+        if (ops.cancelled)(run) {
+            abort_preserve_db
+        } else {
+            persist_failed
+        }
     }
 }
 
@@ -292,7 +452,7 @@ mod tests {
             };
             // SAFETY: the driver and mocks borrow the live trace exclusively.
             assert!(unsafe {
-                cbm_rust_stage_write(
+                write_stage(
                     (&raw mut trace).cast(),
                     &WRITE_OPS,
                     surfaces_in_place,
@@ -332,7 +492,7 @@ mod tests {
             };
             // SAFETY: the driver and mocks borrow the live trace exclusively.
             assert!(!unsafe {
-                cbm_rust_stage_write(
+                write_stage(
                     (&raw mut trace).cast(),
                     &WRITE_OPS,
                     false,
@@ -357,7 +517,7 @@ mod tests {
             };
             // SAFETY: the driver and mocks borrow the live trace exclusively.
             assert!(!unsafe {
-                cbm_rust_stage_write(
+                write_stage(
                     (&raw mut trace).cast(),
                     &WRITE_OPS,
                     false,
@@ -380,7 +540,7 @@ mod tests {
             };
             // SAFETY: the driver and mocks borrow the live trace exclusively.
             assert!(!unsafe {
-                cbm_rust_stage_write(
+                write_stage(
                     (&raw mut trace).cast(),
                     &WRITE_OPS,
                     true,
