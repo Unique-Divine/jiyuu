@@ -733,7 +733,7 @@ jobs:
         run: uv sync --frozen --group dev
         if: needs.changes.outputs.telegram == 'true'
       - name: Test
-        run: uv run --frozen pytest -q
+        run: uv run --frozen pytest -q -n auto --dist worksteal
         if: needs.changes.outputs.telegram == 'true'
       - name: Check formatting
         run: uv run --frozen black --check main.py sanitize.py session_string_generator.py telegram_mcp tests

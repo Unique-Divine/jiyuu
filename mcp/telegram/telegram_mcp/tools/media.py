@@ -14,14 +14,13 @@ _GIF_SEARCH_AGAIN = (
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Send File", openWorldHint=True, destructiveHint=True))
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def send_file(
     chat_id: Union[int, str],
     file_path: Union[str, List[str]],
     caption: str | None = None,
     ctx: Optional[Context] = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Send a file to a chat.
@@ -63,7 +62,7 @@ async def _send_album(
     file_paths: List[str],
     caption: str | None = None,
     ctx: Optional[Context] = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     if not 2 <= len(file_paths) <= 10:
         return "Albums must contain between 2 and 10 files."
@@ -88,14 +87,13 @@ async def _send_album(
 @mcp.tool(
     annotations=ToolAnnotations(title="Send Album", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def send_album(
     chat_id: Union[int, str],
     file_paths: List[str],
     caption: str | None = None,
     ctx: Optional[Context] = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Send multiple photos/videos as one Telegram media group (album).
@@ -124,14 +122,13 @@ async def send_album(
 @mcp.tool(
     annotations=ToolAnnotations(title="Download Media", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def download_media(
     chat_id: Union[int, str],
     message_id: int,
     file_path: Optional[str] = None,
     ctx: Optional[Context] = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Download media from a message in a chat.
@@ -192,13 +189,12 @@ async def download_media(
 @mcp.tool(
     annotations=ToolAnnotations(title="Send Voice", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def send_voice(
     chat_id: Union[int, str],
     file_path: str,
     ctx: Optional[Context] = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Send a voice message to a chat. File must be an OGG/OPUS voice note.
@@ -238,9 +234,8 @@ async def send_voice(
 @mcp.tool(
     annotations=ToolAnnotations(title="Upload File", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 async def upload_file(
-    file_path: str, ctx: Optional[Context] = None, account: str | None = None
+    file_path: str, ctx: Optional[Context] = None, account: Account = None
 ) -> str:
     """
     Upload a local file to Telegram and return upload metadata.
@@ -276,10 +271,9 @@ async def upload_file(
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Media Info", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def get_media_info(
-    chat_id: Union[int, str], message_id: int, account: str | None = None
+    chat_id: Union[int, str], message_id: int, account: Account = None
 ) -> str:
     """
     Get info about media in a message.
@@ -304,8 +298,7 @@ async def get_media_info(
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Sticker Sets", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def get_sticker_sets(account: str | None = None) -> str:
+async def get_sticker_sets(account: Account = None) -> str:
     """
     Get all sticker sets.
 
@@ -323,13 +316,12 @@ async def get_sticker_sets(account: str | None = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Send Sticker", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def send_sticker(
     chat_id: Union[int, str],
     file_path: str,
     ctx: Optional[Context] = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Send a sticker to a chat. File must be a valid .webp sticker file.
@@ -358,8 +350,7 @@ async def send_sticker(
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Gif Search", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def get_gif_search(query: str, limit: int = 10, account: str | None = None) -> str:
+async def get_gif_search(query: str, limit: int = 10, account: Account = None) -> str:
     """
     Search for GIFs by query. Returns a list of Telegram document IDs (not file paths).
 
@@ -384,9 +375,8 @@ async def get_gif_search(query: str, limit: int = 10, account: str | None = None
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Send Gif", openWorldHint=True, destructiveHint=True))
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def send_gif(chat_id: Union[int, str], gif_id: int, account: str | None = None) -> str:
+async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = None) -> str:
     """
     Send a GIF document ID from a recent get_gif_search on this account.
 
