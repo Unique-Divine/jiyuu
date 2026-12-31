@@ -112,6 +112,8 @@ impl NameContext {
             match kind {
                 Kind::Class => {
                     !cbm_registry_lookup_type(self.registry, qn).is_null()
+                        || (!self.nested_types.is_null()
+                            && !cbm_ht_get(self.nested_types, qn).is_null())
                 }
                 Kind::Function => {
                     !cbm_registry_lookup_func(self.registry, qn).is_null()
@@ -455,6 +457,20 @@ pub(crate) unsafe fn imports_other(
         }
         false
     }
+}
+
+/// Whether the project has a class of this full name. A nested class of this file
+/// counts before it is registered, because a property above it can make one.
+///
+/// # Safety
+///
+/// The context is live, and the name is a C string.
+pub(crate) unsafe fn is_class(
+    ctx: *mut KotlinContext,
+    qn: *const c_char,
+) -> bool {
+    // SAFETY: The caller lends the context and the name.
+    unsafe { cbm_kotlin_name_context(ctx).is_registered(qn, Kind::Class) }
 }
 
 /// Look for `name` as a nested class, in the class at the place of use first and

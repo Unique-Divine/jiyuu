@@ -587,6 +587,20 @@ TEST(ktlsp_nested_class_names) {
     ASSERT_TRUE(ktlsp_call_reaches(nested, "fun built", "Out.Dog()", "test.Main.Out.Dog"));
     ASSERT_TRUE(
         ktlsp_call_reaches(nested, "fun direct", "Out.Dog().speak()", "test.Main.Out.Dog.speak"));
+    /* A property without a written type is read before the class is registered. */
+    static const char *const made[] = {"Dog(1)", "Out.Dog(1)", "Dog<Int>(1)"};
+    for (size_t i = 0; i < sizeof(made) / sizeof(made[0]); i++) {
+        for (int before = 0; before < 2; before++) {
+            char source[512];
+            const char *dog = "    class Dog<T>(val n: T) { fun speak() {} }\n";
+            snprintf(source, sizeof(source),
+                     "class Out {\n%s    private val d = %s\n    fun go() { d.speak() }\n%s}\n"
+                     "class Cat { fun speak() {} }\n",
+                     before ? dog : "", made[i], before ? "" : dog);
+            ASSERT_TRUE(
+                ktlsp_call_reaches(source, "fun go", "d.speak()", "test.Main.Out.Dog.speak"));
+        }
+    }
     const char *imported = "package app\n"
                            "import other.Pet\n"
                            "class Pet { fun speak() {} }\n"
