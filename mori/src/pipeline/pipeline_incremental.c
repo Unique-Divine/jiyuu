@@ -6560,13 +6560,14 @@ static bool closure_execute_patch(closure_run_t *run) {
     return mori_closure_patch(run, &ops);
 }
 
-/* No file changed, so the clone keeps its graph and every stored row. */
+/* No file changed, so the clone keeps its graph and every stored row. Only the
+ * document candidates go if this run does not want them. */
 static bool closure_execute_refresh_git(closure_run_t *run) {
     run->doc_rows = run->plan->doc_rows;
     run->doc_row_count = run->plan->doc_row_count;
     run->plan->doc_rows = NULL;
     run->plan->doc_row_count = 0;
-    run->doc_candidates_merged = true;
+    run->doc_candidates_merged = cbm_pipeline_doc_candidates_enabled(run->pipeline);
     return closure_patch_git(run) == 0;
 }
 

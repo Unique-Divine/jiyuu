@@ -41797,6 +41797,7 @@ typedef struct {
     cbm_pipeline_test_hook_fn early;
     /* The patch steps of the last run, as in closure_patch_result. */
     char steps[32];
+    bool no_candidates; /* index without document candidates */
 } commit_fixture_t;
 
 static int commit_git(const commit_fixture_t *f, const char *args) {
@@ -41828,6 +41829,9 @@ static int commit_index(commit_fixture_t *f, const char *db, cbm_incremental_rou
     cbm_pipeline_t *p = cbm_pipeline_new(f->repo, db, CBM_MODE_FULL);
     if (!p) {
         return -1;
+    }
+    if (f->no_candidates) {
+        cbm_pipeline_set_doc_candidates_enabled(p, false);
     }
     cbm_pipeline_incremental_test_before_final_manifest_once(f->during, f);
     cbm_pipeline_incremental_test_patch_once(commit_patch_step, f);
@@ -41917,6 +41921,7 @@ static int commit_fixture_setup(commit_fixture_t *f) {
     }
     f->during = NULL;
     f->early = NULL;
+    f->no_candidates = false;
     snprintf(f->root, sizeof(f->root), "%s", created);
     snprintf(f->repo, sizeof(f->repo), "%s/repo", f->root);
     snprintf(f->db, sizeof(f->db), "%s/updated.db", f->root);
@@ -41969,6 +41974,15 @@ TEST(pipeline_commit_without_file_change_repairs) {
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_NOOP);
     }
+    /* A run that does not want the document candidates removes them. */
+    static const char candidates[] = "SELECT COUNT(*) FROM doc_link_candidates";
+    ASSERT_GT(k8s_inc_count(f.db, candidates), 0);
+    f.no_candidates = true;
+    ASSERT_EQ(commit_git(&f, "commit --allow-empty -m without"), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    ASSERT_STR_EQ(f.steps, "G");
+    ASSERT_EQ(k8s_inc_count(f.db, candidates), 0);
+    ASSERT_EQ(commit_graph_differences(&f), 0);
     th_rmtree(f.root);
     PASS();
 }
