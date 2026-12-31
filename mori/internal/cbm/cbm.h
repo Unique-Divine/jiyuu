@@ -716,6 +716,7 @@ typedef struct {
      * does not need a later leaf-name guess, and the relation exists even for
      * an empty `impl Trait for Type {}` block. */
     const char *struct_qn;
+    const char *module; // inline modules around the impl, as `outer::inner`, or ""
 } CBMImplTrait;
 
 typedef enum {

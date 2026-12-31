@@ -16186,6 +16186,127 @@ TEST(pipeline_file_structure_matches_c) {
     PASS();
 }
 
+TEST(pipeline_infra_routes_match_c) {
+    static const char *const files[] = {"push.yaml",
+                                        "a/b.yml",
+                                        "main.tf",
+                                        "x.hcl",
+                                        "app.toml",
+                                        "x.yaml.tpl",
+                                        "main.go",
+                                        ".github/w/ci.yml",
+                                        "a/.gitlab/x.yml",
+                                        ".circleci/c.yml",
+                                        ".travis.yml",
+                                        "sub/codecov.yml",
+                                        "my.travis.yml",
+                                        "prod.tfvars",
+                                        "a.tfvars.json",
+                                        ".env",
+                                        "deploy/prod.env",
+                                        ".env.yaml",
+                                        ".env.d/x.yaml",
+                                        "env.yaml",
+                                        ".golangci.yaml",
+                                        "appveyor.yml",
+                                        "a.yaml/run.txt",
+                                        ".gitlab-ci.yml",
+                                        ".golangci.yml",
+                                        ".pre-commit-config.yaml",
+                                        ".pre-commit-hooks.yaml",
+                                        "azure-pipelines.yml",
+                                        "bitbucket-pipelines.yml",
+                                        ".readthedocs.yaml",
+                                        ".readthedocs.yml",
+                                        ".codecov.yml",
+                                        ".goreleaser.yaml",
+                                        ".goreleaser.yml",
+                                        "gone/missing.yaml"};
+    static const char *const texts[] = {"push_endpoint: https://shop.example/pay\n",
+                                        "PostURL = \"https://shop.example\"\n",
+                                        "url: https://shop.example/webhook-docs\n",
+                                        "url: https://shop.example\n",
+                                        "call-back: shop.example\n",
+                                        "Call_Back: x\nurl: :://x\n",
+                                        "wewebhook ::/ :/ \n",
+                                        "",
+                                        "pushend https://"};
+    static const char *const urls[] = {"https://shop.example/pay",
+                                       "https://me:pw@shop.example/pay?t=1#x",
+                                       "https://a@b@shop.example#x@y",
+                                       "https://shop.example?to=a@b",
+                                       "https://shop.example/a@b?c#d",
+                                       "shop.example/pay",
+                                       "://",
+                                       "",
+                                       "a://b://c/d",
+                                       "a://u@b://c/d",
+                                       "curl https://shop.example || exit 1",
+                                       "https://shop.example/AKIAIOSFODNN7EXAMPLE",
+                                       "http://h\xc3\xa9.example/\xff"};
+    static const char *const keys[] = {NULL,
+                                       "",
+                                       ".",
+                                       "webhook",
+                                       "spec.push_endpoint",
+                                       "a.Callback-URL",
+                                       "a.webhook_url",
+                                       "webhook.url",
+                                       "url",
+                                       "data.webhook",
+                                       "data",
+                                       "dataset.webhook",
+                                       "stringData.webhook",
+                                       "binaryData.a.webhook",
+                                       "metadata.data.POST_URL",
+                                       "_web-hook_",
+                                       "webhooks",
+                                       "a.webhook."};
+    enum {
+        FILES = sizeof(files) / sizeof(files[0]),
+        TEXTS = sizeof(texts) / sizeof(texts[0]),
+        URLS = sizeof(urls) / sizeof(urls[0]),
+        KEYS = sizeof(keys) / sizeof(keys[0]),
+    };
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s", th_mktempdir("cbm-infra-routes"));
+    int yes[4] = {0};
+    int no[4] = {0};
+    for (int f = 0; f < FILES; f++) {
+        for (int t = 0; t < TEXTS; t++) {
+            if (strncmp(files[f], "gone/", 5) != 0) {
+                ASSERT_EQ(th_write_file(TH_PATH(repo, files[f]), texts[t]), 0);
+            }
+            /* The rules for a file and for a URL do not depend on each other. */
+            int from = t * URLS * KEYS / TEXTS;
+            int to = (t + 1) * URLS * KEYS / TEXTS;
+            for (int i = f ? to - 1 : from; i < to; i++) {
+                for (size_t size = 8; size <= CBM_SZ_128; size += CBM_SZ_128 - 8) {
+                    char route[2][CBM_SZ_128];
+                    unsigned rules[2];
+                    for (int rust = 0; rust < 2; rust++) {
+                        rules[rust] =
+                            cbm_pipeline_test_infra_rules(rust, repo, files[f], urls[i / KEYS],
+                                                          keys[i % KEYS], route[rust], size);
+                    }
+                    ASSERT_EQ(rules[0], rules[1]);
+                    ASSERT_STR_EQ(route[0], route[1]);
+                    for (int bit = 0; bit < 4; bit++) {
+                        (rules[0] >> bit & 1U ? yes : no)[bit]++;
+                    }
+                }
+            }
+        }
+    }
+    th_rmtree(repo);
+    /* Every rule said yes and no. */
+    for (int bit = 0; bit < 4; bit++) {
+        ASSERT_GT(yes[bit], 0);
+        ASSERT_GT(no[bit], 0);
+    }
+    PASS();
+}
+
 /* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
@@ -16215,25 +16336,47 @@ TEST(pipeline_edge_writers_match_c) {
     static const char *const broken[] = {"", "DROP TABLE edges;",
                                          "UPDATE nodes SET properties = '{\"variants\":[1]}';"};
     static const char *const names[] = {
-        "type.go",    "method.go", "face.go",  "shape.rs", "show.rs",   "impl.rs",
-        "first.c",    "second.c",  "first.h",  "first.md", "routes.py", "handler.py",
-        "source.cpp", "class.cpp", "other.rs", "plain.py", "caller.py"};
+        "type.go",  "method.go", "face.go",   "shape.rs",  "show.rs",    "impl.rs",    "first.c",
+        "second.c", "first.h",   "first.md",  "routes.py", "handler.py", "source.cpp", "class.cpp",
+        "other.rs", "plain.py",  "caller.py", "path.rs",   "name.rs",    "far.rs"};
     enum { FILES = sizeof(names) / sizeof(names[0]) };
     cbm_file_info_t files[FILES] = {0};
     for (int i = 0; i < FILES; i++) {
         files[i].rel_path = (char *)names[i];
     }
     cbm_lsp_surface_row_t surfaces[] = {
-        {.rel_path = "impl.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "impl.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}],"
+                      "\"dl\":\"rs1\\nU\\t0\\t-\\tb\\tS\\tcrate::shape::S\\n"
+                      "I\\t0\\t0\\t0\\tS\\tShow\\n\"}"},
         {.rel_path = "other.rs", .defs_json = "{\"lsp\":[{\"t\":\"shop.S\"}]}"},
-        {.rel_path = "gone.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "gone.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}],"
+                      "\"dl\":\"rs1\\nU\\t0\\t-\\tb\\tS\\tcrate::shape::S\\n"
+                      "I\\t0\\t0\\t0\\tS\\tShow\\n\"}"},
         {.rel_path = "plain.py", .defs_json = NULL},
+        /* These name S by its path and by another name, and `far.rs` another S. */
+        {.rel_path = "lib.rs", .defs_json = "{\"lsp\":[],\"dl\":\"rs1\\n\"}"},
+        {.rel_path = "shape.rs",
+         .defs_json = "{\"lsp\":[],\"dl\":\"rs1\\nT\\t0\\t0\\t0\\tp\\tS\\tS\\tS=\\t-\\n\"}"},
+        {.rel_path = "path.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.path.crate::shape::S\"}],"
+                      "\"dl\":\"rs1\\nI\\t0\\t0\\t0\\tcrate::shape::S\\tShow\\n\"}"},
+        {.rel_path = "name.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.name.Form\"}],"
+                      "\"dl\":\"rs1\\nU\\t0\\t-\\tb\\tForm\\tcrate::shape::S\\n"
+                      "I\\t0\\t0\\t0\\tForm\\tShow\\n\"}"},
+        {.rel_path = "far.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.far.dep::S\"}],"
+                      "\"dl\":\"rs1\\nI\\t0\\t0\\t0\\tdep::S\\tShow\\n\"}"},
     };
     enum { SURFACES = sizeof(surfaces) / sizeof(surfaces[0]) };
     static const char *const dependents[] = {NULL, "shape.rs", "gone.py"};
     int found = 0;
     int refused = 0;
     int implementors = 0;
+    int by_path = 0;
+    int by_name = 0;
     for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
         cbm_store_t *store = cbm_store_open_memory();
         ASSERT_NOT_NULL(store);
@@ -16254,6 +16397,9 @@ TEST(pipeline_edge_writers_match_c) {
                 refused += reason[0] != NULL;
                 found += !dependents[d] && out[0][0];
                 implementors += strstr(out[0], "impl.rs\n") != NULL;
+                by_path += strstr(out[0], "path.rs\n") != NULL;
+                by_name += strstr(out[0], "name.rs\n") != NULL;
+                ASSERT_TRUE(strstr(out[0], "far.rs\n") == NULL);
             }
         }
         cbm_store_close(store);
@@ -16261,6 +16407,8 @@ TEST(pipeline_edge_writers_match_c) {
     /* Each kind of writer came up: types, impls, variants, routes and names. */
     ASSERT_GT(found, 8);
     ASSERT_GT(implementors, 0);
+    ASSERT_GT(by_path, 0);
+    ASSERT_GT(by_name, 0);
     ASSERT_GT(refused, 0);
     PASS();
 }
@@ -34525,7 +34673,7 @@ TEST(pipeline_kotlin_function_imports) {
  * the resolver gives no answer. An extension counts only with a receiver around the call. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_several_functions_fit) {
-    enum { FILES = 28, PADDING = 60 };
+    enum { FILES = 32, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
         "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
@@ -34533,7 +34681,8 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt", "app/plug/Host.kt",
         "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt",
         "app/one/Types.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt",
-        "app/one/Own.kt",     "app/use/OneByName.kt",  "app/tp/Slots.kt",     "app/use/Slots.kt"};
+        "app/one/Own.kt",     "app/use/OneByName.kt",  "app/tp/Slots.kt",     "app/use/Slots.kt",
+        "app/tq/Query.kt",    "app/use/Closer.kt",     "app/tq/Sock.kt",      "app/tq/SockJvm.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
         "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
@@ -34601,7 +34750,17 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "class Home : Page() {\n    fun insideBound() { append(1) }\n}\n"
         "class Shed {\n    fun shortClass() { setLength(1) }\n"
         "    fun Home.inExtension() { append(1) }\n}\n"
-        "fun <K : Any> wraps(id: K, from: Slot<K>) { Wrap(id, from) }\n"};
+        "fun <K : Any> wraps(id: K, from: Slot<K>) { Wrap(id, from) }\n",
+        "package app.tq\nopen class Query\nfun Query.append(n: Int) {}\n"
+        "class Later<T>(val f: () -> T) {\n    constructor(v: T) : this({ v })\n}\n",
+        "package app.use\nimport app.tp.*\nimport app.tq.*\n"
+        "class Mine : Query() {\n    fun closer() { append(1) }\n"
+        "    fun closerInLambda() { unknown { append(1) } }\n}\n"
+        "fun <K> undecided(k: K) { Later(k) }\nfun platform() { Sock(\"host\", 1) }\n",
+        "package app.tq\nexpect class Sock(host: String, port: Int)\n",
+        "package app.tq\nclass Raw\n"
+        "actual class Sock internal constructor(val raw: Raw) {\n"
+        "    actual constructor(host: String, port: Int) : this(Raw())\n}\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -34638,7 +34797,11 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".insideBound", ".Slots.append", 1},
                  {".inExtension", ".Slots.append", 1},
                  {".wraps", ".Slots.Wrap.Wrap", 1},
-                 {".shortClass", ".Slots.setLength", 0}};
+                 {".shortClass", ".Slots.setLength", 0},
+                 {".closer", ".Query.append", 1},
+                 {".closer", ".Slots.append", 0},
+                 {".closerInLambda", ".Query.append", 0},
+                 {".platform", ".SockJvm.Sock.Sock", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -34668,6 +34831,9 @@ TEST(pipeline_kotlin_several_functions_fit) {
         /* `K` is no Slot, so only the second constructor takes it first. */
         ASSERT_TRUE(
             cross_file_call_has_strategy(s, project, "wraps", "Wrap", "\"confidence\":0.95"));
+        /* `() -> T` is as unknown as `T`, so both constructors take it. */
+        ASSERT_TRUE(
+            cross_file_call_has_strategy(s, project, "undecided", "Later", "\"confidence\":0.65"));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
@@ -34785,6 +34951,453 @@ TEST(pipeline_kotlin_constructor_calls) {
         cbm_pipeline_free(p);
         teardown_lang_repo();
     }
+    PASS();
+}
+
+/* If no method takes the arguments of a call, the lookup by name must not bring one back.
+ * The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_rejected_target_stays_out) {
+    enum { FILES = 7, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Json.kt",     "app/Use.kt",  "app/Own.kt",
+                                          "app/Calls.kt",    "app/Pipe.kt", "app/Flow.kt",
+                                          "app/js/FlowJs.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "class Json {\n"
+        "    fun decode(text: String): Any = text\n"
+        "    fun three(): Any = this.decode(\"a\", 1, 2)\n"
+        "    fun bare(): Any = decode(\"a\", 1, 2)\n"
+        "    fun right(): Any = this.decode(\"a\")\n"
+        "}\n"
+        "object Store {\n"
+        "    fun put(text: String): Any = text\n"
+        "}\n"
+        "fun near(): Any = Store.put(\"a\", 1)\n"
+        "fun nearRight(): Any = Store.put(\"a\")\n",
+        "package app\n"
+        "fun many(json: Json): Any = json.decode(\"a\", 1, 2)\n"
+        "fun made(): Any = Json().decode(\"a\", 1, 2)\n"
+        "fun far(): Any = Store.put(\"a\", 1)\n"
+        "fun one(json: Json): Any = json.decode(\"a\")\n"
+        "fun madeOne(): Any = Json().decode(\"a\")\n"
+        "fun farRight(): Any = Store.put(\"a\")\n",
+        "package app\n"
+        "fun own(a: Int, b: Int = 0): Int = a\n"
+        "fun all(vararg n: Int): Int = 1\n"
+        "fun block(a: Int, then: () -> Unit): Int = a\n"
+        "fun sameFile(): Int = own(1, 2, 3)\n"
+        "fun sameFileRight(): Int = own(1, 2)\n",
+        "package app\n"
+        "fun tooMany(): Int = own(1, 2, 3)\n"
+        "fun tooFew(): Int = own()\n"
+        "fun inApply(): Any = outside.Buffer().apply { own(1, 2, 3) }\n"
+        "fun withDefault(): Int = own(1)\n"
+        "fun variable(): Int = all(1, 2, 3)\n"
+        "fun trailing(): Int = block(1) { }\n",
+        "package app\n"
+        "class Bytes\n"
+        "class Raw\n"
+        "class Buffer {\n"
+        "    fun write(b: Bytes): Buffer = this\n"
+        "    fun write(r: Raw): Int = 1\n"
+        "}\n"
+        "class Pipe {\n"
+        "    fun push(source: Buffer): Any = source\n"
+        "}\n"
+        "fun overload(p: Pipe, b: Bytes): Any {\n"
+        "    val source = Buffer().write(b)\n"
+        "    return p.push(source)\n"
+        "}\n"
+        "open class In\n"
+        "open class Out\n"
+        "class Coder {\n"
+        "    fun code(i: In, n: Any): Raw = Raw()\n"
+        "    fun code(o: Out, n: Any): Buffer = Buffer()\n"
+        "    fun code(i: Raw, n: Any): Raw = Raw()\n"
+        "}\n"
+        "fun overloadOpen(c: Coder, p: Pipe, o: Out): Any {\n"
+        "    val source = c.code(o, outside)\n"
+        "    return source.write(Bytes())\n"
+        "}\n"
+        "fun overloadUnknown(p: Pipe): Any {\n"
+        "    val source = Buffer().write(outside.bytes())\n"
+        "    return p.push(source)\n"
+        "}\n",
+        "package app\n"
+        "import app.js.*\n"
+        "interface Dec\n"
+        "private fun stream(d: Raw, b: Bytes): Int = 1\n"
+        "class JsDec(val d: Raw) : Dec {\n"
+        "    fun stream(b: Bytes): Int = stream(d, b)\n"
+        "}\n"
+        "class Keep : Dec {\n"
+        "    fun stream(): Int = 0\n"
+        "    fun extends(b: Buffer): Int = stream(b, true)\n"
+        "}\n",
+        "package app.js\n"
+        "import app.*\n"
+        "fun Dec.stream(b: Buffer, more: Boolean): Int = 2\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {{".Json.three", ".Json.decode", 0},
+                 {".Json.bare", ".Json.decode", 0},
+                 {".near", ".Store.put", 0},
+                 {".many", ".Json.decode", 0},
+                 {".made", ".Json.decode", 0},
+                 {".far", ".Store.put", 0},
+                 {".Json.right", ".Json.decode", 1},
+                 {".nearRight", ".Store.put", 1},
+                 {".one", ".Json.decode", 1},
+                 {".madeOne", ".Json.decode", 1},
+                 {".farRight", ".Store.put", 1},
+                 {".sameFile", ".Own.own", 0},
+                 {".sameFileRight", ".Own.own", 1},
+                 {".tooMany", ".Own.own", 0},
+                 {".tooFew", ".Own.own", 0},
+                 {".inApply", ".Own.own", 0},
+                 {".withDefault", ".Own.own", 1},
+                 {".variable", ".Own.all", 1},
+                 {".trailing", ".Own.block", 1},
+                 {".overload", ".Pipe.push", 1},
+                 {".overloadUnknown", ".Pipe.push", 1},
+                 {".overloadOpen", ".Buffer.write", 1},
+                 {".JsDec.stream", ".FlowJs.stream", 0},
+                 {".Keep.extends", ".FlowJs.stream", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int typed = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            int any = count_calls_with(s, project, calls[i].caller, calls[i].callee, NULL);
+            if (typed != calls[i].edges || any != calls[i].edges) {
+                printf("  %s with %d files: %d edges, %d typed, expected %d\n", calls[i].caller,
+                       counts[c], any, typed, calls[i].edges);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* The type of a name that Mori works out can be wrong, so it must not rule out a function.
+ * A type that the source writes can. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
+    static const struct {
+        const char *local, *parameter;
+        int edges;
+    } values[] = {
+        {"val x = n == 1", "Boolean", 1},
+        {"val x = n != 1", "Boolean", 1},
+        {"val x = s === t", "Boolean", 1},
+        {"val x = n < 1", "Boolean", 1},
+        {"val x = n >= 1", "Boolean", 1},
+        {"val x = s == t", "Boolean", 1},
+        {"val x = f && f", "Boolean", 1},
+        {"val x = n == 1 && f", "Boolean", 1},
+        {"val x = !f", "Boolean", 1},
+        {"val x = n in 1..2", "Boolean", 1},
+        {"val x = q is String", "Boolean", 1},
+        {"val x = n + 1", "Int", 1},
+        {"val x = n + 1L", "Long", 1},
+        {"val x = l + 1", "Long", 1},
+        {"val x = n * 1.5", "Double", 1},
+        {"val x = s + 1", "String", 1},
+        {"val x = c + 1", "Char", 1},
+        {"val x = c - c", "Int", 1},
+        {"val x = -n", "Int", 1},
+        {"val x = o ?: 1", "Int", 1},
+        {"val x = p ?: s", "String", 1},
+        {"val x = if (f) n else 1", "Int", 1},
+        {"val x = q as String", "String", 1},
+        {"val x = q as? String", "String?", 1},
+        {"val x = n.toLong()", "Long", 1},
+        {"val x = s.length", "Int", 1},
+        {"val x = s.isEmpty()", "Boolean", 1},
+        {"val x = s[0]", "Char", 1},
+        {"val x = 1..n", "IntRange", 1},
+        {"val x = n shl 2", "Int", 1},
+        {"val x = n.compareTo(1)", "Int", 1},
+        {"val x = \"a$n\"", "String", 1},
+        {"val x = o!!", "Int", 1},
+        {"val x = when (n) { 1 -> s else -> t }", "String", 1},
+        {"val x = try { s.toInt() } catch (e: Exception) { 0 }", "Int", 1},
+        {"val x = 1", "Long", 1},
+        {"val x = v", "IntArray", 1},
+        {"val x = m.sum()", "Long", 1},
+        {"val x = m.sumOf { it }", "Long", 1},
+        {"val x = maxOf(l, l)", "Long", 1},
+        {"val x = (n == 1)", "Boolean", 1},
+        {"val x: Boolean = n == 1", "Boolean", 1},
+        {"var x = 0L", "Long", 1},
+        {"val x: Int = n", "String", 0},
+        {"val x = \"a\"", "Int", 0},
+        {"val x: Long = l", "Boolean", 0},
+    };
+    enum { VALUES = sizeof(values) / sizeof(values[0]), FILES = 8, PADDING = 60 };
+    static char uses[VALUES * 512];
+    size_t used = (size_t)snprintf(uses, sizeof(uses), "package use\nimport app.*\n");
+    for (int i = 0; i < VALUES; i++) {
+        used += (size_t)snprintf(uses + used, sizeof(uses) - used,
+                                 "class U%d {\n"
+                                 "    fun run(n: Int, l: Long, s: String, t: String, f: Boolean, "
+                                 "q: Any, c: Char, o: Int?,\n"
+                                 "        p: String?, m: List<Long>, vararg v: Int) = go {\n"
+                                 "        %s\n"
+                                 "        take%d(x)\n"
+                                 "    }\n"
+                                 "    private fun Scope.take%d(a: %s) {}\n"
+                                 "}\n",
+                                 i, values[i].local, i, i, values[i].parameter);
+        ASSERT_LT(used, sizeof(uses));
+    }
+    const char *files[FILES + PADDING] = {"app/Go.kt",       "use/Values.kt", "app/Sink.kt",
+                                          "app/P.java",      "jvm/Text.kt",   "use/Calls.kt",
+                                          "core/SpecRef.kt", "run/Make.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "interface Scope\n"
+        "fun go(block: Scope.() -> Unit) {}\n",
+        uses,
+        "package app\n"
+        "class Foo { fun wag() {} }\n"
+        "class Lis\n"
+        "expect class Text\n"
+        "class Sink {\n"
+        "    fun a(vararg k: String, n: Int = 0) {}\n"
+        "    fun b(n: Int, vararg k: String, on: Boolean = false) {}\n"
+        "    fun c(vararg k: String, l: Lis) {}\n"
+        "    fun e(vararg k: Int, name: String) {}\n"
+        "    fun text(k: Text) {}\n"
+        "    fun own() { a(\"x\", \"y\") }\n"
+        "}\n"
+        "open class Base { fun put(k: String) {} }\n"
+        "class Kid : Base() { fun put(k: Foo) {} }\n"
+        "class JavaKid : P() { fun put(k: Foo) {} }\n",
+        "package app;\n"
+        "public class P { public void put(String k) {} }\n",
+        "package app\n"
+        "actual typealias Text = String\n",
+        "package use\n"
+        "import app.*\n"
+        "fun two(s: Sink) { s.a(\"x\", \"y\") }\n"
+        "fun named(s: Sink) { s.a(\"x\", \"y\", n = 1) }\n"
+        "fun middle(s: Sink) { s.b(1, \"x\", \"y\") }\n"
+        "fun typed(s: Sink, k: Lis) { s.c(\"x\", \"y\", l = k) }\n"
+        "fun numbers(s: Sink) { s.e(1, 2, name = \"z\") }\n"
+        "fun wrong(s: Sink) { s.e(\"a\", name = \"z\") }\n"
+        "fun expected(s: Sink) { s.text(\"a\") }\n"
+        "fun parent(k: Kid) { k.put(\"a\") }\n"
+        "fun javaParent(k: JavaKid) { k.put(\"a\") }\n"
+        /* `it` needs the type of one value of a vararg. The case `take(v)` with `vararg v: Int`
+         * above needs that the same type rules nothing out. Keep both. */
+        "fun each(vararg kids: Foo) { kids.forEach { it.wag() } }\n",
+        "package core\n"
+        "sealed interface SpecRef\n"
+        "open class Spec\n"
+        "class Nested\n"
+        "class Case { val desc: Desc = TODO() }\n"
+        "class Desc { fun isPrefixOf(d: Desc): Boolean = true }\n"
+        "class Other { fun isPrefixOf(d: Other): Boolean = true }\n",
+        "package run\n"
+        "import core.*\n"
+        "class Maker {\n"
+        "    fun make(spec: Spec, ref: SpecRef): Desc = TODO()\n"
+        "    fun make(nested: Nested, parent: Case): Case = TODO()\n"
+        "}\n"
+        "class Run {\n"
+        "    private val m = Maker()\n"
+        "    fun find(c: Case, ref: SpecRef) {\n"
+        "        val spec = unknown(ref).get()\n"
+        "        m.make(spec, ref).isPrefixOf(c.desc)\n"
+        "    }\n"
+        "}\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {{".two", ".Sink.a", 1},       {".named", ".Sink.a", 1},
+                 {".middle", ".Sink.b", 1},    {".typed", ".Sink.c", 1},
+                 {".numbers", ".Sink.e", 1},   {".wrong", ".Sink.e", 0},
+                 {".Sink.own", ".Sink.a", 1},  {".expected", ".Sink.text", 1},
+                 {".parent", ".Base.put", 1},  {".parent", ".Kid.put", 0},
+                 {".javaParent", ".P.put", 1}, {".Run.find", ".Desc.isPrefixOf", 1},
+                 {".each", ".Foo.wag", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (int i = 0; i < VALUES; i++) {
+            char caller[32];
+            char callee[32];
+            snprintf(caller, sizeof(caller), ".U%d.run", i);
+            snprintf(callee, sizeof(callee), ".take%d", i);
+            int found = count_lsp_calls(s, project, caller, callee);
+            if (found != values[i].edges) {
+                printf("  %s for %s with %d files: %d edges, expected %d\n", values[i].local,
+                       values[i].parameter, counts[c], found, values[i].edges);
+                wrong++;
+            }
+        }
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].edges) {
+                printf("  %s to %s with %d files: %d edges, expected %d\n", calls[i].caller,
+                       calls[i].callee, counts[c], found, calls[i].edges);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A member and an extension take two arguments each. The extension is the target only if the
+ * type of an argument rules the member out for certain: a type alias or a type parameter does not.
+ */
+TEST(pipeline_kotlin_argument_types_choose_extension) {
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Json.kt",   "app/Ext.kt",    "use/Use.kt",
+                                          "app/Store.kt",  "use/Blocks.kt", "a/OfBase.kt",
+                                          "b/OfKid.kt",    "use/Near.kt",   "app/Clash.kt",
+                                          "app/Till.java", "use/Clash.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "interface Loader\n"
+        "class Mode\n"
+        "typealias Text = String\n"
+        "interface Format {\n"
+        "    fun decode(loader: Loader, text: String): Any\n"
+        "}\n"
+        "class Json : Format {\n"
+        "    override fun decode(loader: Loader, text: String): Any = text\n"
+        "    fun only(loader: Loader, mode: Mode): Any = mode\n"
+        "    fun alias(text: Text, mode: Mode): Any = text\n"
+        "    fun <Element> generic(item: Element, mode: Mode): Any = mode\n"
+        "}\n",
+        "package app\n"
+        "fun Format.decode(text: String, mode: Mode): Any = text\n"
+        "fun Json.alias(text: String, mode: Mode): Any = text\n"
+        "fun Json.generic(text: String, mode: Mode): Any = text\n",
+        "package use\n"
+        "import app.*\n"
+        "fun byType(json: Json, mode: Mode): Any = json.decode(\"a\", mode)\n"
+        "fun byMember(json: Json, loader: Loader): Any = json.decode(loader, \"a\")\n"
+        "fun byAlias(json: Json, mode: Mode): Any = json.alias(\"a\", mode)\n"
+        "fun byGeneric(json: Json, mode: Mode): Any = json.generic(\"a\", mode)\n"
+        "fun byNone(json: Json, mode: Mode): Any = json.only(\"a\", mode)\n"
+        "fun byOnly(json: Json, loader: Loader, mode: Mode): Any = json.only(loader, mode)\n",
+        "package app\n"
+        "open class Item\nclass ItemArray : Item()\nopen class Base\nclass Kid : Base()\n"
+        "class Store {\n    fun put(text: String) {}\n    fun add(c: Char) {}\n"
+        "    fun keep(item: Item) {}\n}\n",
+        "package use\nimport app.*\n"
+        "fun eachArray(s: Store, all: Array<String>) { all.forEach { s.put(it) } }\n"
+        "fun eachChar(s: Store, text: String) { text.forEach { s.add(it) } }\n"
+        "fun nestedBlock(s: Store, text: String) { text.let { unknown { s.add(it) } } }\n"
+        "fun ownArray(s: Store, all: ItemArray) { s.keep(all) }\n"
+        "fun letText(s: Store, text: String) { text.let { s.add(it) } }\n"
+        "fun letRight(s: Store, text: String) { text.let { s.put(it) } }\n",
+        "package a\nimport app.*\nfun Base.show() {}\n",
+        "package b\nimport app.*\nfun Kid.show() {}\n",
+        "package use\nimport app.*\nimport a.*\nimport b.*\n"
+        "fun nearest(kid: Kid) { kid.show() }\nfun parent(base: Base) { base.show() }\n",
+        /* `Element` is a type parameter of Json.generic above, and `Key` one of Shelf. */
+        "package app\nclass Element\nclass Key\n"
+        "class Shelf<Key> {\n    fun find(key: Key) {}\n}\n"
+        "class Rack {\n    fun find(key: Key) {}\n}\n",
+        "package app;\npublic class Till {\n    public void pay(String text) {}\n"
+        "    public void sum(long n) {}\n    public void any(Object o) {}\n}\n",
+        "package use\nimport app.*\n"
+        "fun ofClass(shelf: Shelf<String>) { shelf.find(\"a\") }\n"
+        "fun realWrong(rack: Rack) { rack.find(\"a\") }\n"
+        "fun realRight(rack: Rack, key: Key) { rack.find(key) }\n"
+        "fun javaText(till: Till) { till.pay(\"a\") }\n"
+        "fun javaLong(till: Till) { till.sum(1) }\n"
+        "fun javaObject(till: Till) { till.any(\"a\") }\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {{".byType", ".Ext.decode", 1},      {".byType", ".Json.decode", 0},
+                 {".byMember", ".Json.decode", 1},   {".byMember", ".Ext.decode", 0},
+                 {".byAlias", ".Json.alias", 1},     {".byAlias", ".Ext.alias", 0},
+                 {".byGeneric", ".Json.generic", 1}, {".byGeneric", ".Ext.generic", 0},
+                 {".byNone", ".Json.only", 0},       {".byOnly", ".Json.only", 1},
+                 {".eachArray", ".Store.put", 1},    {".eachChar", ".Store.add", 1},
+                 {".nestedBlock", ".Store.add", 1},  {".ownArray", ".Store.keep", 1},
+                 {".letText", ".Store.add", 0},      {".letRight", ".Store.put", 1},
+                 {".nearest", ".OfKid.show", 1},     {".nearest", ".OfBase.show", 0},
+                 {".parent", ".OfBase.show", 1},     {".ofClass", ".Shelf.find", 1},
+                 {".realWrong", ".Rack.find", 0},    {".realRight", ".Rack.find", 1},
+                 {".javaText", ".Till.pay", 1},      {".javaLong", ".Till.sum", 1},
+                 {".javaObject", ".Till.any", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int typed = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            int any = count_calls_with(s, project, calls[i].caller, calls[i].callee, NULL);
+            if (typed != calls[i].edges || any != calls[i].edges) {
+                printf("  %s to %s with %d files: %d edges, %d typed, expected %d\n",
+                       calls[i].caller, calls[i].callee, counts[c], any, typed, calls[i].edges);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
@@ -43963,6 +44576,13 @@ TEST(pipeline_new_files_repair) {
         {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n"
                          "    return pick.chosen()\n"},
         {"rs/src/io.rs", "pub trait Io {\n    fn apply(&self);\n}\n"},
+        /* Two types of one name, and impls that name them by path or another name. */
+        {"rs/src/card_a.rs", "pub struct Card;\n"},
+        {"rs/src/card_b.rs", "pub struct Card;\n"},
+        {"rs/src/card_path.rs", "use crate::card_b;\nuse crate::io::Io;\n\n"
+                                "impl Io for card_b::Card {\n    fn apply(&self) {}\n}\n"},
+        {"rs/src/card_name.rs", "use crate::card_a::Card as First;\nuse crate::io::Io;\n\n"
+                                "impl Io for First {\n    fn apply(&self) {}\n}\n"},
         {"rs/src/fake_test.rs", "use crate::io::Io;\n\nstruct Fake;\n\n"
                                 "impl Io for Fake {\n    fn apply(&self) {}\n}\n\n"
                                 "#[test]\nfn uses_options() {\n    for options in [1, 2] {\n"
@@ -44059,6 +44679,14 @@ TEST(pipeline_new_files_repair) {
          {{"py/pick/a_first.py", "class Beta:\n    def chosen(self):\n        return 3\n"},
           {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n    # More.\n"
                            "    return len(str(pick.chosen()))\n"}},
+         NULL,
+         REPAIR},
+        {"edited type whose impl names it by path",
+         {{"rs/src/card_b.rs", "// Edited.\npub struct Card;\n"}},
+         NULL,
+         REPAIR},
+        {"edited type whose impl has another name for it",
+         {{"rs/src/card_a.rs", "// Edited.\npub struct Card;\n"}},
          NULL,
          REPAIR},
         {"edited users of a shared name and of a trait",
@@ -46234,6 +46862,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_library_lambda_keeps_receiver);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
+    RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
+    RUN_TEST(pipeline_kotlin_guessed_types_rule_out_nothing);
+    RUN_TEST(pipeline_kotlin_argument_types_choose_extension);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);
     RUN_TEST(pipeline_kotlin_constructor_choice);
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
@@ -46468,6 +47099,24 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_cpp_static_factory_unique_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_static_factory_shared_ptr_receiver_issue1153);
     RUN_TEST(pipeline_cpp_unresolvable_receiver_stays_unbound_issue1153);
+    /* Rust and the C code that it replaced. */
+    RUN_TEST(pipeline_delta_rows_match_c);
+    RUN_TEST(pipeline_delta_reads_match_c);
+    RUN_TEST(pipeline_delta_preseed_matches_c);
+    RUN_TEST(pipeline_delta_patch_matches_c);
+    RUN_TEST(pipeline_delta_write_routes_matches_c);
+    RUN_TEST(pipeline_delta_write_related_matches_c);
+    RUN_TEST(pipeline_delta_merge_candidates_matches_c);
+    RUN_TEST(pipeline_delta_write_git_matches_c);
+    RUN_TEST(pipeline_delta_loads_match_c);
+    RUN_TEST(pipeline_emptied_folders_match_c);
+    RUN_TEST(pipeline_related_steps_match_c);
+    RUN_TEST(pipeline_repair_refusals_match_c);
+    RUN_TEST(pipeline_changed_names_match_c);
+    RUN_TEST(pipeline_edge_writers_match_c);
+    RUN_TEST(pipeline_path_names_match_c);
+    RUN_TEST(pipeline_file_structure_matches_c);
+    RUN_TEST(pipeline_infra_routes_match_c);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the
@@ -46651,22 +47300,6 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
-    RUN_TEST(pipeline_delta_rows_match_c);
-    RUN_TEST(pipeline_delta_reads_match_c);
-    RUN_TEST(pipeline_delta_preseed_matches_c);
-    RUN_TEST(pipeline_delta_patch_matches_c);
-    RUN_TEST(pipeline_delta_write_routes_matches_c);
-    RUN_TEST(pipeline_delta_write_related_matches_c);
-    RUN_TEST(pipeline_delta_merge_candidates_matches_c);
-    RUN_TEST(pipeline_delta_write_git_matches_c);
-    RUN_TEST(pipeline_delta_loads_match_c);
-    RUN_TEST(pipeline_emptied_folders_match_c);
-    RUN_TEST(pipeline_related_steps_match_c);
-    RUN_TEST(pipeline_repair_refusals_match_c);
-    RUN_TEST(pipeline_changed_names_match_c);
-    RUN_TEST(pipeline_edge_writers_match_c);
-    RUN_TEST(pipeline_path_names_match_c);
-    RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

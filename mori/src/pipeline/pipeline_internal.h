@@ -558,8 +558,10 @@ typedef struct {
      * resolve. */
     CBMArena seq_cross_arena;
     bool seq_cross_arena_live;
-    /* Which file holds which Rust module, while calls resolve, or NULL. Borrowed. */
-    const struct cbm_rust_modules *rust_modules;
+    /* Which file holds which Rust module, or NULL. In a small project the lsp_cross pass
+     * makes it and run_sequential_pipeline frees it. Otherwise it is borrowed while the
+     * files resolve. */
+    struct cbm_rust_modules *rust_modules;
     /* Sequential lsp_cross only: the per-file module-QN strings the collected
      * defs (and through them the shared cross registries in seq_cross_arena)
      * borrow. The registries outlive the pass so pass_calls can read borrowed
@@ -1892,6 +1894,11 @@ typedef struct {
     int (*stage_write)(cbm_full_build_t *);
 } cbm_full_build_ops_t;
 
+/* Writes the IMPLEMENTS edges of the Rust impl blocks in one file to `edges` and returns
+ * their number. An impl gets no edge when it is not clear which type or trait it names. */
+int cbm_pipeline_rust_impl_edges(const cbm_pipeline_ctx_t *ctx, const cbm_gbuf_t *nodes,
+                                 cbm_gbuf_t *edges, const CBMFileResult *result, const char *rel);
+
 int cbm_rust_full_build(cbm_full_build_t *run, const cbm_full_build_ops_t *ops,
                         int file_count, int parallel_threshold, bool frozen);
 
@@ -2596,7 +2603,8 @@ typedef struct {
 /* edge_writers.rs gives every further file to read again to `put`. */
 bool cbm_rust_edge_writers(cbm_store_t *store, const char *project,
                            const cbm_edge_writer_paths_t *paths, void *data,
-                           const char *(*implementor)(void *data, int index, const char *end),
+                           const char *(*implementor)(void *data, int index, const char *file,
+                                                      const char *name),
                            int surface_count, bool (*put)(void *data, const char *path));
 /* changed_names.rs: 1 if a changed file adds a name, 0 if not, -1 if a surface
  * cannot be read. */
@@ -2655,6 +2663,18 @@ int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_g
 int cbm_delta_write_routes(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf,
                            int64_t first_new_id);
 bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel);
+/* infra_routes.rs: which URLs in configuration files are routes. */
+bool cbm_rust_infra_values_file(const char *rel);
+bool cbm_rust_infra_route_file(const char *rel);
+/* `key_path` can be NULL. */
+bool cbm_rust_infra_url_denied(const char *value, const char *key_path);
+void cbm_rust_infra_route_form(const char *url, char *out, size_t size);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* Every answer of the infra route rules as one bit, from Rust or C. */
+unsigned cbm_pipeline_test_infra_rules(bool rust, const char *repo, const char *rel,
+                                       const char *value, const char *key_path, char *route,
+                                       size_t size);
+#endif
 
 /* 1 if the file holds a node that the semantic passes weigh words from, 0 if
  * not, -1 on an error. *stored: the index has the file. */

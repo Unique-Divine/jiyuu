@@ -379,6 +379,31 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_name_comes_with_each_file_that_its_node_does_not_name() {
+        let db = stored();
+        db.execute_batch(
+            r#"INSERT INTO nodes VALUES
+                (20, 'shop', 'File', 'shop.ts', 'shop.ts', 'shop.ts', 1, 9, '{}'),
+                (21, 'shop', 'File', 'shop.py', 'shop.py', 'shop.py', 1, 9, '{}'),
+                (22, 'shop', 'Function', 'price', 'shop.price', 'shop.ts', 1, 2, '{}'),
+                (23, 'shop', 'Class', 'str', 'builtins.str', '<python>', 1, 1, '{}');
+            CREATE TABLE edges (project TEXT, source_id INTEGER,
+                target_id INTEGER, type TEXT);
+            INSERT INTO edges VALUES
+                ('shop', 20, 22, 'DEFINES'), ('shop', 21, 22, 'DEFINES'),
+                ('shop', 21, 3, 'USAGE'), ('shop', 21, 23, 'DEFINES'),
+                ('other', 21, 3, 'DEFINES');"#,
+        )
+        .unwrap();
+        let mut seen = Vec::new();
+        shared_definitions(&db, b"shop", |name, file| {
+            seen.push((name.to_vec(), file.to_vec()));
+        })
+        .unwrap();
+        assert_eq!(seen, [(b"shop.price".to_vec(), b"shop.py".to_vec())]);
+    }
+
+    #[test]
     fn a_method_with_several_implementations_keeps_its_mark() {
         let db = stored();
         db.execute_batch(

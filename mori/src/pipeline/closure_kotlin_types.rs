@@ -13,6 +13,9 @@ use serde_json::Value;
 /// parents and parameters: a change of those builds the index in full.
 const TYPE_KEYS: [&str; 7] = ["sn", "rt", "ext", "ret", "lr", "li", "us"];
 
+/// How many arguments a function takes. It depends on this which calls reach it.
+const COUNT_KEYS: [&str; 2] = ["amin", "amax"];
+
 /// The name of each visible declaration of a Kotlin file with all that decides its type.
 fn typed_names(surface: &str) -> Option<BTreeSet<(String, String)>> {
     let surface: Value = serde_json::from_str(surface).ok()?;
@@ -23,7 +26,11 @@ fn typed_names(surface: &str) -> Option<BTreeSet<(String, String)>> {
         }
         let name = def["sn"].as_str()?;
         let types = TYPE_KEYS.map(|key| def[key].as_str().unwrap_or_default());
-        names.insert((name.to_owned(), types.join("\n")));
+        let counts = COUNT_KEYS.map(|key| def[key].to_string());
+        names.insert((
+            name.to_owned(),
+            [types.join("\n"), counts.join("\n")].concat(),
+        ));
         let properties = def["fd"].as_str().unwrap_or_default();
         for entry in properties.split('|') {
             let entry = entry.strip_prefix('=').unwrap_or(entry);
@@ -184,6 +191,11 @@ mod tests {
         assert_eq!(names(&[&dog], &[&property(".a.Cat", false)]), ["mate"]);
         assert_eq!(names(&[&dog], &[&property(".a.Dog", true)]), ["mate"]);
         assert_eq!(names(&[&dog], &[]), ["mate"]);
+        let put = |least: i32| {
+            format!(r#"{{"sn":"put","lb":"Method","amin":{least},"amax":2}}"#)
+        };
+        assert!(names(&[&put(2)], &[&put(2)]).is_empty());
+        assert_eq!(names(&[&put(2)], &[&put(1)]), ["put"]);
         let hidden = property(".a.Dog", true);
         assert!(names(&[&hidden], &[&property(".a.Cat", true)]).is_empty());
 
