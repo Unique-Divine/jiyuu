@@ -1333,6 +1333,20 @@ static bool pxc_import_map_has_local(const char *const *keys, int count, const c
     return false;
 }
 
+static void pxc_import_map_add(const char **keys, const char **vals, int *count, const char *key,
+                               const char *val) {
+    char *key_copy = strdup(key);
+    char *val_copy = strdup(val);
+    if (!key_copy || !val_copy) {
+        free(key_copy);
+        free(val_copy);
+        return;
+    }
+    keys[*count] = key_copy;
+    vals[*count] = val_copy;
+    (*count)++;
+}
+
 /* Recover a Python import directly from extraction metadata when graph import
  * materialization produced no edge. Prefer an already materialized exact node
  * (including the shared project-prefix rule); otherwise accept only the
@@ -1464,6 +1478,10 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
             continue;
         memcpy(local, start, n);
         local[n] = '\0';
+        if (lang == CBM_LANG_KOTLIN && strcmp(local, "*") == 0) {
+            free(local); /* the metadata below has every star import */
+            continue;
+        }
         /* An annotation-only import (#1277) binds no CALLS name: it gets no value. */
         bool binds = include_type_only ||
                      cbm_imports_local_binds_runtime_name(result ? &result->imports : NULL, local);
@@ -1483,6 +1501,14 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
      * Python import. Add only locals not already represented by an edge. */
     for (int i = 0; i < metadata_count; i++) {
         const CBMImport *imp = &result->imports.items[i];
+        /* Every Kotlin star import has the local name `*`. Each one adds the
+         * definitions of its own package, so none hides another. */
+        if (lang == CBM_LANG_KOTLIN && imp->local_name && strcmp(imp->local_name, "*") == 0) {
+            if (imp->module_path) {
+                pxc_import_map_add(keys, vals, &count, imp->local_name, imp->module_path);
+            }
+            continue;
+        }
         if (!imp->local_name || !imp->local_name[0] || !imp->module_path ||
             (!include_type_only && !cbm_import_binds_runtime_name(imp)) ||
             pxc_import_map_has_local(keys, count, imp->local_name)) {

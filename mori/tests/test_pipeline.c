@@ -32183,6 +32183,50 @@ TEST(pipeline_kotlin_constructor_calls) {
     PASS();
 }
 
+/* With several star imports, each package still gives its types. A type that is
+ * imported by name comes before one from a star import. The padding files make
+ * the second run a parallel one. */
+TEST(pipeline_kotlin_star_imports) {
+    enum { FILES = 5, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"shapes/Shapes.kt", "shapes/Other.kt", "tools/Tools.kt",
+                                          "use/Stars.kt", "use/Named.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.shapes\nclass Box { fun open(): Int = 1 }\n",
+        "package app.shapes\nclass Crate { fun open(): Int = 2\n fun hit(): Int = 2 }\n",
+        "package app.tools\nclass Hammer { fun hit(): Int = 1 }\n"
+        "class Box { fun open(): Int = 3 }\n",
+        "package app.use\nimport kotlin.math.*\nimport app.shapes.*\n"
+        "fun stars(b: Box) { b.open() }\n",
+        "package app.use\nimport app.shapes.*\nimport app.tools.*\nimport app.tools.Box\n"
+        "fun named(b: Box, h: Hammer) {\n    b.open()\n    h.hit()\n}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        const char *typed = "\"strategy\":\"lsp_kt_method\"";
+        ASSERT_EQ(1, count_calls_with(s, project, ".stars", "Shapes.Box.open", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Box.open", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Hammer.hit", typed));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
  * other.check, and println(1) is no call of the extension Any?.println. The
@@ -42822,6 +42866,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
+    RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
