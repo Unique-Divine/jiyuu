@@ -24,6 +24,8 @@ from telegram_mcp.runtime import *  # mcp, clients, ToolAnnotations, log_and_for
 def _no_event(label: str) -> str:
     """Report that no message came, and whether some could be late."""
     owner = getattr(get_client(label), "owner", None)
+    if owner is not None:
+        owner.raise_if_final()
     reason = "timeout" if owner is None or owner.state == "ready" else "offline"
     return json.dumps({"event": False, "reason": reason}, ensure_ascii=False)
 

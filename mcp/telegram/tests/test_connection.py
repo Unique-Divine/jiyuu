@@ -481,32 +481,54 @@ async def test_shutdown_is_quick_and_answers_running_calls(telegram):
 
 @pytest.mark.asyncio
 async def test_startup_needs_a_usable_login_but_not_a_connection(telegram, monkeypatch):
-    def start(user_id):
-        client = telegram.client()
-        runner._start_owner("main", client, Profile(1, "a" * 32, "", user_id))
-        return client
+    async def start(*user_ids):
+        owners = [
+            runner._start_owner("main", telegram.client(), Profile(1, "a" * 32, "", user_id))
+            for user_id in user_ids
+        ]
+        try:
+            await runner._require_a_usable_login(owners)
+        finally:
+            states = [owner.state for owner in owners]
+            await asyncio.gather(*(owner.stop() for owner in owners))
+        return states
 
-    client = start(USER_ID)
-    await runner._require_usable_login(client)
-    await client.owner.stop()
-
-    client = start(USER_ID + 1)
+    assert await start(USER_ID) == ["ready"]
+    # One bad login doesn't take the others down.
+    assert await start(USER_ID + 1, USER_ID) == ["revoked", "ready"]
     with pytest.raises(StoreError, match="does not match the approved human profile"):
-        await runner._require_usable_login(client)
-    await client.owner.stop()
-
+        await start(USER_ID + 1)
     telegram.errors["GetStateRequest"] = (401, "AUTH_KEY_UNREGISTERED")
-    client = start(USER_ID)
     with pytest.raises(LoginRequired, match="login --profile main$"):
-        await runner._require_usable_login(client)
-    await client.owner.stop()
+        await start(USER_ID, USER_ID)
 
     await telegram.stop()
-    monkeypatch.setattr(connection, "CALL_WAIT_SECONDS", 0.3)
-    client = start(USER_ID)
-    await runner._require_usable_login(client)
-    assert client.owner.state != "ready"
-    await client.owner.stop()
+    monkeypatch.setattr(runner, "STARTUP_WAIT_SECONDS", 0.3)
+    assert (await start(USER_ID))[0] in ("connecting", "offline")
+
+
+@pytest.mark.asyncio
+async def test_a_login_rejected_while_reading_the_profile_is_not_a_wrong_account(telegram):
+    telegram.errors["GetUsersRequest"] = (401, "SESSION_REVOKED")
+    owner = runner._start_owner("main", telegram.client(), Profile(1, "a" * 32, "", USER_ID))
+    try:
+        await until(lambda: owner.state == "offline")
+        assert owner.refusal is None
+        telegram.errors["GetStateRequest"] = (401, "SESSION_REVOKED")
+        await until(lambda: owner.state == "revoked")
+        assert isinstance(owner.refusal, LoginRequired)
+    finally:
+        await owner.stop()
+
+
+@pytest.mark.asyncio
+async def test_wait_tools_name_the_login_command_after_a_revocation(telegram, monkeypatch):
+    telegram.errors["GetStateRequest"] = (401, "SESSION_REVOKED")
+    async with connected(telegram) as client:
+        await until(lambda: client.owner.state == "revoked")
+        monkeypatch.setitem(runtime.clients, "main", client)
+        with pytest.raises(LoginRevoked, match="login --profile main$"):
+            events._no_event("main")
 
 
 @pytest.mark.parametrize(

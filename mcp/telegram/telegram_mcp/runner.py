@@ -9,7 +9,7 @@ except UnsafeInstallationError as exc:
 
 import asyncio
 from collections.abc import Collection
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from importlib.resources import files as resource_files
 import os
 from pathlib import Path
@@ -22,7 +22,7 @@ import nest_asyncio
 from telegram_mcp import call_history, manual_invites, runtime, server_info
 from telegram_mcp.bot_identity import BotIdentity, for_broker
 from telegram_mcp.broker import Broker, listen
-from telegram_mcp.connection import ConnectionOwner, LoginRevoked, TelegramOffline, WrongAccount
+from telegram_mcp.connection import ConnectionOwner, TelegramOffline, WrongAccount
 from telegram_mcp.fill import PoolTransport
 from telegram_mcp.http_service import serve_mcp
 from telegram_mcp.request_policy import PolicyTelegramClient
@@ -38,33 +38,44 @@ import telegram_mcp.tools  # noqa: F401 - registers MCP tools via decorators
 from telegram_mcp.tools.events import register_incoming_handlers
 
 
-def _start_owner(label: str, client: PolicyTelegramClient, profile: Profile) -> None:
+# MCP clients can give up on a server that takes 10 seconds to start.
+STARTUP_WAIT_SECONDS = 4.0
+
+
+def _start_owner(label: str, client: PolicyTelegramClient, profile: Profile) -> ConnectionOwner:
     """Give the client a task that keeps it connected."""
 
     async def verify(connected) -> None:
+        me = await connected.get_me()
+        if me is None:
+            # Telethon hides why. The next login check gets the reason.
+            raise ConnectionError("Telegram returned no profile")
         try:
-            validate_identity(await connected.get_me(), profile.user_id)
+            validate_identity(me, profile.user_id)
         except StoreError as error:
             raise WrongAccount(str(error)) from None
 
-    client.owner = ConnectionOwner(client, label, verify)
-    client.owner.start()
+    owner = client.owner = ConnectionOwner(client, label, verify)
+    owner.start()
+    return owner
 
 
-async def _require_usable_login(client: PolicyTelegramClient) -> None:
-    """Refuse to start with a login that Telegram rejects.
+async def _refusal(owner: ConnectionOwner) -> StoreError | None:
+    """Why Telegram rejects this login, or None if it doesn't or can't be reached yet."""
+    with suppress(TelegramOffline):
+        await owner.wait(STARTUP_WAIT_SECONDS)
+    return owner.refusal
 
-    The daemon starts without Telegram, because the owner keeps trying and each
-    call reports the reason. Only the user can repair a login.
+
+async def _require_a_usable_login(owners: list[ConnectionOwner]) -> None:
+    """Refuse to start if Telegram rejects every login, which only the user can repair.
+
+    Otherwise the daemon starts, even without Telegram. Calls that can't work
+    report the reason, and a rejected login doesn't take the others down.
     """
-    assert client.owner is not None
-    try:
-        await client.owner.ready()
-    except LoginRevoked:
-        assert client.owner.refusal is not None
-        raise client.owner.refusal from None
-    except TelegramOffline:
-        pass
+    refusals = await asyncio.gather(*(_refusal(owner) for owner in owners))
+    if refusals[0] is not None and None not in refusals:
+        raise refusals[0]
 
 
 async def _main(state: State, profiles: dict[str, Profile]) -> None:
@@ -79,9 +90,9 @@ async def _main(state: State, profiles: dict[str, Profile]) -> None:
             stack.push_async_callback(_disconnect_clients)
             labels = ", ".join(clients)
             print(f"Starting {len(clients)} Telegram client(s) ({labels})...", file=sys.stderr)
-            for label, profile in profiles.items():
-                _start_owner(label, clients[label], profile)
-            await asyncio.gather(*(_require_usable_login(cl) for cl in clients.values()))
+            await _require_a_usable_login(
+                [_start_owner(label, clients[label], p) for label, p in profiles.items()]
+            )
             if broker_enabled:
                 photo = resource_files("telegram_mcp").joinpath("sai-chat-photo.jpg").read_bytes()
                 accounts = {
@@ -104,19 +115,20 @@ async def _main(state: State, profiles: dict[str, Profile]) -> None:
                     )
                 )
 
-            async def _warm_caches() -> None:
+            async def _warm_cache(cl: PolicyTelegramClient) -> None:
                 try:
-                    for cl in clients.values():
-                        if cl.owner is not None:
-                            await cl.owner.wait(None, hurry=False)
-                    await asyncio.gather(*(warm_dialogs(cl) for cl in clients.values()))
+                    if cl.owner is not None:
+                        await cl.owner.wait(None, hurry=False)
+                    await warm_dialogs(cl)
                 except Exception:
                     print("Telegram entity cache warm failed", file=sys.stderr)
 
             # The owner worker scans dialogs for its first capacity report.
             # A concurrent startup scan hits the same Telegram read limit.
             if not broker_enabled:
-                warm_task = asyncio.create_task(_warm_caches())
+                warm_task = asyncio.ensure_future(
+                    asyncio.gather(*(_warm_cache(cl) for cl in clients.values()))
+                )
                 stack.push_async_callback(_cancel_cache_warm, warm_task)
             print("Running MCP server...", file=sys.stderr)
             await serve_mcp(state, mcp, accounts=tuple(clients))
@@ -135,7 +147,7 @@ async def _disconnect_clients() -> None:
     await asyncio.gather(*(owner.stop() for owner in owners), return_exceptions=True)
 
 
-async def _cancel_cache_warm(task: asyncio.Task) -> None:
+async def _cancel_cache_warm(task: asyncio.Future) -> None:
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 

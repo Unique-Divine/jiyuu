@@ -236,7 +236,7 @@ class ConnectionOwner:
         self._waiting += hurry
         try:
             while True:
-                self._raise_if_final()
+                self.raise_if_final()
                 if self._link is not None and self._link.is_proven():
                     return self._link
                 if hurry:
@@ -549,7 +549,7 @@ class ConnectionOwner:
             "so check before trying again."
         )
 
-    def _raise_if_final(self) -> None:
+    def raise_if_final(self) -> None:
         if self.state == "revoked":
             raise LoginRevoked(f"Nothing was sent. {self.refusal}")
         if self.state == "stopped" or self._task is None:

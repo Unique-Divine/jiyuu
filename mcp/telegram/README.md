@@ -287,8 +287,9 @@ connection. If the call still can't finish, its `error.type` says why:
   the command to [log in](#log-in) again, which also restarts the daemon.
 
 The daemon also starts without a connection and keeps trying. If Telegram asks
-for a wait, the daemon doesn't try again before it is over. Without a usable
-login, the daemon doesn't start, and the client reports the command to run.
+for a wait, the daemon doesn't try again before it is over. If Telegram
+rejects every login, the daemon doesn't start, and the client reports the command
+to run.
 
 Tool `mcp_info` shows each account's connection state and last error. The
 [design document](../../docs/06-telegram-connection-owner.md) explains how this

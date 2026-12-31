@@ -104,8 +104,8 @@ part. Everything else counts as a possible write.
 ## Consequences
 
 - The daemon starts and serves while Telegram is offline, so callers see the
-  reason. It exits at startup if Telegram rejects the login. If that happens
-  later, it keeps running and each call reports the command to log in again.
+  reason. It exits at startup only if Telegram rejects every login. Otherwise it
+  runs, and calls for a rejected login report the command to log in again.
 - Tool `mcp_info` reports each account's connection state, last answer, last
   error, and reconnect count.
 - More calls can end in `outcome_unknown`, because Telethon no longer resends
