@@ -160,6 +160,15 @@ fn open_query(path: &CStr) -> Option<QueryStore> {
         .and_then(QueryStore::open)
 }
 
+/// A read-only open succeeds for a corrupt file too.
+fn readable(store: &QueryStore) -> bool {
+    store
+        .snapshot(|db| {
+            db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+        })
+        .is_ok()
+}
+
 struct Project {
     indexed_at: Option<CString>,
     root: Option<CString>,
@@ -362,16 +371,28 @@ pub(super) fn save_adr(guard: Option<Guard>, body: &[u8]) -> Answer {
     let Ok(_held) = Guard::hold(guard, &name) else {
         return answer(Err(BUSY));
     };
-    // SAFETY: the strings outlive the calls, and an open store is closed
-    // before the mutation ends.
-    let stored = unsafe {
-        let store = cbm_store_open_path(c_str(&database(&name)));
-        if store.is_null() {
-            return answer(Err(CANNOT_OPEN_STORE));
+    let database = database(&name);
+    // SAFETY: the strings outlive the call, and the store is open.
+    let store = |store| unsafe {
+        cbm_store_adr_store(store, c_str(&name), c_str(&content)) == 0
+    };
+    // The record has a file of its own, so an index that exists stays
+    // read-only. Opening it for writing would put it into WAL mode, and the
+    // next update would fail while another program reads it.
+    let stored = if let Some(index) = open_query(&database).filter(readable) {
+        store(index.as_ptr())
+    } else {
+        // SAFETY: this creates a missing index. It is closed before the
+        // mutation ends.
+        unsafe {
+            let index = cbm_store_open_path(c_str(&database));
+            if index.is_null() {
+                return answer(Err(CANNOT_OPEN_STORE));
+            }
+            let stored = store(index);
+            cbm_store_close(index);
+            stored
         }
-        let status = cbm_store_adr_store(store, c_str(&name), c_str(&content));
-        cbm_store_close(store);
-        status == 0
     };
     answer(if stored {
         Ok(r#"{"saved":true}"#)
