@@ -135,7 +135,11 @@ impl DeclarationView {
             if is_class {
                 row.interface =
                     cbm_kotlin_type_declaration_is_interface(ctx, node.as_raw());
+                // The parents of a class do not see its nested classes, but its
+                // properties do.
+                *self.class = qualified;
                 let (fields, inherited) = class_fields(ctx, self.arena, node);
+                *self.class = parent;
                 row.fields = fields.names;
                 row.field_types = fields.types;
                 if !inherited.names.is_null() {
