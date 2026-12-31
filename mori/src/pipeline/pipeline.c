@@ -3321,6 +3321,9 @@ static int parallel_run_resolve(cbm_parallel_run_t *run) {
         cross_registries.c = cbm_c_build_cross_registry(&cross_lsp_arena, all_defs, def_count);
         b_ms[2] = (long)elapsed_ms(t_b);
         cbm_clock_gettime(CLOCK_MONOTONIC, &t_b);
+        cross_registries.cs_usings = cbm_doclinks_cs_global_usings(ctx, files, file_count, cache);
+        cbm_pxc_add_cs_global_usings(cross_registries.cs_usings, &cross_lsp_arena, all_defs,
+                                     def_count);
         cross_registries.cs = cbm_cs_build_cross_registry(&cross_lsp_arena, all_defs, def_count);
         b_ms[3] = (long)elapsed_ms(t_b);
         cbm_clock_gettime(CLOCK_MONOTONIC, &t_b);
@@ -3358,6 +3361,7 @@ static int parallel_run_resolve(cbm_parallel_run_t *run) {
                              all_defs, def_count, def_modules, module_def_index, &cross_registries);
     ctx->rust_modules = NULL;
     mori_rust_modules_free(rust_modules);
+    cbm_doclinks_free(cross_registries.cs_usings);
     cbm_doclinks_end(ctx);
     cbm_log_info("pass.timing", "pass", "parallel_resolve", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));

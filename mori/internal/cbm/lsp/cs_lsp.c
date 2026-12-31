@@ -302,6 +302,38 @@ CBMCSTypeCandidate cbm_cs_type_candidate(const CBMRegisteredType *row, int index
     };
 }
 
+bool cbm_cs_is_guessed_type(const CSLSPContext *ctx, const char *qualified);
+void cbm_cs_note_guessed_type(CSLSPContext *ctx, const char *qualified);
+
+bool cbm_cs_is_guessed_type(const CSLSPContext *ctx, const char *qualified) {
+    for (int i = 0; qualified && i < ctx->guessed_count; i++) {
+        if (strcmp(ctx->guessed_types[i], qualified) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void cbm_cs_note_guessed_type(CSLSPContext *ctx, const char *qualified) {
+    /* A using that could not be read may well lead to the type. */
+    if (ctx->usings_open || cbm_cs_is_guessed_type(ctx, qualified)) {
+        return;
+    }
+    if (ctx->guessed_count == ctx->guessed_cap) {
+        int cap = ctx->guessed_cap ? ctx->guessed_cap * 2 : CS_USING_INITIAL_CAP;
+        const char **grown = cbm_arena_alloc(ctx->arena, (size_t)cap * sizeof(*grown));
+        if (!grown) {
+            return;
+        }
+        if (ctx->guessed_count > 0) {
+            memcpy(grown, ctx->guessed_types, (size_t)ctx->guessed_count * sizeof(*grown));
+        }
+        ctx->guessed_types = grown;
+        ctx->guessed_cap = cap;
+    }
+    ctx->guessed_types[ctx->guessed_count++] = qualified;
+}
+
 const char *cs_resolve_type_name(CSLSPContext *ctx, const char *name) {
     return cbm_cs_resolve_type_name(ctx, name);
 }
@@ -993,8 +1025,8 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 void cbm_run_cs_lsp_cross_with_registry(CBMArena *arena, const char *source, int source_len,
                                         const char *file_path, const char *module_qn,
                                         CBMTypeRegistry *reg, const char **using_targets,
-                                        int using_count, TSTree *cached_tree,
-                                        CBMResolvedCallArray *out) {
+                                        int using_count, const CBMCSGlobalUsings *global_usings,
+                                        TSTree *cached_tree, CBMResolvedCallArray *out) {
     if (!source || !arena || !out || !reg)
         return;
 
@@ -1022,6 +1054,12 @@ void cbm_run_cs_lsp_cross_with_registry(CBMArena *arena, const char *source, int
         if (using_targets[i]) {
             cs_lsp_add_using(&ctx, CBM_CS_USING_NAMESPACE, "", using_targets[i], false);
         }
+    }
+    ctx.usings_open = global_usings && global_usings->open;
+    for (int i = 0; global_usings && i < global_usings->count; i++) {
+        const CBMCSUsing *u = &global_usings->items[i];
+        cs_lsp_add_using(&ctx, u->kind, u->local_name, cbm_cs_normalize_name(arena, u->target_qn),
+                         true);
     }
     cs_lsp_process_file(&ctx, root);
 
