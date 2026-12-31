@@ -24,6 +24,8 @@ async def list_accounts() -> str:
             else:
                 status_str = "unknown"
             lines.append(f"{label}: {name} (+{phone}) — {status_str}")
+        except TelegramConnectionError as error:
+            lines.append(f"{label}: ({error})")
         except Exception:
             lines.append(f"{label}: (unable to fetch profile)")
     return "\n".join(lines)
