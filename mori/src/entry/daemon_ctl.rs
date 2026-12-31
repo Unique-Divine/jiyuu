@@ -605,6 +605,8 @@ pub(crate) unsafe fn local_cli_daemon_execute(
         unsafe { cbm_entry_daemon_endpoint_free(endpoint) };
         return ptr::null_mut();
     }
+    // SAFETY: the settings are initialized before CLI dispatch.
+    let startup_timeout_ms = unsafe { cbm_rust_startup_timeout_ms() };
     // SAFETY: configuration borrows the live native identity and executable path.
     let (bootstrap, status) = unsafe {
         let config = BootstrapConfig {
@@ -613,7 +615,7 @@ pub(crate) unsafe fn local_cli_daemon_execute(
             identity: (&identity as *const BuildIdentity).cast(),
             executable_path: executable.as_ptr().cast(),
             connect_timeout_ms: CONNECT_MS,
-            startup_timeout_ms: cbm_rust_startup_timeout_ms(),
+            startup_timeout_ms,
             spawn_permanent: false,
         };
         let mut bootstrap = std::mem::zeroed();
@@ -658,7 +660,8 @@ pub(crate) unsafe fn local_cli_daemon_execute(
             0,
             ptr::null(),
             ptr::null(),
-            CONNECT_MS,
+            // As for the first answer: hanging up on a slow daemon ends it.
+            startup_timeout_ms,
         );
         if context_ok
             && cbm_daemon_application_client_tool(

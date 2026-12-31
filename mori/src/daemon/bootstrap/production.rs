@@ -15,10 +15,11 @@ unsafe extern "C" {
     fn cbm_daemon_ipc_lifetime_reservation_probe(
         endpoint: *const c_void,
     ) -> c_int;
-    fn cbm_daemon_runtime_client_connect(
+    fn cbm_daemon_runtime_client_connect_patient(
         endpoint: *const c_void,
         identity: *const c_void,
-        timeout_ms: u32,
+        connect_timeout_ms: u32,
+        answer_timeout_ms: u32,
         result: *mut ConnectResult,
     ) -> Native;
     fn cbm_daemon_ipc_startup_lock_try_acquire(
@@ -59,7 +60,8 @@ unsafe extern "C" fn probe(
     _context: Native,
     endpoint: *const c_void,
     identity: *const BuildIdentity,
-    timeout_ms: u32,
+    connect_timeout_ms: u32,
+    answer_timeout_ms: u32,
     client_out: *mut Native,
     result_out: *mut ConnectResult,
 ) -> c_int {
@@ -71,10 +73,11 @@ unsafe extern "C" fn probe(
             1 => {}
             _ => return PROBE_ERROR,
         }
-        let client = cbm_daemon_runtime_client_connect(
+        let client = cbm_daemon_runtime_client_connect_patient(
             endpoint,
             identity.cast(),
-            timeout_ms,
+            connect_timeout_ms,
+            answer_timeout_ms,
             result_out,
         );
         client_out.write(client);

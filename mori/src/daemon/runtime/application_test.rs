@@ -1,4 +1,7 @@
 use super::*;
+use crate::daemon_bootstrap::{
+    CONNECTED, cbm_daemon_bootstrap_execute, start_test,
+};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
@@ -14,6 +17,8 @@ struct App {
     block_first: bool,
     started: AtomicBool,
     block_open: bool,
+    /// Every session takes this long to open.
+    slow_open_ms: u64,
     ignore_cancel: bool,
     release: AtomicBool,
 }
@@ -43,6 +48,7 @@ unsafe extern "C" fn open(ctx: Ptr, id: u64, pid: u64) -> Ptr {
     }
     // SAFETY: the test keeps App live until every worker has stopped.
     let app = unsafe { &*ctx.cast::<App>() };
+    std::thread::sleep(Duration::from_millis(app.slow_open_ms));
     if app.opened.fetch_add(1, SeqCst) == 1 && app.block_open {
         app.started.store(true, SeqCst);
         if !within(10000, || app.release.load(SeqCst)) {
@@ -505,6 +511,42 @@ fn provisional_session() {
             });
             rt.exited();
             app.counts(2, 0, 0);
+        },
+    );
+}
+
+/// The daemon needs much longer for its first answer than the client's connect
+/// limit. The client has to keep waiting. One that hangs up and tries again
+/// ends the daemon, because it was the last client, and never gets served.
+#[test]
+fn slow_first_answer() {
+    serve_app(
+        App {
+            slow_open_ms: 500,
+            ..Default::default()
+        },
+        |rt, app| {
+            // SAFETY: both modules mirror the same C record.
+            let id = unsafe { &*(&raw const rt.id).cast() };
+            let mut config = start_test::config(&rt.ep, id);
+            // A replacement cannot start, so losing the daemon fails the test.
+            config.executable_path = c"/nonexistent/mori".as_ptr();
+            config.connect_timeout_ms = 20;
+            config.startup_timeout_ms = 20_000;
+            // SAFETY: the config borrows the live fixture, and a connected
+            // client belongs to the caller.
+            let (status, client) = unsafe {
+                let mut result = std::mem::zeroed();
+                let status = cbm_daemon_bootstrap_execute(&config, &mut result);
+                (status, result.client)
+            };
+            assert_eq!(status, CONNECTED);
+            assert_eq!(app.opened.load(SeqCst), 1);
+            let peer = Peer(client.cast());
+            peer.echo(b"served");
+            assert!(peer.close());
+            rt.exited();
+            app.counts(1, 1, 0);
         },
     );
 }
