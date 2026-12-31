@@ -627,6 +627,33 @@ TEST(ktlsp_if_value_type) {
         ASSERT_TRUE(!callee || !strstr(callee, ".speak"));
     }
     cbm_free_result(r);
+    /* An imported function with such a name is not the library's. */
+    static const char *const imports[] = {"import other.error\n", "import other.fail as error\n"};
+    for (int k = 0; k < 2; k++) {
+        char source[512];
+        snprintf(source, sizeof(source),
+                 "package app\n%sclass Dog { fun speak(): Int = 1 }\n"
+                 "fun go(n: Int) { val y = when (n) { 0 -> Dog()\n else -> error(\"x\") }\n"
+                 " y.speak() }\n",
+                 imports[k]);
+        ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", "y.speak()", "app.Dog.speak"));
+    }
+    ASSERT_TRUE(ktlsp_call_reaches("package app\nimport kotlin.error\n"
+                                   "class Dog { fun speak(): Int = 1 }\n"
+                                   "fun go(n: Int) { val y = when (n) { 0 -> Dog()\n"
+                                   " else -> error(\"x\") }\n y.speak() }\n",
+                                   "fun go", "y.speak()", "app.Dog.speak"));
+    /* A branch of unknown type does not hide the calls in the later ones. */
+    const char *later = "class Dog { fun speak(): Int = 1 }\n"
+                        "class Cat { fun speak(): Int = 2 }\n"
+                        "fun whens(n: Int, d: Dog, c: Cat) {\n"
+                        "    when { n > 1 -> unknown()\n n > 2 -> d.speak()\n"
+                        " else -> c.speak() }.also { println(it) }\n}\n"
+                        "fun ifs(n: Int, d: Dog) {\n"
+                        "    (if (n > 1) unknown() else d.speak()).toString()\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(later, "fun whens", "d.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(later, "fun whens", "c.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(later, "fun ifs", "d.speak()", "test.Main.Dog.speak"));
     PASS();
 }
 

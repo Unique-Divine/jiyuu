@@ -121,11 +121,12 @@ unsafe fn type_is_nothing(ty: Type) -> bool {
 
 /// The value of an `if` or a `when` has a known type when all branches agree.
 /// A branch that leaves the expression with `return` or `throw` does not count.
-unsafe fn common_type(branches: impl IntoIterator<Item = Type>) -> Type {
+/// The caller infers all types first, because that also records the calls.
+unsafe fn common_type(branches: &[Type]) -> Type {
     // SAFETY: The caller lends types whose names live in the arena.
     unsafe {
         let mut common: Option<Type> = None;
-        for ty in branches {
+        for &ty in branches {
             let Some(name) = type_name(ty) else {
                 return cbm_type_unknown();
             };
@@ -191,7 +192,7 @@ impl ExpressionContext {
                 return cbm_type_unknown();
             };
             common_type(
-                [then, otherwise].map(|branch| self.branch_type(ctx, branch)),
+                &[then, otherwise].map(|branch| self.branch_type(ctx, branch)),
             )
         }
     }
@@ -378,17 +379,17 @@ impl ExpressionContext {
                         return self.if_type(ctx, node);
                     }
                     if kind == b"when_expression" {
-                        return common_type(
-                            (0..node.named_child_count())
-                                .filter_map(|i| node.named_child(i))
-                                .filter(|child| child.kind() == c"when_entry")
-                                .map(|entry| {
-                                    last_child(entry).map_or_else(
-                                        || cbm_type_unknown(),
-                                        |branch| self.branch_type(ctx, branch),
-                                    )
-                                }),
-                        );
+                        let branches: Vec<Type> = node
+                            .named_children()
+                            .filter(|child| child.kind() == c"when_entry")
+                            .map(|entry| {
+                                last_child(entry).map_or_else(
+                                    || cbm_type_unknown(),
+                                    |branch| self.branch_type(ctx, branch),
+                                )
+                            })
+                            .collect();
+                        return common_type(&branches);
                     }
                     if node.named_child_count() == 1 {
                         self.infer(ctx, node.named_child(0))
