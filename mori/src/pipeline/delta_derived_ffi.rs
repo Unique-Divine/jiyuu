@@ -1,13 +1,14 @@
 //! C entry points of [`crate::delta_derived`].
 
-use crate::delta_derived::{self as derived, Token};
+use crate::delta_derived::{self as derived, Candidate, Token};
 use crate::delta_patch::{Edge, Node};
 use crate::delta_patch_ffi::{cbm_gbuf_foreach_node, edge_view, node_view};
-use crate::delta_rows_ffi::{FAILED, Store, bytes, connection};
+use crate::delta_rows_ffi::{FAILED, Store, bytes, connection, list};
 use crate::graph_buffer::{DumpTokenVector, DumpVector};
 use crate::native_graph_buffer::{
     Node as CNode, cbm_gbuf_find_by_label, cbm_gbuf_find_edges_by_type,
 };
+use crate::store_doc_candidates_ffi::Row as DocCandidate;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 use std::slice;
@@ -158,5 +159,40 @@ unsafe extern "C" fn cbm_delta_write_related(
             }),
         )
         .map_or(FAILED, |()| 0)
+    }
+}
+
+/// Replace the document candidates of the sections in `paths`, and drop those
+/// of sections that are gone. Returns 0, or -1 with the database unchanged.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_delta_merge_doc_candidates(
+    store: Store,
+    project: *const c_char,
+    paths: *const *const c_char,
+    path_count: c_int,
+    candidates: *const DocCandidate,
+    candidate_count: c_int,
+) -> c_int {
+    // SAFETY: C lends the store, the project, the paths and the rows for this
+    // call.
+    unsafe {
+        let Some(db) = connection(store) else {
+            return FAILED;
+        };
+        let paths = list(paths, usize::try_from(path_count).unwrap_or(0));
+        // A row without a section or a target is skipped.
+        let candidates = rows(candidates, candidate_count)
+            .iter()
+            .filter(|c| !c.section.is_null() && !c.target.is_null())
+            .map(|c| Candidate {
+                section: bytes(c.section),
+                target: bytes(c.target),
+                rank: c.rank,
+                score: c.score,
+                p: c.p,
+                evidence: bytes(c.evidence),
+            });
+        derived::merge_doc_candidates(&db, bytes(project), &paths, candidates)
+            .map_or(FAILED, |()| 0)
     }
 }

@@ -15548,6 +15548,82 @@ TEST(pipeline_delta_write_related_matches_c) {
     PASS();
 }
 
+TEST(pipeline_delta_merge_candidates_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path) VALUES"
+        " (1,'shop','Section','s','shop.kept','a.md'),"
+        " (2,'shop','Section','s','shop.changed','b.md');"
+        "INSERT INTO doc_link_candidates(project,section_qn,target_qn,rank,score,p,evidence) VALUES"
+        " ('shop','shop.kept','shop.f',1,1.5,0.5,'{}'),"
+        " ('shop','shop.changed','shop.f',1,1.5,0.5,'{}'),"
+        " ('shop','shop.gone','shop.f',1,1.5,0.5,'{}');";
+    static const char *const paths[] = {"b.md", "c.md"};
+    static const cbm_doc_candidate_t fresh[] = {
+        {"shop.changed", "shop.caf\xc3\xa9", 1, 0.1, 0.875, "{\"terms\":3}"},
+        {NULL, "shop.f", 2, 1.0, 1.0, "{}"},
+        {"shop.changed", NULL, 2, 1.0, 1.0, "{}"},
+        {"shop.changed", "shop.g", 3, 1.0 / 3.0, 0.0, NULL},
+    };
+    static const struct {
+        const char *before_merge;
+        int paths;
+        int rows;
+        int rc;
+    } cases[] = {
+        {"", 2, 4, 0},
+        {"", 0, 0, 0},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON doc_link_candidates"
+         " BEGIN SELECT RAISE(ABORT,'no'); END;",
+         2, 4, -1},
+        {"DROP TABLE doc_link_candidates;", 2, 4, -1},
+        {"BEGIN;", 2, 4, -1},
+    };
+    static const char sql[] =
+        "SELECT group_concat(section_qn||'|'||target_qn||'|'||rank||'|'||printf('%!.17g',score)"
+        "||'|'||p||'|'||evidence, char(10))"
+        " FROM (SELECT * FROM doc_link_candidates ORDER BY section_qn, rank)";
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *before = NULL;
+        char *after[2];
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            ASSERT_NOT_NULL(store);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_store_exec(store, cases[c].before_merge), CBM_STORE_OK);
+            if (side == 0) {
+                before = delta_query_text(store, sql);
+            }
+            rc[side] = side == 0 ? cbm_delta_merge_doc_candidates(
+                                       store, "shop", paths, cases[c].paths, fresh, cases[c].rows)
+                                 : cbm_pipeline_test_delta_merge_candidates_c(
+                                       store, "shop", paths, cases[c].paths, fresh, cases[c].rows);
+            after[side] = delta_query_text(store, sql);
+            cbm_store_close(store);
+        }
+        bool same = strcmp(after[0], after[1]) == 0;
+        if (!same) {
+            fprintf(stderr, "case %zu\nRust:\n%s\nC:\n%s\n", c, after[0], after[1]);
+        }
+        bool unchanged = strcmp(after[0], before) == 0;
+        bool gone = !strstr(after[0], "shop.gone|") && strstr(after[0], "shop.kept|shop.f|1|");
+        bool merged = strstr(after[0], "shop.changed|shop.caf\xc3\xa9|1|") &&
+                      strstr(after[0], "shop.changed|shop.g|3|") &&
+                      !strstr(after[0], "shop.changed|shop.f|");
+        free(before);
+        free(after[0]);
+        free(after[1]);
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(unchanged, cases[c].rc != 0);
+        ASSERT_EQ(gone, cases[c].rc == 0);
+        ASSERT_EQ(merged, c == 0);
+    }
+    PASS();
+}
+
 struct cbm_generation_dump {
     char calls[16];
     char fails;
@@ -43243,6 +43319,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_patch_matches_c);
     RUN_TEST(pipeline_delta_write_routes_matches_c);
     RUN_TEST(pipeline_delta_write_related_matches_c);
+    RUN_TEST(pipeline_delta_merge_candidates_matches_c);
     RUN_TEST(pipeline_generation_dump_order_matches_c);
     RUN_TEST(pipeline_live_generation_check_matches_c);
     RUN_TEST(pipeline_staged_generation_open_matches_c);

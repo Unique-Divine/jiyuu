@@ -163,6 +163,60 @@ pub(crate) fn write_related<'a>(
     db.commit()
 }
 
+/// A definition that a document section may be about.
+#[derive(Clone, Copy)]
+pub(crate) struct Candidate<'a> {
+    pub(crate) section: &'a [u8],
+    pub(crate) target: &'a [u8],
+    pub(crate) rank: i32,
+    pub(crate) score: f64,
+    pub(crate) p: f64,
+    pub(crate) evidence: &'a [u8],
+}
+
+/// Replace the candidates of the sections in `paths`, and drop those of
+/// sections that are gone.
+pub(crate) fn merge_doc_candidates<'a>(
+    db: &Connection,
+    project: &[u8],
+    paths: &[&[u8]],
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+) -> Result<()> {
+    let db = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    db.execute(
+        "DELETE FROM doc_link_candidates WHERE project = ?1 AND section_qn \
+         NOT IN (SELECT qualified_name FROM nodes WHERE project = ?1)",
+        [Text(project)],
+    )?;
+    {
+        let mut drop_file = db.prepare(
+            "DELETE FROM doc_link_candidates WHERE project = ?1 \
+             AND section_qn IN (SELECT qualified_name FROM nodes \
+             WHERE project = ?1 AND file_path = ?2)",
+        )?;
+        for path in paths {
+            drop_file.execute([Text(project), Text(path)])?;
+        }
+        let mut insert = db.prepare(
+            "INSERT INTO doc_link_candidates (project, section_qn, \
+             target_qn, rank, score, p, evidence) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        )?;
+        for row in candidates {
+            insert.execute(params![
+                Text(project),
+                Text(row.section),
+                Text(row.target),
+                row.rank,
+                row.score,
+                row.p,
+                Text(row.evidence),
+            ])?;
+        }
+    }
+    db.commit()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +343,51 @@ mod tests {
                 "6cart07001234"
             )
         );
+    }
+
+    #[test]
+    fn candidates_of_changed_and_missing_sections_are_replaced() {
+        let db = stored();
+        db.execute_batch(
+            "CREATE TABLE doc_link_candidates (project TEXT, section_qn TEXT,
+                target_qn TEXT, rank INTEGER, score REAL, p REAL,
+                evidence TEXT, PRIMARY KEY (project, section_qn, rank));
+            INSERT INTO nodes VALUES
+                (2, 'p', 'Section', 's', 'kept', 'a.md', 0, 0, '{}'),
+                (3, 'p', 'Section', 's', 'changed', 'b.md', 0, 0, '{}');
+            INSERT INTO doc_link_candidates VALUES
+                ('p', 'kept', 't', 1, 1, 1, ''),
+                ('p', 'changed', 't', 1, 1, 1, ''),
+                ('p', 'changed', 't', 2, 1, 1, ''),
+                ('p', 'gone', 't', 1, 1, 1, ''),
+                ('q', 'gone', 't', 1, 1, 1, '');",
+        )
+        .unwrap();
+        let new = Candidate {
+            section: b"changed",
+            target: b"new",
+            rank: 1,
+            score: 2.5,
+            p: 0.75,
+            evidence: b"{}",
+        };
+        let rows = || -> String {
+            db.query_row(
+                "SELECT group_concat(project || section_qn || target_qn \
+                 || rank || p, ' ') FROM (SELECT * FROM doc_link_candidates \
+                 ORDER BY project, section_qn, rank)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        merge_doc_candidates(&db, b"p", &[b"b.md", b"c.md"], [new]).unwrap();
+        let expected = "pchangednew10.75 pkeptt11.0 qgonet11.0";
+        assert_eq!(rows(), expected);
+        // Two rows with one rank: nothing is written.
+        let twice = [new, new];
+        assert!(merge_doc_candidates(&db, b"p", &[b"b.md"], twice).is_err());
+        assert_eq!(rows(), expected);
     }
 
     #[test]

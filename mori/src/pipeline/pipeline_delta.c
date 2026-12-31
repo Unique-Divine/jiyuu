@@ -1407,9 +1407,11 @@ int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *
     return defines;
 }
 
-int cbm_delta_merge_doc_candidates(cbm_store_t *store, const char *project,
-                                   const char *const *paths, int path_count,
-                                   const cbm_doc_candidate_t *rows, int row_count) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_derived.rs replaces, for comparison. */
+int cbm_pipeline_test_delta_merge_candidates_c(cbm_store_t *store, const char *project,
+                                               const char *const *paths, int path_count,
+                                               const cbm_doc_candidate_t *rows, int row_count) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
         return CBM_NOT_FOUND;
@@ -1454,6 +1456,7 @@ int cbm_delta_merge_doc_candidates(cbm_store_t *store, const char *project,
     }
     return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
 }
+#endif
 
 typedef struct {
     sqlite3_stmt *stmt;
