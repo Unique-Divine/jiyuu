@@ -34064,6 +34064,69 @@ TEST(pipeline_kotlin_several_functions_fit) {
     PASS();
 }
 
+/* The lambda of `forEach` or `map` on a collection has no receiver, so a call without one
+ * goes to the object around it. No edge goes to a class that only has the same method, not
+ * even a guess. A class of the project can have the name of a collection. The padding files make
+ * the second run a parallel one. */
+TEST(pipeline_kotlin_library_lambda_keeps_receiver) {
+    enum { FILES = 3, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/lib/Values.kt", "app/use/Copy.kt", "app/own/Set.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.lib\n"
+        "interface Values {\n    fun names(): Set<String>\n    fun list(): List<String>\n}\n"
+        "interface Builder {\n    fun put(name: String)\n}\n",
+        "package app.use\nimport app.lib.*\n"
+        "class Impl : Builder {\n    override fun put(name: String) {}\n}\n"
+        "fun Builder.fromMethod(v: Values) { v.names().forEach { key -> put(key) } }\n"
+        "fun Builder.fromList(v: Values) { v.list().map { put(it) } }\n"
+        "fun Builder.fromParameter(v: Set<String>) { v.forEach { key -> put(key) } }\n"
+        "fun Builder.fromLocal(v: Values) {\n    val names = v.names()\n"
+        "    names.forEach { key -> put(key) }\n}\n"
+        "fun Builder.fromListOf() { listOf(\"a\").forEach { key -> put(key) } }\n",
+        "package app.own\n"
+        "class Set {\n    fun size(): Int = 1\n}\n"
+        "class Other {\n    fun size(): Int = 1\n}\n"
+        "class Maker {\n    fun make(): Set = Set()\n}\n"
+        "fun ownSet(m: Maker) { m.make().size() }\n"};
+    static const char *const callers[] = {".fromMethod", ".fromList", ".fromParameter",
+                                          ".fromLocal", ".fromListOf"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
+            int right = count_calls_with(s, project, callers[i], ".Builder.put",
+                                         "\"strategy\":\"lsp_kt_this\"");
+            int other = count_calls_with(s, project, callers[i], ".Impl.put", "");
+            if (right != 1 || other != 0) {
+                printf("  %s with %d files: %d edges to Builder.put, %d to Impl.put\n", callers[i],
+                       counts[c], right, other);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(1, count_lsp_calls(s, project, ".ownSet", ".Set.size"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The calls in a constructor, an `init` block and an `else` branch reach the
  * type of their receiver in another file. By name alone, load could be either.
  * The padding files make the second run a parallel one. */
@@ -45499,6 +45562,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_function_imports);
     RUN_TEST(pipeline_kotlin_several_functions_fit);
+    RUN_TEST(pipeline_kotlin_library_lambda_keeps_receiver);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);

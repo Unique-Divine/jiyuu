@@ -7,6 +7,8 @@ use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_member_lookup::kt_join_dot;
 use crate::native_type_registry::cbm_arena_strndup;
 
+/// The full name of a library type that every file sees. A class of the project with such a
+/// name has its package already.
 fn builtin(name: &[u8]) -> Option<&'static CStr> {
     Some(match name {
         b"String" => c"kotlin.String",
@@ -20,6 +22,23 @@ fn builtin(name: &[u8]) -> Option<&'static CStr> {
         b"Short" => c"kotlin.Short",
         b"Unit" | b"Void" | b"void" => c"kotlin.Unit",
         b"Any" | b"Object" => c"kotlin.Any",
+        b"Array" => c"kotlin.Array",
+        b"Sequence" => c"kotlin.sequences.Sequence",
+        b"Iterable" => c"kotlin.collections.Iterable",
+        b"Collection" => c"kotlin.collections.Collection",
+        b"MutableCollection" => c"kotlin.collections.MutableCollection",
+        b"List" => c"kotlin.collections.List",
+        b"MutableList" => c"kotlin.collections.MutableList",
+        b"ArrayList" => c"kotlin.collections.ArrayList",
+        b"Set" => c"kotlin.collections.Set",
+        b"MutableSet" => c"kotlin.collections.MutableSet",
+        b"HashSet" => c"kotlin.collections.HashSet",
+        b"LinkedHashSet" => c"kotlin.collections.LinkedHashSet",
+        b"Map" => c"kotlin.collections.Map",
+        b"MutableMap" => c"kotlin.collections.MutableMap",
+        b"HashMap" => c"kotlin.collections.HashMap",
+        b"LinkedHashMap" => c"kotlin.collections.LinkedHashMap",
+        b"Iterator" => c"kotlin.collections.Iterator",
         _ => return None,
     })
 }
