@@ -222,6 +222,18 @@ TEST(artifact_export_fast_roundtrip) {
     PASS();
 }
 
+/* Byte 18 of an SQLite file: 1 in delete mode, 2 in WAL mode. Reading the byte
+ * cannot change the mode, as opening the store does. */
+static int journal_byte(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return -1;
+    }
+    int byte = fseek(f, 18, SEEK_SET) == 0 ? fgetc(f) : -1;
+    (void)fclose(f);
+    return byte;
+}
+
 /* The ADR travels with the exported artifact: it lives in the "<db>.adr.db"
  * sidecar, and export must carry it into graph.db.zst so an import restores it
  * into the destination's sidecar (round-2 review item 7d). */
@@ -240,6 +252,7 @@ TEST(artifact_export_roundtrip_keeps_adr) {
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
     ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
+    ASSERT_EQ(journal_byte(import_db), 1);
 
     /* The imported project starts with the team's ADR (restored into the
      * destination sidecar by import). */

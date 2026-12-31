@@ -635,6 +635,25 @@ fn shared_index_can_be_updated_during_a_read() {
     });
 }
 
+/// The shared index matches the folder exactly, so the run after the import
+/// does not write the index again.
+#[test]
+fn index_imported_into_an_emptied_cache_can_be_updated_during_a_read() {
+    shared(None, |team| {
+        team.index(&team.alice, &[]);
+        let database = team.database(&project(&team.alice));
+        for suffix in ["", ".adr.db"] {
+            let mut file = database.clone().into_os_string();
+            file.push(suffix);
+            fs::remove_file(file).unwrap();
+        }
+        let result = team.index(&team.alice, &[]);
+        assert_eq!(result["route"], "unchanged");
+        assert_eq!(result["adr_present"], true);
+        update_during_a_read(team, &team.alice);
+    });
+}
+
 #[test]
 fn package_named_like_the_old_project_is_built_in_full() {
     for name in ["com", "pay", "Acme", "rates"] {
