@@ -2687,7 +2687,8 @@ static void log_result_census(const char *tag, CBMFileResult **cache, int file_c
                             census_len(def->client_route_path) + census_len(def->impl_trait) +
                             census_len(def->http_base_url) + census_list(def->extra_props) +
                             census_len(def->decl_namespace) + census_len(def->variant_key) +
-                            census_len(def->alias_target) + census_len(def->usings);
+                            census_len(def->alias_target) + census_len(def->usings) +
+                            census_len(def->constructor_parameters);
         }
         for (int c = 0; c < r->calls.count; c++) {
             const CBMCall *call = &r->calls.items[c];
@@ -3224,11 +3225,17 @@ static int parallel_run_resolve(cbm_parallel_run_t *run) {
      * edits and rehydrate cross registries without re-parsing the world.
      * Failure only degrades: no rows → the incremental route full-rebuilds. */
     CBM_PROF_START(t_surfaces);
+    cbm_rust_modules_t *rust_modules = NULL;
     if (ctx->pipeline && all_defs && def_starts) {
         cbm_lsp_surface_row_t *surface_rows = NULL;
         int surface_count = 0;
         if (cbm_lsp_surface_build_rows(ctx, ctx->project_name, cache, files, file_count, all_defs,
                                        def_starts, &surface_rows, &surface_count) == 0) {
+            rust_modules = mori_rust_modules_new();
+            for (int i = 0; i < surface_count; i++) {
+                cbm_lsp_surface_add_rust_modules(rust_modules, &surface_rows[i]);
+            }
+            mori_rust_modules_link(rust_modules);
             cbm_pipeline_set_lsp_surfaces(ctx->pipeline, surface_rows, surface_count);
         } else {
             cbm_log_warn("lsp_surface.serialize_failed", "files", itoa_buf(file_count));
@@ -3300,9 +3307,12 @@ static int parallel_run_resolve(cbm_parallel_run_t *run) {
     cbm_log_info("pass.timing", "pass", "doc_links_prepare", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));
     cbm_clock_gettime(CLOCK_MONOTONIC, t);
+    ctx->rust_modules = rust_modules;
     int rc =
         cbm_parallel_resolve(ctx, files, file_count, cache, &run->shared_ids, worker_count,
                              all_defs, def_count, def_modules, module_def_index, &cross_registries);
+    ctx->rust_modules = NULL;
+    mori_rust_modules_free(rust_modules);
     cbm_doclinks_end(ctx);
     cbm_log_info("pass.timing", "pass", "parallel_resolve", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));

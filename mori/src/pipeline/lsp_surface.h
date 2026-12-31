@@ -71,6 +71,28 @@ int cbm_lsp_surface_python_change(const char *old_json, const char *new_json);
 /* The namespace or package that the file declares, in `arena`, or NULL. */
 const char *cbm_lsp_surface_package(CBMArena *arena, const char *json);
 
+/* Which file holds which Rust module (rust_module_tree.rs). Add the row of every file,
+ * then link once. After that, threads can share it. */
+typedef struct cbm_rust_modules cbm_rust_modules_t;
+extern cbm_rust_modules_t *mori_rust_modules_new(void);
+extern void mori_rust_modules_free(cbm_rust_modules_t *modules);
+extern void mori_rust_modules_add(cbm_rust_modules_t *modules, const char *file, const char *scope);
+extern void mori_rust_modules_link(cbm_rust_modules_t *modules);
+/* Whether a file of both has other modules around it now. */
+extern bool mori_rust_modules_moved(const cbm_rust_modules_t *before,
+                                    const cbm_rust_modules_t *after);
+
+/* Writes the file of the type `name` that an import in `file` names to `out`, through
+ * `pub use` and type aliases. `path` has its modules with dots, after `crate`, `self` and
+ * `super`. False when it is not clear, or when the type has another name there. */
+extern bool mori_rust_modules_find(const cbm_rust_modules_t *modules, const char *file,
+                                   bool from_crate, size_t supers, const char *path,
+                                   size_t path_len, const char *name, char *out, size_t out_len);
+
+/* Adds one file's row to `modules`, if it is a Rust file. */
+void cbm_lsp_surface_add_rust_modules(cbm_rust_modules_t *modules,
+                                      const cbm_lsp_surface_row_t *row);
+
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Bracket each file callback, including skipped/error rows. Install only with
  * no surface build running; clear after the observed build returns. */
