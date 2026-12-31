@@ -1,6 +1,6 @@
 //! Collect the Rust resolver's ordered use aliases and glob imports.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::{ptr, slice};
 
@@ -124,28 +124,48 @@ pub(super) unsafe extern "C" fn rust_lsp_add_use(
 /// Add the pipeline's imports. It lists them without their modules, so a name
 /// that the file already imports somewhere stays in the module it is in.
 ///
+/// With `resolved`, the paths are graph names, which are better than the
+/// text of a `use`. They replace it for a name that is imported once. For a
+/// name imported in several places, the list does not say which one it means.
+///
 /// # Safety
 /// The context is live and extends its table exclusively. Every name is
 /// NUL-terminated and stays live through the call.
 pub(super) unsafe fn add_pipeline_imports<'a>(
     ctx: *mut c_void,
     imports: impl Iterator<Item = (&'a CStr, &'a CStr)>,
+    resolved: bool,
 ) {
+    // SAFETY: The context lends its initialized import table fields.
+    let table = unsafe { cbm_rust_import_table(ctx) };
+    // The only row of each name, or none once a second one is seen.
+    let mut bound = HashMap::<&CStr, Option<usize>>::new();
     // SAFETY: The table holds use_count rows with names in the live arena.
-    let bound: HashSet<&CStr> = unsafe {
-        let table = cbm_rust_import_table(ctx);
-        (0..*table.use_count as usize)
-            .map(|row| CStr::from_ptr(*(*table.local_names).add(row)))
-            .collect()
-    };
-    for (local, path) in imports.filter(|(local, _)| !bound.contains(local)) {
-        // SAFETY: The context copies both names.
+    unsafe {
+        for row in 0..*table.use_count as usize {
+            bound
+                .entry(CStr::from_ptr(*(*table.local_names).add(row)))
+                .and_modify(|only| *only = None)
+                .or_insert(Some(row));
+        }
+    }
+    for (local, path) in imports {
+        let (name, path) = (ffi_output::c_str(local), ffi_output::c_str(path));
+        // SAFETY: The context and its arena are live and copy both names.
         unsafe {
-            rust_lsp_add_use(
-                ctx,
-                ffi_output::c_str(local),
-                ffi_output::c_str(path),
-            );
+            match bound.get_mut(local) {
+                None => rust_lsp_add_use(ctx, name, path),
+                Some(only) if resolved => {
+                    // The first path for a name wins.
+                    if let Some(row) = only.take() {
+                        ffi_output::write(
+                            (*table.module_paths).add(row),
+                            cbm_arena_strdup(table.arena, path),
+                        );
+                    }
+                }
+                Some(_) => {}
+            }
         }
     }
 }

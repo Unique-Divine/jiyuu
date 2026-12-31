@@ -211,6 +211,7 @@ unsafe extern "C" fn cbm_rust_run_local(run: &LocalRun, root: &RawNode) {
                 let import = cbm_rust_run_local_import(run.extraction, index);
                 text(import.name).zip(text(import.path))
             }),
+            false,
         );
         cbm_rust_process_file(run.run.context, root);
     }
@@ -255,6 +256,7 @@ unsafe extern "C" fn cbm_rust_run_cross(run: &CrossRun) {
                 let name = text(*run.import_names.add(index))?;
                 Some((name, text(*run.import_paths.add(index))?))
             }),
+            true,
         );
         cbm_rust_process_file(run.run.context, &parsed.root);
     }
