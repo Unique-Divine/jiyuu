@@ -1630,6 +1630,7 @@ typedef struct {
     int count;
     int n_changed;
     int n_dependents;
+    bool git_only; /* no file changed, only the commit or the branch */
     int fatal_rc; /* configured probe failures cannot decline to a full retry */
     cbm_lsp_surface_row_t *stored_rows; /* whole previous generation */
     int stored_count;
@@ -3809,6 +3810,7 @@ typedef struct {
     char **paths; /* capacity stored_count + fresh_count */
     int stored_count, fresh_count;
     int changed_count, deleted_count;
+    bool git_only;
 } closure_manifest_delta_t;
 
 typedef bool (*closure_path_fn)(void *context, const char *path);
@@ -3956,6 +3958,7 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
     }
     run->n_changed = delta.changed_count;
     run->n_deleted = delta.deleted_count;
+    run->plan->git_only = delta.git_only;
     return NULL;
 }
 
@@ -5537,11 +5540,13 @@ typedef struct {
     bool (*rehydrate)(closure_run_t *);
     int (*rebuild)(closure_run_t *);
     bool (*patch)(closure_run_t *);
+    bool (*refresh_git)(closure_run_t *);
     int (*publish)(closure_run_t *);
     void (*finish)(closure_run_t *, int);
 } closure_execute_ops_t;
 
-extern int mori_closure_execute(closure_run_t *run, const closure_execute_ops_t *ops);
+extern int mori_closure_execute(closure_run_t *run, const closure_execute_ops_t *ops,
+                                bool git_only);
 
 typedef struct {
     void (*prepare)(closure_run_t *);
@@ -5867,6 +5872,8 @@ typedef struct {
 
 extern bool mori_closure_rehydrate(closure_rehydrate_run_t *run,
                                    const closure_rehydrate_ops_t *ops);
+extern bool mori_closure_rows_readable(closure_rehydrate_run_t *run,
+                                       const closure_rehydrate_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static void closure_observe_rehydrate_step(closure_run_t *run, char step, int result) {
@@ -6074,7 +6081,8 @@ static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64
     return true;
 }
 
-static bool closure_execute_rehydrate(closure_run_t *run) {
+/* `read_only` checks the stored rows and loads nothing else. */
+static bool closure_read_rows(closure_run_t *run, bool read_only) {
     static const closure_rehydrate_ops_t ops = {
         .create_graph = closure_rehydrate_create_graph,
         .preseed = closure_rehydrate_preseed,
@@ -6090,7 +6098,8 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
         run->test_rehydrate_schedule = g_incr_test_rehydrate_schedule;
     }
 #endif
-    bool ok = mori_closure_rehydrate(&rehydrate, &ops);
+    bool ok = read_only ? mori_closure_rows_readable(&rehydrate, &ops)
+                        : mori_closure_rehydrate(&rehydrate, &ops);
     free(rehydrate.eligible);
     free(rehydrate.row_defs);
     free(rehydrate.row_counts);
@@ -6106,6 +6115,10 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
     cbm_log_info("delta.rehydrate", "defs", itoa_buf(run->cr.base_def_count), "elapsed_ms",
                  itoa_buf((int)elapsed_ms(rehydrate.started)));
     return true;
+}
+
+static bool closure_execute_rehydrate(closure_run_t *run) {
+    return closure_read_rows(run, false);
 }
 
 typedef struct {
@@ -6654,12 +6667,21 @@ static bool closure_execute_patch(closure_run_t *run) {
         .complexity = closure_patch_complexity,
         .importance = closure_patch_importance,
     };
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (atomic_exchange(&g_incr_test_patch_pending, false)) {
-        run->test_patch = g_incr_test_patch;
-    }
-#endif
     return mori_closure_patch(run, &ops);
+}
+
+/* No file changed, so the clone keeps its graph and every stored row. Only the
+ * document candidates go if this run does not want them. */
+static bool closure_execute_refresh_git(closure_run_t *run) {
+    if (!closure_read_rows(run, true)) {
+        return false;
+    }
+    run->doc_rows = run->plan->doc_rows;
+    run->doc_row_count = run->plan->doc_row_count;
+    run->plan->doc_rows = NULL;
+    run->plan->doc_row_count = 0;
+    run->doc_candidates_merged = cbm_pipeline_doc_candidates_enabled(run->pipeline);
+    return closure_patch_git(run) == 0;
 }
 
 extern void mori_closure_coverage_build(const cbm_closure_coverage_input_t *input,
@@ -6879,10 +6901,16 @@ static int run_closure_delta(cbm_pipeline_t *p, const char *db_path, const char 
         .rehydrate = closure_execute_rehydrate,
         .rebuild = closure_execute_rebuild,
         .patch = closure_execute_patch,
+        .refresh_git = closure_execute_refresh_git,
         .publish = closure_execute_publish,
         .finish = closure_execute_finish,
     };
-    return mori_closure_execute(&run, &ops);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_exchange(&g_incr_test_patch_pending, false)) {
+        run.test_patch = g_incr_test_patch;
+    }
+#endif
+    return mori_closure_execute(&run, &ops, plan->git_only && ci == 0 && deleted_count == 0);
 }
 
 /* ── Incremental pipeline entry point ────────────────────────────── */
