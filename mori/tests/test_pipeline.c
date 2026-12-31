@@ -41956,6 +41956,20 @@ TEST(pipeline_commit_without_file_change_repairs) {
     }
     commit_fixture_t f;
     ASSERT_EQ(commit_fixture_setup(&f), 0);
+    /* A section that describes functions in words, so it has candidates. */
+    ASSERT_EQ(th_write_file(TH_PATH(f.repo, "docs/mail.md"),
+                            "# Mail configuration\n\n"
+                            "The mail config file is parsed by ParseMailConfig, which loads the "
+                            "mail config from disk and validates the mail config fields before "
+                            "anything reads them. Missing fields fail the validation, and the "
+                            "parsed mail config can be written back to disk afterwards.\n"),
+              0);
+    ASSERT_EQ(commit_git(&f, "add -A"), 0);
+    ASSERT_EQ(commit_git(&f, "commit -m mail"), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    static const char candidates[] = "SELECT COUNT(*) FROM doc_link_candidates";
+    const int described = k8s_inc_count(f.db, candidates);
+    ASSERT_GT(described, 0);
     static const char *const moves[] = {
         "commit --allow-empty -m empty",
         "checkout -b feature/same-files",
@@ -41970,13 +41984,12 @@ TEST(pipeline_commit_without_file_change_repairs) {
         printf("  %s\n", moves[i]);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
         ASSERT_STR_EQ(f.steps, "G"); /* only the Git layer */
+        ASSERT_EQ(k8s_inc_count(f.db, candidates), described);
         ASSERT_EQ(commit_graph_differences(&f), 0);
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_NOOP);
     }
     /* A run that does not want the document candidates removes them. */
-    static const char candidates[] = "SELECT COUNT(*) FROM doc_link_candidates";
-    ASSERT_GT(k8s_inc_count(f.db, candidates), 0);
     f.no_candidates = true;
     ASSERT_EQ(commit_git(&f, "commit --allow-empty -m without"), 0);
     ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
