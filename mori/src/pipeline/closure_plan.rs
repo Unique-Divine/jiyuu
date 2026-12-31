@@ -26,6 +26,8 @@ struct ManifestDelta {
     fresh_count: c_int,
     changed_count: c_int,
     deleted_count: c_int,
+    /// Only the commit or the branch moved.
+    git_only: bool,
 }
 
 type PathFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> bool;
@@ -135,6 +137,7 @@ unsafe extern "C" fn mori_closure_classify_manifest(
     }
     delta.changed_count = changed as c_int;
     delta.deleted_count = (end - changed) as c_int;
+    delta.git_only = end == 0 && !governed_seeded;
     std::ptr::null()
 }
 
