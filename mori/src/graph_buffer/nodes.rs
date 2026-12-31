@@ -123,6 +123,8 @@ impl Buffer {
                 if label == b"Module"
                     && matches!(bytes(old.label), b"Project" | b"Folder")
                 {
+                    // The worker may have merged a definition into the module.
+                    self.spans(old.qualified_name, Some(old), incoming, from);
                     return old.id;
                 }
                 let a = bytes(old.properties_json);

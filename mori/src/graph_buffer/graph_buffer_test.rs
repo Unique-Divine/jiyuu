@@ -2533,6 +2533,47 @@ fn gbuf_variants_travel_through_worker_merge() {
         );
     }
 }
+/// A type shares its name with a folder, and the files in that folder give
+/// their modules the same name. The type is kept wherever each file goes.
+#[test]
+fn gbuf_variants_of_a_folder_do_not_depend_on_the_workers() {
+    let cases = [c"Folder", c"Project"].into_iter().flat_map(|container| {
+        [(false, false), (false, true), (true, false), (true, true)]
+            .map(|(reverse, shared)| (container, reverse, shared))
+    });
+    for (container, reverse, shared) in cases {
+        let g = Graph::new();
+        let name = "p.tx.config";
+        g.add(container, "config", name, "tx/config", (0, 0), "{}");
+        let workers = [Graph::new(), Graph::new()];
+        let mut defs = [
+            (c"Struct", "tx/tx.go", 3, 4),
+            (c"Module", "tx/config/setup.go", 1, 9),
+        ];
+        if reverse {
+            defs.reverse();
+        }
+        for (i, (label, file, start, end)) in defs.into_iter().enumerate() {
+            workers[if shared { 0 } else { i }].add(
+                label,
+                "config",
+                name,
+                file,
+                (start, end),
+                "{}",
+            );
+        }
+        for worker in &workers {
+            g.merge(worker);
+        }
+        g.settle();
+        assert_eq!(
+            g.props(name),
+            r#"{"variants":[{"file_path":"tx/tx.go","start_line":3,"end_line":4}]}"#,
+            "{container:?}, reverse {reverse}, shared {shared}"
+        );
+    }
+}
 #[test]
 fn gbuf_variants_written_once_at_export() {
     let [a, b] = [false, true].map(|worker| {
