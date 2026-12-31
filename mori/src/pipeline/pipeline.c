@@ -5780,7 +5780,8 @@ int cbm_pipeline_run(cbm_pipeline_t *p) {
     return cbm_rust_source_run(&run, &ops);
 }
 
-/* Frozen candidate publication: a private destination, never artifact export. */
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that frozen_destination.rs replaces, for comparison. */
 static bool frozen_separator(char c) {
 #ifdef _WIN32
     return c == '/' || c == '\\';
@@ -5881,6 +5882,21 @@ static cbm_pipeline_frozen_status_t frozen_check_directories(cbm_pipeline_frozen
     }
     return frozen_absent_destination(p->db_path);
 }
+
+int cbm_pipeline_test_frozen_directories(bool rust, const char *root, const char *db,
+                                         char *seen_root, char *seen_parent, bool initial) {
+    if (rust)
+        return cbm_rust_frozen_directories(root, db, seen_root, seen_parent, initial);
+    cbm_pipeline_t pipeline = {.repo_path = (char *)root, .db_path = (char *)db};
+    cbm_pipeline_frozen_t owner = {.pipeline = &pipeline};
+    memcpy(owner.canonical_root, seen_root, CBM_SZ_4K);
+    memcpy(owner.canonical_parent, seen_parent, CBM_SZ_4K);
+    int status = frozen_check_directories(&owner, initial);
+    memcpy(seen_root, owner.canonical_root, CBM_SZ_4K);
+    memcpy(seen_parent, owner.canonical_parent, CBM_SZ_4K);
+    return status;
+}
+#endif
 
 typedef struct {
     int ok;
@@ -6046,8 +6062,9 @@ static cbm_pipeline_frozen_status_t frozen_commit(cbm_pipeline_t *p, const char 
     int rc = p->rename_hook ? p->rename_hook(stage, p->db_path, p->rename_hook_ctx)
                             : cbm_rename_noreplace(stage, p->db_path);
     if (rc != 0) {
-        cbm_pipeline_frozen_status_t absence = frozen_absent_destination(p->db_path);
-        return absence == CBM_PIPELINE_FROZEN_DEST_EXISTS ? absence : CBM_PIPELINE_FROZEN_IO;
+        return cbm_rust_frozen_absent(p->db_path) == CBM_PIPELINE_FROZEN_DEST_EXISTS
+                   ? CBM_PIPELINE_FROZEN_DEST_EXISTS
+                   : CBM_PIPELINE_FROZEN_IO;
     }
     cbm_path_info_t info;
     if (cbm_path_info_utf8(p->db_path, &info) != CBM_PATH_INFO_OK || !info.is_regular ||
@@ -6100,7 +6117,9 @@ static bool frozen_lifecycle_cancelled(const cbm_frozen_run_t *run) {
 }
 
 static int frozen_lifecycle_directories(const cbm_frozen_run_t *run, bool initial) {
-    return frozen_check_directories(run->owner, initial);
+    cbm_pipeline_frozen_t *owner = run->owner;
+    return cbm_rust_frozen_directories(owner->pipeline->repo_path, owner->pipeline->db_path,
+                                       owner->canonical_root, owner->canonical_parent, initial);
 }
 
 static bool frozen_lifecycle_create_stage(cbm_frozen_run_t *run) {
