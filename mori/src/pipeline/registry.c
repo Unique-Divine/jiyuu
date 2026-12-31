@@ -2201,7 +2201,8 @@ static void sort_name(const char *key, void *value, void *userdata) {
 }
 
 struct cbm_script_span {
-    const char *file;
+    const char *file; /* where it is written, which can be another file than the node's */
+    char *own_file;   /* a copy, if it is another one */
     const char *qn;
     int start;
     int end;
@@ -2226,14 +2227,18 @@ static void script_span_push(const char *file, int start, int end, void *userdat
         spans->cap = cap;
     }
     const cbm_gbuf_node_t *node = spans->node;
-    /* A definition in another file, such as `a.js` beside `a.ts`, counts as one at the
-     * top level. */
-    bool same_file = strcmp(file, node->file_path) == 0;
+    /* `a.js` beside `a.ts` shares its nodes. The path lives only for this call. */
+    char *own_file = NULL;
+    if (strcmp(file, node->file_path) != 0) {
+        own_file = strdup(file);
+        spans->failed |= !own_file;
+    }
     spans->items[spans->count++] =
-        (struct cbm_script_span){.file = node->file_path,
+        (struct cbm_script_span){.file = own_file ? own_file : node->file_path,
+                                 .own_file = own_file,
                                  .qn = node->qualified_name,
-                                 .start = same_file ? start : 0,
-                                 .end = same_file ? end : 0,
+                                 .start = start,
+                                 .end = end,
                                  .is_function = strcmp(node->label, "Function") == 0};
 }
 
@@ -2295,6 +2300,9 @@ CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans) {
                 cbm_ht_delete(locals, spans->items[i].qn);
             }
         }
+    }
+    for (int i = 0; i < spans->count; i++) {
+        free(spans->items[i].own_file);
     }
     free(spans->items);
     *spans = (cbm_script_spans_t){0};

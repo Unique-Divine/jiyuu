@@ -4938,6 +4938,7 @@ static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     return read ? NULL : "name_scan_failed";
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The files whose own text writes an edge that starts in `?2`. */
 static const char closure_edge_writers_sql[] =
     /* A method outside the file of its type (Go, C++) writes the type's edge. */
@@ -4989,7 +4990,7 @@ static bool closure_queue_writer(closure_plan_run_t *run, CBMHashTable *left, co
 
 /* Reading a file again drops the edges that start in it. Some of them are
  * written by another file, so that file must be read again too. */
-static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
+static const char *closure_edge_writers_in_c(closure_plan_run_t *run) {
     /* `a.ts` and `a.md` share the QN of their module, `a.c` and `a.h` those of
      * their functions as well. The graph has one node for both files. */
     char **modules = calloc((size_t)run->file_count + SKIP_ONE, sizeof(*modules));
@@ -5070,6 +5071,95 @@ static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
     }
     return ok ? NULL : "edge_writer_query_failed";
 }
+#endif
+
+/* The path of a surface with an `impl` whose text has `end`, for edge_writers.rs. */
+static const char *edge_writer_implementor(void *data, int index, const char *end) {
+    const cbm_lsp_surface_row_t *row = &((closure_plan_run_t *)data)->plan->stored_rows[index];
+    bool found =
+        row->defs_json && strstr(row->defs_json, "\"ir\":true") && strstr(row->defs_json, end);
+    return found ? row->rel_path : NULL;
+}
+
+static bool edge_writer_put(void *data, const char *path) {
+    closure_plan_run_t *run = data;
+    char *copy = strdup(path);
+    if (copy) {
+        run->dependents[run->dependent_count++] = copy;
+    }
+    return copy != NULL;
+}
+
+/* Reading a file again drops the edges that start in it. Some of them are
+ * written by another file, so that file must be read again too. */
+static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
+    int first = run->dependent_count;
+    size_t cap = (size_t)first + (size_t)run->file_count + SKIP_ONE;
+    char **dependents = realloc(run->dependents, cap * sizeof(*dependents));
+    if (dependents) {
+        run->dependents = dependents;
+    }
+    const char **files = calloc((size_t)run->file_count + SKIP_ONE, sizeof(*files));
+    bool ok = dependents && files;
+    if (ok) {
+        for (int i = 0; i < run->file_count; i++) {
+            files[i] = run->files[i].rel_path;
+        }
+        cbm_edge_writer_paths_t paths = {
+            .files = files,
+            .file_count = run->file_count,
+            .changed = (const char *const *)run->changed_paths,
+            .changed_count = run->n_changed + run->n_deleted,
+            .dependents = (const char *const *)run->dependents,
+            .dependent_count = first,
+        };
+        ok = cbm_rust_edge_writers(run->store, run->project, &paths, run, edge_writer_implementor,
+                                   run->plan->stored_count, edge_writer_put);
+    }
+    free(files);
+    if (run->dependent_count > first) {
+        cbm_log_info("incremental.closure_edge_writers", "files",
+                     itoa_buf(run->dependent_count - first));
+    }
+    return ok ? NULL : "edge_writer_query_failed";
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The files that edge_writers.rs or the C code adds, one per line. */
+const char *cbm_pipeline_test_edge_writers(bool rust, cbm_store_t *store, const char *project,
+                                           cbm_file_info_t *files, int file_count, char **changed,
+                                           int changed_count, const char *dependent,
+                                           cbm_lsp_surface_row_t *surfaces, int surface_count,
+                                           char *out, size_t size) {
+    closure_plan_t plan = {.stored_rows = surfaces, .stored_count = surface_count};
+    closure_plan_run_t run = {.plan = &plan,
+                              .store = store,
+                              .project = project,
+                              .files = files,
+                              .file_count = file_count,
+                              .changed_paths = changed,
+                              .n_changed = changed_count};
+    if (dependent) {
+        run.dependents = malloc(sizeof(*run.dependents));
+        if (!run.dependents || !edge_writer_put(&run, dependent)) {
+            free(run.dependents);
+            return "alloc";
+        }
+    }
+    const char *reason =
+        rust ? closure_plan_find_edge_writers(&run) : closure_edge_writers_in_c(&run);
+    size_t used = 0;
+    out[0] = '\0';
+    for (int i = 0; i < run.dependent_count; i++) {
+        if (!reason && used < size) {
+            used += (size_t)snprintf(out + used, size - used, "%s\n", run.dependents[i]);
+        }
+        free(run.dependents[i]);
+    }
+    free(run.dependents);
+    return reason;
+}
+#endif
 
 static const char *closure_plan_check_infra_dependents(closure_plan_run_t *run) {
     /* These get their edges from a pass over all files of their kind. */

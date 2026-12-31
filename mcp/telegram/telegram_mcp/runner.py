@@ -14,6 +14,7 @@ from traceback import extract_tb
 
 from telegram_mcp.broker import Broker, listen
 from telegram_mcp.bot_identity import BotIdentity, for_broker
+from telegram_mcp.connection import ConnectionOwner, LoginRevoked, WrongAccount
 from telegram_mcp.fill import PoolTransport
 from telegram_mcp.http_service import serve_mcp
 from telegram_mcp.session_store import lock_authorization, validate_identity
@@ -23,14 +24,34 @@ from telegram_mcp import call_history, manual_invites, server_info
 from telegram_mcp.runtime import *
 import telegram_mcp.tools  # noqa: F401 - registers MCP tools via decorators
 
+# Allows a few connection attempts before a stdio server gives up.
+STARTUP_WAIT_SECONDS = 20.0
 
-async def _connect_authorized_client(label, client) -> None:
-    await client.connect()
-    if await client.is_user_authorized():
+
+def _start_owner(label, client) -> None:
+    """Give the client a task that keeps it connected."""
+    profile = _runtime.STORED_PROFILES.get(label)
+
+    async def verify(connected) -> None:
+        if profile is not None:
+            try:
+                validate_identity(await connected.get_me(), profile.user_id)
+            except StoreError as error:
+                raise WrongAccount(str(error)) from None
+
+    client.owner = ConnectionOwner(client, label, verify)
+    client.owner.start()
+
+
+async def _require_connection(label, client) -> None:
+    """Fail startup, as a stdio server's MCP client expects, when Telegram can't be used."""
+    try:
+        await client.owner.wait(STARTUP_WAIT_SECONDS)
         return
-
+    except LoginRevoked as error:
+        reason = str(error)
     raise RuntimeError(
-        f"Telegram client '{label}' is not authorized. Interactive phone login "
+        f"Telegram client '{label}' is not authorized: {reason} Interactive phone login "
         "is disabled for the MCP server because it runs over stdio. Generate a "
         "session string with `uv run session_string_generator.py`, then set "
         "TELEGRAM_SESSION_STRING or TELEGRAM_SESSION_STRING_<LABEL> in .env. "
@@ -71,12 +92,14 @@ async def _main() -> None:
             stack.push_async_callback(_disconnect_clients)
             labels = ", ".join(clients.keys())
             print(f"Starting {len(clients)} Telegram client(s) ({labels})...", file=sys.stderr)
-            await asyncio.gather(
-                *(_connect_authorized_client(label, cl) for label, cl in clients.items())
-            )
-            if state is not None:
-                for label, profile in _runtime.STORED_PROFILES.items():
-                    validate_identity(await clients[label].get_me(), profile.user_id)
+            for label, cl in clients.items():
+                _start_owner(label, cl)
+            # The shared service serves while offline or logged out, so that
+            # callers get the reason instead of a missing server.
+            if not shared_http:
+                await asyncio.gather(
+                    *(_require_connection(label, cl) for label, cl in clients.items())
+                )
             if broker_enabled and state is not None:
                 photo = resource_files("telegram_mcp").joinpath("sai-chat-photo.jpg").read_bytes()
                 accounts = {
@@ -103,6 +126,9 @@ async def _main() -> None:
 
             async def _warm_caches() -> None:
                 try:
+                    for cl in clients.values():
+                        if cl.owner is not None:
+                            await cl.owner.wait(None, hurry=False)
                     await asyncio.gather(*(warm_dialogs(cl) for cl in clients.values()))
                 except Exception:
                     print("Telegram entity cache warm failed", file=sys.stderr)
@@ -112,7 +138,7 @@ async def _main() -> None:
             if not broker_enabled:
                 warm_task = asyncio.create_task(_warm_caches())
                 stack.push_async_callback(_cancel_cache_warm, warm_task)
-            print(f"Telegram client(s) started ({labels}). Running MCP server...", file=sys.stderr)
+            print("Running MCP server...", file=sys.stderr)
             if shared_http and state is not None:
                 await serve_mcp(state, mcp)
             else:
@@ -138,7 +164,8 @@ async def _main() -> None:
 
 
 async def _disconnect_clients() -> None:
-    await asyncio.gather(*(cl.disconnect() for cl in clients.values()), return_exceptions=True)
+    owners = [cl.owner for cl in clients.values() if cl.owner is not None]
+    await asyncio.gather(*(owner.stop() for owner in owners), return_exceptions=True)
 
 
 async def _cancel_cache_warm(task: asyncio.Task) -> None:
