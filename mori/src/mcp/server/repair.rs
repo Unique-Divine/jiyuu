@@ -113,7 +113,11 @@ fn snapshot(server: &Server, path: &CStr) -> Result<CString, &'static CStr> {
     // SAFETY: The store borrows terminated paths and writes only our pending file.
     if unsafe {
         store_api::backup_path(c_str(path), c_str(&pending.0)) != 0
-            || store_api::prepare_path_for_replace(c_str(&pending.0)) != 0
+            || store_api::prepare_path_for_replace(
+                c_str(&pending.0),
+                None,
+                std::ptr::null_mut(),
+            ) != 0
     } {
         return Err(c"cannot create self-contained recovery snapshot");
     }
