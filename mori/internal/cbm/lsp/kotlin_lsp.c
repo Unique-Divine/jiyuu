@@ -96,7 +96,6 @@ const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *cl
 char *kt_join_dot(CBMArena *a, const char *prefix, const char *name);
 static const char *kt_short(const char *qn);
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node);
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
 
@@ -836,6 +835,7 @@ typedef struct {
     const CBMType *it_type;
     int *depth;
     bool debug;
+    CBMScope **scope_slot;
 } KotlinExpressionContext;
 
 extern const CBMType *cbm_kotlin_infer_expression(KotlinLSPContext *ctx,
@@ -856,6 +856,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
     const KotlinExpressionContext view = {
         ctx->arena, ctx->source, ctx->source_len, ctx->registry, ctx->current_scope,
         ctx->this_type, ctx->super_type, ctx->it_type, &ctx->eval_depth, ctx->debug,
+        &ctx->current_scope,
     };
     return cbm_kotlin_infer_expression(ctx, &view, &node);
 }
@@ -1199,13 +1200,6 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
 
     cbm_kotlin_process_file(ctx, ctx->arena, &ctx->package_qn, ctx->source, ctx->source_len,
                             (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena, &root);
-}
-
-static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav) {
-    /* Currently a stub — smart-cast is applied during if/when traversal. */
-    (void)ctx;
-    (void)call_or_nav;
-    return NULL;
 }
 
 /* ── public entry point used by cbm.c dispatcher ──────────────────── */
