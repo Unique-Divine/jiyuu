@@ -595,8 +595,10 @@ pub(crate) unsafe fn constructor_target(
         let (Some(primary), Some(secondary)) = (primary, secondary) else {
             return certain(method);
         };
-        // Both fit, as far as the known types say.
-        let open = primary.0 == Fit::Types && secondary.0 == Fit::Types;
+        // Both fit, as far as the known types say. An equal score decides nothing either:
+        // the type `() -> T` is as unknown as `T`.
+        let open = primary.0 >= Fit::Types && primary == secondary
+            || primary.0 == Fit::Types && secondary.0 == Fit::Types;
         let takes_secondary =
             secondary > primary || (open && secondary == primary);
         Target {

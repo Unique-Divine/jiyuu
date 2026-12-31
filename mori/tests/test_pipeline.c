@@ -34085,7 +34085,7 @@ TEST(pipeline_kotlin_function_imports) {
  * the resolver gives no answer. An extension counts only with a receiver around the call. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_several_functions_fit) {
-    enum { FILES = 28, PADDING = 60 };
+    enum { FILES = 30, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
         "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
@@ -34093,7 +34093,8 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt", "app/plug/Host.kt",
         "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt",
         "app/one/Types.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt",
-        "app/one/Own.kt",     "app/use/OneByName.kt",  "app/tp/Slots.kt",     "app/use/Slots.kt"};
+        "app/one/Own.kt",     "app/use/OneByName.kt",  "app/tp/Slots.kt",     "app/use/Slots.kt",
+        "app/tq/Query.kt",    "app/use/Closer.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
         "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
@@ -34161,7 +34162,13 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "class Home : Page() {\n    fun insideBound() { append(1) }\n}\n"
         "class Shed {\n    fun shortClass() { setLength(1) }\n"
         "    fun Home.inExtension() { append(1) }\n}\n"
-        "fun <K : Any> wraps(id: K, from: Slot<K>) { Wrap(id, from) }\n"};
+        "fun <K : Any> wraps(id: K, from: Slot<K>) { Wrap(id, from) }\n",
+        "package app.tq\nopen class Query\nfun Query.append(n: Int) {}\n"
+        "class Later<T>(val f: () -> T) {\n    constructor(v: T) : this({ v })\n}\n",
+        "package app.use\nimport app.tp.*\nimport app.tq.*\n"
+        "class Mine : Query() {\n    fun closer() { append(1) }\n"
+        "    fun closerInLambda() { unknown { append(1) } }\n}\n"
+        "fun <K> undecided(k: K) { Later(k) }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -34198,7 +34205,10 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".insideBound", ".Slots.append", 1},
                  {".inExtension", ".Slots.append", 1},
                  {".wraps", ".Slots.Wrap.Wrap", 1},
-                 {".shortClass", ".Slots.setLength", 0}};
+                 {".shortClass", ".Slots.setLength", 0},
+                 {".closer", ".Query.append", 1},
+                 {".closer", ".Slots.append", 0},
+                 {".closerInLambda", ".Query.append", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -34228,6 +34238,9 @@ TEST(pipeline_kotlin_several_functions_fit) {
         /* `K` is no Slot, so only the second constructor takes it first. */
         ASSERT_TRUE(
             cross_file_call_has_strategy(s, project, "wraps", "Wrap", "\"confidence\":0.95"));
+        /* `() -> T` is as unknown as `T`, so both constructors take it. */
+        ASSERT_TRUE(
+            cross_file_call_has_strategy(s, project, "undecided", "Later", "\"confidence\":0.65"));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
