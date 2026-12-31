@@ -422,8 +422,16 @@ fn select(file: &File<'_>, node: Node<'_>) {
 }
 
 pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
-    statement(file, node);
     let kind = node.kind().to_bytes();
+    // A new name counts only after its declaration: the right side of
+    // `time := time.Now()` is a call into the package.
+    let declares = matches!(
+        kind,
+        b"short_var_declaration" | b"var_spec" | b"const_spec" | b"range_clause"
+    );
+    if !declares {
+        statement(file, node);
+    }
     let scoped_statement = matches!(
         kind,
         b"if_statement" | b"for_statement" | b"expression_switch_statement"
@@ -449,17 +457,10 @@ pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
     } else {
         None
     };
-    if scoped_statement && let Some(initializer) = node.field(c"initializer") {
-        statement(file, initializer);
-    }
-    if kind == b"for_statement"
-        && let Some(range) = node
-            .named_children()
-            .find(|node| node.kind() == c"range_clause")
-    {
-        statement(file, range);
-    }
     for child in node.children() {
         file.walk(child);
+    }
+    if declares {
+        statement(file, node);
     }
 }
