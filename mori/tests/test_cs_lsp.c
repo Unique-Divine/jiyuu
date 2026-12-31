@@ -1592,7 +1592,8 @@ TEST(cslsp_member_candidate_order) {
         "}\n";
     static const CSExpectedCall expected[] = {
         {"other.first.Worker.Hit", "cs_method_inherited", 0.95f, "value.Hit()"},
-        {"other.parents.TwinBase.FromBase", "cs_method_inherited", 0.95f, "value.FromBase()"},
+        /* The own parent comes before the parent of another copy. */
+        {"other.parents.OwnBase.FromBase", "cs_method_inherited", 0.95f, "value.FromBase()"},
         {"other.parents.Contract.FromInterface", "cs_method_inherited", 0.95f,
          "value.FromInterface()"},
         {"unimported.Early.Extend", "cs_extension_method", 0.90f, "value.Extend()"},
