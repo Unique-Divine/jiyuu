@@ -15084,6 +15084,9 @@ TEST(pipeline_delta_preseed_matches_c) {
         " (13,'shop','Function','caf\xc3\xa9','shop.caf\xc3\xa9',NULL,NULL,NULL,'{}'),"
         " (14,'shop','Macro','M','shop.M','m.h',1,1,'{}'),"
         " (15,'shop','Section','S','shop.S','m.md',1,1,'{}'),"
+        " (16,'shop','Method','from','shop.AppError.from','e.rs',1,1,"
+        "'{\"several_impls\":\"From<IoError>\",\"parent_class\":\"shop.AppError\"}'),"
+        " (17,'shop','Function','from','shop.from','e.rs',1,1,'{\"several_impls\":\"From<A>\"}'),"
         " (90,'far','Function','f','far.f','f.py',1,1,'{}');";
     static const char *const extra[] = {
         "",

@@ -90,10 +90,11 @@ pub(crate) fn properties(project: &[u8], node: &Stored<'_>) -> Vec<u8> {
 /// patch then finds the stored row by its qualified name.
 ///
 /// The first case keeps what a call through an HTTP client needs, the second
-/// and third what Swift overloads and extensions need, the last what a method
-/// lookup in a base class needs. A generated member keeps its mark, so that it
-/// stays out of the index of short names, and a test keeps its verdict, so
-/// that it ranks below other code.
+/// and third what Swift overloads and extensions need, the fourth the mark that
+/// keeps a call to a Rust method with several implementations weak, the last
+/// what a method lookup in a base class needs. A generated member keeps its
+/// mark, so that it stays out of the index of short names, and a test keeps its
+/// verdict, so that it ranks below other code.
 const PROXIES: &str = r#"SELECT id, label, name, qualified_name, file_path,
     CASE WHEN label IN ('Module','Variable')
         AND instr(properties, '"http_client"') > 0
@@ -114,6 +115,9 @@ const PROXIES: &str = r#"SELECT id, label, name, qualified_name, file_path,
         'swift_type_path', json_extract(properties, '$.swift_type_path'),
         'swift_extension', json_extract(properties, '$.swift_extension'),
         'swift_imports', json_extract(properties, '$.swift_imports'))
+    WHEN label = 'Method' AND instr(properties, '"several_impls"') > 0
+    THEN json_object(
+        'several_impls', json_extract(properties, '$.several_impls'))
     WHEN instr(properties, '"base_classes"') > 0
     THEN json_object('base_classes', json_extract(properties, '$.base_classes'))
     END,
@@ -329,6 +333,29 @@ mod tests {
             ]
         );
         assert_eq!(max_id(&db), Ok(9));
+    }
+
+    #[test]
+    fn a_method_with_several_implementations_keeps_its_mark() {
+        let db = stored();
+        db.execute_batch(
+            r#"UPDATE nodes SET properties =
+                '{"base_classes":["B"],"several_impls":"From<A>"}'
+                WHERE id IN (3, 5)"#,
+        )
+        .unwrap();
+        let mut seen = Vec::new();
+        let count = preseed(&db, b"shop", |proxy| {
+            seen.push(String::from_utf8(proxy.properties.clone()).unwrap());
+            proxy.id
+        });
+        assert_eq!(count, Ok(2));
+        // Only a method can have the mark.
+        let expected = [
+            r#"{"several_impls":"From<A>"}"#,
+            r#"{"base_classes":["B"]}"#,
+        ];
+        assert_eq!(seen, expected);
     }
 
     #[test]
