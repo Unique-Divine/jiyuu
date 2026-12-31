@@ -983,7 +983,7 @@ TEST(ktlsp_lambda_builder_without_object) {
         {"fun run(p: Page) { p.row { foot { speak() } } }", NULL},
         {"fun run(p: Page) { p.row { plain { speak() } } }", "Row"},
         {"fun run(p: Page) { p.row { repeat(2) { speak() } } }", "Row"},
-        {"fun run(p: Page) { p.row { run { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { runCatching { speak() } } }", "Row"},
         {"fun run(p: Page) { p.row { buildList<Int> { speak() } } }", "Row"},
         {"fun Row.run() = buildMap<Int, Int> { speak() }", "Row"},
         {"fun run(p: Page) { p.row { buildList<Int> { add(1) } } }", NULL},
@@ -4084,7 +4084,8 @@ TEST(ktlsp_trailing_lambda_calls_regression) {
         {"obj.build { touch() }", {"demo.Outer.build", "demo.Receiver.touch"}, 2},
         {"obj.run { it.touch() }", {"demo.Outer.run", "demo.Outer.touch"}, 2},
         {"build { touch() }", {"demo.build", "demo.Receiver.touch"}, 2},
-        {"missing { touch() }", {"demo.Ambient.touch"}, 1},
+        /* A function that nothing shows can have a receiver for its block. */
+        {"missing { touch() }", {NULL}, 0},
         {"accept { }", {"demo.accept"}, 1},
     };
     TSParser *parser = ts_parser_new();
