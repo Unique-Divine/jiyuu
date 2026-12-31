@@ -9216,6 +9216,45 @@ TEST(rustlsp_inline_module_imports) {
     PASS();
 }
 
+TEST(rustlsp_resolved_import_paths) {
+    /* Two modules have a Graph with a node method. The list of imports says
+     * which one a `use` over several lines means. */
+    const char *caller = "use super::{\n"
+                         "    native::Graph,\n"
+                         "    native::Pair,\n"
+                         "};\n"
+                         "fn run(graph: &Graph) { graph.node(); }\n";
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMRustLSPDef defs[4];
+    memset(defs, 0, sizeof(defs));
+    static const char *const modules[] = {"test.search.native", "test.edges.native"};
+    static const char *const types[] = {"test.search.native.Graph", "test.edges.native.Graph"};
+    static const char *const methods[] = {"test.search.native.Graph.node",
+                                          "test.edges.native.Graph.node"};
+    for (int m = 0; m < 2; m++) {
+        defs[2 * m].qualified_name = types[m];
+        defs[2 * m].short_name = "Graph";
+        defs[2 * m].label = "Type";
+        defs[2 * m].def_module_qn = modules[m];
+        defs[2 * m + 1].qualified_name = methods[m];
+        defs[2 * m + 1].short_name = "node";
+        defs[2 * m + 1].label = "Method";
+        defs[2 * m + 1].receiver_type = types[m];
+        defs[2 * m + 1].def_module_qn = modules[m];
+    }
+    const char *names[] = {"Graph"};
+    const char *paths[] = {"test.edges.native.Graph"};
+    CBMResolvedCallArray out;
+    memset(&out, 0, sizeof(out));
+    cbm_run_rust_lsp_cross(&a, caller, (int)strlen(caller), "test.edges.docs", defs, 4, names,
+                           paths, 1, NULL, &out);
+    ASSERT_GTE(find_confident(&out, "run", "test.edges.native.Graph.node"), 0);
+    ASSERT_LT(find_confident(&out, "run", "test.search.native.Graph.node"), 0);
+    cbm_arena_destroy(&a);
+    PASS();
+}
+
 TEST(rustlsp_param_bound_targets) {
     /* From mori/src/watcher/named_watch.rs. */
     const char *inline_bound = "pub(crate) trait Registry {\n"
@@ -10567,6 +10606,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_nested_macro_sites);
     RUN_TEST(rustlsp_imported_impl_callers);
     RUN_TEST(rustlsp_inline_module_imports);
+    RUN_TEST(rustlsp_resolved_import_paths);
     RUN_TEST(rustlsp_param_bound_targets);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
