@@ -369,6 +369,9 @@ pub(crate) fn stem_marks<'a>(
 }
 
 #[cfg(feature = "native-engine-abi")]
+pub(crate) use ffi::module_name;
+
+#[cfg(feature = "native-engine-abi")]
 mod ffi {
     use super::Ask;
     use crate::delta_rows_ffi::{Store, bytes, connection, list};
@@ -511,6 +514,28 @@ mod ffi {
         fn free(block: *mut c_void);
     }
 
+    type NameC =
+        unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char;
+
+    fn name(of: NameC, project: *const c_char, path: &[u8]) -> Option<Vec<u8>> {
+        let path = CString::new(path).expect("the text comes from C");
+        // SAFETY: both texts are terminated, and the result is ours.
+        unsafe {
+            let found = of(project, path.as_ptr());
+            let name = (!found.is_null()).then(|| bytes(found).to_vec());
+            free(found.cast());
+            name
+        }
+    }
+
+    /// The qualified name of a file. `project` is terminated.
+    pub(crate) fn module_name(
+        project: *const c_char,
+        path: &[u8],
+    ) -> Option<Vec<u8>> {
+        name(cbm_pipeline_fqn_module, project, path)
+    }
+
     /// The path of a file, and whether its folder is its module.
     type FileC =
         unsafe extern "C" fn(*const c_void, c_int, *mut bool) -> *const c_char;
@@ -525,18 +550,6 @@ mod ffi {
         deleted: c_int,
         count: c_int,
     ) -> *const c_char {
-        type NameC =
-            unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char;
-        let name = |of: NameC, path: &[u8]| {
-            let path = CString::new(path).expect("the text comes from C");
-            // SAFETY: both texts are terminated, and the result is ours.
-            unsafe {
-                let found = of(project, path.as_ptr());
-                let name = (!found.is_null()).then(|| bytes(found).to_vec());
-                free(found.cast());
-                name
-            }
-        };
         let files = (0..file_count).map(|at| {
             let mut folder_is_module = false;
             // SAFETY: C lends the path for the outer call.
@@ -549,8 +562,8 @@ mod ffi {
             files,
             &touched,
             deleted.max(0) as usize,
-            &|path| name(cbm_pipeline_fqn_module, path),
-            &|path| name(cbm_pipeline_fqn_folder, path),
+            &|path| name(cbm_pipeline_fqn_module, project, path),
+            &|path| name(cbm_pipeline_fqn_folder, project, path),
         ))
     }
 

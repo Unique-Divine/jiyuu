@@ -2469,6 +2469,19 @@ const char *cbm_rust_refuse_stem_marks(const char *project, const void *data,
                                        int count);
 const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
                                               const char *const *paths, int count);
+typedef struct {
+    const char *const *files;
+    int file_count;
+    const char *const *changed;
+    int changed_count;
+    const char *const *dependents;
+    int dependent_count;
+} cbm_edge_writer_paths_t;
+/* edge_writers.rs gives every further file to read again to `put`. */
+bool cbm_rust_edge_writers(cbm_store_t *store, const char *project,
+                           const cbm_edge_writer_paths_t *paths, void *data,
+                           const char *(*implementor)(void *data, int index, const char *end),
+                           int surface_count, bool (*put)(void *data, const char *path));
 /* changed_names.rs: 1 if a changed file adds a name, 0 if not, -1 if a surface
  * cannot be read. */
 int cbm_rust_surface_adds_names(const char *stored, const char *fresh);
@@ -2486,6 +2499,11 @@ void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
                                   const char *const *paths, int path_count,
                                   void (*put)(void *data, const char *rel), void *data);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+const char *cbm_pipeline_test_edge_writers(bool rust, cbm_store_t *store, const char *project,
+                                           cbm_file_info_t *files, int file_count, char **changed,
+                                           int changed_count, const char *dependent,
+                                           cbm_lsp_surface_row_t *surfaces, int surface_count,
+                                           char *out, size_t size);
 int cbm_pipeline_test_surface_names(bool rust, const char *stored, const char *fresh,
                                     CBMHashTable *removed);
 void cbm_pipeline_test_names_free(CBMHashTable *names);
