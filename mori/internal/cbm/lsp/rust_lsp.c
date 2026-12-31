@@ -1126,6 +1126,15 @@ typedef struct {
     RustTraitIndexView *traits;
 } RustCrossRegistryView;
 
+/* Rust allocates and reads an array of these rows. Definition in rust_cross_defs.rs
+ * checks the same numbers. */
+_Static_assert(sizeof(void *) != 8 ||
+                   (sizeof(CBMRustLSPDef) == 104 &&
+                    offsetof(CBMRustLSPDef, signature_param_count) == 80 &&
+                    offsetof(CBMRustLSPDef, trait_qn) == 88 &&
+                    offsetof(CBMRustLSPDef, is_abstract) == 98),
+               "CBMRustLSPDef differs from Definition in rust_cross_defs.rs");
+
 extern void cbm_rust_populate_cross_defs(const RustCrossRegistryView *view,
                                           const CBMRustLSPDef *definitions, int count);
 extern CBMTypeRegistry *cbm_rust_build_shared_registry(CBMArena *arena,
