@@ -68,8 +68,13 @@ typedef struct {
     /* Kotlin extensions only: the argument counts that a method of the same name takes in
      * some class of the project, one bit for each. The last bit stands for all from 31. */
     uint32_t member_args;
-    /* C# types with parents only, as in CBMDefinition. */
+    /* C# types with parents, as in CBMDefinition. Kotlin: the packages of the file's
+     * star imports, separated by '|', when a type here has no full name. A type with a
+     * full name starts with '.' in a stored Kotlin definition. */
     const char *usings;
+    /* Kotlin only, as in CBMDefinition. */
+    const char *lambda_receiver;
+    const char *lambda_it;
     /* Kotlin secondary constructors only: "|"-separated parameter names. */
     const char *parameter_names;
 } CBMLSPDef;

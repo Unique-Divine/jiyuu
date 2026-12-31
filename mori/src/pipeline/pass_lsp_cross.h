@@ -120,6 +120,11 @@ typedef struct CBMModuleDefIndex CBMModuleDefIndex;
  * CBMLSPDef.member_args. Needs the definitions of the whole project. */
 void cbm_pxc_mark_kotlin_members(CBMLSPDef *defs, int count);
 
+/* Gives the types in the Kotlin definitions the names that the project registers. Call it
+ * with all definitions, before the index is built and after the stored rows are written:
+ * a stored definition must not depend on other files. */
+void mori_kotlin_resolve_types(CBMArena *arena, CBMLSPDef *defs, int count);
+
 CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_count);
 
 void cbm_pxc_free_module_def_index(CBMModuleDefIndex *idx);

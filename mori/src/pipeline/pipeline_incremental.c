@@ -2254,6 +2254,7 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
         }
         cbm_free(CBM_MEM_CLASS_EXTRACT, def_starts);
         if (all_defs) {
+            mori_kotlin_resolve_types(&closure->arena, all_defs, all_def_count);
             cbm_pxc_mark_kotlin_members(all_defs, all_def_count);
             module_def_index = cbm_pxc_build_module_def_index(all_defs, all_def_count);
             /* The shared registries of the languages at hand, as a full build
@@ -2299,6 +2300,7 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
             rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
             goto prepared;
         }
+        mori_kotlin_resolve_types(&run->legacy_cross_arena, all_defs, all_def_count);
         module_def_index = cbm_pxc_build_module_def_index(all_defs, all_def_count);
     }
 
@@ -2566,6 +2568,9 @@ typedef struct {
     bool markdown;
     bool hit;
 } closure_scan_file_t;
+extern bool mori_closure_kotlin_types(const char *stored, const char *fresh,
+                                      void (*add)(void *ctx, const char *name), void *ctx);
+extern bool mori_closure_kotlin_type_scope_changed(const char *stored, const char *fresh);
 extern bool mori_closure_find_names(const closure_name_t *names, size_t name_count,
                                     closure_scan_file_t *files, size_t file_count, int workers);
 
@@ -4510,8 +4515,10 @@ static bool closure_partition_adds_names(closure_surface_plan_t *state,
     {
         adds = cbm_rust_surface_adds_names(rows->stored->defs_json, rows->fresh->defs_json);
     }
-    return adds < 0 ||
-           (adds && !closure_language_writes_names(cbm_language_for_filename(rows->path)));
+    CBMLanguage lang = cbm_language_for_filename(rows->path);
+    return adds < 0 || (adds && !closure_language_writes_names(lang)) ||
+           (lang == CBM_LANG_KOTLIN && mori_closure_kotlin_type_scope_changed(
+                                           rows->stored->defs_json, rows->fresh->defs_json));
 }
 
 static bool closure_partition_scope_repairable(closure_surface_plan_t *state,
@@ -4852,14 +4859,26 @@ static const char *closure_defs_of(const cbm_lsp_surface_row_t *rows, int count,
     return NULL;
 }
 
+static void closure_names_add_kotlin(void *names, const char *name) {
+    closure_names_add(names, name, CLOSURE_NAME_DEFINITION);
+}
+
 /* Add the files whose text can refer to a name that this change gives or takes
- * away (closure_names.rs) to the dependents. */
+ * away (closure_names.rs), or to a Kotlin name with another type
+ * (closure_kotlin_types.rs), to the dependents. */
 static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     int delta = run->n_changed + run->n_deleted;
     for (int i = 0; i < delta; i++) {
         const char *rel = run->changed_paths[i];
         bool deleted = i >= run->n_changed;
         if (!deleted && cbm_ht_get(run->stored_paths, rel)) {
+            const char *stored =
+                closure_defs_of(run->plan->stored_rows, run->plan->stored_count, rel);
+            const char *fresh = closure_defs_of(run->probe_rows, run->probe_count, rel);
+            if (cbm_language_for_filename(rel) == CBM_LANG_KOTLIN && stored && fresh &&
+                !mori_closure_kotlin_types(stored, fresh, closure_names_add_kotlin, &run->names)) {
+                return "kotlin_types_unreadable";
+            }
             continue;
         }
         const char *decline = closure_names_add_path(run, rel, deleted);

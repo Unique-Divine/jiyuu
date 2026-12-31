@@ -344,8 +344,21 @@ typedef struct {
     uint8_t type_param_count;
     bool is_partial;
     /* C# types with parents only: the `using` lines that the type sees, separated by
-     * '|'. "Alias=Target" is an alias, and a '+' marks a line inside a namespace. */
+     * '|'. "Alias=Target" is an alias, and a '+' marks a line inside a namespace.
+     * Kotlin: the imports that the types of the definition use, as "Pet=pets.Pet",
+     * and the star imports of the file, as "*=pets". */
     const char *usings;
+    /* Kotlin functions: the receiver of the lambda that the last parameter takes, and
+     * the type of its `it`. "" is a lambda without a receiver, "?" a type that depends
+     * on the call, and NULL a declaration that does not show one. */
+    const char *lambda_receiver;
+    const char *lambda_it;
+    /* Kotlin properties and functions: the declared type. Not `return_type`, which the
+     * node shows. */
+    const char *declared_type;
+    /* Kotlin classes: the parents as written, "C.Inner|Pet". `base_classes`, which the
+     * graph shows, has only the first name of each. */
+    const char *parent_types;
 } CBMDefinition;
 
 /* extra_props key of a generated member, one the compiler writes and the

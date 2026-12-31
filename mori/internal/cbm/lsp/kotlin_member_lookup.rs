@@ -1,7 +1,7 @@
 //! Resolve Kotlin methods and properties through the native type registry.
 
 use std::collections::HashSet;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
@@ -262,8 +262,6 @@ pub(crate) unsafe fn ancestors(
                 continue;
             }
             for parent in names(cbm_kotlin_type_members(row).embedded_types) {
-                let parent =
-                    sibling(registry, found[next - 1], parent).unwrap_or(parent);
                 if parent != c"kotlin.Any" && !found.contains(&parent) {
                     found.push(parent);
                 }
@@ -271,31 +269,6 @@ pub(crate) unsafe fn ancestors(
         }
     }
     found
-}
-
-/// The class that a parent written without its package means, if it is declared next to
-/// `class`. The index stores the names of parents as the source has them.
-unsafe fn sibling<'a>(
-    registry: *const TypeRegistry,
-    class: &CStr,
-    parent: &CStr,
-) -> Option<&'a CStr> {
-    // SAFETY: The registry is live and owns the names of its rows.
-    unsafe {
-        if parent.to_bytes().contains(&b'.')
-            || !cbm_registry_lookup_type(registry, parent.as_ptr()).is_null()
-        {
-            return None;
-        }
-        let class = class.to_bytes();
-        let package = class.iter().rposition(|&byte| byte == b'.')?;
-        let name =
-            CString::new([&class[..=package], parent.to_bytes()].concat())
-                .ok()?;
-        let row = cbm_registry_lookup_type(registry, name.as_ptr());
-        (!row.is_null())
-            .then(|| CStr::from_ptr(cbm_kotlin_type_members(row).qualified))
-    }
 }
 
 /// # Safety
