@@ -64,7 +64,8 @@ int cbm_artifact_import(const char *repo_path, const char *cache_db_path, const 
 /* src/pipeline/artifact_rename.rs: give the index in file `database` another
  * project name and root. Returns 0 if it has that name already, 1 if it was
  * renamed and its search table must be filled again, 2 if the old or the new
- * name is also the name of a folder, a file or a builtin, and -1 on error. */
+ * name is also the name of a folder, a file or a builtin, 3 if one of them is
+ * not a valid project name, and -1 on error. */
 int cbm_rust_artifact_rename(const char *database, const char *project, const char *root);
 
 /* Check if a compatible artifact exists in repo_path/.codebase-memory/.

@@ -1323,6 +1323,10 @@ static int import_step_verify(const artifact_import_t *run) {
                      "detail", "a folder, file or builtin has the exported or the local name");
         return CBM_NOT_FOUND;
     }
+    if (renamed == 3) {
+        cbm_log_warn("artifact.import", "skip", "invalid_project_name", "project", run->project);
+        return CBM_NOT_FOUND;
+    }
     if (renamed < 0) {
         cbm_log_error("artifact.import", "err", "rename_project", "project", run->project);
         return CBM_NOT_FOUND;

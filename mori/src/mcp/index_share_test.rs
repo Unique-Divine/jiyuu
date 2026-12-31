@@ -5,7 +5,21 @@ use super::{
     *,
 };
 use rusqlite::{Connection, types::Value as Cell};
-use std::{path::PathBuf, process::Command};
+use std::{
+    ffi::{c_char, c_int},
+    path::PathBuf,
+    process::Command,
+};
+
+unsafe extern "C" {
+    fn cbm_zstd_compress(
+        from: *const c_char,
+        len: usize,
+        to: *mut c_char,
+        room: usize,
+        level: c_int,
+    ) -> i64;
+}
 
 const CONTENT: [&str; 11] = [
     "SELECT name,root_path FROM projects",
@@ -122,6 +136,47 @@ impl Team<'_> {
         found
     }
 
+    /// Give Bob a shared index that somebody changed with `sql`.
+    fn tamper(&self, sql: &str) {
+        let file = self.cache.join("tampered");
+        let _ = fs::remove_file(&file);
+        Connection::open(self.database(&project(&self.alice)))
+            .unwrap()
+            .execute("VACUUM INTO ?1", [file.to_str().unwrap()])
+            .unwrap();
+        let db = Connection::open(&file).unwrap();
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        db.execute_batch(sql).unwrap();
+        db.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        drop(db);
+        let data = fs::read(&file).unwrap();
+        let mut packed = vec![0u8; data.len() + data.len() / 100 + 1024];
+        // SAFETY: Both buffers live through the call and have these lengths.
+        let len = unsafe {
+            cbm_zstd_compress(
+                data.as_ptr().cast(),
+                data.len(),
+                packed.as_mut_ptr().cast(),
+                packed.len(),
+                3,
+            )
+        };
+        packed.truncate(usize::try_from(len).unwrap());
+        let folder = self.bob.join(".codebase-memory");
+        fs::write(folder.join("graph.db.zst"), packed).unwrap();
+        let about = folder.join("artifact.json");
+        let mut meta: Value =
+            serde_json::from_slice(&fs::read(&about).unwrap()).unwrap();
+        meta["original_size"] = json!(data.len());
+        fs::write(about, meta.to_string()).unwrap();
+    }
+
+    fn forget(&self, name: &str) {
+        for end in ["db", "db-wal", "db-shm"] {
+            let _ = fs::remove_file(self.database(name).with_extension(end));
+        }
+    }
+
     /// Index Bob's clone, which has the shared index, and compare it with one
     /// that Mori builds without. Every difference is reported, not the first.
     fn index_like_a_fresh_one(&self, route: &str) {
@@ -129,9 +184,7 @@ impl Team<'_> {
         let result = self.index(&self.bob, &[]);
         let (shared, traces) =
             (self.content(&name), self.traces_of_alice(&name));
-        for end in ["db", "db-wal", "db-shm"] {
-            let _ = fs::remove_file(self.database(&name).with_extension(end));
-        }
+        self.forget(&name);
         // Mori also records the folder itself, so only the index goes.
         fs::remove_file(self.bob.join(".codebase-memory/graph.db.zst")).unwrap();
         let fresh = self.index(&self.bob, &[]);
@@ -186,13 +239,24 @@ fn differences(what: &str, shared: &[String], fresh: &[String]) -> Vec<String> {
 
 /// Alice shares an index. Bob clones the project to another path.
 fn shared(name: Option<&str>, run: impl FnOnce(&Team<'_>)) {
+    let elsewhere = TempDir::new();
+    shared_with(name, |_| elsewhere.0.join("work/my-shop"), run);
+}
+
+/// As above, with a path for Bob that depends on Alice's.
+fn shared_with(
+    name: Option<&str>,
+    bob: impl FnOnce(&Path) -> PathBuf,
+    run: impl FnOnce(&Team<'_>),
+) {
     indexing(&[("CBM_INDEX_SUPERVISOR", "0")], |cache| {
-        let (one, two) = (TempDir::new(), TempDir::new());
+        let folder = TempDir::new();
+        let alice = folder.0.join("shop");
         let team = Team {
             server: Server::new(),
             cache,
-            alice: one.0.join("shop"),
-            bob: two.0.join("work/my-shop"),
+            bob: bob(&alice),
+            alice,
         };
         let own = project(&team.alice);
         let files = [
@@ -304,4 +368,83 @@ fn import_without_the_lock_leaves_the_files_of_the_running_one() {
 #[test]
 fn project_named_like_a_folder_is_built_in_full() {
     shared(Some("app"), |team| team.index_like_a_fresh_one("full"));
+}
+
+#[test]
+fn project_with_a_short_or_a_long_name_is_reused() {
+    for name in ["a", &"n".repeat(150)] {
+        shared(Some(name), |team| team.index_like_a_fresh_one("repair"));
+    }
+}
+
+/// A shared index can come from anybody. One that Mori did not write, or that
+/// would grow beyond the limit, is not used. Mori builds the index in full and
+/// leaves no file of the import behind.
+#[test]
+fn tampered_index_is_built_in_full() {
+    shared(None, |team| {
+        let name = project(&team.bob);
+        let named = |name: &str, parent: &str| {
+            format!(
+                "UPDATE projects SET name = '{name}' WHERE name NOT LIKE '%::missed';
+                 UPDATE nodes SET properties = '{{\"parent_class\":\"' || {parent} || '\"}}'
+                 WHERE id = (SELECT min(id) FROM nodes);"
+            )
+        };
+        // Without a change, a packed index is reused.
+        team.tamper("");
+        team.index_like_a_fresh_one("repair");
+        for (what, sql) in [
+            ("empty name", named("", "'.x'")),
+            ("only dots", named("...", "'....x'")),
+            ("a path", named("../up", "'../up.x'")),
+            (
+                // The new names would need far more than the limit.
+                "more growth than the limit",
+                named("a", "replace(hex(zeroblob(6000000)), '00', 'a.|')"),
+            ),
+        ] {
+            team.forget(&name);
+            team.tamper(&sql);
+            eprintln!("{what}");
+            team.index_like_a_fresh_one("full");
+            for end in ["", "-wal", "-shm", "-journal"] {
+                let left = format!("{name}.db.import_tmp{end}");
+                assert!(!team.cache.join(&left).exists(), "{what}: {left}");
+            }
+        }
+    });
+}
+
+/// An import that ended halfway leaves its file, whatever is in it.
+#[test]
+fn leftover_file_does_not_stop_the_next_import() {
+    shared(None, |team| {
+        let name = project(&team.bob);
+        for left in [&b""[..], b"half a file", &[0; 100_000]] {
+            fs::write(team.cache.join(format!("{name}.db.import_tmp")), left)
+                .unwrap();
+            let result = team.index(&team.bob, &[]);
+            assert_eq!(result["route"], "repair");
+            assert!(!team.cache.join(format!("{name}.db.import_tmp")).exists());
+            team.forget(&name);
+        }
+    });
+}
+
+/// Folders for worktrees are often called like the project. The new name then
+/// starts with the old one and a dot.
+#[test]
+fn clone_whose_name_starts_with_the_old_one_reuses_the_index() {
+    for folder in ["shop.d/shop", "shop.worktrees/shop"] {
+        shared_with(
+            None,
+            |alice| alice.with_file_name(folder),
+            |team| {
+                let (old, new) = (project(&team.alice), project(&team.bob));
+                assert!(new.starts_with(&format!("{old}.")), "{old} {new}");
+                team.index_like_a_fresh_one("repair");
+            },
+        );
+    }
 }

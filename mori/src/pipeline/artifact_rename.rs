@@ -6,7 +6,7 @@
 //! That is why only the columns and fields below are changed.
 
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Result,
+    Connection, Error, OpenFlags, OptionalExtension, Result,
     types::{ToSqlOutput, ValueRef},
 };
 use sha2::{Digest, Sha256};
@@ -40,6 +40,10 @@ const FIELDS: [(&str, &str, &[&str]); 5] = [
     ),
 ];
 
+/// How far a file may grow beyond three times its size. A file from elsewhere
+/// can repeat a short name so often that a long one would fill the disk.
+const SPARE: i64 = 32 << 20;
+
 /// The project of the files that Mori could not read in full.
 const MISSED: &str = "::missed";
 
@@ -52,6 +56,8 @@ enum Outcome {
     /// resolves some calls differently in that case, so the renamed index
     /// would not equal a new one.
     Clash,
+    /// One of the names is not one that Mori gives a project.
+    Invalid,
 }
 
 fn text(bytes: &[u8]) -> ToSqlOutput<'_> {
@@ -72,7 +78,12 @@ fn has(db: &Connection, table: &str, column: &str) -> Result<bool> {
     )
 }
 
-fn rename(path: &Path, new: &str, root: &[u8]) -> Result<Outcome> {
+fn rename(
+    path: &Path,
+    new: &str,
+    root: &[u8],
+    valid: impl Fn(&str) -> bool,
+) -> Result<Outcome> {
     let mut db =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let old: Option<String> = db
@@ -85,6 +96,9 @@ fn rename(path: &Path, new: &str, root: &[u8]) -> Result<Outcome> {
     let Some(old) = old.filter(|old| old != new) else {
         return Ok(Outcome::Same);
     };
+    if !valid(&old) || !valid(new) {
+        return Ok(Outcome::Invalid);
+    }
     if clashes(&db, &old)? || clashes(&db, new)? {
         return Ok(Outcome::Clash);
     }
@@ -93,10 +107,20 @@ fn rename(path: &Path, new: &str, root: &[u8]) -> Result<Outcome> {
     // it.
     db.pragma_update(None, "journal_mode", "OFF")?;
     db.pragma_update(None, "synchronous", "OFF")?;
-    // The projects are renamed before the rows that refer to them.
+    let pragma = |name: &str| -> Result<i64> {
+        db.pragma_query_value(None, name, |row| row.get(0))
+    };
+    let (pages, page) = (pragma("page_count")?, pragma("page_size")?.max(1));
+    let growth = pages.saturating_mul(page).saturating_mul(3);
+    let growth = growth.saturating_add(SPARE);
+    db.pragma_update(None, "max_page_count", pages + growth / page)?;
+    let mut room = usize::try_from(growth).unwrap_or(0);
+    // For a moment, rows name a project that is not there.
     db.pragma_update(None, "foreign_keys", false)?;
     let change = db.transaction()?;
-    rename_projects(&change, &old, new, root)?;
+    // The new name can start like the old one, as in `shop.d-shop`. A second
+    // step over the same column would then rename it again. So the projects,
+    // which have qualified names too, come after them.
     for (table, column) in NAMES {
         if has(&change, table, column)? {
             change.execute(
@@ -108,9 +132,10 @@ fn rename(path: &Path, new: &str, root: &[u8]) -> Result<Outcome> {
             )?;
         }
     }
+    rename_projects(&change, &old, new, root)?;
     for (table, column, fields) in FIELDS {
         if has(&change, table, column)? {
-            rename_fields(&change, table, column, fields, &old, new)?;
+            rename_fields(&change, table, column, fields, &old, new, &mut room)?;
         }
     }
     change.commit()?;
@@ -179,10 +204,13 @@ fn rename_fields(
     fields: &[&str],
     old: &str,
     new: &str,
+    room: &mut usize,
 ) -> Result<()> {
     let mut rows = db.prepare(&format!(
-        "SELECT rowid, {column} FROM {table} WHERE instr({column}, ?1)"
+        "SELECT rowid FROM {table} WHERE instr({column}, ?1)"
     ))?;
+    let mut read =
+        db.prepare(&format!("SELECT {column} FROM {table} WHERE rowid = ?1"))?;
     let hash = if column == "defs_json" {
         ", surface_sha = ?3"
     } else {
@@ -191,14 +219,16 @@ fn rename_fields(
     let mut save = db.prepare(&format!(
         "UPDATE {table} SET {column} = ?2{hash} WHERE rowid = ?1"
     ))?;
-    // The rows are read first, because a changed row can come up again.
-    let found: Vec<(i64, Vec<u8>)> = rows
-        .query_map([old], |row| {
-            Ok((row.get(0)?, row.get_ref(1)?.as_bytes()?.to_vec()))
-        })?
+    // The rows are listed first, because a changed row can come up again.
+    let found: Vec<i64> = rows
+        .query_map([old], |row| row.get(0))?
         .collect::<Result<_>>()?;
-    for (id, json) in found {
-        let json = renamed(&json, fields, old.as_bytes(), new.as_bytes());
+    for id in found {
+        let json = read.query_row([id], |row| {
+            let json = row.get_ref(0)?.as_bytes()?;
+            Ok(renamed(json, fields, old.as_bytes(), new.as_bytes(), room))
+        })?;
+        let json = json.ok_or(Error::InvalidQuery)?;
         if hash.is_empty() {
             save.execute((id, text(&json)))?;
         } else {
@@ -216,8 +246,15 @@ fn starts_name(before: &[u8]) -> bool {
 }
 
 /// `json` with the project `old` called `new` in the given fields. All other
-/// bytes stay, because Mori compares stored JSON byte by byte.
-fn renamed(json: &[u8], fields: &[&str], old: &[u8], new: &[u8]) -> Vec<u8> {
+/// bytes stay, because Mori compares stored JSON byte by byte. The new names
+/// use up `room`, and `None` means that they need more.
+fn renamed(
+    json: &[u8],
+    fields: &[&str],
+    old: &[u8],
+    new: &[u8],
+    room: &mut usize,
+) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(json.len() + 64);
     let mut field: &[u8] = b"";
     let mut rest = json;
@@ -232,7 +269,7 @@ fn renamed(json: &[u8], fields: &[&str], old: &[u8], new: &[u8]) -> Vec<u8> {
             field = value;
         }
         if !is_field && fields.iter().any(|name| name.as_bytes() == field) {
-            rename_names(value, old, new, &mut out);
+            rename_names(value, old, new, room, &mut out)?;
         } else {
             out.extend_from_slice(value);
         }
@@ -241,7 +278,7 @@ fn renamed(json: &[u8], fields: &[&str], old: &[u8], new: &[u8]) -> Vec<u8> {
         rest = &after[quote..];
     }
     out.extend_from_slice(rest);
-    out
+    Some(out)
 }
 
 fn end_of_string(string: &[u8]) -> usize {
@@ -252,9 +289,20 @@ fn end_of_string(string: &[u8]) -> usize {
     at.min(string.len())
 }
 
-fn rename_names(value: &[u8], old: &[u8], new: &[u8], out: &mut Vec<u8>) {
+fn rename_names(
+    value: &[u8],
+    old: &[u8],
+    new: &[u8],
+    room: &mut usize,
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    let mut write_new = |out: &mut Vec<u8>| {
+        *room = room.checked_sub(new.len())?;
+        out.extend_from_slice(new);
+        Some(())
+    };
     if value == old {
-        return out.extend_from_slice(new);
+        return write_new(out);
     }
     let mut at = 0;
     while at < value.len() {
@@ -262,20 +310,33 @@ fn rename_names(value: &[u8], old: &[u8], new: &[u8], out: &mut Vec<u8>) {
             .strip_prefix(old)
             .is_some_and(|after| after.starts_with(b"."));
         if is_name && starts_name(&value[..at]) {
-            out.extend_from_slice(new);
-            at += old.len();
+            write_new(out)?;
+            out.push(b'.');
+            at += old.len() + 1;
         } else {
             out.push(value[at]);
             at += 1;
         }
     }
+    Some(())
 }
 
 #[cfg(feature = "native-engine-abi")]
 mod ffi {
     use super::Outcome;
     use crate::settings::ffi::path;
-    use std::ffi::{CStr, c_char, c_int};
+    use std::ffi::{CStr, CString, c_char, c_int};
+
+    unsafe extern "C" {
+        fn cbm_validate_project_name(name: *const c_char) -> bool;
+    }
+
+    fn valid(name: &str) -> bool {
+        // SAFETY: C reads the terminated name during this call.
+        CString::new(name).is_ok_and(|name| unsafe {
+            cbm_validate_project_name(name.as_ptr())
+        })
+    }
 
     /// See artifact.h for the results.
     #[unsafe(no_mangle)]
@@ -296,12 +357,13 @@ mod ffi {
             path(file)
                 .zip(project.to_str().ok())
                 .and_then(|(file, name)| {
-                    super::rename(file, name, root.to_bytes()).ok()
+                    super::rename(file, name, root.to_bytes(), valid).ok()
                 });
         match outcome {
             Some(Outcome::Same) => 0,
             Some(Outcome::Renamed) => 1,
             Some(Outcome::Clash) => 2,
+            Some(Outcome::Invalid) => 3,
             None => -1,
         }
     }
@@ -314,8 +376,9 @@ mod tests {
     #[test]
     fn only_names_in_known_fields_are_renamed() {
         let change = |json: &str, fields: &[&str]| {
-            let out = renamed(json.as_bytes(), fields, b"app", b"app-core");
-            String::from_utf8(out).unwrap()
+            let (old, new, room) = (b"app", b"app-core", &mut 100);
+            let out = renamed(json.as_bytes(), fields, old, new, room);
+            String::from_utf8(out.unwrap()).unwrap()
         };
         for (json, expected) in [
             (
@@ -391,7 +454,7 @@ mod tests {
             ("a", "builtins", &["x.py"], Outcome::Clash),
         ] {
             let path = index(old, files);
-            let outcome = rename(&path, new, b"/bob").unwrap();
+            let outcome = rename(&path, new, b"/bob", |_| true).unwrap();
             assert_eq!(outcome, expected, "{old} {new} {files:?}");
             let db = Connection::open(&path).unwrap();
             let row: (String, String) = db
@@ -405,5 +468,97 @@ mod tests {
             drop(db);
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn a_name_that_mori_gives_no_project_changes_nothing() {
+        let valid = |name: &str| !name.is_empty() && !name.starts_with('.');
+        for (old, new) in [("", "b"), ("...", "b"), ("a", ""), ("a", "..")] {
+            let path = index(old, &["x.py"]);
+            let before = std::fs::read(&path).unwrap();
+            let outcome = rename(&path, new, b"/bob", valid).unwrap();
+            assert_eq!(outcome, Outcome::Invalid, "{old:?} {new:?}");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_name_ends_the_search_and_uses_up_the_room() {
+        let long = &*"n".repeat(100_000);
+        let long_value = &*format!("{long}.x");
+        let run = |old: &str, new: &str, value: &str, mut room: usize| {
+            let json = format!(r#"{{"qn":"{value}"}}"#);
+            let (old, new) = (old.as_bytes(), new.as_bytes());
+            renamed(json.as_bytes(), &["qn"], old, new, &mut room).map(|out| {
+                let out = String::from_utf8(out).unwrap();
+                out[7..out.len() - 2].to_owned()
+            })
+        };
+        for (old, new, value, expected) in [
+            // An empty name matches in front of every dot.
+            ("", "b", ".x|.y", "b.x|b.y".to_owned()),
+            (".", "b", "..x|...", "b.x|b..".to_owned()),
+            ("a", "b", "a.a|a.|aa.", "b.a|b.|aa.".to_owned()),
+            ("a", long, "a.x|a.y", format!("{long}.x|{long}.y")),
+            (long, "b", long_value, "b.x".to_owned()),
+        ] {
+            let needed = new.len() * expected.matches(new).count().min(2);
+            let got = run(old, new, value, needed);
+            assert!(got == Some(expected), "{:.9} {:.9}", old, new);
+            assert_eq!(run(old, new, value, new.len() - 1), None);
+        }
+        assert_eq!(run("a", "bb", &"a.|".repeat(1000), 1999), None);
+    }
+
+    #[test]
+    fn a_new_name_that_starts_with_the_old_one_is_written_once() {
+        let path = index("app", &["x.py"]);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            r#"INSERT INTO projects VALUES ('app::missed', '');
+             INSERT INTO nodes VALUES
+               ('app','Project','app','app','','{}'),
+               ('app::missed','Project','app','app::missed','','{}'),
+               ('app','Function','f','app.x.f','x.py','{"parent_class":"app.x"}');"#,
+        )
+        .unwrap();
+        let outcome = rename(&path, "app.d-app", b"/bob", |_| true).unwrap();
+        assert_eq!(outcome, Outcome::Renamed);
+        let rows: Vec<String> = db
+            .prepare("SELECT project || ' ' || name || ' ' || qualified_name || ' ' || properties FROM nodes WHERE rowid > 1 ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                "app.d-app app.d-app app.d-app {}",
+                "app.d-app::missed app.d-app app.d-app::missed {}",
+                r#"app.d-app f app.d-app.x.f {"parent_class":"app.d-app.x"}"#,
+            ]
+        );
+        drop(db);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// 400,000 names of a few bytes would become 80 MB.
+    #[test]
+    fn a_file_that_would_grow_without_measure_is_refused() {
+        let path = index("a", &["x.py"]);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400000)
+             INSERT INTO nodes(qualified_name) SELECT 'a.' || i FROM n;",
+        )
+        .unwrap();
+        drop(db);
+        let before = std::fs::metadata(&path).unwrap().len();
+        assert!(rename(&path, &"n".repeat(200), b"/bob", |_| true).is_err());
+        let after = std::fs::metadata(&path).unwrap().len();
+        assert!(after <= 4 * before + SPARE as u64, "{before} {after}");
+        std::fs::remove_file(&path).unwrap();
     }
 }
