@@ -32575,6 +32575,81 @@ TEST(pipeline_lua_anonymous_functions) {
     PASS();
 }
 
+/* The types of a definition in another file mean what they mean there: an import by name
+ * or by alias, a class of that package, or one of a star import. Each class has a method
+ * of its own, so a call is typed only when its receiver has the right class. A parent is
+ * loaded from a package that the calling file does not import, and a star import that the
+ * project does not have gives no typed call. The padding files make the second run a
+ * parallel one. */
+TEST(pipeline_kotlin_types_of_other_files) {
+    enum { FILES = 6, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"pets/Pets.kt", "far/Far.kt",  "shop/Shop.kt",
+                                          "shop/Own.kt",  "use/Use.kt", "use/JUse.java"};
+    const char *contents[FILES + PADDING] = {
+        "package pets\n"
+        "open class Pet : Animal() {\n    fun bark() {}\n}\n"
+        "class Cat {\n    fun meow() {}\n    class Tail {\n        fun wag() {}\n    }\n}\n",
+        "package far\nclass Fox {\n    fun yip() {}\n}\n",
+        "package shop\n"
+        "import pets.Pet\nimport pets.Cat as C\nimport far.*\nimport lib.*\n"
+        "class Shop(val first: Pet, private val hidden: Pet) {\n"
+        "    fun pet(): Pet = first\n    fun cat(): C? = null\n    fun tail(): C.Tail = C.Tail()\n"
+        "    fun fox(): Fox = Fox()\n    fun own(): Own = Own()\n    fun lib(): Out = Out()\n}\n"
+        "open class Pup : Pet()\n",
+        "package shop\nclass Own {\n    fun mine() {}\n}\nclass Pet {\n    fun wrong() {}\n}\n",
+        "package use\nimport shop.Shop\nimport shop.Pup\n"
+        "fun a1(s: Shop) { s.pet().bark() }\nfun a2(s: Shop) { s.cat()?.meow() }\n"
+        "fun a3(s: Shop) { s.tail().wag() }\nfun a4(s: Shop) { s.fox().yip() }\n"
+        "fun a5(s: Shop) { s.own().mine() }\nfun a6(s: Shop) { s.first.bark() }\n"
+        "fun a7(p: Pup) { p.bark() }\nfun b1(s: Shop) { s.lib().mine() }\n"
+        "fun b2(s: Shop) { s.pet().wrong() }\nfun b3(s: Shop) { s.hidden.bark() }\n",
+        "package use;\nimport shop.Pup;\nclass JUse extends Pup {\n    void j1() { bark(); }\n}\n"};
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int typed;
+    } calls[] = {
+        {".a1", "Pet.bark", 1}, {".a2", "Cat.meow", 1},  {".a3", "Tail.wag", 1},
+        {".a4", "Fox.yip", 1},  {".a5", "Own.mine", 1},  {".a6", "Pet.bark", 1},
+        {".a7", "Pet.bark", 1}, {".b1", "Own.mine", 0},  {".b2", "Pet.wrong", 0},
+        {".b3", "Pet.bark", 0}, {".j1", "Pet.bark", -1},
+    };
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            /* The Java resolver has its own strategies: any edge will do there. */
+            const char *strategy = calls[i].typed < 0 ? "\"strategy\"" : "\"strategy\":\"lsp_kt_";
+            int found = count_calls_with(s, cbm_pipeline_project_name(p), calls[i].caller,
+                                         calls[i].callee, strategy);
+            if (found != (calls[i].typed != 0)) {
+                printf("  run %d: %s -> %s: %d typed calls\n", c, calls[i].caller, calls[i].callee,
+                       found);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* What a stored Kotlin definition tells other files: a type with an import by name has its
  * full name after a '.', and any other type stays as written beside the star imports. */
 TEST(pipeline_kotlin_surface_has_type_names) {
@@ -42855,6 +42930,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
+    RUN_TEST(pipeline_kotlin_types_of_other_files);
     RUN_TEST(pipeline_kotlin_surface_has_type_names);
     RUN_TEST(pipeline_surface_version_is_per_language);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);

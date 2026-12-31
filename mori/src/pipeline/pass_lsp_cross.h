@@ -115,6 +115,11 @@ void cbm_pxc_free_import_map(const char **keys, const char **vals, int count);
  * references without falling back to a full project registry per file. */
 typedef struct CBMModuleDefIndex CBMModuleDefIndex;
 
+/* Gives the types in the Kotlin definitions the names that the project registers. Call it
+ * with all definitions, before the index is built and after the stored rows are written:
+ * a stored definition must not depend on other files. */
+void mori_kotlin_resolve_types(CBMArena *arena, CBMLSPDef *defs, int count);
+
 CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_count);
 
 void cbm_pxc_free_module_def_index(CBMModuleDefIndex *idx);

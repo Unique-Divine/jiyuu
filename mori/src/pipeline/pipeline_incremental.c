@@ -2198,6 +2198,7 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
         }
         cbm_free(CBM_MEM_CLASS_EXTRACT, def_starts);
         if (all_defs) {
+            mori_kotlin_resolve_types(&closure->arena, all_defs, all_def_count);
             module_def_index = cbm_pxc_build_module_def_index(all_defs, all_def_count);
             /* The shared registries of the languages at hand, as a full build
              * resolves with them. The per-file fallback registers only the
@@ -2242,6 +2243,7 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
             rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
             goto prepared;
         }
+        mori_kotlin_resolve_types(&run->legacy_cross_arena, all_defs, all_def_count);
         module_def_index = cbm_pxc_build_module_def_index(all_defs, all_def_count);
     }
 

@@ -1281,6 +1281,8 @@ typedef struct {
     int max_args;
     const char *lambda_receiver;
     const char *lambda_it;
+    const char *constructor_properties;
+    bool is_private;
 } KotlinCrossDefinition;
 
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index);
@@ -1295,6 +1297,7 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
         .param_count = d->signature_param_count, .interface = d->is_interface,
         .nested = d->is_nested, .min_args = d->min_args, .max_args = d->max_args,
         .lambda_receiver = d->lambda_receiver, .lambda_it = d->lambda_it,
+        .constructor_properties = d->field_defs, .is_private = d->is_private,
     };
 }
 

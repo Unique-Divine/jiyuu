@@ -3246,6 +3246,7 @@ static int parallel_run_resolve(cbm_parallel_run_t *run) {
      * cost from O(all_defs) to O(relevant_defs), typically 50-100×
      * smaller per file. */
     CBM_PROF_START(t_module_index);
+    mori_kotlin_resolve_types(&cross_lsp_arena, all_defs, def_count);
     CBMModuleDefIndex *module_def_index =
         all_defs ? cbm_pxc_build_module_def_index(all_defs, def_count) : NULL;
     CBM_PROF_END_N("lsp_cross_prepare", "3_module_def_index", t_module_index, def_count);

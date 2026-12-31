@@ -375,6 +375,7 @@ static cbm_gbuf_t *run_parallel_with_extract_opts_and_mutator(
         def_modules ? cbm_pxc_collect_all_defs(&ctx, &cross_arena, result_cache, files, file_count,
                                                ctx.project_name, def_modules, &def_count, NULL)
                     : NULL;
+    mori_kotlin_resolve_types(&cross_arena, all_defs, def_count);
     CBMModuleDefIndex *module_def_index =
         all_defs ? cbm_pxc_build_module_def_index(all_defs, def_count) : NULL;
 

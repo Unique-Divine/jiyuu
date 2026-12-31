@@ -718,6 +718,10 @@ mod kotlin_run_cross;
 mod kotlin_cross_def;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_names.rs"]
+mod kotlin_type_names;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
 mod kotlin_for_statement;
 

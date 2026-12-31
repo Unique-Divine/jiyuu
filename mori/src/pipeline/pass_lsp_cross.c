@@ -2667,6 +2667,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
      * strings that the later calls pass still reads, so the arena must
      * outlive this pass (run_sequential_pipeline destroys it after all
      * passes; freeing here was a pass_calls use-after-free). */
+    mori_kotlin_resolve_types(&ctx->seq_cross_arena, all_defs, def_count);
     CBMModuleDefIndex *module_def_index =
         all_defs ? cbm_pxc_build_module_def_index(all_defs, def_count) : NULL;
     CBMCrossLspRegistries cross_registries = {0};
@@ -2805,6 +2806,7 @@ typedef struct {
 struct CBMModuleDefIndex {
     CBMHashTable *ht;           /* module_qn → pxc_module_entry_t* */
     CBMHashTable *namespace_ht; /* declared package/namespace → pxc_module_entry_t* */
+    CBMHashTable *class_ht;     /* JVM class QN → the class and its members */
     int def_count;              /* total entries in the all_defs[] array */
 };
 
@@ -3019,9 +3021,11 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
 
     CBMHashTable *ht = cbm_ht_create(64);
     CBMHashTable *namespace_ht = cbm_ht_create(64);
-    if (!ht || !namespace_ht) {
+    CBMHashTable *class_ht = cbm_ht_create(64);
+    if (!ht || !namespace_ht || !class_ht) {
         cbm_ht_free(ht);
         cbm_ht_free(namespace_ht);
+        cbm_ht_free(class_ht);
         return NULL;
     }
 
@@ -3035,6 +3039,12 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
             pxc_module_entry_get_or_create(namespace_ht,
                                            pxc_namespace_index_key(all_defs[i].namespace_name)),
             i);
+        if (pxc_is_jvm_lang(all_defs[i].lang)) {
+            const char *class_qn = cbm_label_is_type_like(all_defs[i].label)
+                                       ? all_defs[i].qualified_name
+                                       : all_defs[i].receiver_type;
+            pxc_module_entry_add_index(pxc_module_entry_get_or_create(class_ht, class_qn), i);
+        }
     }
 
     CBMModuleDefIndex *idx = (CBMModuleDefIndex *)calloc(1, sizeof(*idx));
@@ -3043,10 +3053,13 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
         cbm_ht_free(ht);
         cbm_ht_foreach(namespace_ht, pxc_module_entry_free_cb, NULL);
         cbm_ht_free(namespace_ht);
+        cbm_ht_foreach(class_ht, pxc_module_entry_free_cb, NULL);
+        cbm_ht_free(class_ht);
         return NULL;
     }
     idx->ht = ht;
     idx->namespace_ht = namespace_ht;
+    idx->class_ht = class_ht;
     idx->def_count = def_count;
     return idx;
 }
@@ -3086,6 +3099,10 @@ void cbm_pxc_free_module_def_index(CBMModuleDefIndex *idx) {
     if (idx->namespace_ht) {
         cbm_ht_foreach(idx->namespace_ht, pxc_module_entry_free_cb, NULL);
         cbm_ht_free(idx->namespace_ht);
+    }
+    if (idx->class_ht) {
+        cbm_ht_foreach(idx->class_ht, pxc_module_entry_free_cb, NULL);
+        cbm_ht_free(idx->class_ht);
     }
     free(idx);
 }
@@ -3207,6 +3224,46 @@ static void pxc_mark_reexport_targets(const CBMModuleDefIndex *idx, bool *select
     cbm_free(CBM_MEM_CLASS_EXTRACT, queued);
 }
 
+/* A selected class can have a parent in a package that the file does not import. Select
+ * those parents with their members, and their parents in turn. */
+static int pxc_mark_parent_defs(const CBMModuleDefIndex *idx, bool *selected,
+                                const CBMLSPDef *all_defs) {
+    int *work = (int *)cbm_alloc(CBM_MEM_CLASS_EXTRACT, (size_t)idx->def_count * sizeof(int));
+    if (!work) {
+        return 0;
+    }
+    int added = 0;
+    int n = 0;
+    for (int i = 0; i < idx->def_count; i++) {
+        if (selected[i] && all_defs[i].lang == CBM_LANG_KOTLIN && all_defs[i].embedded_types) {
+            work[n++] = i;
+        }
+    }
+    for (int w = 0; w < n; w++) {
+        for (const char *base = all_defs[work[w]].embedded_types; *base;) {
+            char qn[CBM_SZ_1K];
+            size_t len = strcspn(base, "|");
+            snprintf(qn, sizeof(qn), "%.*s", (int)len, base);
+            const pxc_module_entry_t *e =
+                len < sizeof(qn) ? (const pxc_module_entry_t *)cbm_ht_get(idx->class_ht, qn) : NULL;
+            for (int j = 0; e && j < e->count; j++) {
+                int di = e->indices[j];
+                if (selected[di]) {
+                    continue;
+                }
+                selected[di] = true;
+                added++;
+                if (all_defs[di].lang == CBM_LANG_KOTLIN && all_defs[di].embedded_types) {
+                    work[n++] = di;
+                }
+            }
+            base += len + (base[len] == '|');
+        }
+    }
+    cbm_free(CBM_MEM_CLASS_EXTRACT, work);
+    return added;
+}
+
 CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef *all_defs,
                                         CBMLanguage caller_lang, const char *caller_namespace,
                                         const char *own_module, const char *const *imp_qns,
@@ -3238,6 +3295,7 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
         const char *namespace_key = pxc_namespace_index_key(caller_namespace);
         pxc_module_entry_t *e = (pxc_module_entry_t *)cbm_ht_get(idx->namespace_ht, namespace_key);
         total += pxc_mark_entry_defs(selected, e, all_defs, caller_lang);
+        total += pxc_mark_parent_defs(idx, selected, all_defs);
     }
     if (caller_lang == CBM_LANG_PYTHON) {
         pxc_mark_reexport_targets(idx, selected, all_defs, &total);
