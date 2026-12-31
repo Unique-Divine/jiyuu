@@ -33905,7 +33905,7 @@ TEST(pipeline_lua_anonymous_functions) {
  * parallel one. */
 TEST(pipeline_kotlin_types_of_other_files) {
     enum { FILES = 6, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"pets/Pets.kt", "far/Far.kt",  "shop/Shop.kt",
+    const char *files[FILES + PADDING] = {"pets/Pets.kt", "far/Far.kt", "shop/Shop.kt",
                                           "shop/Own.kt",  "use/Use.kt", "use/JUse.java"};
     const char *contents[FILES + PADDING] = {
         "package pets\n"

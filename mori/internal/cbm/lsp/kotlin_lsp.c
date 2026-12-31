@@ -1435,12 +1435,16 @@ static const char **kt_cross_lambda(CBMArena *arena, const KotlinCrossDefinition
 
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition *def,
                                const CBMType *signature) {
-    CBMRegisteredFunc func = {.qualified_name = def->qualified, .short_name = def->name,
-                              .receiver_type = def->receiver, .signature = signature,
-                              .min_params = -1, .min_args = def->min_args,
+    CBMRegisteredFunc func = {.qualified_name = def->qualified,
+                              .short_name = def->name,
+                              .receiver_type = def->receiver,
+                              .signature = signature,
+                              .min_params = -1,
+                              .min_args = def->min_args,
                               .max_args = def->max_args,
                               .flags = CBM_FUNC_FLAG_KOTLIN_ARGS,
-                              .extension_of = def->extension_of, .is_nested = def->nested,
+                              .extension_of = def->extension_of,
+                              .is_nested = def->nested,
                               .decorator_qns = kt_cross_lambda(reg->arena, def)};
     cbm_registry_add_func(reg, func);
 }
