@@ -115,6 +115,21 @@ bool cbm_artifact_repo_path_is_shell_safe(const char *repo_path);
 int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_path,
                                   const char *project_name);
 
+/* What the check for a clean basis asks. src/pipeline/artifact_basis.rs decides. */
+typedef struct {
+    bool (*tree_clean)(void *data);
+    /* 0, 1 if the index cannot be opened, or 2 if its rows cannot be read. */
+    int (*rows)(void *data, const cbm_file_hash_t **rows, int *count);
+    /* 0, 1 if the path is too long, or 2 if it is no readable regular file. */
+    int (*disk)(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size);
+} cbm_artifact_basis_ops_t;
+/* `commit` is empty if HEAD is unknown. `reason` receives why the index does not
+ * match, or an empty text. */
+bool cbm_rust_artifact_basis(void *data, const cbm_artifact_basis_ops_t *ops, const char *commit,
+                             const char *project, char *reason, size_t capacity);
+bool cbm_rust_artifact_is_object_id(const char *id);
+bool cbm_rust_artifact_is_own_row(const char *rel_path);
+
 /* The step at which writing a file failed, and its errno or 0. */
 typedef struct {
     const char *err;
@@ -154,6 +169,8 @@ bool cbm_rust_artifact_metadata_read(const char *json, size_t len, cbm_artifact_
 int cbm_rust_artifact_snapshot(const char *db_path, const char *copy_path, bool strip_indexes,
                                const cbm_adr_t *adr, char **error);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_artifact_test_basis_c(void *data, const cbm_artifact_basis_ops_t *ops, const char *commit,
+                               const char *project, char *reason, size_t capacity);
 int cbm_artifact_test_write_file_c(const char *path, const void *data, size_t len,
                                    cbm_artifact_file_error_t *error);
 int cbm_artifact_test_snapshot_c(const char *db_path, const char *tmp_path, bool strip_indexes,

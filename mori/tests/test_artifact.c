@@ -548,6 +548,78 @@ TEST(artifact_write_file_matches_c) {
     PASS();
 }
 
+typedef struct {
+    bool clean;
+    int rows_rc;
+    int disk_rc;
+    int64_t mtime_ns;
+    int64_t size;
+    char trace[16]; /* which questions were asked, in order */
+} basis_case_t;
+
+static void basis_note(basis_case_t *basis, const char *what) {
+    strncat(basis->trace, what, sizeof(basis->trace) - strlen(basis->trace) - 1);
+}
+
+static bool basis_tree_clean(void *data) {
+    basis_note(data, "T");
+    return ((basis_case_t *)data)->clean;
+}
+
+static int basis_rows(void *data, const cbm_file_hash_t **rows, int *count) {
+    static const cbm_file_hash_t stored[] = {
+        {"shop", ".codebase-memory/.semantic-input/x", "", 1, 1},
+        {"shop", "caf\xc3\xa9.py", "", 5, 9},
+        {"shop", "b.py", "", INT64_MAX, -1},
+    };
+    basis_note(data, "R");
+    *rows = stored;
+    *count = 3;
+    return ((basis_case_t *)data)->rows_rc;
+}
+
+static int basis_disk(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size) {
+    basis_case_t *basis = data;
+    bool last = strcmp(rel_path, "b.py") == 0;
+    basis_note(basis, last ? "b" : rel_path[0] == 'c' ? "c" : "?");
+    *mtime_ns = last ? INT64_MAX : basis->mtime_ns;
+    *size = last ? -1 : basis->size;
+    return basis->disk_rc;
+}
+
+TEST(artifact_basis_matches_c) {
+    static const cbm_artifact_basis_ops_t ops = {
+        .tree_clean = basis_tree_clean,
+        .rows = basis_rows,
+        .disk = basis_disk,
+    };
+    static const char sha1[] = "0123456789abcdefABCDEF012345678901234567";
+    static const char *const commits[] = {"", "main", "0123456789abcdefABCDEF01234567890123456g",
+                                          sha1};
+    static const basis_case_t cases[] = {
+        {true, 0, 0, 5, 9, ""},  {false, 0, 0, 5, 9, ""}, {true, 1, 0, 5, 9, ""},
+        {true, 2, 0, 5, 9, ""},  {true, 0, 1, 5, 9, ""},  {true, 0, 2, 5, 9, ""},
+        {true, 0, 0, -6, 9, ""}, {true, 0, 0, 5, 8, ""},  {true, 0, 0, 6, 8, ""},
+    };
+    int trusted = 0;
+    for (size_t m = 0; m < sizeof(commits) / sizeof(commits[0]); m++) {
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            basis_case_t basis[2] = {cases[c], cases[c]};
+            char reason[2][512];
+            bool ok = cbm_rust_artifact_basis(&basis[0], &ops, commits[m], "shop", reason[0],
+                                              sizeof(reason[0]));
+            ASSERT_EQ(ok, cbm_artifact_test_basis_c(&basis[1], &ops, commits[m], "shop", reason[1],
+                                                    sizeof(reason[1])));
+            ASSERT_STR_EQ(reason[0], reason[1]);
+            ASSERT_STR_EQ(basis[0].trace, basis[1].trace);
+            ASSERT_EQ(ok, reason[0][0] == '\0');
+            trusted += ok;
+        }
+    }
+    ASSERT_EQ(trusted, 1);
+    PASS();
+}
+
 TEST(artifact_metadata_matches_c) {
     static const char *const projects[] = {"shop", "caf\xc3\xa9 \"x\"\\/y\n\t\x01", "", "bad\xff"};
     int refused = 0;
@@ -1606,6 +1678,7 @@ SUITE(artifact) {
     RUN_TEST(artifact_exists_check);
     RUN_TEST(artifact_commit_hash);
     RUN_TEST(artifact_write_file_matches_c);
+    RUN_TEST(artifact_basis_matches_c);
     RUN_TEST(artifact_metadata_matches_c);
     RUN_TEST(artifact_snapshot_matches_c);
     RUN_TEST(artifact_schema_version_mismatch);

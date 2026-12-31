@@ -27,6 +27,9 @@ mod ansible;
 #[path = "store/architecture_projection.rs"]
 mod architecture_projection;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_basis.rs"]
+mod artifact_basis;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/artifact_file.rs"]
 mod artifact_file;
 #[cfg(any(feature = "native-engine-abi", test))]

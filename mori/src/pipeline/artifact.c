@@ -69,6 +69,7 @@ static const char *itoa_buf(int v) {
     return bufs[i];
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* Same rotating-buffer trick for 64-bit values. mtime_ns does not fit an int,
  * and a diagnostic that truncates the number it is there to explain is worse
  * than no diagnostic. */
@@ -80,6 +81,7 @@ static const char *i64_buf(int64_t v) {
     snprintf(bufs[i], sizeof(bufs[i]), "%lld", (long long)v);
     return bufs[i];
 }
+#endif
 
 const char *cbm_artifact_export_last_error(void) {
     return g_export_error[0] ? g_export_error : NULL;
@@ -291,26 +293,6 @@ static void iso_timestamp(char *buf, size_t bufsz) {
  * that matters; the value is never dereferenced). */
 static int g_reconcile_sentinel;
 
-/* Validate s is a hex git object id: 40 chars (SHA-1) or 64 chars (SHA-256).
- * Repo-controlled strings reach this check, so it is a hard gate before any
- * commit value is interpolated into a git command string. */
-static bool is_hex_oid(const char *s) {
-    if (!s) {
-        return false;
-    }
-    size_t len = strlen(s);
-    if (len != ART_OID_SHA1_LEN && len != ART_OID_SHA256_LEN) {
-        return false;
-    }
-    for (size_t i = 0; i < len; i++) {
-        char c = s[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
-            return false;
-        }
-    }
-    return true;
-}
-
 /* Portable mtime in nanoseconds. MUST stay bit-identical to
  * pipeline_incremental.c's stat_mtime_ns: that is the function the incremental
  * classifier compares a restamped row against, and a differing encoding would
@@ -500,28 +482,43 @@ static bool tree_clean_for_reconcile(const char *repo_path) {
     return clean;
 }
 
-/* True for file_hashes rows that are not repository files. The pipeline stores
- * synthetic "semantic input" digests under .codebase-memory/.semantic-input/
- * (pipeline_internal.h's CBM_SEMANTIC_INPUT_PREFIX), and the artifact itself
- * lives in the same directory. Neither is a plain file the indexer parsed, so
- * neither can be stat()ed or vouched for by git — find_deleted_files skips the
- * same class for the same reason.
- *
- * Testing the whole .codebase-memory/ subtree (rather than the semantic-input
- * prefix alone) keeps this in lockstep with the ":(exclude).codebase-memory"
- * pathspec used by the clean-tree probe: both halves of the trust check must
- * agree on what counts as a repository file, or export can never mark a basis
- * it would then refuse to act on. */
-static bool reconcile_is_synthetic_row(const char *rel_path) {
-    static const char prefix[] = CBM_ARTIFACT_DIR "/";
-    return rel_path && strncmp(rel_path, prefix, sizeof(prefix) - ART_NUL) == 0;
+/* Description of why the last export on THIS thread withheld the clean-basis
+ * marker; empty when it wrote one. See cbm_artifact_reconcile_basis_last_blocker. */
+static _Thread_local char g_basis_blocker[CBM_SZ_512];
+
+const char *cbm_artifact_reconcile_basis_last_blocker(void) {
+    return g_basis_blocker[0] ? g_basis_blocker : NULL;
 }
 
-/* True iff every file_hashes row for project has an on-disk file whose
- * mtime_ns + size matches the stored stamp. Any stat failure, path overflow,
- * or mismatch makes the artifact untrusted for reconciliation — this is the
- * belt-and-suspenders that catches a stale/swapped DB even when the tree looks
- * clean.
+typedef struct {
+    const char *repo_path;
+    const char *db_path;
+    const char *project;
+    cbm_store_t *store;
+    cbm_file_hash_t *rows;
+    int row_count;
+} artifact_basis_t;
+
+static bool artifact_basis_tree_clean(void *data) {
+    return tree_clean_for_reconcile(((artifact_basis_t *)data)->repo_path);
+}
+
+static int artifact_basis_rows(void *data, const cbm_file_hash_t **rows, int *count) {
+    artifact_basis_t *basis = data;
+    basis->store = cbm_store_open_path(basis->db_path);
+    if (!basis->store) {
+        return 1;
+    }
+    if (cbm_store_get_file_hashes(basis->store, basis->project, &basis->rows, &basis->row_count) !=
+        CBM_STORE_OK) {
+        return 2;
+    }
+    *rows = basis->rows;
+    *count = basis->row_count;
+    return 0;
+}
+
+/* The stamp of one file.
  *
  * The disk side MUST be read with cbm_path_info_utf8, because that is the
  * function that WROTE the rows being compared: the semantic manifest stamps
@@ -539,103 +536,126 @@ static bool reconcile_is_synthetic_row(const char *rel_path) {
  * them, so the is_symlink/is_regular guard below preserves exactly the
  * refusal reconcile_stat_no_symlink provides (git tracks a symlink's link
  * text, not its target's bytes). */
-static bool db_hashes_match_disk(const char *repo_path, const char *db_path, const char *project,
-                                 char *detail, size_t detail_sz) {
-    snprintf(detail, detail_sz, "store_unreadable");
-    cbm_store_t *s = cbm_store_open_path(db_path);
+static int artifact_basis_disk(void *data, const char *rel_path, int64_t *mtime_ns, int64_t *size) {
+    char abs[CBM_SZ_4K];
+    int n = snprintf(abs, sizeof(abs), "%s/%s", ((artifact_basis_t *)data)->repo_path, rel_path);
+    if (n < 0 || n >= (int)sizeof(abs)) {
+        return 1;
+    }
+    cbm_path_info_t info;
+    if (cbm_path_info_utf8(abs, &info) != 0 || !info.is_regular || info.is_symlink) {
+        return 2;
+    }
+    *mtime_ns = info.mtime_ns;
+    *size = info.size;
+    return 0;
+}
+
+/* Whether the index matches a clean checkout of `commit`. artifact_basis.rs
+ * decides. The reason is kept in g_basis_blocker, because a later check would
+ * find another one: the export leaves an untracked .gitattributes behind. */
+static bool reconcile_basis_trusted(const char *repo_path, const char *db_path,
+                                    const char *project_name, const char *commit) {
+    static const cbm_artifact_basis_ops_t ops = {
+        .tree_clean = artifact_basis_tree_clean,
+        .rows = artifact_basis_rows,
+        .disk = artifact_basis_disk,
+    };
+    artifact_basis_t basis = {.repo_path = repo_path, .db_path = db_path, .project = project_name};
+    bool trusted = cbm_rust_artifact_basis(&basis, &ops, commit, project_name, g_basis_blocker,
+                                           sizeof(g_basis_blocker));
+    cbm_store_free_file_hashes(basis.rows, basis.row_count);
+    if (basis.store) {
+        cbm_store_close(basis.store);
+    }
+    return trusted;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_basis.rs replaces, for comparison. */
+static bool is_hex_oid(const char *s) {
     if (!s) {
         return false;
     }
-    cbm_file_hash_t *hashes = NULL;
-    int count = 0;
-    bool match = true;
-    if (cbm_store_get_file_hashes(s, project, &hashes, &count) != CBM_STORE_OK) {
-        snprintf(detail, detail_sz, "file_hashes_unreadable project=%s", project);
-        cbm_store_close(s);
+    size_t len = strlen(s);
+    if (len != ART_OID_SHA1_LEN && len != ART_OID_SHA256_LEN) {
         return false;
     }
-    detail[0] = '\0';
+    for (size_t i = 0; i < len; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool reconcile_is_synthetic_row(const char *rel_path) {
+    static const char prefix[] = CBM_ARTIFACT_DIR "/";
+    return rel_path && strncmp(rel_path, prefix, sizeof(prefix) - ART_NUL) == 0;
+}
+
+static bool basis_rows_match_c(void *data, const cbm_artifact_basis_ops_t *ops, const char *project,
+                               char *detail, size_t detail_sz) {
+    const cbm_file_hash_t *hashes = NULL;
+    int count = 0;
+    int rc = ops->rows(data, &hashes, &count);
+    if (rc == 1) {
+        snprintf(detail, detail_sz, "store_unreadable");
+        return false;
+    }
+    if (rc != 0) {
+        snprintf(detail, detail_sz, "file_hashes_unreadable project=%s", project);
+        return false;
+    }
     for (int i = 0; i < count; i++) {
         if (reconcile_is_synthetic_row(hashes[i].rel_path)) {
             continue;
         }
-        char abs[CBM_SZ_4K];
-        int n = snprintf(abs, sizeof(abs), "%s/%s", repo_path, hashes[i].rel_path);
-        if (n < 0 || n >= (int)sizeof(abs)) {
-            match = false;
-            snprintf(detail, detail_sz, "path=%s reason=path_too_long", hashes[i].rel_path);
-            break;
+        int64_t mtime_ns = 0;
+        int64_t size = 0;
+        rc = ops->disk(data, hashes[i].rel_path, &mtime_ns, &size);
+        if (rc != 0) {
+            snprintf(detail, detail_sz, "path=%s reason=%s", hashes[i].rel_path,
+                     rc == 1 ? "path_too_long" : "not_a_readable_regular_file");
+            return false;
         }
-        cbm_path_info_t info;
-        if (cbm_path_info_utf8(abs, &info) != 0 || !info.is_regular || info.is_symlink) {
-            match = false;
-            snprintf(detail, detail_sz, "path=%s reason=not_a_readable_regular_file",
-                     hashes[i].rel_path);
-            break;
-        }
-        if (info.mtime_ns != hashes[i].mtime_ns || info.size != hashes[i].size) {
-            match = false;
-            /* BOTH stamps are reported: a stale/swapped DB and a stamp-encoding
-             * mismatch look identical at the boolean, and the numbers are the
-             * only thing that separates them on a platform we cannot attach a
-             * debugger to. */
+        if (mtime_ns != hashes[i].mtime_ns || size != hashes[i].size) {
             snprintf(detail, detail_sz,
                      "path=%s reason=%s stored_mtime_ns=%s disk_mtime_ns=%s stored_size=%s "
                      "disk_size=%s",
-                     hashes[i].rel_path,
-                     info.size != hashes[i].size ? "size_differs" : "mtime_differs",
-                     i64_buf(hashes[i].mtime_ns), i64_buf(info.mtime_ns), i64_buf(hashes[i].size),
-                     i64_buf(info.size));
-            break;
+                     hashes[i].rel_path, size != hashes[i].size ? "size_differs" : "mtime_differs",
+                     i64_buf(hashes[i].mtime_ns), i64_buf(mtime_ns), i64_buf(hashes[i].size),
+                     i64_buf(size));
+            return false;
         }
     }
-    cbm_store_free_file_hashes(hashes, count);
-    cbm_store_close(s);
-    return match;
+    return true;
 }
 
-/* Description of why the last export on THIS thread withheld the clean-basis
- * marker; empty when it wrote one. See cbm_artifact_reconcile_basis_last_blocker. */
-static _Thread_local char g_basis_blocker[CBM_SZ_512];
-
-const char *cbm_artifact_reconcile_basis_last_blocker(void) {
-    return g_basis_blocker[0] ? g_basis_blocker : NULL;
-}
-
-/* Evaluate export's four clean-basis preconditions, recording the first one
- * that fails in g_basis_blocker. Returns true iff all four hold.
- *
- * Split out of cbm_artifact_export deliberately: as one short-circuiting &&
- * chain the four gates collapsed into a single bool, and a marker that went
- * missing on one platform gave no way to tell "HEAD unresolved" from "tree
- * dirty" from "DB does not match disk" — which is exactly how a Windows-only
- * stamp-encoding bug hid behind a suspected quoting bug for two diagnoses.
- * The reason is recorded rather than merely logged so a caller can quote it
- * verbatim: recomputing it after the fact reports a DIFFERENT gate, because
- * export's own ensure_gitattributes leaves an untracked .gitattributes behind
- * and every later evaluation then answers tree_not_clean. */
-static bool reconcile_basis_trusted(const char *repo_path, const char *db_path,
-                                    const char *project_name, const char *commit, bool has_commit) {
-    g_basis_blocker[0] = '\0';
-    if (!has_commit) {
-        snprintf(g_basis_blocker, sizeof(g_basis_blocker), "head_unresolved");
+bool cbm_artifact_test_basis_c(void *data, const cbm_artifact_basis_ops_t *ops, const char *commit,
+                               const char *project, char *reason, size_t capacity) {
+    reason[0] = '\0';
+    if (!commit[0]) {
+        snprintf(reason, capacity, "head_unresolved");
         return false;
     }
     if (!is_hex_oid(commit)) {
-        snprintf(g_basis_blocker, sizeof(g_basis_blocker), "head_not_hex_oid");
+        snprintf(reason, capacity, "head_not_hex_oid");
         return false;
     }
-    if (!tree_clean_for_reconcile(repo_path)) {
-        snprintf(g_basis_blocker, sizeof(g_basis_blocker), "tree_not_clean");
+    if (!ops->tree_clean(data)) {
+        snprintf(reason, capacity, "tree_not_clean");
         return false;
     }
     char detail[CBM_SZ_256] = "";
-    if (!db_hashes_match_disk(repo_path, db_path, project_name, detail, sizeof(detail))) {
-        snprintf(g_basis_blocker, sizeof(g_basis_blocker), "db_hashes_differ_from_disk %s", detail);
+    if (!basis_rows_match_c(data, ops, project, detail, sizeof(detail))) {
+        snprintf(reason, capacity, "db_hashes_differ_from_disk %s", detail);
         return false;
     }
     return true;
 }
+#endif
 
 /* ── Metadata read/write ─────────────────────────────────────────── */
 
@@ -1079,9 +1099,8 @@ int cbm_artifact_export(const char *db_path, const char *repo_path, const char *
      * clean checked-out tree at a known commit. Any doubt omits the marker and
      * bootstrap falls back to today's slow-safe full re-parse. */
     char commit[CBM_SZ_64] = "";
-    bool has_commit = git_head_hash(repo_path, commit, sizeof(commit));
-    bool reconcile_trusted =
-        reconcile_basis_trusted(repo_path, db_path, project_name, commit, has_commit);
+    (void)git_head_hash(repo_path, commit, sizeof(commit)); /* empty if it fails */
+    bool reconcile_trusted = reconcile_basis_trusted(repo_path, db_path, project_name, commit);
     if (!reconcile_trusted) {
         cbm_log_info("artifact.reconcile_basis_omitted", "reason", g_basis_blocker);
     }
@@ -1466,7 +1485,7 @@ static int reconcile_restamp_rows(const char *repo_path, const char *cache_db_pa
     int batch_n = 0;
     int skipped = 0;
     for (int i = 0; i < stored_count; i++) {
-        if (reconcile_is_synthetic_row(stored[i].rel_path)) {
+        if (cbm_rust_artifact_is_own_row(stored[i].rel_path)) {
             continue; /* synthetic semantic input — not a repository file */
         }
         if (!cbm_ht_get(sets->tracked, stored[i].rel_path) ||
@@ -1536,7 +1555,7 @@ int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_pa
         return CBM_NOT_FOUND;
     }
     char *commit = cbm_artifact_commit(repo_path);
-    if (!commit || !is_hex_oid(commit)) {
+    if (!commit || !cbm_rust_artifact_is_object_id(commit)) {
         /* Hard gate: repo-controlled metadata never reaches a git command
          * unless it is pure hex. */
         free(commit);
