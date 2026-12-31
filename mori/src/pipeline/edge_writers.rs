@@ -166,6 +166,38 @@ mod ffi {
 mod tests {
     use super::*;
 
+    fn found(
+        db: &Connection,
+        changed: &str,
+        dependents: &[&str],
+    ) -> Option<Vec<String>> {
+        let files = ["t.go", "t.md", "m.go", "s.rs", "i.rs", "z.py"];
+        let module =
+            |path: &[u8]| path.split(|&b| b == b'.').next().map(Vec::from);
+        let repair = Repair {
+            project: b"p",
+            files: &files.map(str::as_bytes),
+            changed: &[changed.as_bytes()],
+            dependents: &Vec::from_iter(
+                dependents.iter().map(|path| path.as_bytes()),
+            ),
+        };
+        let writers = edge_writers(db, &repair, &module, &|name| {
+            let paths: &[&str] = if name == b"Show" {
+                &["i.rs", "gone.rs"]
+            } else {
+                &[]
+            };
+            paths.iter().map(|path| path.as_bytes()).collect()
+        })?;
+        Some(
+            writers
+                .iter()
+                .map(|path| path.escape_ascii().to_string())
+                .collect(),
+        )
+    }
+
     #[test]
     fn writers_are_followed_until_none_is_left() {
         let db = Connection::open_in_memory().unwrap();
@@ -180,37 +212,11 @@ mod tests {
                (1,2,'DEFINES_METHOD','{}'), (3,4,'IMPLEMENTS','{}');",
         )
         .unwrap();
-        let files =
-            ["t.go", "t.md", "m.go", "s.rs", "i.rs", "z.py"].map(str::as_bytes);
-        let module = |path: &[u8]| {
-            Some(path.split(|&b| b == b'.').next().unwrap().to_vec())
-        };
-        let implementors = |name: &[u8]| -> Vec<&[u8]> {
-            if name == b"Show" {
-                vec![&b"i.rs"[..], &b"gone.rs"[..]]
-            } else {
-                vec![]
-            }
-        };
-        let found = |changed: &[&'static [u8]], dependents: &[&'static [u8]]| {
-            let repair = Repair {
-                project: b"p",
-                files: &files,
-                changed,
-                dependents,
-            };
-            edge_writers(&db, &repair, &module, &implementors).map(|found| {
-                found
-                    .iter()
-                    .map(|path| path.escape_ascii().to_string())
-                    .collect::<Vec<_>>()
-            })
-        };
-        assert_eq!(found(&[b"t.go"], &[]).unwrap(), ["t.md", "m.go"]);
-        assert_eq!(found(&[b"t.md"], &[]).unwrap(), ["t.go", "m.go"]);
-        assert_eq!(found(&[b"z.py"], &[b"s.rs"]).unwrap(), ["i.rs"]);
-        assert!(found(&[b"z.py"], &[b"gone.rs"]).unwrap().is_empty());
+        assert_eq!(found(&db, "t.go", &[]).unwrap(), ["t.md", "m.go"]);
+        assert_eq!(found(&db, "t.md", &[]).unwrap(), ["t.go", "m.go"]);
+        assert_eq!(found(&db, "z.py", &["s.rs"]).unwrap(), ["i.rs"]);
+        assert!(found(&db, "z.py", &["gone.rs"]).unwrap().is_empty());
         db.execute_batch("DROP TABLE edges").unwrap();
-        assert_eq!(found(&[b"z.py"], &[]), None);
+        assert_eq!(found(&db, "z.py", &[]), None);
     }
 }
