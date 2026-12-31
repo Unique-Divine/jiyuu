@@ -52,9 +52,7 @@ impl FirstTypeIndex {
             loop {
                 let other = self.names.add(slot).read();
                 // `strcmp` stops at the first byte that differs.
-                if other.is_null()
-                    || libc::strcmp(other, name.as_ptr()) == 0
-                {
+                if other.is_null() || libc::strcmp(other, name.as_ptr()) == 0 {
                     return slot;
                 }
                 if let Some(work) = work.as_mut() {
