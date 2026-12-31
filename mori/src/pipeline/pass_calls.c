@@ -1557,8 +1557,8 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
                                          evidence);
     }
 
-    /* Perl call-graph noise guard (#476). Perl has no LSP resolver, so the
-     * generic registry chain is the only resolver; for builtins (push/shift/
+    /* Perl call-graph noise guard (#476). Calls that the LSP resolved returned
+     * above, so only the registry chain is judged here; for builtins (push/shift/
      * keys/...) and method calls ($obj->m with an unresolved receiver), a *weak*
      * cross-file short-name match to a project sub sharing the name is almost
      * always a false positive. Suppress only those weak matches; KEEP the
