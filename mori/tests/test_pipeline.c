@@ -19385,6 +19385,14 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"src/Lib/Kid.cs", "using Shop.Gears;\nnamespace Shop.Kids;\n"
                            "public class Kid : Gear { public Kid() : base(1) {}\n"
                            "    public void Inherits() { Turn(); } }\n"},
+        /* Equally far from both, which are no two versions in one folder. */
+        {"src/Lib/Core/Cogs.cs", "namespace Shop.Cogs;\n"
+                                 "public class Cog { public Cog(int n) {} public void Go() {} }\n"},
+        {"src/Lib.Core/Cog.cs", "namespace Shop.Cogs;\n"
+                                "public class Cog { public Cog(int n) {} public void Go() {} }\n"},
+        {"far/Far.cs", "using Shop.Cogs;\nnamespace Shop.Fars;\n"
+                       "public class Far { public void NoFolder() { "
+                       "var c = new Cog(1); c.Go(); } }\n"},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_twins_XXXXXX");
@@ -19443,6 +19451,8 @@ TEST(pipeline_csharp_types_with_one_full_name) {
     ASSERT_EQ(count_calls_with(s, project, ".NoBase", "", "\"confidence\":0.95"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"cs_ctor\""), 0);
     ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"confidence\":0.95"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoFolder", "", "\"cs_ctor\""), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoFolder", "", "\"confidence\":0.95"), 0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
@@ -33964,6 +33974,312 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* Three packages have a function `show`, and the import decides. The file other/tools.kt has a
+ * graph name that ends in `tools.show` too. The padding files make the second run a parallel one.
+ */
+TEST(pipeline_kotlin_function_imports) {
+    enum { FILES = 19, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "app/alpha/Show.kt", "app/tools/Show.kt", "app/zeta/Show.kt", "app/other/tools.kt",
+        "app/use/Alpha.kt",  "app/use/Tools.kt",  "app/use/Zeta.kt",  "app/use/Alias.kt",
+        "app/use/Star.kt",   "app/use/Stars.kt",  "app/tools/Own.kt", "app/dog/Dog.kt",
+        "app/use/Dogs.kt",   "app/use/Bare.kt",   "app/use/Named.kt", "app/sql/QueryBuilder.kt",
+        "app/use/Sql.kt",    "app/far/Zoom.kt",   "app/use/Outer.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.alpha\nfun show(a: Int): Int = 1\nfun Int.mark(): Int = 1\n",
+        "package app.tools\nimport app.dog.Dog\nfun show(a: Int): Int = 2\n"
+        "fun Int.mark(): Int = 2\nfun Dog.bark(): Int = 2\nfun Dog.sit(): Int = 2\n",
+        "package app.zeta\nimport app.dog.Dog\nfun show(a: Int): Int = 3\nfun Int.mark(): Int = 3\n"
+        "fun Dog.bark(): Int = 3\nfun Dog.sit(): Int = 3\n",
+        "package app.other\nfun show(a: Int): Int = 4\n",
+        "package app.use\nimport app.alpha.show\nfun byAlpha(): Int = show(1)\n",
+        "package app.use\nimport app.tools.show\nimport app.tools.mark\n"
+        "fun byTools(): Int = show(1)\nfun markTools(i: Int): Int = i.mark()\n",
+        "package app.use\nimport app.zeta.show\nimport app.zeta.mark\n"
+        "fun byZeta(): Int = show(1)\nfun markZeta(i: Int): Int = i.mark()\n",
+        "package app.use\nimport app.tools.show as display\nfun byAlias(): Int = display(1)\n",
+        "package app.use\nimport app.tools.*\nfun byStar(): Int = show(1)\n",
+        "package app.use\nimport kotlin.math.*\nimport app.zeta.*\n"
+        "fun byStars(): Int = show(1)\nfun markStars(i: Int): Int = i.mark()\n",
+        "package app.tools\nfun byOwn(): Int = show(1)\nfun markOwn(i: Int): Int = i.mark()\n",
+        "package app.dog\nclass Dog {\n    fun sit(): Int = 0\n}\n",
+        "package app.use\nimport app.dog.Dog\nimport app.zeta.bark\nimport app.zeta.sit\n"
+        "fun barkZeta(d: Dog): Int = d.bark()\nfun sitMember(d: Dog): Int = d.sit()\n",
+        "package app.use\nimport app.dog.Dog\nimport app.zeta.*\n"
+        "fun Dog.bareDog(): Int = bark()\n",
+        "package app.use\nimport app.zeta.bark\n"
+        "fun bareNamed(): Int = unknown { bark() }\n",
+        "package app.sql\nclass QueryBuilder\n"
+        "fun QueryBuilder.append(vararg expr: Any): QueryBuilder = this\n"
+        "fun QueryBuilder.quoted(text: String): QueryBuilder = this\n",
+        "package app.use\nimport app.sql.*\n"
+        "fun appendText(): String = buildString { append(\"a\") }\n"
+        "fun QueryBuilder.appendSql(): QueryBuilder = append(\"a\", 1)\n"
+        "fun onlyQuoted() = unknown { quoted(\"a\") }\n",
+        "package app.far\nfun zoom(a: Int): Int = 1\nfun replace(a: String, b: String) {}\n",
+        "package app.use\nclass Outer {\n    private fun zoom(a: Int): Int = 2\n"
+        "    inner class Inner {\n        fun callsOuter(): Int = zoom(1)\n    }\n}\n"
+        "fun String.pooled(): String = replace(\"a\", \"b\")\n"};
+    static const struct {
+        const char *caller, *callee;
+    } calls[] = {{".byAlpha", ".alpha.Show.show"},
+                 {".byTools", ".tools.Show.show"},
+                 {".byZeta", ".zeta.Show.show"},
+                 {".byAlias", ".tools.Show.show"},
+                 {".byStar", ".tools.Show.show"},
+                 {".byStars", ".zeta.Show.show"},
+                 {".byOwn", ".tools.Show.show"},
+                 {".markTools", ".tools.Show.mark"},
+                 {".markZeta", ".zeta.Show.mark"},
+                 {".markStars", ".zeta.Show.mark"},
+                 {".markOwn", ".tools.Show.mark"},
+                 {".barkZeta", ".zeta.Show.bark"},
+                 {".sitMember", ".dog.Dog.Dog.sit"},
+                 {".bareDog", ".zeta.Show.bark"},
+                 {".bareNamed", ".zeta.Show.bark"},
+                 {".appendSql", ".sql.QueryBuilder.append"},
+                 /* No method has this name, so only the extension can be meant. */
+                 {".onlyQuoted", ".sql.QueryBuilder.quoted"}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int typed = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            const char *leaf = strrchr(calls[i].callee, '.');
+            int any = count_calls_with(s, project, calls[i].caller, leaf, NULL);
+            if (typed != 1 || any != 1) {
+                printf("  %s with %d files: %d of %d edges go to %s\n", calls[i].caller, counts[c],
+                       typed, any, calls[i].callee);
+                wrong++;
+            }
+        }
+        /* `StringBuilder` has an `append` too, and no import names the extension. */
+        ASSERT_EQ(count_lsp_calls(s, project, ".appendText", ".append"), 0);
+        /* Nothing imports the functions of `app.far`. */
+        ASSERT_EQ(count_lsp_calls(s, project, ".callsOuter", ".far.Zoom.zoom"), 0);
+        ASSERT_EQ(count_lsp_calls(s, project, ".pooled", ".far.Zoom.replace"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* If the file sees several functions that take the arguments, only their types can decide, and
+ * the resolver gives no answer. An extension counts only with a receiver around the call. The
+ * padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_several_functions_fit) {
+    enum { FILES = 26, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
+        "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
+        "app/use/Socket.kt",  "app/own/Checks.kt",     "app/own/Use.kt",      "app/pub/Codecs.kt",
+        "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt", "app/plug/Host.kt",
+        "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt",
+        "app/one/Types.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt",
+        "app/one/Own.kt",     "app/use/OneByName.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
+        "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
+        "package app.use\nimport app.aa.*\nimport app.bb.*\n"
+        "fun byStars() { query(\"x\") }\nfun byCount() { pair(1, 2) }\n",
+        "package app.aa\nimport app.bb.*\nfun ownAndStar() { query(\"x\") }\n",
+        "package app.db\nclass Session\nfun Session.assertEquals(a: Any, b: Any) {}\n"
+        "fun assertTrue(a: Boolean) {}\n",
+        "package app.use\nimport app.db.*\nimport app.db.assertEquals\n"
+        "import kotlin.test.*\nimport kotlin.test.assertEquals\n"
+        "fun noReceiver() { assertEquals(1, 2) }\n"
+        "fun withMessage() { unknown { assertEquals(1, 2, \"x\") } }\n"
+        "fun Session.asReceiver() { assertEquals(1, 2) }\n"
+        "fun inLambda() { unknown { assertEquals(1, 2) } }\n"
+        "fun starTrue() { assertTrue(true) }\n",
+        "package app.ws\nclass Sockets(val a: Int, val b: Int)\n"
+        "fun makesInFile() { Sockets(1) }\nfun constructsInFile() { Sockets(1, 2) }\n",
+        "package app.ws\nfun Sockets(a: Int): Sockets = Sockets(a, 1)\n",
+        "package app.use\nimport app.ws.Sockets\n"
+        "fun makes() { Sockets(1) }\nfun constructs() { Sockets(1, 2) }\n",
+        "package app.own\nfun assertFails(a: Int) {}\n",
+        "package app.own\nimport kotlin.test.*\nfun ownFirst() { assertFails(1) }\n",
+        "package app.pub\nfun IntCodec(): Int = 1\n",
+        "package app.inner\nimport app.pub.*\nobject IntCodec\nfun otherPackage() { IntCodec() }\n",
+        "package app.use\nimport app.db.*\nimport app.db.assertEquals\nimport "
+        "kotlin.test.assertEquals\n"
+        "fun outer() {\n    fun check() { assertEquals(1, 2) }\n}\n",
+        "package app.use\nimport app.db.*\nimport app.db.assertEquals\nimport "
+        "kotlin.test.assertEquals\n"
+        "fun Session.outer() {\n    fun check() { assertEquals(1, 2) }\n}\n",
+        "package app.plug\nclass Host\nfun Host.install(a: Int) {}\nfun Host.start(a: Int) {}\n",
+        "package app.plug.build\nclass Builder {\n    fun install(a: Int) {}\n"
+        "    fun start(a: Int, b: Int) {}\n}\n"
+        "fun host(block: Builder.() -> Unit) {}\n"
+        "class Door { fun open(a: Int) {} }\ninterface Cache { fun reader(): Int }\n"
+        "class MemCache : Cache { override fun reader(): Int = 1 }\n",
+        "package app.use\nimport app.plug.*\nimport app.plug.build.host\n"
+        "fun memberFirst() { host { install(1) } }\nfun otherCount() { host { start(1) } }\n"
+        "fun Host.noBlock() { install(1) }\n"
+        "fun Host.inBlock() { host { install(1) } }\nfun noObject() { start(1) }\n",
+        "package app.use\nimport app.plug.install\nimport app.plug.build.host\n"
+        "fun namedImport() { host { install(1) } }\n",
+        "package app.use\nimport app.plug.*\nimport app.plug.build.*\n"
+        "private fun Host.open(a: Int): MemCache = MemCache()\n"
+        "fun keepsType() { host { open(1).reader() } }\n",
+        "package app.one\nclass Codec(val a: Int)\nfun Codec(a: Int, b: Int): Codec = Codec(a + "
+        "b)\n",
+        "package app.use\nimport app.one.*\n"
+        "fun classInOneFile() { Codec(1) }\nfun functionInOneFile() { Codec(1, 2) }\n",
+        "package app.net\nclass Client\nclass Request { fun build(): Int = 1 }\n"
+        "class Loader { fun request(n: Long): Int = 1 }\nclass Cert { fun build(): Int = 2 }\n"
+        "fun Client.request(b: Request.() -> Unit): Int = 1\n"
+        "fun request(b: Request.() -> Unit): Request = Request()\n",
+        "package app.use\nimport app.net.*\n"
+        "fun plainAfterExtension() { unknown { request { }.build() } }\n",
+        "package app.one\nfun classInOwnPackage() { Codec(1) }\n",
+        "package app.use\nimport app.one.Codec\nfun classByName() { Codec(1) }\n"};
+    static const struct {
+        const char *caller, *callee;
+        int count;
+    } calls[] = {{".byStars", ".query", 0},
+                 {".byCount", ".bb.Query.pair", 1},
+                 {".ownAndStar", ".query", 0},
+                 {".noReceiver", ".Session.assertEquals", 0},
+                 {".withMessage", ".Session.assertEquals", 0},
+                 {".asReceiver", ".Session.assertEquals", 1},
+                 {".inLambda", ".Session.assertEquals", 1},
+                 {".starTrue", ".Session.assertTrue", 0},
+                 {".LocalPlain.kt.__file__", ".Session.assertEquals", 0},
+                 {".LocalExt.kt.__file__", ".Session.assertEquals", 1},
+                 {".ownFirst", ".Checks.assertFails", 1},
+                 {".otherPackage", ".Codecs.IntCodec", 1},
+                 {".makes", ".Creator.Sockets", 1},
+                 {".makesInFile", ".Creator.Sockets", 1},
+                 {".constructsInFile", ".Creator.Sockets", 0},
+                 {".constructs", ".Creator.Sockets", 0},
+                 {".memberFirst", ".Host.install", 0},
+                 {".otherCount", ".Host.start", 1},
+                 {".noBlock", ".Host.install", 1},
+                 {".inBlock", ".Host.install", 0},
+                 {".noObject", ".Host.start", 0},
+                 {".namedImport", ".Host.install", 0},
+                 {".keepsType", ".MemCache.reader", 1},
+                 {".classInOneFile", ".one.Types.Codec", 1},
+                 {".classInOwnPackage", ".one.Types.Codec", 1},
+                 {".classByName", ".one.Types.Codec", 1},
+                 {".functionInOneFile", ".one.Types.Codec", 1},
+                 {".plainAfterExtension", ".Net.request", 1},
+                 {".plainAfterExtension", ".Request.build", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].count) {
+                printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
+                       calls[i].callee);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* The lambda of `forEach` or `map` on a collection has no receiver, so a call without one
+ * goes to the object around it. No edge goes to a class that only has the same method, not
+ * even a guess. A class of the project can have the name of a collection. The padding files make
+ * the second run a parallel one. */
+TEST(pipeline_kotlin_library_lambda_keeps_receiver) {
+    enum { FILES = 3, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/lib/Values.kt", "app/use/Copy.kt", "app/own/Set.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.lib\n"
+        "interface Values {\n    fun names(): Set<String>\n    fun list(): List<String>\n}\n"
+        "interface Builder {\n    fun put(name: String)\n}\n",
+        "package app.use\nimport app.lib.*\n"
+        "class Impl : Builder {\n    override fun put(name: String) {}\n}\n"
+        "fun Builder.fromMethod(v: Values) { v.names().forEach { key -> put(key) } }\n"
+        "fun Builder.fromList(v: Values) { v.list().map { put(it) } }\n"
+        "fun Builder.fromParameter(v: Set<String>) { v.forEach { key -> put(key) } }\n"
+        "fun Builder.fromLocal(v: Values) {\n    val names = v.names()\n"
+        "    names.forEach { key -> put(key) }\n}\n"
+        "fun Builder.fromListOf() { listOf(\"a\").forEach { key -> put(key) } }\n",
+        "package app.own\n"
+        "class Set {\n    fun size(): Int = 1\n}\n"
+        "class Other {\n    fun size(): Int = 1\n}\n"
+        "class Maker {\n    fun make(): Set = Set()\n}\n"
+        "fun ownSet(m: Maker) { m.make().size() }\n"};
+    static const char *const callers[] = {".fromMethod", ".fromList", ".fromParameter",
+                                          ".fromLocal", ".fromListOf"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
+            int right = count_calls_with(s, project, callers[i], ".Builder.put",
+                                         "\"strategy\":\"lsp_kt_this\"");
+            int other = count_calls_with(s, project, callers[i], ".Impl.put", "");
+            if (right != 1 || other != 0) {
+                printf("  %s with %d files: %d edges to Builder.put, %d to Impl.put\n", callers[i],
+                       counts[c], right, other);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(1, count_lsp_calls(s, project, ".ownSet", ".Set.size"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The calls in a constructor, an `init` block and an `else` branch reach the
  * type of their receiver in another file. By name alone, load could be either.
  * The padding files make the second run a parallel one. */
@@ -45424,6 +45740,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
+    RUN_TEST(pipeline_kotlin_function_imports);
+    RUN_TEST(pipeline_kotlin_several_functions_fit);
+    RUN_TEST(pipeline_kotlin_library_lambda_keeps_receiver);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);

@@ -70,14 +70,10 @@ impl TypeCandidate {
         if self.type_param_count != other.type_param_count {
             return false;
         }
-        // SAFETY: The registry keeps the candidate names live.
-        let (a, b) = unsafe {
-            (
-                name(self.qualified).unwrap_or(c""),
-                name(other.qualified).unwrap_or(c""),
-            )
-        };
-        self.partial && other.partial || in_one_folder(a, b)
+        // SAFETY: The registry keeps the paths live.
+        let paths = unsafe { (name(self.file_path), name(other.file_path)) };
+        self.partial && other.partial
+            || matches!(paths, (Some(a), Some(b)) if in_one_folder(a, b))
     }
 }
 
@@ -204,17 +200,14 @@ fn shared_parts(a: &CStr, b: &CStr, separator: u8) -> usize {
         .count()
 }
 
-/// Whether two types are in files of one folder. Their names end with the file
-/// and the type. `Clock.cs` and `Clock.Net6.cs` differ in the number of parts.
+/// Whether two paths name files of one folder.
 fn in_one_folder(a: &CStr, b: &CStr) -> bool {
-    let parts =
-        |name: &CStr| name.to_bytes().split(|&byte| byte == b'.').count();
-    let shared = shared_parts(a, b, b'.');
-    if parts(a) == parts(b) {
-        shared + 2 >= parts(a)
-    } else {
-        shared + 1 >= parts(a).min(parts(b))
+    fn folder(path: &CStr) -> &[u8] {
+        let path = path.to_bytes();
+        let slash = path.iter().rposition(|&byte| byte == b'/');
+        &path[..slash.unwrap_or(0)]
     }
+    folder(a) == folder(b)
 }
 
 /// The short name is a suffix of the same NUL-terminated string.
@@ -942,10 +935,14 @@ mod tests {
 
     #[test]
     fn one_folder_is_not_two_projects() {
-        assert!(in_one_folder(c"src.Sink.Unix.Sink", c"src.Sink.Mutex.Sink"));
-        assert!(in_one_folder(c"src.Clock.Clock", c"src.Clock.Net6.Clock"));
-        assert!(!in_one_folder(c"test.P1.Sink.Sink", c"test.P2.Sink.Sink"));
-        assert!(!in_one_folder(c"src.Sink.Sink", c"src.old.Sink.Sink"));
+        assert!(in_one_folder(c"src/Sink.Unix.cs", c"src/Sink.Mutex.cs"));
+        assert!(in_one_folder(c"Clock.cs", c"Clock.Net6.cs"));
+        assert!(!in_one_folder(c"test/P1/Sink.cs", c"test/P2/Sink.cs"));
+        assert!(!in_one_folder(c"src/Sink.cs", c"src/old/Sink.cs"));
+        assert!(!in_one_folder(
+            c"src/Lib/Core/Gears.cs",
+            c"src/Lib.Core/Gear.cs"
+        ));
     }
 
     #[test]
