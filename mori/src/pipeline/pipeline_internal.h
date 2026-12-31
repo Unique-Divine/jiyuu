@@ -2722,6 +2722,37 @@ typedef struct {
 void cbm_pipeline_record_unresolved_calls(cbm_pipeline_t *p, const char *rel_path,
                                           const CBMFileResult *result,
                                           const CBMCallEvidence *evidence);
+/* A call in unresolved_calls.rs. All texts but `leaf` can be NULL, and a call
+ * that was not resolved has a caller. */
+typedef struct {
+    const char *leaf;
+    const char *caller;
+    const char *reason;
+    const char *candidate;
+    uint32_t start;
+    uint32_t end;
+    uint32_t origin;
+    bool has_edge;
+} cbm_unresolved_call_t;
+typedef bool (*cbm_unresolved_read_fn)(const void *data, int index, cbm_unresolved_call_t *out);
+typedef struct {
+    cbm_unresolved_read_fn missing;
+    int missing_count;
+    cbm_unresolved_read_fn call;
+    int call_count;
+    /* `call` is -1 if no found call matches. */
+    bool (*put)(void *data, int missing, int call);
+} cbm_unresolved_source_t;
+/* Gives every entry of the list to `put`. 1 if the list was cut, 0 if not, -1
+ * if `put` failed. */
+int cbm_rust_unresolved_sites(const cbm_unresolved_source_t *source, void *data);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The stored text from Rust or C, or NULL if there is none. Free with
+ * cbm_pipeline_test_unresolved_free. */
+bool cbm_pipeline_test_unresolved(bool rust, const CBMFileResult *result,
+                                  const CBMCallEvidence *evidence, char **detail);
+void cbm_pipeline_test_unresolved_free(char *detail);
+#endif
 void cbm_pipeline_mark_unresolved_capture_failed(cbm_pipeline_t *p);
 void cbm_pipeline_get_unresolved_calls(cbm_pipeline_t *p, cbm_coverage_row_t **rows, int *count,
                                        bool *complete);
