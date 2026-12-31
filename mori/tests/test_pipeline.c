@@ -41983,6 +41983,23 @@ TEST(pipeline_commit_without_file_change_repairs) {
     ASSERT_STR_EQ(f.steps, "G");
     ASSERT_EQ(k8s_inc_count(f.db, candidates), 0);
     ASSERT_EQ(commit_graph_differences(&f), 0);
+    /* Rows that this version cannot read come from an older one. Its graph is
+     * out of date too, so the index is built again. */
+    sqlite3 *db = NULL;
+    ASSERT_EQ(sqlite3_open(f.db, &db), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(db,
+                           "UPDATE lsp_surface SET defs_json = '{' WHERE rel_path = "
+                           "'User_config.go'; UPDATE nodes SET name = 'stale' WHERE name = "
+                           "'LoadUserConfig';",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(db), 1);
+    sqlite3_close(db);
+    ASSERT_EQ(commit_git(&f, "commit --allow-empty -m older"), 0);
+    cbm_incremental_route_t route;
+    ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(commit_graph_differences(&f), 0);
     th_rmtree(f.root);
     PASS();
 }

@@ -5770,6 +5770,8 @@ typedef struct {
 
 extern bool mori_closure_rehydrate(closure_rehydrate_run_t *run,
                                    const closure_rehydrate_ops_t *ops);
+extern bool mori_closure_rows_readable(closure_rehydrate_run_t *run,
+                                       const closure_rehydrate_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static void closure_observe_rehydrate_step(closure_run_t *run, char step, int result) {
@@ -5977,7 +5979,8 @@ static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64
     return true;
 }
 
-static bool closure_execute_rehydrate(closure_run_t *run) {
+/* `read_only` checks the stored rows and loads nothing else. */
+static bool closure_read_rows(closure_run_t *run, bool read_only) {
     static const closure_rehydrate_ops_t ops = {
         .create_graph = closure_rehydrate_create_graph,
         .preseed = closure_rehydrate_preseed,
@@ -5993,7 +5996,8 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
         run->test_rehydrate_schedule = g_incr_test_rehydrate_schedule;
     }
 #endif
-    bool ok = mori_closure_rehydrate(&rehydrate, &ops);
+    bool ok = read_only ? mori_closure_rows_readable(&rehydrate, &ops)
+                        : mori_closure_rehydrate(&rehydrate, &ops);
     free(rehydrate.eligible);
     free(rehydrate.row_defs);
     free(rehydrate.row_counts);
@@ -6009,6 +6013,10 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
     cbm_log_info("delta.rehydrate", "defs", itoa_buf(run->cr.base_def_count), "elapsed_ms",
                  itoa_buf((int)elapsed_ms(rehydrate.started)));
     return true;
+}
+
+static bool closure_execute_rehydrate(closure_run_t *run) {
+    return closure_read_rows(run, false);
 }
 
 typedef struct {
@@ -6563,6 +6571,9 @@ static bool closure_execute_patch(closure_run_t *run) {
 /* No file changed, so the clone keeps its graph and every stored row. Only the
  * document candidates go if this run does not want them. */
 static bool closure_execute_refresh_git(closure_run_t *run) {
+    if (!closure_read_rows(run, true)) {
+        return false;
+    }
     run->doc_rows = run->plan->doc_rows;
     run->doc_row_count = run->plan->doc_row_count;
     run->plan->doc_rows = NULL;
