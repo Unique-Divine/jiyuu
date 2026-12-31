@@ -1778,6 +1778,21 @@ TEST(artifact_stays_as_it_is_while_it_describes_the_index) {
         ASSERT_EQ(written, 1);
         ASSERT_EQ(then, 0);
     }
+
+    /* A write during a read stays in the -wal file, and the index file keeps its time. */
+    sqlite3 *reader = NULL;
+    ASSERT_EQ(sqlite3_open(db, &reader), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(reader, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL), SQLITE_OK);
+    ASSERT_GTE(index_again(repo, db, false), 0);
+    ASSERT_EQ(index_again(repo, db, false), 0);
+    ASSERT_EQ(sqlite3_exec(reader, "BEGIN; SELECT count(*) FROM nodes;", NULL, NULL, NULL),
+              SQLITE_OK);
+    int64_t before = t_mtime_ns(db);
+    ASSERT(change_index(db, project, false));
+    ASSERT_EQ(t_mtime_ns(db), before);
+    ASSERT_EQ(index_again(repo, db, false), 1);
+    ASSERT_EQ(sqlite3_exec(reader, "COMMIT;", NULL, NULL, NULL), SQLITE_OK);
+    sqlite3_close(reader);
     free(project);
     cleanup_dir(g_tmpdir);
     PASS();

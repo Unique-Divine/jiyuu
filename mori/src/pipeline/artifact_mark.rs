@@ -18,9 +18,20 @@ fn hash<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
     format!("{:x}", hash.finalize())
 }
 
+fn beside(database: &Path, suffix: &str) -> PathBuf {
+    let mut path = OsString::from(database);
+    path.push(suffix);
+    path.into()
+}
+
 /// Every write changes the time of the index, also one from the link step of
-/// another repository. A run that finds nothing to do does not write.
+/// another repository. A run that finds nothing to do does not write. While
+/// something reads the index, SQLite can keep a write in the `-wal` file, and
+/// then the time says nothing.
 fn index(database: &Path) -> Option<String> {
+    if fs::metadata(beside(database, "-wal")).is_ok_and(|log| log.len() > 0) {
+        return None;
+    }
     let file = fs::metadata(database).ok()?;
     let time = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(format!("{} {}", file.len(), time.as_nanos()))
@@ -38,9 +49,7 @@ fn shared(files: [&Path; 2]) -> Option<String> {
 }
 
 fn note(database: &Path) -> PathBuf {
-    let mut path = OsString::from(database);
-    path.push(".shared");
-    path.into()
+    beside(database, ".shared")
 }
 
 fn matches(database: &Path, record: &[&[u8]], files: [&Path; 2]) -> bool {
@@ -201,6 +210,16 @@ mod tests {
             fs::write(file, "one").unwrap();
             assert!(fits(record));
         }
+
+        // A write that is still in the log of the index.
+        let log = beside(&db, "-wal");
+        fs::write(&log, "").unwrap();
+        assert!(fits(record));
+        fs::write(&log, "links").unwrap();
+        assert!(!fits(record));
+        assert!(local(&db, record).is_none());
+        fs::remove_file(log).unwrap();
+        assert!(fits(record));
 
         // A write to the index after its state was taken.
         let before = local(&db, record).unwrap();
