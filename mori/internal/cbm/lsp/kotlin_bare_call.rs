@@ -11,7 +11,7 @@ use crate::kotlin_expression_nodes::{
 use crate::kotlin_names::{
     function_confidence, imports_other, resolve_function,
 };
-use crate::kotlin_trailing_lambda::argument_count;
+use crate::kotlin_trailing_lambda::{UNDECIDED, argument_count};
 use crate::kotlin_type_node::{KotlinContext, kotlin_resolve_class_name};
 use crate::native_scope::{
     cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
@@ -249,6 +249,14 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         let this_qn = known_qn(view.this_type);
         if let Some(result) = dispatch_receiver(ctx, site, this_qn, name) {
             return result;
+        }
+        // The receiver is that of a builder which does not show it. When the class of
+        // the builder has the method too, no target is certain.
+        if !this_qn.is_null()
+            && *this_qn.cast::<u8>() == UNDECIDED
+            && !method(ctx, this_qn.add(1), name).1.is_null()
+        {
+            return cbm_type_unknown();
         }
 
         let constructor = kotlin_resolve_class_name(ctx, name);

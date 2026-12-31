@@ -967,6 +967,9 @@ TEST(ktlsp_lambda_builder_without_object) {
                                "    fun <T> tee(v: T, block: T.() -> Unit) {}\n"
                                "}\n"
                                "class Page { fun row(block: Row.() -> Unit) {} }\n"
+                               "typealias Fill = Cell.() -> Unit\n"
+                               "class Both { fun speak() {}\n fun fill(block: Fill) {} }\n"
+                               "class Only { fun fill(block: Fill) {} }\n"
                                "fun Row.foot(block: Cell.() -> Unit) {}\n";
     static const struct {
         const char *code;
@@ -974,7 +977,7 @@ TEST(ktlsp_lambda_builder_without_object) {
     } cases[] = {
         {"fun run(p: Page) { p.row { cell { speak() } } }", "Cell"},
         {"fun run(p: Page) { p.row { if (true) cell { speak() } } }", "Cell"},
-        {"fun run(p: Page) { p.row { foot { speak() } } }", "Cell"},
+        {"fun run(p: Page) { p.row { foot { speak() } } }", NULL},
         {"fun run(p: Page) { p.row { plain { speak() } } }", "Row"},
         {"fun run(p: Page) { p.row { repeat(2) { speak() } } }", "Row"},
         {"fun run(p: Page) { p.row { run { speak() } } }", "Row"},
@@ -989,6 +992,8 @@ TEST(ktlsp_lambda_builder_without_object) {
         {"class Use { fun with(p: Page, block: Cell.() -> Unit) {}\n"
          " fun run(p: Page) { with(p) { speak() } } }",
          "Cell"},
+        {"class Use { fun speak() {}\n fun run(b: Both) { b.fill { speak() } } }", NULL},
+        {"class Use { fun speak() {}\n fun run(o: Only) { o.fill { speak() } } }", "Use"},
     };
     int wrong = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -1000,8 +1005,10 @@ TEST(ktlsp_lambda_builder_without_object) {
         int row = count_resolved(r, "run", "Row.speak");
         bool want_cell = cases[i].right && strcmp(cases[i].right, "Cell") == 0;
         bool want_row = cases[i].right && strcmp(cases[i].right, "Row") == 0;
-        if (cell != want_cell || row != want_row) {
-            printf("  %s: Cell.speak %d, Row.speak %d\n", cases[i].code, cell, row);
+        int own = count_resolved(r, "run", "Use.speak") + count_resolved(r, "run", "Both.speak");
+        bool want_own = cases[i].right && strcmp(cases[i].right, "Use") == 0;
+        if (cell != want_cell || row != want_row || own != want_own) {
+            printf("  %s: Cell.speak %d, Row.speak %d, own %d\n", cases[i].code, cell, row, own);
             wrong++;
         }
         cbm_free_result(r);

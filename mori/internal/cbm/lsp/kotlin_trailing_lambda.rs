@@ -16,7 +16,8 @@ use crate::kotlin_type_node::{
 };
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
+    Arena, RegisteredFunc, TypeRegistry, cbm_arena_strndup,
+    cbm_registry_lookup_func,
 };
 
 unsafe extern "C" {
@@ -100,6 +101,25 @@ impl LambdaTypes {
                 ..Self::OUTER
             },
             _ => Self::unknown(),
+        }
+    }
+}
+
+/// Starts the name of the receiver when a builder of the class after it does not show
+/// the receiver of its lambda. No class has such a name.
+pub(crate) const UNDECIDED: u8 = b'?';
+
+/// The receiver for the lambda of a builder in `class` that does not show it.
+unsafe fn undecided_type(arena: *mut Arena, class: *const c_char) -> Type {
+    // SAFETY: The class name is live, and the arena copies the new one.
+    unsafe {
+        let mut name = vec![UNDECIDED];
+        name.extend_from_slice(CStr::from_ptr(class).to_bytes());
+        let name = cbm_arena_strndup(arena, name.as_ptr().cast(), name.len());
+        if name.is_null() {
+            cbm_type_unknown()
+        } else {
+            cbm_type_named(arena.cast(), name)
         }
     }
 }
@@ -209,9 +229,12 @@ unsafe fn lambda_types(
                 if member.is_null() {
                     return LambdaTypes::OUTER;
                 }
-                if let Some(types) =
-                    method_types(ctx, arena, kt_type_qn_of(outer), member)
+                let class = kt_type_qn_of(outer);
+                if let Some(mut types) = method_types(ctx, arena, class, member)
                 {
+                    if !types.this.is_null() && cbm_type_is_unknown(types.this) {
+                        types.this = undecided_type(arena, class);
+                    }
                     return types;
                 }
                 match CStr::from_ptr(member).to_bytes() {
