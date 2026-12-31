@@ -6818,6 +6818,50 @@ TEST(js_imports) {
     PASS();
 }
 
+/* Names taken out of `require()` are imports of these names (jiyuu#2147). */
+TEST(js_require_names) {
+    static const struct {
+        const char *source;
+        const char *locals[3];
+        const char *members[3];
+    } cases[] = {
+        {"const { body } = require('./draft');", {"body"}, {"body"}},
+        {"let { body: text } = require('./draft');", {"text"}, {"body"}},
+        {"var { body = noop, other: o = noop } = require('./draft');",
+         {"body", "o"},
+         {"body", "other"}},
+        {"const body = require('./draft').body;", {"body"}, {"body"}},
+        {"const draft = require('./draft');", {"draft"}, {NULL}},
+        /* Only the names of the first level are exports. */
+        {"const { inner: { deep }, body } = require('./draft');", {"body"}, {"body"}},
+        {"const { inner: { deep } } = require('./draft');", {"draft"}, {NULL}},
+        {"const { ...rest } = require('./draft');", {"draft"}, {NULL}},
+        {"require('./draft').body('a');", {"draft"}, {NULL}},
+        {"require('./draft');", {"draft"}, {NULL}},
+    };
+    static const CBMLanguage langs[] = {CBM_LANG_JAVASCRIPT, CBM_LANG_TYPESCRIPT};
+    for (size_t l = 0; l < sizeof(langs) / sizeof(langs[0]); l++) {
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            CBMFileResult *r = extract(cases[i].source, langs[l], "t", l ? "use.ts" : "use.js");
+            ASSERT_NOT_NULL(r);
+            int count = 0;
+            while (count < 3 && cases[i].locals[count]) {
+                count++;
+            }
+            ASSERT_EQ(r->imports.count, count);
+            for (int k = 0; k < count; k++) {
+                const CBMImport *imp = &r->imports.items[k];
+                const char *member = cases[i].members[k] ? cases[i].members[k] : "";
+                ASSERT_STR_EQ(imp->local_name, cases[i].locals[k]);
+                ASSERT_STR_EQ(imp->member ? imp->member : "", member);
+                ASSERT_STR_EQ(imp->module_path, "./draft");
+            }
+            cbm_free_result(r);
+        }
+    }
+    PASS();
+}
+
 TEST(go_imports) {
     CBMFileResult *r =
         extract("package main\n\nimport \"fmt\"\nimport (\n    \"os\"\n    net \"net/http\"\n)\n",
@@ -17771,6 +17815,7 @@ SUITE(extraction) {
     RUN_TEST(python_imports);
     RUN_TEST(python_package_relative_import_paths);
     RUN_TEST(js_imports);
+    RUN_TEST(js_require_names);
     RUN_TEST(go_imports);
     RUN_TEST(go_cgo_pseudo_import_dropped);
     RUN_TEST(bash_imports_are_sourced_files_only);

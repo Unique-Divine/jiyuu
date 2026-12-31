@@ -46,6 +46,20 @@ impl<'source> Extractor<'source> {
             })?;
         let path = self.path(argument)?;
         let parent = call.parent();
+        let names = parent.map_or_else(Vec::new, |node| self.taken_names(node));
+        if !names.is_empty() {
+            for (member, local) in names {
+                self.emit(Import {
+                    path,
+                    local: Some(local),
+                    member: Some(member),
+                    is_default: false,
+                    local_name_synthesized: false,
+                    kind: ImportKind::Module,
+                });
+            }
+            return Some(());
+        }
         let declared = parent
             .filter(|node| node.kind() == c"variable_declarator")
             .and_then(|node| self.identifier_field(node, c"name"));
@@ -67,6 +81,61 @@ impl<'source> Extractor<'source> {
             kind: ImportKind::Module,
         });
         Some(())
+    }
+
+    /// The names a declaration takes out of `require(…)`, each as the exported
+    /// and the local one: `const { a, b: c } = require(…)` or
+    /// `const c = require(…).b`.
+    fn taken_names(
+        &self,
+        parent: Node<'_>,
+    ) -> Vec<(&'source [u8], &'source [u8])> {
+        let text = |node: Node<'_>| node.text(self.source);
+        if parent.kind() == c"member_expression" {
+            let member = parent.field(c"property").and_then(text);
+            let local = parent
+                .parent()
+                .filter(|node| node.kind() == c"variable_declarator")
+                .and_then(|node| self.identifier_field(node, c"name"));
+            return member.zip(local).into_iter().collect();
+        }
+        let Some(pattern) = parent
+            .field(c"name")
+            .filter(|_| parent.kind() == c"variable_declarator")
+            .filter(|name| name.kind() == c"object_pattern")
+        else {
+            return Vec::new();
+        };
+        // `{ a = 1 }` and `{ a: b = 1 }` wrap the name together with its default.
+        let bare = |node: Node<'_>| {
+            let name = match node.kind().to_bytes() {
+                b"object_assignment_pattern" | b"assignment_pattern" => {
+                    node.field(c"left").and_then(text)
+                }
+                b"shorthand_property_identifier_pattern" | b"identifier" => {
+                    text(node)
+                }
+                _ => None,
+            };
+            name.filter(|name| {
+                !name.starts_with(b"{") && !name.starts_with(b"[")
+            })
+        };
+        pattern
+            .named_children()
+            .filter_map(|entry| {
+                if entry.kind() == c"pair_pattern" {
+                    let key = entry
+                        .field(c"key")
+                        .filter(|key| key.kind() == c"property_identifier");
+                    return key
+                        .and_then(text)
+                        .zip(entry.field(c"value").and_then(bare));
+                }
+                let name = bare(entry)?;
+                Some((name, name))
+            })
+            .collect()
     }
 
     fn identifier_field(
