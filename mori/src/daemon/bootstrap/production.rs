@@ -28,6 +28,10 @@ unsafe extern "C" {
     ) -> c_int;
     fn cbm_daemon_ipc_startup_lock_prepare_handoff(lock: Native) -> bool;
     fn cbm_daemon_ipc_startup_lock_release(lock: *mut Native) -> bool;
+    /// Safe between fork and exec. Returns how it closed them.
+    #[cfg(not(target_os = "macos"))]
+    fn cbm_posix_close_fds_from(lowest: c_int, limit: std::ffi::c_long)
+    -> c_int;
 }
 
 /// Lives for one execute call on one thread. The callbacks borrow it.
@@ -220,9 +224,9 @@ unsafe fn exec_daemon(spec: &LaunchSpec) -> ! {
         if !(0..=1_048_576).contains(&limit) {
             limit = 65536;
         }
-        for descriptor in 3..limit as c_int {
-            libc::close(descriptor);
-        }
+        // One system call where the kernel has it. Closing up to the limit one
+        // by one can take a second.
+        cbm_posix_close_fds_from(3, limit);
         libc::execv(spec.executable_path, spec.argv.as_ptr());
         libc::_exit(127)
     }
