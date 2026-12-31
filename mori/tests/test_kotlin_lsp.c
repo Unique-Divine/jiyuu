@@ -603,6 +603,32 @@ TEST(ktlsp_primary_constructor_parameters) {
     ASSERT_TRUE(ktlsp_call_reaches(source, "class Hidden", "f.speak()", "test.Main.Owl.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "class Second", "f.speak()", "test.Main.Fox.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "o: Owl", "o.speak()", "test.Main.Owl.speak"));
+    /* A plain parameter ends with the init blocks, and it wins over a property. */
+    const char *hidden = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "val f: Owl = Owl()\n"
+                         "class Method(f: Fox) { fun go() { f.speak() } }\n"
+                         "class Second(f: Fox) { constructor(n: Int) : this(Fox()) { f.speak() } }\n"
+                         "class Argument(val f: Fox) { constructor() : this(f.speak()) }\n"
+                         "class Both(f: Fox) { val f: Owl = Owl()\n init { f.speak() } }\n"
+                         "class Own(f: Fox) { val f: Owl = Owl()\n fun go() { f.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Method", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Second", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Argument", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Both", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Own", "f.speak()", "test.Main.Owl.speak"));
+    const char *parent = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "open class Base { val f: Owl = Owl() }\n"
+                         "class Method(f: Fox) : Base() { fun go() { f.speak() } }\n"
+                         "class Init : Base() { init { f.speak() } }\n"
+                         "class Hidden(f: Fox) : Base() { init { f.speak() } }\n"
+                         "open class Kept(val f: Owl)\n"
+                         "class Child(f: Fox) : Kept(Owl()) { fun go() { f.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Method", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Init", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Hidden", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Child", "f.speak()", "test.Main.Owl.speak"));
     /* A property ends with its class. */
     const char *leak = "class Fox { fun speak(): Int = 1 }\n"
                        "class A { val f = Fox() }\n"

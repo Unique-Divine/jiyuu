@@ -35,7 +35,12 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_bind_function_parameters(
     let Some(parameters) = function
         .field(c"parameters")
         .or_else(|| child_kind(function, c"function_value_parameters"))
-        .or_else(|| child_kind(function, c"primary_constructor"))
+        .or_else(|| {
+            // An `init` block sees the parameters of the primary constructor.
+            let initializer = function.kind() == c"anonymous_initializer";
+            let class = initializer.then(|| function.parent()?.parent())??;
+            child_kind(class, c"primary_constructor")
+        })
     else {
         return;
     };

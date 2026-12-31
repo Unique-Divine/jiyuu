@@ -3,14 +3,17 @@
 use std::ffi::{c_char, c_void};
 
 use crate::go_eval::native::{Type, cbm_type_named};
+use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_function_parameters::cbm_kotlin_bind_function_parameters;
-use crate::kotlin_member_lookup::cbm_kotlin_type_members;
+use crate::kotlin_member_lookup::{TypeMembers, cbm_kotlin_type_members};
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_eval_expression_type};
 use crate::native_scope::cbm_scope_lookup_local;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_arena_strdup, cbm_registry_lookup_type,
 };
+
+const PARENT_DEPTH: u32 = 8;
 
 #[repr(C)]
 struct FunctionBodyView {
@@ -67,10 +70,52 @@ fn body_node(function: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
                             | b"type_parameters"
                             | b"type_constraints"
                             | b"annotation"
+                            | b"constructor_delegation_call"
                     )
                 })
                 .last()
         })
+}
+
+/// Bind the properties of a class, then those of its parents. A name that the
+/// scope already has wins: a parameter, or the property of a nearer class.
+///
+/// # Safety
+/// The context, the view and its slots, and the registry rows are live.
+unsafe fn bind_properties(
+    ctx: *mut KotlinContext,
+    view: &FunctionBodyView,
+    owner: *const c_char,
+    members: TypeMembers,
+    parents: u32,
+) {
+    // SAFETY: Names and types are null-terminated arrays of the registry row.
+    unsafe {
+        let mut names = members.field_names;
+        let mut types = members.field_types;
+        while !names.is_null() && !types.is_null() && !(*names).is_null() {
+            let name = *names;
+            if cbm_scope_lookup_local((*view.scope).cast(), name).is_null() {
+                cbm_scope_bind(
+                    *view.scope,
+                    cbm_arena_strdup(view.arena, name),
+                    *types,
+                );
+                cbm_kotlin_copy_method_field_delegate(ctx, owner, name);
+            }
+            names = names.add(1);
+            types = types.add(1);
+        }
+        let mut parent = members.embedded_types;
+        while parents > 0 && !parent.is_null() && !(*parent).is_null() {
+            let ty = cbm_registry_lookup_type(view.registry, *parent);
+            if !ty.is_null() {
+                let inherited = cbm_kotlin_type_members(ty);
+                bind_properties(ctx, view, *parent, inherited, parents - 1);
+            }
+            parent = parent.add(1);
+        }
+    }
 }
 
 /// # Safety
@@ -113,6 +158,7 @@ unsafe extern "C" fn cbm_kotlin_process_function_body(
                 Some(members)
             }
         };
+        let declaration_node = BorrowedNode::from_root(declaration);
 
         *view.scope = cbm_scope_push(view.arena, *view.scope);
         cbm_kotlin_bind_function_parameters(
@@ -122,33 +168,21 @@ unsafe extern "C" fn cbm_kotlin_process_function_body(
             *view.this_type,
             declaration,
         );
+        // The arguments of `this(...)` and `super(...)` see no property.
+        if let Some(call) =
+            child_kind(declaration_node, c"constructor_delegation_call")
+        {
+            cbm_kotlin_resolve_call_child(ctx, call.as_raw());
+        }
         if let Some(members) = members
-            && !members.field_names.is_null()
-            && !members.field_types.is_null()
             && !(*view.scope).is_null()
         {
-            let mut names = members.field_names;
-            let mut types = members.field_types;
-            while !(*names).is_null() {
-                let name = *names;
-                // Parameters shadow the receiver's fields and copied delegates.
-                if cbm_scope_lookup_local((*view.scope).cast(), name).is_null() {
-                    cbm_scope_bind(
-                        *view.scope,
-                        cbm_arena_strdup(view.arena, name),
-                        *types,
-                    );
-                    cbm_kotlin_copy_method_field_delegate(ctx, receiver, name);
-                }
-                names = names.add(1);
-                types = types.add(1);
-            }
+            bind_properties(ctx, view, receiver, members, PARENT_DEPTH);
         }
 
-        let declaration = BorrowedNode::from_root(declaration);
-        if let Some(body) = body_node(declaration) {
+        if let Some(body) = body_node(declaration_node) {
             match body.kind().to_bytes() {
-                b"block" => {
+                b"block" | b"statements" => {
                     cbm_kotlin_visit_block_statements(ctx, body.as_raw())
                 }
                 b"function_body" => {
