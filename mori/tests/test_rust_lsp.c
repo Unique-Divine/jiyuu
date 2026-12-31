@@ -9064,6 +9064,43 @@ TEST(rustlsp_substitution_regression) {
     PASS();
 }
 
+/* The first occurrence of `call` in the source has one row for `callee`. */
+static bool rustlsp_call_reaches(const char *source, const char *call, const char *callee) {
+    const char *site = strstr(source, call);
+    CBMFileResult *r = extract_rust(source);
+    int found = 0;
+    for (int i = 0; site && r && i < r->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &r->resolved_calls.items[i];
+        found += row->site_start_byte == (uint32_t)(site - source) &&
+                 row->site_end_byte == row->site_start_byte + strlen(call) && row->callee_qn &&
+                 strcmp(row->callee_qn, callee) == 0;
+    }
+    if (found != 1) {
+        printf("\n  %s has %d rows for %s\n", call, found, callee);
+    }
+    cbm_free_result(r);
+    return found == 1;
+}
+
+TEST(rustlsp_reexport_targets) {
+    const char *map = "pub use std::collections::HashMap as Map;\n"
+                      "fn run() { let m = Map::new(); m.len(); }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(map, "Map::new()", "alloc.collections.HashMap.new"));
+    ASSERT_TRUE(rustlsp_call_reaches(map, "m.len()", "alloc.collections.HashMap.len"));
+    /* From mori/src/daemon/ipc/mod.rs. */
+    const char *ipc = "pub(crate) use seams::set_write_failure;\n"
+                      "pub(crate) unsafe fn fail_publication() {\n"
+                      "    set_write_failure(libc::ENOSPC);\n"
+                      "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(ipc, "set_write_failure(libc::ENOSPC)",
+                                    "seams.set_write_failure"));
+    const char *list = "pub use std::collections::{BTreeMap, HashMap as Map};\n"
+                       "fn run() { Map::new(); BTreeMap::new(); }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(list, "Map::new()", "alloc.collections.HashMap.new"));
+    ASSERT_TRUE(rustlsp_call_reaches(list, "BTreeMap::new()", "alloc.collections.BTreeMap.new"));
+    PASS();
+}
+
 extern const char *cbm_rust_trait_name_for_test(CBMArena *arena,
                                                const CBMTypeRegistry *registry,
                                                const char *raw, const char *module);
@@ -10384,6 +10421,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_expr_calls_regression);
     RUN_TEST(rustlsp_registry_trait_regression);
     RUN_TEST(rustlsp_substitution_regression);
+    RUN_TEST(rustlsp_reexport_targets);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
     RUN_TEST(rustlsp_macro_rules_regression);
