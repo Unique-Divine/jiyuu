@@ -91,7 +91,6 @@ enum { PP_CSHARP_M_PREFIX_LEN = 2 };
 #include "arena.h"
 #include "macro_table.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -2439,56 +2438,50 @@ static bool grpc_stub_in_file(const cbm_gbuf_node_t *target, const char *qn, con
     return false;
 }
 
-/* The number of definitions called `name` in .proto files, or in files of the
- * language `lang` when `proto` is false. */
-static int grpc_types_named(const cbm_gbuf_t *graph, const char *name, bool proto,
-                            CBMLanguage lang) {
+/* The number of definitions called `name` in files with this ending. `last` is
+ * one of them. */
+static int grpc_definitions(const cbm_gbuf_t *graph, const char *name, const char *label,
+                            const char *file_end, const cbm_gbuf_node_t **last) {
     const cbm_gbuf_node_t **nodes = NULL;
     int count = 0;
     int found = 0;
     (void)cbm_gbuf_find_by_name(graph, name, &nodes, &count);
     for (int i = 0; i < count; i++) {
-        const char *path = nodes[i]->file_path;
-        if (!path || !nodes[i]->label ||
-            (strcmp(nodes[i]->label, "Class") != 0 && strcmp(nodes[i]->label, "Interface") != 0)) {
-            continue;
+        if (nodes[i]->label && strcmp(nodes[i]->label, label) == 0 &&
+            cbm_str_ends_with(nodes[i]->file_path, file_end)) {
+            *last = nodes[i];
+            found++;
         }
-        const char *slash = strrchr(path, '/');
-        found += proto ? strstr(path, ".proto") != NULL
-                       : cbm_language_for_filename(slash ? slash + SKIP_ONE : path) == lang;
     }
     return found;
 }
 
-/* A resolved name has the project and the folders in front of the service, and
- * Java writes the method GetCart as getCart. The .proto route has neither.
- * It has no package either: when two services or two clients share the name,
- * the full name stays, so that no call is joined to the wrong service. */
+/* For a generated Go client, the resolved name has the project and the folders
+ * in front of the service. The .proto route does not. It has no package either:
+ * when two services or two clients share the name, the full name stays, so that
+ * no call is joined to the wrong service. */
 static void grpc_name_as_in_proto(const cbm_gbuf_t *graph, const cbm_gbuf_node_t *target,
-                                  const char *qn, char *service, char *method) {
+                                  const char *qn, char *service) {
     const char *dot = strrchr(service, '.');
-    if (!dot || !target || !target->file_path || !target->qualified_name ||
-        strcmp(target->qualified_name, qn) != 0) {
+    if (!dot || !dot[SKIP_ONE] || !target || !target->qualified_name ||
+        strcmp(target->qualified_name, qn) != 0 ||
+        !cbm_str_ends_with(target->file_path, ".pb.go")) {
         return;
     }
-    /* The client's class comes directly before the method. */
+    /* The client's type comes directly before the method. A message can have
+     * such a name too, but only a client has a constructor in the same file. */
     const char *end = strrchr(qn, '.');
     const char *type = end;
     while (type > qn && type[-SKIP_ONE] != '.') {
         type--;
     }
-    char client[CBM_SZ_256];
-    snprintf(client, sizeof(client), "%.*s", (int)(end - type), type);
-    const char *slash = strrchr(target->file_path, '/');
-    CBMLanguage lang = cbm_language_for_filename(slash ? slash + SKIP_ONE : target->file_path);
-    if ((lang != CBM_LANG_GO && lang != CBM_LANG_JAVA) ||
-        grpc_types_named(graph, dot + SKIP_ONE, true, lang) > SKIP_ONE ||
-        grpc_types_named(graph, client, false, lang) > SKIP_ONE) {
-        return;
-    }
-    memmove(service, dot + SKIP_ONE, strlen(dot + SKIP_ONE) + SKIP_ONE);
-    if (lang == CBM_LANG_JAVA) {
-        method[0] = (char)toupper((unsigned char)method[0]);
+    char constructor[CBM_SZ_256];
+    snprintf(constructor, sizeof(constructor), "New%.*s", (int)(end - type), type);
+    const cbm_gbuf_node_t *found = NULL;
+    if (grpc_definitions(graph, constructor, "Function", ".pb.go", &found) == SKIP_ONE &&
+        strcmp(found->file_path, target->file_path) == 0 &&
+        grpc_definitions(graph, dot + SKIP_ONE, "Class", ".proto", &found) <= SKIP_ONE) {
+        memmove(service, dot + SKIP_ONE, strlen(dot + SKIP_ONE) + SKIP_ONE);
     }
 }
 
@@ -2511,7 +2504,7 @@ static bool emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_t *main_gbuf,
                                          sizeof(method))) {
             return false;
         }
-        grpc_name_as_in_proto(main_gbuf, target, res->qualified_name, service, method);
+        grpc_name_as_in_proto(main_gbuf, target, res->qualified_name, service);
     }
 
     char route_qn[CBM_SZ_512];

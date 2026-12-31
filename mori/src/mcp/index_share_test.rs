@@ -376,12 +376,10 @@ fn changed_file_in_a_clone_is_read_again() {
 fn clone_of_a_project_with_every_renamed_field_reuses_the_index() {
     let elsewhere = TempDir::new();
     let names: Vec<_> = (0..60).map(|i| format!("pad/p{i}.py")).collect();
-    let mut more: Vec<_> = names
+    let more: Vec<_> = names
         .iter()
         .map(|name| (name.as_str(), "def pad():\n    return 1\n"))
         .collect();
-    // A gRPC route has the project's name only if two clients share a name.
-    more.push(("pay/OrderServiceClient.java", "package pay;\n\npublic class OrderServiceClient {\n  public String list(int id) { return join(id); }\n  private String join(int id) { return \"\" + id; }\n}\n"));
     let bob = |_: &Path| elsewhere.0.join("work/my-shop");
     shared_with(None, &more, bob, |team| {
         let own = project(&team.alice);

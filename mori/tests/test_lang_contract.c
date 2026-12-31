@@ -1952,20 +1952,17 @@ TEST(contract_calls_keep_edges_in_service_named_project) {
 #define GO_CART_CALL(pkg, dir, caller)                                           \
     "package cmd\n\nimport " pkg " \"example.com/shop/" dir "\"\n\nfunc " caller \
     "() int {\n\tclient := " pkg ".NewCartServiceClient()\n\treturn client.GetCart(2)\n}\n"
+#define GO_CART_STRUCT(pkg)                                  \
+    "package " pkg "\n\ntype CartServiceClient struct{}\n\n" \
+    "func (c *CartServiceClient) GetCart(id int) int { return id }\n"
+#define GO_CART_STRUCT_CALL(pkg)                                             \
+    "package cmd\n\nimport " pkg " \"example.com/shop/" pkg "\"\n\nfunc Buy" \
+    "(client *" pkg ".CartServiceClient) int { return client.GetCart(2) }\n"
 #define CART_PROTO(pkg)                                                     \
     "syntax = \"proto3\";\npackage " pkg ";\nmessage Q { int32 id = 1; }\n" \
     "service CartService {\n  rpc GetCart (Q) returns (Q);\n}\n"
 #define GO_MOD \
     { "go.mod", "module example.com/shop\n\ngo 1.21\n" }
-
-#define JAVA_CART_CLIENT(pkg)                                    \
-    "package " pkg ";\n\npublic final class CartServiceGrpc {\n" \
-    "  public static final class CartServiceBlockingStub {\n"    \
-    "    public int getCart(int id) { return id; }\n  }\n}\n"
-#define JAVA_CART_CALL                                          \
-    "package com.acme;\n\npublic class Shop {\n"                \
-    "  private CartServiceGrpc.CartServiceBlockingStub stub;\n" \
-    "  public int BuyInJava() { return stub.getCart(2); }\n}\n"
 
 /* Each call of a gRPC method with the .proto file that its route leads to, or
  * with "-" when no file does. */
@@ -1986,18 +1983,29 @@ static bool grpc_links(const char *name, const LangFile *files, int count, char 
 TEST(contract_grpc_client_meets_proto_route) {
     char got[1024];
     const LangFile go[] = {GO_MOD,
-                           {"pb/cart.go", GO_CART_CLIENT("pb")},
+                           {"pb/cart.pb.go", GO_CART_CLIENT("pb")},
                            {"cmd/buy.go", GO_CART_CALL("pb", "pb", "Buy")},
                            {"proto/cart.proto", CART_PROTO("shop")}};
     ASSERT_TRUE(grpc_links(NULL, go, 4, got, sizeof(got)));
     ASSERT_STR_EQ(got, "Buy>proto/cart.proto");
 
-    /* Java writes the method GetCart as getCart. */
-    const LangFile java[] = {{"src/com/acme/CartServiceGrpc.java", JAVA_CART_CLIENT("com.acme")},
-                             {"src/com/acme/Shop.java", JAVA_CART_CALL},
-                             {"proto/cart.proto", CART_PROTO("shop")}};
-    ASSERT_TRUE(grpc_links(NULL, java, 3, got, sizeof(got)));
-    ASSERT_STR_EQ(got, "BuyInJava>proto/cart.proto");
+    /* A class written by hand and a message are no generated clients. */
+    const LangFile by_hand[] = {go[0], {"pb/cart.go", GO_CART_CLIENT("pb")}, go[2], go[3]};
+    ASSERT_TRUE(grpc_links(NULL, by_hand, 4, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+    const LangFile message[] = {go[0],
+                                {"pb/cart.pb.go", GO_CART_STRUCT("pb")},
+                                {"cmd/buy.go", GO_CART_STRUCT_CALL("pb")},
+                                go[3]};
+    ASSERT_TRUE(grpc_links(NULL, message, 4, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+    const LangFile beside_generated[] = {go[0],
+                                         go[1],
+                                         {"wrap/cart.go", GO_CART_STRUCT("wrap")},
+                                         {"cmd/buy.go", GO_CART_STRUCT_CALL("wrap")},
+                                         go[3]};
+    ASSERT_TRUE(grpc_links(NULL, beside_generated, 5, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
     PASS();
 }
 
@@ -2006,7 +2014,7 @@ TEST(contract_grpc_client_meets_proto_route) {
 TEST(contract_grpc_same_named_services_stay_apart) {
     char got[1024];
     const LangFile protos[] = {GO_MOD,
-                               {"a/av/cart.go", GO_CART_CLIENT("av")},
+                               {"a/av/cart.pb.go", GO_CART_CLIENT("av")},
                                {"cmd/buy.go", GO_CART_CALL("av", "a/av", "Buy")},
                                {"proto/a/cart.proto", CART_PROTO("a.v1")},
                                {"proto/b/cart.proto", CART_PROTO("b.v1")}};
@@ -2014,8 +2022,8 @@ TEST(contract_grpc_same_named_services_stay_apart) {
     ASSERT_STR_EQ(got, "Buy>-");
 
     const LangFile clients[] = {GO_MOD,
-                                {"a/av/cart.go", GO_CART_CLIENT("av")},
-                                {"b/bv/cart.go", GO_CART_CLIENT("bv")},
+                                {"a/av/cart.pb.go", GO_CART_CLIENT("av")},
+                                {"b/bv/cart.pb.go", GO_CART_CLIENT("bv")},
                                 {"cmd/buy_a.go", GO_CART_CALL("av", "a/av", "BuyA")},
                                 {"cmd/buy_b.go", GO_CART_CALL("bv", "b/bv", "BuyB")},
                                 {"proto/a/cart.proto", CART_PROTO("a.v1")}};
@@ -2023,14 +2031,8 @@ TEST(contract_grpc_same_named_services_stay_apart) {
     ASSERT_STR_EQ(got, "BuyA>- BuyB>-");
 
     /* The service name is read from the full name without a leading New. */
-    ASSERT_TRUE(grpc_links("Newcbm_grpc_go", clients, 6, got, sizeof(got)));
+    ASSERT_TRUE(grpc_links("Newcbm_grpc", clients, 6, got, sizeof(got)));
     ASSERT_STR_EQ(got, "BuyA>- BuyB>-");
-    const LangFile java[] = {{"src/com/acme/CartServiceGrpc.java", JAVA_CART_CLIENT("com.acme")},
-                             {"src/org/other/CartServiceGrpc.java", JAVA_CART_CLIENT("org.other")},
-                             {"src/com/acme/Shop.java", JAVA_CART_CALL},
-                             {"proto/cart.proto", CART_PROTO("shop")}};
-    ASSERT_TRUE(grpc_links("Newcbm_grpc_java", java, 4, got, sizeof(got)));
-    ASSERT_STR_EQ(got, "BuyInJava>-");
     PASS();
 }
 
