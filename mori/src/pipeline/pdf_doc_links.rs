@@ -439,7 +439,19 @@ impl Index {
         !first.is_empty()
             && (self.components.contains(first)
                 || self.basenames.contains_key(first)
-                || !graph.by_name(first).is_empty())
+                || graph.by_name(first).iter().any(|&node| {
+                    // A repair does not load these kinds (delta_proxy.rs), and
+                    // no link can name one.
+                    !matches!(
+                        graph.describe(node).label,
+                        b"Macro"
+                            | b"Comment"
+                            | b"Section"
+                            | b"Branch"
+                            | b"Commit"
+                            | b"Tag"
+                    )
+                }))
     }
 }
 
