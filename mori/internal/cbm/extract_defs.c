@@ -8867,6 +8867,9 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
         def.param_types = extract_param_types(a, params, ctx->source, ctx->language);
         def.signature_param_types = extract_signature_param_types(
             a, params, ctx->source, ctx->language, true, &def.signature_param_count);
+        if (ctx->language == CBM_LANG_KOTLIN) {
+            kotlin_set_arg_range(a, params, ctx->source, &def);
+        }
     }
 
     // Return type (same fields as extract_func_def)
