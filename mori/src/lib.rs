@@ -1713,7 +1713,7 @@ mod resolver_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
