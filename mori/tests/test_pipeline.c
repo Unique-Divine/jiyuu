@@ -19282,7 +19282,8 @@ TEST(pipeline_bare_call_leaves_nested_script_functions) {
                         "  toggle('a');\n}\n"},
         {"app/later.ts", "let halt: any;\nexport function later() {\n  halt('a');\n}\n"
                          "export function begin() {\n  halt = make();\n}\n"},
-        {"app/alias.ts", "import { send } from '#cart';\nexport function alias() {\n"
+        /* An import whose file is not known. */
+        {"app/alias.ts", "import { send } from './gone';\nexport function alias() {\n"
                          "  send('a');\n}\n"},
         {"app/taken.ts", "export function taken() {\n  const { reset } = make();\n"
                          "  reset('a');\n}\n"},
