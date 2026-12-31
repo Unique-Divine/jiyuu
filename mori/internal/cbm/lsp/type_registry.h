@@ -49,6 +49,7 @@ typedef struct {
     const char *extension_of;
     int min_args; /* Kotlin only: how many arguments a call passes */
     int max_args; /* -1 = any number, for a `vararg` */
+    uint32_t member_args; /* Kotlin only, as in CBMLSPDef */
     bool is_nested; /* Kotlin only: in a class or object of another file */
 } CBMRegisteredFunc;
 

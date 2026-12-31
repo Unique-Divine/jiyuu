@@ -408,7 +408,13 @@ unsafe fn lambda_types(
                         ..value(outer)
                     },
                     _ => LambdaTypes {
-                        this: known_or_outer(outer),
+                        // The lambda of `forEach`, `map` and the like has no receiver,
+                        // so `this` stays the one around the call.
+                        this: if is_library_type(class) {
+                            ptr::null()
+                        } else {
+                            known_or_outer(outer)
+                        },
                         it: known_or_outer(outer),
                         ..LambdaTypes::OUTER
                     },
@@ -477,6 +483,15 @@ unsafe fn lambda_types(
             _ => LambdaTypes::OUTER,
         }
     }
+}
+
+/// Whether the class is one of the Kotlin library, such as `kotlin.collections.Set`.
+unsafe fn is_library_type(class: *const c_char) -> bool {
+    // SAFETY: The class name is null or a live string.
+    !class.is_null()
+        && unsafe { CStr::from_ptr(class) }
+            .to_bytes()
+            .starts_with(b"kotlin.")
 }
 
 /// Null for the unknown type.
