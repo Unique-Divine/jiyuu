@@ -280,6 +280,8 @@ struct CrossDefinition {
     params: *const Name,
     param_count: c_int,
     interface: bool,
+    _type_param_count: u8,
+    _partial: bool,
     language: c_int,
     _namespace: Name,
     _trait: Name,

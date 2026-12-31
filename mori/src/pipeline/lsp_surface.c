@@ -43,9 +43,12 @@
  * 5, Kotlin files only: extensions carry their receiver type in "ext",
  * declarations their visibility in "pv" and "in", functions their arguments in
  * "amin" and "amax", and a file without a package line has no "ns" guessed from
- * its folder. An index without Kotlin files stays valid. */
+ * its folder.
+ * 5, C# files only: types carry their number of type parameters in "tp" and
+ * `partial` in "pt" (#1946).
+ * An index without files of these two languages stays valid. */
 static uint32_t surface_codec_version(uint32_t language) {
-    return language == CBM_LANG_KOTLIN ? 5 : 4;
+    return language == CBM_LANG_KOTLIN || language == CBM_LANG_CSHARP ? 5 : 4;
 }
 
 /* Labels the incremental name registry serves that pxc_map_label does NOT
@@ -494,6 +497,10 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
         yyjson_mut_obj_add_bool(doc, o, "ab", d->is_abstract);
         add_str_array_or_null(doc, o, "dec", d->decorators, -1);
         add_str_or_null(doc, o, "al", d->alias_target);
+        if (d->lang == CBM_LANG_CSHARP) {
+            yyjson_mut_obj_add_int(doc, o, "tp", d->type_param_count);
+            yyjson_mut_obj_add_bool(doc, o, "pt", d->is_partial);
+        }
         if (d->lang == CBM_LANG_KOTLIN) {
             add_str_or_null(doc, o, "ext", d->extension_of);
             yyjson_mut_obj_add_bool(doc, o, "pv", d->is_private);
@@ -850,6 +857,8 @@ int cbm_lsp_surface_defs_from_json(CBMArena *arena, const char *defs_json, CBMLS
         int dec_count = 0;
         d->decorators = arena_str_array(arena, yyjson_obj_get(o, "dec"), true, &dec_count);
         d->alias_target = arena_str_or_null(arena, yyjson_obj_get(o, "al"));
+        d->type_param_count = (uint8_t)yyjson_get_int(yyjson_obj_get(o, "tp"));
+        d->is_partial = yyjson_get_bool(yyjson_obj_get(o, "pt"));
         d->extension_of = arena_str_or_null(arena, yyjson_obj_get(o, "ext"));
         d->is_private = yyjson_get_bool(yyjson_obj_get(o, "pv"));
         d->is_nested = yyjson_get_bool(yyjson_obj_get(o, "in"));
