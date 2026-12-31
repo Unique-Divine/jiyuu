@@ -2222,6 +2222,21 @@ char *cbm_pipeline_create_staging_path(const char *final_path);
 int cbm_pipeline_stage_lock_hold(const char *stage_path);
 void cbm_pipeline_stage_lock_drop(const char *stage_path, int lock_fd);
 
+enum { CBM_STAGE_CREATED = 0, CBM_STAGE_STOPPED = 1, CBM_STAGE_EXHAUSTED = 2 };
+/* src/pipeline/stage_files.rs. The caller frees *stage. After exhaustion it
+ * holds the last name tried. io_failed reports a frozen run's I/O failure. */
+int cbm_rust_stage_create(const char *final_path, bool frozen, void (*after_created)(void),
+                          bool *io_failed, char **stage);
+/* Length of the database path that a stage was created for. */
+size_t cbm_rust_stage_root_length(const char *path);
+int cbm_rust_stage_release(const char *stage_path);
+int cbm_rust_stage_remove_files(const char *stage_path);
+int cbm_rust_stage_discard(const char *stage_path);
+void cbm_rust_stage_sweep(const char *final_path);
+/* Native file operations that report errno or stdio status to Rust. */
+int cbm_stage_lock_probe(const char *sidecar, int *error);
+int cbm_stage_create_file(const char *path);
+
 /* ── Delta-repair staging primitives (pipeline_delta.c) ──────────
  * Closure-route-only subsystem: clone the live generation, patch exactly
  * the repaired node/edge set, publish through the shared finalize leg. */
@@ -2722,6 +2737,12 @@ void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_
  * binds RED if that ordering regresses. */
 void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_hook_fn hook,
                                                             void *userdata);
+/* The C stage file code that src/pipeline/stage_files.rs replaces. Each side
+ * keeps its own table of held locks. */
+size_t cbm_pipeline_test_stage_root_length_c(const char *path);
+char *cbm_pipeline_test_stage_create_c(const char *final_path);
+int cbm_pipeline_test_stage_discard_c(const char *stage_path);
+void cbm_pipeline_test_stage_sweep_c(const char *final_path);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 
