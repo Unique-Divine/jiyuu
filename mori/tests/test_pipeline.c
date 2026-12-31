@@ -16336,25 +16336,47 @@ TEST(pipeline_edge_writers_match_c) {
     static const char *const broken[] = {"", "DROP TABLE edges;",
                                          "UPDATE nodes SET properties = '{\"variants\":[1]}';"};
     static const char *const names[] = {
-        "type.go",    "method.go", "face.go",  "shape.rs", "show.rs",   "impl.rs",
-        "first.c",    "second.c",  "first.h",  "first.md", "routes.py", "handler.py",
-        "source.cpp", "class.cpp", "other.rs", "plain.py", "caller.py"};
+        "type.go",  "method.go", "face.go",   "shape.rs",  "show.rs",    "impl.rs",    "first.c",
+        "second.c", "first.h",   "first.md",  "routes.py", "handler.py", "source.cpp", "class.cpp",
+        "other.rs", "plain.py",  "caller.py", "path.rs",   "name.rs",    "far.rs"};
     enum { FILES = sizeof(names) / sizeof(names[0]) };
     cbm_file_info_t files[FILES] = {0};
     for (int i = 0; i < FILES; i++) {
         files[i].rel_path = (char *)names[i];
     }
     cbm_lsp_surface_row_t surfaces[] = {
-        {.rel_path = "impl.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "impl.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}],"
+                      "\"dl\":\"rs1\\nU\\t0\\t-\\tb\\tS\\tcrate::shape::S\\n"
+                      "I\\t0\\t0\\t0\\tS\\tShow\\n\"}"},
         {.rel_path = "other.rs", .defs_json = "{\"lsp\":[{\"t\":\"shop.S\"}]}"},
-        {.rel_path = "gone.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "gone.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}],"
+                      "\"dl\":\"rs1\\nU\\t0\\t-\\tb\\tS\\tcrate::shape::S\\n"
+                      "I\\t0\\t0\\t0\\tS\\tShow\\n\"}"},
         {.rel_path = "plain.py", .defs_json = NULL},
+        /* These name S by its path and by another name, and `far.rs` another S. */
+        {.rel_path = "lib.rs", .defs_json = "{\"lsp\":[],\"dl\":\"rs1\\n\"}"},
+        {.rel_path = "shape.rs",
+         .defs_json = "{\"lsp\":[],\"dl\":\"rs1\\nT\\t0\\t0\\t0\\tp\\tS\\tS\\tS=\\t-\\n\"}"},
+        {.rel_path = "path.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.path.crate::shape::S\"}],"
+                      "\"dl\":\"rs1\\nI\\t0\\t0\\t0\\tcrate::shape::S\\tShow\\n\"}"},
+        {.rel_path = "name.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.name.Form\"}],"
+                      "\"dl\":\"rs1\\nU\\t0\\t-\\tb\\tForm\\tcrate::shape::S\\n"
+                      "I\\t0\\t0\\t0\\tForm\\tShow\\n\"}"},
+        {.rel_path = "far.rs",
+         .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.far.dep::S\"}],"
+                      "\"dl\":\"rs1\\nI\\t0\\t0\\t0\\tdep::S\\tShow\\n\"}"},
     };
     enum { SURFACES = sizeof(surfaces) / sizeof(surfaces[0]) };
     static const char *const dependents[] = {NULL, "shape.rs", "gone.py"};
     int found = 0;
     int refused = 0;
     int implementors = 0;
+    int by_path = 0;
+    int by_name = 0;
     for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
         cbm_store_t *store = cbm_store_open_memory();
         ASSERT_NOT_NULL(store);
@@ -16375,6 +16397,9 @@ TEST(pipeline_edge_writers_match_c) {
                 refused += reason[0] != NULL;
                 found += !dependents[d] && out[0][0];
                 implementors += strstr(out[0], "impl.rs\n") != NULL;
+                by_path += strstr(out[0], "path.rs\n") != NULL;
+                by_name += strstr(out[0], "name.rs\n") != NULL;
+                ASSERT_TRUE(strstr(out[0], "far.rs\n") == NULL);
             }
         }
         cbm_store_close(store);
@@ -16382,6 +16407,8 @@ TEST(pipeline_edge_writers_match_c) {
     /* Each kind of writer came up: types, impls, variants, routes and names. */
     ASSERT_GT(found, 8);
     ASSERT_GT(implementors, 0);
+    ASSERT_GT(by_path, 0);
+    ASSERT_GT(by_name, 0);
     ASSERT_GT(refused, 0);
     PASS();
 }
@@ -44006,6 +44033,13 @@ TEST(pipeline_new_files_repair) {
         {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n"
                          "    return pick.chosen()\n"},
         {"rs/src/io.rs", "pub trait Io {\n    fn apply(&self);\n}\n"},
+        /* Two types of one name, and impls that name them by path or another name. */
+        {"rs/src/card_a.rs", "pub struct Card;\n"},
+        {"rs/src/card_b.rs", "pub struct Card;\n"},
+        {"rs/src/card_path.rs", "use crate::card_b;\nuse crate::io::Io;\n\n"
+                                "impl Io for card_b::Card {\n    fn apply(&self) {}\n}\n"},
+        {"rs/src/card_name.rs", "use crate::card_a::Card as First;\nuse crate::io::Io;\n\n"
+                                "impl Io for First {\n    fn apply(&self) {}\n}\n"},
         {"rs/src/fake_test.rs", "use crate::io::Io;\n\nstruct Fake;\n\n"
                                 "impl Io for Fake {\n    fn apply(&self) {}\n}\n\n"
                                 "#[test]\nfn uses_options() {\n    for options in [1, 2] {\n"
@@ -44102,6 +44136,14 @@ TEST(pipeline_new_files_repair) {
          {{"py/pick/a_first.py", "class Beta:\n    def chosen(self):\n        return 3\n"},
           {"py/caller.py", "import py.pick as pick\n\n\ndef call_pick():\n    # More.\n"
                            "    return len(str(pick.chosen()))\n"}},
+         NULL,
+         REPAIR},
+        {"edited type whose impl names it by path",
+         {{"rs/src/card_b.rs", "// Edited.\npub struct Card;\n"}},
+         NULL,
+         REPAIR},
+        {"edited type whose impl has another name for it",
+         {{"rs/src/card_a.rs", "// Edited.\npub struct Card;\n"}},
          NULL,
          REPAIR},
         {"edited users of a shared name and of a trait",

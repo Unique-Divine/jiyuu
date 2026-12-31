@@ -52,14 +52,16 @@ pub(crate) struct Repair<'a> {
     pub(crate) dependents: &'a [&'a [u8]],
 }
 
+/// Gives the files whose surface has an `impl` of the type with a file and a name.
+type Implementors<'r, 'a> = &'r dyn Fn(&[u8], &[u8]) -> Vec<&'a [u8]>;
+
 /// The further files to read again, in the order in which they are found.
-/// `module` gives the qualified name of a file. `implementors` gives the files
-/// whose surface has an `impl` of a type. `None` if anything cannot be read.
+/// `module` gives the qualified name of a file. `None` if anything cannot be read.
 pub(crate) fn edge_writers<'a>(
     db: &Connection,
     repair: &Repair<'a>,
     module: &dyn Fn(&[u8]) -> Option<Vec<u8>>,
-    implementors: &dyn Fn(&[u8]) -> Vec<&'a [u8]>,
+    implementors: Implementors<'_, 'a>,
 ) -> Option<Vec<&'a [u8]>> {
     // `a.ts` and `a.md` share the name of their module, `a.c` and `a.h` those
     // of their functions as well. The graph has one node for both files.
@@ -88,7 +90,9 @@ pub(crate) fn edge_writers<'a>(
             match text(0)? {
                 // The caller's own copy of the path lives long enough.
                 Some(file) => found.extend(left.get(file)),
-                None => found.extend(implementors(text(1)?.unwrap_or(b""))),
+                None => {
+                    found.extend(implementors(path, text(1)?.unwrap_or(b"")))
+                }
             }
         }
         queue.extend(found.into_iter().filter_map(|file| left.take(file)));
@@ -113,9 +117,14 @@ mod ffi {
         dependent_count: c_int,
     }
 
-    /// The path of a surface, or null if it has no `impl` with this text.
-    type ImplementorC =
-        unsafe extern "C" fn(*mut c_void, c_int, *const c_char) -> *const c_char;
+    /// The path of a surface, or null if it has no `impl` of the type with this
+    /// file and name.
+    type ImplementorC = unsafe extern "C" fn(
+        *mut c_void,
+        c_int,
+        *const c_char,
+        *const c_char,
+    ) -> *const c_char;
 
     /// Gives every further file to `put`. False if that or a lookup fails.
     #[unsafe(no_mangle)]
@@ -139,11 +148,13 @@ mod ffi {
                 changed: &list(paths.changed, paths.changed_count),
                 dependents: &list(paths.dependents, paths.dependent_count),
             };
-            let implementors = |name: &[u8]| {
-                let end = [b".", name, b"\""].concat();
-                let end = CString::new(end).expect("the name comes from C");
+            let implementors = |file: &[u8], name: &[u8]| {
+                let text = |text| CString::new(text).expect("it comes from C");
+                let (file, name) = (text(file), text(name));
                 (0..surface_count)
-                    .map(|at| implementor(data, at, end.as_ptr()))
+                    .map(|at| {
+                        implementor(data, at, file.as_ptr(), name.as_ptr())
+                    })
                     .filter(|path| !path.is_null())
                     .map(|path| bytes(path))
                     .collect()
@@ -182,7 +193,7 @@ mod tests {
                 dependents.iter().map(|path| path.as_bytes()),
             ),
         };
-        let writers = edge_writers(db, &repair, &module, &|name| {
+        let writers = edge_writers(db, &repair, &module, &|_, name| {
             let paths: &[&str] = if name == b"S" {
                 &["i.rs", "gone.rs"]
             } else {
