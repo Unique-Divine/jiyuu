@@ -283,6 +283,10 @@ static void cr_walk_def(cr_ctx_t *c, CBMDefinition *d) {
     cr_str(c, &d->variant_key);
     cr_str(c, &d->alias_target);
     cr_str(c, &d->usings);
+    cr_str(c, &d->lambda_receiver);
+    cr_str(c, &d->lambda_it);
+    cr_str(c, &d->property_type);
+    cr_str(c, &d->constructor_properties);
 }
 
 static void cr_walk_call(cr_ctx_t *c, CBMCall *call) {

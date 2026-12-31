@@ -527,6 +527,73 @@ static const char *pxc_qn_leaf(const char *name) {
     return leaf;
 }
 
+/* A Kotlin type with the full name of its import, which then starts with '.':
+ * "Pet.Inner?" is ".pets.Pet.Inner?" with the entry "Pet=pets.Pet" in `imports`.
+ * Any other type stays as written, and sets `open` when a star import can hold it. */
+static const char *pxc_kotlin_type(CBMArena *arena, const char *type, const char *imports,
+                                   bool *open) {
+    if (!type || !type[0] || type[0] == '?' || type[0] == '.') {
+        return type;
+    }
+    size_t len = strcspn(type, ".<?, ()");
+    for (const char *entry = imports; entry && len > 0;) {
+        const char *end = entry + strcspn(entry, "|");
+        if (strncmp(entry, type, len) == 0 && entry[len] == '=') {
+            const char *path = entry + len + 1;
+            return cbm_arena_sprintf(arena, ".%.*s%s", (int)(end - path), path, type + len);
+        }
+        entry = *end ? end + 1 : NULL;
+    }
+    *open = true;
+    return type;
+}
+
+/* The packages of the star imports in `imports`, separated by '|'. */
+static const char *pxc_kotlin_star_packages(CBMArena *arena, const char *imports) {
+    /* They come last, and a name cannot start with '*'. */
+    const char *entry = imports && imports[0] != '*' ? strstr(imports, "|*=") : imports;
+    const char *packages = NULL;
+    while (entry) {
+        entry += (*entry == '|') + strlen("*=");
+        int len = (int)strcspn(entry, "|");
+        packages = packages ? cbm_arena_sprintf(arena, "%s|%.*s", packages, len, entry)
+                            : cbm_arena_sprintf(arena, "%.*s", len, entry);
+        entry = entry[len] ? entry + len : NULL;
+    }
+    return packages;
+}
+
+/* Gives the types of a Kotlin definition the names that other files can read. */
+static void pxc_kotlin_types(CBMArena *arena, const CBMDefinition *src, CBMLSPDef *dst) {
+    const char *imports = src->usings;
+    bool open = src->constructor_properties != NULL;
+    dst->return_types = pxc_kotlin_type(
+        arena, cbm_arena_strdup(arena, src->property_type ? src->property_type : src->return_type),
+        imports, &open);
+    dst->lambda_receiver =
+        pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->lambda_receiver), imports, &open);
+    dst->lambda_it =
+        pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->lambda_it), imports, &open);
+    dst->field_defs = cbm_arena_strdup(arena, src->constructor_properties);
+    for (int i = 0; i < dst->signature_param_count; i++) {
+        dst->signature_param_types[i] =
+            pxc_kotlin_type(arena, dst->signature_param_types[i], imports, &open);
+    }
+    int count = 0;
+    while (src->base_classes && src->base_classes[count]) {
+        count++;
+    }
+    const char **bases = cbm_arena_alloc(arena, (size_t)(count + 1) * sizeof(*bases));
+    if (count > 0 && bases) {
+        for (int i = 0; i < count; i++) {
+            bases[i] = pxc_kotlin_type(arena, src->base_classes[i], imports, &open);
+        }
+        bases[count] = NULL;
+        dst->embedded_types = pxc_join_pipe(arena, bases);
+    }
+    dst->usings = open ? pxc_kotlin_star_packages(arena, imports) : NULL;
+}
+
 /* Convert one CBMDefinition into a CBMLSPDef. Returns 0 on success, -1
  * to skip (unsupported label or missing required field). dst gets borrowed
  * pointers into src and into `arena` for synthesised composites. */
@@ -629,6 +696,9 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
          * still on hand.  Do not reconstruct it later from leaf names. */
         dst->trait_qn = src->impl_trait ? cbm_arena_strdup(arena, src->impl_trait) : NULL;
         dst->is_abstract = src->is_abstract;
+    }
+    if (lang == CBM_LANG_KOTLIN) {
+        pxc_kotlin_types(arena, src, dst);
     }
     return 0;
 }

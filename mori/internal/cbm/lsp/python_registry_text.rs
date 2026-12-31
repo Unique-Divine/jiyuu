@@ -297,12 +297,14 @@ struct CrossDefinition {
     _min_args: c_int,
     _max_args: c_int,
     _usings: Name,
+    _lambda_receiver: Name,
+    _lambda_it: Name,
 }
 
 // `py_lsp.c` checks the same numbers for CBMLSPDef.
 const _: () = assert!(
     size_of::<usize>() != 8
-        || (size_of::<CrossDefinition>() == 176
+        || (size_of::<CrossDefinition>() == 192
             && offset_of!(CrossDefinition, param_count) == 80
             && offset_of!(CrossDefinition, interface) == 84
             && offset_of!(CrossDefinition, language) == 88

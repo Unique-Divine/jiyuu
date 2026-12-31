@@ -2802,7 +2802,7 @@ static bool py_register_def(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition
 /* Rust steps over an array of these rows. A new field also needs a line in
  * CrossDefinition of python_registry_text.rs, which checks the same numbers. */
 _Static_assert(sizeof(void *) != 8 ||
-                   (sizeof(CBMLSPDef) == 176 && offsetof(CBMLSPDef, signature_param_count) == 80 &&
+                   (sizeof(CBMLSPDef) == 192 && offsetof(CBMLSPDef, signature_param_count) == 80 &&
                     offsetof(CBMLSPDef, is_interface) == 84 && offsetof(CBMLSPDef, lang) == 88 &&
                     offsetof(CBMLSPDef, decorators) == 120 && offsetof(CBMLSPDef, usings) == 168),
                "CBMLSPDef differs from CrossDefinition in python_registry_text.rs");

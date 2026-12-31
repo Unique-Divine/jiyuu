@@ -4169,6 +4169,34 @@ static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
     }
 }
 
+extern const char *mori_kotlin_type_imports(CBMArena *arena, TSNode node, const char *source,
+                                            size_t source_len);
+extern void mori_kotlin_lambda(CBMArena *arena, TSNode node, const char *source, size_t source_len,
+                               const char **receiver, const char **it);
+extern const char *mori_kotlin_constructor_properties(CBMArena *arena, TSNode node,
+                                                      const char *source, size_t source_len);
+extern void mori_kotlin_property(CBMArena *arena, TSNode node, const char *source,
+                                 size_t source_len, const char **type, const char **receiver);
+
+/* What other files need to read the types of a Kotlin declaration. */
+static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def) {
+    if (ctx->source_len < 0) {
+        return;
+    }
+    size_t len = (size_t)ctx->source_len;
+    def->usings = mori_kotlin_type_imports(ctx->arena, node, ctx->source, len);
+    if (strcmp(def->label, "Variable") == 0) {
+        mori_kotlin_property(ctx->arena, node, ctx->source, len, &def->property_type,
+                             &def->receiver);
+    } else if (cbm_label_is_type_like(def->label)) {
+        def->constructor_properties =
+            mori_kotlin_constructor_properties(ctx->arena, node, ctx->source, len);
+    } else {
+        mori_kotlin_lambda(ctx->arena, node, ctx->source, len, &def->lambda_receiver,
+                           &def->lambda_it);
+    }
+}
+
 // Count direct children of `node` that are decorator/annotation nodes (used by
 // languages like Scala where the annotation is a direct child of the def node).
 static int count_child_decorators(TSNode node, const CBMLangSpec *spec) {
@@ -7155,6 +7183,7 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
 
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
         if (!ts_node_is_null(params)) {
             kotlin_set_arg_range(a, params, ctx->source, &def);
         }
@@ -8377,6 +8406,7 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     }
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
     }
     if (ctx->language == CBM_LANG_SWIFT && ctx->module_qn) {
         TSNode kind_node = ts_node_child_by_field_name(node, TS_FIELD("declaration_kind"));
@@ -8897,6 +8927,7 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
             a, params, ctx->source, ctx->language, true, &def.signature_param_count);
         if (ctx->language == CBM_LANG_KOTLIN) {
             kotlin_set_arg_range(a, params, ctx->source, &def);
+            kotlin_set_types(ctx, child, &def);
         }
     }
 
@@ -9861,6 +9892,11 @@ static void push_var_def_qn_doc(CBMExtractCtx *ctx, const char *name, const char
     def.end_line = ts_node_end_point(node).row + TS_LINE_OFFSET;
     def.is_exported = cbm_is_exported(name, ctx->language);
     def.docstring = doc;
+    if (ctx->language == CBM_LANG_KOTLIN &&
+        strcmp(ts_node_type(node), "property_declaration") == 0) {
+        kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
+    }
     cbm_defs_push(&ctx->result->defs, a, def);
 }
 

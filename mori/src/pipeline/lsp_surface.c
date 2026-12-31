@@ -53,7 +53,7 @@ static uint32_t surface_codec_version(uint32_t language) {
     case CBM_LANG_CSHARP:
         return 6;
     case CBM_LANG_KOTLIN:
-        return 5;
+        return 6;
     default:
         return 4;
     }
@@ -516,6 +516,9 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
             yyjson_mut_obj_add_bool(doc, o, "in", d->is_nested);
             yyjson_mut_obj_add_int(doc, o, "amin", d->min_args);
             yyjson_mut_obj_add_int(doc, o, "amax", d->max_args);
+            add_str_or_null(doc, o, "us", d->usings);
+            add_str_or_null(doc, o, "lr", d->lambda_receiver);
+            add_str_or_null(doc, o, "li", d->lambda_it);
         }
         yyjson_mut_arr_add_val(lsp, o);
     }
@@ -874,6 +877,8 @@ int cbm_lsp_surface_defs_from_json(CBMArena *arena, const char *defs_json, CBMLS
         d->is_nested = yyjson_get_bool(yyjson_obj_get(o, "in"));
         d->min_args = yyjson_get_int(yyjson_obj_get(o, "amin"));
         d->max_args = yyjson_get_int(yyjson_obj_get(o, "amax"));
+        d->lambda_receiver = arena_str_or_null(arena, yyjson_obj_get(o, "lr"));
+        d->lambda_it = arena_str_or_null(arena, yyjson_obj_get(o, "li"));
         if (!d->qualified_name || !d->short_name || !d->label) {
             /* A def the writer could not have produced: qn/sn/label are
              * unconditionally present in build_lsp_def output. Corrupt row. */

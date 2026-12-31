@@ -1381,6 +1381,9 @@ mod java_imports;
 #[path = "../internal/cbm/kotlin_imports.rs"]
 mod kotlin_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/kotlin_type_imports.rs"]
+mod kotlin_type_imports;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lua_imports.rs"]
 mod lua_imports;
 #[cfg(feature = "native-engine-abi")]
