@@ -34620,6 +34620,8 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "fun expected(s: Sink) { s.text(\"a\") }\n"
         "fun parent(k: Kid) { k.put(\"a\") }\n"
         "fun javaParent(k: JavaKid) { k.put(\"a\") }\n"
+        /* `it` needs the type of one value of a vararg. The case `take(v)` with `vararg v: Int`
+         * above needs that the same type rules nothing out. Keep both. */
         "fun each(vararg kids: Foo) { kids.forEach { it.wag() } }\n",
         "package core\n"
         "sealed interface SpecRef\n"
