@@ -253,6 +253,8 @@ typedef struct {
     const char *namespace_qn;
     const char *const *parents;
     int index;
+    uint8_t type_param_count;
+    bool is_partial;
 } CBMCSTypeCandidate;
 
 typedef bool (*CBMCSTypeVisitor)(void *data, CBMCSTypeCandidate row);
@@ -261,6 +263,7 @@ _Static_assert(sizeof(CBMCSUsingKind) == sizeof(int), "C# using kind must match 
 
 CBMCSNameView cbm_cs_name_view(const CSLSPContext *ctx);
 CBMCSTypeCandidate cbm_cs_type_candidate(const CBMRegisteredType *row, int index);
+uint8_t cbm_cs_type_param_count(const CBMRegisteredType *row);
 void cbm_cs_visit_short_types(const CBMTypeRegistry *reg, const char *short_name,
                               CBMCSTypeVisitor visit, void *data);
 extern const char *cbm_cs_resolve_type_name(CSLSPContext *ctx, const char *name);
@@ -285,9 +288,14 @@ void cbm_cs_visit_short_types(const CBMTypeRegistry *reg, const char *short_name
     }
 }
 
+uint8_t cbm_cs_type_param_count(const CBMRegisteredType *row) {
+    return row->type_param_count;
+}
+
 CBMCSTypeCandidate cbm_cs_type_candidate(const CBMRegisteredType *row, int index) {
     return (CBMCSTypeCandidate){
         row->qualified_name, row->short_name, row->namespace_qn, row->embedded_types, index,
+        row->type_param_count, row->is_partial,
     };
 }
 
@@ -721,6 +729,8 @@ typedef struct {
     int param_count;
     bool csharp;
     bool is_interface;
+    uint8_t type_param_count;
+    bool is_partial;
 } CBMCSDefinition;
 
 typedef struct {
@@ -729,6 +739,8 @@ typedef struct {
     const char *namespace_qn;
     const char **parents;
     bool is_interface;
+    uint8_t type_param_count;
+    bool is_partial;
 } CBMCSTypeSeed;
 
 typedef struct {
@@ -774,6 +786,7 @@ CBMCSDefinition cbm_cs_local_def(const CBMFileResult *file, int index) {
         .receiver = def->parent_class, .bases = def->base_classes,
         .returns = def->return_type, .params = def->signature_param_types,
         .param_count = def->signature_param_count, .csharp = true,
+        .type_param_count = def->type_param_count, .is_partial = def->is_partial,
     };
 }
 
@@ -786,6 +799,7 @@ CBMCSDefinition cbm_cs_cross_def(const CBMLSPDef *defs, int index) {
         .returns = def->return_types, .params = def->signature_param_types,
         .param_count = def->signature_param_count, .csharp = def->lang == CBM_LANG_CSHARP,
         .is_interface = def->is_interface,
+        .type_param_count = def->type_param_count, .is_partial = def->is_partial,
     };
 }
 
@@ -795,6 +809,7 @@ void cbm_cs_add_type_row(CBMTypeRegistry *registry, const CBMCSTypeSeed *seed) {
         .qualified_name = seed->qualified, .short_name = seed->short_name,
         .namespace_qn = seed->namespace_qn, .embedded_types = seed->parents,
         .is_interface = seed->is_interface,
+        .type_param_count = seed->type_param_count, .is_partial = seed->is_partial,
     };
     cbm_registry_add_type(registry, row);
 }

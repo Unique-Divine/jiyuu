@@ -1787,6 +1787,8 @@ typedef struct {
      * cbm_run_X_lsp_cross_with_registry — skip per-file build entirely.
      * Stored as CBMCrossLspRegistries* (typedef from pass_lsp_cross.h). */
     CBMCrossLspRegistries *cross_registries;
+    /* Path of each Rust file -> its index plus one. Read-only for the workers. */
+    CBMHashTable *rust_files;
 
     /* Parsed once on the coordinator thread and borrowed read-only by resolve
      * workers.  The pointer is installed into each worker's TLS slot so Rust's
@@ -2677,6 +2679,17 @@ static bool fth_owner_segment_is(const char *candidate_qn, const char *type_name
     return seg_len > 0 && strncmp(seg_start, type_name, seg_len) == 0 && type_name[seg_len] == '\0';
 }
 
+/* The types of one name, and the one that the file's Rust import of it means. */
+typedef struct {
+    char name[CBM_SZ_256];
+    const cbm_gbuf_node_t **nodes;
+    int count;
+    bool imported; /* by a path that starts with `crate`, `self` or `super` */
+    const cbm_gbuf_node_t *home;
+    const char *impl_path; /* the last other file with methods of such a type */
+    bool impl_of_home;     /* and whether they belong to `home` */
+} fth_types_t;
+
 typedef struct {
     const char *rel;
     CBMLanguage lang;
@@ -2685,6 +2698,12 @@ typedef struct {
     const char **imp_vals;
     int imp_count;
     const char *package; /* declared package or namespace, or NULL */
+    /* Filled when a Rust call first needs them. */
+    bool package_known;
+    size_t crate_len; /* the folder of the nearest Cargo.toml */
+    const cbm_gbuf_node_t **manifests;
+    int manifest_count;
+    fth_types_t types; /* of the last hinted name */
 } fth_file_t;
 
 /* The type that owns a member, by the name and the package it was declared with.
@@ -2753,40 +2772,48 @@ static const char *fth_import_value(const fth_file_t *file, const char *name) {
     return NULL;
 }
 
-/* The length of the directory of the nearest Cargo.toml above `rel`. */
-static size_t fth_crate_dir_len(const resolve_ctx_t *rc, const char *rel) {
-    size_t len = strlen(rel);
-    while (len > 0) {
-        while (len > 0 && rel[len - SKIP_ONE] != '/') {
-            len--;
-        }
-        char manifest[CBM_SZ_1K];
-        int written = snprintf(manifest, sizeof(manifest), "%.*sCargo.toml", (int)len, rel);
-        if (written < 0 || (size_t)written >= sizeof(manifest)) {
-            return 0;
-        }
-        char *qn = cbm_pipeline_fqn_compute(rc->project_name, manifest, "__file__");
-        bool found = qn && cbm_gbuf_find_by_qn(rc->main_gbuf, qn);
-        free(qn);
-        if (found) {
-            return len;
-        }
-        if (len > 0) {
-            len--;
-        }
+/* The length of the folder of a Cargo.toml, with its slash, or -1. */
+static int fth_manifest_dir_len(const cbm_gbuf_node_t *node) {
+    static const char name[] = "Cargo.toml";
+    const char *path = node->file_path;
+    size_t len = path ? strlen(path) : 0;
+    size_t tail = sizeof(name) - SKIP_ONE;
+    if (len < tail || strcmp(path + len - tail, name) != 0) {
+        return CBM_NOT_FOUND;
     }
-    return 0;
+    return (int)(len - tail);
 }
 
-/* How a Rust import that starts with `crate`, `self` or `super` can lead to a
- * type when its path leads to no file. `#[path = "mcp/request.rs"] mod request;`
- * mounts a file at another place in the module tree, and the graph does not hold
- * inline modules or the attribute. */
-typedef struct {
-    const char *path;        /* after those words, with dots (`request.Arguments`) */
-    size_t crate_len;        /* the caller's crate, as a prefix of its path */
-    char parent[CBM_SZ_512]; /* for `super::Type`: the caller's folder module */
-} fth_rust_import_t;
+/* Find the caller's package once per file: the nearest Cargo.toml above it. */
+static void fth_find_package(const resolve_ctx_t *rc, fth_file_t *file) {
+    if (file->package_known) {
+        return;
+    }
+    file->package_known = true;
+    cbm_gbuf_find_by_name(rc->main_gbuf, "Cargo.toml", &file->manifests, &file->manifest_count);
+    for (int i = 0; i < file->manifest_count; i++) {
+        int len = fth_manifest_dir_len(file->manifests[i]);
+        if (len > (int)file->crate_len &&
+            strncmp(file->manifests[i]->file_path, file->rel, (size_t)len) == 0) {
+            file->crate_len = (size_t)len;
+        }
+    }
+}
+
+/* Whether a path is in the caller's package and in no package inside it. */
+static bool fth_in_package(const fth_file_t *file, const char *path) {
+    if (strncmp(path, file->rel, file->crate_len) != 0) {
+        return false;
+    }
+    for (int i = 0; i < file->manifest_count; i++) {
+        int len = fth_manifest_dir_len(file->manifests[i]);
+        if (len > (int)file->crate_len &&
+            strncmp(file->manifests[i]->file_path, path, (size_t)len) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
 
 /* Tests, examples, benchmarks and extra binaries are crates of their own beside
  * the library: `crate` means their root file. The length of such a folder at the
@@ -2803,27 +2830,26 @@ static size_t fth_own_root_dir_len(const char *path) {
 
 typedef enum { FTH_OTHER_PACKAGE, FTH_OTHER_ROOT, FTH_SAME_CRATE } fth_crate_t;
 
-static fth_crate_t fth_compare_crates(const resolve_ctx_t *rc, const fth_file_t *file,
-                                      const fth_rust_import_t *import, const char *path) {
-    size_t len = import->crate_len;
-    if (strncmp(path, file->rel, len) != 0 || fth_crate_dir_len(rc, path) != len) {
+static fth_crate_t fth_compare_crates(const fth_file_t *file, const char *path) {
+    if (!fth_in_package(file, path)) {
         return FTH_OTHER_PACKAGE;
     }
-    size_t root = fth_own_root_dir_len(file->rel + len);
-    bool same =
-        root == fth_own_root_dir_len(path + len) && strncmp(path + len, file->rel + len, root) == 0;
+    const char *mine = file->rel + file->crate_len;
+    path += file->crate_len;
+    size_t root = fth_own_root_dir_len(mine);
+    bool same = root == fth_own_root_dir_len(path) && strncmp(path, mine, root) == 0;
     return same ? FTH_SAME_CRATE : FTH_OTHER_ROOT;
 }
 
 /* Whether the file is in the library, whose modules are the package's other
  * files. A binary beside it can only be trusted where the path matches. */
-static bool fth_in_library(const resolve_ctx_t *rc, const fth_file_t *file, size_t crate_len) {
-    const char *path = file->rel + crate_len;
+static bool fth_in_library(const resolve_ctx_t *rc, const fth_file_t *file) {
+    const char *path = file->rel + file->crate_len;
     if (strcmp(path, "src/main.rs") != 0) {
         return fth_own_root_dir_len(path) == 0;
     }
     char lib[CBM_SZ_1K];
-    int written = snprintf(lib, sizeof(lib), "%.*ssrc/lib.rs", (int)crate_len, file->rel);
+    int written = snprintf(lib, sizeof(lib), "%.*ssrc/lib.rs", (int)file->crate_len, file->rel);
     char *qn = written > 0 && (size_t)written < sizeof(lib)
                    ? cbm_pipeline_fqn_compute(rc->project_name, lib, "__file__")
                    : NULL;
@@ -2832,45 +2858,19 @@ static bool fth_in_library(const resolve_ctx_t *rc, const fth_file_t *file, size
     return !found;
 }
 
-/* Whether the crate has a file for the last module of the import. A type that
- * this file does not define is one that it re-exports, perhaps from another
- * crate, so the other types of that name in this crate say nothing. */
-static bool fth_module_has_file(const resolve_ctx_t *rc, const fth_file_t *file,
-                                const fth_rust_import_t *import) {
-    const char *end = strrchr(import->path, '.');
-    const char *module = end;
-    while (module > import->path && module[-1] != '.') {
-        module--;
-    }
-    char tails[PAIR_LEN][CBM_SZ_256];
-    int len = (int)(end - module);
-    snprintf(tails[0], sizeof(tails[0]), "%.*s.rs", len, module);
-    snprintf(tails[1], sizeof(tails[1]), "%.*s/mod.rs", len, module);
-    for (int t = 0; t < PAIR_LEN; t++) {
-        const char *slash = strrchr(tails[t], '/');
-        const cbm_gbuf_node_t **nodes = NULL;
-        int count = 0;
-        cbm_gbuf_find_by_name(rc->main_gbuf, slash ? slash + SKIP_ONE : tails[t], &nodes, &count);
-        size_t tail_len = strlen(tails[t]);
-        for (int i = 0; i < count; i++) {
-            const char *path = nodes[i]->file_path;
-            size_t path_len = path ? strlen(path) : 0;
-            if (path_len < tail_len || strcmp(path + path_len - tail_len, tails[t]) != 0 ||
-                (path_len > tail_len && path[path_len - tail_len - SKIP_ONE] != '/')) {
-                continue;
-            }
-            if (fth_compare_crates(rc, file, import, path) != FTH_OTHER_PACKAGE) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
+/* A Rust import that starts with `crate`, `self` or `super`. Its path can lead
+ * to no file: `#[path = "mcp/request.rs"] mod request;` mounts a file at another
+ * place in the module tree, and the graph does not hold inline modules or the
+ * attribute. */
+typedef struct {
+    char path[CBM_SZ_512]; /* after those words, with dots (`request.Arguments`) */
+    size_t modules_len;    /* the part of `path` before the type, or 0 */
+    int supers;
+    bool from_crate;
+} fth_rust_import_t;
 
-/* Fill `out` when the file imports `type_name` by such a path; `dotted` holds
- * the text of out->path. */
-static bool fth_rust_import(const resolve_ctx_t *rc, const fth_file_t *file, const char *type_name,
-                            char *dotted, size_t size, fth_rust_import_t *out) {
+/* Read the file's import of `type_name` into `out` when it has such a path. */
+static bool fth_rust_import(const fth_file_t *file, const char *type_name, fth_rust_import_t *out) {
     const char *path = NULL;
     for (int i = 0; file->lang == CBM_LANG_RUST && i < file->imports->count; i++) {
         const CBMImport *imp = &file->imports->items[i];
@@ -2878,16 +2878,22 @@ static bool fth_rust_import(const resolve_ctx_t *rc, const fth_file_t *file, con
             path = imp->module_path;
         }
     }
-    static const char *const roots[] = {"crate::", "self::", "super::"};
-    enum { ROOTS = sizeof(roots) / sizeof(roots[0]) };
+    if (!path) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
     const char *rest = path;
-    for (int i = 0; path && i < ROOTS;) {
-        size_t len = strlen(roots[i]);
-        if (strncmp(rest, roots[i], len) == 0) {
-            rest += len;
-            i = 0;
+    for (;;) {
+        if (strncmp(rest, "crate::", strlen("crate::")) == 0) {
+            out->from_crate = true;
+            rest += strlen("crate::");
+        } else if (strncmp(rest, "super::", strlen("super::")) == 0) {
+            out->supers++;
+            rest += strlen("super::");
+        } else if (strncmp(rest, "self::", strlen("self::")) == 0) {
+            rest += strlen("self::");
         } else {
-            i++;
+            break;
         }
     }
     if (rest == path) {
@@ -2895,32 +2901,391 @@ static bool fth_rust_import(const resolve_ctx_t *rc, const fth_file_t *file, con
     }
     size_t used = 0;
     for (const char *p = rest; *p; p++) {
-        if (used + SKIP_ONE >= size) {
+        if (used + SKIP_ONE >= sizeof(out->path)) {
             return false;
         }
         bool separator = p[0] == ':' && p[SKIP_ONE] == ':';
-        dotted[used++] = separator ? '.' : *p;
+        out->path[used++] = separator ? '.' : *p;
         p += separator;
     }
-    dotted[used] = '\0';
-    const char *leaf = strrchr(dotted, '.');
-    if (strcmp(leaf ? leaf + SKIP_ONE : dotted, type_name) != 0) {
-        return false; /* `BorrowedNode as Node` is no type named Node */
-    }
-    out->path = dotted;
-    out->crate_len = fth_crate_dir_len(rc, file->rel);
-    out->parent[0] = '\0';
-    const char *slash = strrchr(file->rel, '/');
-    if (slash && strcmp(slash, "/mod.rs") != 0 &&
-        strncmp(path, "super::", strlen("super::")) == 0 && rest == path + strlen("super::") &&
-        !strchr(dotted, '.')) {
-        int written = snprintf(out->parent, sizeof(out->parent), "%.*s/mod.rs",
-                               (int)(slash - file->rel), file->rel);
-        if (written < 0 || (size_t)written >= sizeof(out->parent)) {
-            out->parent[0] = '\0';
+    out->path[used] = '\0';
+    const char *dot = strrchr(out->path, '.');
+    out->modules_len = dot ? (size_t)(dot - out->path) : 0;
+    /* `BorrowedNode as Node` is no type named Node. */
+    return strcmp(dot ? dot + SKIP_ONE : out->path, type_name) == 0;
+}
+
+/* The length of a Rust file's path as a module: `a/b.rs` and `a/b/mod.rs` are
+ * `a/b`. */
+static size_t fth_module_path_len(const char *path) {
+    static const char *const ends[] = {"/mod.rs", ".rs"};
+    size_t len = strlen(path);
+    for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+        size_t end = strlen(ends[i]);
+        if (len > end && strcmp(path + len - end, ends[i]) == 0) {
+            return len - end;
         }
     }
-    return true;
+    return 0;
+}
+
+/* Whether the start of a file name repeats the folder of the file or of the crate:
+ * `lane/lane_native.rs`. `name` points at the file name, `len` ends before `_`. */
+static bool fth_repeats_folder(const char *path, const char *name, size_t len, size_t crate_len) {
+    const size_t ends[] = {(size_t)(name - path), crate_len};
+    for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+        if (ends[i] < len + SKIP_ONE) {
+            continue;
+        }
+        const char *folder = path + ends[i] - SKIP_ONE - len;
+        bool same = folder == path || folder[-1] == '/';
+        for (size_t c = 0; same && c < len; c++) {
+            same = folder[c] == name[c] || (folder[c] == '-' && name[c] == '_');
+        }
+        if (same) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Whether the file's path ends with the modules. */
+static bool fth_path_ends_with(const char *path, const char *modules, size_t modules_len) {
+    size_t len = fth_module_path_len(path);
+    if (modules_len == 0 || len < modules_len) {
+        return false;
+    }
+    const char *tail = path + len - modules_len;
+    for (size_t i = 0; i < modules_len; i++) {
+        if ((tail[i] == '/') != (modules[i] == '.') || (tail[i] != '/' && tail[i] != modules[i])) {
+            return false;
+        }
+    }
+    return tail == path || tail[-1] == '/';
+}
+
+/* The same for file names that join modules, as `#[path]` often mounts them:
+ * `go_eval_native` is `go_eval::native`, and `ui/atlas` is `ui_atlas`. What comes
+ * before the modules in the name must say nothing new. */
+static bool fth_joined_path_ends_with(const char *path, const char *modules, size_t modules_len,
+                                      size_t crate_len) {
+    size_t len = fth_module_path_len(path);
+    if (modules_len == 0 || len < modules_len) {
+        return false;
+    }
+    const char *tail = path + len - modules_len;
+    for (size_t i = 0; i < modules_len; i++) {
+        bool file_gap = tail[i] == '/' || tail[i] == '_';
+        bool module_gap = modules[i] == '.' || modules[i] == '_';
+        if (file_gap != module_gap || (!file_gap && tail[i] != modules[i])) {
+            return false;
+        }
+    }
+    if (tail == path || tail[-1] == '/') {
+        return true;
+    }
+    const char *name = tail;
+    while (name > path && name[-1] != '/') {
+        name--;
+    }
+    return tail[-1] == '_' &&
+           fth_repeats_folder(path, name, (size_t)(tail - SKIP_ONE - name), crate_len);
+}
+
+/* The folder that holds the modules a `self::` or `super::` path starts from. */
+static size_t fth_scope_len(const fth_file_t *file, const fth_rust_import_t *import) {
+    const char *slash = strrchr(file->rel, '/');
+    size_t len = slash ? (size_t)(slash - file->rel) + SKIP_ONE : 0;
+    int up = import->supers - (slash && strcmp(slash, "/mod.rs") == 0 ? 0 : SKIP_ONE);
+    for (; up > 0 && len > 0; up--) {
+        len--;
+        while (len > 0 && file->rel[len - SKIP_ONE] != '/') {
+            len--;
+        }
+    }
+    return len;
+}
+
+/* Whether the package has a file for the last module of the import. A type that
+ * this file does not define is one that it re-exports, perhaps from another
+ * crate, so the other types of that name in this crate say nothing. For a
+ * relative path, only a file in the folder it starts from is that module. */
+static bool fth_module_has_file(const resolve_ctx_t *rc, const fth_file_t *file,
+                                const fth_rust_import_t *import) {
+    const char *end = import->path + import->modules_len;
+    const char *module = end;
+    while (module > import->path && module[-1] != '.') {
+        module--;
+    }
+    char name[CBM_SZ_256];
+    snprintf(name, sizeof(name), "%.*s.rs", (int)(end - module), module);
+    const char *const names[] = {name, "mod.rs"};
+    size_t scope = fth_scope_len(file, import);
+    for (int n = 0; n < PAIR_LEN; n++) {
+        const cbm_gbuf_node_t **nodes = NULL;
+        int count = 0;
+        cbm_gbuf_find_by_name(rc->main_gbuf, names[n], &nodes, &count);
+        for (int i = 0; i < count; i++) {
+            const char *path = nodes[i]->file_path;
+            if (!path) {
+                continue;
+            }
+            bool named = import->from_crate
+                             ? fth_path_ends_with(path, module, (size_t)(end - module))
+                             : strncmp(path, file->rel, scope) == 0 &&
+                                   fth_module_path_len(path) == scope + import->modules_len &&
+                                   fth_path_ends_with(path, import->path, import->modules_len);
+            if (named && fth_compare_crates(file, path) != FTH_OTHER_PACKAGE) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* The file with the highest score; `tie` when several files have it. */
+typedef struct {
+    const cbm_gbuf_node_t *node;
+    int score;
+    bool tie;
+} fth_best_t;
+
+static void fth_offer(fth_best_t *best, const cbm_gbuf_node_t *node, int score) {
+    if (!best->node || score > best->score) {
+        *best = (fth_best_t){.node = node, .score = score};
+    } else if (score == best->score && strcmp(node->file_path, best->node->file_path) != 0) {
+        best->tie = true;
+    }
+}
+
+static const cbm_gbuf_node_t *fth_winner(const fth_best_t *best) {
+    return best->tie ? NULL : best->node;
+}
+
+/* How many leading folders two paths share. */
+static int fth_shared_dirs(const char *a, const char *b) {
+    int count = 0;
+    for (; *a && *a == *b; a++, b++) {
+        count += *a == '/';
+    }
+    return count;
+}
+
+static int fth_depth(const char *path) {
+    int count = 0;
+    for (; *path; path++) {
+        count += *path == '/';
+    }
+    return count;
+}
+
+/* The next type named `type_name` in the caller's crate, or NULL. */
+static const cbm_gbuf_node_t *fth_next_type(const fth_file_t *file, const fth_types_t *types,
+                                            int *next) {
+    while (*next < types->count) {
+        const cbm_gbuf_node_t *node = types->nodes[(*next)++];
+        if (node->file_path && cbm_label_is_type_like(node->label) &&
+            fth_module_path_len(node->file_path) > 0 &&
+            fth_compare_crates(file, node->file_path) == FTH_SAME_CRATE) {
+            return node;
+        }
+    }
+    return NULL;
+}
+
+/* The type in the folder's module that `super::Type` names: `dir/mod.rs`, or
+ * `dir.rs` when there is none. */
+static const cbm_gbuf_node_t *fth_parent_type(const fth_file_t *file, const fth_types_t *types) {
+    const char *slash = strrchr(file->rel, '/');
+    if (!slash || strcmp(slash, "/mod.rs") == 0) {
+        return NULL;
+    }
+    size_t dir = (size_t)(slash - file->rel);
+    fth_best_t best = {0};
+    const cbm_gbuf_node_t *node;
+    for (int next = 0; (node = fth_next_type(file, types, &next)) != NULL;) {
+        const char *path = node->file_path;
+        if (fth_module_path_len(path) == dir && strncmp(path, file->rel, dir) == 0) {
+            fth_offer(&best, node, path[dir] == '/');
+        }
+    }
+    return fth_winner(&best);
+}
+
+/* The type that an import leads to when Mori found no file for its path. */
+static const cbm_gbuf_node_t *fth_lost_type(const resolve_ctx_t *rc, const fth_file_t *file,
+                                            const fth_rust_import_t *import,
+                                            const fth_types_t *types) {
+    if (import->modules_len == 0) {
+        return NULL; /* the crate root has no module name, so this says too little */
+    }
+    size_t scope = import->from_crate ? 0 : fth_scope_len(file, import);
+    fth_best_t exact = {0};
+    fth_best_t joined = {0};
+    fth_best_t only = {0};
+    const cbm_gbuf_node_t *node;
+    for (int next = 0; (node = fth_next_type(file, types, &next)) != NULL;) {
+        const char *path = node->file_path;
+        fth_offer(&only, node, 0);
+        if (strncmp(path, file->rel, scope) != 0) {
+            continue;
+        }
+        /* `crate::request` is the file nearest to the crate's root, and
+         * `super::request` the one nearest to the caller. */
+        int near = import->from_crate ? 0 : fth_shared_dirs(path, file->rel);
+        if (fth_path_ends_with(path, import->path, import->modules_len)) {
+            fth_offer(&exact, node, import->from_crate ? -fth_depth(path) : near);
+        } else if (fth_joined_path_ends_with(path, import->path, import->modules_len,
+                                             file->crate_len)) {
+            fth_offer(&joined, node, near);
+        }
+    }
+    if (exact.node) {
+        return fth_winner(&exact);
+    }
+    /* `shop_native.rs` is clearly `shop::native`, but any `native` could be the
+     * module `native`. */
+    bool clear = joined.node && memchr(import->path, '.', import->modules_len);
+    if (!fth_in_library(rc, file) || (!clear && fth_module_has_file(rc, file, import))) {
+        return NULL;
+    }
+    return fth_winner(joined.node ? &joined : &only);
+}
+
+/* The type that the file's Rust import of `type_name` means, or NULL. */
+static const cbm_gbuf_node_t *fth_find_home(const resolve_ctx_t *rc, const fth_file_t *file,
+                                            const fth_rust_import_t *import,
+                                            const char *type_name) {
+    const fth_types_t *types = &file->types;
+    const char *value = fth_import_value(file, type_name);
+    const cbm_gbuf_node_t *home = NULL;
+    const cbm_gbuf_node_t *node;
+    if (import->modules_len == 0 && import->supers == SKIP_ONE && !import->from_crate) {
+        home = fth_parent_type(file, types);
+    }
+    if (!home && value) {
+        const cbm_gbuf_node_t *target = cbm_gbuf_find_by_qn(rc->main_gbuf, value);
+        for (int next = 0;
+             target && target->file_path && (node = fth_next_type(file, types, &next)) != NULL;) {
+            if (strcmp(node->file_path, target->file_path) == 0) {
+                home = node;
+            }
+        }
+    } else if (!home) {
+        home = fth_lost_type(rc, file, import, types);
+    }
+    /* The graph does not say what an alias stands for, as in `type Conn =
+     * dep::Conn;`. Then only methods of the alias itself are found. */
+    return home;
+}
+
+/* Find what the file's Rust import of `type_name` means, once per type. */
+static void fth_find_rust_type(const resolve_ctx_t *rc, fth_file_t *file, const char *type_name) {
+    fth_types_t *types = &file->types;
+    if (strcmp(types->name, type_name) == 0) {
+        return;
+    }
+    memset(types, 0, sizeof(*types));
+    snprintf(types->name, sizeof(types->name), "%s", type_name);
+    cbm_gbuf_find_by_name(rc->main_gbuf, type_name, &types->nodes, &types->count);
+    fth_rust_import_t import;
+    file->types.imported = fth_rust_import(file, type_name, &import);
+    if (file->types.imported) {
+        fth_find_package(rc, file);
+        file->types.home = fth_find_home(rc, file, &import, type_name);
+    }
+}
+
+/* How near a type's file is to the file of an `impl` block. A type in a parent
+ * module, such as `stamp.rs` for `stamp/labels.rs`, is nearer than its siblings. */
+static int fth_nearness(const char *type_path, const char *impl_path) {
+    size_t len = fth_module_path_len(type_path);
+    if (strncmp(type_path, impl_path, len) != 0 || impl_path[len] != '/') {
+        return PAIR_LEN * fth_shared_dirs(type_path, impl_path);
+    }
+    int modules = SKIP_ONE;
+    for (size_t i = 0; i < len; i++) {
+        modules += type_path[i] == '/';
+    }
+    return PAIR_LEN * modules + SKIP_ONE;
+}
+
+/* What the import of `type_name` means in another Rust file. Returns false when
+ * that file has no such import. Sets `*home` to NULL when the import leads out of
+ * the crate or cannot be followed, or when this run did not read the file: an
+ * incremental run reads only the changed files and those that depend on them. */
+static bool fth_import_elsewhere(const resolve_ctx_t *rc, const char *path, const char *type_name,
+                                 const cbm_gbuf_node_t **home) {
+    *home = NULL;
+    intptr_t slot = rc->rust_files ? (intptr_t)cbm_ht_get(rc->rust_files, path) : 0;
+    bool loaded = false;
+    CBMFileResult *result =
+        slot == 0 ? NULL
+                  : cbm_pipeline_result_acquire(rc->pctx, rc->result_cache, (int)(slot - SKIP_ONE),
+                                                NULL, &loaded);
+    if (!result) {
+        return true;
+    }
+    bool imported = false;
+    for (int i = 0; i < result->imports.count && !imported; i++) {
+        const char *local = result->imports.items[i].local_name;
+        imported = local && strcmp(local, type_name) == 0;
+    }
+    if (imported) {
+        fth_file_t file = {.rel = path, .lang = CBM_LANG_RUST, .imports = &result->imports};
+        cbm_pxc_build_import_map(rc->main_gbuf, rc->project_name, path, CBM_LANG_RUST, result,
+                                 &file.imp_keys, &file.imp_vals, &file.imp_count);
+        fth_find_rust_type(rc, &file, type_name);
+        *home = file.types.home;
+        cbm_pxc_free_import_map(file.imp_keys, file.imp_vals, file.imp_count);
+    }
+    cbm_pipeline_result_release(result, loaded);
+    return imported;
+}
+
+/* Whether the `impl` blocks of another file belong to the imported type. An import
+ * of that name in the other file decides, and otherwise the nearest type does. */
+static bool fth_impl_of_home(const resolve_ctx_t *rc, const fth_file_t *file, const char *path) {
+    const cbm_gbuf_node_t *home = file->types.home;
+    const cbm_gbuf_node_t *meant = NULL;
+    if (!fth_import_elsewhere(rc, path, file->types.name, &meant)) {
+        fth_best_t best = {0};
+        const cbm_gbuf_node_t *node;
+        for (int next = 0; (node = fth_next_type(file, &file->types, &next)) != NULL;) {
+            fth_offer(&best, node, fth_nearness(node->file_path, path));
+        }
+        meant = fth_winner(&best);
+    }
+    return meant && strcmp(meant->file_path, home->file_path) == 0;
+}
+
+typedef enum { FTH_NOT_OF_HOME, FTH_IN_HOME_FILE, FTH_IN_OTHER_FILE } fth_member_t;
+
+/* Whether a method belongs to the imported type, and where its `impl` block is. */
+static fth_member_t fth_member_of_home(const resolve_ctx_t *rc, fth_file_t *file,
+                                       const cbm_gbuf_node_t *member) {
+    fth_types_t *types = &file->types;
+    if (!types->home || !member->file_path) {
+        return FTH_NOT_OF_HOME;
+    }
+    if (strcmp(member->file_path, types->home->file_path) == 0) {
+        return FTH_IN_HOME_FILE;
+    }
+    if (fth_compare_crates(file, member->file_path) != FTH_SAME_CRATE) {
+        return FTH_NOT_OF_HOME;
+    }
+    const char *dot = strrchr(member->qualified_name, '.');
+    char *owner = cbm_strndup(member->qualified_name, (size_t)(dot - member->qualified_name));
+    const cbm_gbuf_node_t *own = owner ? cbm_gbuf_find_by_qn(rc->main_gbuf, owner) : NULL;
+    free(owner);
+    if (own && cbm_label_is_type_like(own->label)) {
+        return FTH_NOT_OF_HOME;
+    }
+    if (!types->impl_path || strcmp(types->impl_path, member->file_path) != 0) {
+        types->impl_path = member->file_path;
+        types->impl_of_home = fth_impl_of_home(rc, file, member->file_path);
+    }
+    return types->impl_of_home ? FTH_IN_OTHER_FILE : FTH_NOT_OF_HOME;
 }
 
 /* Whether an import of the file names the type that owns `qn`. */
@@ -2990,24 +3355,19 @@ static bool fth_import_settles(const fth_file_t *file, const char *type_name) {
 }
 
 /* Choose among `cands` the member of the one type `type_name` that the call can
- * mean. An owner in the caller's file comes first, then the one in the folder
- * module that `super::` names, then one that the file imports by name, then the
- * only one in the crate of a Rust import that leads to no file, then one that it sees through a
- * package, then the only owner of that name that the caller's language can call. Returns false when
- * no candidate has such an owner. Sets *out to NULL when several types are left or an import names
- * another one. The candidates are in QN order, and only the nodes of one type are chosen by it
- * (#1935). */
-static bool fth_pick_owner(const resolve_ctx_t *rc, const fth_file_t *file, const char **cands,
+ * mean. An owner in the caller's file comes first, then the type that a Rust
+ * import leads to, then one that the file imports by name, then one that it sees
+ * through a package, then the only owner of that name that the caller's language
+ * can call. Returns false when no candidate has such an owner. Sets *out to NULL
+ * when several types are left or an import names another one. The candidates are in
+ * QN order, and only the nodes of one type are chosen by it (#1935). */
+static bool fth_pick_owner(const resolve_ctx_t *rc, fth_file_t *file, const char **cands,
                            int cand_count, int64_t source_id, const char *type_name,
                            const char **out) {
-    enum { OWN_FILE, PARENT, IMPORTED, OWN_CRATE, VISIBLE, ANYWHERE, RANKS };
-    char dotted[CBM_SZ_512];
-    fth_rust_import_t rust;
-    bool in_crate = fth_rust_import(rc, file, type_name, dotted, sizeof(dotted), &rust);
-    /* A type of the crate root needs no module, so its import says too little. */
-    bool lost = in_crate && strchr(rust.path, '.') && !fth_import_value(file, type_name);
-    bool only_in_crate =
-        lost && fth_in_library(rc, file, rust.crate_len) && !fth_module_has_file(rc, file, &rust);
+    enum { OWN_FILE, HOME, HOME_ELSEWHERE, IMPORTED, VISIBLE, ANYWHERE, RANKS };
+    if (file->lang == CBM_LANG_RUST) {
+        fth_find_rust_type(rc, file, type_name);
+    }
     const char *match[RANKS] = {NULL};
     fth_type_t match_type[RANKS] = {{0}};
     bool several[RANKS] = {false};
@@ -3024,23 +3384,21 @@ static bool fth_pick_owner(const resolve_ctx_t *rc, const fth_file_t *file, cons
         }
         const fth_type_t type = fth_declared_type(rc, file->lang, qn);
         const char *path = node->file_path ? node->file_path : "";
-        fth_crate_t crate =
-            in_crate ? fth_compare_crates(rc, file, &rust, path) : FTH_OTHER_PACKAGE;
-        if (crate == FTH_OTHER_ROOT) {
+        if (file->types.imported && fth_compare_crates(file, path) == FTH_OTHER_ROOT) {
             continue;
         }
-        bool lost_here = lost && crate == FTH_SAME_CRATE;
-        int rank = strcmp(path, file->rel) == 0                                       ? OWN_FILE
-                   : in_crate && path[0] && strcmp(path, rust.parent) == 0            ? PARENT
-                   : lost_here && cbm_pipeline_import_path_names_owner(qn, rust.path) ? IMPORTED
-                   : fth_imports_owner(file, qn, &type, type_name)                    ? IMPORTED
-                   : lost_here && only_in_crate                                       ? OWN_CRATE
-                   : fth_sees_type(file, &type, type_name)                            ? VISIBLE
-                                                                                      : ANYWHERE;
+        bool own = strcmp(path, file->rel) == 0;
+        fth_member_t member = own ? FTH_NOT_OF_HOME : fth_member_of_home(rc, file, node);
+        int rank = own                                             ? OWN_FILE
+                   : member == FTH_IN_HOME_FILE                    ? HOME
+                   : member == FTH_IN_OTHER_FILE                   ? HOME_ELSEWHERE
+                   : fth_imports_owner(file, qn, &type, type_name) ? IMPORTED
+                   : fth_sees_type(file, &type, type_name)         ? VISIBLE
+                                                                   : ANYWHERE;
         if (!match[rank]) {
             match[rank] = qn;
             match_type[rank] = type;
-        } else if (!fth_same_owner(match[rank], &match_type[rank], qn, &type)) {
+        } else if (rank != HOME && !fth_same_owner(match[rank], &match_type[rank], qn, &type)) {
             several[rank] = true;
         }
     }
@@ -3059,7 +3417,7 @@ static bool fth_pick_owner(const resolve_ctx_t *rc, const fth_file_t *file, cons
  * means OrderRepo.Save, or IOrderRepo.Save when no OrderRepo has the method.
  * Without one clear owner, the earlier resolution stands. */
 static void try_field_type_hint(resolve_ctx_t *rc, cbm_resolution_t *res, const char *callee_name,
-                                int64_t source_id, const fth_file_t *file) {
+                                int64_t source_id, fth_file_t *file) {
     if (!res->qualified_name || res->candidate_count <= SKIP_ONE) {
         return;
     }
@@ -3299,6 +3657,15 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
     /* Names this file's imports bind onto external libraries, built on the
      * first unresolved call that asks (see pass_calls.c). */
     cbm_external_import_index_t ext_imports = {0};
+    fth_file_t hint_file = {
+        .rel = rel,
+        .lang = lang,
+        .imports = &result->imports,
+        .imp_keys = imp_keys,
+        .imp_vals = imp_vals,
+        .imp_count = imp_count,
+        .package = result->namespace_name,
+    };
     if (result->calls.count > 0 && result->resolved_calls.count > 0) {
         uint32_t capacity = (uint32_t)result->resolved_calls.count * 2u + 16u;
         lsp_exact_idx = cbm_ht_create(capacity);
@@ -3513,15 +3880,6 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * diverged), and the Go selector guard could not see them as the weak
          * pick they are. SCIP precision of Go field_type_hint: 0.016. */
         if (lang != CBM_LANG_GO) {
-            const fth_file_t hint_file = {
-                .rel = rel,
-                .lang = lang,
-                .imports = &result->imports,
-                .imp_keys = imp_keys,
-                .imp_vals = imp_vals,
-                .imp_count = imp_count,
-                .package = result->namespace_name,
-            };
             try_field_type_hint(rc, &res, call->callee_name, source_node->id, &hint_file);
         }
         /* Cross-language veto — the same predicate as pass_calls.c, applied
@@ -4936,7 +5294,15 @@ static void resolver_dispatch(cbm_resolver_run_t *run) {
     CBM_PROF_START(t_resolve_dispatch);
     cbm_parallel_for_opts_t opts = {.max_workers = worker_count, .force_pthreads = false};
     cbm_scale_begin(&rc->scale, "parallel_resolve", (long)file_count);
+    rc->rust_files = cbm_ht_create((uint32_t)file_count);
+    for (int i = 0; rc->rust_files && i < file_count; i++) {
+        if (files[i].language == CBM_LANG_RUST) {
+            cbm_ht_set(rc->rust_files, files[i].rel_path, (void *)(intptr_t)(i + SKIP_ONE));
+        }
+    }
     cbm_parallel_for(worker_count, resolve_worker, rc, opts);
+    cbm_ht_free(rc->rust_files);
+    rc->rust_files = NULL;
     cbm_scale_end(&rc->scale);
     CBM_PROF_END_N("parallel_resolve", "1_dispatch_workers_parallel", t_resolve_dispatch,
                    file_count);

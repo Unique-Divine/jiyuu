@@ -34,6 +34,8 @@ struct Definition {
     param_count: c_int,
     csharp: bool,
     interface: bool,
+    type_param_count: u8,
+    partial: bool,
 }
 
 #[repr(C)]
@@ -58,6 +60,8 @@ struct TypeSeed {
     namespace: Name,
     parents: *const Name,
     interface: bool,
+    type_param_count: u8,
+    partial: bool,
 }
 
 unsafe extern "C" {
@@ -263,6 +267,8 @@ unsafe fn add_type(
                 namespace: top_level_namespace(def),
                 parents,
                 interface,
+                type_param_count: def.type_param_count,
+                partial: def.partial,
             },
         );
     }
