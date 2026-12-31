@@ -19,23 +19,34 @@ struct Ops {
     rehydrate: Check,
     rebuild: Step,
     patch: Check,
+    refresh_git: Check,
     publish: Step,
     finish: unsafe extern "C" fn(*mut ClosureRun, c_int),
 }
 
+/// `git_only` says that no file changed, only the commit or the branch. Then
+/// the graph stays as it is, except for what Git says about it.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_closure_execute(
     run: *mut ClosureRun,
     ops: &Ops,
+    git_only: bool,
 ) -> c_int {
     // SAFETY: C lends the run and its operation table for the duration of this
     // synchronous call. Finish owns cleanup after any attempted stage.
     unsafe {
         let status = (|| {
-            if !(ops.open_stage)(run)
-                || !(ops.snapshot_and_purge)(run)
-                || !(ops.rehydrate)(run)
-            {
+            if !(ops.open_stage)(run) {
+                return ops.force_full;
+            }
+            if git_only {
+                return if (ops.refresh_git)(run) {
+                    (ops.publish)(run)
+                } else {
+                    ops.force_full
+                };
+            }
+            if !(ops.snapshot_and_purge)(run) || !(ops.rehydrate)(run) {
                 return ops.force_full;
             }
 

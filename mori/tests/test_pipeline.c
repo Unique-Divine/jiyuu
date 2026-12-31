@@ -41800,6 +41800,8 @@ typedef struct {
     cbm_pipeline_test_hook_fn during;
     /* The same, but before a repair reads the Git history. */
     cbm_pipeline_test_hook_fn early;
+    /* The patch steps of the last run, as in closure_patch_result. */
+    char steps[32];
 } commit_fixture_t;
 
 static int commit_git(const commit_fixture_t *f, const char *args) {
@@ -41811,25 +41813,29 @@ static int commit_git(const commit_fixture_t *f, const char *args) {
     return run_cmd(cmd);
 }
 
-static void commit_early_step(void *data, char step, int result, cbm_store_t *staging) {
-    const commit_fixture_t *f = data;
+static void commit_patch_step(void *data, char step, int result, cbm_store_t *staging) {
+    commit_fixture_t *f = data;
     (void)result;
     (void)staging;
-    if (step == 'a') {
+    size_t count = strlen(f->steps);
+    if (count + 1 < sizeof(f->steps)) {
+        f->steps[count] = step;
+        f->steps[count + 1] = '\0';
+    }
+    if (step == 'a' && f->early) {
         f->early(data);
     }
 }
 
-static int commit_index(const commit_fixture_t *f, const char *db, cbm_incremental_route_t *route) {
+static int commit_index(commit_fixture_t *f, const char *db, cbm_incremental_route_t *route) {
     cbm_pipeline_incremental_test_reset_faults();
+    f->steps[0] = '\0';
     cbm_pipeline_t *p = cbm_pipeline_new(f->repo, db, CBM_MODE_FULL);
     if (!p) {
         return -1;
     }
-    cbm_pipeline_incremental_test_before_final_manifest_once(f->during, (void *)f);
-    if (f->early) {
-        cbm_pipeline_incremental_test_patch_once(commit_early_step, (void *)f);
-    }
+    cbm_pipeline_incremental_test_before_final_manifest_once(f->during, f);
+    cbm_pipeline_incremental_test_patch_once(commit_patch_step, f);
     /* 0.3 admits the near-duplicates, as in the semantic tests above. */
     cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
     int rc = cbm_pipeline_run(p);
@@ -41872,7 +41878,7 @@ static int graph_only_in(sqlite3 *db, const char *rows, const char *has, const c
 /* Rows that differ between the updated index and a full build of the tree as
  * it is now, over every node and edge with all properties, the vectors, and the
  * document candidates; -1 on an error. */
-static int commit_graph_differences(const commit_fixture_t *f) {
+static int commit_graph_differences(commit_fixture_t *f) {
     static const char *const rows[] = {
         "SELECT printf('%%s|%%s|%%s|%%s|%%d|%%d|%%s', label, name, qualified_name, file_path, "
         "start_line, end_line, " COMMIT_PROPS("n") ") FROM %s.nodes n",
@@ -41963,6 +41969,7 @@ TEST(pipeline_commit_without_file_change_repairs) {
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         printf("  %s\n", moves[i]);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_STR_EQ(f.steps, "G"); /* only the Git layer */
         ASSERT_EQ(commit_graph_differences(&f), 0);
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_NOOP);
@@ -42006,6 +42013,7 @@ TEST(pipeline_commit_of_code_repairs) {
         cbm_incremental_route_t route;
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         routes[i] = (int)route;
+        ASSERT_STR_EQ(f.steps, "IDBEaAPMRGVCS");
         differences[i] = commit_graph_differences(&f);
         printf("  route %d differences %d\n", routes[i], differences[i]);
     }
