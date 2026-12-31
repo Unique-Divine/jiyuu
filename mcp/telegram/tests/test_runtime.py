@@ -1,30 +1,23 @@
-import asyncio
-
 # Modified by Unique Divine in 2026: connection recovery and participant pagination fixes.
 import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from mcp.shared.exceptions import McpError
 from mcp.types import ErrorData
-from telethon import errors, functions
+from telethon import TelegramClient
 from telethon.crypto.authkey import AuthKey
 from telethon.sessions import StringSession
 from telethon.tl.types import Channel, Chat, PeerUser, User
 
 import main
+from telegram_mcp.connection import ConnectionLost
 from telegram_mcp import runtime
-from telegram_mcp.session_store import (
-    LoginRequired,
-    Profile,
-    State,
-    StoreError,
-    TelegramUnavailable,
-)
+from telegram_mcp.session_store import Profile, State, StoreError
 
 
 class _FakeTelegramClient:
@@ -258,182 +251,6 @@ def test_get_client_single_and_multi_account_paths(monkeypatch):
         runtime.get_client("missing")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("error", "raised", "message"),
-    [
-        (errors.FloodWaitError(None, capture=90), None, ""),
-        (errors.ServerError(None, "RPC_CALL_FAIL", 500), TelegramUnavailable, "unavailable"),
-    ],
-)
-async def test_reconnect_does_not_call_a_login_revoked_for_other_errors(
-    monkeypatch, error, raised, message
-):
-    client = _ConnectivityClient(connected=False, login_error=error)
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-    if raised is None:
-        await runtime.ensure_connected(client)
-        assert runtime._last_conn_verified[id(client)] > 0
-    else:
-        with pytest.raises(raised, match=message) as failure:
-            await runtime.ensure_connected(client)
-        # The agent sees this text instead of an error code.
-        assert runtime.log_and_format_error("get_me", failure.value) == str(failure.value)
-    client.login_error = None
-    await runtime.ensure_connected(client)
-    assert client.calls.count("connect") == 1
-
-
-class _ConnectivityClient:
-    in_flight = 0
-    last_reply = 0.0
-
-    def __init__(self, *, connected=True, login_error=None, ping_error=None):
-        self.connected = connected
-        self.login_error = login_error
-        self.ping_error = ping_error
-        self.calls = []
-
-    def is_connected(self):
-        self.calls.append("is_connected")
-        return self.connected
-
-    async def disconnect(self):
-        self.calls.append("disconnect")
-
-    async def connect(self):
-        self.calls.append("connect")
-        self.connected = True
-
-    async def start(self):
-        self.calls.append("start")
-
-    async def __call__(self, request):
-        if isinstance(request, functions.updates.GetStateRequest):
-            self.calls.append("check_login")
-            if self.login_error:
-                raise self.login_error
-            return
-        self.calls.append("ping")
-        if self.ping_error:
-            raise self.ping_error
-        return "ok"
-
-
-@pytest.mark.asyncio
-async def test_ensure_connected_reconnects_disconnected_client(monkeypatch):
-    client = _ConnectivityClient(connected=False)
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-
-    await runtime.ensure_connected(client)
-
-    assert [call for call in client.calls if call != "is_connected"] == [
-        "disconnect",
-        "connect",
-        "check_login",
-    ]
-    assert runtime._last_conn_verified[id(client)] > 0
-
-
-@pytest.mark.asyncio
-async def test_agents_share_one_reconnect(monkeypatch):
-    client = _ConnectivityClient(connected=False)
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-
-    await runtime.asyncio.gather(*(runtime.ensure_connected(client) for _ in range(5)))
-
-    assert client.calls.count("connect") == 1
-
-
-@pytest.mark.asyncio
-async def test_slow_check_does_not_cut_off_a_running_upload(monkeypatch):
-    client = _ConnectivityClient(ping_error=TimeoutError())
-    client.in_flight = 1
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-    monkeypatch.setattr(runtime, "_BUSY_GRACE", 5.0)
-
-    checking = runtime.asyncio.create_task(runtime.ensure_connected(client))
-    await runtime.asyncio.sleep(0.1)
-    assert not checking.done()
-    # Telegram acknowledges a part of the upload.
-    client.last_reply = runtime.time.time()
-    await runtime.asyncio.wait_for(checking, 3)
-
-    assert "disconnect" not in client.calls
-
-
-@pytest.mark.asyncio
-async def test_reconnect_never_prompts_for_interactive_login(monkeypatch):
-    client = _ConnectivityClient(
-        connected=False, login_error=errors.AuthKeyUnregisteredError(None)
-    )
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-
-    with pytest.raises(LoginRequired, match="telegram-mcp@latest login"):
-        await runtime.ensure_connected(client)
-
-    assert "start" not in client.calls
-    assert id(client) not in runtime._last_conn_verified
-
-
-@pytest.mark.asyncio
-async def test_profile_lookup_recovers_stale_transport_once(monkeypatch):
-    class Client(_ConnectivityClient):
-        async def get_me(self):
-            self.calls.append("get_me")
-            if self.calls.count("get_me") == 1:
-                raise ConnectionError("stale transport")
-            return runtime.User(id=123)
-
-    client = Client()
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
-
-    me = await runtime.read_account_profile(client)
-
-    assert me.id == 123
-    assert client.calls.count("get_me") == 2
-    assert client.calls.count("connect") == 1
-
-
-@pytest.mark.asyncio
-async def test_profile_lookup_times_out_after_one_read_only_retry(monkeypatch):
-    class Client(_ConnectivityClient):
-        async def get_me(self):
-            self.calls.append("get_me")
-            await runtime.asyncio.Event().wait()
-
-    client = Client()
-    monkeypatch.setattr(runtime, "_PROFILE_READ_TIMEOUT", 0.01)
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
-
-    with pytest.raises(runtime.asyncio.TimeoutError):
-        await runtime.asyncio.wait_for(runtime.read_account_profile(client), timeout=1)
-
-    assert client.calls.count("get_me") == 2
-    assert client.calls.count("connect") == 1
-
-
-@pytest.mark.asyncio
-async def test_ensure_connected_pings_and_reconnects_on_failed_ping(monkeypatch):
-    client = _ConnectivityClient(connected=True, ping_error=ConnectionError())
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-
-    await runtime.ensure_connected(client)
-
-    assert "ping" in client.calls
-    assert client.calls[-3:] == ["disconnect", "connect", "check_login"]
-
-
-@pytest.mark.asyncio
-async def test_ensure_connected_skips_recently_verified_client(monkeypatch):
-    client = _ConnectivityClient(connected=True)
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
-
-    await runtime.ensure_connected(client)
-
-    assert client.calls == ["is_connected"]
-
-
 class _ResolvingClient:
     def __init__(self, method_name, failures):
         self.method_name = method_name
@@ -470,15 +287,13 @@ async def test_resolve_entity_warms_cache_after_value_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_resolve_input_entity_retries_after_connection_error(monkeypatch):
-    async def noop(_client):
-        return None
+async def test_resolve_input_entity_does_not_repeat_after_the_connection_drops():
+    client = _ResolvingClient("input", [ConnectionLost("dropped"), None])
 
-    client = _ResolvingClient("input", [ConnectionError(), ValueError("cold cache")])
-    monkeypatch.setattr(runtime, "ensure_connected", noop)
-
-    assert await runtime.resolve_input_entity("chat", client) == "input:chat"
-    assert client.dialogs_loaded == 1
+    with pytest.raises(ConnectionLost):
+        await runtime.resolve_input_entity("chat", client)
+    assert len(client.failures) == 1
+    assert client.dialogs_loaded == 0
 
 
 def test_marked_id_candidates_only_for_positive_integers():
@@ -871,15 +686,13 @@ async def test_empty_client_roots_fallback_noop_without_server_roots(monkeypatch
 
 @pytest.mark.asyncio
 async def test_profile_lookup_rejects_missing_authorized_user(monkeypatch):
-    class Client(_ConnectivityClient):
+    class Client:
         async def get_me(self):
             return None
 
     client = Client()
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
     with pytest.raises(runtime.ValidationError, match="no authorized user"):
-        await runtime.read_account_profile(client)
-    assert "connect" not in client.calls
+        await runtime.read_account_profile(cast(TelegramClient, client))
 
 
 @pytest.mark.asyncio

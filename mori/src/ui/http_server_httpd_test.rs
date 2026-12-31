@@ -740,6 +740,34 @@ fn adr(name: &str, allow: bool) {
         }
     })
 }
+/// The record has a file of its own, so saving it leaves the index in delete
+/// mode. The switch to WAL mode would fail while another program reads.
+#[test]
+fn ui_server_saves_adr_while_the_index_is_read() {
+    isolated(|root| {
+        let path = db(root, "ui-adr-read");
+        drop(TestStore::open(&path));
+        let index = rusqlite::Connection::open(&path).unwrap();
+        index.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        let mut query = index.prepare("SELECT name FROM sqlite_master").unwrap();
+        let mut rows = query.query([]).unwrap();
+        assert!(rows.next().unwrap().is_some());
+        let s = Running::start(false, |_| {});
+        let r = s.post(
+            "/api/adr",
+            r###"{"project":"ui-adr-read","content":"## PURPOSE"}"###,
+            200,
+        );
+        assert!(r.contains(r#"{"saved":true}"#), "{r}");
+        assert!(
+            s.get("/api/adr?project=ui-adr-read", 200)
+                .contains("## PURPOSE")
+        );
+        // Byte 18 of an SQLite file is 1 in delete mode and 2 in WAL mode.
+        assert_eq!(fs::read(&path).unwrap()[18], 1);
+    });
+}
+
 #[test]
 fn ui_server_adr_mutation_guard_busy_preserves_existing_adr() {
     adr("ui-guard-adr-busy", false)

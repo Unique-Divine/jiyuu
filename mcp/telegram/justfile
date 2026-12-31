@@ -4,7 +4,7 @@ install:
 
 # Run isolated regression tests without a Telegram connection.
 test:
-    uv run --frozen pytest -q
+    uv run --frozen pytest -q -n auto --dist worksteal
 
 # Build the Docker image and use it with a fake Telegram. Needs Docker.
 test-docker:

@@ -4,6 +4,7 @@ from telethon import errors
 
 from telethon.tl.custom import Message
 
+from telegram_mcp.connection import TelegramConnectionError
 from telegram_mcp import call_history
 from telegram_mcp.message_results import message_page, single_message
 from telegram_mcp.runtime import *
@@ -857,6 +858,8 @@ async def get_message_context(
                             "sender": sanitize_name(replied_sender),
                             "text": sanitize_user_content(replied_msg.message),
                         }
+                except TelegramConnectionError:
+                    raise
                 except Exception:
                     record["replied_message"] = None
 

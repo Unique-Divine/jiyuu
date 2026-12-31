@@ -48,10 +48,8 @@ unsafe extern "C" fn cbm_kotlin_apply_if_smart_cast(
                 return;
             }
             let text = unsafe { CStr::from_ptr(text) }.to_bytes();
-            // Preserve the source-text check used to distinguish type tests from membership.
-            if !text.windows(4).any(|bytes| bytes == b" is ")
-                && !text.windows(3).any(|bytes| bytes == b"!is")
-            {
+            // `x in y` is no type test, and `x !is A` leaves the type open.
+            if !text.windows(4).any(|bytes| bytes == b" is ") {
                 return;
             }
         }
@@ -103,19 +101,14 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_if_expression(
                 .find(|child| child.kind() == c"condition")
         })
         .or_else(|| expression.named_children().next());
-    let then_body = expression.field(c"then").or_else(|| {
-        expression.named_children().skip(1).find(|child| {
-            let kind = child.kind().to_bytes();
-            matches!(kind, b"block" | b"control_structure_body")
-                || kind
-                    .windows(b"expression".len())
-                    .any(|part| part == b"expression")
-        })
-    });
+    let branches = [(c"consequence", true), (c"alternative", false)];
 
     // SAFETY: All callbacks borrow the live context, current scope, and tree.
     unsafe {
-        if let Some(body) = then_body {
+        for (branch, then_branch) in branches {
+            let Some(body) = expression.field(branch) else {
+                continue;
+            };
             *scope = cbm_scope_push(arena, *scope);
             if let Some(condition) = condition {
                 cbm_kotlin_apply_if_smart_cast(
@@ -123,7 +116,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_if_expression(
                     arena,
                     *scope,
                     condition.as_raw(),
-                    true,
+                    then_branch,
                 );
             }
             if matches!(

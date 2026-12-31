@@ -21,10 +21,9 @@ the daemon over a private Unix socket, and starts the daemon if none is running.
 **Login.** The daemon reads encrypted profiles only. If a launcher still passes a
 plaintext login, the first start imports it into the encrypted store. A missing
 or revoked login reaches the agent as an error with the `login` command to run.
-The daemon calls a login revoked only if Telegram says so. If Telegram asks for a
-wait or is unavailable, `serve` exits with status 75, which systemd does not
-restart. File `run/flood-wait` keeps the end of the wait, and a daemon started
-before then exits without contacting Telegram.
+The daemon calls a login revoked only if Telegram says so. Without a usable login,
+`serve` exits with status 77. The installed unit does not restart after that, and
+the next client starts it.
 
 **Accounts.** The daemon can load several accounts. A tool call can name one in
 `account`, and it never runs with another. Without `account`, the call uses the
@@ -49,9 +48,12 @@ newer client sends `POST /drain`. An idle daemon refuses new requests and exits.
 A daemon with a running tool call declines, because waiting would hold up every
 other agent. The client then uses it as it is, and a later client asks again.
 Clients never downgrade a daemon. They do not replace one that another service
-manager runs, or one with proxy or device settings that they lack.
+manager runs, or one with proxy or device settings that they lack. While another
+service manager restarts its daemon, clients wait for it instead of starting
+their own. Command `stop` in that time hands the daemon over to the clients.
 
 **Stopping.** On a signal, the daemon waits up to 30 seconds for running calls.
+The installed unit gives it 45 seconds before systemd kills it.
 Commands `stop` and `restart` kill it only after it fails to answer `/health`
 twice in a row, which takes about 10 seconds.
 
@@ -74,18 +76,17 @@ checking that this process has the daemon's lock file open.
 reads a new message does not take it from another agent. Chats are kept per
 Telegram account.
 
-**Telegram connection.** One check or reconnect runs at a time for each account.
-Before it reconnects, the check gives other running requests 15 seconds to show
-that the connection works, so a slow check does not cut off an upload.
+**Telegram connection.** One task per account connects and reconnects, and tool
+calls wait for it. The daemon starts even if Telegram is unreachable or asks for
+a wait. See [Telegram Connection Owner](06-telegram-connection-owner.md).
 
 **Docker.** One container runs one daemon, and clients attach with `docker exec`.
 Only the container's main process, `docker/serve.py`, starts the daemon. Clients
 wait for the socket or report why the daemon did not start. The daemon exits with
 status 77 when it needs a login. The container then waits for a new one instead
-of restarting, which would retry the old login against Telegram. On status 75 it
-starts the daemon again every minute, which respects `run/flood-wait`. The
-volume holds only the encrypted login. A socket in the volume would lead another
-container to a process ID that is not valid there.
+of restarting, which would retry the old login against Telegram. The volume holds
+only the encrypted login. A socket in the volume would lead another container to
+a process ID that is not valid there.
 
 ## Consequences
 
@@ -93,7 +94,7 @@ The accounts, proxy, and device settings belong to the daemon. They come from
 the client that starts it or from the systemd unit. A client that names other
 accounts does not change them. Command `restart` does.
 
-A daemon from before 3.2.0 has no `/health`. Clients use it and ask the user to
+A daemon from before 3.1.0 has no `/health`. Clients use it and ask the user to
 restart it once.
 
 An agent does not receive the messages that arrive while the daemon restarts.

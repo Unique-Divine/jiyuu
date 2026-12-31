@@ -4,25 +4,15 @@
 The daemon exits when it has no usable login. Restarting the container then
 would try the same login against Telegram again and again. Keep the container
 up for `docker exec` instead, and start the daemon once a new login is saved.
-If Telegram asks for a wait or is unavailable, try again every minute. The
-daemon does not contact Telegram before the wait ends. After any other exit the
-container ends, and its restart policy applies.
+After any other exit the container ends, and its restart policy applies.
 """
 
-import math
 import signal
 import subprocess
 import sys
 import time
 
-from telegram_mcp.session_store import (
-    LOGIN_REQUIRED_EXIT,
-    RETRY_LATER_EXIT,
-    State,
-    drop_old_logins,
-)
-
-RETRY_SECONDS = 60
+from telegram_mcp.session_store import LOGIN_REQUIRED_EXIT, State, drop_old_logins
 
 
 def main() -> None:
@@ -54,17 +44,10 @@ def main() -> None:
         code = daemon.wait()
         if stopping:
             break
-        if code == LOGIN_REQUIRED_EXIT:
-            retry_at = math.inf
-            print("Waiting for a new login. The daemon starts once it is saved.", file=sys.stderr)
-        elif code == RETRY_LATER_EXIT:
-            retry_at = time.monotonic() + RETRY_SECONDS
-            print(f"Trying again in {RETRY_SECONDS} seconds.", file=sys.stderr)
-        else:
+        if code != LOGIN_REQUIRED_EXIT:
             sys.exit(code)
-        while not stopping and time.monotonic() < retry_at:
-            if (state.tool / "secrets").stat().st_mtime_ns != saved:
-                break
+        print("Waiting for a new login. The daemon starts once it is saved.", file=sys.stderr)
+        while not stopping and (state.tool / "secrets").stat().st_mtime_ns == saved:
             time.sleep(0.5)
 
 

@@ -140,7 +140,13 @@ fn write_fixtures(
     (paths, calls)
 }
 
-fn index(bin: &Path, repo: &Path, run: &Path, mode_log: &str) -> Connection {
+fn index(
+    bin: &Path,
+    repo: &Path,
+    run: &Path,
+    workers: &str,
+    mode_log: &str,
+) -> Connection {
     let cache = run.join("cache");
     let runtime = run.join("rt");
     let mut dirs = fs::DirBuilder::new();
@@ -156,7 +162,7 @@ fn index(bin: &Path, repo: &Path, run: &Path, mode_log: &str) -> Connection {
             .env("HOME", std::env::var_os("HOME").unwrap_or_default())
             .env("CBM_CACHE_DIR", &cache)
             .env("CBM_RUNTIME_DIR", &runtime)
-            .env("CBM_WORKERS", "2")
+            .env("CBM_WORKERS", workers)
             .env("CBM_LOG_LEVEL", "info")
             .env("CBM_PROFILE", "1");
         command
@@ -198,7 +204,7 @@ fn assert_calls(
     db: &Connection,
     paths: &BTreeSet<&str>,
     expected: &BTreeMap<Call, Vec<usize>>,
-    parallel: bool,
+    drops_perl: bool,
 ) {
     let mut stmt = db
         .prepare(
@@ -214,17 +220,11 @@ fn assert_calls(
                     AND caller.file_path LIKE '%.py')",
         )
         .unwrap();
-    // Both baselines emit the Perl fixture edges in sequential indexing only.
-    // Keep the Perl inputs in both runs so the parallel graph still uses the
-    // same sources, and leave parallel Perl resolution outside these assertions.
-    let covered = |path: &str| {
-        paths.contains(path) && !(parallel && path.ends_with(".pl"))
-    };
     let mut actual = Vec::new();
     let mut rows = stmt.query([]).unwrap();
     while let Some(row) = rows.next().unwrap() {
         let caller_file: String = row.get(0).unwrap();
-        if covered(&caller_file) {
+        if paths.contains(caller_file.as_str()) {
             let call = Call {
                 caller_file,
                 caller: row.get(1).unwrap(),
@@ -256,9 +256,28 @@ fn assert_calls(
         actual.iter().collect::<Vec<_>>(),
         expected
             .keys()
-            .filter(|call| covered(&call.caller_file))
+            .filter(|call| !(drops_perl && call.caller_file.ends_with(".pl")))
             .collect::<Vec<_>>(),
     );
+}
+
+/// Counts the `render` and `greet` calls in the Perl fixtures.
+fn perl_calls(db: &Connection) -> [i64; 2] {
+    ["render", "greet"].map(|target| {
+        db.query_row(
+            "SELECT count(*)
+             FROM edges AS edge
+             JOIN nodes AS caller ON caller.id = edge.source_id
+             JOIN nodes AS target ON target.id = edge.target_id
+             WHERE edge.type = 'CALLS'
+               AND caller.file_path LIKE '%.pl'
+               AND target.file_path = caller.file_path
+               AND target.name = ?1",
+            [target],
+            |row| row.get(0),
+        )
+        .unwrap()
+    })
 }
 
 #[test]
@@ -269,33 +288,38 @@ fn resolver_occurrences_reach_the_graph() {
     let mori = Path::new(env!("CARGO_BIN_EXE_mori"));
     let reference = support::c_reference_bin();
 
-    let serial_log =
-        format!("msg=pipeline.mode mode=sequential files={}", paths.len());
-    let parallel_log = "msg=pipeline.mode mode=parallel workers=2 files=51";
-    for (label, parallel, mode_log) in [
-        ("serial", false, serial_log.as_str()),
-        ("parallel", true, parallel_log),
+    // The padded corpus runs on both paths, so a difference between its two
+    // graphs comes from the path and not from the added files.
+    for (files, workers, mode) in [
+        (paths.len(), "2", "sequential"),
+        (51, "1", "sequential"),
+        (51, "2", "parallel workers=2"),
     ] {
-        if parallel {
-            for n in paths.len()..51 {
-                fs::write(
-                    repo.join(format!("padding_{n}.py")),
-                    format!("def padding_{n}():\n    pass\n"),
-                )
-                .unwrap();
-            }
+        for n in paths.len()..files {
+            fs::write(
+                repo.join(format!("padding_{n}.py")),
+                format!("def padding_{n}():\n    pass\n"),
+            )
+            .unwrap();
         }
+        let mode_log = format!("msg=pipeline.mode mode={mode} files={files}");
         for (side, bin) in
             [("current", Some(mori)), ("reference", reference.as_deref())]
         {
             if let Some(bin) = bin {
-                let db = index(
-                    bin,
-                    &repo,
-                    &scratch.0.join(format!("{side}-{label}")),
-                    mode_log,
+                let run = scratch.0.join(format!("{side}-{files}-{workers}"));
+                let db = index(bin, &repo, &run, workers, &mode_log);
+                let calls = perl_calls(&db);
+                println!(
+                    "{side} files={files} CBM_WORKERS={workers} mode={mode} \
+                     render={} greet={}",
+                    calls[0], calls[1]
                 );
-                assert_calls(&db, &paths, &expected, parallel);
+                // The frozen C drops Perl calls in parallel mode. Mori keeps them
+                // on purpose: https://github.com/Unique-Divine/jiyuu/issues/1291
+                let drops_perl =
+                    side == "reference" && mode.starts_with("parallel");
+                assert_calls(&db, &paths, &expected, drops_perl);
             }
         }
     }

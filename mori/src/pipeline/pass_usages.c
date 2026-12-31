@@ -264,7 +264,8 @@ static int resolve_usage_edges(cbm_pipeline_ctx_t *ctx, const CBMFileResult *res
                                                    imp_keys, imp_vals, imp_count)
                     : cbm_registry_resolve_ref(ctx->registry, usage->ref_name, module_qn, imp_keys,
                                                imp_vals, imp_count, lang,
-                                               cbm_pipeline_caller_is_test(src, rel, lang));
+                                               cbm_pipeline_caller_is_test(src, rel, lang),
+                                               usage->name_is_unpacked);
             if (!res.qualified_name || res.qualified_name[0] == '\0') {
                 continue;
             }
@@ -290,9 +291,9 @@ static int resolve_usage_edges(cbm_pipeline_ctx_t *ctx, const CBMFileResult *res
                 continue;
             }
             /* A bare Go `init` names a local, never a package init or an init
-             * method (cbm_go_suppress_bare_init_bind). Mirrors pass_parallel.c. */
-            if (tgt && cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, usage->is_member_access,
-                                                      usage->ref_name, res.strategy, tgt->label)) {
+             * method (cbm_go_suppress_bare_bind). Mirrors pass_parallel.c. */
+            if (tgt && cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, usage->is_member_access,
+                                                 usage->ref_name, res.strategy, tgt->label)) {
                 continue;
             }
             if (usage->semantic_reference_blocked && (usage->semantic_reference_local_shadow ||
@@ -406,9 +407,9 @@ static int resolve_rw_edges(cbm_pipeline_ctx_t *ctx, const CBMFileResult *result
             continue;
         }
 
-        cbm_resolution_t res =
-            cbm_registry_resolve_ref(ctx->registry, rw->var_name, module_qn, imp_keys, imp_vals,
-                                     imp_count, lang, cbm_pipeline_caller_is_test(src, rel, lang));
+        cbm_resolution_t res = cbm_registry_resolve_ref(
+            ctx->registry, rw->var_name, module_qn, imp_keys, imp_vals, imp_count, lang,
+            cbm_pipeline_caller_is_test(src, rel, lang), rw->name_is_unpacked);
         if (!res.qualified_name || res.qualified_name[0] == '\0') {
             continue;
         }
@@ -429,10 +430,10 @@ static int resolve_rw_edges(cbm_pipeline_ctx_t *ctx, const CBMFileResult *result
             continue;
         }
         /* `init := func(...)`: a bare Go `init` names a local, never a package
-         * init or an init method (cbm_go_suppress_bare_init_bind). Mirrors
+         * init or an init method (cbm_go_suppress_bare_bind). Mirrors
          * pass_parallel.c. */
-        if (cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, rw->is_member_access, rw->var_name,
-                                           res.strategy, tgt->label)) {
+        if (cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, rw->is_member_access, rw->var_name,
+                                      res.strategy, tgt->label)) {
             continue;
         }
 

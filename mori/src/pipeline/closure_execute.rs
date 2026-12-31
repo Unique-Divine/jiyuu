@@ -19,23 +19,34 @@ struct Ops {
     rehydrate: Check,
     rebuild: Step,
     patch: Check,
+    refresh_git: Check,
     publish: Step,
     finish: unsafe extern "C" fn(*mut ClosureRun, c_int),
 }
 
+/// `git_only` says that no file changed, only the commit or the branch. Then
+/// the graph stays as it is, except for what Git says about it.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_closure_execute(
     run: *mut ClosureRun,
     ops: &Ops,
+    git_only: bool,
 ) -> c_int {
     // SAFETY: C lends the run and its operation table for the duration of this
     // synchronous call. Finish owns cleanup after any attempted stage.
     unsafe {
         let status = (|| {
-            if !(ops.open_stage)(run)
-                || !(ops.snapshot_and_purge)(run)
-                || !(ops.rehydrate)(run)
-            {
+            if !(ops.open_stage)(run) {
+                return ops.force_full;
+            }
+            if git_only {
+                return if (ops.refresh_git)(run) {
+                    (ops.publish)(run)
+                } else {
+                    ops.force_full
+                };
+            }
+            if !(ops.snapshot_and_purge)(run) || !(ops.rehydrate)(run) {
                 return ops.force_full;
             }
 
@@ -132,26 +143,51 @@ unsafe extern "C" fn mori_closure_rehydrate(
     // SAFETY: C owns the run and retains the decoded counts after joining every
     // worker. The counts stay readable until the synchronous driver returns.
     unsafe {
-        let mut decoded = DecodedRows::default();
         if !(ops.create_graph)(run)
             || !(ops.preseed)(run)
             || !(ops.load_envjoin)(run)
             || !(ops.seed_registry)(run)
-            || !(ops.decode)(run, &mut decoded)
         {
             return false;
         }
+        decode_rows(run, ops)
+            .is_some_and(|total| total == 0 || (ops.assemble)(run, total))
+    }
+}
 
+/// Whether this version can read every stored row. An older version can have
+/// written them, and then its graph is out of date as well.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_rows_readable(
+    run: *mut RehydrateRun,
+    ops: &RehydrateOps,
+) -> bool {
+    // SAFETY: The caller lends its state and callbacks for this call.
+    unsafe { decode_rows(run, ops).is_some() }
+}
+
+/// Decode the stored rows and return the number of their definitions.
+unsafe fn decode_rows(
+    run: *mut RehydrateRun,
+    ops: &RehydrateOps,
+) -> Option<i64> {
+    // SAFETY: C owns the run and retains the decoded counts after joining every
+    // worker. The counts stay readable until the caller returns.
+    unsafe {
+        let mut decoded = DecodedRows::default();
+        if !(ops.decode)(run, &mut decoded) {
+            return None;
+        }
         let mut total = 0_i64;
         for row in 0..decoded.count {
             let count = *decoded.counts.add(row as usize);
             if count < 0 {
                 (ops.reject_decode)(run, row);
-                return false;
+                return None;
             }
             total += i64::from(count);
         }
-        total == 0 || (ops.assemble)(run, total)
+        Some(total)
     }
 }
 

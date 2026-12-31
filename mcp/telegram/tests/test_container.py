@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from telegram_mcp.session_store import LOGIN_REQUIRED_EXIT, RETRY_LATER_EXIT
+from telegram_mcp.session_store import LOGIN_REQUIRED_EXIT
 from test_daemon import call, connect, one_info, refusal, until
 
 SERVE = Path(__file__).parents[1] / "docker" / "serve.py"
@@ -24,13 +24,9 @@ def container(machine):
     machine.env["TELEGRAM_MCP_COMMAND"] = COMMAND
     machine.env["PATH"] = f"{machine.home / 'venv' / 'bin'}:{machine.env['PATH']}"
 
-    def start(retry_seconds: int = 60) -> subprocess.Popen:
-        script = machine.home / "serve.py"
-        code = SERVE.read_text()
-        assert "RETRY_SECONDS = 60" in code
-        script.write_text(code.replace("RETRY_SECONDS = 60", f"RETRY_SECONDS = {retry_seconds}"))
+    def start() -> subprocess.Popen:
         process = subprocess.Popen(
-            [machine.home / "venv" / "bin" / "python", script],
+            [machine.home / "venv" / "bin" / "python", SERVE],
             env=machine.env,
             cwd=machine.home,
             stderr=subprocess.PIPE,
@@ -175,29 +171,6 @@ async def test_login_settings_of_the_old_image_are_ignored(container, setting):
 
 
 @pytest.mark.asyncio
-async def test_a_flood_wait_is_waited_out_without_asking_telegram_again(container):
-    (container.home / "flood").write_text("6")
-    process = container.start(retry_seconds=1)
-    for _ in range(3):
-        await asyncio.to_thread(read_until, process, "Trying again")
-    assert "Telegram asks for a wait of" in await refusal(container)
-    assert len(container.pids("logins")) == 1
-
-    # The wait also holds after the container was killed.
-    process.kill()
-    process.wait()
-    process = container.start(retry_seconds=1)
-    await asyncio.to_thread(read_until, process, "Trying again")
-    assert len(container.pids("logins")) == 1
-
-    (container.home / "flood").unlink()
-    await until(container.socket.is_socket, 15)
-    assert len(container.pids("logins")) == 2
-    await one_info(container)
-    assert process.poll() is None
-
-
-@pytest.mark.asyncio
 async def test_files_of_a_killed_container_do_no_harm(container):
     process = container.start()
     first = (await one_info(container))["servicePid"]
@@ -208,7 +181,6 @@ async def test_files_of_a_killed_container_do_no_harm(container):
     record = container.run / "daemon.json"
     body = json.loads(record.read_text())
     record.write_text(json.dumps({**body, "pid": os.getpid(), "accounts": ["gone"]}))
-    (container.run / "flood-wait").write_text("1")
     assert container.socket.exists()
 
     container.start()
@@ -217,14 +189,10 @@ async def test_files_of_a_killed_container_do_no_harm(container):
     assert [account["label"] for account in report["accounts"]] == ["default"]
 
 
-@pytest.mark.parametrize(
-    ("status", "message"),
-    [(LOGIN_REQUIRED_EXIT, "Waiting for a new login"), (RETRY_LATER_EXIT, "Trying again")],
-)
-def test_a_stop_ends_the_wait(container, status, message):
-    replace_daemon(container, f"raise SystemExit({status})")
+def test_a_stop_ends_the_wait(container):
+    replace_daemon(container, f"raise SystemExit({LOGIN_REQUIRED_EXIT})")
     process = container.start()
-    read_until(process, message)
+    read_until(process, "Waiting for a new login")
     process.send_signal(signal.SIGTERM)
     assert process.wait(5) == 0
 

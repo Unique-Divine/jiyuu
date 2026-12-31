@@ -37,6 +37,8 @@ typedef struct {
     const char **signature_param_types; // borrowed ordered parameter type texts; "?" means unknown
     int signature_param_count;          // number of positional entries above
     bool is_interface;
+    uint8_t type_param_count;   // C# types only, as in CBMDefinition
+    bool is_partial;            // C# types only, as in CBMDefinition
     CBMLanguage lang;           // language of the file that defined this — used by Tier 2 per-language registry build to filter all_defs
     const char* namespace_name; // declared namespace/package for source-root-independent JVM filtering
     /* Rust-only raw trait spelling.  The Rust registry canonicalizes this
@@ -56,6 +58,28 @@ typedef struct {
      * by the registrar against def_module_qn like return_types. NULL = not an
      * identity alias. */
     const char *alias_target;
+    /* Kotlin only: the receiver type as written in `fun T.f()`. */
+    const char *extension_of;
+    /* Kotlin only, see CBMDefinition. Declarations of a script count as private. */
+    bool is_private;
+    bool is_nested;
+    int min_args;
+    int max_args;
+    /* Kotlin extensions only: the argument counts that a method of the same name takes in
+     * some class of the project, one bit for each. The last bit stands for all from 31. */
+    uint32_t member_args;
+    /* C# types with parents, as in CBMDefinition. Kotlin: the packages of the file's
+     * star imports, separated by '|', when a type here has no full name. A type with a
+     * full name starts with '.' in a stored Kotlin definition. */
+    const char *usings;
+    /* Kotlin only, as in CBMDefinition. */
+    const char *lambda_receiver;
+    const char *lambda_it;
+    /* Kotlin secondary constructors only: "|"-separated parameter names. */
+    const char *parameter_names;
+    /* The file from the root of the project. Not stored with the definition: whoever
+     * collects or loads definitions sets it. */
+    const char *file_path;
 } CBMLSPDef;
 
 // Parse source, build registry from defs + stdlib, run LSP.

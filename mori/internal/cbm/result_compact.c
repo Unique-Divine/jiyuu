@@ -282,6 +282,12 @@ static void cr_walk_def(cr_ctx_t *c, CBMDefinition *d) {
     cr_str(c, &d->decl_namespace);
     cr_str(c, &d->variant_key);
     cr_str(c, &d->alias_target);
+    cr_str(c, &d->usings);
+    cr_str(c, &d->lambda_receiver);
+    cr_str(c, &d->lambda_it);
+    cr_str(c, &d->declared_type);
+    cr_str(c, &d->parent_types);
+    cr_str(c, &d->constructor_parameters);
 }
 
 static void cr_walk_call(cr_ctx_t *c, CBMCall *call) {
@@ -413,6 +419,7 @@ static void cr_walk(cr_ctx_t *c, CBMFileResult *r) {
         cr_str(c, &r->impl_traits.items[i].trait_name);
         cr_str(c, &r->impl_traits.items[i].struct_name);
         cr_str(c, &r->impl_traits.items[i].struct_qn);
+        cr_str(c, &r->impl_traits.items[i].module);
     }
     cr_array(c, (void **)&r->resolved_calls.items, r->resolved_calls.count,
              sizeof(CBMResolvedCall));

@@ -704,8 +704,16 @@ pub(super) fn import_artifact(project: &CStr, root: &CStr) {
             c"index.artifact_bootstrap",
             &[(c"project", project)],
         );
-        if cbm_artifact_import(c_str(root), c_str(&database)) == 0 {
+        if cbm_artifact_import(c_str(root), c_str(&database), c_str(project))
+            == 0
+        {
             cbm_artifact_reconcile_hashes(
+                c_str(root),
+                c_str(&database),
+                c_str(project),
+            );
+            // After the last write of the import.
+            cbm_artifact_mark_imported(
                 c_str(root),
                 c_str(&database),
                 c_str(project),
@@ -1164,6 +1172,7 @@ unsafe extern "C" {
     fn cbm_pipeline_project_name(pipeline: *const c_void) -> Text;
     fn cbm_pipeline_set_background(pipeline: *mut c_void, background: bool);
     fn cbm_pipeline_set_persistence(pipeline: *mut c_void, enabled: bool);
+    fn cbm_artifact_mark_imported(root: Text, database: Text, project: Text);
     fn cbm_pipeline_set_resource_policy(
         pipeline: *mut c_void,
         policy: *const Policy,
@@ -1221,7 +1230,7 @@ unsafe extern "C" {
         floor: c_int,
     ) -> bool;
     fn cbm_artifact_exists(root: Text) -> bool;
-    fn cbm_artifact_import(root: Text, database: Text) -> c_int;
+    fn cbm_artifact_import(root: Text, database: Text, project: Text) -> c_int;
     fn cbm_artifact_reconcile_hashes(
         root: Text,
         database: Text,

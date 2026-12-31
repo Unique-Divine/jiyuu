@@ -14,8 +14,9 @@ use crate::csharp_member_lookup::{
     cbm_cs_lookup_using_static_method, cbm_cs_method_qn,
 };
 use crate::csharp_type_names::{
-    CSharpContext, Name, cbm_cs_resolve_type_name, cbm_cs_strip_generic_args,
-    cs_namespace_qn, name, name_parts,
+    CSharpContext, Name, cbm_cs_is_guessed_type, cbm_cs_resolve_type_name,
+    cbm_cs_strip_generic_args, cs_namespace_qn, equal_copy_has_method, name,
+    name_parts, type_name_is_visible,
 };
 use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup_callable};
 use crate::native_tree::{BorrowedNode, RawNode};
@@ -25,12 +26,13 @@ use crate::native_type_registry::{
 };
 
 pub(crate) type FreeFunctionVisitor =
-    unsafe extern "C" fn(*mut c_void, Name, Name, Name) -> bool;
+    unsafe extern "C" fn(*mut c_void, Name) -> bool;
 
 unsafe extern "C" {
     fn cbm_cs_method_receiver(method: *const RegisteredFunc) -> Name;
     pub(crate) fn cbm_cs_visit_free_functions(
         registry: *const TypeRegistry,
+        name: Name,
         visit: FreeFunctionVisitor,
         data: *mut c_void,
     );
@@ -52,7 +54,6 @@ unsafe extern "C" {
 }
 
 struct FreeFunctions<'a> {
-    method: &'a CStr,
     module: &'a [u8],
     best: Option<(usize, Name)>,
 }
@@ -60,15 +61,10 @@ struct FreeFunctions<'a> {
 unsafe extern "C" fn visit_free_function(
     data: *mut c_void,
     qualified: Name,
-    short: Name,
-    receiver: Name,
 ) -> bool {
     // SAFETY: The synchronous C iterator lends its names and the search context.
     unsafe {
         let search = &mut *data.cast::<FreeFunctions<'_>>();
-        if !receiver.is_null() || name(short) != Some(search.method) {
-            return true;
-        }
         let score = name(qualified).map_or(0, |qualified| {
             search
                 .module
@@ -118,6 +114,28 @@ impl Calls {
         }
     }
 
+    /// Without a way to choose between two copies of a type, a method that both
+    /// have can be the wrong one. So can one of a type that only its short name
+    /// led to. The call then lies below the floor for typed calls, and the lookup
+    /// by name decides.
+    fn typed_confidence(
+        &self,
+        receiver: Name,
+        row: *const RegisteredFunc,
+        method: Name,
+    ) -> f32 {
+        // SAFETY: The registry owns the row and its receiver's name.
+        let undecided = unsafe {
+            cbm_cs_is_guessed_type(self.ctx, receiver)
+                || equal_copy_has_method(
+                    self.ctx,
+                    cbm_cs_method_receiver(row),
+                    method,
+                )
+        };
+        if undecided { 0.55 } else { 0.95 }
+    }
+
     fn member(&self, call: BorrowedNode<'_>, function: BorrowedNode<'_>) {
         unsafe {
             let (receiver, method) = member_parts(function);
@@ -151,7 +169,7 @@ impl Calls {
                         call,
                         cbm_cs_method_qn(row),
                         c"cs_static_typed",
-                        0.95,
+                        self.typed_confidence(qualified, row, bare),
                     );
                 }
                 return;
@@ -172,7 +190,12 @@ impl Calls {
                     } else {
                         c"cs_method_inherited"
                     };
-                self.emit(call, cbm_cs_method_qn(row), strategy, 0.95);
+                self.emit(
+                    call,
+                    cbm_cs_method_qn(row),
+                    strategy,
+                    self.typed_confidence(qualified, row, bare),
+                );
                 return;
             }
             let extension = cbm_cs_lookup_extension(self.ctx, qualified, bare);
@@ -278,12 +301,12 @@ impl Calls {
             }
             if !self.view.registry.is_null() {
                 let mut search = FreeFunctions {
-                    method,
                     module: name(self.view.module).unwrap_or(c"").to_bytes(),
                     best: None,
                 };
                 cbm_cs_visit_free_functions(
                     self.view.registry,
+                    method.as_ptr(),
                     visit_free_function,
                     (&raw mut search).cast(),
                 );
@@ -302,13 +325,18 @@ impl Calls {
             return;
         };
         for argument in arguments
-            .named_children()
+            .indexed_children()
             .filter(|child| child.kind() == c"argument")
         {
             let Some(value) = argument
                 .field(c"expression")
                 .or_else(|| argument.field(c"value"))
-                .or_else(|| argument.named_children().last())
+                .or_else(|| {
+                    argument
+                        .indexed_children()
+                        .rev()
+                        .find(|child| child.is_named())
+                })
             else {
                 continue;
             };
@@ -381,10 +409,32 @@ pub(crate) unsafe fn cbm_cs_resolve_object_creation(
             ctx,
             view: cbm_cs_expression_view(ctx),
         };
-        if constructor.is_null() {
-            resolver.emit(call, qualified.as_ptr(), c"cs_ctor_synthetic", 0.85);
+        let target = if constructor.is_null() {
+            qualified.as_ptr()
         } else {
-            resolver.emit(call, cbm_cs_method_qn(constructor), c"cs_ctor", 0.95);
-        }
+            cbm_cs_method_qn(constructor)
+        };
+        // A type this registry lacks is often declared in another file, and a
+        // type the file cannot see was picked by its short name alone. Both rows
+        // stay below the join floor. A confident row for the first would conflict
+        // with the cross-file row for the same call, and both would be dropped.
+        let (strategy, confidence) = if cbm_registry_lookup_type(
+            resolver.view.registry,
+            qualified.as_ptr(),
+        )
+        .is_null()
+        {
+            (c"cs_ctor_unindexed", 0.55)
+        } else if !type_name_is_visible(
+            ctx,
+            cbm_cs_node_text(ctx, node.as_raw()),
+        ) {
+            (c"cs_ctor_short_name", 0.55)
+        } else if constructor.is_null() {
+            (c"cs_ctor_synthetic", 0.85)
+        } else {
+            (c"cs_ctor", 0.95)
+        };
+        resolver.emit(call, target, strategy, confidence);
     }
 }

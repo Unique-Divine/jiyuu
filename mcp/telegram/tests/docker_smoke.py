@@ -125,6 +125,13 @@ async def two_clients(project: Project) -> tuple[int, int]:
         return await asyncio.gather(daemon_pid(first), daemon_pid(second))
 
 
+async def get_me(project: Project) -> str:
+    async with attach(project) as client:
+        result = await client.call_tool("get_me", {})
+        assert isinstance(result.content[0], TextContent)
+        return result.content[0].text
+
+
 def refused_client(project: Project) -> str:
     initialize = {
         "protocolVersion": "2025-06-18",
@@ -167,19 +174,16 @@ def test_container(project):
     assert project.inspect("State.Running") == "true"
     project.stop()
 
-    # A flood wait ends neither the container nor the login, and is not cut short.
+    # The daemon serves during a flood wait and doesn't ask Telegram again.
     project.compose("start")
-    project.exec("sh", "-c", "rm /tmp/connects /tmp/revoked; echo 600 >/tmp/flood")
+    project.exec("sh", "-c", "rm /tmp/revoked; echo 600 >/tmp/flood")
     project.compose("restart")
-    project.wait_for_log("Trying again in 60 seconds")
-    project.compose("restart")
-    project.wait_for_log("Trying again in 60 seconds", 2)
-    assert "Telegram asks for a wait of" in refused_client(project)
-    assert project.exec("cat", "/tmp/connects") == "x"
+    project.compose("up", "--detach", "--wait", "--wait-timeout", "60")
+    for _ in range(2):
+        assert "A wait of 600 seconds" in asyncio.run(get_me(project))
+    assert project.exec("cat", "/tmp/floods") == "x"
     assert project.inspect("RestartCount") == "0"
-    project.exec(
-        "sh", "-c", "rm /tmp/flood; touch /tmp/revoked; rm .boku/telegram-mcp/run/flood-wait"
-    )
+    project.exec("sh", "-c", "rm /tmp/flood; touch /tmp/revoked")
     project.stop()
 
     # Stop at several points of a start, before and after the login is refused.

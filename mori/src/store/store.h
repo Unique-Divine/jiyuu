@@ -208,8 +208,10 @@ int cbm_store_backup_path(const char *source_path, const char *staging_path);
 int cbm_store_prepare_for_publish(cbm_store_t *s);
 
 /* Checkpoint and detach sidecars from an existing destination immediately
- * before replacement. Fails closed while another process prevents sealing. */
-int cbm_store_prepare_path_for_replace(const char *path);
+ * before replacement. While another connection has the file open, this waits up to
+ * 10 seconds, or until `stop` returns true. Without `stop` it does not wait.
+ * Fails closed if the file is still open then, or if something wrote to it. */
+int cbm_store_prepare_path_for_replace(const char *path, bool (*stop)(void *), void *context);
 
 /* ── Search ─────────────────────────────────────────────────────── */
 

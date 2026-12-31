@@ -95,7 +95,7 @@ version. If a tool call is running, the client uses the older daemon and says
 so, and a later client replaces it. An older client uses a newer daemon as it
 is. Call the `mcp_info` tool to see the daemon's version.
 
-To upgrade from a version before 3.2.0:
+To upgrade from a version before 3.1.0:
 
 1. Close the agents that run it, or reconnect Telegram MCP in them. An older
    version can run one server per agent. That server holds the login, and new
@@ -141,9 +141,8 @@ If you start the container before you log in, it waits. Its log and any client
 that attaches show the login command, and the daemon starts once the login is
 saved. A revoked login does the same, so the container does not keep retrying
 it against Telegram. To try the same login once more, run
-`docker compose restart`. If Telegram asks for a wait or is unavailable, the
-container tries again every minute, and it does not contact Telegram before the
-wait ends. After any other failure, Docker restarts the container.
+`docker compose restart`. If the daemon ends for any other reason, Docker
+restarts the container.
 
 | Task | Command |
 | --- | --- |
@@ -352,6 +351,29 @@ Errors are not covered yet. Most are plain text, such as `Error: ...` or
 `An error occurred (code: ...)`, and some repeat caller input, such as an
 invalid ID. Rate limits and timeouts return a JSON object under key `error`.
 
+### When Telegram Is Unreachable
+
+The server keeps its Telegram connection open and reconnects by itself after a
+network outage or laptop sleep. A tool call waits up to 10 seconds for the
+connection. If the call still can't finish, its `error.type` says why:
+
+- `offline`: Nothing was sent. Try again later.
+- `connection_lost`: The connection dropped during a read. It is safe to try
+  again.
+- `outcome_unknown`: The connection dropped during a change, such as sending a
+  message. It may have gone through, so check before trying again.
+- `login_revoked`: Telegram no longer accepts the saved login. The message has
+  the command to [log in](#log-in) again, which also restarts the daemon.
+
+The daemon also starts without a connection and keeps trying. If Telegram asks
+for a wait, the daemon doesn't try again before it is over. If Telegram
+rejects every login, the daemon doesn't start, and the client reports the command
+to run.
+
+Tool `mcp_info` shows each account's connection state and last error. The
+[design document](../../docs/06-telegram-connection-owner.md) explains how this
+works.
+
 ## Inspect Tool Call History
 
 On Linux and macOS, the server appends metadata for each `tools/call` to
@@ -436,11 +458,9 @@ process retains up to 100 documents per account and releases metadata when the
 client is discarded. Search again after a restart, eviction, or expired file
 reference. Sending never retries automatically.
 
-Profile/account lookups check the connection, retry a stale read once, and
-stop after 30 seconds. Reconnection has bounded disconnect, connect and
-authorization checks. A missing or revoked login fails with the `login` command
-that fixes it. If Telegram asks for a wait when the daemon starts, the error says
-how long, and no daemon contacts Telegram before then.
+Profile and account lookups wait for the connection and stop after 30 seconds.
+A missing or revoked login fails with the `login` command that fixes it. If
+Telegram asks for a wait during login, `error.message` says how long.
 
 Inspect the daemon's `mcp_errors.log` when a Telegram call fails.
 Send failures can be ambiguous: inspect the chat before retrying a write.

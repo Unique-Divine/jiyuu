@@ -4123,6 +4123,110 @@ static int find_jvm_modifiers(TSNode node, CBMLanguage lang, TSNode *out, int ma
     return cbm_find_children_by_kind(node, wrapper, out, max);
 }
 
+static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition *def) {
+    TSNode parent = ts_node_parent(node);
+    const char *kind = ts_node_is_null(parent) ? "" : ts_node_type(parent);
+    /* An object with functions can parse as an expression with a lambda, so
+     * this asks for the top level and not for a class body. */
+    def->is_nested = strcmp(kind, "source_file") != 0 && strcmp(kind, "ERROR") != 0;
+    TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
+    if (ts_node_is_null(modifiers)) {
+        return;
+    }
+    TSNode visibility = cbm_find_child_by_kind(modifiers, "visibility_modifier");
+    if (ts_node_is_null(visibility)) {
+        return;
+    }
+    uint32_t start = ts_node_start_byte(visibility);
+    size_t len = ts_node_end_byte(visibility) - start;
+    def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
+}
+
+extern const char *mori_kotlin_secondary_constructor(CBMArena *arena, TSNode node,
+                                                     const char *source, size_t source_len);
+extern const char *mori_kotlin_primary_constructor(CBMArena *arena, TSNode node,
+                                                   const char *source, size_t source_len);
+
+/* The parameters, their modifiers and their defaults are siblings:
+ * `(` parameter_modifiers parameter `=` expression `,` parameter `)`. */
+static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
+                                 CBMDefinition *def) {
+    TSNode function = ts_node_parent(params);
+    TSNode modifiers = cbm_find_child_by_kind(function, "modifiers");
+    bool optional = false; /* the next parameter is a vararg */
+    bool vararg = false;
+    uint32_t count = ts_node_child_count(params);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode child = ts_node_child(params, i);
+        const char *kind = ts_node_type(child);
+        if (strcmp(kind, "parameter_modifiers") == 0) {
+            const char *text = cbm_node_text(a, child, source);
+            optional = text && strstr(text, "vararg");
+            vararg = vararg || optional;
+        } else if (strcmp(kind, "parameter") == 0) {
+            def->min_args += optional ? 0 : 1;
+            def->max_args++;
+            optional = false;
+        } else if (strcmp(kind, "=") == 0) {
+            def->min_args--;
+        }
+    }
+    /* An override inherits default values and cannot state them. */
+    uint32_t modifier_count = ts_node_is_null(modifiers) ? 0 : ts_node_child_count(modifiers);
+    for (uint32_t i = 0; i < modifier_count; i++) {
+        const char *text = cbm_node_text(a, ts_node_child(modifiers, i), source);
+        if (text && strcmp(text, "override") == 0) {
+            def->min_args = 0;
+        }
+    }
+    if (vararg) {
+        def->max_args = -1;
+    }
+}
+
+extern const char *mori_kotlin_type_imports(CBMArena *arena, TSNode node, const char *source,
+                                            size_t source_len);
+extern void mori_kotlin_lambda(CBMArena *arena, TSNode node, const char *source, size_t source_len,
+                               const char **receiver, const char **it);
+extern const char *mori_kotlin_parents(CBMArena *arena, TSNode node, const char *source,
+                                       size_t source_len);
+extern void mori_kotlin_declared_type(CBMArena *arena, TSNode node, const char *source,
+                                      size_t source_len, const char **type, const char **receiver);
+extern void mori_kotlin_type_parameters(TSNode node, const char *source, size_t source_len,
+                                        const char **receiver, const char **types, int count);
+
+/* What other files need to read the types of a Kotlin declaration. */
+static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def) {
+    if (ctx->source_len < 0) {
+        return;
+    }
+    size_t len = (size_t)ctx->source_len;
+    def->usings = mori_kotlin_type_imports(ctx->arena, node, ctx->source, len);
+    if (strcmp(def->label, "Variable") == 0) {
+        mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
+                                  &def->receiver);
+    } else if (cbm_label_is_type_like(def->label)) {
+        if (strcmp(def->label, "Class") == 0) {
+            def->constructor_parameters =
+                mori_kotlin_primary_constructor(ctx->arena, node, ctx->source, len);
+        }
+        def->parent_types = mori_kotlin_parents(ctx->arena, node, ctx->source, len);
+    } else {
+        const char *receiver = NULL;
+        mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
+                                  &receiver);
+        /* As written, except for a type parameter. */
+        TSNode written = cbm_find_child_by_kind(node, "receiver_type");
+        if (!def->receiver && !ts_node_is_null(written)) {
+            def->receiver = cbm_node_text(ctx->arena, written, ctx->source);
+        }
+        mori_kotlin_type_parameters(node, ctx->source, len, &def->receiver,
+                                    def->signature_param_types, def->signature_param_count);
+        mori_kotlin_lambda(ctx->arena, node, ctx->source, len, &def->lambda_receiver,
+                           &def->lambda_it);
+    }
+}
+
 // Count direct children of `node` that are decorator/annotation nodes (used by
 // languages like Scala where the annotation is a direct child of the def node).
 static int count_child_decorators(TSNode node, const CBMLangSpec *spec) {
@@ -5467,6 +5571,11 @@ static bool is_signature_non_parameter(TSNode param, const char *source, CBMLang
         return true;
     }
 
+    /* The Kotlin grammar puts `vararg` and default values beside their parameter. */
+    if (lang == CBM_LANG_KOTLIN) {
+        return strcmp(pk, "parameter") != 0;
+    }
+
     /* In C-family declarations `(void)` means zero parameters.  The grammar
      * exposes `void` as a named primitive_type child rather than a parameter. */
     if ((lang == CBM_LANG_C || lang == CBM_LANG_CPP || lang == CBM_LANG_CUDA ||
@@ -5550,6 +5659,12 @@ static char *resolve_signature_param_type_text(CBMArena *a, TSNode param, const 
             if (type_text && type_text[0]) {
                 return type_text;
             }
+        }
+    }
+    if (lang == CBM_LANG_KOTLIN) {
+        TSNode nullable = cbm_find_child_by_kind(param, "nullable_type");
+        if (!ts_node_is_null(nullable)) {
+            return cbm_node_text(a, nullable, source);
         }
     }
     return resolve_param_type_text(a, param, source, lang);
@@ -7107,6 +7222,14 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
         }
     }
 
+    if (ctx->language == CBM_LANG_KOTLIN) {
+        kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
+        if (!ts_node_is_null(params)) {
+            kotlin_set_arg_range(a, params, ctx->source, &def);
+        }
+    }
+
     // C++: trailing return type (auto f() -> Type)
     if (def.return_type && strcmp(def.return_type, "auto") == 0 &&
         (ctx->language == CBM_LANG_CPP || ctx->language == CBM_LANG_CUDA)) {
@@ -7116,7 +7239,9 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
     // Receiver (Go methods)
     TSNode recv = ts_node_child_by_field_name(node, TS_FIELD("receiver"));
     if (!ts_node_is_null(recv)) {
-        def.receiver = cbm_node_text(a, recv, ctx->source);
+        if (!def.receiver) { /* Kotlin has it already, see kotlin_set_types */
+            def.receiver = cbm_node_text(a, recv, ctx->source);
+        }
         def.label = "Method";
         /* Derive parent_class from the receiver type so DEFINES_METHOD edges
          * (and downstream Go IMPLEMENTS/OVERRIDE) link the method to its owning
@@ -7851,6 +7976,9 @@ static void cs_note_file_namespace(CBMExtractCtx *ctx, TSNode top) {
  * grammar does not know (a `ref partial struct` with members does it), leaving
  * the types after it parented straight under the compilation unit. Calling
  * those global would let them hide every imported type of the same name. */
+extern const char *mori_csharp_type_usings(CBMArena *arena, TSNode node, const char *source,
+                                           size_t source_len);
+
 static const char *cs_type_decl_namespace(CBMExtractCtx *ctx, TSNode node) {
     CBMArena *a = ctx->arena;
     const char *source = ctx->source;
@@ -7885,6 +8013,25 @@ static const char *cs_type_decl_namespace(CBMExtractCtx *ctx, TSNode node) {
         return acc;
     }
     return ts_node_has_error(top) ? NULL : "";
+}
+
+/* The number of type parameters of a C# type, and whether it is `partial`. */
+static void cs_type_shape(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def) {
+    uint32_t count = ts_node_named_child_count(node);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode child = ts_node_named_child(node, i);
+        const char *kind = ts_node_type(child);
+        if (strcmp(kind, "type_parameter_list") == 0) {
+            uint32_t params = ts_node_named_child_count(child);
+            for (uint32_t p = 0; p < params && def->type_param_count < UINT8_MAX; p++) {
+                def->type_param_count +=
+                    strcmp(ts_node_type(ts_node_named_child(child, p)), "type_parameter") == 0;
+            }
+        } else if (strcmp(kind, "modifier") == 0) {
+            const char *text = cbm_node_text(ctx->arena, child, ctx->source);
+            def->is_partial = def->is_partial || (text && strcmp(text, "partial") == 0);
+        }
+    }
 }
 
 static void extract_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec) {
@@ -8294,8 +8441,15 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     def.end_line = ts_node_end_point(node).row + TS_LINE_OFFSET;
     def.lines = (int)(def.end_line - def.start_line + TS_LINE_OFFSET);
     def.is_exported = cbm_is_exported(name, ctx->language);
-    if (ctx->language == CBM_LANG_CSHARP && !ctx->enclosing_class_qn) {
-        def.decl_namespace = cs_type_decl_namespace(ctx, node);
+    if (ctx->language == CBM_LANG_CSHARP) {
+        cs_type_shape(ctx, node, &def);
+        if (!ctx->enclosing_class_qn) {
+            def.decl_namespace = cs_type_decl_namespace(ctx, node);
+        }
+    }
+    if (ctx->language == CBM_LANG_KOTLIN) {
+        kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
     }
     if (ctx->language == CBM_LANG_SWIFT && ctx->module_qn) {
         TSNode kind_node = ts_node_child_by_field_name(node, TS_FIELD("declaration_kind"));
@@ -8314,6 +8468,9 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
         }
     }
     def.base_classes = extract_base_classes(a, node, ctx->source, ctx->language);
+    if (def.decl_namespace && def.base_classes && ctx->source_len >= 0) {
+        def.usings = mori_csharp_type_usings(a, node, ctx->source, (size_t)ctx->source_len);
+    }
     // Go identity alias `type A = B` (#2033): keep the aliased type text so the
     // cross-file registries can set alias_of. A defined type `type A B` is a
     // type_spec and never gets here with this kind.
@@ -8804,6 +8961,11 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
         strcmp(ts_node_type(child), "function_signature_item") == 0) {
         def.is_abstract = true;
     }
+    if (ctx->language == CBM_LANG_KOTLIN && ctx->source_len >= 0 &&
+        strcmp(ts_node_type(child), "secondary_constructor") == 0) {
+        def.constructor_parameters = mori_kotlin_secondary_constructor(
+            a, child, ctx->source, (size_t)ctx->source_len);
+    }
 
     TSNode params = find_function_params(child, ctx->language);
     if (!ts_node_is_null(params)) {
@@ -8811,6 +8973,10 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
         def.param_types = extract_param_types(a, params, ctx->source, ctx->language);
         def.signature_param_types = extract_signature_param_types(
             a, params, ctx->source, ctx->language, true, &def.signature_param_count);
+        if (ctx->language == CBM_LANG_KOTLIN) {
+            kotlin_set_arg_range(a, params, ctx->source, &def);
+            kotlin_set_types(ctx, child, &def);
+        }
     }
 
     // Return type (same fields as extract_func_def)
@@ -9159,6 +9325,20 @@ static void extract_class_methods(CBMExtractCtx *ctx, TSNode class_node, const c
 
 // --- Rust impl block extraction ---
 
+/* The inline modules around an impl block, as `outer::inner`: the names in it are looked up
+ * from there. */
+static const char *rust_impl_module(CBMExtractCtx *ctx, TSNode node) {
+    const char *module = "";
+    for (TSNode at = ts_node_parent(node); !ts_node_is_null(at); at = ts_node_parent(at)) {
+        if (strcmp(ts_node_type(at), "mod_item") == 0) {
+            char *name = cbm_node_text(
+                ctx->arena, ts_node_child_by_field_name(at, TS_FIELD("name")), ctx->source);
+            module = module[0] ? cbm_arena_sprintf(ctx->arena, "%s::%s", name, module) : name;
+        }
+    }
+    return module;
+}
+
 static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec) {
     CBMArena *a = ctx->arena;
 
@@ -9184,9 +9364,18 @@ static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
 
     // Check for "impl Trait for Struct" pattern
     const char *impl_trait = NULL;
+    const char **trait_props = NULL;
     TSNode trait_node = ts_node_child_by_field_name(node, TS_FIELD("trait"));
     if (!ts_node_is_null(trait_node)) {
         char *trait_name = cbm_node_text(a, trait_node, ctx->source);
+        if (trait_name && strchr(trait_name, '<')) {
+            trait_props = cbm_arena_alloc(a, (PAIR_LEN + SKIP_ONE) * sizeof(*trait_props));
+            if (trait_props) {
+                trait_props[0] = CBM_PROP_SEVERAL_IMPLS;
+                trait_props[SKIP_ONE] = cbm_arena_strdup(a, trait_name);
+                trait_props[PAIR_LEN] = NULL;
+            }
+        }
         /* Strip generic args from the trait: `From<Feet>` → `From`,
          * `Index<usize>` → `Index`, `AsRef<str>` → `AsRef`. Qualified paths
          * like `io::Write` / `fmt::Display` have no `<` and are preserved. */
@@ -9201,6 +9390,7 @@ static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
             it.trait_name = trait_name;
             it.struct_name = type_name;
             it.struct_qn = type_qn;
+            it.module = rust_impl_module(ctx, node);
             cbm_impltrait_push(&ctx->result->impl_traits, a, it);
             impl_trait = trait_name;
         }
@@ -9242,6 +9432,7 @@ static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
         def.file_path = ctx->rel_path;
         def.parent_class = type_qn;
         def.impl_trait = impl_trait;
+        def.extra_props = trait_props;
         def.start_line = ts_node_start_point(child).row + TS_LINE_OFFSET;
         def.end_line = ts_node_end_point(child).row + TS_LINE_OFFSET;
         def.is_exported = cbm_is_exported(name, ctx->language);
@@ -9764,6 +9955,11 @@ static void push_var_def_qn_doc(CBMExtractCtx *ctx, const char *name, const char
     def.end_line = ts_node_end_point(node).row + TS_LINE_OFFSET;
     def.is_exported = cbm_is_exported(name, ctx->language);
     def.docstring = doc;
+    if (ctx->language == CBM_LANG_KOTLIN &&
+        strcmp(ts_node_type(node), "property_declaration") == 0) {
+        kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
+    }
     cbm_defs_push(&ctx->result->defs, a, def);
 }
 
@@ -11033,12 +11229,13 @@ static void walk_variables_iter(CBMExtractCtx *ctx, TSNode root, const CBMLangSp
 
     while (stack.count > 0) {
         TSNode node = ts_nstack_pop(&stack);
-        uint32_t count = ts_node_child_count(node);
-        for (int i = (int)count - SKIP_CHAR; i >= 0; i--) {
-            TSNode child = ts_node_child(node, (uint32_t)i);
-            if (ts_node_is_null(child)) {
-                continue;
-            }
+        /* All children go on the stack, the last one first. Only those to walk
+         * into stay there. */
+        int keep = stack.count;
+        ts_nstack_push_children(&stack, node);
+        int end = stack.count;
+        for (int i = keep; i < end; i++) {
+            TSNode child = stack.items[i];
             if (cbm_kind_in_set(child, spec->variable_node_types)) {
                 /* parent of `child` is `node` (we're iterating its children) —
                  * pass it directly to avoid the O(n) ts_node_parent rescan. */
@@ -11053,9 +11250,10 @@ static void walk_variables_iter(CBMExtractCtx *ctx, TSNode root, const CBMLangSp
                 strcmp(ck, "section") == 0 || strcmp(ck, "object") == 0 ||
                 strcmp(ck, "array") == 0 || strcmp(ck, "pair") == 0 || strcmp(ck, "element") == 0 ||
                 strcmp(ck, "content") == 0) {
-                ts_nstack_push(&stack, child);
+                stack.items[keep++] = child;
             }
         }
+        stack.count = keep;
     }
 }
 
@@ -11107,15 +11305,20 @@ static TSNode find_json_toplevel_object(TSNode root) {
     if (!ts_node_is_null(obj)) {
         return obj;
     }
-    uint32_t n = ts_node_named_child_count(root);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode inner = cbm_find_child_by_kind(ts_node_named_child(root, i), "object");
-        if (!ts_node_is_null(inner)) {
-            return inner;
+    /* A file that does not parse has all its nodes in one flat list, so step
+     * from child to child: ts_node_named_child(root, i) counts from the first. */
+    TSNode inner = {0};
+    TSTreeCursor cursor = ts_tree_cursor_new(root);
+    bool more = ts_tree_cursor_goto_first_child(&cursor);
+    while (more && ts_node_is_null(inner)) {
+        TSNode child = ts_tree_cursor_current_node(&cursor);
+        if (ts_node_is_named(child)) {
+            inner = cbm_find_child_by_kind(child, "object");
         }
+        more = ts_tree_cursor_goto_next_sibling(&cursor);
     }
-    TSNode null_node = {0};
-    return null_node;
+    ts_tree_cursor_delete(&cursor);
+    return inner;
 }
 
 /* #519: a config file's own prose sits in a top-level `description` (or one of
@@ -13738,6 +13941,33 @@ static bool markdown_diagram_labels(void *opaque, const TSNode *fence, const cha
     return true;
 }
 
+/* Every method of a generic trait arrives with CBM_PROP_SEVERAL_IMPLS. Keep it
+ * where one qualified name has several forms of the trait. Two `cfg` twins of
+ * one form are the same method and lose it. */
+static void keep_several_impls(CBMFileResult *result) {
+    CBMHashTable *forms = NULL; /* qualified name -> its first form, or "" once they differ */
+    enum { FORMS_CAP = 64 };
+    for (int pass = 0; pass < PAIR_LEN; pass++) {
+        for (int i = 0; i < result->defs.count; i++) {
+            CBMDefinition *def = &result->defs.items[i];
+            if (!def->impl_trait || !def->extra_props) {
+                continue;
+            }
+            if (!forms && !(forms = cbm_ht_create(FORMS_CAP))) {
+                return;
+            }
+            const char *form = def->extra_props[SKIP_ONE];
+            const char *first = cbm_ht_get(forms, def->qualified_name);
+            if (pass == 0 && (!first || strcmp(first, form) != 0)) {
+                cbm_ht_set(forms, def->qualified_name, (void *)(first ? "" : form));
+            } else if (pass != 0 && first && first[0]) {
+                def->extra_props = NULL;
+            }
+        }
+    }
+    cbm_ht_free(forms);
+}
+
 void cbm_extract_definitions_without_module(CBMExtractCtx *ctx) {
     if (ctx->language == CBM_LANG_MARKDOWN) {
         if (ctx->source_len > 0 && !ts_node_is_null(ctx->root)) {
@@ -13765,6 +13995,9 @@ void cbm_extract_definitions_without_module(CBMExtractCtx *ctx) {
         drop_c_typedefs_shadowed_by_tags(ctx, first);
     } else {
         walk_defs(ctx, ctx->root, spec, 0);
+        if (ctx->language == CBM_LANG_RUST) {
+            keep_several_impls(ctx->result);
+        }
     }
 
     // Extract module-level variables

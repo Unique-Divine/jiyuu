@@ -195,7 +195,7 @@ async def test_client_uses_a_daemon_without_health_and_asks_for_one_restart(stat
                 result = await client.call_tool("old")
                 assert result.structuredContent == {"result": "3.0.2"}
                 notice = client.greeting.instructions
-            assert "before 3.2.0" in notice
+            assert "before 3.1.0" in notice
             assert "uvx uniquedivine-telegram-mcp@latest restart" in notice
         finally:
             server.should_exit = True

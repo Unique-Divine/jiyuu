@@ -1,5 +1,6 @@
 """Folders MCP tools."""
 
+from telegram_mcp.connection import TelegramConnectionError
 from telegram_mcp.runtime import *
 
 
@@ -107,6 +108,8 @@ async def get_folder(folder_id: int, account: Account = None) -> str:
                 if hasattr(entity, "username") and entity.username:
                     chat_info["username"] = entity.username
                 included_chats.append(chat_info)
+            except TelegramConnectionError:
+                raise
             except Exception:
                 included_chats.append({"id": str(peer), "name": "Unknown", "type": "Unknown"})
 
@@ -123,6 +126,8 @@ async def get_folder(folder_id: int, account: Account = None) -> str:
                     "type": get_entity_type(entity),
                 }
                 excluded_chats.append(chat_info)
+            except TelegramConnectionError:
+                raise
             except Exception:
                 excluded_chats.append({"id": str(peer), "name": "Unknown", "type": "Unknown"})
 
@@ -139,6 +144,8 @@ async def get_folder(folder_id: int, account: Account = None) -> str:
                     "type": get_entity_type(entity),
                 }
                 pinned_chats.append(chat_info)
+            except TelegramConnectionError:
+                raise
             except Exception:
                 pinned_chats.append({"id": str(peer), "name": "Unknown", "type": "Unknown"})
 
@@ -239,6 +246,8 @@ async def create_folder(
                 try:
                     peer = await resolve_input_entity(chat_id, cl)
                     include_peers.append(peer)
+                except TelegramConnectionError:
+                    raise
                 except Exception as e:
                     return f"Failed to resolve chat '{chat_id}': {str(e)}"
 
@@ -317,6 +326,8 @@ async def add_chat_to_folder(
         # Resolve chat to input peer
         try:
             peer = await resolve_input_entity(chat_id, cl)
+        except TelegramConnectionError:
+            raise
         except Exception as e:
             return f"Failed to resolve chat '{chat_id}': {str(e)}"
 
@@ -420,6 +431,8 @@ async def remove_chat_from_folder(
         try:
             peer = await resolve_input_entity(chat_id, cl)
             peer_id = utils.get_peer_id(peer)
+        except TelegramConnectionError:
+            raise
         except Exception as e:
             return f"Failed to resolve chat '{chat_id}': {str(e)}"
 

@@ -14,10 +14,12 @@
  * multiple times if the pipeline gains a re-run path later.
  */
 #include "pipeline/pass_lsp_cross.h"
+#include "pipeline/doc_links.h"
 
 #include "pipeline/lsp_surface.h"
 #include "foundation/mem_core.h"
 #include "foundation/sanitized.h"
+#include "foundation/str_util.h"
 #include "result_spill.h"
 #include "resolve_stats.h"
 #include "pipeline/pipeline_internal.h"
@@ -452,13 +454,15 @@ static const char *pxc_jvm_def_qn(CBMArena *arena, const CBMDefinition *src,
     return cbm_arena_sprintf(arena, "%s.%s", namespace_name, src->name);
 }
 
-static const char *pxc_infer_jvm_namespace(CBMArena *arena, const char *rel_path,
-                                           CBMLanguage lang) {
-    if (!arena || !rel_path || !pxc_is_jvm_lang(lang)) {
+/* The package of a Java file without a package line, from its folder. Kotlin
+ * does not tie packages to folders: such a file is in the default package. */
+static const char *pxc_infer_java_namespace(CBMArena *arena, const char *rel_path,
+                                            CBMLanguage lang) {
+    if (!arena || !rel_path || lang != CBM_LANG_JAVA) {
         return NULL;
     }
     const char *root = NULL;
-    const char *lang_root = lang == CBM_LANG_KOTLIN ? "kotlin/" : "java/";
+    const char *lang_root = "java/";
     if (strncmp(rel_path, "src/main/", 9) == 0 &&
         strncmp(rel_path + 9, lang_root, strlen(lang_root)) == 0) {
         root = rel_path + 9 + strlen(lang_root);
@@ -466,7 +470,7 @@ static const char *pxc_infer_jvm_namespace(CBMArena *arena, const char *rel_path
                strncmp(rel_path + 9, lang_root, strlen(lang_root)) == 0) {
         root = rel_path + 9 + strlen(lang_root);
     } else {
-        const char *needle = lang == CBM_LANG_KOTLIN ? "/kotlin/" : "/java/";
+        const char *needle = "/java/";
         root = strstr(rel_path, needle);
         if (root) {
             root += strlen(needle);
@@ -524,6 +528,96 @@ static const char *pxc_qn_leaf(const char *name) {
     return leaf;
 }
 
+/* A Kotlin type with the full name of its import, which then starts with '.':
+ * "Pet.Inner?" is ".pets.Pet.Inner?" with the entry "Pet=pets.Pet" in `imports`.
+ * Any other type stays as written, and sets `open` when a star import can hold it. */
+static const char *pxc_kotlin_type(CBMArena *arena, const char *type, const char *imports,
+                                   bool *open) {
+    if (!type || !type[0] || type[0] == '?' || type[0] == '.') {
+        return type;
+    }
+    size_t len = strcspn(type, ".<?, ()");
+    for (const char *entry = imports; entry && len > 0;) {
+        const char *end = entry + strcspn(entry, "|");
+        if (strncmp(entry, type, len) == 0 && entry[len] == '=') {
+            const char *path = entry + len + 1;
+            return cbm_arena_sprintf(arena, ".%.*s%s", (int)(end - path), path, type + len);
+        }
+        entry = *end ? end + 1 : NULL;
+    }
+    *open = true;
+    return type;
+}
+
+/* The packages of the star imports in `imports`, separated by '|'. */
+static const char *pxc_kotlin_star_packages(CBMArena *arena, const char *imports) {
+    /* They come last, and a name cannot start with '*'. */
+    const char *entry = imports && imports[0] != '*' ? strstr(imports, "|*=") : imports;
+    const char *packages = NULL;
+    while (entry) {
+        entry += (*entry == '|') + strlen("*=");
+        int len = (int)strcspn(entry, "|");
+        packages = packages ? cbm_arena_sprintf(arena, "%s|%.*s", packages, len, entry)
+                            : cbm_arena_sprintf(arena, "%.*s", len, entry);
+        entry = entry[len] ? entry + len : NULL;
+    }
+    return packages;
+}
+
+/* The type of a property that other files can use, from an entry of a primary constructor
+ * such as "=size:Int". NULL for a private property, a plain parameter and a `vararg`. */
+static const char *pxc_kotlin_property_type(const char *entry) {
+    const char *name = entry + (*entry == '=');
+    size_t len = strcspn(name, ":|");
+    return strchr("-~*", *name) || name[len] != ':' ? NULL : name + len + 1;
+}
+
+/* Whether a property has a type that its file does not import by name. */
+static bool pxc_kotlin_short_property(const char *entries) {
+    for (const char *entry = entries; entry && *entry;) {
+        const char *type = pxc_kotlin_property_type(entry);
+        if (type && !strchr(".?", *type)) {
+            return true;
+        }
+        entry += strcspn(entry, "|");
+        entry += *entry == '|';
+    }
+    return false;
+}
+
+/* Gives the types of a Kotlin definition the names that other files can read. */
+static void pxc_kotlin_types(CBMArena *arena, const CBMDefinition *src, CBMLSPDef *dst) {
+    const char *imports = src->usings;
+    bool open = pxc_kotlin_short_property(src->constructor_parameters);
+    dst->return_types =
+        pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->declared_type), imports, &open);
+    dst->lambda_receiver =
+        pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->lambda_receiver), imports, &open);
+    dst->lambda_it =
+        pxc_kotlin_type(arena, cbm_arena_strdup(arena, src->lambda_it), imports, &open);
+    if (strcmp(src->label, "Method") == 0) {
+        dst->parameter_names = cbm_arena_strdup(arena, src->constructor_parameters);
+    } else {
+        dst->field_defs = cbm_arena_strdup(arena, src->constructor_parameters);
+    }
+    for (int i = 0; i < dst->signature_param_count; i++) {
+        dst->signature_param_types[i] =
+            pxc_kotlin_type(arena, dst->signature_param_types[i], imports, &open);
+    }
+    const char *parents = NULL;
+    for (const char *entry = src->parent_types; entry && *entry;) {
+        size_t len = strcspn(entry, "|");
+        const char *parent =
+            pxc_kotlin_type(arena, cbm_arena_strndup(arena, entry, len), imports, &open);
+        parents = parents ? cbm_arena_sprintf(arena, "%s|%s", parents, parent) : parent;
+        entry += len + (entry[len] == '|');
+    }
+    if (parents) {
+        dst->embedded_types = parents;
+    }
+    dst->usings = open ? pxc_kotlin_star_packages(arena, imports) : NULL;
+}
+
 /* Convert one CBMDefinition into a CBMLSPDef. Returns 0 on success, -1
  * to skip (unsupported label or missing required field). dst gets borrowed
  * pointers into src and into `arena` for synthesised composites. */
@@ -552,6 +646,7 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     if (lang == CBM_LANG_CSHARP && cbm_label_is_type_like(src->label)) {
         dst->namespace_name =
             src->decl_namespace ? cbm_arena_strdup(arena, src->decl_namespace) : NULL;
+        dst->usings = src->usings ? cbm_arena_strdup(arena, src->usings) : NULL;
     }
     dst->is_interface = (strcmp(label, "Interface") == 0 || strcmp(label, "Protocol") == 0);
     /* The Rust Go registrar splits return types on '|', so a Go result
@@ -592,6 +687,15 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
         }
     }
     dst->lang = lang;
+    dst->type_param_count = src->type_param_count;
+    dst->is_partial = src->is_partial;
+    dst->extension_of = (lang == CBM_LANG_KOTLIN && src->receiver)
+                            ? cbm_arena_strdup(arena, src->receiver)
+                            : NULL;
+    dst->is_private = src->is_private;
+    dst->is_nested = src->is_nested;
+    dst->min_args = src->min_args;
+    dst->max_args = src->max_args;
     dst->alias_target = (lang == CBM_LANG_GO && src->alias_target)
                             ? cbm_arena_strdup(arena, src->alias_target)
                             : NULL;
@@ -616,6 +720,9 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
          * still on hand.  Do not reconstruct it later from leaf names. */
         dst->trait_qn = src->impl_trait ? cbm_arena_strdup(arena, src->impl_trait) : NULL;
         dst->is_abstract = src->is_abstract;
+    }
+    if (lang == CBM_LANG_KOTLIN) {
+        pxc_kotlin_types(arena, src, dst);
     }
     return 0;
 }
@@ -1062,6 +1169,117 @@ static int pxc_build_py_namespace_records(CBMArena *arena, const CBMFileResult *
     return written;
 }
 
+void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const char *rel_path) {
+    if (count > 0 && defs[0].lang == CBM_LANG_CSHARP) {
+        const char *path = cbm_arena_strdup(arena, rel_path);
+        for (int i = 0; i < count; i++) {
+            defs[i].file_path = path;
+        }
+    }
+}
+
+typedef struct {
+    CBMArena *arena;
+    CBMCSGlobalUsings usings;
+    int cap;
+} pxc_cs_usings_t;
+
+static void pxc_cs_using_push(void *ud, char kind, const char *alias, const char *target) {
+    pxc_cs_usings_t *list = ud;
+    CBMCSGlobalUsings *usings = &list->usings;
+    if (usings->count == list->cap) {
+        int cap = list->cap ? list->cap * PAIR_LEN : CBM_SZ_16;
+        CBMCSUsing *grown = cbm_arena_alloc(list->arena, (size_t)cap * sizeof(*grown));
+        if (!grown) {
+            return;
+        }
+        if (usings->count > 0) {
+            memcpy(grown, usings->items, (size_t)usings->count * sizeof(*grown));
+        }
+        usings->items = grown;
+        list->cap = cap;
+    }
+    usings->items[usings->count++] = (CBMCSUsing){.kind = kind == 'a'   ? CBM_CS_USING_ALIAS
+                                                          : kind == 's' ? CBM_CS_USING_STATIC
+                                                                        : CBM_CS_USING_NAMESPACE,
+                                                  .local_name = alias,
+                                                  .target_qn = target,
+                                                  .is_global = true};
+}
+
+void cbm_pxc_add_cs_global_usings(const struct cbm_doclinks *usings, CBMArena *arena,
+                                  CBMLSPDef *defs, int count) {
+    const char *path = NULL;
+    const char *added = NULL; /* as in CBMLSPDef.usings */
+    for (int i = 0; usings && i < count; i++) {
+        CBMLSPDef *def = &defs[i];
+        if (def->lang != CBM_LANG_CSHARP || !def->embedded_types || !def->file_path) {
+            continue;
+        }
+        if (def->file_path != path) {
+            path = def->file_path;
+            added = NULL;
+            pxc_cs_usings_t list = {.arena = arena};
+            (void)cbm_doclinks_each_cs_global_using(usings, path, pxc_cs_using_push, &list);
+            for (int u = 0; u < list.usings.count; u++) {
+                const CBMCSUsing *item = &list.usings.items[u];
+                if (item->kind == CBM_CS_USING_STATIC) {
+                    continue; /* names no namespace */
+                }
+                bool alias = item->kind == CBM_CS_USING_ALIAS;
+                added = cbm_arena_sprintf(arena, "%s%s%s%s%s", added ? added : "", added ? "|" : "",
+                                          alias ? item->local_name : "", alias ? "=" : "",
+                                          item->target_qn);
+            }
+        }
+        if (added) {
+            def->usings =
+                def->usings ? cbm_arena_sprintf(arena, "%s|%s", def->usings, added) : added;
+        }
+    }
+}
+
+/* The argument counts that a method takes, as in CBMLSPDef.member_args. */
+static uint32_t pxc_argument_counts(const CBMLSPDef *def) {
+    if (def->lang != CBM_LANG_KOTLIN) {
+        return UINT32_MAX; /* only Kotlin files record the range */
+    }
+    int first = def->min_args < 0 ? 0 : def->min_args;
+    uint32_t least = UINT32_MAX << (first < 31 ? first : 31);
+    bool open_end = def->max_args < 0 || def->max_args >= 31;
+    return open_end ? least : least & ((UINT32_C(1) << (def->max_args + 1)) - 1);
+}
+
+void cbm_pxc_mark_kotlin_members(CBMLSPDef *defs, int count) {
+    CBMHashTable *members = cbm_ht_create_in(CBM_MEM_CLASS_EXTRACT, 64);
+    if (!members) {
+        return;
+    }
+    /* The names of the extensions first: only those matter. */
+    for (int i = 0; i < count; i++) {
+        if (defs[i].extension_of && !defs[i].receiver_type) {
+            cbm_ht_set(members, defs[i].short_name, NULL);
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        const CBMLSPDef *d = &defs[i];
+        /* A constructor is no method. A private one counts, since its visibility is not known. */
+        if (!pxc_is_jvm_lang(d->lang) || !d->receiver_type || d->extension_of ||
+            d->parameter_names || !d->label || strcmp(d->label, "Method") != 0 ||
+            !cbm_ht_has(members, d->short_name)) {
+            continue;
+        }
+        uintptr_t counts = (uintptr_t)cbm_ht_get(members, d->short_name);
+        cbm_ht_set(members, d->short_name, (void *)(counts | pxc_argument_counts(d)));
+    }
+    for (int i = 0; i < count; i++) {
+        if (defs[i].extension_of && !defs[i].receiver_type) {
+            defs[i].member_args = (uint32_t)(uintptr_t)cbm_ht_get(members, defs[i].short_name);
+        }
+    }
+    cbm_ht_free(members);
+}
+
 /* Collect a project-wide CBMLSPDef[] from all cached results. Returns a
  * malloc'd array (caller frees) of length *out_count. String fields are
  * borrowed from cache[i]->arena and from def_modules[i] (also borrowed).
@@ -1154,7 +1372,7 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
         }
         const char *namespace_name = fr->namespace_name;
         if ((!namespace_name || !namespace_name[0]) && files[fi].rel_path) {
-            namespace_name = pxc_infer_jvm_namespace(arena, files[fi].rel_path, files[fi].language);
+            namespace_name = pxc_infer_java_namespace(arena, files[fi].rel_path, files[fi].language);
         }
         /* One import map per FILE (not per def, and not per base name): the
          * cross-file base-class resolution below needs the same local-name →
@@ -1178,9 +1396,14 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
         for (int di = 0; di < fr->defs.count; di++) {
             if (pxc_build_lsp_def(arena, &fr->defs.items[di], def_modules[fi], namespace_name,
                                   files[fi].language, &defs[idx], bs.reg ? &bs : NULL) == 0) {
+                if (files[fi].language == CBM_LANG_KOTLIN &&
+                    cbm_str_ends_with(files[fi].rel_path, ".kts")) {
+                    defs[idx].is_private = true; /* no other file sees a script's */
+                }
                 idx++;
             }
         }
+        cbm_pxc_set_file_path(arena, &defs[file_start], idx - file_start, files[fi].rel_path);
         if (files[fi].language == CBM_LANG_PYTHON) {
             pxc_fold_py_field_types(arena, fr, defs, file_start, idx, &bs, def_modules[fi]);
             /* Package namespace records (re-exports), reserved in the bound
@@ -1216,6 +1439,7 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
         out_def_starts[file_count] = idx;
     }
     *out_count = idx;
+    cbm_pxc_mark_kotlin_members(defs, idx);
     return defs;
 }
 
@@ -1316,6 +1540,20 @@ static bool pxc_import_map_has_local(const char *const *keys, int count, const c
     return false;
 }
 
+static void pxc_import_map_add(const char **keys, const char **vals, int *count, const char *key,
+                               const char *val) {
+    char *key_copy = strdup(key);
+    char *val_copy = strdup(val);
+    if (!key_copy || !val_copy) {
+        free(key_copy);
+        free(val_copy);
+        return;
+    }
+    keys[*count] = key_copy;
+    vals[*count] = val_copy;
+    (*count)++;
+}
+
 /* Recover a Python import directly from extraction metadata when graph import
  * materialization produced no edge. Prefer an already materialized exact node
  * (including the shared project-prefix rule); otherwise accept only the
@@ -1378,9 +1616,14 @@ int cbm_pxc_build_import_map(const cbm_gbuf_t *gbuf, const char *project_name, c
                                        out_vals, out_count);
 }
 
-bool cbm_pxc_result_has_type_only_import(const CBMFileResult *result) {
+static bool pxc_is_kotlin_star(CBMLanguage lang, const char *local_name) {
+    return lang == CBM_LANG_KOTLIN && local_name && strcmp(local_name, "*") == 0;
+}
+
+bool cbm_pxc_needs_lsp_import_map(CBMLanguage lang, const CBMFileResult *result) {
     for (int i = 0; result && i < result->imports.count; i++) {
-        if (!cbm_import_binds_runtime_name(&result->imports.items[i]))
+        if (!cbm_import_binds_runtime_name(&result->imports.items[i]) ||
+            pxc_is_kotlin_star(lang, result->imports.items[i].local_name))
             return true;
     }
     return false;
@@ -1447,6 +1690,10 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
             continue;
         memcpy(local, start, n);
         local[n] = '\0';
+        if (include_type_only && pxc_is_kotlin_star(lang, local)) {
+            free(local); /* the metadata below has every star import */
+            continue;
+        }
         /* An annotation-only import (#1277) binds no CALLS name: it gets no value. */
         bool binds = include_type_only ||
                      cbm_imports_local_binds_runtime_name(result ? &result->imports : NULL, local);
@@ -1466,6 +1713,16 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
      * Python import. Add only locals not already represented by an edge. */
     for (int i = 0; i < metadata_count; i++) {
         const CBMImport *imp = &result->imports.items[i];
+        /* Every Kotlin star import has the local name `*`. In the LSP map each one
+         * adds the definitions of its own package, so none hides another. The
+         * lookup by name keeps the old map: an import there also lowers the
+         * confidence of every target that is not imported. */
+        if (include_type_only && pxc_is_kotlin_star(lang, imp->local_name)) {
+            if (imp->module_path) {
+                pxc_import_map_add(keys, vals, &count, imp->local_name, imp->module_path);
+            }
+            continue;
+        }
         if (!imp->local_name || !imp->local_name[0] || !imp->module_path ||
             (!include_type_only && !cbm_import_binds_runtime_name(imp)) ||
             pxc_import_map_has_local(keys, count, imp->local_name)) {
@@ -1524,6 +1781,19 @@ void cbm_pxc_ts_modes(CBMLanguage lang, const char *rel_path, bool *out_js, bool
     if (lang == CBM_LANG_TYPESCRIPT && rl >= 5 && strcmp(rel_path + rl - 5, ".d.ts") == 0) {
         *out_dts = true;
     }
+}
+
+bool cbm_pxc_is_generated_file(const char *rel) {
+    static const char *const marks[] = {
+        ".pb.go",  "zz_generated", "_generated.go", ".gen.go", "/applyconfigurations/",
+        "_pb2.py", "_pb2_grpc.py", ".pb.cc",        ".pb.h",   ".pb-c.c",
+        ".pb-c.h"};
+    for (size_t i = 0; rel && i < sizeof(marks) / sizeof(marks[0]); i++) {
+        if (strstr(rel, marks[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Returns true when this language has a cross-file LSP wired up. */
@@ -2329,9 +2599,14 @@ void cbm_pxc_dispatch_file_with_php_bindings(
             }
             used_prebuilt = true;
             break;
-        case CBM_LANG_CSHARP:
-            cbm_run_cs_lsp_cross_with_registry(&scratch, source, source_len, def_module, &overlay,
-                                               imp_vals, imp_count, result->cached_tree, &out);
+        case CBM_LANG_CSHARP: {
+            pxc_cs_usings_t list = {.arena = &scratch};
+            list.usings.open = !cbm_doclinks_each_cs_global_using(cross_registries->cs_usings, rel,
+                                                                  pxc_cs_using_push, &list);
+            cbm_run_cs_lsp_cross_with_registry(&scratch, source, source_len, rel, def_module,
+                                               &overlay, imp_vals, imp_count, &list.usings,
+                                               result->cached_tree, &out);
+        }
             used_prebuilt = true;
             break;
         case CBM_LANG_JAVA:
@@ -2469,6 +2744,37 @@ bool cbm_pxc_build_rust_manifest(const cbm_pipeline_ctx_t *ctx, CBMArena *marena
     return true;
 }
 
+/* The first `per_file` rows come from the per-file LSP and the others from the cross-file
+ * pass. Drop another target of the cross-file pass for a call that the per-file LSP
+ * resolved: with two targets, the call counts as ambiguous and loses both. */
+static void pxc_keep_per_file_answers(CBMResolvedCallArray *calls, int per_file) {
+    if (calls->count <= per_file) {
+        return;
+    }
+    CBMArena keys;
+    pxc_scratch_take(PXC_SCRATCH_KEYS, &keys);
+    CBMHashTable *resolved = cbm_ht_create((uint32_t)per_file + SKIP_ONE);
+    int kept = 0;
+    for (int i = 0; resolved && i < calls->count; i++) {
+        const CBMResolvedCall *row = &calls->items[i];
+        bool exact = row->caller_qn && row->callee_qn && row->site_end_byte > row->site_start_byte;
+        char *key = exact ? pxc_occurrence_key(&keys, row) : NULL;
+        if (i < per_file) {
+            if (key && !row->reason && row->confidence >= CBM_LSP_CONFIDENCE_FLOOR) {
+                cbm_ht_set(resolved, key, calls);
+            }
+        } else if (key && cbm_ht_get(resolved, key)) {
+            continue;
+        }
+        calls->items[kept++] = *row;
+    }
+    if (resolved) {
+        calls->count = kept;
+    }
+    cbm_ht_free(resolved);
+    pxc_scratch_give(PXC_SCRATCH_KEYS, &keys);
+}
+
 int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
                                 int file_count, CBMFileResult **cache) {
     if (!ctx) {
@@ -2565,6 +2871,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
         int surface_count = 0;
         if (cbm_lsp_surface_build_rows(ctx, ctx->project_name, cache, files, file_count, all_defs,
                                        def_starts, &surface_rows, &surface_count) == 0) {
+            ctx->rust_modules = cbm_lsp_surface_rust_modules(surface_rows, surface_count);
             cbm_pipeline_set_lsp_surfaces(ctx->pipeline, surface_rows, surface_count);
         }
     }
@@ -2580,6 +2887,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
      * strings that the later calls pass still reads, so the arena must
      * outlive this pass (run_sequential_pipeline destroys it after all
      * passes; freeing here was a pass_calls use-after-free). */
+    mori_kotlin_resolve_types(&ctx->seq_cross_arena, all_defs, def_count);
     CBMModuleDefIndex *module_def_index =
         all_defs ? cbm_pxc_build_module_def_index(all_defs, def_count) : NULL;
     CBMCrossLspRegistries cross_registries = {0};
@@ -2592,6 +2900,8 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
         cross_registries.go = cbm_go_build_cross_registry(xa, all_defs, def_count);
         cross_registries.python = cbm_py_build_cross_registry(xa, all_defs, def_count);
         cross_registries.c = cbm_c_build_cross_registry(xa, all_defs, def_count);
+        cross_registries.cs_usings = cbm_doclinks_cs_global_usings(ctx, files, file_count, cache);
+        cbm_pxc_add_cs_global_usings(cross_registries.cs_usings, xa, all_defs, def_count);
         cross_registries.cs = cbm_cs_build_cross_registry(xa, all_defs, def_count);
         cross_registries.ts = cbm_ts_build_cross_registry(xa, all_defs, def_count);
         cross_registries.java = cbm_java_build_cross_registry(xa, all_defs, def_count);
@@ -2659,6 +2969,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
          * failure mode). */
         cbm_index_mark_start(files[i].rel_path);
         bool had_error = cache[i]->has_error;
+        int per_file = cache[i]->resolved_calls.count;
         cbm_php_vendor_names_t php_bindings;
         cbm_pipeline_php_vendor_names_build(ctx->gbuf, ctx->project_name, files[i].rel_path,
                                             cache[i], &php_bindings);
@@ -2666,6 +2977,9 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
             lang, cache[i], source, source_len, files[i].rel_path, def_modules[i],
             &cross_registries, module_def_index, all_defs, def_count, imp_keys, imp_vals, imp_count,
             NULL, NULL, &php_bindings, ctx->cancelled);
+        if (cbm_pxc_is_generated_file(files[i].rel_path)) {
+            pxc_keep_per_file_answers(&cache[i]->resolved_calls, per_file);
+        }
         cbm_pipeline_php_vendor_names_free(&php_bindings);
         cbm_index_mark_done(files[i].rel_path);
         if (!had_error && cache[i]->has_error && ctx->pipeline)
@@ -2681,6 +2995,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
         }
     }
 
+    cbm_doclinks_free(cross_registries.cs_usings);
     cbm_pxc_free_module_def_index(module_def_index);
     free(all_defs);
     /* The module-QN strings are borrowed by the shared cross registries in
@@ -2718,6 +3033,7 @@ typedef struct {
 struct CBMModuleDefIndex {
     CBMHashTable *ht;           /* module_qn → pxc_module_entry_t* */
     CBMHashTable *namespace_ht; /* declared package/namespace → pxc_module_entry_t* */
+    CBMHashTable *class_ht;     /* JVM class QN → the class and its members */
     int def_count;              /* total entries in the all_defs[] array */
 };
 
@@ -2932,9 +3248,11 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
 
     CBMHashTable *ht = cbm_ht_create(64);
     CBMHashTable *namespace_ht = cbm_ht_create(64);
-    if (!ht || !namespace_ht) {
+    CBMHashTable *class_ht = cbm_ht_create(64);
+    if (!ht || !namespace_ht || !class_ht) {
         cbm_ht_free(ht);
         cbm_ht_free(namespace_ht);
+        cbm_ht_free(class_ht);
         return NULL;
     }
 
@@ -2948,6 +3266,12 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
             pxc_module_entry_get_or_create(namespace_ht,
                                            pxc_namespace_index_key(all_defs[i].namespace_name)),
             i);
+        if (pxc_is_jvm_lang(all_defs[i].lang)) {
+            const char *class_qn = cbm_label_is_type_like(all_defs[i].label)
+                                       ? all_defs[i].qualified_name
+                                       : all_defs[i].receiver_type;
+            pxc_module_entry_add_index(pxc_module_entry_get_or_create(class_ht, class_qn), i);
+        }
     }
 
     CBMModuleDefIndex *idx = (CBMModuleDefIndex *)calloc(1, sizeof(*idx));
@@ -2956,12 +3280,39 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
         cbm_ht_free(ht);
         cbm_ht_foreach(namespace_ht, pxc_module_entry_free_cb, NULL);
         cbm_ht_free(namespace_ht);
+        cbm_ht_foreach(class_ht, pxc_module_entry_free_cb, NULL);
+        cbm_ht_free(class_ht);
         return NULL;
     }
     idx->ht = ht;
     idx->namespace_ht = namespace_ht;
+    idx->class_ht = class_ht;
     idx->def_count = def_count;
     return idx;
+}
+
+size_t cbm_pxc_declaring_module(const CBMModuleDefIndex *idx, const CBMLSPDef *all_defs,
+                                const char *member_qn, const char **out_namespace) {
+    *out_namespace = NULL;
+    char *module = idx && idx->ht && all_defs && member_qn ? cbm_strdup(member_qn) : NULL;
+    char *dot = module ? strrchr(module, '.') : NULL;
+    size_t len = 0;
+    if (dot) {
+        *dot = '\0'; /* the member's own name */
+    }
+    while (dot && len == 0) {
+        const pxc_module_entry_t *entry = (const pxc_module_entry_t *)cbm_ht_get(idx->ht, module);
+        if (entry && entry->count > 0) {
+            *out_namespace = all_defs[entry->indices[0]].namespace_name;
+            len = strlen(module);
+        }
+        dot = strrchr(module, '.');
+        if (dot) {
+            *dot = '\0';
+        }
+    }
+    free(module);
+    return len;
 }
 
 void cbm_pxc_free_module_def_index(CBMModuleDefIndex *idx) {
@@ -2975,6 +3326,10 @@ void cbm_pxc_free_module_def_index(CBMModuleDefIndex *idx) {
     if (idx->namespace_ht) {
         cbm_ht_foreach(idx->namespace_ht, pxc_module_entry_free_cb, NULL);
         cbm_ht_free(idx->namespace_ht);
+    }
+    if (idx->class_ht) {
+        cbm_ht_foreach(idx->class_ht, pxc_module_entry_free_cb, NULL);
+        cbm_ht_free(idx->class_ht);
     }
     free(idx);
 }
@@ -3096,6 +3451,84 @@ static void pxc_mark_reexport_targets(const CBMModuleDefIndex *idx, bool *select
     cbm_free(CBM_MEM_CLASS_EXTRACT, queued);
 }
 
+/* The selection of cbm_pxc_filter_defs_for_file while it follows the types of its rows. */
+typedef struct {
+    const CBMModuleDefIndex *idx;
+    const CBMLSPDef *all_defs;
+    bool *selected;
+    int *work; /* selected Kotlin rows, each once */
+    int count;
+    int added;
+} pxc_type_walk_t;
+
+/* Select the class with this full name and its members. */
+static void pxc_mark_class(pxc_type_walk_t *walk, const char *name, size_t len) {
+    char qn[CBM_SZ_1K];
+    if (len == 0 || len >= sizeof(qn)) {
+        return;
+    }
+    memcpy(qn, name, len);
+    qn[len] = '\0';
+    const pxc_module_entry_t *e = (const pxc_module_entry_t *)cbm_ht_get(walk->idx->class_ht, qn);
+    for (int j = 0; e && j < e->count; j++) {
+        int di = e->indices[j];
+        if (walk->selected[di]) {
+            continue;
+        }
+        walk->selected[di] = true;
+        walk->added++;
+        if (walk->all_defs[di].lang == CBM_LANG_KOTLIN) {
+            walk->work[walk->count++] = di;
+        }
+    }
+}
+
+/* The file can use a class of a package that it does not import: the type that a selected
+ * function returns or gives to its lambda, or a selected class has as a visible property,
+ * and the parents of every class. The types of the classes found this way are not followed,
+ * or one call chain could load the whole project. */
+static int pxc_mark_type_defs(const CBMModuleDefIndex *idx, bool *selected,
+                              const CBMLSPDef *all_defs) {
+    pxc_type_walk_t walk = {.idx = idx, .all_defs = all_defs, .selected = selected};
+    walk.work = (int *)cbm_alloc(CBM_MEM_CLASS_EXTRACT, (size_t)idx->def_count * sizeof(int));
+    if (!walk.work) {
+        return 0;
+    }
+    for (int i = 0; i < idx->def_count; i++) {
+        if (selected[i] && all_defs[i].lang == CBM_LANG_KOTLIN) {
+            walk.work[walk.count++] = i;
+        }
+    }
+    int direct = walk.count;
+    for (int w = 0; w < walk.count; w++) {
+        const CBMLSPDef *def = &all_defs[walk.work[w]];
+        for (const char *base = def->embedded_types; base && *base;) {
+            size_t len = strcspn(base, "|");
+            pxc_mark_class(&walk, base, len);
+            base += len + (base[len] == '|');
+        }
+        if (w >= direct) {
+            continue;
+        }
+        const char *types[] = {def->return_types, def->lambda_receiver, def->lambda_it};
+        for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+            if (types[t]) {
+                pxc_mark_class(&walk, types[t], strlen(types[t]));
+            }
+        }
+        for (const char *entry = def->field_defs; entry && *entry;) {
+            size_t len = strcspn(entry, "|");
+            const char *type = pxc_kotlin_property_type(entry);
+            if (type) {
+                pxc_mark_class(&walk, type, len - (size_t)(type - entry));
+            }
+            entry += len + (entry[len] == '|');
+        }
+    }
+    cbm_free(CBM_MEM_CLASS_EXTRACT, walk.work);
+    return walk.added;
+}
+
 CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef *all_defs,
                                         CBMLanguage caller_lang, const char *caller_namespace,
                                         const char *own_module, const char *const *imp_qns,
@@ -3127,9 +3560,19 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
         const char *namespace_key = pxc_namespace_index_key(caller_namespace);
         pxc_module_entry_t *e = (pxc_module_entry_t *)cbm_ht_get(idx->namespace_ht, namespace_key);
         total += pxc_mark_entry_defs(selected, e, all_defs, caller_lang);
+        total += pxc_mark_type_defs(idx, selected, all_defs);
     }
     if (caller_lang == CBM_LANG_PYTHON) {
         pxc_mark_reexport_targets(idx, selected, all_defs, &total);
+    }
+    /* No other file can use a private top-level function or class. */
+    for (int i = 0; i < idx->def_count; i++) {
+        const CBMLSPDef *d = &all_defs[i];
+        if (selected[i] && d->is_private && !d->receiver_type &&
+            (!own_module || !d->def_module_qn || strcmp(d->def_module_qn, own_module) != 0)) {
+            selected[i] = false;
+            total--;
+        }
     }
 
     if (total == 0) {
@@ -3146,7 +3589,13 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
     int n = 0;
     for (int i = 0; i < idx->def_count; i++) {
         if (selected[i]) {
-            out[n++] = all_defs[i];
+            out[n] = all_defs[i];
+            /* Its own file may use a nested declaration by its bare name. */
+            if (own_module && out[n].def_module_qn &&
+                strcmp(out[n].def_module_qn, own_module) == 0) {
+                out[n].is_nested = false;
+            }
+            n++;
         }
     }
     *out_count = n;

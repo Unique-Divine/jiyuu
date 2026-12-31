@@ -145,12 +145,14 @@ def git_state(root: Path) -> Optional[dict[str, Any]]:
 def account_info(label: str, client: Any) -> dict[str, Any]:
     """Describe one account by its device identity."""
     init = getattr(client, "_init_request", None)
+    owner = getattr(client, "owner", None)
     return {
         "label": label,
         "deviceModel": getattr(init, "device_model", None),
         "systemVersion": getattr(init, "system_version", None),
         "appVersion": getattr(init, "app_version", None),
         "sessionKind": "encrypted",
+        "connection": owner.info() if owner is not None else None,
     }
 
 

@@ -42,6 +42,7 @@ typedef struct {
     char dbpath[512];
     char *project;
     cbm_mcp_server_t *srv;
+    const char *name; /* project name to ask for; NULL: from the path */
 } LangProj;
 
 typedef struct {
@@ -72,7 +73,7 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
      * otherwise drop the previous heap name on the floor. Teardown frees the
      * last one. */
     free(lp->project);
-    lp->project = cbm_project_name_from_path(lp->tmpdir);
+    lp->project = lp->name ? strdup(lp->name) : cbm_project_name_from_path(lp->tmpdir);
     if (!lp->project) {
         return NULL;
     }
@@ -95,7 +96,7 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
         return NULL;
     }
     char args[700];
-    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", lp->tmpdir);
+    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\",\"name\":\"%s\"}", lp->tmpdir, lp->project);
     char *resp = cbm_mcp_handle_tool(lp->srv, "index_repository", args);
     if (resp) {
         free(resp);
@@ -106,9 +107,11 @@ static cbm_store_t *lang_open_indexed(LangProj *lp) {
 /* Write each fixture file into a fresh temp project, index it via the MCP
  * production flow (discover -> extract -> registry -> resolve -> dump), and open
  * the resulting graph DB. Returns the store (NULL on any failure). */
-static cbm_store_t *lang_index_files(LangProj *lp, const LangFile *files, int nfiles) {
+static cbm_store_t *lang_index_files_at(LangProj *lp, const char *dir_template, const char *name,
+                                        const LangFile *files, int nfiles) {
     memset(lp, 0, sizeof(*lp));
-    snprintf(lp->tmpdir, sizeof(lp->tmpdir), "/tmp/cbm_lc_XXXXXX");
+    lp->name = name;
+    snprintf(lp->tmpdir, sizeof(lp->tmpdir), "%s", dir_template);
     if (!cbm_mkdtemp(lp->tmpdir)) {
         return NULL;
     }
@@ -137,6 +140,10 @@ static cbm_store_t *lang_index_files(LangProj *lp, const LangFile *files, int nf
     }
 
     return lang_open_indexed(lp);
+}
+
+static cbm_store_t *lang_index_files(LangProj *lp, const LangFile *files, int nfiles) {
+    return lang_index_files_at(lp, "/tmp/cbm_lc_XXXXXX", NULL, files, nfiles);
 }
 
 /* Convenience: index a single fixture file. */
@@ -1342,8 +1349,8 @@ TEST(contract_edge_semantically_related) {
 
 /* ── P6 (continued): the remaining pipeline edge types ─────────────────
  *  TESTS + DEPENDS_ON are produced in any pipeline path. The service-protocol
- *  edges (GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS) and INFRA_MAPS are emitted ONLY
- *  in the PARALLEL path (file_count > 50), and FILE_CHANGES_WITH needs real git
+ *  edges (GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS) and INFRA_MAPS are tested in the
+ *  PARALLEL path (more than 50 files), and FILE_CHANGES_WITH needs real git
  *  history — so those use a padded / git-initialised fixture. All fixtures here
  *  were empirically verified to produce their edge against the prod binary. */
 
@@ -1761,8 +1768,7 @@ TEST(contract_edge_depends_on) {
 }
 
 /* Index `meaningful` files plus enough trivial pad files to cross the
- * MIN_FILES_FOR_PARALLEL (=50) threshold, forcing the PARALLEL pipeline path
- * (the only path that emits GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS/INFRA_MAPS). */
+ * MIN_FILES_FOR_PARALLEL (=50) threshold, forcing the PARALLEL pipeline path. */
 enum { PARALLEL_PAD_FILES = 52 };
 
 static cbm_store_t *index_parallel_fixture(LangProj *lp, const LangFile *meaningful, int n_mean) {
@@ -1783,8 +1789,8 @@ static cbm_store_t *index_parallel_fixture(LangProj *lp, const LangFile *meaning
     return lang_index_files(lp, files, n);
 }
 
-/* GRAPHQL_CALLS + GRPC_CALLS + TRPC_CALLS + INFRA_MAPS — all parallel-path-only,
- * so they share one padded (>50-file) index. Each edge is triggered by an
+/* GRAPHQL_CALLS + GRPC_CALLS + TRPC_CALLS + INFRA_MAPS in the parallel path:
+ * they share one padded (>50-file) index. Each edge is triggered by an
  * independent in-repo symbol whose resolved QN carries the relevant library
  * substring; combining them in one repo doesn't couple them. */
 TEST(contract_edge_parallel_service_edges) {
@@ -1863,6 +1869,315 @@ TEST(contract_edge_parallel_service_edges) {
     ASSERT_TRUE(trpc >= 1);
     ASSERT_TRUE(infra >= 1);
     ASSERT_EQ(invalid_props, 0);
+    PASS();
+}
+
+/* Index the fixture padded to `total` files at `dir_template` as project `name`
+ * (NULL: named after the path), and give the one text that `sql` selects. */
+static bool padded_index_text(const char *dir_template, const char *name, const LangFile *fixture,
+                              int count, int total, const char *sql, char *out, size_t out_sz) {
+    enum { MOST = 60 };
+    static char pad_name[MOST][40];
+    static char pad_body[MOST][64];
+    LangFile files[MOST] = {0};
+    for (int i = 0; i < total; i++) {
+        if (i < count) {
+            files[i] = fixture[i];
+            continue;
+        }
+        snprintf(pad_name[i], sizeof(pad_name[i]), "pad/pad_%02d.py", i);
+        snprintf(pad_body[i], sizeof(pad_body[i]), "def pad_%02d():\n    return %d\n", i, i);
+        files[i] = (LangFile){pad_name[i], pad_body[i]};
+    }
+    LangProj lp;
+    cbm_store_t *store = lang_index_files_at(&lp, dir_template, name, files, total);
+    sqlite3_stmt *stmt = NULL;
+    bool ok = store &&
+              sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
+              sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0) != NULL;
+    snprintf(out, out_sz, "%s", ok ? (const char *)sqlite3_column_text(stmt, 0) : "");
+    sqlite3_finalize(stmt);
+    lang_cleanup(&lp, store);
+    return ok;
+}
+
+/* The call edges outside the pad files, in a project whose own name holds
+ * "ServiceClient". */
+static bool service_name_call_edges(int total, char *out, size_t out_sz) {
+    static const LangFile fixture[] = {
+        /* Only the project name holds the word. */
+        {"app/two.py", "def helper(x):\n    return x\n"},
+        {"app/one.py", "from app.two import helper\n\n\ndef run(x):\n    return helper(x)\n"},
+        /* A Go package folder does, directly before the function. */
+        {"go.mod", "module example.com/shop\n\ngo 1.21\n"},
+        {"PayServiceClient/pay.go",
+         "package PayServiceClient\n\nfunc Charge(n int) int { return n }\n"},
+        {"cmd/buy.go", "package cmd\n\nimport \"example.com/shop/PayServiceClient\"\n\n"
+                       "func Buy() int { return PayServiceClient.Charge(2) }\n"},
+        /* A class of the file does, but it is no generated client. */
+        {"api/factory.py", "class CartServiceClientFactory:\n    def make(self, x):\n"
+                           "        return x\n\n\n"
+                           "def build(x):\n    return CartServiceClientFactory().make(x)\n"}};
+    return padded_index_text("/tmp/CartServiceClient_XXXXXX", NULL, fixture,
+                             sizeof(fixture) / sizeof(fixture[0]), total,
+                             "SELECT group_concat(line, ' ') FROM (SELECT DISTINCT e.type || "
+                             "':' || s.name || '>' || t.name AS line FROM edges e "
+                             "JOIN nodes s ON s.id = e.source_id "
+                             "JOIN nodes t ON t.id = e.target_id "
+                             "WHERE e.type LIKE '%CALLS' ORDER BY line);",
+                             out, out_sz);
+}
+
+/* jiyuu#2026: from 50 files on, a call lost its edge when the callee's
+ * qualified name held "ServiceClient" anywhere, the project and the folders
+ * included. The size of a project must not change these edges. */
+TEST(contract_calls_keep_edges_in_service_named_project) {
+    char few[1024];
+    char many[1024];
+    ASSERT_TRUE(service_name_call_edges(49, few, sizeof(few)));
+    ASSERT_TRUE(service_name_call_edges(60, many, sizeof(many)));
+    ASSERT_NOT_NULL(strstr(few, "CALLS:run>helper"));
+    ASSERT_NOT_NULL(strstr(few, "CALLS:Buy>Charge"));
+    ASSERT_NOT_NULL(strstr(few, "CALLS:build>make"));
+    ASSERT_STR_EQ(many, few);
+    PASS();
+}
+
+#define GO_CART_CLIENT(pkg)                                             \
+    "package " pkg "\n\ntype CartServiceClient interface {\n"           \
+    "\tGetCart(id int) int\n}\n\ntype cartServiceClient struct{}\n\n"   \
+    "func (c *cartServiceClient) GetCart(id int) int { return id }\n\n" \
+    "func NewCartServiceClient() CartServiceClient { return &cartServiceClient{} }\n"
+#define GO_CART_CALL(pkg, dir, caller)                                           \
+    "package cmd\n\nimport " pkg " \"example.com/shop/" dir "\"\n\nfunc " caller \
+    "() int {\n\tclient := " pkg ".NewCartServiceClient()\n\treturn client.GetCart(2)\n}\n"
+#define GO_CART_STRUCT(pkg)                                  \
+    "package " pkg "\n\ntype CartServiceClient struct{}\n\n" \
+    "func (c *CartServiceClient) GetCart(id int) int { return id }\n"
+#define GO_CART_STRUCT_CALL(pkg)                                             \
+    "package cmd\n\nimport " pkg " \"example.com/shop/" pkg "\"\n\nfunc Buy" \
+    "(client *" pkg ".CartServiceClient) int { return client.GetCart(2) }\n"
+#define CART_PROTO(pkg)                                                     \
+    "syntax = \"proto3\";\npackage " pkg ";\nmessage Q { int32 id = 1; }\n" \
+    "service CartService {\n  rpc GetCart (Q) returns (Q);\n}\n"
+#define GO_MOD \
+    { "go.mod", "module example.com/shop\n\ngo 1.21\n" }
+
+/* Mori resolves calls in another way with more than 50 files. False when the answer
+ * depends on that. */
+static bool same_in_a_small_project(const char *name, const LangFile *files, int count,
+                                    const char *sql, char *out, size_t out_sz) {
+    char small[1024];
+    bool ok = padded_index_text("/tmp/cbm_svc_XXXXXX", name, files, count, 60, sql, out, out_sz) &&
+              padded_index_text("/tmp/cbm_svc_XXXXXX", name, files, count, count, sql, small,
+                                sizeof(small));
+    if (strcmp(out, small) != 0) {
+        fprintf(stderr, "  60 files: %s\n  %d files: %s\n", out, count, small);
+        return false;
+    }
+    return ok;
+}
+
+/* Each call of a gRPC method with the .proto file that its route leads to, or
+ * with "-" when no file does. */
+static bool grpc_links(const char *name, const LangFile *files, int count, char *out,
+                       size_t out_sz) {
+    const char *sql =
+        "SELECT group_concat(line, ' ') FROM (SELECT s.name || '>' || coalesce((SELECT "
+        "group_concat(h.file_path, '+') FROM edges x JOIN nodes h ON h.id = x.source_id "
+        "WHERE x.target_id = e.target_id AND x.type = 'HANDLES'), '-') AS line FROM edges e "
+        "JOIN nodes s ON s.id = e.source_id WHERE e.type = 'GRPC_CALLS' "
+        "AND s.name LIKE 'Buy%' ORDER BY line);";
+    return same_in_a_small_project(name, files, count, sql, out, out_sz);
+}
+
+/* jiyuu#2031: the route of a call through a generated client held the project
+ * and the folders, so it never was the route of the .proto file. */
+TEST(contract_grpc_client_meets_proto_route) {
+    char got[1024];
+    const LangFile go[] = {GO_MOD,
+                           {"pb/cart.pb.go", GO_CART_CLIENT("pb")},
+                           {"cmd/buy.go", GO_CART_CALL("pb", "pb", "Buy")},
+                           {"proto/cart.proto", CART_PROTO("shop")}};
+    ASSERT_TRUE(grpc_links(NULL, go, 4, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>proto/cart.proto");
+
+    /* A class written by hand and a message are no generated clients. */
+    const LangFile by_hand[] = {go[0], {"pb/cart.go", GO_CART_CLIENT("pb")}, go[2], go[3]};
+    ASSERT_TRUE(grpc_links(NULL, by_hand, 4, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+    const LangFile message[] = {go[0],
+                                {"pb/cart.pb.go", GO_CART_STRUCT("pb")},
+                                {"cmd/buy.go", GO_CART_STRUCT_CALL("pb")},
+                                go[3]};
+    ASSERT_TRUE(grpc_links(NULL, message, 4, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+    const LangFile beside_generated[] = {go[0],
+                                         go[1],
+                                         {"wrap/cart.go", GO_CART_STRUCT("wrap")},
+                                         {"cmd/buy.go", GO_CART_STRUCT_CALL("wrap")},
+                                         go[3]};
+    ASSERT_TRUE(grpc_links(NULL, beside_generated, 5, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+    PASS();
+}
+
+/* Which type and trait an impl names, when others have the same names. */
+TEST(contract_rust_impl_names_the_right_type) {
+#define CARD_IMPL(type) "impl Show for " type " {\n    fn show(&self) {}\n}\n"
+    const LangFile files[] = {
+        {"app/Cargo.toml", "[package]\nname = \"app\"\n\n[dependencies]\nkit = \"1\"\n"},
+        {"app/src/lib.rs", "pub use b::Card;\n"},
+        {"app/src/a.rs", "pub struct Card;\npub trait Show {}\n"},
+        {"app/src/b.rs", "pub struct Card;\n"},
+        {"app/src/c.rs", "pub struct Card;\n"},
+        {"app/src/show.rs", "pub trait Show {\n    fn show(&self);\n}\n"},
+        {"app/src/tag.rs", "pub struct Tag;\nuse crate::show::Show;\n" CARD_IMPL("Tag")},
+        {"app/src/by_use.rs", "use crate::b::Card;\nuse crate::show::Show;\n" CARD_IMPL("Card")},
+        {"app/src/by_path.rs", "use crate::show::Show;\n" CARD_IMPL("crate::c::Card")},
+        {"app/src/outside.rs", "use other::Card;\nuse crate::a::Show;\n" CARD_IMPL("Card")},
+        {"kit/Cargo.toml", "[package]\nname = \"my-kit\"\n\n[lib]\nname = \"kit\"\n"},
+        {"kit/src/lib.rs", "pub struct Card;\npub trait Show {}\n"},
+        {"app/src/by_crate.rs", "use kit::Card;\nuse crate::a::Show;\n" CARD_IMPL("Card")},
+        {"app/src/inline.rs",
+         "use crate::b::Card;\nmod inner {\n    use crate::a::{Card, Show};\n" CARD_IMPL(
+             "Card") "}\n"}};
+#undef CARD_IMPL
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, sizeof(files) / sizeof(files[0]),
+        "SELECT group_concat(line, ' ') FROM (SELECT s.file_path || ':' || s.name || '>' || "
+        "t.file_path AS line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON "
+        "t.id = e.target_id WHERE e.type = 'IMPLEMENTS' ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "app/src/a.rs:Card>app/src/a.rs app/src/b.rs:Card>app/src/show.rs "
+                       "app/src/c.rs:Card>app/src/show.rs "
+                       "app/src/tag.rs:Tag>app/src/show.rs kit/src/lib.rs:Card>app/src/a.rs");
+    PASS();
+}
+
+/* jiyuu#2031, second point: these edges depended on the number of files. */
+TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
+    const LangFile files[] = {
+        GO_MOD,
+        {"pb/cart.pb.go", GO_CART_CLIENT("pb")},
+        {"cmd/buy.go", GO_CART_CALL("pb", "pb", "Buy")},
+        /* `Get` is also a verb of route registrations: an ordinary call. */
+        {"pb/stock.pb.go",
+         "package pb\n\ntype StockServiceClient interface {\n\tGet(id int) int\n}\n"},
+        {"cmd/look.go", "package cmd\n\nimport pb \"example.com/shop/pb\"\n\n"
+                        "func Look(client pb.StockServiceClient) int { return client.Get(2) }\n"},
+        /* A generated server handler calls the server, not the client. */
+        {"pb/ship_grpc.pb.go",
+         "package pb\n\ntype ShipServiceClient interface {\n\tShip(id int) int\n}\n\n"
+         "type ShipServiceServer interface {\n\tShip(id int) int\n"
+         "\tmustEmbedUnimplementedShipServiceServer()\n}\n\n"
+         "type UnimplementedShipServiceServer struct{}\n\n"
+         "func (UnimplementedShipServiceServer) Ship(id int) int { return 0 }\n"
+         "func (UnimplementedShipServiceServer) mustEmbedUnimplementedShipServiceServer() {}\n\n"
+         "func shipHandler(srv interface{}) int { return srv.(ShipServiceServer).Ship(1) }\n"},
+        {"client.ts",
+         "export function createTRPCProxyClient(opts: any): any {\n  return { invoke: () => opts "
+         "};\n"
+         "}\n\nexport function load(id: string) {\n  return createTRPCProxyClient({ id });\n}\n"}};
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, 7,
+        "SELECT group_concat(line, ' ') FROM (SELECT e.type || ':' || s.name || '>' || "
+        "replace(t.qualified_name, e.project || '.', '') AS "
+        "line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+        "WHERE s.name IN ('Buy', 'Look', 'load', 'shipHandler') AND e.type LIKE '%CALLS' ORDER BY "
+        "line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "CALLS:Buy>pb.NewCartServiceClient CALLS:Look>pb.StockServiceClient.Get "
+                       "CALLS:shipHandler>pb.UnimplementedShipServiceServer.Ship "
+                       "GRPC_CALLS:Buy>__grpc__CartService/GetCart "
+                       "TRPC_CALLS:load>__trpc__createTRPCProxyClient");
+    PASS();
+}
+
+/* The generated client has every method of the server interface, but a server
+ * handler calls the server: the only real one in the file, or the interface. */
+TEST(contract_grpc_server_handler_never_calls_the_client) {
+#define SERVICE(low, up)                                                              \
+    "package pb\n\ntype " up "ServiceClient interface {\n\t" up "(id int) int\n}\n\n" \
+    "type " low "ServiceClient struct{}\n\n"                                          \
+    "func (c *" low "ServiceClient) " up "(id int) int { return 0 }\n\n"              \
+    "type " up "ServiceServer interface {\n\t" up "(id int) int\n}\n\n"               \
+    "func " low "Handler(srv interface{}) int { return srv.(" up "ServiceServer)." up "(1) }\n"
+    const LangFile files[] = {
+        GO_MOD,
+        {"pb/ship.pb.go", SERVICE("ship", "Ship")},
+        {"pb/bill.pb.go",
+         SERVICE("bill", "Bill") "\ntype Desk struct{}\n\n"
+                                 "func (d *Desk) Bill(id int) int { return id }\n"},
+        {"pb/pack.pb.go",
+         SERVICE("pack", "Pack") "\ntype UnimplementedPackServiceServer struct{}\n\n"
+                                 "func (UnimplementedPackServiceServer) Pack(id int) int { "
+                                 "return 0 }\n"}};
+#undef SERVICE
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, 4,
+        "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT e.type || ':' || s.name || "
+        "'>' || replace(t.qualified_name, e.project || '.', '') AS line FROM edges e JOIN nodes "
+        "s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id WHERE s.name LIKE "
+        "'%Handler' AND e.type LIKE '%CALLS' ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "CALLS:billHandler>pb.Desk.Bill "
+                       "CALLS:packHandler>pb.PackServiceServer.Pack "
+                       "CALLS:shipHandler>pb.ShipServiceServer.Ship");
+    PASS();
+}
+
+/* A small project keeps the calls of a generated file to the types of other files. */
+TEST(contract_small_project_types_calls_of_generated_files) {
+    const LangFile files[] = {
+        GO_MOD,
+        {"types/evidence.pb.go", "package types\n\ntype Evidence struct{ N int }\n\n"
+                                 "func (m *Evidence) Size() int { return m.N }\n\n"
+                                 "type EvidenceList struct{ N int }\n\n"
+                                 "func (m *EvidenceList) Size() int { return m.N }\n"},
+        {"types/vote.pb.go", "package types\n\ntype Vote struct{ N int }\n\n"
+                             "func (m *Vote) Size() int { return m.N }\n"},
+        {"types/block.pb.go",
+         "package types\n\ntype Block struct {\n\tEvidence EvidenceList\n\tVoteB *Vote\n}\n\n"
+         "func (m *Block) Measure() int { return m.Evidence.Size() + m.VoteB.Size() }\n"}};
+    char got[1024];
+    ASSERT_TRUE(padded_index_text(
+        "/tmp/cbm_svc_XXXXXX", NULL, files, 4, 4,
+        "SELECT group_concat(name, ' ') FROM (SELECT replace(t.qualified_name, e.project || '.', "
+        "'') AS name FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = "
+        "e.target_id WHERE s.name = 'Measure' AND e.type = 'CALLS' ORDER BY name);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "types.EvidenceList.Size types.Vote.Size");
+    PASS();
+}
+
+/* A .proto route has no package. A call must not reach the service of another
+ * package that has the same name. */
+TEST(contract_grpc_same_named_services_stay_apart) {
+    char got[1024];
+    const LangFile protos[] = {GO_MOD,
+                               {"a/av/cart.pb.go", GO_CART_CLIENT("av")},
+                               {"cmd/buy.go", GO_CART_CALL("av", "a/av", "Buy")},
+                               {"proto/a/cart.proto", CART_PROTO("a.v1")},
+                               {"proto/b/cart.proto", CART_PROTO("b.v1")}};
+    ASSERT_TRUE(grpc_links(NULL, protos, 5, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Buy>-");
+
+    const LangFile clients[] = {GO_MOD,
+                                {"a/av/cart.pb.go", GO_CART_CLIENT("av")},
+                                {"b/bv/cart.pb.go", GO_CART_CLIENT("bv")},
+                                {"cmd/buy_a.go", GO_CART_CALL("av", "a/av", "BuyA")},
+                                {"cmd/buy_b.go", GO_CART_CALL("bv", "b/bv", "BuyB")},
+                                {"proto/a/cart.proto", CART_PROTO("a.v1")}};
+    ASSERT_TRUE(grpc_links(NULL, clients, 6, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "BuyA>- BuyB>-");
+
+    /* The service name is read from the full name without a leading New. */
+    ASSERT_TRUE(grpc_links("Newcbm_grpc", clients, 6, got, sizeof(got)));
+    ASSERT_STR_EQ(got, "BuyA>- BuyB>-");
     PASS();
 }
 
@@ -1984,5 +2299,12 @@ SUITE(lang_contract) {
     RUN_TEST(contract_edge_commonjs_require_call_resolves_issue871);
     RUN_TEST(contract_edge_depends_on);
     RUN_TEST(contract_edge_parallel_service_edges);
+    RUN_TEST(contract_calls_keep_edges_in_service_named_project);
+    RUN_TEST(contract_grpc_client_meets_proto_route);
+    RUN_TEST(contract_grpc_same_named_services_stay_apart);
+    RUN_TEST(contract_rust_impl_names_the_right_type);
+    RUN_TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files);
+    RUN_TEST(contract_grpc_server_handler_never_calls_the_client);
+    RUN_TEST(contract_small_project_types_calls_of_generated_files);
     RUN_TEST(contract_edge_file_changes_with);
 }

@@ -7,8 +7,9 @@ import asyncio
 import os
 from pathlib import Path
 
-from telethon import TelegramClient, errors, functions
+from telethon import TelegramClient, errors
 from telethon.crypto.authkey import AuthKey
+from telethon.network import MTProtoSender
 from telethon.tl.types import User
 
 
@@ -24,13 +25,9 @@ async def connect(self):
         self.session.auth_key = AuthKey(os.urandom(256))
 
 
-async def request(self, request, *args, **kwargs):
-    if isinstance(request, functions.updates.GetStateRequest):
-        if Path("/tmp/revoked").exists():
-            raise errors.AuthKeyUnregisteredError(request)
-        if Path("/tmp/flood").exists():
-            seconds = int(Path("/tmp/flood").read_text())
-            raise errors.FloodWaitError(request, capture=seconds)
+async def send(self, request, *args, **kwargs):
+    if Path("/tmp/revoked").exists():
+        raise errors.AuthKeyUnregisteredError(request)
 
 
 async def authorized(self):
@@ -38,6 +35,10 @@ async def authorized(self):
 
 
 async def get_me(self):
+    flood = Path("/tmp/flood")
+    if flood.exists():
+        note("floods")
+        raise errors.FloodWaitError(None, capture=int(flood.read_text()))
     slow = Path("/tmp/slow")
     if slow.exists():
         note("calls")
@@ -61,6 +62,8 @@ for name, fake in {
     "disconnect": nothing,
     "get_dialogs": get_dialogs,
     "is_connected": lambda self: True,
-    "__call__": request,
+    "catch_up": nothing,
 }.items():
     setattr(TelegramClient, name, fake)
+MTProtoSender.send = send
+setattr(MTProtoSender, "disconnected", property(lambda self: asyncio.Event().wait()))

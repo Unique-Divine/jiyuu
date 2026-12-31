@@ -42,7 +42,6 @@
 #include "cs_lsp.h"
 #include "lsp_name_rows.h"
 #include "lsp_work.h"
-#include "lsp_node_iter.h"
 #include "../helpers.h"
 #include "../native_tree_ffi.h"
 #include <ctype.h>
@@ -76,34 +75,6 @@ static bool cs_node_is(TSNode n, const char *kind) {
     if (ts_node_is_null(n))
         return false;
     return strcmp(ts_node_type(n), kind) == 0;
-}
-
-static TSNode cs_child_named_kind(TSNode parent, const char *kind) {
-    if (ts_node_is_null(parent))
-        return parent;
-    uint32_t nc = ts_node_child_count(parent);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(parent, i);
-        if (!ts_node_is_null(c) && strcmp(ts_node_type(c), kind) == 0)
-            return c;
-    }
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    return null_node;
-}
-
-static TSNode cs_first_named_child(TSNode parent) {
-    if (ts_node_is_null(parent))
-        return parent;
-    uint32_t nc = ts_node_child_count(parent);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(parent, i);
-        if (!ts_node_is_null(c) && ts_node_is_named(c))
-            return c;
-    }
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    return null_node;
 }
 
 /* Last segment after '.'. */
@@ -262,12 +233,6 @@ const char *cs_namespace_qn(CSLSPContext *ctx) {
 
 /* ── type-name resolution ───────────────────────────────────────── */
 
-static const CBMRegisteredType *cs_lookup_type_qn(CSLSPContext *ctx, const char *qn) {
-    if (!ctx->registry || !qn)
-        return NULL;
-    return cbm_registry_lookup_type(ctx->registry, qn);
-}
-
 typedef struct {
     CBMArena *arena;
     const CBMTypeRegistry *registry;
@@ -276,6 +241,7 @@ typedef struct {
     int namespace_count;
     const char *enclosing_class;
     const char *module;
+    const char *file_path;
     const char *const *type_param_names;
     const CBMType *const *type_param_args;
     int type_param_count;
@@ -288,6 +254,9 @@ typedef struct {
     const char *namespace_qn;
     const char *const *parents;
     int index;
+    uint8_t type_param_count;
+    bool is_partial;
+    const char *file_path;
 } CBMCSTypeCandidate;
 
 typedef bool (*CBMCSTypeVisitor)(void *data, CBMCSTypeCandidate row);
@@ -296,15 +265,17 @@ _Static_assert(sizeof(CBMCSUsingKind) == sizeof(int), "C# using kind must match 
 
 CBMCSNameView cbm_cs_name_view(const CSLSPContext *ctx);
 CBMCSTypeCandidate cbm_cs_type_candidate(const CBMRegisteredType *row, int index);
+uint8_t cbm_cs_type_param_count(const CBMRegisteredType *row);
 void cbm_cs_visit_short_types(const CBMTypeRegistry *reg, const char *short_name,
                               CBMCSTypeVisitor visit, void *data);
 extern const char *cbm_cs_resolve_type_name(CSLSPContext *ctx, const char *name);
 
 CBMCSNameView cbm_cs_name_view(const CSLSPContext *ctx) {
     return (CBMCSNameView){
-        ctx->arena, ctx->registry, ctx->usings, ctx->using_count, ctx->namespace_count,
-        ctx->enclosing_class_qn, ctx->module_qn, ctx->type_param_names, ctx->type_param_args,
-        ctx->type_param_count, ctx->qualifier_depth,
+        ctx->arena,           ctx->registry,         ctx->usings,
+        ctx->using_count,     ctx->namespace_count,  ctx->enclosing_class_qn,
+        ctx->module_qn,       ctx->file_path,        ctx->type_param_names,
+        ctx->type_param_args, ctx->type_param_count, ctx->qualifier_depth,
     };
 }
 
@@ -320,10 +291,47 @@ void cbm_cs_visit_short_types(const CBMTypeRegistry *reg, const char *short_name
     }
 }
 
+uint8_t cbm_cs_type_param_count(const CBMRegisteredType *row) {
+    return row->type_param_count;
+}
+
 CBMCSTypeCandidate cbm_cs_type_candidate(const CBMRegisteredType *row, int index) {
     return (CBMCSTypeCandidate){
-        row->qualified_name, row->short_name, row->namespace_qn, row->embedded_types, index,
+        row->qualified_name,   row->short_name, row->namespace_qn, row->embedded_types, index,
+        row->type_param_count, row->is_partial, row->file_path,
     };
+}
+
+bool cbm_cs_is_guessed_type(const CSLSPContext *ctx, const char *qualified);
+void cbm_cs_note_guessed_type(CSLSPContext *ctx, const char *qualified);
+
+bool cbm_cs_is_guessed_type(const CSLSPContext *ctx, const char *qualified) {
+    for (int i = 0; qualified && i < ctx->guessed_count; i++) {
+        if (strcmp(ctx->guessed_types[i], qualified) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void cbm_cs_note_guessed_type(CSLSPContext *ctx, const char *qualified) {
+    /* A using that could not be read may well lead to the type. */
+    if (ctx->usings_open || cbm_cs_is_guessed_type(ctx, qualified)) {
+        return;
+    }
+    if (ctx->guessed_count == ctx->guessed_cap) {
+        int cap = ctx->guessed_cap ? ctx->guessed_cap * 2 : CS_USING_INITIAL_CAP;
+        const char **grown = cbm_arena_alloc(ctx->arena, (size_t)cap * sizeof(*grown));
+        if (!grown) {
+            return;
+        }
+        if (ctx->guessed_count > 0) {
+            memcpy(grown, ctx->guessed_types, (size_t)ctx->guessed_count * sizeof(*grown));
+        }
+        ctx->guessed_types = grown;
+        ctx->guessed_cap = cap;
+    }
+    ctx->guessed_types[ctx->guessed_count++] = qualified;
 }
 
 const char *cs_resolve_type_name(CSLSPContext *ctx, const char *name) {
@@ -484,12 +492,11 @@ static void cs_retarget_callable_carrier(CSLSPContext *ctx, TSNode site, const c
     }
 }
 
-typedef bool (*CBMCSFreeFunctionVisitor)(void *data, const char *qn, const char *short_name,
-                                         const char *receiver);
+typedef bool (*CBMCSFreeFunctionVisitor)(void *data, const char *qn);
 
 const char *cbm_cs_method_receiver(const CBMRegisteredFunc *method);
-void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, CBMCSFreeFunctionVisitor visit,
-                                 void *data);
+void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, const char *name,
+                                 CBMCSFreeFunctionVisitor visit, void *data);
 void cbm_cs_emit_call_site(CSLSPContext *ctx, const TSNode *node, const char *callee,
                            const char *strategy, float confidence, const char *reason,
                            bool reference);
@@ -500,14 +507,16 @@ const char *cbm_cs_method_receiver(const CBMRegisteredFunc *method) {
     return method->receiver_type;
 }
 
-void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, CBMCSFreeFunctionVisitor visit,
-                                 void *data) {
+void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, const char *name,
+                                 CBMCSFreeFunctionVisitor visit, void *data) {
     CBMFreeFuncIter it;
     cbm_registry_all_funcs_chain(reg, &it);
     int i;
     while ((i = cbm_free_func_iter_next(&it)) >= 0) {
         const CBMRegisteredFunc *row = &it.reg->funcs[i];
-        if (!visit(data, row->qualified_name, row->short_name, row->receiver_type))
+        if (row->receiver_type || !row->short_name || strcmp(row->short_name, name) != 0)
+            continue;
+        if (!visit(data, row->qualified_name))
             break;
     }
 }
@@ -739,8 +748,6 @@ static const char **cs_qn_snapshot(CBMArena *arena, const CBMTypeRegistry *reg, 
     return qns;
 }
 
-/* Walk the tree, finding method_declaration / property_declaration nodes
- * and recording (parent_class_qn + "." + method_name → return type). */
 /* ── parse return type from CBMDefinition.return_type ──────────── */
 
 typedef struct {
@@ -757,6 +764,10 @@ typedef struct {
     int param_count;
     bool csharp;
     bool is_interface;
+    uint8_t type_param_count;
+    bool is_partial;
+    const char *usings;
+    const char *file_path;
 } CBMCSDefinition;
 
 typedef struct {
@@ -765,6 +776,9 @@ typedef struct {
     const char *namespace_qn;
     const char **parents;
     bool is_interface;
+    uint8_t type_param_count;
+    bool is_partial;
+    const char *file_path;
 } CBMCSTypeSeed;
 
 typedef struct {
@@ -785,8 +799,8 @@ void cbm_cs_seal_registry(CBMTypeRegistry *registry);
 CBMRegisteredFunc *cbm_cs_first_local_function(CBMCSLocalFunctions *functions, const char *qn);
 void cbm_cs_set_signature(CBMRegisteredFunc *row, const CBMType *signature);
 const CBMType *cbm_cs_cross_signature(CBMArena *arena, const CBMTypeRegistry *registry,
-                                      const char *module, const char *returns,
-                                      const char *const *params, int count);
+                                      const char *module, const char *file_path,
+                                      const char *returns, const char *const *params, int count);
 extern const CBMType *cbm_cs_make_definition_signature(CSLSPContext *ctx, const char *returns,
                                                       const char *const *params, int count);
 extern void cbm_cs_seed_local_definitions(CBMArena *arena, CBMTypeRegistry *registry,
@@ -810,27 +824,43 @@ CBMCSDefinition cbm_cs_local_def(const CBMFileResult *file, int index) {
         .receiver = def->parent_class, .bases = def->base_classes,
         .returns = def->return_type, .params = def->signature_param_types,
         .param_count = def->signature_param_count, .csharp = true,
+        .type_param_count = def->type_param_count, .is_partial = def->is_partial,
     };
 }
 
 CBMCSDefinition cbm_cs_cross_def(const CBMLSPDef *defs, int index) {
     const CBMLSPDef *def = &defs[index];
     return (CBMCSDefinition){
-        .qualified = def->qualified_name, .short_name = def->short_name, .label = def->label,
-        .module = def->def_module_qn, .namespace_qn = def->namespace_name,
-        .receiver = def->receiver_type, .embedded = def->embedded_types,
-        .returns = def->return_types, .params = def->signature_param_types,
-        .param_count = def->signature_param_count, .csharp = def->lang == CBM_LANG_CSHARP,
+        .qualified = def->qualified_name,
+        .short_name = def->short_name,
+        .label = def->label,
+        .module = def->def_module_qn,
+        .namespace_qn = def->namespace_name,
+        .receiver = def->receiver_type,
+        .embedded = def->embedded_types,
+        .returns = def->return_types,
+        .params = def->signature_param_types,
+        .param_count = def->signature_param_count,
+        .csharp = def->lang == CBM_LANG_CSHARP,
         .is_interface = def->is_interface,
+        .type_param_count = def->type_param_count,
+        .is_partial = def->is_partial,
+        .usings = def->usings,
+        .file_path = def->file_path,
     };
 }
 
 void cbm_cs_add_type_row(CBMTypeRegistry *registry, const CBMCSTypeSeed *seed) {
     CBM_MSAN_WRITTEN(seed, sizeof(*seed));
     CBMRegisteredType row = {
-        .qualified_name = seed->qualified, .short_name = seed->short_name,
-        .namespace_qn = seed->namespace_qn, .embedded_types = seed->parents,
+        .qualified_name = seed->qualified,
+        .short_name = seed->short_name,
+        .namespace_qn = seed->namespace_qn,
+        .embedded_types = seed->parents,
         .is_interface = seed->is_interface,
+        .type_param_count = seed->type_param_count,
+        .is_partial = seed->is_partial,
+        .file_path = seed->file_path,
     };
     cbm_registry_add_type(registry, row);
 }
@@ -896,10 +926,37 @@ void cbm_cs_refine_ast_return_types(CSLSPContext *ctx, CBMTypeRegistry *reg, TSN
     cbm_arena_destroy(&scratch);
 }
 
+/* A context without a file, to look up the names in a stored definition. */
+CSLSPContext *cbm_cs_definition_context(CBMArena *arena, const CBMTypeRegistry *registry,
+                                        const char *module, const char *file_path,
+                                        const char *namespace_qn);
+CSLSPContext *cbm_cs_definition_context(CBMArena *arena, const CBMTypeRegistry *registry,
+                                        const char *module, const char *file_path,
+                                        const char *namespace_qn) {
+    CSLSPContext *ctx = cbm_arena_alloc(arena, sizeof(*ctx));
+    if (ctx) {
+        cs_lsp_init(ctx, arena, "", 0, registry, module, NULL);
+        ctx->file_path = file_path;
+        cs_namespace_push(ctx, namespace_qn);
+    }
+    return ctx;
+}
+
+int cbm_cs_type_row_count(const CBMTypeRegistry *registry);
+int cbm_cs_type_row_count(const CBMTypeRegistry *registry) {
+    return registry->type_count;
+}
+
+void cbm_cs_set_parents(CBMTypeRegistry *registry, int index, const char **parents);
+void cbm_cs_set_parents(CBMTypeRegistry *registry, int index, const char **parents) {
+    registry->types[index].embedded_types = parents;
+}
+
 const CBMType *cbm_cs_cross_signature(CBMArena *arena, const CBMTypeRegistry *registry,
-                                      const char *module, const char *returns,
-                                      const char *const *params, int count) {
-    CSLSPContext parser = {.arena = arena, .registry = registry, .module_qn = module};
+                                      const char *module, const char *file_path,
+                                      const char *returns, const char *const *params, int count) {
+    CSLSPContext parser = {
+        .arena = arena, .registry = registry, .module_qn = module, .file_path = file_path};
     return cbm_cs_make_definition_signature(&parser, returns, params, count);
 }
 
@@ -966,8 +1023,9 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 /* ── cross-file entry ───────────────────────────────────────────── */
 
 void cbm_run_cs_lsp_cross_with_registry(CBMArena *arena, const char *source, int source_len,
-                                        const char *module_qn, CBMTypeRegistry *reg,
-                                        const char **using_targets, int using_count,
+                                        const char *file_path, const char *module_qn,
+                                        CBMTypeRegistry *reg, const char **using_targets,
+                                        int using_count, const CBMCSGlobalUsings *global_usings,
                                         TSTree *cached_tree, CBMResolvedCallArray *out) {
     if (!source || !arena || !out || !reg)
         return;
@@ -991,10 +1049,17 @@ void cbm_run_cs_lsp_cross_with_registry(CBMArena *arena, const char *source, int
 
     CSLSPContext ctx;
     cs_lsp_init(&ctx, arena, source, source_len, reg, module_qn, out);
+    ctx.file_path = file_path;
     for (int i = 0; i < using_count; i++) {
         if (using_targets[i]) {
             cs_lsp_add_using(&ctx, CBM_CS_USING_NAMESPACE, "", using_targets[i], false);
         }
+    }
+    ctx.usings_open = global_usings && global_usings->open;
+    for (int i = 0; global_usings && i < global_usings->count; i++) {
+        const CBMCSUsing *u = &global_usings->items[i];
+        cs_lsp_add_using(&ctx, u->kind, u->local_name, cbm_cs_normalize_name(arena, u->target_qn),
+                         true);
     }
     cs_lsp_process_file(&ctx, root);
 

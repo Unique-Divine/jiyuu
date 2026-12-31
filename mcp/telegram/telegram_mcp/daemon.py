@@ -31,7 +31,7 @@ from .migrate import inherited_settings, migrate_inherited
 from .migration_sources import STORED
 from .server_info import current_identity
 from .session_store import (
-    RETRY_LATER_EXIT,
+    LOGIN_REQUIRED_EXIT,
     State,
     StoreError,
     container_command,
@@ -77,7 +77,7 @@ DAEMON_ENVIRONMENT = {
 class Status:
     pid: int
     draining: bool = False
-    # The rest is unknown for a release before 3.2.0, which has no /health.
+    # The rest is unknown for a release before 3.1.0, which has no /health.
     version: str | None = None
     accounts: tuple[str, ...] | None = None
     invocation: str | None = None
@@ -385,7 +385,7 @@ def _run_elsewhere(state: State, daemon: Status, unit: Unit | None) -> bool:
 
 def _outdated_notice(state: State, daemon: Status, unit: Unit | None) -> str:
     notice = (
-        f"The running Telegram MCP daemon ({daemon.version or 'before 3.2.0'}) is older than "
+        f"The running Telegram MCP daemon ({daemon.version or 'before 3.1.0'}) is older than "
         f"this client ({current_identity().version}). "
     )
     if _run_elsewhere(state, daemon, unit):
@@ -435,6 +435,7 @@ async def connect_or_start(
         process: subprocess.Popen | None = None
         unit: Unit | None = None
         started: float | None = None
+        elsewhere = False
         while time.monotonic() < deadline:
             running = await status(state, deadline)
             if running is not None:
@@ -469,11 +470,21 @@ async def connect_or_start(
                         # would do nothing until systemd has noticed the exit.
                         await asyncio.sleep(0.2)
                         continue
+                    last = _last_daemon(state)
+                    elsewhere = unit is None and last is not None and last.invocation is not None
+                    if elsewhere:
+                        # Another service manager may be about to restart its daemon.
+                        # Let go of the lock meanwhile, so that `stop` can hand over.
+                        held.close()
+                        await asyncio.sleep(0.2)
+                        if not locked:
+                            await _hold_start_lock(held, state, deadline)
+                        continue
                     state.start_error.unlink(missing_ok=True)
                     if unit is not None:
                         _run_unit("start")
                     else:
-                        process = await _replace(state, drained or _last_daemon(state) or before)
+                        process = await _replace(state, drained or last or before)
                     started = time.monotonic()
                 elif state.start_error.exists():
                     raise StoreError(state.start_error.read_text())
@@ -490,6 +501,14 @@ async def connect_or_start(
                         )
                     started = time.monotonic()
             await asyncio.sleep(POLL)
+        if elsewhere:
+            failed = state.start_error.read_text() if state.start_error.exists() else ""
+            raise StoreError(
+                "Another service manager ran the Telegram MCP daemon, and it did not come back. "
+                "Ask the user to start it there. If clients should start the daemon from now on, "
+                f"ask them to run this once in a terminal: {shell_command('stop')}"
+                + (f"\nIts last start failed: {failed}" if failed else "")
+            )
         raise StoreError(
             "Timed out waiting for the Telegram MCP daemon. It may still be connecting to "
             f"Telegram. {_log_hint(state, unit)}"
@@ -537,7 +556,7 @@ async def _drain(state: State) -> bool:
 
 def _describe(running: Status) -> str:
     accounts = "" if running.accounts is None else f", accounts {', '.join(running.accounts)}"
-    version = running.version or "(before 3.2.0)"
+    version = running.version or "(before 3.1.0)"
     return f"Telegram MCP daemon {version} is running (PID {running.pid}{accounts})."
 
 
@@ -752,7 +771,8 @@ Environment={_unit_quote(f"BOKU_HOME={State.base_dir()}")}
 Environment=TELEGRAM_STORED_ACCOUNTS={",".join(labels)}
 UMask=0077
 Restart=on-failure
-RestartPreventExitStatus={RETRY_LATER_EXIT}
+RestartPreventExitStatus={LOGIN_REQUIRED_EXIT}
+TimeoutStopSec=45
 
 [Install]
 WantedBy=default.target

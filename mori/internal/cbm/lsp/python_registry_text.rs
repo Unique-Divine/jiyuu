@@ -2,6 +2,7 @@
 
 use std::alloc::Layout;
 use std::ffi::{CStr, c_char, c_int};
+use std::mem::offset_of;
 use std::ptr;
 
 use crate::ffi_output;
@@ -267,28 +268,53 @@ unsafe fn source_return_types(
 
 // Matches CBMLSPDef, including the fields used by other languages.
 #[repr(C)]
-struct CrossDefinition {
-    qualified: Name,
+pub(crate) struct CrossDefinition {
+    pub(crate) qualified: Name,
     name: Name,
-    label: Name,
+    pub(crate) label: Name,
     receiver: Name,
-    module: Name,
-    returns: Name,
-    bases: Name,
-    fields: Name,
+    pub(crate) module: Name,
+    pub(crate) returns: Name,
+    pub(crate) bases: Name,
+    pub(crate) fields: Name,
     methods: Name,
-    params: *const Name,
-    param_count: c_int,
+    pub(crate) params: *const Name,
+    pub(crate) param_count: c_int,
     interface: bool,
-    language: c_int,
-    _namespace: Name,
+    _type_param_count: u8,
+    _partial: bool,
+    pub(crate) language: c_int,
+    pub(crate) namespace: Name,
     _trait: Name,
     _impl_relation: bool,
     _abstract: bool,
     decorators: *const Name,
     _signature: Name,
     _alias: Name,
+    _extension_of: Name,
+    pub(crate) private: bool,
+    pub(crate) nested: bool,
+    _min_args: c_int,
+    _max_args: c_int,
+    _member_args: u32,
+    pub(crate) usings: Name,
+    pub(crate) lambda_receiver: Name,
+    pub(crate) lambda_it: Name,
+    _parameter_names: Name,
+    _file_path: Name,
 }
+
+// `py_lsp.c` checks the same numbers for CBMLSPDef.
+const _: () = assert!(
+    size_of::<usize>() != 8
+        || (size_of::<CrossDefinition>() == 208
+            && offset_of!(CrossDefinition, param_count) == 80
+            && offset_of!(CrossDefinition, interface) == 84
+            && offset_of!(CrossDefinition, language) == 88
+            && offset_of!(CrossDefinition, decorators) == 120
+            && offset_of!(CrossDefinition, usings) == 168
+            && offset_of!(CrossDefinition, _parameter_names) == 192)
+);
 
 type Registry = crate::native_type_registry::TypeRegistry;
 type KnownTypes = std::ffi::c_void;
