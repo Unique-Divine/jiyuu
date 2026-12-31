@@ -18,6 +18,7 @@
 #include "pipeline/lsp_surface.h"
 #include "foundation/mem_core.h"
 #include "foundation/sanitized.h"
+#include "foundation/str_util.h"
 #include "result_spill.h"
 #include "resolve_stats.h"
 #include "pipeline/pipeline_internal.h"
@@ -452,13 +453,15 @@ static const char *pxc_jvm_def_qn(CBMArena *arena, const CBMDefinition *src,
     return cbm_arena_sprintf(arena, "%s.%s", namespace_name, src->name);
 }
 
-static const char *pxc_infer_jvm_namespace(CBMArena *arena, const char *rel_path,
-                                           CBMLanguage lang) {
-    if (!arena || !rel_path || !pxc_is_jvm_lang(lang)) {
+/* The package of a Java file without a package line, from its folder. Kotlin
+ * does not tie packages to folders: such a file is in the default package. */
+static const char *pxc_infer_java_namespace(CBMArena *arena, const char *rel_path,
+                                            CBMLanguage lang) {
+    if (!arena || !rel_path || lang != CBM_LANG_JAVA) {
         return NULL;
     }
     const char *root = NULL;
-    const char *lang_root = lang == CBM_LANG_KOTLIN ? "kotlin/" : "java/";
+    const char *lang_root = "java/";
     if (strncmp(rel_path, "src/main/", 9) == 0 &&
         strncmp(rel_path + 9, lang_root, strlen(lang_root)) == 0) {
         root = rel_path + 9 + strlen(lang_root);
@@ -466,7 +469,7 @@ static const char *pxc_infer_jvm_namespace(CBMArena *arena, const char *rel_path
                strncmp(rel_path + 9, lang_root, strlen(lang_root)) == 0) {
         root = rel_path + 9 + strlen(lang_root);
     } else {
-        const char *needle = lang == CBM_LANG_KOTLIN ? "/kotlin/" : "/java/";
+        const char *needle = "/java/";
         root = strstr(rel_path, needle);
         if (root) {
             root += strlen(needle);
@@ -592,6 +595,15 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
         }
     }
     dst->lang = lang;
+    dst->type_param_count = src->type_param_count;
+    dst->is_partial = src->is_partial;
+    dst->extension_of = (lang == CBM_LANG_KOTLIN && src->receiver)
+                            ? cbm_arena_strdup(arena, src->receiver)
+                            : NULL;
+    dst->is_private = src->is_private;
+    dst->is_nested = src->is_nested;
+    dst->min_args = src->min_args;
+    dst->max_args = src->max_args;
     dst->alias_target = (lang == CBM_LANG_GO && src->alias_target)
                             ? cbm_arena_strdup(arena, src->alias_target)
                             : NULL;
@@ -1154,7 +1166,7 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
         }
         const char *namespace_name = fr->namespace_name;
         if ((!namespace_name || !namespace_name[0]) && files[fi].rel_path) {
-            namespace_name = pxc_infer_jvm_namespace(arena, files[fi].rel_path, files[fi].language);
+            namespace_name = pxc_infer_java_namespace(arena, files[fi].rel_path, files[fi].language);
         }
         /* One import map per FILE (not per def, and not per base name): the
          * cross-file base-class resolution below needs the same local-name →
@@ -1178,6 +1190,10 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
         for (int di = 0; di < fr->defs.count; di++) {
             if (pxc_build_lsp_def(arena, &fr->defs.items[di], def_modules[fi], namespace_name,
                                   files[fi].language, &defs[idx], bs.reg ? &bs : NULL) == 0) {
+                if (files[fi].language == CBM_LANG_KOTLIN &&
+                    cbm_str_ends_with(files[fi].rel_path, ".kts")) {
+                    defs[idx].is_private = true; /* no other file sees a script's */
+                }
                 idx++;
             }
         }
@@ -3155,6 +3171,15 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
     if (caller_lang == CBM_LANG_PYTHON) {
         pxc_mark_reexport_targets(idx, selected, all_defs, &total);
     }
+    /* No other file can use a private top-level function or class. */
+    for (int i = 0; i < idx->def_count; i++) {
+        const CBMLSPDef *d = &all_defs[i];
+        if (selected[i] && d->is_private && !d->receiver_type &&
+            (!own_module || !d->def_module_qn || strcmp(d->def_module_qn, own_module) != 0)) {
+            selected[i] = false;
+            total--;
+        }
+    }
 
     if (total == 0) {
         cbm_free(CBM_MEM_CLASS_EXTRACT, selected);
@@ -3170,7 +3195,13 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
     int n = 0;
     for (int i = 0; i < idx->def_count; i++) {
         if (selected[i]) {
-            out[n++] = all_defs[i];
+            out[n] = all_defs[i];
+            /* Its own file may use a nested declaration by its bare name. */
+            if (own_module && out[n].def_module_qn &&
+                strcmp(out[n].def_module_qn, own_module) == 0) {
+                out[n].is_nested = false;
+            }
+            n++;
         }
     }
     *out_count = n;

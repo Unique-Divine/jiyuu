@@ -17457,6 +17457,169 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     PASS();
 }
 
+TEST(pipeline_csharp_types_with_one_full_name) {
+    /* #1946: `Box` and `Box<T>` share a full name, and so do the copies of a
+     * helper in several projects. A call goes to the type with its number of
+     * type arguments, in the project of the caller. The wrong one comes first by
+     * name. A caller in a project without a copy cannot tell the copies apart. */
+    static const char *const files[][2] = {
+        {"src/Box.A.cs",
+         "namespace Shop.Core;\n"
+         "public class Box<T> { public Box(int n) {} public int Go() { return 1; }\n"
+         "    public static Box<T> Empty; }\n"},
+        {"src/Box.cs", "namespace Shop.Core;\n"
+                       "public class Box { public Box(int n) {} public int Go() { return 2; } }\n"},
+        {"src/UseBox.cs", "namespace Shop.Core;\n"
+                          "public class UseBox {\n"
+                          "    public void Plain() { var a = new Box(1); a.Go(); }\n"
+                          "    public void Many() { var a = new Box<int>(1); a.Go(); }\n"
+                          "    public void Param(Box<string> b) { b.Go(); }\n"
+                          "    public void Static() { Box<int>.Empty.Go(); }\n"
+                          "}\n"},
+        /* The project file imports Shop.Core here, which Mori does not read. */
+        {"app/Guess.cs", "namespace Elsewhere;\n"
+                         "public class Guess { public void Implicit(Box<int> b) { b.Go(); } }\n"},
+        /* `Bag` has no constructor, so the one of `Bag<T>` must not stand in. */
+        {"src/Bag.A.cs", "namespace Shop.Core;\n"
+                         "public class Bag<T> { public Bag() {} }\n"},
+        {"src/Bag.cs", "namespace Shop.Core;\n"
+                       "public class Bag { public int Size() { return 1; } }\n"},
+        {"src/UseBag.cs", "namespace Shop.Core;\n"
+                          "public class UseBag { public void Default() { new Bag(); } }\n"},
+        {"test/P1/Sink.cs",
+         "namespace Shop.Support;\n"
+         "public class Sink { public Sink(int n) {} public int Put() { return 1; } }\n"},
+        {"test/P2/Sink.cs",
+         "namespace Shop.Support;\n"
+         "public class Sink { public Sink(int n) {} public int Put() { return 2; }\n"
+         "    public int Flush() { return 3; } }\n"},
+        {"test/P2/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P2;\n"
+                                 "public class SinkTests { public void OwnCopy() { "
+                                 "var s = new Sink(1); s.Put(); } }\n"},
+        {"test/P3/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P3;\n"
+                                 "public class SinkTests { public void NoCopy() { "
+                                 "var s = new Sink(1); s.Put(); }\n"
+                                 "    public void OneHasIt(Sink s) { s.Flush(); } }\n"},
+        /* The build picks one of two versions in one folder. */
+        {"src/Lock.Mutex.cs", "#if MUTEX\nnamespace Shop.Core;\n"
+                              "public class Lock { public Lock(int n) {} }\n#endif\n"},
+        {"src/Lock.Posix.cs", "#if !MUTEX\nnamespace Shop.Core;\n"
+                              "public class Lock { public Lock(int n) {} }\n#endif\n"},
+        {"src/UseLock.cs", "namespace Shop.Core;\n"
+                           "public class UseLock { public void Versions() { new Lock(1); } }\n"},
+        {"lib/a/Policy.cs", "namespace Shop.Rules;\n"
+                            "public partial class Policy { public Policy(int n) {} }\n"},
+        {"lib/b/Policy.Run.cs", "namespace Shop.Rules;\n"
+                                "public partial class Policy { public int Run() { return 1; } }\n"},
+        {"lib/c/UsePolicy.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
+                               "public class UsePolicy { public void Parts() { "
+                               "var p = new Policy(1); p.Run(); } }\n"},
+        /* A type can inherit from the one with another number of type parameters. */
+        {"src/Rez.cs", "namespace Shop.Core;\n"
+                       "public class Rez { public int Fail() { return 1; } }\n"},
+        {"src/Rez.T.cs", "namespace Shop.Core;\npublic class Rez<T> : Rez { }\n"},
+        {"src/Out.T.cs",
+         "namespace Shop.Core;\n"
+         "public class Out<T> { public Out() {} public int Low() { return 1; } }\n"},
+        {"src/Out.cs", "namespace Shop.Core;\npublic class Out : Out<int> { }\n"},
+        {"src/UseRez.cs", "namespace Shop.Core;\n"
+                          "public class UseRez {\n"
+                          "    public void FromPlain(Rez<int> r) { r.Fail(); }\n"
+                          "    public void FromMany(Out o) { o.Low(); }\n"
+                          "    public void Fresh() { new Out(); }\n"
+                          "}\n"
+                          "public class Child : Rez<int> { public void Inside() { Fail(); } }\n"},
+        /* `Pin<T>` does not inherit from `Pin`. */
+        {"src/Pin.cs", "namespace Shop.Core;\n"
+                       "public class Pin { public int Pull() { return 1; } }\n"},
+        {"src/Pin.T.cs", "namespace Shop.Core;\npublic class Pin<T> { }\n"},
+        {"src/UsePin.cs", "namespace Shop.Core;\n"
+                          "public class UsePin { public void NoBase(Pin<int> p) { p.Pull(); } }\n"},
+        /* Two versions of a type whose file names have a different length. */
+        {"src/Clock.cs", "#if !NET6\nnamespace Shop.Core;\n"
+                         "public class Clock { public Clock(int n) {} }\n#endif\n"},
+        {"src/Clock.Net6.cs", "#if NET6\nnamespace Shop.Core;\n"
+                              "public class Clock { public Clock(int n) {} }\n#endif\n"},
+        {"src/UseClock.cs", "namespace Shop.Core;\n"
+                            "public class UseClock { public void Tick() { new Clock(1); } }\n"},
+        /* Two usings lead to a `Kit`. The project of the caller has the second. */
+        {"test/A1/Kit.cs", "namespace Shop.A1.Support;\n"
+                           "public class Kit { public Kit(int n) {} }\n"},
+        {"test/A2/Kit.cs", "namespace Shop.A2.Support;\n"
+                           "public class Kit { public Kit(int n) {} }\n"},
+        {"test/A2/KitTests.cs",
+         "using Shop.A1.Support;\nusing Shop.A2.Support;\n"
+         "namespace Shop.Checks;\n"
+         "public class KitTests { public void TwoUsings() { new Kit(1); } }\n"},
+        /* The same with the parts the other way round: the names decide, not
+         * the order in which the file system lists the folders. */
+        {"lib/b/Rota.cs", "namespace Shop.Rules;\n"
+                          "public partial class Rota { public Rota(int n) {} }\n"},
+        {"lib/a/Rota.Turn.cs", "namespace Shop.Rules;\n"
+                               "public partial class Rota { public int Turn() { return 1; } }\n"},
+        {"lib/c/UseRota.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
+                             "public class UseRota { public void Swapped() { "
+                             "var r = new Rota(1); r.Turn(); } }\n"},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_twins_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/cs_twins.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *project = cbm_pipeline_project_name(p);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+
+    static const char *const right[][3] = {
+        {".Plain", ".src.Box.Box.Box", "cs_ctor"},
+        {".Plain", ".src.Box.Box.Go", "cs_method_typed"},
+        {".Many", ".src.Box.A.Box.Box", "cs_ctor"},
+        {".Static", ".src.Box.A.Box.Go", "cs_static_typed"},
+        {".Many", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Param", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Implicit", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Default", ".src.Bag.Bag", "cs_ctor_synthetic"},
+        {".OwnCopy", ".P2.Sink.Sink.Sink", "cs_ctor"},
+        {".OwnCopy", ".P2.Sink.Sink.Put", "cs_method_typed"},
+        {".Versions", ".Lock.Lock", "cs_ctor"},
+        {".OneHasIt", ".P2.Sink.Sink.Flush", "\"confidence\":0.95"},
+        {".Parts", ".lib.a.Policy.Policy.Policy", "cs_ctor"},
+        {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_inherited"},
+        {".Swapped", ".lib.b.Rota.Rota.Rota", "cs_ctor"},
+        {".FromPlain", ".src.Rez.Rez.Fail", "cs_method_inherited"},
+        {".FromMany", ".src.Out.T.Out.Low", "cs_method_inherited"},
+        {".Inside", ".src.Rez.Rez.Fail", "cs_inherited_method"},
+        {".Fresh", ".src.Out.Out", "cs_ctor_synthetic"},
+        {".Tick", ".src.Clock.Clock.Clock", "cs_ctor"},
+        {".TwoUsings", ".A2.Kit.Kit.Kit", "cs_ctor"},
+        {".Swapped", ".lib.a.Rota.Turn.Rota.Turn", "cs_method_typed"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
+        if (count_calls_with(s, project, right[i][0], right[i][1], right[i][2]) != 1) {
+            printf("  %s -> %s: no %s edge\n", right[i][0], right[i][1], right[i][2]);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoBase", "", "\"confidence\":0.95"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"cs_ctor\""), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"confidence\":0.95"), 0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
 TEST(pipeline_csharp_constructor_needs_visible_type) {
     /* #1811: the resolver does not read global usings of other files, so it can
      * only guess `Discount` in Cart.cs by its short name. The guess must not
@@ -17804,6 +17967,95 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
         {"src/rack/child.rs",
          "use super::Tray;\n"
          "pub fn super_tray() -> u8 { let tray = crate::pool::take(); tray.tilt() }\n"},
+        /* `#[path]` mounts shop_native.rs as shop::native. The unrelated native.rs
+         * files say nothing about it. */
+        {"src/a_wrong.rs",
+         "pub struct Badge { n: u8 }\nimpl Badge { pub fn show(&self) -> u8 { 1 } }\n"
+         "pub struct Rail { n: u8 }\nimpl Rail { pub fn ride(&self) -> u8 { 1 } }\n"
+         "pub struct Stamp { n: u8 }\nimpl Stamp { pub fn mark(&self) -> u8 { 1 } }\n"
+         "pub struct Valve { n: u8 }\nimpl Valve { pub fn poll(&self) -> u8 { 1 } }\n"},
+        {"src/net/native.rs", "pub fn socket() {}\n"},
+        {"src/shop_native.rs",
+         "pub struct Badge { n: u8 }\nimpl Badge { pub fn show(&self) -> u8 { 2 } }\n"},
+        {"src/useshop.rs",
+         "use crate::shop::native::Badge;\n"
+         "pub fn shop_badge() -> u8 { let badge = crate::pool::take(); badge.show() }\n"},
+        {"src/lane/lane_native.rs",
+         "pub struct Rail { n: u8 }\nimpl Rail { pub fn ride(&self) -> u8 { 2 } }\n"},
+        {"src/lane/deep/native.rs", "pub fn dig() {}\n"},
+        {"src/lane/walk.rs",
+         "use super::native::Rail;\n"
+         "pub fn lane_rail() -> u8 { let rail = crate::pool::take(); rail.ride() }\n"},
+        /* Two files fit the import. The nearest one is meant. */
+        {"src/bart/tins.rs",
+         "pub struct Jar { n: u8 }\nimpl Jar { pub fn open(&self) -> u8 { 1 } }\n"},
+        {"src/cart/tins.rs",
+         "pub struct Jar { n: u8 }\nimpl Jar { pub fn open(&self) -> u8 { 2 } }\n"},
+        {"src/cart/inner/pack.rs",
+         "use super::super::tins::Jar;\n"
+         "pub fn cart_jar() -> u8 { let jar = crate::pool::take(); jar.open() }\n"},
+        {"src/ask/deep/form.rs",
+         "pub struct Query { n: u8 }\nimpl Query { pub fn text(&self) -> u8 { 1 } }\n"},
+        {"src/web/form.rs",
+         "pub struct Query { n: u8 }\nimpl Query { pub fn text(&self) -> u8 { 2 } }\n"},
+        {"src/useform.rs",
+         "use crate::form::Query;\n"
+         "pub fn web_query() -> u8 { let query = crate::pool::take(); query.text() }\n"},
+        /* The methods are in another file than the type, or than its alias. */
+        {"src/stamp.rs", "mod labels;\npub struct Stamp { n: u8 }\n"},
+        {"src/stamp/labels.rs",
+         "use super::Stamp;\nimpl Stamp { pub fn mark(&self) -> u8 { 2 } }\n"},
+        {"src/usestamp.rs",
+         "use crate::stamp::Stamp;\n"
+         "pub fn far_stamp() -> u8 { let stamp = crate::pool::take(); stamp.mark() }\n"},
+        {"src/plant/server.rs", "pub type Valve = super::valve::Valve<u8>;\n"},
+        {"src/plant/valve.rs", "pub struct Valve<T> { n: T }\n"
+                               "impl<T> Valve<T> { pub fn poll(&self) -> u8 { 2 } }\n"},
+        /* Two files have methods for types of one name. The import in each decides. */
+        {"src/tag.rs", "pub struct Tag { n: u8 }\n"},
+        {"src/mail/tag.rs",
+         "pub struct Tag { n: u8 }\nimpl Tag { pub fn read(&self) -> u8 { 1 } }\n"},
+        {"src/mail/aprint.rs",
+         "use crate::tag::Tag;\nimpl Tag { pub fn read(&self) -> u8 { 2 } }\n"},
+        {"src/usemail.rs",
+         "use crate::mail::tag::Tag;\n"
+         "pub fn mail_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"},
+        {"src/useroot.rs",
+         "use crate::tag::Tag;\n"
+         "pub fn root_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"},
+        /* The methods in post/ext.rs are for a type of another crate. */
+        {"src/post/badger.rs", "pub struct Badger { n: u8 }\n"},
+        {"src/post/ext.rs", "use dep::Badger;\npub trait Show { fn dig(&self) -> u8; }\n"
+                            "impl Show for Badger { fn dig(&self) -> u8 { 1 } }\n"},
+        {"src/usebadger.rs",
+         "use crate::post::badger::Badger;\n"
+         "pub fn post_badger() -> u8 { let badger = crate::pool::take(); badger.dig() }\n"},
+        /* The alias can stand for any type. */
+        {"src/wire/mod.rs", "pub type Conn = dep::Conn;\npub mod pool;\n"},
+        {"src/wire/pool.rs",
+         "pub struct Conn { n: u8 }\nimpl Conn { pub fn dial(&self) -> u8 { 1 } }\n"},
+        {"src/wire/call.rs",
+         "use super::Conn;\n"
+         "pub fn alias_conn() -> u8 { let conn = crate::pool::take(); conn.dial() }\n"},
+        /* `java_native` is another module than the mounted `native`. */
+        {"src/lane/java_native.rs",
+         "pub struct Sled { n: u8 }\nimpl Sled { pub fn pull(&self) -> u8 { 1 } }\n"},
+        {"src/lane/backend/real.rs",
+         "pub struct Sled { n: u8 }\nimpl Sled { pub fn pull(&self) -> u8 { 2 } }\n"},
+        {"src/lane/tow.rs",
+         "use super::native::Sled;\n"
+         "pub fn lane_sled() -> u8 { let sled = crate::pool::take(); sled.pull() }\n"},
+        {"src/plant/jobs.rs",
+         "use super::server::Valve;\n"
+         "pub fn alias_valve() -> u8 { let valve = crate::pool::take(); valve.poll() }\n"},
+        /* A module that re-exports a type of another crate. */
+        {"src/porch/prelude.rs", "pub use lenses::Lens;\n"},
+        {"src/optic.rs",
+         "pub struct Lens { n: u8 }\nimpl Lens { pub fn focus(&self) -> u8 { 1 } }\n"
+         "pub struct Dial { n: u8 }\nimpl Dial { pub fn focus(&self) -> u8 { 1 } }\n"},
+        {"src/uselens.rs",
+         "use crate::prelude::Lens;\n"
+         "pub fn other_lens() -> u8 { let lens = crate::pool::take(); lens.focus() }\n"},
         {"jv/one/Cask.java", "package cellar;\npublic class Cask { public int tap() { return 1; }\n"
                              "    public int tap(int n) { return n; } }\n"},
         {"jv/two/Cask.java",
@@ -17862,12 +18114,15 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".callIface", ".IRadar.Sweep", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".callPart", ".Crate.Pack", "field_type_hint"), 1);
     static const char *const same_package[][2] = {
-        {".tankOwn", ".mp.common.Tank."},    {".tankNamed", ".mp.common.Tank."},
-        {".tankStar", ".mp.common.Tank."},   {".tankOver", ".mp.common.Tank."},
-        {".mount_latch", ".gate.Latch."},    {".mount_pin", ".hinge_impl.Pin."},
-        {".nest_bolt", ".src.nest.Bolt."},   {".super_tray", ".rack.mod.Tray."},
-        {".dep_bolt", ".dep.src.lib.Bolt."}, {".caskOwn", ".jv.one.Cask."},
-        {".caskStar", ".jv.one.Cask."},
+        {".tankOwn", ".mp.common.Tank."},     {".tankNamed", ".mp.common.Tank."},
+        {".tankStar", ".mp.common.Tank."},    {".tankOver", ".mp.common.Tank."},
+        {".mount_latch", ".gate.Latch."},     {".mount_pin", ".hinge_impl.Pin."},
+        {".nest_bolt", ".src.nest.Bolt."},    {".super_tray", ".rack.mod.Tray."},
+        {".dep_bolt", ".dep.src.lib.Bolt."},  {".caskOwn", ".jv.one.Cask."},
+        {".caskStar", ".jv.one.Cask."},       {".shop_badge", ".shop_native.Badge."},
+        {".lane_rail", ".lane_native.Rail."}, {".cart_jar", ".cart.tins.Jar."},
+        {".web_query", ".web.form.Query."},   {".far_stamp", ".stamp.labels.Stamp."},
+        {".mail_tag", ".mail.tag.Tag."},      {".root_tag", ".mail.aprint.Tag."},
     };
     for (size_t i = 0; i < sizeof(same_package) / sizeof(same_package[0]); i++) {
         if (hint_calls_into(s, project, same_package[i][0], "", same_package[i][1]) != 1) {
@@ -17879,6 +18134,15 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".tankNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".caskNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".gone_clasp", "", "field_type_hint"), 0);
+    static const char *const unknown[] = {".other_lens", ".alias_valve", ".alias_conn",
+                                          ".post_badger", ".lane_sled"};
+    for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
+        if (count_calls_with(s, project, unknown[i], "", "field_type_hint") != 0) {
+            printf("  field hint caller %s: a target without evidence\n", unknown[i]);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
     ASSERT_EQ(
         count_calls_with(s, project, ".prelude_strut", ".other.Strut.brace", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".renamed_wedge", "", "field_type_hint"), 0);
@@ -17886,6 +18150,31 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".bin_mallet", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".it_wedge", ".src.kit.Wedge.drive", "field_type_hint"),
               0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+
+    /* Only the callers change, so the second run does not read the imports of
+     * src/post/ext.rs. It must not take its methods for those of the near type. */
+    write_temp_file(
+        tmp, "src/usebadger.rs",
+        "use crate::post::badger::Badger;\n"
+        "pub fn post_badger() -> u8 { let badger = crate::pool::take(); badger.dig() }\n"
+        "// edited\n");
+    write_temp_file(tmp, "src/usemail.rs",
+                    "use crate::mail::tag::Tag;\n"
+                    "pub fn mail_tag() -> u8 { let tag = crate::pool::take(); tag.read() }\n"
+                    "// edited\n");
+    p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "repair");
+    project = cbm_pipeline_project_name(p);
+    s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(count_calls_with(s, project, ".post_badger", "", "field_type_hint"), 0);
+    ASSERT_EQ(hint_calls_into(s, project, ".mail_tag", "", ".mail.tag.Tag."), 1);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
@@ -31787,6 +32076,170 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* A Kotlin file without a package line sees the other files without one before
+ * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
+ * other.check, and println(1) is no call of the extension Any?.println. The
+ * folder of Prices.kt does not name its package. The padding files make the
+ * second run a parallel one. */
+TEST(pipeline_kotlin_default_package) {
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"src/main/kotlin/shop/Prices.kt", "Main.kt",
+                                          "other/Other.kt",
+                                          "Imported.kt", "text/Text.kt",
+                                          "text/Use.kt", "Starred.kt",
+                                          "Inner.kt", "build.gradle.kts",
+                                          "gate/Gate.kt", "Passed.kt"};
+    const char *contents[FILES + PADDING] = {
+        "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
+        "fun beside(a: Int, b: Int): Int = maxOf(a, b)\n"
+        "class Pair(val left: Int)\n"
+        "class Result(val left: Int) { fun getOrNull(): Int = left }\n"
+        "fun Any?.println() {}\n"
+        "fun error(first: Int, second: Int, vararg rest: Int) {}\n",
+        "fun best(a: Int, b: Int): Int = maxOf(a, b)\n"
+        "fun both() { Pair(1) }\n"
+        "fun checked() { check(true) }\n"
+        "fun shown() { println(1) }\n"
+        "fun opened(r: Result): Int = r.getOrNull()\n"
+        "fun failed() { error(1) }\n"
+        "fun reported() { error(1, 2, 3, 4) }\n"
+        "fun tripled() { Triple(1, 2, 3) }\n"
+        "fun listed() { listOf(1) }\n"
+        "fun mapped() { mapOf(1 to 2) }\n"
+        "fun demanded() { requireNotNull(1) }\n",
+        "package other\nfun check(ok: Boolean) {}\n",
+        "import kotlin.comparisons.maxOf\n"
+        "fun imported(a: Int, b: Int): Int = maxOf(a, b)\n",
+        "package text\n"
+        "fun String.trim(): String = this\n"
+        "fun List<Int>.first(): Int = 1\n"
+        "fun String.lines(limit: Int): String = this\n"
+        "fun String.drop(count: Int, from: Int = 0): String = this\n"
+        "private fun String.reversed(): String = this\n"
+        "private fun require(ok: Boolean) {}\n",
+        "package text\n"
+        "fun tidy(s: String): String = s.trim()\n"
+        "fun lead(s: String): Char = s.first()\n"
+        "fun split(s: String) { s.lines() }\n"
+        "fun turned(s: String) { s.reversed() }\n"
+        "fun needed() { require(true) }\n"
+        "fun dropped(s: String) { s.drop(1) }\n",
+        "import text.*\n"
+        "fun starred(s: String): String = s.trim()\n",
+        "class Box { class Triple(val a: Int, val b: Int, val c: Int) }\n"
+        "object Lists {\n"
+        "    fun listOf(a: Int) {}\n"
+        "}\n"
+        "object Needs { fun requireNotNull(a: Int) {} }\n",
+        "fun mapOf(a: Any) {}\n",
+        "package gate\n"
+        "object Gate {\n"
+        "    fun check(ok: Boolean) {}\n"
+        "}\n",
+        "import gate.Gate.check\nfun passed() { check(true) }\n"
+        "fun crowded() { check(true, 2, 3) }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        /* Only the types of the arguments tell this maxOf from the library's. */
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "best", "maxOf",
+                                                 "\"confidence\":0.75"));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "beside", "maxOf",
+                                                 "\"confidence\":0.95"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "both", "Pair"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "opened", "getOrNull"));
+        /* The package's own String.trim comes before the library's. Its
+         * List.first takes no String, its String.lines needs an argument, and
+         * other files do not see its private functions. */
+        ASSERT_TRUE(cross_file_call_exists(s, project, "tidy", "trim"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "starred", "trim"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "dropped", "drop"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "lead", "first"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "split", "lines"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "turned", "reversed"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "needed", "require"));
+        /* The arguments decide between the project's error and the library's. */
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "reported", "error",
+                                                 "\"confidence\":0.95"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "failed", "error"));
+        /* A nested class, a member of an object and a function of a script need
+         * more than their bare name in another file. */
+        ASSERT_FALSE(cross_file_call_exists(s, project, "tripled", "Triple"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "listed", "listOf"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "demanded", "requireNotNull"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "mapped", "mapOf"));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "passed", "check",
+                                                 "\"strategy\":\"lsp_kt_top_level\""));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "passed", "check",
+                                                 "\"confidence\":0.75"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "crowded", "check"));
+        /* An explicit import comes before the default package. */
+        ASSERT_FALSE(cross_file_call_exists(s, project, "imported", "maxOf"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "shown", "println"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* An index from before the Kotlin fields existed is read again in full. */
+TEST(pipeline_kotlin_old_surface_rebuilds) {
+    const char *files[] = {"Prices.kt", "Main.kt"};
+    const char *contents[] = {"private fun check(ok: Boolean) {}\n"
+                              "fun total(a: Int, b: Int = 0): Int = a\n",
+                              "fun use() {}\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw,
+                           "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
+                           "'\"v\":5', '\"v\":4'), '\"pv\":true,', '') "
+                           "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(raw), 1);
+    sqlite3_close(raw);
+    write_temp_file(g_lang_tmpdir, "Main.kt", "fun use() { check(true); total(1) }\n");
+
+    p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "full");
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_TRUE(cross_file_call_exists(s, project, "use", "total"));
+    ASSERT_FALSE(cross_file_call_exists(s, project, "use", "check"));
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
 TEST(pipeline_kotlin_project) {
     /* Port of TestPipelineKotlinProject */
     const char *files[] = {"Main.kt", "Service.kt"};
@@ -31883,6 +32336,79 @@ TEST(pipeline_lua_anonymous_functions) {
     }
 
     cbm_store_free_nodes(funcs, fc);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
+/* A new field in the rows of one language must not make other projects read
+ * all their files again. */
+TEST(pipeline_surface_version_is_per_language) {
+    static const struct {
+        CBMLanguage language;
+        int version;
+    } current[] = {{CBM_LANG_CSHARP, 5}, {CBM_LANG_KOTLIN, 5}, {CBM_LANG_GO, 4}};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
+        for (int version = 3; version <= 6; version++) {
+            char json[128];
+            snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
+                     (int)current[i].language);
+            cbm_lsp_python_namespace_t namespace_facts;
+            bool accepted =
+                cbm_lsp_surface_python_namespace_from_json(&arena, json, &namespace_facts) == 0;
+            if (accepted != (version == current[i].version)) {
+                printf("  language %d, version %d: accepted %d\n", (int)current[i].language,
+                       version, accepted);
+                wrong++;
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* An index from before the C# fields existed is read again in full. */
+TEST(pipeline_csharp_old_surface_rebuilds) {
+    const char *files[] = {"Box.A.cs", "Box.cs", "Use.cs"};
+    const char *contents[] = {"namespace Shop;\npublic class Box<T> { public Box(int n) {} }\n",
+                              "namespace Shop;\npublic class Box { public Box(int n) {} }\n",
+                              "namespace Shop;\npublic class Use { public void Plain() {} }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 3), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw,
+                           "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
+                           "'\"v\":5', '\"v\":4'), '\"tp\":1,', '') "
+                           "WHERE rel_path = 'Box.A.cs' AND instr(defs_json, '\"tp\":1') > 0",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(raw), 1);
+    sqlite3_close(raw);
+    write_temp_file(g_lang_tmpdir, "Use.cs",
+                    "namespace Shop;\n"
+                    "public class Use { public void Plain() { new Box(1); } }\n");
+
+    p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "full");
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_EQ(count_calls_with(s, project, ".Plain", ".Box.Box.Box", "cs_ctor"), 1);
     cbm_store_close(s);
     cbm_pipeline_free(p);
     teardown_lang_repo();
@@ -42011,6 +42537,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_csharp_types_with_one_full_name);
+    RUN_TEST(pipeline_surface_version_is_per_language);
+    RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
@@ -42183,6 +42712,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_type_classification);
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
+    RUN_TEST(pipeline_kotlin_default_package);
+    RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
     RUN_TEST(pipeline_bom_stripping);

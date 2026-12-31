@@ -296,6 +296,12 @@ typedef struct {
     /* Call matching: defaulted parameters, indexed in declaration order. */
     uint64_t param_default_mask;
     uint8_t selector_param_count;
+    /* Kotlin only: how other files can reach the declaration, and how many
+     * arguments a function takes. max_args is -1 with a `vararg`. */
+    bool is_private;
+    bool is_nested; /* not at the top level of the file */
+    int16_t min_args;
+    int16_t max_args;
     const char *call_selector;
     /* C# only: declared namespace of a TOP-LEVEL type, "" for the global
      * namespace (proven only by a clean parse), NULL for nested types, an
@@ -329,6 +335,10 @@ typedef struct {
      * for a defined type `type A B` (its method set is its own) and in every
      * other language. Tail field: zero-init stays valid. */
     const char *alias_target;
+    /* C# types only: the number of type parameters (`Box<T>` has 1), and whether
+     * the declaration is `partial`. They tell types with one full name apart. */
+    uint8_t type_param_count;
+    bool is_partial;
 } CBMDefinition;
 
 /* extra_props key of a generated member, one the compiler writes and the

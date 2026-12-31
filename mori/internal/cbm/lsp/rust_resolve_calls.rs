@@ -21,7 +21,7 @@ use crate::rust_call_output::{
 use crate::rust_cargo::{CargoManifest, cbm_cargo_find_member};
 use crate::rust_dispatch::{
     cbm_rust_deref_step, cbm_rust_dispatch_type, cbm_rust_find_sole_trait_impl,
-    cbm_rust_resolve_trait_method,
+    cbm_rust_local_impl_method, cbm_rust_resolve_trait_method,
 };
 use crate::rust_expr_calls::{cbm_rust_expr_function, dereference};
 use crate::rust_path::cbm_rust_path_strip_turbofish;
@@ -365,6 +365,23 @@ impl Resolver {
                         null(),
                     );
                 }
+                return;
+            }
+            let local = cbm_rust_local_impl_method(
+                self.ctx,
+                self.view.arena,
+                self.view.registry,
+                self.view.module,
+                receiver,
+                name,
+            );
+            if !local.is_null() {
+                self.emit(
+                    cbm_rust_expr_function(local).qualified,
+                    c"lsp_method_dispatch",
+                    DIRECT,
+                    null(),
+                );
                 return;
             }
             for _ in 0..8 {
