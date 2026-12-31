@@ -992,19 +992,29 @@ int cbm_artifact_test_snapshot_c(const char *db_path, const char *tmp_path, bool
 
 /* ── Export ───────────────────────────────────────────────────────── */
 
-int cbm_artifact_export(const char *db_path, const char *repo_path, const char *project_name,
-                        int quality) {
-    clear_export_error();
+/* One export. The artifact_step_* functions fill it in step by step. */
+typedef struct {
+    const char *db_path;
+    const char *repo_path;
+    const char *project;
+    int quality;
+    int level;
+    char *db_data;
+    size_t db_size;
+    char *compressed;
+    size_t compressed_size;
+    char zst_path[CBM_SZ_4K];
+    int nodes;
+    int edges;
+    char commit[CBM_SZ_64];
+    bool reconcile_trusted;
+} artifact_export_t;
 
-    if (!db_path || !repo_path || !project_name) {
-        return artifact_export_fail("validate_args", NULL, "missing_argument", 0);
-    }
-
-    /* Ensure .codebase-memory/ directory exists */
+static int artifact_step_folder(artifact_export_t *run) {
     char art_dir[CBM_SZ_4K];
-    int dir_len = snprintf(art_dir, sizeof(art_dir), "%s/%s", repo_path, CBM_ARTIFACT_DIR);
+    int dir_len = snprintf(art_dir, sizeof(art_dir), "%s/%s", run->repo_path, CBM_ARTIFACT_DIR);
     if (dir_len < 0 || (size_t)dir_len >= sizeof(art_dir)) {
-        return artifact_export_fail("prepare_artifact_dir", repo_path, "path_too_long", 0);
+        return artifact_export_fail("prepare_artifact_dir", run->repo_path, "path_too_long", 0);
     }
     /* Deliberately the STRICT walk: art_dir is inside the checkout being
      * indexed, where a symlink is a checked-in file owned by whoever cloned.
@@ -1018,111 +1028,172 @@ int cbm_artifact_export(const char *db_path, const char *repo_path, const char *
     if (!cbm_is_dir(art_dir)) {
         return artifact_export_fail("prepare_artifact_dir", art_dir, "not_directory", 0);
     }
-
-    size_t db_size = 0;
-    char *db_data = NULL;
-    int compression_level = ART_ZSTD_FAST;
-
-    /* Fetch the ADR from the sidecar (read-only; does not create it) so the
-     * snapshot can carry it — the team-shared artifact used to include the ADR
-     * via project_summaries, and the sidecar must not silently break that. */
-    cbm_adr_t adr = {0};
-    bool have_adr = false;
-    cbm_store_t *adr_src = cbm_store_open_path_query(db_path);
-    if (adr_src) {
-        have_adr = cbm_store_adr_get(adr_src, project_name, &adr) == CBM_STORE_OK;
-        cbm_store_close(adr_src);
-    }
-    const cbm_adr_t *adr_arg = have_adr ? &adr : NULL;
-
-    if (quality == CBM_ARTIFACT_BEST) {
-        compression_level = ART_ZSTD_BEST;
-        db_data = prepare_snapshot_db(db_path, &db_size, true, adr_arg);
-    } else {
-        /* FAST keeps zstd-3 and its indexes, but still snapshots via
-         * VACUUM INTO: the raw main-file bytes of a live WAL store are a
-         * torn copy (#895). */
-        db_data = prepare_snapshot_db(db_path, &db_size, false, adr_arg);
-    }
-    cbm_store_adr_free(&adr);
-
-    if (!db_data || db_size == 0) {
-        free(db_data);
-        if (cbm_artifact_export_last_error()) {
-            return CBM_NOT_FOUND;
-        }
-        return artifact_export_fail("read_db", db_path, "empty_or_unreadable", errno);
-    }
-
-    /* Compress with zstd */
-    size_t bound = cbm_zstd_compress_bound(db_size);
-    char *compressed = malloc(bound);
-    if (!compressed) {
-        free(db_data);
-        return artifact_export_fail("compress", NULL, "alloc_compressed_buffer", 0);
-    }
-
-    int64_t clen = cbm_zstd_compress(db_data, db_size, compressed, bound, compression_level);
-    free(db_data);
-
-    if (clen <= 0) {
-        free(compressed);
-        return artifact_export_fail("compress", NULL, "zstd_compress", 0);
-    }
-
-    /* Write compressed artifact */
-    char zst_path[CBM_SZ_4K];
-    if (!artifact_path(zst_path, sizeof(zst_path), repo_path, CBM_ARTIFACT_FILENAME)) {
-        free(compressed);
-        return artifact_export_fail("write_artifact", repo_path, "path_too_long", 0);
-    }
-    cbm_artifact_file_error_t ioerr;
-    int wrc = cbm_rust_artifact_write_file(zst_path, compressed, (size_t)clen, &ioerr);
-    free(compressed);
-
-    if (wrc != 0) {
-        return artifact_export_fail("write_artifact", zst_path, ioerr.err, ioerr.err_no);
-    }
-
-    /* Get node/edge counts for metadata */
-    int nodes = 0;
-    int edges = 0;
-    cbm_store_t *count_store = cbm_store_open_path_query(db_path);
-    if (count_store) {
-        nodes = cbm_store_count_nodes(count_store, project_name);
-        edges = cbm_store_count_edges(count_store, project_name);
-        cbm_store_close(count_store);
-    }
-
-    /* Compute the optional clean-basis trust marker. An imported DB can be
-     * fast-reconciled against git only if export can prove it was built from a
-     * clean checked-out tree at a known commit. Any doubt omits the marker and
-     * bootstrap falls back to today's slow-safe full re-parse. */
-    char commit[CBM_SZ_64] = "";
-    (void)git_head_hash(repo_path, commit, sizeof(commit)); /* empty if it fails */
-    bool reconcile_trusted = reconcile_basis_trusted(repo_path, db_path, project_name, commit);
-    if (!reconcile_trusted) {
-        cbm_log_info("artifact.reconcile_basis_omitted", "reason", g_basis_blocker);
-    }
-
-    /* Write metadata */
-    if (write_metadata(repo_path, project_name, commit, nodes, edges, db_size, (size_t)clen,
-                       compression_level, reconcile_trusted) != 0) {
-        cbm_unlink(zst_path);
-        return CBM_NOT_FOUND;
-    }
-
-    /* Ensure .gitattributes for merge conflict prevention */
-    ensure_gitattributes(repo_path);
-
-    double ratio = db_size > 0 ? (double)db_size / (double)clen : 0.0;
-    cbm_log_info("artifact.export", "quality", quality == CBM_ARTIFACT_BEST ? "best" : "fast",
-                 "original_mb", itoa_buf((int)(db_size / ART_BYTES_PER_MB)), "compressed_mb",
-                 itoa_buf((int)((size_t)clen / ART_BYTES_PER_MB)), "ratio",
-                 itoa_buf((int)(ratio * ART_RATIO_SCALE)));
-
     return 0;
 }
+
+static int artifact_step_copy(artifact_export_t *run) {
+    /* The ADR is stored beside the index (read-only here; not created), and the
+     * copy has to carry it. */
+    cbm_adr_t adr = {0};
+    bool have_adr = false;
+    cbm_store_t *adr_src = cbm_store_open_path_query(run->db_path);
+    if (adr_src) {
+        have_adr = cbm_store_adr_get(adr_src, run->project, &adr) == CBM_STORE_OK;
+        cbm_store_close(adr_src);
+    }
+    run->db_data = prepare_snapshot_db(run->db_path, &run->db_size,
+                                       run->quality == CBM_ARTIFACT_BEST, have_adr ? &adr : NULL);
+    cbm_store_adr_free(&adr);
+    if (run->db_data && run->db_size > 0) {
+        return 0;
+    }
+    if (cbm_artifact_export_last_error()) {
+        return CBM_NOT_FOUND;
+    }
+    return artifact_export_fail("read_db", run->db_path, "empty_or_unreadable", errno);
+}
+
+static int artifact_step_compress(artifact_export_t *run) {
+    size_t bound = cbm_zstd_compress_bound(run->db_size);
+    run->compressed = malloc(bound);
+    if (!run->compressed) {
+        return artifact_export_fail("compress", NULL, "alloc_compressed_buffer", 0);
+    }
+    int64_t clen =
+        cbm_zstd_compress(run->db_data, run->db_size, run->compressed, bound, run->level);
+    /* Both can be large, so neither is kept longer than needed. */
+    free(run->db_data);
+    run->db_data = NULL;
+    if (clen <= 0) {
+        return artifact_export_fail("compress", NULL, "zstd_compress", 0);
+    }
+    run->compressed_size = (size_t)clen;
+    return 0;
+}
+
+static int artifact_step_store(artifact_export_t *run) {
+    if (!artifact_path(run->zst_path, sizeof(run->zst_path), run->repo_path,
+                       CBM_ARTIFACT_FILENAME)) {
+        return artifact_export_fail("write_artifact", run->repo_path, "path_too_long", 0);
+    }
+    cbm_artifact_file_error_t ioerr;
+    int rc =
+        cbm_rust_artifact_write_file(run->zst_path, run->compressed, run->compressed_size, &ioerr);
+    free(run->compressed);
+    run->compressed = NULL;
+    if (rc != 0) {
+        return artifact_export_fail("write_artifact", run->zst_path, ioerr.err, ioerr.err_no);
+    }
+    return 0;
+}
+
+static void artifact_step_count(artifact_export_t *run) {
+    cbm_store_t *store = cbm_store_open_path_query(run->db_path);
+    if (store) {
+        run->nodes = cbm_store_count_nodes(store, run->project);
+        run->edges = cbm_store_count_edges(store, run->project);
+        cbm_store_close(store);
+    }
+}
+
+static void artifact_step_basis(artifact_export_t *run) {
+    /* The commit stays empty if git does not name one. */
+    (void)git_head_hash(run->repo_path, run->commit, sizeof(run->commit));
+    run->reconcile_trusted =
+        reconcile_basis_trusted(run->repo_path, run->db_path, run->project, run->commit);
+    if (!run->reconcile_trusted) {
+        cbm_log_info("artifact.reconcile_basis_omitted", "reason", g_basis_blocker);
+    }
+}
+
+static void artifact_step_report(const artifact_export_t *run) {
+    double ratio = (double)run->db_size / (double)run->compressed_size;
+    cbm_log_info("artifact.export", "quality", run->quality == CBM_ARTIFACT_BEST ? "best" : "fast",
+                 "original_mb", itoa_buf((int)(run->db_size / ART_BYTES_PER_MB)), "compressed_mb",
+                 itoa_buf((int)(run->compressed_size / ART_BYTES_PER_MB)), "ratio",
+                 itoa_buf((int)(ratio * ART_RATIO_SCALE)));
+}
+
+static int artifact_step(void *data, cbm_artifact_step_t step) {
+    artifact_export_t *run = data;
+    switch (step) {
+    case CBM_ARTIFACT_STEP_FOLDER:
+        return artifact_step_folder(run);
+    case CBM_ARTIFACT_STEP_COPY:
+        return artifact_step_copy(run);
+    case CBM_ARTIFACT_STEP_COMPRESS:
+        return artifact_step_compress(run);
+    case CBM_ARTIFACT_STEP_STORE:
+        return artifact_step_store(run);
+    case CBM_ARTIFACT_STEP_COUNT:
+        artifact_step_count(run);
+        return 0;
+    case CBM_ARTIFACT_STEP_BASIS:
+        artifact_step_basis(run);
+        return 0;
+    case CBM_ARTIFACT_STEP_DESCRIBE:
+        return write_metadata(run->repo_path, run->project, run->commit, run->nodes, run->edges,
+                              run->db_size, run->compressed_size, run->level,
+                              run->reconcile_trusted);
+    case CBM_ARTIFACT_STEP_DISCARD:
+        cbm_unlink(run->zst_path);
+        return 0;
+    case CBM_ARTIFACT_STEP_ATTRIBUTES:
+        ensure_gitattributes(run->repo_path);
+        return 0;
+    case CBM_ARTIFACT_STEP_REPORT:
+        artifact_step_report(run);
+        return 0;
+    case CBM_ARTIFACT_STEP_RELEASE:
+        free(run->db_data);
+        free(run->compressed);
+        return 0;
+    }
+    return CBM_NOT_FOUND;
+}
+
+int cbm_artifact_export(const char *db_path, const char *repo_path, const char *project_name,
+                        int quality) {
+    clear_export_error();
+
+    if (!db_path || !repo_path || !project_name) {
+        return artifact_export_fail("validate_args", NULL, "missing_argument", 0);
+    }
+    artifact_export_t run = {
+        .db_path = db_path,
+        .repo_path = repo_path,
+        .project = project_name,
+        .quality = quality,
+        .level = quality == CBM_ARTIFACT_BEST ? ART_ZSTD_BEST : ART_ZSTD_FAST,
+    };
+    return cbm_rust_artifact_export(&run, artifact_step);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The order that src/pipeline/artifact_export.rs replaces, for comparison. */
+int cbm_artifact_test_export_c(void *data, cbm_artifact_step_fn step) {
+    static const cbm_artifact_step_t first[] = {CBM_ARTIFACT_STEP_FOLDER, CBM_ARTIFACT_STEP_COPY,
+                                                CBM_ARTIFACT_STEP_COMPRESS,
+                                                CBM_ARTIFACT_STEP_STORE};
+    int rc = 0;
+    for (size_t i = 0; rc == 0 && i < sizeof(first) / sizeof(first[0]); i++) {
+        rc = step(data, first[i]);
+    }
+    if (rc == 0) {
+        (void)step(data, CBM_ARTIFACT_STEP_COUNT);
+        (void)step(data, CBM_ARTIFACT_STEP_BASIS);
+        rc = step(data, CBM_ARTIFACT_STEP_DESCRIBE);
+        if (rc != 0) {
+            (void)step(data, CBM_ARTIFACT_STEP_DISCARD);
+        } else {
+            (void)step(data, CBM_ARTIFACT_STEP_ATTRIBUTES);
+            (void)step(data, CBM_ARTIFACT_STEP_REPORT);
+        }
+    }
+    (void)step(data, CBM_ARTIFACT_STEP_RELEASE);
+    return rc;
+}
+#endif
 
 /* ── Import ──────────────────────────────────────────────────────── */
 

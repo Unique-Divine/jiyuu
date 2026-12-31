@@ -115,6 +115,24 @@ bool cbm_artifact_repo_path_is_shell_safe(const char *repo_path);
 int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_path,
                                   const char *project_name);
 
+/* The steps of an export. src/pipeline/artifact_export.rs orders them. Keep the
+ * values aligned with Step there. */
+typedef enum {
+    CBM_ARTIFACT_STEP_FOLDER = 0,
+    CBM_ARTIFACT_STEP_COPY = 1,
+    CBM_ARTIFACT_STEP_COMPRESS = 2,
+    CBM_ARTIFACT_STEP_STORE = 3,
+    CBM_ARTIFACT_STEP_COUNT = 4,
+    CBM_ARTIFACT_STEP_BASIS = 5,
+    CBM_ARTIFACT_STEP_DESCRIBE = 6,
+    CBM_ARTIFACT_STEP_DISCARD = 7,
+    CBM_ARTIFACT_STEP_ATTRIBUTES = 8,
+    CBM_ARTIFACT_STEP_REPORT = 9,
+    CBM_ARTIFACT_STEP_RELEASE = 10,
+} cbm_artifact_step_t;
+typedef int (*cbm_artifact_step_fn)(void *data, cbm_artifact_step_t step);
+int cbm_rust_artifact_export(void *data, cbm_artifact_step_fn step);
+
 /* What the check for a clean basis asks. src/pipeline/artifact_basis.rs decides. */
 typedef struct {
     bool (*tree_clean)(void *data);
@@ -169,6 +187,7 @@ bool cbm_rust_artifact_metadata_read(const char *json, size_t len, cbm_artifact_
 int cbm_rust_artifact_snapshot(const char *db_path, const char *copy_path, bool strip_indexes,
                                const cbm_adr_t *adr, char **error);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_artifact_test_export_c(void *data, cbm_artifact_step_fn step);
 bool cbm_artifact_test_basis_c(void *data, const cbm_artifact_basis_ops_t *ops, const char *commit,
                                const char *project, char *reason, size_t capacity);
 int cbm_artifact_test_write_file_c(const char *path, const void *data, size_t len,

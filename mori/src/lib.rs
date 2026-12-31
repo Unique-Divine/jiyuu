@@ -30,6 +30,9 @@ mod architecture_projection;
 #[path = "pipeline/artifact_basis.rs"]
 mod artifact_basis;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_export.rs"]
+mod artifact_export;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/artifact_file.rs"]
 mod artifact_file;
 #[cfg(any(feature = "native-engine-abi", test))]

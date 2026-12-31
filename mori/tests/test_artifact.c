@@ -620,6 +620,52 @@ TEST(artifact_basis_matches_c) {
     PASS();
 }
 
+typedef struct {
+    int fault; /* the step that fails, or -1 */
+    char trace[24];
+} export_trace_t;
+
+static int export_trace_step(void *data, cbm_artifact_step_t step) {
+    export_trace_t *run = data;
+    size_t len = strlen(run->trace);
+    if (len + 1 < sizeof(run->trace)) {
+        run->trace[len] = "FCZSNBDXAPR"[step];
+    }
+    return run->fault == (int)step ? -7 : 0;
+}
+
+TEST(artifact_export_order_matches_c) {
+    for (int fault = -1; fault <= CBM_ARTIFACT_STEP_RELEASE; fault++) {
+        export_trace_t run[2] = {{.fault = fault}, {.fault = fault}};
+        int rc = cbm_rust_artifact_export(&run[0], export_trace_step);
+        ASSERT_EQ(rc, cbm_artifact_test_export_c(&run[1], export_trace_step));
+        ASSERT_STR_EQ(run[0].trace, run[1].trace);
+        if (fault == -1) {
+            ASSERT_EQ(rc, 0);
+            ASSERT_STR_EQ(run[0].trace, "FCZSNBDAPR");
+        }
+    }
+    PASS();
+}
+
+/* The new index is in place when its description cannot be written. The old
+ * description does not fit it, so the export takes the index back. */
+TEST(artifact_export_without_description_leaves_no_index) {
+    setup_artifact_test();
+    create_test_db(g_db);
+    char meta[1024];
+    char zst[1024];
+    snprintf(meta, sizeof(meta), "%s/.codebase-memory/artifact.json", g_repo);
+    snprintf(zst, sizeof(zst), "%s/.codebase-memory/graph.db.zst", g_repo);
+    cbm_mkdir_p(meta, 0755);
+    ASSERT_NEQ(cbm_artifact_export(g_db, g_repo, "test-proj", CBM_ARTIFACT_FAST), 0);
+    ASSERT_NOT_NULL(strstr(cbm_artifact_export_last_error(), "write_metadata"));
+    struct stat st;
+    ASSERT_NEQ(stat(zst, &st), 0);
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
 TEST(artifact_metadata_matches_c) {
     static const char *const projects[] = {"shop", "caf\xc3\xa9 \"x\"\\/y\n\t\x01", "", "bad\xff"};
     int refused = 0;
@@ -1678,6 +1724,8 @@ SUITE(artifact) {
     RUN_TEST(artifact_exists_check);
     RUN_TEST(artifact_commit_hash);
     RUN_TEST(artifact_write_file_matches_c);
+    RUN_TEST(artifact_export_order_matches_c);
+    RUN_TEST(artifact_export_without_description_leaves_no_index);
     RUN_TEST(artifact_basis_matches_c);
     RUN_TEST(artifact_metadata_matches_c);
     RUN_TEST(artifact_snapshot_matches_c);
