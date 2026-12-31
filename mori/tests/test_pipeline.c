@@ -32309,11 +32309,11 @@ TEST(pipeline_kotlin_constructor_calls) {
     PASS();
 }
 
-/* The grammar cannot read `t ?: return false` before a `val` and ends the class
- * early. The pass over one file repairs its source only if it has the word
- * "interface", so the two passes name the class app.Prop and app.Check.Prop. The
- * padding files make the second run a parallel one. */
-TEST(pipeline_kotlin_nested_class_after_syntax_error) {
+/* The pass over one file repairs its source if it has the word "interface". It must not
+ * change the return type of `test`: the grammar would then end the class early, and the
+ * two passes would name the class app.Prop and app.Check.Prop. The padding files make the
+ * second run a parallel one. */
+TEST(pipeline_kotlin_nested_class_after_source_repair) {
     enum { PADDING = 60 };
     const char *files[1 + PADDING] = {"Check.kt"};
     const char *contents[1 + PADDING] = {"package app\n"
@@ -42997,7 +42997,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
-    RUN_TEST(pipeline_kotlin_nested_class_after_syntax_error);
+    RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);

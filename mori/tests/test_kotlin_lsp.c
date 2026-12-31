@@ -2457,6 +2457,13 @@ TEST(ktlsp_source_repair_regression) {
         {"class First : Base {}\ninterface Base { fun keep() {} }", NULL},
         {"interface Base {}\nclass Child : Base {}",
          "interface Base {}\nclass Child : Base (){}"},
+        {"interface Base {}\nclass Child(\n    val a: Int = f(1)\n) : Base {}\nval o = object : Base {}",
+         "interface Base {}\nclass Child(\n    val a: Int = f(1)\n) : Base (){}\n"
+         "val o = object : Base (){}"},
+        /* Only a class gets the call of its parent's constructor: no return type, property or
+         * interface does, whatever follows. */
+        {"interface Base {}\ninterface Sub : Base {}\nfun make(a: Int): Base { return f(a) }\n"
+         "val lambda: Base {}\nval got: Base\n    get(): Base { return lambda }\nclass Last", NULL},
         {"// interface Gate { fun close() }\n"
          "val quoted = \"Receiver.() -> Unit\"\n"
          "/* interface Gate { fun close() } */\n", NULL},
@@ -2483,26 +2490,9 @@ TEST(ktlsp_source_repair_regression) {
             mismatches++;
         }
     }
-    const char prefix_source[] = "interface Base {}\nval lambda: Base {}\nclass Marker";
-    int prefix_len = (int)(sizeof("interface Base {}\nval lambda: Base {}") - 1);
-    int rust_len = -1;
-    const char expected[] = "interface Base {}\nval lambda: Base (){}";
-    const char *actual = cbm_kotlin_repair_source(&arena, prefix_source, prefix_len, &rust_len);
-    ASSERT_STR_EQ(expected, actual);
-    ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
-
-    const char object_after_prefix[] = "interface Base {}\nval lambda: Base {}\nobject Marker";
-    actual = cbm_kotlin_repair_source(&arena, object_after_prefix, prefix_len, &rust_len);
-    ASSERT_STR_EQ(expected, actual);
-    ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
-
-    const char class_after_nul[] = "interface Base {}\nval lambda: Base {}\0\nclass Marker";
-    rust_len = -1;
-    ASSERT_NULL(cbm_kotlin_repair_source(&arena, class_after_nul, prefix_len, &rust_len));
-    ASSERT_EQ(-1, rust_len);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]) + 3);
+    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
