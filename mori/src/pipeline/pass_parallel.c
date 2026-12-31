@@ -2471,10 +2471,14 @@ static void grpc_name_as_in_proto(const cbm_gbuf_t *graph, const cbm_gbuf_node_t
         strcmp(target->qualified_name, qn) != 0) {
         return;
     }
-    /* `qn` is `service`, the rest of the client's class name, and the method. */
-    const char *type = qn + (dot + SKIP_ONE - service);
+    /* The client's class comes directly before the method. */
+    const char *end = strrchr(qn, '.');
+    const char *type = end;
+    while (type > qn && type[-SKIP_ONE] != '.') {
+        type--;
+    }
     char client[CBM_SZ_256];
-    snprintf(client, sizeof(client), "%.*s", (int)strcspn(type, "."), type);
+    snprintf(client, sizeof(client), "%.*s", (int)(end - type), type);
     const char *slash = strrchr(target->file_path, '/');
     CBMLanguage lang = cbm_language_for_filename(slash ? slash + SKIP_ONE : target->file_path);
     if ((lang != CBM_LANG_GO && lang != CBM_LANG_JAVA) ||
