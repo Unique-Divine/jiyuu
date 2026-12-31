@@ -35043,7 +35043,7 @@ TEST(pipeline_kotlin_known_block_objects) {
     const char *contents[FILES + PADDING] = {
         "package app.net\nclass Client\nclass Http {\n    fun config(a: Int) {}\n}\n"
         "fun Client.config(a: Int) {}\nfun Client.install(a: Int) {}\n"
-        "fun engine(block: Client.() -> Unit) {}\n",
+        "fun Client.tune(a: Int) {}\nfun engine(block: Client.() -> Unit) {}\n",
         "package app.build\nopen class Builder {\n    fun install(a: Int) {}\n"
         "    fun own(a: Int) {}\n}\nfun build(block: Builder.() -> Unit) {}\n",
         "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n",
@@ -35055,7 +35055,8 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun member() { build { install(1) } }\n"
         "fun inherited() { sub { install(1) } }\n"
         "fun Sub.receiver() { install(1) }\n"
-        "fun open() { engine { unknown { config(1) } } }\n"};
+        "fun open() { engine { unknown { config(1) } } }\n"
+        "val local = build { fun Client.mine() { tune(1) } }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -35064,7 +35065,8 @@ TEST(pipeline_kotlin_known_block_objects) {
                  {".further", ".Builder.own", 1},      {".member", ".Builder.install", 1},
                  {".member", ".Client.install", 0},    {".inherited", ".Builder.install", 1},
                  {".inherited", ".Client.install", 0}, {".receiver", ".Builder.install", 1},
-                 {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0}};
+                 {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0},
+                 {".mine", ".Client.tune", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
