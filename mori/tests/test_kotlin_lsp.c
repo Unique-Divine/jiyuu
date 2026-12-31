@@ -572,7 +572,7 @@ TEST(ktlsp_member_takes_arguments) {
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\")", "test.Main.load"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\", 1)", "test.Main.Store.load"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.save(\"a\")", "test.Main.Store.save"));
-    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.all(\"a\"", "test.Main.Store.all"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.all(\"a\", \"b\")", "test.Main.Store.all"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.each { }", "test.Main.Store.each"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.size(1)", "test.Main.Base.size"));
     ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", "s.one()", "test.Main.Store.one"));
