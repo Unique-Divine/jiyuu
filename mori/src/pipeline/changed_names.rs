@@ -68,6 +68,7 @@ fn base(path: &[u8]) -> &[u8] {
     path.rsplit(|&b| b == b'/').next().unwrap_or(path)
 }
 
+#[cfg(feature = "native-engine-abi")]
 mod ffi {
     use super::{Row, base};
     use crate::delta_rows_ffi::{bytes, list};
