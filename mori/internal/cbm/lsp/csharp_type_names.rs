@@ -394,19 +394,35 @@ impl TypeNames<'_> {
         best.map(|(_, row)| row.qualified)
     }
 
+    /// The name without `global::` and type arguments.
+    fn bare(&self, raw: &CStr) -> Option<&CStr> {
+        // SAFETY: Both helpers return strings owned by the file arena.
+        unsafe {
+            let normalized = name(normalize(self.view.arena, raw))?;
+            Some(
+                name(strip_generics(self.view.arena, normalized))
+                    .unwrap_or(normalized),
+            )
+        }
+    }
+
     fn resolve(&self, raw: &CStr, depth: c_int) -> Name {
         if raw.is_empty() {
             return ptr::null();
         }
-        // SAFETY: Both helpers return strings owned by the file arena.
-        let Some(normalized) =
-            (unsafe { name(normalize(self.view.arena, raw)) })
-        else {
+        let Some(bare) = self.bare(raw) else {
             return ptr::null();
         };
-        let bare = unsafe { name(strip_generics(self.view.arena, normalized)) }
-            .unwrap_or(normalized);
+        let visible = self.resolve_visible(bare, depth);
+        if !visible.is_null() {
+            return visible;
+        }
+        self.short_name_fallback(bare).unwrap_or(bare.as_ptr())
+    }
 
+    /// The type that the file's scopes and usings lead to, or null when only a
+    /// guess by short name is left.
+    fn resolve_visible(&self, bare: &CStr, depth: c_int) -> Name {
         let builtin = predefined(bare);
         if !builtin.is_null() {
             return builtin;
@@ -494,11 +510,30 @@ impl TypeNames<'_> {
             }
         }
 
-        let declared = self.declared_namespace(bare, depth);
-        if !declared.is_null() {
-            return declared;
-        }
-        self.short_name_fallback(bare).unwrap_or(bare.as_ptr())
+        self.declared_namespace(bare, depth)
+    }
+}
+
+/// Whether the file's scopes and usings lead to the type that `raw` names. When
+/// they do not, `cbm_cs_resolve_type_name` picks any class with that short name.
+pub(crate) unsafe fn type_name_is_visible(
+    ctx: *mut CSharpContext,
+    raw: Name,
+) -> bool {
+    // SAFETY: The caller lends the live file context and a raw name or null.
+    unsafe {
+        let Some(raw) = name(raw).filter(|raw| !raw.is_empty()) else {
+            return false;
+        };
+        let view = cbm_cs_name_view(ctx);
+        let names = TypeNames {
+            view: &view,
+            ctx,
+            usings: view.usings(),
+        };
+        names.bare(raw).is_some_and(|bare| {
+            !names.resolve_visible(bare, view.qualifier_depth).is_null()
+        })
     }
 }
 
