@@ -6,7 +6,7 @@ use rusqlite::{Connection, Result, Transaction, TransactionBehavior, params};
 
 /// Edges that the route pass draws from other edges (`pass_route_nodes.c`). An
 /// edge without a source must not make this NULL, or `NOT` drops the row.
-const ROUTE_BRIDGE: &str = "(type = 'DATA_FLOWS' OR (type = 'HANDLES' \
+pub(crate) const ROUTE_BRIDGE: &str = "(type = 'DATA_FLOWS' OR (type = 'HANDLES' \
     AND ifnull(json_extract(properties, '$.source'), '') \
     IN ('infra_match', 'prefix_decorator_bridge')))";
 

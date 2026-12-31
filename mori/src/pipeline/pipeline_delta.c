@@ -1102,7 +1102,11 @@ int cbm_pipeline_test_delta_patch_c(cbm_store_t *store, const char *project, cbm
 }
 #endif
 
-int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_load.rs and delta_derived.rs replace, for
+ * comparison. */
+int cbm_pipeline_test_delta_load_files_c(cbm_store_t *store, const char *project,
+                                         cbm_gbuf_t *files) {
     sqlite3 *db = cbm_store_get_db(store);
     sqlite3_stmt *stmt = NULL;
     if (!db ||
@@ -1131,7 +1135,6 @@ int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *fi
     return rc == SQLITE_DONE ? 0 : CBM_NOT_FOUND;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* Run one statement that binds `count` texts from ?1. */
 static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *texts, int count) {
     sqlite3_stmt *stmt = NULL;
@@ -1145,7 +1148,6 @@ static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *te
     sqlite3_finalize(stmt);
     return ok;
 }
-#endif
 
 /* Edges that the route pass draws from other edges (pass_route_nodes.c). An
  * edge without a source must not make this NULL: NOT NULL drops the row. */
@@ -1155,7 +1157,8 @@ static bool delta_exec_texts(sqlite3 *db, const char *sql, const char *const *te
 
 /* The graph as the route, similarity and semantic passes read it, with the
  * stored node ids: every node, and the edges those passes follow. */
-int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf) {
+int cbm_pipeline_test_delta_load_related_c(cbm_store_t *store, const char *project,
+                                           cbm_gbuf_t *gbuf) {
     sqlite3 *db = cbm_store_get_db(store);
     sqlite3_stmt *stmt = NULL;
     if (!db || sqlite3_prepare_v2(db,
@@ -1204,8 +1207,6 @@ int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *
     return rc == SQLITE_DONE ? 0 : CBM_NOT_FOUND;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-/* The C code that src/pipeline/delta_derived.rs replaces, for comparison. */
 static bool delta_insert_edges(sqlite3 *db, const char *project, const cbm_gbuf_t *gbuf,
                                const char *const *types) {
     sqlite3_stmt *stmt = NULL;
@@ -1384,10 +1385,9 @@ int cbm_pipeline_test_delta_write_related_c(cbm_store_t *store, const char *proj
     }
     return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
 }
-#endif
 
-int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *path,
-                           bool *stored) {
+int cbm_pipeline_test_delta_file_defines_c(cbm_store_t *store, const char *project,
+                                           const char *path, bool *stored) {
     sqlite3 *db = cbm_store_get_db(store);
     sqlite3_stmt *stmt = NULL;
     /* Function, Method, and DEFINITION_LABELS of semantic_edges/docs.rs */
@@ -1410,8 +1410,6 @@ int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *
     return defines;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-/* The C code that src/pipeline/delta_derived.rs replaces, for comparison. */
 int cbm_pipeline_test_delta_merge_candidates_c(cbm_store_t *store, const char *project,
                                                const char *const *paths, int path_count,
                                                const cbm_doc_candidate_t *rows, int row_count) {

@@ -155,7 +155,7 @@ impl From<Error> for Failure {
     }
 }
 
-fn bytes<'a>(
+pub(crate) fn bytes<'a>(
     row: &'a Row<'_>,
     column: usize,
 ) -> rusqlite::Result<Option<&'a [u8]>> {
@@ -163,7 +163,7 @@ fn bytes<'a>(
 }
 
 /// A line number. C read a missing one as 0.
-fn line(row: &Row<'_>, column: usize) -> rusqlite::Result<i32> {
+pub(crate) fn line(row: &Row<'_>, column: usize) -> rusqlite::Result<i32> {
     let line: Option<i64> = row.get(column)?;
     Ok(line.unwrap_or_default() as i32)
 }

@@ -2864,6 +2864,12 @@ int cbm_pipeline_test_delta_merge_candidates_c(cbm_store_t *store, const char *p
 int cbm_pipeline_test_delta_write_git_c(cbm_store_t *store, const char *project,
                                         const cbm_gbuf_t *files, const char *branch_name,
                                         const char *branch_qn, const char *branch_props);
+int cbm_pipeline_test_delta_load_files_c(cbm_store_t *store, const char *project,
+                                         cbm_gbuf_t *files);
+int cbm_pipeline_test_delta_load_related_c(cbm_store_t *store, const char *project,
+                                           cbm_gbuf_t *gbuf);
+int cbm_pipeline_test_delta_file_defines_c(cbm_store_t *store, const char *project,
+                                           const char *path, bool *stored);
 int cbm_pipeline_test_delta_patch_c(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf,
                                     int64_t max_db_id, const cbm_delta_saved_edge_t *snapshot,
                                     int snapshot_count);

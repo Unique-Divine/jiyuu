@@ -15719,6 +15719,118 @@ TEST(pipeline_delta_write_git_matches_c) {
     PASS();
 }
 
+static void delta_edge_line(const cbm_gbuf_edge_t *e, void *userdata) {
+    delta_nodes_t *out = userdata;
+    int len =
+        snprintf(out->text + out->len, out->cap - out->len, "%lld>%lld|%s|%s\n",
+                 (long long)e->source_id, (long long)e->target_id, e->type, e->properties_json);
+    if (len > 0 && out->len + (size_t)len < out->cap) {
+        out->len += (size_t)len;
+    }
+}
+
+TEST(pipeline_delta_loads_match_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,start_line,end_line,"
+        "properties) VALUES"
+        " (2,'shop','File','a.py','shop.a','a.py',1,9,"
+        "'{\"ext\":\"py\",\"last_modified\":5,\"change_count\":2}'),"
+        " (4,'shop','Function','caf\xc3\xa9','shop.caf\xc3\xa9','a.py',3,4,"
+        "'{\"x\":1,\"variants\":[[3,4],[7,8]]}'),"
+        " (5,'shop','File','b.md','shop.b','b.md',1,1,'{}'),"
+        " (6,'shop','Section','S','shop.b.S','b.md',1,1,'{}'),"
+        " (7,'shop','Route','/x','__route__GET__/x','',0,0,'{\"method\":\"GET\"}'),"
+        " (9,'far','File','c.py','far.c','c.py',1,1,'{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',4,7,'HANDLES','{\"handler\":\"f\"}'),"
+        " ('shop',2,7,'HANDLES','{\"source\":\"infra_match\"}'),"
+        " ('shop',5,7,'HANDLES','{\"source\":\"prefix_decorator_bridge\"}'),"
+        " ('shop',2,4,'DEFINES','{\"dropped\":1}'),"
+        " ('shop',6,4,'MENTIONS','{}'),"
+        " ('shop',4,7,'HTTP_CALLS','{\"url_path\":\"/x\"}'),"
+        " ('shop',4,2,'DATA_FLOWS','{}'),"
+        " ('shop',2,5,'IMPORTS','{}');";
+    static const char *const before_load[] = {"", "DROP TABLE edges;", "DROP TABLE nodes;"};
+    static const char *const paths[] = {"a.py", "b.md", "c.py", ""};
+    enum { CAP = 8192, LOADS = 2 };
+    for (size_t c = 0; c < sizeof(before_load) / sizeof(before_load[0]); c++) {
+        delta_nodes_t graph[2][LOADS];
+        int rc[2][LOADS];
+        int64_t next_id[2][LOADS];
+        int defines[2][4];
+        bool stored[2][4];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            ASSERT_NOT_NULL(store);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_store_exec(store, before_load[c]), CBM_STORE_OK);
+            for (int load = 0; load < LOADS; load++) {
+                cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+                ASSERT_NOT_NULL(gbuf);
+                if (load == 0) {
+                    rc[side][load] =
+                        side == 0 ? cbm_delta_load_files(store, "shop", gbuf)
+                                  : cbm_pipeline_test_delta_load_files_c(store, "shop", gbuf);
+                } else {
+                    rc[side][load] =
+                        side == 0 ? cbm_delta_load_related(store, "shop", gbuf)
+                                  : cbm_pipeline_test_delta_load_related_c(store, "shop", gbuf);
+                }
+                next_id[side][load] = cbm_gbuf_next_id(gbuf);
+                graph[side][load] = (delta_nodes_t){calloc(1, CAP), 0, CAP};
+                ASSERT_NOT_NULL(graph[side][load].text);
+                cbm_gbuf_foreach_node(gbuf, delta_node_line, &graph[side][load]);
+                cbm_gbuf_foreach_edge(gbuf, delta_edge_line, &graph[side][load]);
+                cbm_gbuf_free(gbuf);
+            }
+            for (int i = 0; i < 4; i++) {
+                stored[side][i] = false;
+                defines[side][i] =
+                    side == 0 ? cbm_delta_file_defines(store, "shop", paths[i], &stored[side][i])
+                              : cbm_pipeline_test_delta_file_defines_c(store, "shop", paths[i],
+                                                                       &stored[side][i]);
+            }
+            cbm_store_close(store);
+        }
+        bool same = memcmp(rc[0], rc[1], sizeof(rc[0])) == 0 &&
+                    memcmp(next_id[0], next_id[1], sizeof(next_id[0])) == 0 &&
+                    memcmp(defines[0], defines[1], sizeof(defines[0])) == 0 &&
+                    memcmp(stored[0], stored[1], sizeof(stored[0])) == 0;
+        for (int load = 0; load < LOADS; load++) {
+            if (strcmp(graph[0][load].text, graph[1][load].text) != 0) {
+                same = false;
+                fprintf(stderr, "case %zu load %d\nRust:\n%sC:\n%s", c, load, graph[0][load].text,
+                        graph[1][load].text);
+            }
+        }
+        const char *files = graph[0][0].text;
+        const char *related = graph[0][1].text;
+        bool history = strstr(files, "change_count") || strstr(files, "last_modified");
+        bool variants = strstr(related, "variants");
+        bool derived = strstr(related, "infra_match") || strstr(related, "DATA_FLOWS") ||
+                       strstr(related, "prefix_decorator_bridge") || strstr(related, "dropped");
+        bool followed = strstr(related, "4>7|HANDLES|{\"handler\":\"f\"}\n") &&
+                        strstr(related, "2>4|DEFINES|{}\n") && strstr(related, "6>4|MENTIONS|");
+        for (int side = 0; side < 2; side++) {
+            free(graph[side][0].text);
+            free(graph[side][1].text);
+        }
+        ASSERT_TRUE(same);
+        ASSERT_FALSE(history);
+        ASSERT_FALSE(variants);
+        ASSERT_FALSE(derived);
+        ASSERT_EQ(followed, c == 0);
+        ASSERT_EQ(rc[0][0], c == 2 ? -1 : 0);
+        ASSERT_EQ(rc[0][1], c == 0 ? 0 : -1);
+        ASSERT_EQ(defines[0][0], c == 2 ? -1 : 1);
+        ASSERT_EQ(defines[0][1], c == 2 ? -1 : 0);
+        ASSERT_EQ(stored[0][1], c != 2);
+        ASSERT_FALSE(stored[0][2]);
+    }
+    PASS();
+}
+
 struct cbm_generation_dump {
     char calls[16];
     char fails;
@@ -43416,6 +43528,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_write_related_matches_c);
     RUN_TEST(pipeline_delta_merge_candidates_matches_c);
     RUN_TEST(pipeline_delta_write_git_matches_c);
+    RUN_TEST(pipeline_delta_loads_match_c);
     RUN_TEST(pipeline_generation_dump_order_matches_c);
     RUN_TEST(pipeline_live_generation_check_matches_c);
     RUN_TEST(pipeline_staged_generation_open_matches_c);

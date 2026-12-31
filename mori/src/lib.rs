@@ -1681,6 +1681,12 @@ mod delta_derived;
 #[path = "pipeline/delta_derived_ffi.rs"]
 mod delta_derived_ffi;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_load.rs"]
+mod delta_load;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_load_ffi.rs"]
+mod delta_load_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/delta_patch.rs"]
 mod delta_patch;
 #[cfg(feature = "native-engine-abi")]

@@ -59,7 +59,7 @@ pub(crate) fn log(level: c_int, message: &CStr, fields: &[(&CStr, &CStr)]) {
 ///
 /// # Safety
 /// `graph` is a live graph buffer.
-unsafe fn put(graph: *mut c_void, node: &Proxy<'_>) -> i64 {
+pub(crate) unsafe fn put(graph: *mut c_void, node: &Proxy<'_>) -> i64 {
     // SAFETY: the caller upholds it, and the buffer copies the strings.
     unsafe {
         cbm_gbuf_set_next_id(graph, node.id);
