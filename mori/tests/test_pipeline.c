@@ -19677,6 +19677,82 @@ TEST(pipeline_bare_call_leaves_nested_script_functions) {
     PASS();
 }
 
+/* A name taken out of `require()` means the function of the other file, not the constant that
+ * the declaration makes (jiyuu#2147). */
+TEST(pipeline_names_taken_out_of_require) {
+#define USE(head, name, call) head "\nfunction " name "() {\n  " call "('a');\n}\n"
+#define DRAFT "require('./draft')"
+    static const char *const files[][2] = {
+        {"app/draft.js", "function body(a) {\n  return a;\n}\nfunction other(a) {\n  return a;\n}\n"
+                         "module.exports = { body, other };\n"},
+        /* The same name elsewhere. */
+        {"lib/tool.js", "function body(a) {\n  return a;\n}\nmodule.exports = { body };\n"},
+        {"app/plain.js", USE("const { body } = " DRAFT ";", "plain", "body")},
+        {"app/renamed.js", USE("let { body: text } = " DRAFT ";", "renamed", "text")},
+        {"app/fallback.js", USE("var { body = noop } = " DRAFT ";", "fallback", "body")},
+        {"app/second.js", USE("const { body, other } = " DRAFT ";", "second", "other")},
+        {"app/member.js", USE("const body = " DRAFT ".body;", "member", "body")},
+        {"app/typed.ts", USE("const { body } = " DRAFT ";", "typed", "body")},
+        {"app/package.js", USE("const { body } = require('some-package');", "package", "body")},
+        /* A function of the file itself, in another scope. */
+        {"app/local.js", "function load() {\n  const { other } = " DRAFT ";\n  other('a');\n}\n"
+                         "function outer() {\n  function inner(b) {\n    return b;\n  }\n"
+                         "  return inner('c');\n}\n"},
+    };
+#undef DRAFT
+#undef USE
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int calls;
+    } want[] = {
+        {".plain.plain", ".app.draft.body", 1},       {".plain.plain", ".app.plain.body", 0},
+        {".renamed.renamed", ".app.draft.body", 1},   {".renamed.renamed", ".app.renamed.text", 0},
+        {".fallback.fallback", ".app.draft.body", 1}, {".second.second", ".app.draft.other", 1},
+        {".member.member", ".app.draft.body", 1},     {".typed.typed", ".app.draft.body", 1},
+        {".package.package", ".app.draft.body", 0},   {".package.package", ".lib.tool.body", 0},
+        {".local.load", ".app.draft.other", 1},       {".local.outer", ".app.local.inner", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_require_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/require.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int calls = count_calls_with(s, project, want[i].caller, want[i].callee, NULL);
+            if (calls != want[i].calls) {
+                printf("  %d fillers: %s -> %s: %d\n", fillers, want[i].caller, want[i].callee,
+                       calls);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
 /* #1955: `#[path]` says which file a module is, whatever other files are called. */
 TEST(pipeline_rust_hint_follows_module_paths) {
     static const char *const files[][2] = {
@@ -46863,6 +46939,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
+    RUN_TEST(pipeline_names_taken_out_of_require);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
     RUN_TEST(pipeline_kotlin_surface_has_type_names);
