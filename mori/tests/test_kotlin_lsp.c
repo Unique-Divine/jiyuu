@@ -2409,6 +2409,45 @@ TEST(ktlsp_member_lookup_regression) {
     PASS();
 }
 
+/* A return type is not a parent, whatever its form. The class after the function is one, and
+ * gets its "()" only in a file with the word "interface". */
+TEST(ktlsp_source_repair_keeps_return_types) {
+    static const char *const types[] = {
+        "Base", "Base?", "pets.Base", "List<Base>", "List<Base>?", "Map<String, List<Base>>",
+        "List<(Int) -> Base>", "() -> Base", "(Int) -> Base", "((Int) -> Base)?",
+        "suspend () -> Base", "Base.(Int) -> Base",
+    };
+    static const char *const heads[] = {"fun make(a: Int)", "fun <T : Any> List<T>.make()",
+                                        "fun make(\n    a: Int = f(1),\n)", "val made\n    get()"};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int mismatches = 0;
+    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+        for (size_t h = 0; h < sizeof(heads) / sizeof(heads[0]); h++) {
+            for (int word = 0; word < 2; word++) {
+                char source[512];
+                char expected[512];
+                const char *first = word ? "// Not an interface.\n" : "";
+                snprintf(source, sizeof(source), "%s%s: %s {\n    return x\n}\nclass Last : Base {}\n",
+                         first, heads[h], types[t]);
+                snprintf(expected, sizeof(expected),
+                         "%s%s: %s {\n    return x\n}\nclass Last : Base (){}\n", first, heads[h],
+                         types[t]);
+                int len = -1;
+                const char *actual =
+                    cbm_kotlin_repair_source(&arena, source, (int)strlen(source), &len);
+                if (word ? !actual || strcmp(actual, expected) != 0 : actual != NULL) {
+                    printf("\n  Changed: %s\n  To: %s\n", source, actual ? actual : "(null)");
+                    mismatches++;
+                }
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    PASS();
+}
+
 TEST(ktlsp_source_repair_regression) {
     char wide_interface[2048] = "interface Wide {\n";
     char wide_repaired[2048] = "interface Wide {\n";
@@ -6155,6 +6194,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_builtins_regression);
     RUN_TEST(ktlsp_member_lookup_regression);
     RUN_TEST(ktlsp_source_repair_regression);
+    RUN_TEST(ktlsp_source_repair_keeps_return_types);
     RUN_TEST(ktlsp_names_and_imports_regression);
     RUN_TEST(ktlsp_cross_signature_type_regression);
     RUN_TEST(ktlsp_expression_classification_regression);
