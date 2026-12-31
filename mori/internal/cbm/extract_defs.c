@@ -4213,6 +4213,11 @@ static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def
         const char *receiver = NULL;
         mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
                                   &receiver);
+        /* As written: also `T` says that the function is an extension. */
+        TSNode written = cbm_find_child_by_kind(node, "receiver_type");
+        if (!def->receiver && !ts_node_is_null(written)) {
+            def->receiver = cbm_node_text(ctx->arena, written, ctx->source);
+        }
         mori_kotlin_lambda(ctx->arena, node, ctx->source, len, &def->lambda_receiver,
                            &def->lambda_it);
     }

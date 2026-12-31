@@ -34363,7 +34363,10 @@ TEST(pipeline_kotlin_surface_has_type_names) {
         "    fun param(block: (T.() -> Unit)?) {}\n"
         "    fun alias(block: Fill) {}\n"
         "    fun other(block: Else) {}\n"
+        "    fun Dog.inside() {}\n"
+        "    fun T.any() {}\n"
         "}\n"
+        "fun Pet?.top() {}\n"
         "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"};
     static const struct {
         const char *name;
@@ -34389,6 +34392,10 @@ TEST(pipeline_kotlin_surface_has_type_names) {
         {"param", "li", NULL},
         {"alias", "lr", ".pets.Pet"},
         {"other", "lr", NULL},
+        {"other", "ext", NULL},
+        {"inside", "ext", "Dog"},
+        {"any", "ext", "T"},
+        {"top", "ext", "Pet?"},
     };
     ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
     char db[512];
