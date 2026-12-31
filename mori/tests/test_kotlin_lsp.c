@@ -5186,6 +5186,8 @@ TEST(ktlsp_class_registration_occurrences) {
         const char *field_type;
     } expected_types[] = {
         {"demo.Label", "Label", true, false, NULL, NULL, NULL},
+        /* Rust adds this row: the properties that a subclass can see. */
+        {"demo.Outer.<inherited>", "<inherited>", false, false, NULL, "text", "demo.String"},
         {"demo.Outer", "Outer", false, false, "demo.Label", "text", "demo.String"},
         {"demo.Outer.Nested", "Nested", false, false, NULL, NULL, NULL},
         {"demo.Outer.Alone", "Alone", false, true, NULL, NULL, NULL},
