@@ -97,6 +97,20 @@ fn last_child(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
         .and_then(|index| node.named_child(index))
 }
 
+unsafe fn type_name<'a>(ty: Type) -> Option<&'a CStr> {
+    // SAFETY: The caller lends a type whose name lives in the arena.
+    unsafe {
+        let name = kt_type_qn_of(ty);
+        (!name.is_null()).then(|| CStr::from_ptr(name))
+    }
+}
+
+/// `return`, `throw` and `null` give a branch no type of its own.
+unsafe fn type_is_nothing(ty: Type) -> bool {
+    // SAFETY: The caller lends a type whose name lives in the arena.
+    unsafe { type_name(ty) == Some(c"kotlin.Nothing") }
+}
+
 unsafe fn debug_name<'a>(name: Name) -> std::borrow::Cow<'a, str> {
     if name.is_null() {
         "?".into()
@@ -131,6 +145,32 @@ impl ExpressionContext {
         }
     }
 
+    /// The value of an `if` has a known type when both branches agree, or when
+    /// one of them leaves the expression with `return` or `throw`.
+    unsafe fn if_type(
+        &self,
+        ctx: *mut KotlinContext,
+        node: BorrowedNode<'_>,
+    ) -> Type {
+        // SAFETY: The tree and native context stay live, and type names are
+        // NUL-terminated strings in the arena.
+        unsafe {
+            let (Some(then), Some(otherwise)) =
+                (node.field(c"consequence"), node.field(c"alternative"))
+            else {
+                return cbm_type_unknown();
+            };
+            let types =
+                [then, otherwise].map(|branch| self.infer(ctx, Some(branch)));
+            match types.map(|ty| type_name(ty)) {
+                [Some(a), Some(b)] if a == b => types[0],
+                [Some(_), Some(_)] if type_is_nothing(types[0]) => types[1],
+                [Some(_), Some(_)] if type_is_nothing(types[1]) => types[0],
+                _ => cbm_type_unknown(),
+            }
+        }
+    }
+
     unsafe fn infer_inner(
         &self,
         ctx: *mut KotlinContext,
@@ -152,7 +192,8 @@ impl ExpressionContext {
                 | b"character_literal"
                 | b"number_literal"
                 | b"float_literal"
-                | b"boolean_literal" => cbm_kotlin_eval_literal_type(
+                | b"boolean_literal"
+                | b"null_literal" => cbm_kotlin_eval_literal_type(
                     self.arena.cast(),
                     self.source,
                     self.source_len,
@@ -245,14 +286,16 @@ impl ExpressionContext {
                     )
                 }
                 b"collection_literal" => named(c"kotlin.collections.List"),
-                b"throw_expression" | b"return_expression" => {
+                b"jump_expression" => {
+                    // The visit records the calls in the returned value.
+                    if node.named_child_count() == 1 {
+                        self.infer(ctx, node.named_child(0));
+                    }
                     named(c"kotlin.Nothing")
                 }
                 kind => {
-                    if kind == b"if_expression"
-                        && let Some(then) = node.field(c"then")
-                    {
-                        return self.infer(ctx, Some(then));
+                    if kind == b"if_expression" {
+                        return self.if_type(ctx, node);
                     }
                     if kind == b"when_expression" {
                         for child in (0..node.named_child_count())
@@ -260,7 +303,9 @@ impl ExpressionContext {
                         {
                             if child.kind() == c"when_entry" {
                                 let ty = self.infer(ctx, last_child(child));
-                                if !cbm_type_is_unknown(ty) {
+                                if !cbm_type_is_unknown(ty)
+                                    && !type_is_nothing(ty)
+                                {
                                     return ty;
                                 }
                             }
