@@ -163,7 +163,6 @@ impl Scope {
                         }
                     } else if let (Some(at), "b" | "s" | "x") =
                         (nested(&inline, module, local), kind)
-                        && local != path
                     {
                         scope.link(at, path);
                     }
@@ -536,11 +535,17 @@ impl ModuleTree {
         name: &str,
         links: usize,
     ) -> Option<Module> {
-        if let Some(child) = self.child(module, name) {
+        let scope = self.scopes.get(&module.file)?;
+        let at = module.path_of(name);
+        let paths = scope.links.get(&at);
+        // A file that no `mod` declares is no child when an import has its name: in
+        // `tests/mpsc.rs`, `use futures::channel::mpsc;` does not mean the file itself.
+        if (paths.is_none() || scope.modules.contains_key(&at))
+            && let Some(child) = self.child(module, name)
+        {
             return Some(child);
         }
-        let scope = self.scopes.get(&module.file)?;
-        if let Some(paths) = scope.links.get(&module.path_of(name)) {
+        if let Some(paths) = paths {
             // Several targets in each step of a circle would take long.
             let links = if paths.len() > 1 { links.min(2) } else { links };
             return only(paths.iter().filter_map(|path| {
@@ -622,7 +627,9 @@ impl ModuleTree {
         let links = links.checked_sub(1)?;
         let (first, rest) = path.split_once("::").unwrap_or((path, ""));
         let scope = self.scopes.get(&module.file)?;
-        if let Some(targets) = scope.links.get(&module.path_of(first)) {
+        // `use kit;` only says that `kit` is a crate.
+        let targets = scope.links.get(&module.path_of(first));
+        if let Some(targets) = targets.filter(|targets| targets[..] != [first]) {
             let targets = targets.iter().filter(|link| *link != path);
             return only(targets.filter_map(|link| {
                 if rest.is_empty() {
@@ -1640,7 +1647,13 @@ mod tests {
         let mut tree = ModuleTree::default();
         for (file, rows) in [
             // `macro! { pub use kit_core::{de, both, near}; pub use kit_more::both; }`
-            ("kit/src/lib.rs", "imp|r#box|here"),
+            (
+                "kit/src/lib.rs",
+                "imp|r#box|here|use kit_core=kit_core|use core2=kit_core",
+            ),
+            // The import has the name of the file itself.
+            ("app/tests/de.rs", "use de=kit::core2::de"),
+            ("app/tests/it.rs", "use kit=kit"),
             ("kit/src/here.rs", ""),
             ("kit/src/imp.rs", ""),
             ("kit/src/box.rs", "struct Raw"),
@@ -1684,6 +1697,10 @@ mod tests {
         for (from, path, want) in [
             ("kit/src/imp.rs", "crate::de::Visitor", visitor),
             ("app/src/lib.rs", "kit::de::Visitor", visitor),
+            // A whole crate that another one re-exports.
+            ("app/src/lib.rs", "kit::kit_core::de::Visitor", visitor),
+            ("app/tests/de.rs", "de::Visitor", visitor),
+            ("app/tests/it.rs", "kit::de::Visitor", visitor),
             // The own crate comes first.
             (
                 "kit/src/imp.rs",
