@@ -2155,6 +2155,26 @@ TEST(cslsp_ast_field_and_return_refinement) {
     PASS();
 }
 
+/* A constructor row for a type of another file stays below the join floor, as
+ * method rows do. At 0.85 it conflicted with the cross-file row (#1811). */
+TEST(cslsp_unindexed_constructor_below_floor) {
+    CBMFileResult *local = extract_cs("class Known { }\n"
+                                      "class Caller {\n"
+                                      "    void Run() { new Known(); new Lib.Other(1); }\n"
+                                      "}\n");
+    ASSERT_NOT_NULL(local);
+    const CBMResolvedCallArray *out = &local->resolved_calls;
+    ASSERT_EQ(2, out->count);
+    ASSERT_STR_EQ("test.main.Known", out->items[0].callee_qn);
+    ASSERT_STR_EQ("cs_ctor_synthetic", out->items[0].strategy);
+    ASSERT_TRUE(out->items[0].confidence == 0.85f);
+    ASSERT_STR_EQ("Lib.Other", out->items[1].callee_qn);
+    ASSERT_STR_EQ("cs_ctor_unindexed", out->items[1].strategy);
+    ASSERT_TRUE(out->items[1].confidence == 0.55f);
+    cbm_free_result(local);
+    PASS();
+}
+
 /* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
@@ -2234,4 +2254,5 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_file_body_order);
     RUN_TEST(cslsp_cross_registry_definition_order);
     RUN_TEST(cslsp_ast_field_and_return_refinement);
+    RUN_TEST(cslsp_unindexed_constructor_below_floor);
 }
