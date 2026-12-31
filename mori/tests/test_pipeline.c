@@ -16022,16 +16022,21 @@ TEST(pipeline_repair_refusals_match_c) {
         {"api/gone.go", NULL},
         {"api/gone.graphql", NULL},
         {"gone/gqlgen.yml", NULL},
+        {"stem.py", ""},
+        {"unit.go", "package main\n"},
         {"mark/resolver.go", "package mark\n\nfunc (c *cache) Get() {}\n"},
         {"mark/empty.resolvers.go", "package mark\n"},
         {"gen/x.go", "package gen\n\nfunc (r *xResolver) Get() {}\n"},
         {"web/x.go", "package web\n\nfunc (r *xResolver) Get() {}\n"},
         {"gqlgen.yml", "schema:\n  - api/*.graphql\nresolver:\n  layout: follow-schema\n"
                        "  dir: gen\n  package: gen\n"},
+        {"stem/x.py", ""},
+        {"unit/z.py", ""},
+        {"api.py", ""},
     };
     enum {
         FILES = sizeof(files) / sizeof(files[0]),
-        NEW = 5, /* the last files, from mark/ on, are on disk only */
+        NEW = 8, /* the last files, from mark/ on, are on disk only */
     };
     static const char *const reasons[] = {
         "k8s_bundle_input_changed", "helm_chart_changed",        "helm_values_changed",
@@ -16039,7 +16044,8 @@ TEST(pipeline_repair_refusals_match_c) {
         "k8s_lookup_failed",        "k8s_manifest_changed",      "graphql_store_error",
         "graphql_schema_changed",   "graphql_config_changed",    "graphql_resolver_changed",
         "terraform_input_changed",  "ansible_role_vars_changed", "ansible_lookup_failed",
-        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent"};
+        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent",
+        "stem_mark_changed"};
     enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
     char repo[CBM_SZ_256];
     snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());
@@ -16054,6 +16060,7 @@ TEST(pipeline_repair_refusals_match_c) {
     for (int i = 0; i < FILES; i++) {
         stored[i].rel_path = files[i][0];
         on_disk[i].rel_path = (char *)files[i][0];
+        on_disk[i].language = cbm_language_for_filename(files[i][0]);
     }
     int refused[REASONS] = {0};
     int accepted = 0;
