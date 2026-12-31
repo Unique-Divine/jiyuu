@@ -32586,7 +32586,7 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 5}, {CBM_LANG_KOTLIN, 5}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 5}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
@@ -32628,7 +32628,7 @@ TEST(pipeline_csharp_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":5', '\"v\":4'), '\"tp\":1,', '') "
+                           "'\"v\":6', '\"v\":5'), '\"tp\":1,', '') "
                            "WHERE rel_path = 'Box.A.cs' AND instr(defs_json, '\"tp\":1') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
