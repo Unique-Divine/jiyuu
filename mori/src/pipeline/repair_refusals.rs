@@ -500,7 +500,7 @@ mod ffi {
     }
 
     unsafe extern "C" {
-        fn cbm_pipeline_fqn_module(
+        fn cbm_pipeline_parsed_module(
             project: *const c_char,
             path: *const c_char,
         ) -> *mut c_char;
@@ -549,7 +549,7 @@ mod ffi {
             files,
             &touched,
             deleted.max(0) as usize,
-            &|path| name(cbm_pipeline_fqn_module, path),
+            &|path| name(cbm_pipeline_parsed_module, path),
             &|path| name(cbm_pipeline_fqn_folder, path),
         ))
     }

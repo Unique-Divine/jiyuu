@@ -2461,6 +2461,8 @@ const char *cbm_rust_refuse_terraform(const char *const *paths, int count);
 const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, void *data,
                                     cbm_refusal_ask_fn ask, const char *const *paths, int changed,
                                     int count);
+/* The module name that the parsers give a file. The caller frees it. */
+char *cbm_pipeline_parsed_module(const char *project, const char *rel_path);
 /* The first `deleted` paths of `touched` are gone, the others new. */
 const char *cbm_rust_refuse_stem_marks(const char *project, const void *data,
                                        const char *(*file)(const void *data, int index,
