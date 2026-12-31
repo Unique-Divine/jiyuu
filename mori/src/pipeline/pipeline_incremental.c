@@ -3663,7 +3663,7 @@ static const char *closure_envjoin_decline(cbm_store_t *store, const char *proje
                                          n_deleted);
     return held > 0 ? "image_file_deleted" : held < 0 ? "image_lookup_failed" : NULL;
 }
-
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* rel's directory prefix of len bytes as the plain Folder QN, in the arena. */
 static char *closure_prefix_folder_qn(CBMArena *a, const char *project, const char *rel,
                                       size_t len) {
@@ -3732,6 +3732,48 @@ static const char *closure_stem_mark_decline(const char *project, const cbm_file
     cbm_ht_free(stems);
     cbm_arena_destroy(&a);
     return decline;
+}
+#endif
+
+/* The module name that the parsers give a file. For `.env` it differs from
+ * cbm_pipeline_fqn_module, which takes the whole name for an extension. */
+char *cbm_pipeline_parsed_module(const char *project, const char *rel_path) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *name = cbm_fqn_module(&arena, project, rel_path);
+    char *copy = name ? strdup(name) : NULL;
+    cbm_arena_destroy(&arena);
+    return copy;
+}
+
+/* A file for repair_refusals.rs, and whether its folder is its module. */
+static const char *stem_mark_file(const void *data, int index, bool *folder_is_module) {
+    const cbm_file_info_t *file = (const cbm_file_info_t *)data + index;
+    *folder_is_module = file->language == CBM_LANG_JAVA || file->language == CBM_LANG_GO;
+    return file->rel_path;
+}
+
+static const char *refuse_stem_marks(const char *project, const cbm_file_info_t *files,
+                                     int file_count, char *const *deleted, int n_deleted,
+                                     char *const *changed, int n_changed,
+                                     const CBMHashTable *stored_paths) {
+    const char **touched = calloc((size_t)n_deleted + n_changed + SKIP_ONE, sizeof(*touched));
+    if (!touched) {
+        return "alloc";
+    }
+    int count = 0;
+    for (int i = 0; i < n_deleted; i++) {
+        touched[count++] = deleted[i];
+    }
+    for (int i = 0; i < n_changed; i++) {
+        if (!cbm_ht_get(stored_paths, changed[i])) {
+            touched[count++] = changed[i];
+        }
+    }
+    const char *reason = cbm_rust_refuse_stem_marks(project, files, stem_mark_file, file_count,
+                                                    touched, n_deleted, count);
+    free(touched);
+    return reason;
 }
 
 /* A Python file whose namespace metadata changed, or is unreadable, declines
@@ -4056,6 +4098,19 @@ const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_sto
                                      files, file_count)
                     : closure_graphql_decline(store, project, repo_path, paths, count, stored,
                                               stored_count, files, file_count);
+    case CBM_TEST_REFUSE_STEM_MARKS: {
+        CBMHashTable *known = cbm_ht_create((size_t)stored_count + SKIP_ONE);
+        for (int i = 0; known && i < stored_count; i++) {
+            cbm_ht_set(known, stored[i].rel_path, (void *)stored[i].rel_path);
+        }
+        const char *reason =
+            (rust ? refuse_stem_marks(project, files, file_count, paths + changed, deleted, paths,
+                                      changed, known)
+                  : closure_stem_mark_decline(project, files, file_count, paths + changed, deleted,
+                                              paths, changed, known));
+        cbm_ht_free(known);
+        return reason;
+    }
     case CBM_TEST_REFUSE_TERRAFORM:
         return rust ? cbm_rust_refuse_terraform(list, count)
                     : closure_terraform_decline(paths, count);
@@ -4117,9 +4172,9 @@ static const char *closure_plan_check_ansible(closure_plan_run_t *run) {
 }
 
 static const char *closure_plan_check_stem_marks(closure_plan_run_t *run) {
-    return closure_stem_mark_decline(run->project, run->files, run->file_count,
-                                     run->changed_paths + run->n_changed, run->n_deleted,
-                                     run->changed_paths, run->n_changed, run->stored_paths);
+    return refuse_stem_marks(run->project, run->files, run->file_count,
+                             run->changed_paths + run->n_changed, run->n_deleted,
+                             run->changed_paths, run->n_changed, run->stored_paths);
 }
 
 /* An image copies whole folders, so a new file beside a file that an image
@@ -6626,6 +6681,7 @@ static bool closure_execute_refresh_git(closure_run_t *run) {
     run->plan->doc_rows = NULL;
     run->plan->doc_row_count = 0;
     run->doc_candidates_merged = cbm_pipeline_doc_candidates_enabled(run->pipeline);
+    cbm_pipeline_note_git_only(run->pipeline);
     return closure_patch_git(run) == 0;
 }
 
