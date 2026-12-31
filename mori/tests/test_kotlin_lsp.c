@@ -885,11 +885,15 @@ TEST(ktlsp_lambda_receiver_from_declaration) {
 TEST(ktlsp_lambda_hides_outer_types) {
     const char *source = "class Cart { fun add(n: Int) {} }\n"
                          "class Shelf { fun add(n: Int) {} }\n"
-                         "class Store {\n"
+                         "typealias Fill = Shelf.() -> Unit\n"
+                         "class Desk : Store() { fun sub() { shelf(1) { add(1) } } }\n"
+                         "open class Store {\n"
                          "    fun shelf(size: Int, block: Shelf.() -> Unit) {}\n"
                          "    fun taking(block: (Cart) -> Unit) {}\n"
                          "    fun withArg(block: Shelf.(Int) -> Unit) {}\n"
                          "    fun plain(block: () -> Unit) {}\n"
+                         "    fun named(block: Fill) {}\n"
+                         "    fun add(n: Int) {}\n"
                          "    fun <T> generic(value: T, block: T.() -> Unit) {}\n"
                          "}\n"
                          "fun arg(s: Store) { s.withArg { it.add(1) } }\n"
@@ -901,6 +905,7 @@ TEST(ktlsp_lambda_hides_outer_types) {
                          "fun gone2(s: Store) { s.taking { gone().let { it.add(1) } } }\n"
                          "fun generic1(s: Store) { s.shelf(1) { s.generic(Cart()) { add(1) } } }\n"
                          "fun plain1(s: Store) { s.shelf(1) { s.plain { add(1) } } }\n"
+                         "fun named1(s: Store) { s.named { add(1) } }\n"
                          "fun let1(s: Store, c: Cart) { s.shelf(1) { c.let { add(1) } } }\n"
                          "fun let2(s: Store, c: Cart) { s.shelf(1) { c.let { it.add(1) } } }\n"
                          "fun apply1(s: Store, c: Cart) { s.shelf(1) { c.apply { add(1) } } }\n";
@@ -908,17 +913,20 @@ TEST(ktlsp_lambda_hides_outer_types) {
         const char *caller;
         int cart;
         int shelf;
-    } cases[] = {{".arg", 0, 0},    {".own", 0, 1},   {".taken", 1, 0}, {".within", 1, 0},
-                 {".lost", 0, 0},   {".gone1", 0, 0}, {".gone2", 0, 0}, {".generic1", 0, 0},
-                 {".plain1", 0, 1}, {".let1", 0, 1},  {".let2", 1, 0},  {".apply1", 1, 0}};
+    } cases[] = {{".arg", 0, 0},    {".own", 0, 1},    {".taken", 1, 0}, {".within", 1, 0},
+                 {".lost", 0, 0},   {".gone1", 0, 0},  {".gone2", 0, 0}, {".generic1", 0, 0},
+                 {".plain1", 0, 1}, {".named1", 0, 0}, {".sub", 0, 1},   {".let1", 0, 1},
+                 {".let2", 1, 0},   {".apply1", 1, 0}};
     CBMFileResult *r = extract_kotlin(source);
     ASSERT_NOT_NULL(r);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         int cart = count_resolved(r, cases[i].caller, "Cart.add");
         int shelf = count_resolved(r, cases[i].caller, "Shelf.add");
-        if (cart != cases[i].cart || shelf != cases[i].shelf) {
-            printf("  %s: Cart.add %d, Shelf.add %d\n", cases[i].caller, cart, shelf);
+        int own = count_resolved(r, cases[i].caller, "Store.add");
+        if (cart != cases[i].cart || shelf != cases[i].shelf || own != 0) {
+            printf("  %s: Cart.add %d, Shelf.add %d, Store.add %d\n", cases[i].caller, cart, shelf,
+                   own);
             wrong++;
         }
     }

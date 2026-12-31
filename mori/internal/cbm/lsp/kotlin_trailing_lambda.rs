@@ -7,7 +7,8 @@ use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_dsl_receiver::{LAMBDA_IT, LAMBDA_RECEIVER, UNKNOWN};
 use crate::kotlin_expression_nodes::{
-    kotlin_lookup_method, kotlin_resolve_function_name, kt_type_qn_of,
+    cbm_kotlin_registered_func_qn, kotlin_lookup_method,
+    kotlin_resolve_function_name, kt_type_qn_of,
 };
 use crate::kotlin_lambda::cbm_kotlin_process_lambda;
 use crate::kotlin_type_node::{
@@ -116,6 +117,41 @@ unsafe fn declared_types(
     }
 }
 
+/// The types that a method of the project gives its lambda. Without a record of its
+/// lambda both are unknown: they are not those of the object before the dot. `None`
+/// for a method that is not found and for one of the library.
+unsafe fn method_types(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    owner: Type,
+    name: *const c_char,
+) -> Option<LambdaTypes> {
+    // SAFETY: The type, the name and the registry of the context are live.
+    unsafe {
+        let class = kt_type_qn_of(owner);
+        if class.is_null() {
+            return None;
+        }
+        let method = kotlin_lookup_method(ctx, class, name);
+        if method.is_null() {
+            return None;
+        }
+        declared_types(arena, method).or_else(|| {
+            let qn = cbm_kotlin_registered_func_qn(method);
+            let scope_function = matches!(
+                CStr::from_ptr(name).to_bytes(),
+                b"let" | b"also" | b"apply" | b"run" | b"with"
+            );
+            let library = !qn.is_null()
+                && CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.");
+            (!scope_function && !library).then(|| LambdaTypes {
+                this: cbm_type_unknown(),
+                it: cbm_type_unknown(),
+            })
+        })
+    }
+}
+
 /// The value of the first argument of a call.
 fn first_argument(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     let suffix = child_kind(call, c"call_suffix").unwrap_or(call);
@@ -129,6 +165,7 @@ unsafe fn lambda_types(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     registry: *const TypeRegistry,
+    this: Type,
     call: BorrowedNode<'_>,
     callee: BorrowedNode<'_>,
 ) -> LambdaTypes {
@@ -149,13 +186,7 @@ unsafe fn lambda_types(
                 if member.is_null() {
                     return LambdaTypes::OUTER;
                 }
-                let class = kt_type_qn_of(outer);
-                if !class.is_null()
-                    && let Some(types) = declared_types(
-                        arena,
-                        kotlin_lookup_method(ctx, class, member),
-                    )
-                {
+                if let Some(types) = method_types(ctx, arena, outer, member) {
                     return types;
                 }
                 match CStr::from_ptr(member).to_bytes() {
@@ -177,6 +208,10 @@ unsafe fn lambda_types(
                 let name = cbm_kotlin_type_node_text(ctx, callee.as_raw());
                 if name.is_null() {
                     return LambdaTypes::OUTER;
+                }
+                // A method of the current receiver goes before other functions.
+                if let Some(types) = method_types(ctx, arena, this, name) {
+                    return types;
                 }
                 let qn = kotlin_resolve_function_name(ctx, name);
                 if !qn.is_null()
@@ -250,7 +285,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
             && let Some(callee) =
                 call.indexed_children().find(|child| child.is_named())
         {
-            let types = lambda_types(ctx, arena, registry, call, callee);
+            let types =
+                lambda_types(ctx, arena, registry, *this_type, call, callee);
             cbm_kotlin_process_lambda(
                 ctx,
                 arena,
