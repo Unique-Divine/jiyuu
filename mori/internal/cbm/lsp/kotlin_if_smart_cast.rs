@@ -103,19 +103,14 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_if_expression(
                 .find(|child| child.kind() == c"condition")
         })
         .or_else(|| expression.named_children().next());
-    let then_body = expression.field(c"then").or_else(|| {
-        expression.named_children().skip(1).find(|child| {
-            let kind = child.kind().to_bytes();
-            matches!(kind, b"block" | b"control_structure_body")
-                || kind
-                    .windows(b"expression".len())
-                    .any(|part| part == b"expression")
-        })
-    });
+    let branches = [(c"consequence", true), (c"alternative", false)];
 
     // SAFETY: All callbacks borrow the live context, current scope, and tree.
     unsafe {
-        if let Some(body) = then_body {
+        for (branch, then_branch) in branches {
+            let Some(body) = expression.field(branch) else {
+                continue;
+            };
             *scope = cbm_scope_push(arena, *scope);
             if let Some(condition) = condition {
                 cbm_kotlin_apply_if_smart_cast(
@@ -123,7 +118,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_if_expression(
                     arena,
                     *scope,
                     condition.as_raw(),
-                    true,
+                    then_branch,
                 );
             }
             if matches!(
