@@ -34434,10 +34434,11 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
  * type of an argument rules the member out for certain: a type alias or a type parameter does not.
  */
 TEST(pipeline_kotlin_argument_types_choose_extension) {
-    enum { FILES = 8, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"app/Json.kt",  "app/Ext.kt",    "use/Use.kt",
-                                          "app/Store.kt", "use/Blocks.kt", "a/OfBase.kt",
-                                          "b/OfKid.kt",   "use/Near.kt"};
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Json.kt",   "app/Ext.kt",    "use/Use.kt",
+                                          "app/Store.kt",  "use/Blocks.kt", "a/OfBase.kt",
+                                          "b/OfKid.kt",    "use/Near.kt",   "app/Clash.kt",
+                                          "app/Till.java", "use/Clash.kt"};
     const char *contents[FILES + PADDING] = {
         "package app\n"
         "interface Loader\n"
@@ -34478,7 +34479,20 @@ TEST(pipeline_kotlin_argument_types_choose_extension) {
         "package a\nimport app.*\nfun Base.show() {}\n",
         "package b\nimport app.*\nfun Kid.show() {}\n",
         "package use\nimport app.*\nimport a.*\nimport b.*\n"
-        "fun nearest(kid: Kid) { kid.show() }\nfun parent(base: Base) { base.show() }\n"};
+        "fun nearest(kid: Kid) { kid.show() }\nfun parent(base: Base) { base.show() }\n",
+        /* `Element` is a type parameter of Json.generic above, and `Key` one of Shelf. */
+        "package app\nclass Element\nclass Key\n"
+        "class Shelf<Key> {\n    fun find(key: Key) {}\n}\n"
+        "class Rack {\n    fun find(key: Key) {}\n}\n",
+        "package app;\npublic class Till {\n    public void pay(String text) {}\n"
+        "    public void sum(long n) {}\n    public void any(Object o) {}\n}\n",
+        "package use\nimport app.*\n"
+        "fun ofClass(shelf: Shelf<String>) { shelf.find(\"a\") }\n"
+        "fun realWrong(rack: Rack) { rack.find(\"a\") }\n"
+        "fun realRight(rack: Rack, key: Key) { rack.find(key) }\n"
+        "fun javaText(till: Till) { till.pay(\"a\") }\n"
+        "fun javaLong(till: Till) { till.sum(1) }\n"
+        "fun javaObject(till: Till) { till.any(\"a\") }\n"};
     static const struct {
         const char *caller, *callee;
         int edges;
@@ -34491,7 +34505,10 @@ TEST(pipeline_kotlin_argument_types_choose_extension) {
                  {".nestedBlock", ".Store.add", 1},  {".ownArray", ".Store.keep", 1},
                  {".letText", ".Store.add", 0},      {".letRight", ".Store.put", 1},
                  {".nearest", ".OfKid.show", 1},     {".nearest", ".OfBase.show", 0},
-                 {".parent", ".OfBase.show", 1}};
+                 {".parent", ".OfBase.show", 1},     {".ofClass", ".Shelf.find", 1},
+                 {".realWrong", ".Rack.find", 0},    {".realRight", ".Rack.find", 1},
+                 {".javaText", ".Till.pay", 1},      {".javaLong", ".Till.sum", 1},
+                 {".javaObject", ".Till.any", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
