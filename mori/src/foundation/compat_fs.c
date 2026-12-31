@@ -1202,41 +1202,43 @@ int cbm_rmdir(const char *path) {
     return rmdir(path);
 }
 
-typedef struct {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static struct {
     void (*run)(void *);
     void *context;
-} lockfile_hook_t;
+} lockfile_hooks[CBM_LOCKFILE_HOOK_COUNT];
 
-static lockfile_hook_t lockfile_after_open;
-static lockfile_hook_t lockfile_after_close;
-
-void cbm_lockfile_after_open_once_for_tests(void (*run)(void *), void *context) {
-    lockfile_after_open = (lockfile_hook_t){run, context};
+void cbm_lockfile_hook_once_for_tests(cbm_lockfile_hook_t when, void (*run)(void *),
+                                      void *context) {
+    lockfile_hooks[when].run = run;
+    lockfile_hooks[when].context = context;
 }
 
-void cbm_lockfile_after_close_once_for_tests(void (*run)(void *), void *context) {
-    lockfile_after_close = (lockfile_hook_t){run, context};
-}
-
-static void run_lockfile_hook(lockfile_hook_t *slot) {
-    lockfile_hook_t hook = *slot;
-    if (hook.run) {
-        *slot = (lockfile_hook_t){0};
-        hook.run(hook.context);
+static void run_lockfile_hook(cbm_lockfile_hook_t when) {
+    void (*run)(void *) = lockfile_hooks[when].run;
+    if (run) {
+        int saved = errno;
+        lockfile_hooks[when].run = NULL;
+        run(lockfile_hooks[when].context);
+        errno = saved;
     }
 }
+#else
+#define run_lockfile_hook(when) ((void)0)
+#endif
 
 int cbm_lockfile_open(const char *path, bool create) {
     int flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | (create ? O_CREAT : 0);
     for (;;) {
+        run_lockfile_hook(CBM_LOCKFILE_BEFORE_OPEN);
         int fd;
         do {
             fd = open(path, flags, S_IRUSR | S_IWUSR);
         } while (fd < 0 && errno == EINTR);
+        run_lockfile_hook(CBM_LOCKFILE_AFTER_OPEN);
         if (fd < 0) {
             return -1;
         }
-        run_lockfile_hook(&lockfile_after_open);
         int rc;
         do {
             rc = flock(fd, LOCK_EX | LOCK_NB);
@@ -1267,7 +1269,7 @@ int cbm_lockfile_open(const char *path, bool create) {
 void cbm_lockfile_close(int fd) {
     if (fd >= 0) {
         (void)close(fd);
-        run_lockfile_hook(&lockfile_after_close);
+        run_lockfile_hook(CBM_LOCKFILE_AFTER_CLOSE);
     }
 }
 
