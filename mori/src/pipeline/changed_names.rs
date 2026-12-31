@@ -72,6 +72,7 @@ fn base(path: &[u8]) -> &[u8] {
 mod ffi {
     use super::{Row, base};
     use crate::delta_rows_ffi::{bytes, list};
+    use std::collections::HashSet;
     use std::ffi::{CString, c_char, c_int, c_void};
 
     /// Layout of `cbm_doc_link_row_t` in `store.h`.
@@ -131,6 +132,7 @@ mod ffi {
         data: *mut c_void,
         wanted: impl Fn(&Row) -> bool,
     ) {
+        let mut listed = HashSet::new();
         for i in 0..count.max(0) as usize {
             // SAFETY: the caller upholds it.
             unsafe {
@@ -139,7 +141,9 @@ mod ffi {
                     raw: bytes(row.raw),
                     reason: bytes(row.reason),
                 };
-                if !bytes(row.rel_path).is_empty() && wanted(&text) {
+                let path = bytes(row.rel_path);
+                if !path.is_empty() && !listed.contains(path) && wanted(&text) {
+                    listed.insert(path);
                     put(data, row.rel_path);
                 }
             }

@@ -2,11 +2,14 @@
 
 use std::ffi::{c_char, c_int};
 
-use crate::kotlin_declarations::cbm_kotlin_collect_top_level_decls;
+use crate::kotlin_declarations::{
+    cbm_kotlin_collect_top_level_decls, collect_nested_types,
+};
 use crate::kotlin_import_binding::{
     cbm_kotlin_parse_import_directive, cbm_kotlin_parse_package_header,
 };
 use crate::kotlin_type_node::KotlinContext;
+use crate::native_hash_table::{HashTable, cbm_ht_create, cbm_ht_free};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_registry_finalize_into,
@@ -23,7 +26,8 @@ unsafe extern "C" {
 /// # Safety
 /// The caller lends the live context, arena, its package slot and registry,
 /// and a root node from the supplied source. A non-null overlay arena remains
-/// live as long as the registry's indexes.
+/// live as long as the registry's indexes. The slot for nested types belongs to
+/// the context and is null again on return.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_kotlin_process_file(
     ctx: *mut KotlinContext,
@@ -33,6 +37,7 @@ unsafe extern "C" fn cbm_kotlin_process_file(
     source_len: c_int,
     registry: *mut TypeRegistry,
     overlay_arena: *mut Arena,
+    nested_types: *mut *const HashTable,
     root: &RawNode,
 ) {
     // SAFETY: The source, tree, context slots, and registry are live.
@@ -73,11 +78,19 @@ unsafe extern "C" fn cbm_kotlin_process_file(
             }
         }
 
+        let nested = cbm_ht_create(16);
+        if !nested.is_null() {
+            let root = BorrowedNode::from_root(root);
+            collect_nested_types(ctx, arena, nested, *package, root, false);
+            *nested_types = nested;
+        }
         cbm_kotlin_collect_top_level_decls(ctx, arena, *package, root);
         if !overlay_arena.is_null() && !registry.is_null() {
             // Index own-file rows after collecting declarations and before resolving calls.
             cbm_registry_finalize_into(registry, overlay_arena);
         }
         cbm_kotlin_visit_top_level(ctx, root, std::ptr::null());
+        *nested_types = std::ptr::null();
+        cbm_ht_free(nested);
     }
 }
