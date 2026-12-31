@@ -1717,7 +1717,7 @@ wheels = [
 
 [[package]]
 name = "uniquedivine-telegram-mcp"
-version = "3.0.2"
+version = "3.0.3"
 source = { editable = "." }
 dependencies = [
     { name = "dotenv" },
@@ -1759,7 +1759,7 @@ requires-dist = [
     { name = "python-json-logger", specifier = ">=3.3.0,<5" },
     { name = "python-socks", marker = "extra == 'proxy'", specifier = ">=2.4.3" },
     { name = "qrcode", specifier = ">=8.2,<9" },
-    { name = "telethon", specifier = ">=1.46.0,<2" },
+    { name = "telethon", specifier = ">=1.46.0,<1.47" },
     { name = "tomlkit", specifier = ">=0.13,<1" },
 ]
 provides-extras = ["proxy"]

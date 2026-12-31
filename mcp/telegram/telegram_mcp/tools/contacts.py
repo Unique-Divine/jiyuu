@@ -1,5 +1,6 @@
 """Contacts MCP tools."""
 
+from telegram_mcp.connection import TelegramConnectionError
 from telegram_mcp.message_results import message_page, single_message
 from telegram_mcp.runtime import *
 from typing import Optional
@@ -219,6 +220,8 @@ async def get_contact_chats(contact_id: Union[int, str], account: Optional[str] 
                         "type": get_entity_type(chat),
                     }
                 )
+        except TelegramConnectionError:
+            raise
         except Exception:
             pass
 
