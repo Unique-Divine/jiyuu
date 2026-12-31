@@ -17695,6 +17695,169 @@ TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment) {
     PASS();
 }
 
+TEST(pipeline_csharp_types_with_one_full_name) {
+    /* #1946: `Box` and `Box<T>` share a full name, and so do the copies of a
+     * helper in several projects. A call goes to the type with its number of
+     * type arguments, in the project of the caller. The wrong one comes first by
+     * name. A caller in a project without a copy cannot tell the copies apart. */
+    static const char *const files[][2] = {
+        {"src/Box.A.cs",
+         "namespace Shop.Core;\n"
+         "public class Box<T> { public Box(int n) {} public int Go() { return 1; }\n"
+         "    public static Box<T> Empty; }\n"},
+        {"src/Box.cs", "namespace Shop.Core;\n"
+                       "public class Box { public Box(int n) {} public int Go() { return 2; } }\n"},
+        {"src/UseBox.cs", "namespace Shop.Core;\n"
+                          "public class UseBox {\n"
+                          "    public void Plain() { var a = new Box(1); a.Go(); }\n"
+                          "    public void Many() { var a = new Box<int>(1); a.Go(); }\n"
+                          "    public void Param(Box<string> b) { b.Go(); }\n"
+                          "    public void Static() { Box<int>.Empty.Go(); }\n"
+                          "}\n"},
+        /* The project file imports Shop.Core here, which Mori does not read. */
+        {"app/Guess.cs", "namespace Elsewhere;\n"
+                         "public class Guess { public void Implicit(Box<int> b) { b.Go(); } }\n"},
+        /* `Bag` has no constructor, so the one of `Bag<T>` must not stand in. */
+        {"src/Bag.A.cs", "namespace Shop.Core;\n"
+                         "public class Bag<T> { public Bag() {} }\n"},
+        {"src/Bag.cs", "namespace Shop.Core;\n"
+                       "public class Bag { public int Size() { return 1; } }\n"},
+        {"src/UseBag.cs", "namespace Shop.Core;\n"
+                          "public class UseBag { public void Default() { new Bag(); } }\n"},
+        {"test/P1/Sink.cs",
+         "namespace Shop.Support;\n"
+         "public class Sink { public Sink(int n) {} public int Put() { return 1; } }\n"},
+        {"test/P2/Sink.cs",
+         "namespace Shop.Support;\n"
+         "public class Sink { public Sink(int n) {} public int Put() { return 2; }\n"
+         "    public int Flush() { return 3; } }\n"},
+        {"test/P2/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P2;\n"
+                                 "public class SinkTests { public void OwnCopy() { "
+                                 "var s = new Sink(1); s.Put(); } }\n"},
+        {"test/P3/SinkTests.cs", "using Shop.Support;\nnamespace Shop.P3;\n"
+                                 "public class SinkTests { public void NoCopy() { "
+                                 "var s = new Sink(1); s.Put(); }\n"
+                                 "    public void OneHasIt(Sink s) { s.Flush(); } }\n"},
+        /* The build picks one of two versions in one folder. */
+        {"src/Lock.Mutex.cs", "#if MUTEX\nnamespace Shop.Core;\n"
+                              "public class Lock { public Lock(int n) {} }\n#endif\n"},
+        {"src/Lock.Posix.cs", "#if !MUTEX\nnamespace Shop.Core;\n"
+                              "public class Lock { public Lock(int n) {} }\n#endif\n"},
+        {"src/UseLock.cs", "namespace Shop.Core;\n"
+                           "public class UseLock { public void Versions() { new Lock(1); } }\n"},
+        {"lib/a/Policy.cs", "namespace Shop.Rules;\n"
+                            "public partial class Policy { public Policy(int n) {} }\n"},
+        {"lib/b/Policy.Run.cs", "namespace Shop.Rules;\n"
+                                "public partial class Policy { public int Run() { return 1; } }\n"},
+        {"lib/c/UsePolicy.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
+                               "public class UsePolicy { public void Parts() { "
+                               "var p = new Policy(1); p.Run(); } }\n"},
+        /* A type can inherit from the one with another number of type parameters. */
+        {"src/Rez.cs", "namespace Shop.Core;\n"
+                       "public class Rez { public int Fail() { return 1; } }\n"},
+        {"src/Rez.T.cs", "namespace Shop.Core;\npublic class Rez<T> : Rez { }\n"},
+        {"src/Out.T.cs",
+         "namespace Shop.Core;\n"
+         "public class Out<T> { public Out() {} public int Low() { return 1; } }\n"},
+        {"src/Out.cs", "namespace Shop.Core;\npublic class Out : Out<int> { }\n"},
+        {"src/UseRez.cs", "namespace Shop.Core;\n"
+                          "public class UseRez {\n"
+                          "    public void FromPlain(Rez<int> r) { r.Fail(); }\n"
+                          "    public void FromMany(Out o) { o.Low(); }\n"
+                          "    public void Fresh() { new Out(); }\n"
+                          "}\n"
+                          "public class Child : Rez<int> { public void Inside() { Fail(); } }\n"},
+        /* `Pin<T>` does not inherit from `Pin`. */
+        {"src/Pin.cs", "namespace Shop.Core;\n"
+                       "public class Pin { public int Pull() { return 1; } }\n"},
+        {"src/Pin.T.cs", "namespace Shop.Core;\npublic class Pin<T> { }\n"},
+        {"src/UsePin.cs", "namespace Shop.Core;\n"
+                          "public class UsePin { public void NoBase(Pin<int> p) { p.Pull(); } }\n"},
+        /* Two versions of a type whose file names have a different length. */
+        {"src/Clock.cs", "#if !NET6\nnamespace Shop.Core;\n"
+                         "public class Clock { public Clock(int n) {} }\n#endif\n"},
+        {"src/Clock.Net6.cs", "#if NET6\nnamespace Shop.Core;\n"
+                              "public class Clock { public Clock(int n) {} }\n#endif\n"},
+        {"src/UseClock.cs", "namespace Shop.Core;\n"
+                            "public class UseClock { public void Tick() { new Clock(1); } }\n"},
+        /* Two usings lead to a `Kit`. The project of the caller has the second. */
+        {"test/A1/Kit.cs", "namespace Shop.A1.Support;\n"
+                           "public class Kit { public Kit(int n) {} }\n"},
+        {"test/A2/Kit.cs", "namespace Shop.A2.Support;\n"
+                           "public class Kit { public Kit(int n) {} }\n"},
+        {"test/A2/KitTests.cs",
+         "using Shop.A1.Support;\nusing Shop.A2.Support;\n"
+         "namespace Shop.Checks;\n"
+         "public class KitTests { public void TwoUsings() { new Kit(1); } }\n"},
+        /* The same with the parts the other way round: the names decide, not
+         * the order in which the file system lists the folders. */
+        {"lib/b/Rota.cs", "namespace Shop.Rules;\n"
+                          "public partial class Rota { public Rota(int n) {} }\n"},
+        {"lib/a/Rota.Turn.cs", "namespace Shop.Rules;\n"
+                               "public partial class Rota { public int Turn() { return 1; } }\n"},
+        {"lib/c/UseRota.cs", "using Shop.Rules;\nnamespace Shop.Use;\n"
+                             "public class UseRota { public void Swapped() { "
+                             "var r = new Rota(1); r.Turn(); } }\n"},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_twins_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/cs_twins.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *project = cbm_pipeline_project_name(p);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+
+    static const char *const right[][3] = {
+        {".Plain", ".src.Box.Box.Box", "cs_ctor"},
+        {".Plain", ".src.Box.Box.Go", "cs_method_typed"},
+        {".Many", ".src.Box.A.Box.Box", "cs_ctor"},
+        {".Static", ".src.Box.A.Box.Go", "cs_static_typed"},
+        {".Many", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Param", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Implicit", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Default", ".src.Bag.Bag", "cs_ctor_synthetic"},
+        {".OwnCopy", ".P2.Sink.Sink.Sink", "cs_ctor"},
+        {".OwnCopy", ".P2.Sink.Sink.Put", "cs_method_typed"},
+        {".Versions", ".Lock.Lock", "cs_ctor"},
+        {".OneHasIt", ".P2.Sink.Sink.Flush", "\"confidence\":0.95"},
+        {".Parts", ".lib.a.Policy.Policy.Policy", "cs_ctor"},
+        {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_inherited"},
+        {".Swapped", ".lib.b.Rota.Rota.Rota", "cs_ctor"},
+        {".FromPlain", ".src.Rez.Rez.Fail", "cs_method_inherited"},
+        {".FromMany", ".src.Out.T.Out.Low", "cs_method_inherited"},
+        {".Inside", ".src.Rez.Rez.Fail", "cs_inherited_method"},
+        {".Fresh", ".src.Out.Out", "cs_ctor_synthetic"},
+        {".Tick", ".src.Clock.Clock.Clock", "cs_ctor"},
+        {".TwoUsings", ".A2.Kit.Kit.Kit", "cs_ctor"},
+        {".Swapped", ".lib.a.Rota.Turn.Rota.Turn", "cs_method_typed"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
+        if (count_calls_with(s, project, right[i][0], right[i][1], right[i][2]) != 1) {
+            printf("  %s -> %s: no %s edge\n", right[i][0], right[i][1], right[i][2]);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoBase", "", "\"confidence\":0.95"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"cs_ctor\""), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"confidence\":0.95"), 0);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
 TEST(pipeline_csharp_constructor_needs_visible_type) {
     /* #1811: the resolver does not read global usings of other files, so it can
      * only guess `Discount` in Cart.cs by its short name. The guess must not
@@ -32466,6 +32629,79 @@ TEST(pipeline_lua_anonymous_functions) {
     PASS();
 }
 
+/* A new field in the rows of one language must not make other projects read
+ * all their files again. */
+TEST(pipeline_surface_version_is_per_language) {
+    static const struct {
+        CBMLanguage language;
+        int version;
+    } current[] = {{CBM_LANG_CSHARP, 5}, {CBM_LANG_KOTLIN, 5}, {CBM_LANG_GO, 4}};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
+        for (int version = 3; version <= 6; version++) {
+            char json[128];
+            snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
+                     (int)current[i].language);
+            cbm_lsp_python_namespace_t namespace_facts;
+            bool accepted =
+                cbm_lsp_surface_python_namespace_from_json(&arena, json, &namespace_facts) == 0;
+            if (accepted != (version == current[i].version)) {
+                printf("  language %d, version %d: accepted %d\n", (int)current[i].language,
+                       version, accepted);
+                wrong++;
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* An index from before the C# fields existed is read again in full. */
+TEST(pipeline_csharp_old_surface_rebuilds) {
+    const char *files[] = {"Box.A.cs", "Box.cs", "Use.cs"};
+    const char *contents[] = {"namespace Shop;\npublic class Box<T> { public Box(int n) {} }\n",
+                              "namespace Shop;\npublic class Box { public Box(int n) {} }\n",
+                              "namespace Shop;\npublic class Use { public void Plain() {} }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 3), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw,
+                           "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
+                           "'\"v\":5', '\"v\":4'), '\"tp\":1,', '') "
+                           "WHERE rel_path = 'Box.A.cs' AND instr(defs_json, '\"tp\":1') > 0",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(raw), 1);
+    sqlite3_close(raw);
+    write_temp_file(g_lang_tmpdir, "Use.cs",
+                    "namespace Shop;\n"
+                    "public class Use { public void Plain() { new Box(1); } }\n");
+
+    p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "full");
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_EQ(count_calls_with(s, project, ".Plain", ".Box.Box.Box", "cs_ctor"), 1);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
 TEST(pipeline_csharp_modern) {
     /* Port of TestCSharpModernFeatures */
     const char *files[] = {"Controller.cs", "Model.cs"};
@@ -42588,6 +42824,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
     RUN_TEST(pipeline_go_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
+    RUN_TEST(pipeline_csharp_types_with_one_full_name);
+    RUN_TEST(pipeline_surface_version_is_per_language);
+    RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
