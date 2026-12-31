@@ -153,7 +153,8 @@ fn strip_generics(arena: *mut Arena, name: &CStr) -> *mut c_char {
     }
 }
 
-/// The number of type arguments after a name, as in `Box<int>` or `Box<,>`.
+/// The number of type arguments of the last name in `raw`: 1 for `Box<int>`, 2
+/// for `Box<,>` and none for `Map<K, V>.Entry`.
 fn type_arg_count(raw: &CStr) -> u8 {
     let mut depth = 0;
     let mut count = 0_u8;
@@ -161,17 +162,14 @@ fn type_arg_count(raw: &CStr) -> u8 {
         match byte {
             b'<' | b'(' | b'[' => {
                 depth += 1;
+                // `Box<int>[]` keeps the count of `Box`.
                 if depth == 1 && byte == b'<' {
                     count = 1;
                 }
             }
-            b'>' | b')' | b']' => {
-                depth -= 1;
-                if depth == 0 && count > 0 {
-                    break;
-                }
-            }
+            b'>' | b')' | b']' => depth -= 1,
             b',' if depth == 1 && count > 0 => count = count.saturating_add(1),
+            b'.' | b':' if depth == 0 => count = 0,
             _ => {}
         }
     }
@@ -180,8 +178,12 @@ fn type_arg_count(raw: &CStr) -> u8 {
 
 /// How many leading parts two dotted names share.
 fn shared_parts(a: &CStr, b: &CStr) -> usize {
-    let parts = |name: &'_ CStr| name.to_bytes().split(|&byte| byte == b'.');
-    parts(a).zip(parts(b)).take_while(|(a, b)| a == b).count()
+    let dot = |byte: &u8| *byte == b'.';
+    a.to_bytes()
+        .split(dot)
+        .zip(b.to_bytes().split(dot))
+        .take_while(|(a, b)| a == b)
+        .count()
 }
 
 /// The short name is a suffix of the same NUL-terminated string.
@@ -703,4 +705,31 @@ pub(crate) unsafe extern "C" fn cbm_cs_strip_generic_args(
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_cs_predefined_alias(raw: Name) -> Name {
     unsafe { name(raw) }.map_or(ptr::null(), predefined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shared_parts, type_arg_count};
+
+    #[test]
+    fn counts_the_type_arguments_of_the_last_name() {
+        for (raw, count) in [
+            (c"Box", 0),
+            (c"Box<int>", 1),
+            (c"Box<,>", 2),
+            (c"Box<int, Map<string, int>>?", 2),
+            (c"Box<(int, int)>", 1),
+            (c"Map<K, V>.Entry", 0),
+            (c"Shop.Map<K, V>.Entry<T>", 1),
+        ] {
+            assert_eq!(type_arg_count(raw), count, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn counts_shared_leading_parts_and_not_letters() {
+        assert_eq!(shared_parts(c"app.test.One", c"app.test.Two"), 2);
+        assert_eq!(shared_parts(c"app.tests", c"app.test"), 1);
+        assert_eq!(shared_parts(c"", c"app"), 0);
+    }
 }
