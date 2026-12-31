@@ -1,7 +1,6 @@
 //! Source repairs for Kotlin grammar recovery in the per-file resolver.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::ops::Range;
 use std::{ptr, slice};
 
 use crate::native_type_registry::{Arena, cbm_arena_alloc};
@@ -153,42 +152,39 @@ fn collect_unit_insertions(source: &[u8], insertions: &mut Vec<Insertion>) {
     }
 }
 
-fn collect_receiver_cuts(source: &[u8]) -> Vec<Range<usize>> {
-    let mut cuts = Vec::new();
-    let mut pos = 0;
-    while pos < source.len().saturating_sub(4) {
-        if let Some(end) = skip_literal_or_comment(source, pos) {
-            pos = end;
-            continue;
-        }
-        if pos > 0 && source[pos..].starts_with(b".()") {
-            let mut end = pos - 1;
-            while end > 0 && horizontal_space(source[end]) {
-                end -= 1;
-            }
-            let end = end + 1;
-            let mut start = end;
-            while start > 0 && identifier(source[start - 1]) {
-                start -= 1;
-            }
-            let arrow = skip_while(source, pos + 3, horizontal_space);
-            if start < end && source[arrow..].starts_with(b"->") {
-                if cuts.len() < MAX_EDITS {
-                    cuts.push(start..pos + 1);
-                }
-                pos += 3;
-                continue;
-            }
-        }
-        pos += 1;
+/// Whether the colon follows the name or the constructor parameters of a class or an
+/// object, as in `class Child(val name: String) : Base {`. The colon of a return type
+/// or of a property does not.
+fn follows_class_header(source: &[u8], colon: usize) -> bool {
+    let head = source[..colon].trim_ascii_end();
+    let mut end = head.len();
+    if head.ends_with(b")") {
+        let mut depth = 0;
+        let open = head.iter().rposition(|&byte| {
+            depth += i32::from(byte == b')') - i32::from(byte == b'(');
+            depth == 0
+        });
+        let Some(open) = open else {
+            return false;
+        };
+        end = open;
     }
-    cuts
+    let line = head[..end]
+        .rsplit(|&byte| byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    line.rsplit(|&byte| !identifier(byte))
+        .find_map(|word| match word {
+            b"class" | b"object" | b"constructor" => Some(true),
+            b"interface" | b"fun" | b"val" | b"var" => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 fn collect_delegation_insertions(
     source: &[u8],
     insertions: &mut Vec<Insertion>,
-    class_or_object_after: impl Fn(usize) -> bool,
 ) {
     let mut pos = 0;
     let allowed_space = |byte| matches!(byte, b' ' | b'\t' | b'\n');
@@ -212,24 +208,14 @@ fn collect_delegation_insertions(
                 pos = end;
                 continue;
             }
-            if source.get(end) == Some(&b'{') {
-                let left = pos.saturating_sub(200).max(1);
-                if pos > left {
-                    let back = source[left..pos]
-                        .iter()
-                        .rposition(|&byte| byte == b'\n')
-                        .map(|line| left + line)
-                        .or_else(|| (pos > 200).then_some(left));
-                    if let Some(back) = back
-                        && class_or_object_after(back)
-                    {
-                        if insertions.len() < MAX_EDITS {
-                            insertions.push((end, b"()"));
-                        }
-                        pos = end;
-                        continue;
-                    }
+            if source.get(end) == Some(&b'{')
+                && follows_class_header(source, pos)
+            {
+                if insertions.len() < MAX_EDITS {
+                    insertions.push((end, b"()"));
                 }
+                pos = end;
+                continue;
             }
         }
         pos += 1;
@@ -257,31 +243,18 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_repair_source(
             slice::from_raw_parts(source_ptr.cast::<u8>(), len as usize),
         )
     };
-    if ![b"interface".as_slice(), b".() ->", b".()->"]
-        .iter()
-        .any(|needle| contains(text, needle))
-    {
+    if !contains(text, b"interface") {
         return ptr::null_mut();
     }
     let mut insertions = Vec::new();
     collect_unit_insertions(source, &mut insertions);
-    let cuts = collect_receiver_cuts(source);
-    collect_delegation_insertions(source, &mut insertions, |back| {
-        // SAFETY: The caller's source buffer ends in a NUL. The C class
-        // and object checks can read beyond the logical source span.
-        unsafe {
-            let tail = source_ptr.add(back);
-            !libc::strstr(tail, c"class ".as_ptr()).is_null()
-                || !libc::strstr(tail, c"object ".as_ptr()).is_null()
-        }
-    });
-    if insertions.is_empty() && cuts.is_empty() {
+    collect_delegation_insertions(source, &mut insertions);
+    if insertions.is_empty() {
         return ptr::null_mut();
     }
     insertions.sort_by_key(|&(offset, _)| offset);
     let added: usize = insertions.iter().map(|&(_, bytes)| bytes.len()).sum();
-    let removed: usize = cuts.iter().map(Range::len).sum();
-    let capacity = source.len() + added - removed + 1;
+    let capacity = source.len() + added + 1;
     // SAFETY: The caller supplies the arena and the checked edit ranges fit
     // this allocation. Only the written prefix is returned to the caller.
     unsafe {
@@ -291,7 +264,6 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_repair_source(
         }
         let (mut pos, mut written) = (0, 0);
         let mut insertions = insertions.into_iter().peekable();
-        let mut cuts = cuts.into_iter().peekable();
         while pos <= source.len() {
             while let Some((_, bytes)) =
                 insertions.next_if(|&(offset, _)| offset == pos)
@@ -303,15 +275,11 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_repair_source(
                 );
                 written += bytes.len();
             }
-            if let Some(cut) = cuts.next_if(|cut| cut.start == pos) {
-                pos = cut.end;
-            } else {
-                if let Some(&byte) = source.get(pos) {
-                    result.add(written).write(byte);
-                    written += 1;
-                }
-                pos += 1;
+            if let Some(&byte) = source.get(pos) {
+                result.add(written).write(byte);
+                written += 1;
             }
+            pos += 1;
         }
         result.add(written).write(0);
         cbm_ffi_mark_written(result.cast(), written + 1);
