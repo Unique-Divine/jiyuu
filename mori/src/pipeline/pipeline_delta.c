@@ -851,6 +851,8 @@ int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *projec
 }
 #endif
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_patch.rs replaces, for comparison. */
 /* Patch visitor state: inserts everything above the id watermark. */
 typedef struct {
     sqlite3 *db;
@@ -1030,8 +1032,9 @@ static bool delta_relink_snapshot(sqlite3 *db, const char *project,
     return ok;
 }
 
-int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, int64_t max_db_id,
-                    const cbm_delta_saved_edge_t *snapshot, int snapshot_count) {
+int cbm_pipeline_test_delta_patch_c(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf,
+                                    int64_t max_db_id, const cbm_delta_saved_edge_t *snapshot,
+                                    int snapshot_count) {
     sqlite3 *db = cbm_store_get_db(store);
     if (!db) {
         return CBM_NOT_FOUND;
@@ -1097,6 +1100,7 @@ int cbm_delta_patch(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf, i
     cbm_log_info("delta.patch", "nodes", nodes_buf, "edges", edges_buf, "remapped", remap_buf);
     return 0;
 }
+#endif
 
 int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files) {
     sqlite3 *db = cbm_store_get_db(store);

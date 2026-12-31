@@ -15227,6 +15227,124 @@ TEST(pipeline_delta_preseed_matches_c) {
     PASS();
 }
 
+/* One text value, or "error" if the query fails. The caller frees it. */
+static char *delta_query_text(cbm_store_t *store, const char *sql) {
+    sqlite3_stmt *stmt = NULL;
+    char *out = NULL;
+    if (sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        const char *text = (const char *)sqlite3_column_text(stmt, 0);
+        out = strdup(text ? text : "");
+    }
+    sqlite3_finalize(stmt);
+    return out ? out : strdup("error");
+}
+
+TEST(pipeline_delta_patch_matches_c) {
+    /* Row 3 is a macro, which gets no proxy. */
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,start_line,end_line,"
+        "properties) VALUES"
+        " (1,'shop','Function','a','shop.a','a.py',1,2,'{\"kept\":1}'),"
+        " (2,'shop','Function','b','shop.b','b.py',1,2,'{}'),"
+        " (3,'shop','Macro','M','shop.M','m.h',1,1,'{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,2,'CALLS','{\"old\":1}');";
+    static const struct {
+        const char *after_preseed;
+        int saved;
+        int rc;
+    } cases[] = {
+        {"", 3, 0},
+        {"", 0, 0},
+        {"INSERT INTO nodes(id,project,label,name,qualified_name,file_path) VALUES"
+         " (4,'shop','Class','T','shop.T','t.py');",
+         3, -1},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON edges BEGIN SELECT RAISE(ABORT,'no'); END;", 3,
+         -1},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON edges WHEN NEW.type = 'USAGE'"
+         " BEGIN SELECT RAISE(ABORT,'no'); END;",
+         3, -1},
+        {"DROP TABLE edges;", 0, -1},
+        {"BEGIN;", 3, -1},
+    };
+    static const char nodes_sql[] =
+        "SELECT group_concat(id||'|'||label||'|'||name||'|'||qualified_name||'|'||file_path||'|'||"
+        "COALESCE(start_line,'-')||'|'||COALESCE(end_line,'-')||'|'||properties, char(10))"
+        " FROM (SELECT * FROM nodes ORDER BY id)";
+    static const char edges_sql[] =
+        "SELECT group_concat(source_id||'|'||type||'|'||target_id||'|'||properties, char(10))"
+        " FROM (SELECT * FROM edges ORDER BY source_id, target_id, type)";
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *nodes[2];
+        char *edges[2];
+        char *before = NULL;
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_delta_saved_edge_t saved[] = {
+                {.source_qn = "shop.b", .target_qn = "shop.new", .type = "USAGE", .props = "{}"},
+                {.source_qn = "shop.b", .target_qn = "shop.gone", .type = "USAGE", .props = "{}"},
+                {.source_qn = "shop.a", .target_qn = "shop.b", .type = "CALLS", .props = "{}"},
+            };
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(gbuf);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            int64_t max_id = cbm_delta_preseed(store, "shop", gbuf);
+            ASSERT_EQ(max_id, 3);
+            int64_t fresh = cbm_gbuf_upsert_node(gbuf, "Function", "new", "shop.new", "n.py", 4, 9,
+                                                 "{\"x\":\"caf\xc3\xa9\"}");
+            /* Two definitions of one name, whose spans are settled late. */
+            (void)cbm_gbuf_upsert_node(gbuf, "Function", "twice", "shop.twice", "n.py", 10, 12,
+                                       "{}");
+            (void)cbm_gbuf_upsert_node(gbuf, "Function", "twice", "shop.twice", "n.py", 20, 25,
+                                       "{}");
+            int64_t macro =
+                cbm_gbuf_upsert_node(gbuf, "Macro", "M", "shop.M", "other.h", 7, 7, "{}");
+            ASSERT_EQ(fresh, max_id + 1);
+            (void)cbm_gbuf_insert_edge(gbuf, fresh, macro, "USAGE", "{\"y\":2}");
+            (void)cbm_gbuf_insert_edge(gbuf, 1, 2, "CALLS", "{\"new\":1}");
+            (void)cbm_gbuf_insert_edge(gbuf, 2, 1, "HANDLES", "{}");
+            ASSERT_EQ(cbm_store_exec(store, cases[c].after_preseed), CBM_STORE_OK);
+            if (side == 0) {
+                before = delta_query_text(store, nodes_sql);
+            }
+            rc[side] = side == 0
+                           ? cbm_delta_patch(store, "shop", gbuf, max_id, saved, cases[c].saved)
+                           : cbm_pipeline_test_delta_patch_c(store, "shop", gbuf, max_id, saved,
+                                                             cases[c].saved);
+            nodes[side] = delta_query_text(store, nodes_sql);
+            edges[side] = delta_query_text(store, edges_sql);
+            cbm_gbuf_free(gbuf);
+            cbm_store_close(store);
+        }
+        bool same = strcmp(nodes[0], nodes[1]) == 0 && strcmp(edges[0], edges[1]) == 0;
+        if (!same) {
+            fprintf(stderr, "case %zu\nRust:\n%s\n%s\nC:\n%s\n%s\n", c, nodes[0], edges[0],
+                    nodes[1], edges[1]);
+        }
+        bool kept = strcmp(nodes[0], before) == 0;
+        bool to_macro = strstr(edges[0], "4|USAGE|3|{\"y\":2}");
+        bool relinked = strstr(edges[0], "2|USAGE|4|{}");
+        bool old_edge = strstr(edges[0], "1|CALLS|2|{\"old\":1}");
+        for (int side = 0; side < 2; side++) {
+            free(nodes[side]);
+            free(edges[side]);
+        }
+        free(before);
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(kept, cases[c].rc != 0);
+        ASSERT_EQ(to_macro, cases[c].rc == 0);
+        ASSERT_EQ(relinked, cases[c].rc == 0 && cases[c].saved > 0);
+        ASSERT_EQ(old_edge, c != 5); /* case 5 has no edges table */
+    }
+    PASS();
+}
+
 struct cbm_generation_dump {
     char calls[16];
     char fails;
@@ -42919,6 +43037,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_rows_match_c);
     RUN_TEST(pipeline_delta_reads_match_c);
     RUN_TEST(pipeline_delta_preseed_matches_c);
+    RUN_TEST(pipeline_delta_patch_matches_c);
     RUN_TEST(pipeline_generation_dump_order_matches_c);
     RUN_TEST(pipeline_live_generation_check_matches_c);
     RUN_TEST(pipeline_staged_generation_open_matches_c);

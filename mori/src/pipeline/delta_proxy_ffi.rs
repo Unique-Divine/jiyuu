@@ -21,20 +21,35 @@ unsafe extern "C" {
 }
 
 /// `value` up to its first zero byte, where C ends a string.
-fn text(value: &[u8]) -> CString {
+pub(crate) fn text(value: &[u8]) -> CString {
     let end = value.iter().position(|&b| b == 0).unwrap_or(value.len());
     CString::new(&value[..end]).unwrap_or_default()
 }
 
-fn log(level: c_int, message: &CStr, key: &CStr, value: &CStr) {
-    // SAFETY: every string is terminated and lives through the call. The null
-    // key ends the list.
+pub(crate) const INFO: c_int = 1;
+pub(crate) const ERROR: c_int = 3;
+
+/// Write a log line with up to three fields.
+pub(crate) fn log(level: c_int, message: &CStr, fields: &[(&CStr, &CStr)]) {
+    debug_assert!(fields.len() <= 3);
+    let field = |i: usize| {
+        fields
+            .get(i)
+            .map_or((null(), null()), |(k, v)| (k.as_ptr(), v.as_ptr()))
+    };
+    let [a, b, c] = [field(0), field(1), field(2)];
+    // SAFETY: every string is terminated and lives through the call. The first
+    // null key ends the list.
     unsafe {
         cbm_log(
             level,
             message.as_ptr(),
-            key.as_ptr(),
-            value.as_ptr(),
+            a.0,
+            a.1,
+            b.0,
+            b.1,
+            c.0,
+            c.1,
             null::<c_char>(),
         );
     }
@@ -69,8 +84,6 @@ unsafe extern "C" fn cbm_delta_preseed(
     project: *const c_char,
     graph: *mut c_void,
 ) -> i64 {
-    const INFO: c_int = 1;
-    const ERROR: c_int = 3;
     // SAFETY: C lends the store, the project and the graph for this call.
     unsafe {
         let Some(db) = connection(store) else {
@@ -79,19 +92,22 @@ unsafe extern "C" fn cbm_delta_preseed(
         let Ok(max_id) = proxy::max_id(&db) else {
             return -1;
         };
-        let count = match proxy::preseed(&db, bytes(project), |node| {
-            put(graph, node)
-        }) {
-            Ok(count) => count,
-            Err(Failure::Id(name)) => {
-                log(ERROR, c"delta.preseed_id_mismatch", c"qn", &text(&name));
-                return -1;
-            }
-            Err(Failure::Sql(_)) => return -1,
-        };
+        let count =
+            match proxy::preseed(&db, bytes(project), |node| put(graph, node)) {
+                Ok(count) => count,
+                Err(Failure::Id(name)) => {
+                    log(
+                        ERROR,
+                        c"delta.preseed_id_mismatch",
+                        &[(c"qn", &text(&name))],
+                    );
+                    return -1;
+                }
+                Err(Failure::Sql(_)) => return -1,
+            };
         cbm_gbuf_set_next_id(graph, max_id + 1);
         let count = text(count.to_string().as_bytes());
-        log(INFO, c"delta.preseed", c"proxies", &count);
+        log(INFO, c"delta.preseed", &[(c"proxies", &count)]);
         max_id
     }
 }
