@@ -2075,6 +2075,8 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
         {"Method", "show", "p.card.Box.show", "src/card.tsx", 5, 6, CBM_LANG_TSX, true},
         {"Method", "run", "p.job.Job.run", "src/job.js", 2, 9, CBM_LANG_JAVASCRIPT, true},
         {"Function", "done", "p.job.done", "src/job.js", 3, 5, CBM_LANG_JAVASCRIPT, false},
+        {"Function", "start", "p.ui.start", "src/ui/index.ts", 1, 9, CBM_LANG_TYPESCRIPT, true},
+        {"Function", "stop", "p.ui.stop", "src/ui/index.ts", 2, 4, CBM_LANG_TYPESCRIPT, false},
         /* Another file with the same lines, one line shared by two functions,
          * and another language. */
         {"Function", "other", "p.other.other", "src/other.ts", 3, 4, CBM_LANG_TYPESCRIPT, true},
@@ -2092,20 +2094,32 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
                                        defs[i].start, defs[i].end, "{}"),
                   0);
     }
-    cbm_registry_drop_script_locals(r, graph);
+    cbm_registry_mark_script_locals(r, graph);
     for (int i = 0; i < DEFS; i++) {
-        const char **qns = NULL;
-        int n = -1;
-        ASSERT_EQ(cbm_registry_find_by_name(r, defs[i].name, &qns, &n), 0);
-        ASSERT_EQ(n, defs[i].guessed ? 1 : 0);
-        ASSERT_TRUE(cbm_registry_exists(r, defs[i].qn));
+        cbm_resolution_t res = cbm_registry_resolve(r, defs[i].name, "p.test", NULL, NULL, 0);
+        ASSERT_STR_EQ(res.qualified_name ? res.qualified_name : "",
+                      defs[i].guessed ? defs[i].qn : "");
     }
-    cbm_resolution_t res = cbm_registry_resolve(r, "describe", "p.test", NULL, NULL, 0);
-    ASSERT_NULL(res.qualified_name);
-    res = cbm_registry_resolve(r, "describe", "p.card", NULL, NULL, 0);
-    ASSERT_STR_EQ(res.qualified_name, "p.card.describe");
-    cbm_registry_drop_script_locals(NULL, graph);
-    cbm_registry_drop_script_locals(r, NULL);
+    /* Its own file finds it. The names in `ui/index.ts` leave out `index`. */
+    static const char *const own[][2] = {{"describe", "p.card"}, {"stop", "p.ui.index"}};
+    for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        cbm_resolution_t res = cbm_registry_resolve(r, own[i][0], own[i][1], NULL, NULL, 0);
+        ASSERT_NOT_NULL(res.qualified_name);
+        ASSERT_STR_EQ(strrchr(res.qualified_name, '.') + 1, own[i][0]);
+    }
+    static const char *const other_file[] = {"p.ui.indexes", "p.ui.index.x", "p.u", NULL};
+    for (size_t i = 0; i < sizeof(other_file) / sizeof(other_file[0]); i++) {
+        ASSERT_NULL(cbm_registry_resolve(r, "stop", other_file[i], NULL, NULL, 0).qualified_name);
+    }
+    /* A veto, not a removal: with two candidates the qualified call still
+     * picks the method, and the next guess does not move up. */
+    cbm_registry_add_lang(r, "describe", "p.api.API.describe", "Method", CBM_LANG_TYPESCRIPT,
+                          false);
+    cbm_resolution_t res = cbm_registry_resolve(r, "API.describe", "p.test", NULL, NULL, 0);
+    ASSERT_STR_EQ(res.qualified_name, "p.api.API.describe");
+    ASSERT_STR_EQ(res.strategy, "qualified_suffix");
+    cbm_registry_mark_script_locals(NULL, graph);
+    cbm_registry_mark_script_locals(r, NULL);
     cbm_gbuf_free(graph);
     cbm_registry_free(r);
     PASS();
@@ -2444,7 +2458,8 @@ TEST(external_import_shadow_drops_go_package_call) {
         bool dropped;
     } calls[] = {{"time.Parse", true, true},   {"time.Now().Format", true, true},
                  {"parse.Parse", true, false}, {"cart.Parse", true, false},
-                 {"Parse", true, false},       {"time.Parse", false, false}};
+                 {"Parse", true, false},       {"time.Parse", false, false},
+                 {"time.parse", true, false} /* a variable: not exported */};
     for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
         char buf[16];
         const char *name = cbm_import_bound_name(calls[i].is_go, calls[i].callee, buf, sizeof(buf));

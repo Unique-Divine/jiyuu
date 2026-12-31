@@ -742,10 +742,10 @@ CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans);
 
 CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf);
 
-/* Take these functions out of the short-name index, so that no name guess
- * binds them. The exact map keeps them for their own file. The full index and
- * the update call it with the complete graph, so both decide alike. */
-void cbm_registry_drop_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
+/* Tell the registry about these functions. A guess by name from another file
+ * that lands on one is refused; their own file still finds them. The full index
+ * and the update call it with the complete graph, so both decide alike. */
+void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
 
 void cbm_pipeline_result_release(CBMFileResult *r, bool loaded);
 

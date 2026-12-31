@@ -1546,7 +1546,7 @@ static void registry_seed_from_gbuf(cbm_registry_t *registry, const cbm_gbuf_t *
         }
     }
     cbm_gbuf_foreach_node(gbuf, registry_visitor, &seed);
-    cbm_registry_drop_script_locals(registry, gbuf);
+    cbm_registry_mark_script_locals(registry, gbuf);
     if (seed.lang_by_path) {
         cbm_ht_free(seed.lang_by_path);
     }

@@ -178,6 +178,9 @@ struct cbm_registry {
     CBMHashTable *by_name;
     cbm_rust_swift_signature_index_t *swift_signatures;
     swift_owners_t *swift_owners;
+    /* Script functions inside another function (cbm_registry_mark_script_locals):
+     * a set of exact's keys, NULL when there are none. */
+    CBMHashTable *script_locals;
 };
 
 /* ── Helpers ─────────────────────────────────────────────────────── */
@@ -1048,7 +1051,10 @@ bool cbm_suppress_external_import_shadow(const char *callee_name, const char *st
 
 const char *cbm_import_bound_name(bool is_go, const char *callee_name, char *buf, size_t buf_len) {
     const char *dot = is_go && callee_name ? strchr(callee_name, '.') : NULL;
-    if (!dot || (size_t)(dot - callee_name) >= buf_len) {
+    /* A package gives access to exported names only. In `fs.decorate(...)` a
+     * variable has the name of the import. */
+    if (!dot || (dot[SKIP_ONE] >= 'a' && dot[SKIP_ONE] <= 'z') || dot[SKIP_ONE] == '_' ||
+        (size_t)(dot - callee_name) >= buf_len) {
         return callee_name;
     }
     memcpy(buf, callee_name, (size_t)(dot - callee_name));
@@ -1710,7 +1716,8 @@ void cbm_registry_free(cbm_registry_t *r) {
     if (!r) {
         return;
     }
-    /* by_name first: its items borrow exact's keys. */
+    /* by_name and script_locals first: they borrow exact's keys. */
+    cbm_ht_free(r->script_locals);
     cbm_ht_foreach(r->by_name, free_qn_array, NULL);
     cbm_ht_free(r->by_name);
     swift_owners_free(r->swift_owners);
@@ -2204,29 +2211,43 @@ CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf) {
     return cbm_script_locals_finish(&spans);
 }
 
-static void drop_script_locals(const char *key, void *value, void *userdata) {
-    (void)key;
-    const CBMHashTable *locals = userdata;
-    qn_array_t *arr = value;
-    int kept = 0;
-    for (int i = 0; i < arr->count; i++) {
-        if (lang_is_script(arr->lang[i]) && cbm_ht_has(locals, arr->items[i])) {
-            continue;
-        }
-        arr->items[kept] = arr->items[i];
-        arr->is_test[kept] = arr->is_test[i];
-        arr->lang[kept] = arr->lang[i];
-        kept++;
+static void mark_script_local(const char *key, void *value, void *userdata) {
+    (void)value;
+    cbm_registry_t *r = userdata;
+    const char *owned = cbm_ht_get_key(r->exact, key);
+    if (owned) {
+        cbm_ht_set(r->script_locals, owned, (void *)owned);
     }
-    arr->count = kept;
 }
 
-void cbm_registry_drop_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf) {
-    CBMHashTable *locals = r ? cbm_script_locals_of_gbuf(gbuf) : NULL;
+void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf) {
+    if (!r) {
+        return;
+    }
+    cbm_ht_free(r->script_locals);
+    r->script_locals = NULL;
+    CBMHashTable *locals = cbm_script_locals_of_gbuf(gbuf);
     if (locals && cbm_ht_count(locals) > 0) {
-        cbm_ht_foreach(r->by_name, drop_script_locals, locals);
+        r->script_locals = cbm_ht_create(CBM_SZ_256);
+        if (r->script_locals) {
+            cbm_ht_foreach(locals, mark_script_local, r);
+        }
     }
     cbm_ht_free(locals);
+}
+
+/* Does `qn` name a script function that lies inside another function of a file
+ * other than the caller's? The function's name follows the module of its file
+ * directly. The module of `dir/index.ts` ends in `.index`, the names in it do
+ * not (strip_init_or_index in fqn.c). */
+static bool script_local_elsewhere(const cbm_registry_t *r, const char *qn, const char *module_qn) {
+    if (!r->script_locals || !qn || !cbm_ht_has(r->script_locals, qn)) {
+        return false;
+    }
+    const char *dot = strrchr(qn, '.');
+    size_t len = dot ? (size_t)(dot - qn) : 0;
+    return !module_qn || strncmp(module_qn, qn, len) != 0 ||
+           (module_qn[len] != '\0' && strcmp(module_qn + len, ".index") != 0);
 }
 
 /* Several strategies take the first candidate that fits, or look at the first
@@ -3313,6 +3334,10 @@ static cbm_resolution_t registry_resolve_chain(const cbm_registry_t *r, const ch
         /* Strategy 3+4: name lookup */
         res = resolve_name_lookup(r, callee_name, module_qn, import_map_vals, import_map_count,
                                   skip_members, lang, caller_test);
+        /* A veto, not a re-pick: the next candidate would be a worse guess. */
+        if (script_local_elsewhere(r, res.qualified_name, module_qn)) {
+            res = empty_result();
+        }
     }
     return res;
 }
