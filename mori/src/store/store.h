@@ -117,7 +117,9 @@ typedef struct {
  * variants"): one row per variant span in `file_path`, as the node it
  * belongs to with start_line/end_line set to that span. Covers the file's
  * own nodes (their other #if branches) and nodes whose file_path names
- * another file that the file writes a variant of. */
+ * another file that the file writes a variant of. A definition that records
+ * no place, such as a constant, comes with the lines 0 if its node names
+ * another file. */
 int cbm_store_find_variant_spans_by_file(cbm_store_t *s, const char *project, const char *file_path,
                                          cbm_node_t **out, int *count);
 
