@@ -25,7 +25,7 @@ from telegram_mcp.runtime import *
 import telegram_mcp.tools  # noqa: F401 - registers MCP tools via decorators
 
 # Allows a few connection attempts before a stdio server gives up.
-STARTUP_WAIT_SECONDS = 30.0
+STARTUP_WAIT_SECONDS = 20.0
 
 
 def _start_owner(label, client) -> None:

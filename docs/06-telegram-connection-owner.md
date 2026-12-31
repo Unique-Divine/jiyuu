@@ -35,10 +35,13 @@ owner task:  connect -> check login -> ready -> watch -> connection lost
 3. **"Ready" means that Telegram answered in the last 30 seconds.** Any answer
    counts. Without a recent one, the owner asks for the update state, which also
    confirms the login. The age uses wall-clock time, because a monotonic clock
-   stops while a laptop sleeps.
+   stops while a laptop sleeps. If a request goes unanswered for 10 seconds, the
+   owner checks the connection at once. It doesn't cut off a request that is only
+   slow.
 4. **The owner reconnects by itself.** It retries until the network returns, with
    delays from 1 to 30 seconds. While a call is waiting, it retries every second.
    After a reconnect it asks Telegram for the messages it missed.
+   The delay resets only after a connection has lasted a minute.
 
 Method `PolicyTelegramClient._call` applies the wait. Every request on the main
 connection passes through it, including those from the fill worker and from
@@ -68,7 +71,13 @@ part. Everything else counts as a possible write.
   when its own check gets an unauthorized error, when Telegram reports a
   duplicated key, or after three "key not found" replies in a row. It retries
   after every other error.
-- **An owner that dies silently:** It records every error and tries again.
+- **An owner that dies silently:** It records every error and tries again. If a
+  bug ends the task anyway, calls fail at once and say to restart the server.
+- **An update that Telethon can't read:** Telethon disconnects when that happens,
+  so asking for missed messages could cause the next failure. If the last
+  connection lasted less than a minute, the owner waits a minute before asking.
+- **Tools that skip failed lookups:** They used to treat an outage as a missing
+  user or chat. They stop and report the outage instead.
 - **Telethon's update and keepalive loops:** `connect()` starts new ones without
   stopping the old ones, so the owner stops those first.
 - **Requests from message handlers:** Handlers start from the owner's own tasks,
@@ -99,5 +108,8 @@ part. Everything else counts as a possible write.
   error, and reconnect count.
 - More calls can end in `outcome_unknown`, because Telethon no longer resends
   pending requests after it reconnects.
+- A file transfer that is running when the connection drops fails with
+  `connection_lost`. Telethon used to resend the pending part. Between parts, a
+  download continues on the new connection.
 - An idle connection sends one small check per minute.
 - Nothing restarts a process whose event loop is frozen.

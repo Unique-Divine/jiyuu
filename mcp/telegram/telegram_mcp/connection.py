@@ -19,9 +19,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Optional
-from weakref import WeakSet
 
-from telethon import TelegramClient, errors
+from telethon import TelegramClient, errors, functions
 from telethon.errors import AuthKeyNotFound, InvalidBufferError
 from telethon.network import MTProtoSender
 
@@ -40,13 +39,19 @@ PROOF_SECONDS = 30.0
 # How often an idle connection is checked.
 IDLE_CHECK_SECONDS = 60.0
 CHECK_TIMEOUT_SECONDS = 5.0
+# How long a request may go unanswered before the owner checks the connection.
+SLOW_ANSWER_SECONDS = 10.0
 CONNECT_TIMEOUT_SECONDS = 20.0
 RETRY_SECONDS = 1.0
 MAX_RETRY_SECONDS = 30.0
+# A connection that fails sooner than this doesn't reset the retry delay.
+STABLE_SECONDS = 60.0
 CLEANUP_SECONDS = 1.0
 # Telegram can forget a key for a moment, so one such reply is not final.
 MAX_KEY_NOT_FOUND = 3
 
+# Errors that mean Telegram no longer accepts the login.
+LOGIN_ERRORS = (errors.UnauthorizedError, errors.AuthKeyDuplicatedError)
 LOGIN_HELP = "Log in again as the README's Authenticate section describes, then restart it."
 
 
@@ -171,6 +176,14 @@ def _describe(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}".splitlines()[0].rstrip(": ")
 
 
+def _log(text: str) -> None:
+    """Print to stderr. A closed stderr must not stop the owner."""
+    try:
+        print(text, file=sys.stderr)
+    except (OSError, ValueError):
+        pass
+
+
 class ConnectionOwner:
     """Keeps one account connected and hands its connection to callers."""
 
@@ -188,7 +201,8 @@ class ConnectionOwner:
         self._last_answer: Optional[float] = None
         self._waiting = 0
         self._key_not_found = 0
-        self._retired: WeakSet[MTProtoSender] = WeakSet()
+        # Whether the last connection lasted for STABLE_SECONDS.
+        self._stable = False
         self._cleanups: set[asyncio.Future[Any]] = set()
         self._task: Optional[asyncio.Task[None]] = None
 
@@ -231,7 +245,17 @@ class ConnectionOwner:
         answer = asyncio.ensure_future(send(link.sender))
         answer.add_done_callback(_ignore_result)
         try:
-            await asyncio.wait({answer, link.lost}, return_when=asyncio.FIRST_COMPLETED)
+            while not (
+                await asyncio.wait(
+                    {answer, link.lost},
+                    timeout=SLOW_ANSWER_SECONDS,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            )[0]:
+                # The request may just be slow, so check the connection
+                # instead of giving up on the request.
+                if time.time() - link.answered_at >= SLOW_ANSWER_SECONDS:
+                    self._doubt(link)
         finally:
             # Stops only this request, whether its caller or the link went away.
             answer.cancel()
@@ -242,7 +266,7 @@ class ConnectionOwner:
             link.answered_at = time.time()
         if error is None:
             return answer.result()
-        if isinstance(error, (errors.UnauthorizedError, errors.AuthKeyDuplicatedError)):
+        if isinstance(error, LOGIN_ERRORS):
             # The owner decides whether the login is really gone.
             self._doubt(link)
         elif not isinstance(error, (errors.RPCError, TelegramConnectionError)) and (
@@ -254,9 +278,6 @@ class ConnectionOwner:
 
     def acts_for_current_task(self) -> bool:
         return _acting_owner.get() is self
-
-    def is_retired(self, sender: object) -> bool:
-        return sender in self._retired
 
     def info(self) -> dict[str, Any]:
         """Describe the connection for ``mcp_info``."""
@@ -281,6 +302,7 @@ class ConnectionOwner:
         self._wake = asyncio.Event()
         self._changed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._task = asyncio.create_task(self._run())
+        self._task.add_done_callback(self._ended)
 
     async def stop(self) -> None:
         """Refuse new calls, fail waiting ones, and close within a second or two."""
@@ -292,9 +314,17 @@ class ConnectionOwner:
         await asyncio.wait({self._task}, timeout=CLEANUP_SECONDS)
         try:
             # Closes media connections, then saves and closes the session.
-            await _bounded(self._as_owner(self._client.disconnect()), CLEANUP_SECONDS)
+            await _bounded(self._client.disconnect(), CLEANUP_SECONDS)
         except Exception as error:
-            print(f"Telegram cleanup failed ({type(error).__name__})", file=sys.stderr)
+            _log(f"Telegram cleanup failed ({type(error).__name__})")
+
+    def _ended(self, task: asyncio.Task[None]) -> None:
+        """Report an owner task that ended by mistake, so callers don't wait for it."""
+        if self.state in ("revoked", "stopped"):
+            return
+        error = None if task.cancelled() else task.exception()
+        self.last_error = "cancelled" if error is None else _describe(error)
+        self._set_state("stopped")
 
     # The owner task
 
@@ -303,7 +333,6 @@ class ConnectionOwner:
         delay = RETRY_SECONDS
         while True:
             floor = 0.0
-            connections = self.connections
             try:
                 await self._connect_and_watch()
             except Exception as error:
@@ -313,7 +342,7 @@ class ConnectionOwner:
                     return
                 if isinstance(error, InvalidBufferError) and error.code == 429:
                     floor = MAX_RETRY_SECONDS
-            if self.connections > connections:
+            if self._stable:
                 delay = RETRY_SECONDS
             self._set_state("offline")
             await self._pause(delay, floor)
@@ -321,21 +350,33 @@ class ConnectionOwner:
 
     async def _connect_and_watch(self) -> None:
         """Open one connection and keep it until it fails. Returns only by raising."""
+        loop = asyncio.get_running_loop()
         await self._stop_telethon_loops()
-        link = Link(self._new_sender(), asyncio.get_running_loop().create_future())
+        link = Link(self._new_sender(), loop.create_future())
+        # An answer that Telethon can't read makes it disconnect. If catching up
+        # caused the last failure, doing it at once would only repeat that.
+        catch_up_delay = 0.0 if self._stable else STABLE_SECONDS
+        self._stable = False
+        ready_at = None
+        catch_up = None
         self._client._sender = link.sender
         try:
             await _bounded(self._log_in(), CONNECT_TIMEOUT_SECONDS)
             link.answered_at = time.time()
+            ready_at = loop.time()
             self._link = link
             self.connections += 1
             self._key_not_found = 0
             self._set_state("ready")
             if self.connections > 1:
                 # Ask for the messages that arrived while there was no connection.
-                await self._client.catch_up()
+                catch_up = asyncio.ensure_future(self._catch_up(catch_up_delay))
             await self._watch(link)
         finally:
+            if ready_at is not None:
+                self._stable = loop.time() - ready_at >= STABLE_SECONDS
+            if catch_up is not None:
+                catch_up.cancel()
             if self._link is link:
                 self._last_answer = link.answered_at or self._last_answer
                 self._link = None
@@ -344,17 +385,27 @@ class ConnectionOwner:
 
     async def _log_in(self) -> None:
         await self._client.connect()
-        await self._check_login()
+        await self._check_login(self._client._sender)
         if self._verify is not None:
             await self._verify(self._client)
             self._verify = None
 
-    async def _check_login(self) -> None:
-        """Confirm that Telegram answers and still accepts the login."""
+    async def _catch_up(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        await self._client.catch_up()
+
+    async def _check_login(self, sender: MTProtoSender) -> None:
+        """Confirm that Telegram answers and still accepts the login.
+
+        This skips Telethon's request layer, which answers a repeated flood wait
+        by itself and retries server errors, so neither would reach the owner.
+        """
         try:
-            await self._client.check_login()
-        except errors.FloodError:
-            pass  # A wait is an answer too.
+            await sender.send(functions.updates.GetStateRequest())
+        except errors.RPCError as error:
+            # Any other refusal is an answer too.
+            if isinstance(error, LOGIN_ERRORS):
+                raise
 
     async def _watch(self, link: Link) -> None:
         """Return only by raising, when the connection stops working."""
@@ -363,7 +414,8 @@ class ConnectionOwner:
         try:
             while True:
                 self._wake.clear()
-                if link.is_proven() or not self._waiting:
+                doubted = link.answered_at == 0
+                if link.is_proven() or not (self._waiting or doubted):
                     wake = asyncio.ensure_future(self._wake.wait())
                     try:
                         await asyncio.wait(
@@ -379,7 +431,7 @@ class ConnectionOwner:
                     continue
                 asked = time.time()
                 try:
-                    await _bounded(self._check_login(), CHECK_TIMEOUT_SECONDS)
+                    await _bounded(self._check_login(link.sender), CHECK_TIMEOUT_SECONDS)
                 except asyncio.TimeoutError:
                     # A large upload can hold the check back, but its own
                     # answers prove the connection.
@@ -416,9 +468,7 @@ class ConnectionOwner:
         ):
             self._key_not_found += 1
             return self._key_not_found >= MAX_KEY_NOT_FOUND
-        return isinstance(
-            error, (errors.UnauthorizedError, errors.AuthKeyDuplicatedError, WrongAccount)
-        )
+        return isinstance(error, (*LOGIN_ERRORS, WrongAccount))
 
     # Helpers
 
@@ -451,7 +501,6 @@ class ConnectionOwner:
 
     def _discard(self, sender: MTProtoSender) -> None:
         """Drop a connection without waiting, since closing a dead one can hang."""
-        self._retired.add(sender)
         writer = getattr(sender._connection, "_writer", None)
         if writer is not None:
             writer.transport.abort()
@@ -459,13 +508,6 @@ class ConnectionOwner:
         self._cleanups.add(cleanup)
         cleanup.add_done_callback(self._cleanups.discard)
         cleanup.add_done_callback(_ignore_result)
-
-    async def _as_owner(self, awaitable: Awaitable[Any]) -> Any:
-        token = _acting_owner.set(self)
-        try:
-            return await awaitable
-        finally:
-            _acting_owner.reset(token)
 
     def _doubt(self, link: Link) -> None:
         """Have the owner check the connection before anyone else uses it."""
@@ -490,14 +532,18 @@ class ConnectionOwner:
                 f"Nothing was sent. {LOGIN_HELP}"
             )
         if self.state == "stopped" or self._task is None:
-            raise TelegramOffline("The Telegram MCP server isn't running. Nothing was sent.")
+            reason = f" ({self.last_error})" if self.last_error else ""
+            raise TelegramOffline(
+                f"The Telegram connection is stopped{reason}. Nothing was sent. "
+                "Restart the Telegram MCP server."
+            )
 
     def _set_state(self, state: ConnectionState) -> None:
         if state != self.state:
             self.state = state
             self.since = time.time()
             detail = f" ({self.last_error})" if state in ("offline", "revoked") else ""
-            print(f"Telegram account '{self.label}': {state}{detail}", file=sys.stderr)
+            _log(f"Telegram account '{self.label}': {state}{detail}")
         self._notify()
 
     def _notify(self) -> None:

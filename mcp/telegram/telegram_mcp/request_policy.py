@@ -51,7 +51,7 @@ from telethon import TelegramClient, errors, functions
 
 from telegram_mcp import call_history
 from telegram_mcp.call_history import record_failure
-from telegram_mcp.connection import ConnectionLost, ConnectionOwner, TelegramOffline
+from telegram_mcp.connection import ConnectionOwner, TelegramOffline
 
 CLIENT_FLOOD_SLEEP_THRESHOLD = 10
 RPC_NAMES = {
@@ -109,21 +109,15 @@ class PolicyTelegramClient(TelegramClient):
             )
 
         owner = self.owner
-        if owner is None or owner.acts_for_current_task():
+        if owner is None or owner.acts_for_current_task() or self._is_media(sender):
             return await send(sender)
-        if owner.is_retired(sender) and sender is not self._sender:
-            # A download keeps the connection it started with.
-            raise ConnectionLost(
-                "The Telegram connection changed during a transfer. It is safe to try again."
-            )
-        if sender is not self._sender:
-            return await send(sender)
+        # A download keeps the connection it started with, which may have been
+        # replaced since. The current one has the same login and data center.
         return await owner.call(send, request)
 
-    async def check_login(self) -> None:
-        """Ask Telegram something only a logged-in account can ask, without sleeping."""
-        with raise_flood_waits():
-            await self(functions.updates.GetStateRequest())
+    def _is_media(self, sender) -> bool:
+        """Whether ``sender`` is a file connection to another data center."""
+        return any(sender is media for _, media in self._borrowed_senders.values())
 
     async def _switch_dc(self, new_dc):
         """Refuse to move the login to another data center.

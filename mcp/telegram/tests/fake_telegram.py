@@ -57,6 +57,9 @@ class FakeTelegram:
         self.transport_error: int | None = None
         # Private messages to hand over when the client asks what it missed.
         self.missed: list[str] = []
+        # Requests to answer with something Telethon can't parse.
+        self.unreadable: set[str] = set()
+        self.file = b"abc" * 4096
         self.writers: list[asyncio.StreamWriter] = []
         self._server: asyncio.Server | None = None
         self._last_id = 0
@@ -178,6 +181,16 @@ class FakeTelegram:
         if name in self.errors:
             code, message = self.errors[name]
             body = struct.pack("<Ii", RPC_ERROR, code) + types.NearestDc.serialize_bytes(message)
+        elif name in self.unreadable:
+            body = struct.pack("<I", 0xDEADBEEF)
+        elif name == "GetFileRequest":
+            body = bytes(
+                types.upload.File(
+                    types.storage.FileJpeg(),
+                    0,
+                    self.file[request.offset : request.offset + request.limit],
+                )
+            )
         elif name == "GetStateRequest":
             body = bytes(types.updates.State(1, 1, now, 1, 0))
         elif name == "GetDifferenceRequest":

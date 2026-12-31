@@ -3,8 +3,10 @@
 import asyncio
 import contextlib
 import inspect
+import io
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -22,7 +24,7 @@ from telegram_mcp.connection import (
     WrongAccount,
 )
 from telegram_mcp.fill import Action, PoolTransport
-from telegram_mcp.tools import accounts, events
+from telegram_mcp.tools import accounts, events, groups, profile
 
 READ = functions.help.GetNearestDcRequest
 
@@ -37,6 +39,8 @@ def short_times(monkeypatch):
     monkeypatch.setattr(connection, "CHECK_TIMEOUT_SECONDS", 0.3)
     monkeypatch.setattr(connection, "RETRY_SECONDS", 0.1)
     monkeypatch.setattr(connection, "MAX_RETRY_SECONDS", 0.4)
+    monkeypatch.setattr(connection, "SLOW_ANSWER_SECONDS", 0.5)
+    monkeypatch.setattr(connection, "STABLE_SECONDS", 0.0)
 
 
 @pytest_asyncio.fixture
@@ -294,14 +298,17 @@ async def test_a_refusal_from_telegram_reaches_the_caller_and_keeps_the_connecti
 
 
 @pytest.mark.asyncio
-async def test_a_download_on_a_replaced_connection_says_so(telegram):
+async def test_a_download_continues_on_the_new_connection(telegram):
     async with connected(telegram) as client:
         await client(READ())
-        old = client._sender
-        telegram.drop()
-        await until(lambda: client._sender is not old)
-        with pytest.raises(ConnectionLost, match="during a transfer"):
-            await client._call(old, READ())
+        location = types.InputDocumentFileLocation(1, 1, b"", "")
+        received = b""
+        async for chunk in client.iter_download(location, request_size=4096):
+            if not received:
+                await break_connection(telegram, client)
+            received += chunk
+        assert received == telegram.file
+        assert telegram.connections == 2
 
 
 # Login
@@ -344,14 +351,32 @@ async def test_a_flood_wait_on_the_login_check_proves_the_connection(telegram):
 
 
 @pytest.mark.asyncio
-async def test_a_server_error_is_not_a_revoked_login(telegram, monkeypatch):
-    monkeypatch.setattr(connection, "CONNECT_TIMEOUT_SECONDS", 0.5)
-    telegram.errors["GetStateRequest"] = (500, "INTERDC_2_CALL_ERROR")
+async def test_a_server_error_on_the_check_keeps_the_connection(telegram):
     async with connected(telegram) as client:
-        await asyncio.sleep(0.8)
-        assert client.owner.state != "revoked"
-        telegram.errors.clear()
         await client(READ())
+        telegram.silent = {"SendMessageRequest"}
+        sending = asyncio.create_task(client(message()))
+        await until(lambda: "SendMessageRequest" in telegram.seen)
+        telegram.errors["GetStateRequest"] = (500, "INTERNAL")
+        client.owner._link.answered_at = 0
+        await client(READ())
+        assert not sending.done()
+        assert telegram.connections == 1
+        sending.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_past_flood_wait_does_not_prove_a_dead_connection(telegram):
+    async with connected(telegram) as client:
+        await client(READ())
+        telegram.errors["GetStateRequest"] = (420, "FLOOD_WAIT_300")
+        for _ in range(2):
+            client.owner._doubt((await client.owner.ready()))
+            await client(READ())
+        telegram.silent = {"*"}
+        client.owner._link.answered_at = 0
+        with pytest.raises(TelegramOffline):
+            await client(READ())
 
 
 @pytest.mark.asyncio
@@ -393,22 +418,26 @@ async def test_a_data_center_move_keeps_the_saved_key(telegram):
 
 
 @pytest.mark.asyncio
-async def test_message_handlers_wait_for_the_connection_like_tool_calls(telegram):
+async def test_message_handlers_wait_for_the_connection_like_tool_calls(telegram, monkeypatch):
     async with connected(telegram) as client:
         await client(READ())
-        seen = []
+        seen = {}
 
-        async def handler():
-            connection.leave_owner_context()
-            seen.append(client.owner.acts_for_current_task())
+        async def without_leaving(event):
+            seen["plain handler"] = client.owner.acts_for_current_task()
 
-        async def update_loop():
-            seen.append(client.owner.acts_for_current_task())
-            await asyncio.create_task(handler())
+        def activity():
+            seen["incoming handler"] = client.owner.acts_for_current_task()
+            return asyncio.Event()
 
-        await client.owner._as_owner(update_loop())
-        assert seen == [True, False]
-        assert "leave_owner_context()" in inspect.getsource(events._on_new_incoming)
+        monkeypatch.setattr(events, "_get_activity_event", activity)
+        monkeypatch.setattr(events, "_pending_msgs", {})
+        for handler in (without_leaving, events._on_new_incoming):
+            client.add_event_handler(handler, telethon_events.NewMessage(incoming=True))
+        telegram.missed = ["hello"]
+        telegram.drop()
+        await until(lambda: len(seen) == 2)
+        assert seen == {"plain handler": True, "incoming handler": False}
 
 
 @pytest.mark.asyncio
@@ -521,6 +550,7 @@ def test_telethon_still_has_the_private_attributes_that_connection_uses():
         "updates_queue",
     } <= set(inspect.signature(MTProtoSender.__init__).parameters)
     assert hasattr(client._sender, "_connection")
+    assert client._borrowed_senders == {}
 
 
 @pytest.mark.asyncio
@@ -546,3 +576,133 @@ async def test_a_fill_that_cannot_reach_telegram_is_retried(telegram, monkeypatc
         assert "CreateChannelRequest" not in telegram.seen
         # Nothing was recorded, so the same action may run once Telegram is back.
         assert transport.journal.guard(action, fill_module.now_ms(), reserve=True) is None
+
+
+@pytest.mark.asyncio
+async def test_a_fill_whose_connection_drops_after_sending_stays_uncertain(
+    telegram, monkeypatch, tmp_path
+):
+    from test_broker_fill import create_request, fixture_state
+
+    async with connected(telegram) as client:
+        await client(READ())
+        transport = PoolTransport(client, fixture_state(monkeypatch, tmp_path), str(USER_ID), b"")
+        await transport.snapshot()
+        telegram.silent = {"CreateChannelRequest"}
+        action = Action.parse(create_request() | {"accountId": str(USER_ID)})
+        filling = asyncio.create_task(transport.execute_locked(action))
+        await until(lambda: "CreateChannelRequest" in telegram.seen)
+        telegram.drop()
+
+        assert (await filling)["outcome"] == "uncertain"
+        assert telegram.seen.count("CreateChannelRequest") == 1
+
+
+# Found in review
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_goes_silent_during_a_call_is_replaced(telegram):
+    async with connected(telegram) as client:
+        await client(READ())
+        telegram.silent = {"*"}
+        with pytest.raises(ConnectionLost):
+            await asyncio.wait_for(client(READ()), 3)
+        telegram.silent = set()
+        await client(READ())
+        assert telegram.connections >= 2
+
+
+@pytest.mark.asyncio
+async def test_a_slow_answer_on_a_working_connection_is_not_cut_off(telegram):
+    async with connected(telegram) as client:
+        await client(READ())
+        telegram.silent = {"SendMessageRequest"}
+        sending = asyncio.create_task(client(message()))
+        await asyncio.sleep(1.5)
+        assert not sending.done()
+        assert telegram.connections == 1
+        sending.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_closed_stderr_does_not_stop_the_owner(telegram, monkeypatch):
+    class Closed(io.StringIO):
+        def write(self, _text):
+            raise BrokenPipeError("stderr closed")
+
+    async with connected(telegram) as client:
+        await client(READ())
+        with monkeypatch.context() as patch:
+            patch.setattr("sys.stderr", Closed())
+            await break_connection(telegram, client)
+            await client(READ())
+        assert client.owner.connections == 2
+
+
+@pytest.mark.asyncio
+async def test_an_owner_that_ends_by_mistake_says_so_at_once(telegram, monkeypatch):
+    async with connected(telegram) as client:
+        await client(READ())
+
+        async def broken(*_):
+            raise RuntimeError("bug")
+
+        monkeypatch.setattr(client.owner, "_pause", broken)
+        await telegram.stop()
+        await until(client.owner._task.done)
+        with pytest.raises(TelegramOffline, match="RuntimeError: bug.*Restart"):
+            await asyncio.wait_for(client(READ()), 0.2)
+
+
+@pytest.mark.asyncio
+async def test_catching_up_cannot_cause_endless_reconnects(telegram, monkeypatch):
+    monkeypatch.setattr(connection, "STABLE_SECONDS", 1.0)
+    async with connected(telegram) as client:
+        await client(READ())
+        await asyncio.sleep(1.1)
+        # Telethon disconnects when it can't read this answer.
+        telegram.unreadable = {"GetDifferenceRequest"}
+        telegram.drop()
+        await asyncio.sleep(1.5)
+        assert client.owner.connections <= 4
+        await client(READ())
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_invite_is_reported_as_unconfirmed(telegram, monkeypatch):
+    async with connected(telegram) as client:
+        await client(READ())
+        telegram.silent = {"AddChatUserRequest"}
+        monkeypatch.setattr(groups, "get_marked_id", lambda _: -5)
+        users = [types.User(user, access_hash=1, first_name="u") for user in (11, 12)]
+        chat = SimpleNamespace(id=5, title="Group")
+        inviting = asyncio.create_task(
+            groups._invite_to_basic_group(client, chat, users, 0, 5, [11, 12])
+        )
+        await until(lambda: "AddChatUserRequest" in telegram.seen)
+        telegram.drop()
+        report = json.loads(await inviting)
+        assert report["unconfirmed"] == [11]
+        assert telegram.seen.count("AddChatUserRequest") == 1
+
+
+@pytest.mark.asyncio
+async def test_tools_that_skip_failed_lookups_stop_when_offline(telegram, monkeypatch):
+    async with connected(telegram) as client:
+        await client(READ())
+        await telegram.stop()
+        await until(lambda: client.owner.state == "offline")
+        monkeypatch.setattr(runtime, "clients", {"main": client})
+        looked_up = []
+
+        async def look_up(identifier, _client):
+            looked_up.append(identifier)
+            raise TelegramOffline("offline")
+
+        monkeypatch.setattr(profile, "resolve_entity", look_up)
+        monkeypatch.setattr(profile, "ensure_connected", client.is_user_authorized, raising=False)
+        # Skipping a user here would save the wrong privacy list.
+        result = await profile.set_privacy_settings(key="phone", allow_users=[1, 2, 3])
+        assert json.loads(result)["error"]["type"] == "offline"
+        assert len(looked_up) <= 1

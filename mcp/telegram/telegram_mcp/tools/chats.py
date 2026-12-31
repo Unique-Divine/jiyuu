@@ -7,6 +7,7 @@ from telethon.tl.tlobject import TLObject, TLRequest
 
 from telethon import errors
 
+from telegram_mcp.connection import TelegramConnectionError
 from telegram_mcp.runtime import *
 
 
@@ -609,6 +610,8 @@ async def list_chats(
                     elif isinstance(entity, User):
                         full = await cl(functions.users.GetFullUserRequest(id=entity))
                         about_text = getattr(full.full_user, "about", "") or ""
+                except TelegramConnectionError:
+                    raise
                 except Exception as about_err:
                     logger.warning(
                         f"list_chats: failed to fetch about for {entity.id}: {about_err}"
@@ -667,6 +670,8 @@ async def get_chat(chat_id: Union[int, str], account: str | None = None) -> str:
             try:
                 participants_count = (await cl.get_participants(entity, limit=0)).total
                 record["participants"] = participants_count
+            except TelegramConnectionError:
+                raise
             except Exception:
                 record["participants"] = None
 
@@ -707,6 +712,8 @@ async def get_chat(chat_id: Union[int, str], account: str | None = None) -> str:
                         "date": last_msg.date,
                         "text": sanitize_user_content(last_msg.message),
                     }
+        except TelegramConnectionError:
+            raise
         except Exception as diag_ex:
             logger.warning(f"Could not get dialog info for {chat_id}: {diag_ex}")
 
