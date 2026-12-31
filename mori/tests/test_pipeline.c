@@ -15941,6 +15941,85 @@ TEST(pipeline_changed_names_match_c) {
     PASS();
 }
 
+/* Every file changed alone, and with a dependent, in Rust and in C. */
+TEST(pipeline_edge_writers_match_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Class','T','shop.T','type.go','{}'),"
+        " (2,'shop','Method','M','shop.T.M','method.go','{}'),"
+        " (3,'shop','Interface','I','shop.I','face.go','{}'),"
+        " (4,'shop','Class','S','shop.S','shape.rs','{}'),"
+        " (5,'shop','Interface','Show','shop.Show','show.rs','{}'),"
+        " (6,'shop','File','a','shop.fa','first.c','{}'),"
+        " (7,'shop','File','b','shop.fb','second.c','{}'),"
+        " (8,'shop','Function','v','shop.v','first.c','{\"variants\":[1,2]}'),"
+        " (9,'shop','Function','reg','shop.reg','routes.py','{}'),"
+        " (10,'shop','Function','h','shop.h','handler.py','{}'),"
+        " (11,'shop','Route','/x','shop.r','','{}'),"
+        " (12,'far','Class','T','far.T','type.go','{}'),"
+        " (13,'shop','Method','N','shop.K.N','source.cpp','{}'),"
+        " (14,'shop','Class','K','shop.K','class.cpp','{}'),"
+        " (15,'shop','Function','call','shop.call','caller.py','{}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,2,'DEFINES_METHOD','{}'), ('shop',1,3,'IMPLEMENTS','{}'),"
+        " ('shop',4,5,'IMPLEMENTS','{}'), ('shop',6,8,'DEFINES','{}'),"
+        " ('shop',7,8,'DEFINES','{}'), ('shop',9,11,'CALLS','{\"via\":\"route_registration\"}'),"
+        " ('shop',10,11,'HANDLES','{}'), ('far',12,3,'IMPLEMENTS','{}'),"
+        " ('shop',14,13,'DEFINES_METHOD','{}'), ('shop',15,11,'CALLS','{}');";
+    static const char *const broken[] = {"", "DROP TABLE edges;",
+                                         "UPDATE nodes SET properties = '{\"variants\":[1]}';"};
+    static const char *const names[] = {
+        "type.go",    "method.go", "face.go",  "shape.rs", "show.rs",   "impl.rs",
+        "first.c",    "second.c",  "first.h",  "first.md", "routes.py", "handler.py",
+        "source.cpp", "class.cpp", "other.rs", "plain.py", "caller.py"};
+    enum { FILES = sizeof(names) / sizeof(names[0]) };
+    cbm_file_info_t files[FILES] = {0};
+    for (int i = 0; i < FILES; i++) {
+        files[i].rel_path = (char *)names[i];
+    }
+    cbm_lsp_surface_row_t surfaces[] = {
+        {.rel_path = "impl.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "other.rs", .defs_json = "{\"lsp\":[{\"t\":\"shop.S\"}]}"},
+        {.rel_path = "gone.rs", .defs_json = "{\"lsp\":[{\"ir\":true,\"t\":\"shop.S\"}]}"},
+        {.rel_path = "plain.py", .defs_json = NULL},
+    };
+    enum { SURFACES = sizeof(surfaces) / sizeof(surfaces[0]) };
+    static const char *const dependents[] = {NULL, "shape.rs", "gone.py"};
+    int found = 0;
+    int refused = 0;
+    int implementors = 0;
+    for (size_t b = 0; b < sizeof(broken) / sizeof(broken[0]); b++) {
+        cbm_store_t *store = cbm_store_open_memory();
+        ASSERT_NOT_NULL(store);
+        ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+        ASSERT_EQ(cbm_store_exec(store, broken[b]), CBM_STORE_OK);
+        for (int i = 0; i <= FILES; i++) {
+            char *changed[] = {(char *)(i < FILES ? names[i] : "deleted.go")};
+            for (size_t d = 0; d < sizeof(dependents) / sizeof(dependents[0]); d++) {
+                char out[2][CBM_SZ_1K];
+                const char *reason[2];
+                for (int rust = 0; rust < 2; rust++) {
+                    reason[rust] = cbm_pipeline_test_edge_writers(
+                        rust, store, "shop", files, FILES, changed, 1, dependents[d], surfaces,
+                        SURFACES, out[rust], sizeof(out[rust]));
+                }
+                ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
+                ASSERT_STR_EQ(out[0], out[1]);
+                refused += reason[0] != NULL;
+                found += !dependents[d] && out[0][0];
+                implementors += strstr(out[0], "impl.rs\n") != NULL;
+            }
+        }
+        cbm_store_close(store);
+    }
+    /* Each kind of writer came up: types, impls, variants, routes and names. */
+    ASSERT_GT(found, 8);
+    ASSERT_GT(implementors, 0);
+    ASSERT_GT(refused, 0);
+    PASS();
+}
+
 /* Every path, once changed and once deleted, with a readable index, without
  * its edges, without its nodes and without GraphQL files. */
 TEST(pipeline_repair_refusals_match_c) {
@@ -16022,16 +16101,21 @@ TEST(pipeline_repair_refusals_match_c) {
         {"api/gone.go", NULL},
         {"api/gone.graphql", NULL},
         {"gone/gqlgen.yml", NULL},
+        {"stem.py", ""},
+        {"unit.go", "package main\n"},
         {"mark/resolver.go", "package mark\n\nfunc (c *cache) Get() {}\n"},
         {"mark/empty.resolvers.go", "package mark\n"},
         {"gen/x.go", "package gen\n\nfunc (r *xResolver) Get() {}\n"},
         {"web/x.go", "package web\n\nfunc (r *xResolver) Get() {}\n"},
         {"gqlgen.yml", "schema:\n  - api/*.graphql\nresolver:\n  layout: follow-schema\n"
                        "  dir: gen\n  package: gen\n"},
+        {"stem/x.py", ""},
+        {"unit/z.py", ""},
+        {"api.py", ""},
     };
     enum {
         FILES = sizeof(files) / sizeof(files[0]),
-        NEW = 5, /* the last files, from mark/ on, are on disk only */
+        NEW = 8, /* the last files, from mark/ on, are on disk only */
     };
     static const char *const reasons[] = {
         "k8s_bundle_input_changed", "helm_chart_changed",        "helm_values_changed",
@@ -16039,7 +16123,8 @@ TEST(pipeline_repair_refusals_match_c) {
         "k8s_lookup_failed",        "k8s_manifest_changed",      "graphql_store_error",
         "graphql_schema_changed",   "graphql_config_changed",    "graphql_resolver_changed",
         "terraform_input_changed",  "ansible_role_vars_changed", "ansible_lookup_failed",
-        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent"};
+        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent",
+        "stem_mark_changed"};
     enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
     char repo[CBM_SZ_256];
     snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());
@@ -16054,6 +16139,7 @@ TEST(pipeline_repair_refusals_match_c) {
     for (int i = 0; i < FILES; i++) {
         stored[i].rel_path = files[i][0];
         on_disk[i].rel_path = (char *)files[i][0];
+        on_disk[i].language = cbm_language_for_filename(files[i][0]);
     }
     int refused[REASONS] = {0};
     int accepted = 0;
@@ -45266,6 +45352,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_related_steps_match_c);
     RUN_TEST(pipeline_repair_refusals_match_c);
     RUN_TEST(pipeline_changed_names_match_c);
+    RUN_TEST(pipeline_edge_writers_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

@@ -3,6 +3,7 @@
 //! gives the reason, or `None` if the repair can go on.
 
 use crate::delta_rows::Text;
+use crate::purge_folders::folders;
 use rusqlite::{Connection, Result};
 use std::collections::HashSet;
 use std::ffi::CStr;
@@ -324,6 +325,52 @@ fn parent(path: &[u8]) -> &[u8] {
     &path[..end.unwrap_or(0)]
 }
 
+/// Gives the qualified name of a path, or `None` without memory.
+type Name<'a> = &'a dyn Fn(&[u8]) -> Option<Vec<u8>>;
+
+/// `shop.py` and the folder `shop` share a qualified name, and the nodes of
+/// both are marked for it. A file that comes or goes can change the mark of a
+/// file that the repair does not read.
+///
+/// `files` tells for each file whether its folder is its module, as in Java
+/// and Go. The first `deleted` paths of `touched` are gone, the others new.
+pub(crate) fn stem_marks<'a>(
+    files: impl Iterator<Item = (&'a [u8], bool)>,
+    touched: &[&'a [u8]],
+    deleted: usize,
+    module: Name,
+    folder: Name,
+) -> Reason {
+    if touched.is_empty() {
+        return None;
+    }
+    let gone = touched[..deleted].iter().map(|path| (*path, false));
+    let (mut marked, mut stems) = (HashSet::new(), HashSet::new());
+    let mut seen = HashSet::new();
+    for (path, folder_is_module) in files.chain(gone) {
+        if !folder_is_module {
+            stems.extend(module(path));
+        }
+        // From the inside out: the folders around a known one are known.
+        let mut around: Vec<_> = folders(path).collect();
+        while let Some(inner) = around.pop().filter(|at| seen.insert(*at)) {
+            marked.extend(folder(inner));
+        }
+    }
+    touched
+        .iter()
+        .any(|path| {
+            module(path).is_some_and(|name| marked.contains(&name))
+                || folders(path)
+                    .filter_map(folder)
+                    .any(|name| stems.contains(&name))
+        })
+        .then_some(c"stem_mark_changed")
+}
+
+#[cfg(feature = "native-engine-abi")]
+pub(crate) use ffi::module_name;
+
 #[cfg(feature = "native-engine-abi")]
 mod ffi {
     use super::Ask;
@@ -453,6 +500,76 @@ mod ffi {
                 changed.max(0) as usize,
             ))
         }
+    }
+
+    unsafe extern "C" {
+        /// The name that the parsers give the module of a file.
+        fn cbm_pipeline_parsed_module(
+            project: *const c_char,
+            path: *const c_char,
+        ) -> *mut c_char;
+        fn cbm_pipeline_fqn_module(
+            project: *const c_char,
+            path: *const c_char,
+        ) -> *mut c_char;
+        fn cbm_pipeline_fqn_folder(
+            project: *const c_char,
+            path: *const c_char,
+        ) -> *mut c_char;
+        fn free(block: *mut c_void);
+    }
+
+    type NameC =
+        unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char;
+
+    fn name(of: NameC, project: *const c_char, path: &[u8]) -> Option<Vec<u8>> {
+        let path = CString::new(path).expect("the text comes from C");
+        // SAFETY: both texts are terminated, and the result is ours.
+        unsafe {
+            let found = of(project, path.as_ptr());
+            let name = (!found.is_null()).then(|| bytes(found).to_vec());
+            free(found.cast());
+            name
+        }
+    }
+
+    /// The qualified name of a file. `project` is terminated.
+    pub(crate) fn module_name(
+        project: *const c_char,
+        path: &[u8],
+    ) -> Option<Vec<u8>> {
+        name(cbm_pipeline_fqn_module, project, path)
+    }
+
+    /// The path of a file, and whether its folder is its module.
+    type FileC =
+        unsafe extern "C" fn(*const c_void, c_int, *mut bool) -> *const c_char;
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_rust_refuse_stem_marks(
+        project: *const c_char,
+        data: *const c_void,
+        file: FileC,
+        file_count: c_int,
+        touched: *const *const c_char,
+        deleted: c_int,
+        count: c_int,
+    ) -> *const c_char {
+        let files = (0..file_count).map(|at| {
+            let mut folder_is_module = false;
+            // SAFETY: C lends the path for the outer call.
+            let path = unsafe { bytes(file(data, at, &mut folder_is_module)) };
+            (path, folder_is_module)
+        });
+        // SAFETY: C lends the paths for this call.
+        let touched = unsafe { list(touched, count.max(0) as usize) };
+        reason(super::stem_marks(
+            files,
+            &touched,
+            deleted.max(0) as usize,
+            &|path| name(cbm_pipeline_parsed_module, project, path),
+            &|path| name(cbm_pipeline_fqn_folder, project, path),
+        ))
     }
 
     #[unsafe(no_mangle)]
@@ -663,6 +780,29 @@ mod tests {
         }
         // The project has no schema.
         assert_eq!(run("api/user.go", &stored[..1]), None);
+    }
+
+    #[test]
+    fn a_file_named_like_a_folder_is_refused() {
+        let folder = |path: &[u8]| Some(path.to_vec());
+        let module = |path: &[u8]| {
+            Some(path.split(|&b| b == b'.').next().unwrap().to_vec())
+        };
+        let refused = |touched: &[&'static str], deleted| {
+            let files = ["a.py", "b/c/x.py", "d.go", "new/y.py", "d/z.py"];
+            let files =
+                files.map(|path| (path.as_bytes(), path.ends_with(".go")));
+            let touched: Vec<_> =
+                touched.iter().map(|path| path.as_bytes()).collect();
+            let files = files.into_iter();
+            stem_marks(files, &touched, deleted, &module, &folder).is_some()
+        };
+        assert!(!refused(&[], 0));
+        assert!(refused(&["a/x.py"], 0), "the folder of a stem");
+        assert!(refused(&["b/c.py"], 1), "the stem of an inner folder");
+        assert!(!refused(&["new/y.py"], 0));
+        assert!(!refused(&["d/z.py"], 0), "a Go file is no module");
+        assert!(refused(&["d.go", "d/z.py"], 1), "a Go file that is gone");
     }
 
     #[test]

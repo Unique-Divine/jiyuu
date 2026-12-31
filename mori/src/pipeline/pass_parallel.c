@@ -2438,10 +2438,58 @@ static bool grpc_stub_in_file(const cbm_gbuf_node_t *target, const char *qn, con
     return false;
 }
 
+/* The number of definitions called `name` in files with this ending. `last` is
+ * one of them. */
+static int grpc_definitions(const cbm_gbuf_t *graph, const char *name, const char *label,
+                            const char *file_end, const cbm_gbuf_node_t **last) {
+    const cbm_gbuf_node_t **nodes = NULL;
+    int count = 0;
+    int found = 0;
+    (void)cbm_gbuf_find_by_name(graph, name, &nodes, &count);
+    for (int i = 0; i < count; i++) {
+        if (nodes[i]->label && strcmp(nodes[i]->label, label) == 0 &&
+            cbm_str_ends_with(nodes[i]->file_path, file_end)) {
+            *last = nodes[i];
+            found++;
+        }
+    }
+    return found;
+}
+
+/* For a generated Go client, the resolved name has the project and the folders
+ * in front of the service. The .proto route does not. It has no package either:
+ * when two services or two clients share the name, the full name stays, so that
+ * no call is joined to the wrong service. */
+static void grpc_name_as_in_proto(const cbm_gbuf_t *graph, const cbm_gbuf_node_t *target,
+                                  const char *qn, char *service) {
+    const char *dot = strrchr(service, '.');
+    if (!dot || !dot[SKIP_ONE] || !target || !target->qualified_name ||
+        strcmp(target->qualified_name, qn) != 0 ||
+        !cbm_str_ends_with(target->file_path, ".pb.go")) {
+        return;
+    }
+    /* The client's type comes directly before the method. A message can have
+     * such a name too, but only a client has a constructor in the same file. */
+    const char *end = strrchr(qn, '.');
+    const char *type = end;
+    while (type > qn && type[-SKIP_ONE] != '.') {
+        type--;
+    }
+    char constructor[CBM_SZ_256];
+    snprintf(constructor, sizeof(constructor), "New%.*s", (int)(end - type), type);
+    const cbm_gbuf_node_t *found = NULL;
+    if (grpc_definitions(graph, constructor, "Function", ".pb.go", &found) == SKIP_ONE &&
+        strcmp(found->file_path, target->file_path) == 0 &&
+        grpc_definitions(graph, dot + SKIP_ONE, "Class", ".proto", &found) <= SKIP_ONE) {
+        memmove(service, dot + SKIP_ONE, strlen(dot + SKIP_ONE) + SKIP_ONE);
+    }
+}
+
 /* Emit GRPC_CALLS edge via gRPC Route node. False when neither the callee nor
  * the resolved name gives a service and a method: no edge was written. */
-static bool emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, const CBMCall *call,
-                           const cbm_resolution_t *res) {
+static bool emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_t *main_gbuf,
+                           const cbm_gbuf_node_t *source, const cbm_gbuf_node_t *target,
+                           const CBMCall *call, const cbm_resolution_t *res) {
     char service[CBM_SZ_256];
     char method[CBM_SZ_256];
     /* Try callee_name first (e.g., "pb.NewCartServiceClient.GetCart") */
@@ -2456,6 +2504,7 @@ static bool emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, cons
                                          sizeof(method))) {
             return false;
         }
+        grpc_name_as_in_proto(main_gbuf, target, res->qualified_name, service);
     }
 
     char route_qn[CBM_SZ_512];
@@ -2572,7 +2621,7 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
         http_edge_emitted = svc == CBM_SVC_HTTP;
     } else if (svc == CBM_SVC_GRPC) {
         /* A constructor or a helper class has no service method: an ordinary call. */
-        if (!emit_grpc_edge(gbuf, source, call, res) && !suppress_plain_calls) {
+        if (!emit_grpc_edge(gbuf, main_gbuf, source, target, call, res) && !suppress_plain_calls) {
             calls_emitted = emit_normal_calls_edge(gbuf, source, target, call, res);
         }
     } else if (svc == CBM_SVC_GRAPHQL) {

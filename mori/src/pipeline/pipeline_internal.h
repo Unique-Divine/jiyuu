@@ -2463,8 +2463,29 @@ const char *cbm_rust_refuse_terraform(const char *const *paths, int count);
 const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, void *data,
                                     cbm_refusal_ask_fn ask, const char *const *paths, int changed,
                                     int count);
+/* The module name that the parsers give a file. The caller frees it. */
+char *cbm_pipeline_parsed_module(const char *project, const char *rel_path);
+/* The first `deleted` paths of `touched` are gone, the others new. */
+const char *cbm_rust_refuse_stem_marks(const char *project, const void *data,
+                                       const char *(*file)(const void *data, int index,
+                                                           bool *folder_is_module),
+                                       int file_count, const char *const *touched, int deleted,
+                                       int count);
 const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
                                               const char *const *paths, int count);
+typedef struct {
+    const char *const *files;
+    int file_count;
+    const char *const *changed;
+    int changed_count;
+    const char *const *dependents;
+    int dependent_count;
+} cbm_edge_writer_paths_t;
+/* edge_writers.rs gives every further file to read again to `put`. */
+bool cbm_rust_edge_writers(cbm_store_t *store, const char *project,
+                           const cbm_edge_writer_paths_t *paths, void *data,
+                           const char *(*implementor)(void *data, int index, const char *end),
+                           int surface_count, bool (*put)(void *data, const char *path));
 /* changed_names.rs: 1 if a changed file adds a name, 0 if not, -1 if a surface
  * cannot be read. */
 int cbm_rust_surface_adds_names(const char *stored, const char *fresh);
@@ -2482,6 +2503,11 @@ void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
                                   const char *const *paths, int path_count,
                                   void (*put)(void *data, const char *rel), void *data);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+const char *cbm_pipeline_test_edge_writers(bool rust, cbm_store_t *store, const char *project,
+                                           cbm_file_info_t *files, int file_count, char **changed,
+                                           int changed_count, const char *dependent,
+                                           cbm_lsp_surface_row_t *surfaces, int surface_count,
+                                           char *out, size_t size);
 int cbm_pipeline_test_surface_names(bool rust, const char *stored, const char *fresh,
                                     CBMHashTable *removed);
 void cbm_pipeline_test_names_free(CBMHashTable *names);
@@ -2491,6 +2517,7 @@ void cbm_pipeline_test_doc_rows(bool rust, const cbm_doc_link_row_t *rows, int c
 typedef enum {
     CBM_TEST_REFUSE_KUBERNETES,
     CBM_TEST_REFUSE_GRAPHQL,
+    CBM_TEST_REFUSE_STEM_MARKS,
     CBM_TEST_REFUSE_TERRAFORM,
     CBM_TEST_REFUSE_ANSIBLE,
     CBM_TEST_REFUSE_ANSIBLE_DEPENDENT,

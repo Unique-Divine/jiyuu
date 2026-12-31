@@ -1752,6 +1752,9 @@ mod delta_rows;
 #[path = "pipeline/delta_rows_ffi.rs"]
 mod delta_rows_ffi;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/edge_writers.rs"]
+mod edge_writers;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/existing_generation.rs"]
 mod existing_generation;
 #[cfg(feature = "native-engine-abi")]

@@ -1,6 +1,7 @@
 # Modified by Unique Divine in 2026: connection recovery and participant pagination fixes.
 """Profile MCP tools."""
 
+from telegram_mcp.connection import TelegramConnectionError
 from telegram_mcp.runtime import *
 
 
@@ -197,6 +198,8 @@ async def set_privacy_settings(
                     try:
                         user = await resolve_entity(user_id, cl)
                         allow_entities.append(utils.get_input_user(user))
+                    except TelegramConnectionError:
+                        raise
                     except Exception as user_err:
                         logger.warning(f"Could not get entity for user ID {user_id}: {user_err}")
 
@@ -214,6 +217,8 @@ async def set_privacy_settings(
                     try:
                         user = await resolve_entity(user_id, cl)
                         disallow_entities.append(utils.get_input_user(user))
+                    except TelegramConnectionError:
+                        raise
                     except Exception as user_err:
                         logger.warning(f"Could not get entity for user ID {user_id}: {user_err}")
 
@@ -270,6 +275,8 @@ async def get_full_user(username: Union[int, str], account: str | None = None) -
                 personal_channel = (
                     f"https://t.me/{ch_username}" if ch_username else str(personal_channel_id)
                 )
+            except TelegramConnectionError:
+                raise
             except Exception:
                 personal_channel = str(personal_channel_id)
 

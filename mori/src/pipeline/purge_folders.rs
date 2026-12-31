@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 /// Every folder around `path`, from the outside in.
-fn folders(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn folders(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     path.iter()
         .enumerate()
         .filter(|&(_, &byte)| byte == b'/')
