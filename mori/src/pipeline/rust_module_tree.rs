@@ -155,6 +155,8 @@ impl Scope {
                     scope.declare(path, module);
                 }
                 ["U", module, _, kind, local, path] => {
+                    // `::kit` is the crate `kit`.
+                    let path = path.trim_start_matches("::");
                     if kind == "g" {
                         if let Some(module) = inline.get(module) {
                             let globs =
@@ -605,6 +607,7 @@ impl ModuleTree {
 
     /// The type that `path` means when it is written in `module`.
     fn written(&self, module: &Module, path: &str) -> Option<Home> {
+        let path = path.trim_start_matches("::");
         let (modules, name) = path.rsplit_once("::").unwrap_or(("", path));
         let modules: Vec<&str> = modules
             .split("::")
@@ -676,11 +679,11 @@ impl ModuleTree {
         });
         let declared =
             |name: &&str| self.member(&root, name, MAX_LINKS).is_some();
-        if !own.is_empty() || modules.first().is_none_or(declared) {
+        if !own.is_empty() || modules.first().is_some_and(declared) {
             return <[Home; 1]>::try_from(own).ok().map(|[home]| home);
         }
-        // The macro can also hold a `pub use` of modules of another crate, as in serde:
-        // `crate_root! { pub use serde_core::{de, ser}; }`.
+        // The macro can also hold a `pub use` of another crate, as in serde:
+        // `crate_root! { pub use serde_core::{de, ser, Serialize}; }`.
         let needs = self.needs.get(&root.file).into_iter().flatten();
         let fits: Vec<Home> = needs
             .filter_map(|name| self.other_crate(name))
@@ -1649,7 +1652,8 @@ mod tests {
             // `macro! { pub use kit_core::{de, both, near}; pub use kit_more::both; }`
             (
                 "kit/src/lib.rs",
-                "imp|r#box|here|use kit_core=kit_core|use core2=kit_core",
+                "imp|r#box|here|use kit_core=kit_core|use core2=kit_core|\
+                 use core3=::kit_core",
             ),
             // The import has the name of the file itself.
             ("app/tests/de.rs", "use de=kit::core2::de"),
@@ -1713,8 +1717,15 @@ mod tests {
             ("kit/src/imp.rs", "crate::both::Two", None),
             ("kit/src/imp.rs", "crate::de::Inner", None),
             ("kit/src/imp.rs", "crate::de::Own", None),
-            // Only the path says what a name means, and only for direct dependencies.
-            ("kit/src/imp.rs", "crate::Visitor", None),
+            // `macro! { pub use kit_core::de::Visitor; }`
+            ("app/src/lib.rs", "kit::Visitor", visitor),
+            ("kit/src/imp.rs", "crate::Visitor", visitor),
+            ("kit/src/imp.rs", "Visitor", None),
+            ("kit/src/imp.rs", "crate::Two", None),
+            // `::` before the name of a crate.
+            ("app/src/lib.rs", "::kit::de::Visitor", visitor),
+            ("app/src/lib.rs", "kit::core3::de::Visitor", visitor),
+            // Only direct dependencies count, and the path must fit.
             ("kit/src/imp.rs", "crate::ser::Visitor", None),
             ("kit/src/imp.rs", "crate::de::Dev", None),
             ("kit/src/imp.rs", "crate::de::Far", None),
