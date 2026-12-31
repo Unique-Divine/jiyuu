@@ -199,11 +199,16 @@ mod tests {
                 changed,
                 dependents,
             };
-            edge_writers(&db, &repair, &module, &implementors)
+            edge_writers(&db, &repair, &module, &implementors).map(|found| {
+                found
+                    .iter()
+                    .map(|path| path.escape_ascii().to_string())
+                    .collect::<Vec<_>>()
+            })
         };
-        assert_eq!(found(&[b"t.go"], &[]).unwrap(), [&b"t.md"[..], b"m.go"]);
-        assert_eq!(found(&[b"t.md"], &[]).unwrap(), [&b"t.go"[..], b"m.go"]);
-        assert_eq!(found(&[b"z.py"], &[b"s.rs"]).unwrap(), [b"i.rs"]);
+        assert_eq!(found(&[b"t.go"], &[]).unwrap(), ["t.md", "m.go"]);
+        assert_eq!(found(&[b"t.md"], &[]).unwrap(), ["t.go", "m.go"]);
+        assert_eq!(found(&[b"z.py"], &[b"s.rs"]).unwrap(), ["i.rs"]);
         assert!(found(&[b"z.py"], &[b"gone.rs"]).unwrap().is_empty());
         db.execute_batch("DROP TABLE edges").unwrap();
         assert_eq!(found(&[b"z.py"], &[]), None);
