@@ -314,9 +314,11 @@ mod tests {
     fn a_path_gives_the_names_that_importers_write() {
         let check = |path, language, expected: &[(&str, c_int)]| {
             let (found, reason) = names(path, false, language);
-            let found: Vec<_> =
-                found.iter().map(|(name, kind)| (name.as_str(), *kind));
-            assert_eq!(found.collect::<Vec<_>>(), expected, "{path}");
+            let found: Vec<_> = found
+                .iter()
+                .map(|(name, kind)| (name.as_str(), *kind))
+                .collect();
+            assert_eq!(found, expected, "{path}");
             assert_eq!(reason, None, "{path}");
         };
         // The folder `app` is known, and `new` is not.
