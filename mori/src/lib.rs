@@ -1700,6 +1700,9 @@ mod store_vector;
 #[path = "store/vector_ffi.rs"]
 mod store_vector_ffi;
 
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/changed_names.rs"]
+mod changed_names;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_coverage.rs"]
 mod closure_coverage;

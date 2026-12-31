@@ -2465,7 +2465,29 @@ const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, voi
                                     int count);
 const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
                                               const char *const *paths, int count);
+/* changed_names.rs: 1 if a changed file adds a name, 0 if not, -1 if a surface
+ * cannot be read. */
+int cbm_rust_surface_adds_names(const char *stored, const char *fresh);
+/* `fresh` is NULL for a deleted file. `put` copies the name. */
+bool cbm_rust_surface_removed_names(const char *stored, const char *fresh,
+                                    bool (*put)(void *data, const char *name, size_t len),
+                                    void *data);
+/* The files of the unresolved links that mention a removed name, or a member of
+ * one of the paths. */
+void cbm_rust_doc_rows_of_names(const cbm_doc_link_row_t *rows, int count,
+                                bool (*has)(const void *removed, const char *name),
+                                const void *removed, void (*put)(void *data, const char *rel),
+                                void *data);
+void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
+                                  const char *const *paths, int path_count,
+                                  void (*put)(void *data, const char *rel), void *data);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_surface_names(bool rust, const char *stored, const char *fresh,
+                                    CBMHashTable *removed);
+void cbm_pipeline_test_names_free(CBMHashTable *names);
+void cbm_pipeline_test_doc_rows(bool rust, const cbm_doc_link_row_t *rows, int count,
+                                const CBMHashTable *removed, char *const *paths, int path_count,
+                                CBMHashTable *of_names, CBMHashTable *of_members);
 typedef enum {
     CBM_TEST_REFUSE_KUBERNETES,
     CBM_TEST_REFUSE_GRAPHQL,
