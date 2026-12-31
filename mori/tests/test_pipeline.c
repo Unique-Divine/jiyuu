@@ -31442,21 +31442,28 @@ TEST(pipeline_go_grouped_types) {
  * folder of Prices.kt does not name its package. The padding files make the
  * second run a parallel one. */
 TEST(pipeline_kotlin_default_package) {
-    enum { FILES = 7, PADDING = 60 };
+    enum { FILES = 9, PADDING = 60 };
     const char *files[FILES + PADDING] = {"src/main/kotlin/shop/Prices.kt", "Main.kt",
                                           "other/Other.kt",
                                           "Imported.kt", "text/Text.kt",
-                                          "text/Use.kt", "Starred.kt"};
+                                          "text/Use.kt", "Starred.kt",
+                                          "Inner.kt", "build.gradle.kts"};
     const char *contents[FILES + PADDING] = {
         "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
         "class Pair(val left: Int)\n"
         "class Result(val left: Int) { fun getOrNull(): Int = left }\n"
-        "fun Any?.println() {}\n",
+        "fun Any?.println() {}\n"
+        "fun error(first: Int, second: Int, vararg rest: Int) {}\n",
         "fun best(a: Int, b: Int): Int = maxOf(a, b)\n"
         "fun both() { Pair(1) }\n"
         "fun checked() { check(true) }\n"
         "fun shown() { println(1) }\n"
-        "fun opened(r: Result): Int = r.getOrNull()\n",
+        "fun opened(r: Result): Int = r.getOrNull()\n"
+        "fun failed() { error(1) }\n"
+        "fun reported() { error(1, 2, 3, 4) }\n"
+        "fun tripled() { Triple(1, 2, 3) }\n"
+        "fun listed() { listOf(1) }\n"
+        "fun mapped() { mapOf(1 to 2) }\n",
         "package other\nfun check(ok: Boolean) {}\n",
         "import kotlin.comparisons.maxOf\n"
         "fun imported(a: Int, b: Int): Int = maxOf(a, b)\n",
@@ -31464,6 +31471,7 @@ TEST(pipeline_kotlin_default_package) {
         "fun String.trim(): String = this\n"
         "fun List<Int>.first(): Int = 1\n"
         "fun String.lines(limit: Int): String = this\n"
+        "fun String.drop(count: Int, from: Int = 0): String = this\n"
         "private fun String.reversed(): String = this\n"
         "private fun require(ok: Boolean) {}\n",
         "package text\n"
@@ -31471,9 +31479,13 @@ TEST(pipeline_kotlin_default_package) {
         "fun lead(s: String): Char = s.first()\n"
         "fun split(s: String) { s.lines() }\n"
         "fun turned(s: String) { s.reversed() }\n"
-        "fun needed() { require(true) }\n",
+        "fun needed() { require(true) }\n"
+        "fun dropped(s: String) { s.drop(1) }\n",
         "import text.*\n"
-        "fun starred(s: String): String = s.trim()\n"};
+        "fun starred(s: String): String = s.trim()\n",
+        "class Box { class Triple(val a: Int, val b: Int, val c: Int) }\n"
+        "object Lists { fun listOf(a: Int) {} }\n",
+        "fun mapOf(a: Any) {}\n"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -31499,10 +31511,19 @@ TEST(pipeline_kotlin_default_package) {
          * other files do not see its private functions. */
         ASSERT_TRUE(cross_file_call_exists(s, project, "tidy", "trim"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "starred", "trim"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "dropped", "drop"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "lead", "first"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "split", "lines"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "turned", "reversed"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "needed", "require"));
+        /* The arguments decide between the project's error and the library's. */
+        ASSERT_TRUE(cross_file_call_exists(s, project, "reported", "error"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "failed", "error"));
+        /* A nested class, a member of an object and a function of a script need
+         * more than their bare name in another file. */
+        ASSERT_FALSE(cross_file_call_exists(s, project, "tripled", "Triple"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "listed", "listOf"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "mapped", "mapOf"));
         /* An explicit import comes before the default package. */
         ASSERT_FALSE(cross_file_call_exists(s, project, "imported", "maxOf"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));

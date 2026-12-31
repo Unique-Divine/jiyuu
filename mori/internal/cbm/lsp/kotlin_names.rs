@@ -36,6 +36,7 @@ struct FunctionName {
     receiver: *const c_char,
     extension_of: *const c_char,
     function: *const RegisteredFunc,
+    nested: bool,
 }
 
 #[repr(C)]
@@ -46,7 +47,14 @@ struct RegistryFunctions {
 
 unsafe extern "C" {
     fn cbm_kotlin_name_context(ctx: *const KotlinContext) -> NameContext;
-    fn cbm_kotlin_function_param_count(row: *const RegisteredFunc) -> c_int;
+    fn cbm_kotlin_function_takes(
+        row: *const RegisteredFunc,
+        arguments: c_int,
+    ) -> bool;
+    fn cbm_kotlin_type_is_nested(
+        registry: *const TypeRegistry,
+        qn: *const c_char,
+    ) -> bool;
     fn cbm_kotlin_registry_functions(
         registry: *const TypeRegistry,
     ) -> RegistryFunctions;
@@ -70,6 +78,18 @@ unsafe extern "C" {
 enum Kind {
     Class,
     Function,
+}
+
+impl FunctionName {
+    /// Whether another file can call this row by its bare name with this many
+    /// arguments. Without a call, any number fits.
+    unsafe fn takes(&self, arguments: Option<c_int>) -> bool {
+        // SAFETY: The registry keeps the row alive.
+        !self.nested
+            && arguments.is_none_or(|count| unsafe {
+                cbm_kotlin_function_takes(self.function, count)
+            })
+    }
 }
 
 impl NameContext {
@@ -221,6 +241,24 @@ impl NameContext {
         only
     }
 
+    /// A function with this qualified name that fits. Overloads share one, so
+    /// every row with it counts.
+    unsafe fn named(
+        &self,
+        name: &CStr,
+        qn: *const c_char,
+        fits: impl Fn(&FunctionName) -> bool,
+    ) -> Option<FunctionName> {
+        // SAFETY: The registry and both names are live.
+        unsafe {
+            if !self.is_registered(qn, Kind::Function) {
+                return None;
+            }
+            let wanted = CStr::from_ptr(qn);
+            self.sole_function(name, |row, qn| qn == wanted && fits(row))
+        }
+    }
+
     unsafe fn copy_name(&self, row: Option<FunctionName>) -> *const c_char {
         // SAFETY: The row's name and the arena are live.
         row.map_or(ptr::null(), |row| unsafe {
@@ -265,6 +303,7 @@ impl NameContext {
         // SAFETY: The registry is live and the owner name stays in the arena.
         unsafe {
             self.shares_default_package(qn)
+                && !cbm_kotlin_type_is_nested(self.registry, qn.as_ptr())
                 && parent(qn.to_bytes(), name.to_bytes()).is_some_and(|owner| {
                     let owner = cbm_arena_strndup(
                         self.arena,
@@ -310,7 +349,9 @@ unsafe extern "C" fn cbm_kotlin_resolve_class_name(
         }
         if scope.has_package() {
             let candidate = scope.join(scope.package, name);
-            if scope.is_registered(candidate, Kind::Class) {
+            if scope.is_registered(candidate, Kind::Class)
+                && !cbm_kotlin_type_is_nested(scope.registry, candidate)
+            {
                 return candidate;
             }
         }
@@ -347,7 +388,7 @@ unsafe extern "C" fn cbm_kotlin_resolve_class_name(
 /// # Safety
 ///
 /// Non-null arguments are a live Kotlin context and a C string. The context
-/// owns the result or lends it from a registry row.
+/// owns the result or lends it from the import table.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_kotlin_resolve_function_name(
     ctx: *mut KotlinContext,
@@ -357,11 +398,24 @@ unsafe extern "C" fn cbm_kotlin_resolve_function_name(
         return ptr::null();
     }
     // SAFETY: The caller lends the context and name.
+    unsafe { resolve_function(ctx, CStr::from_ptr(name), None) }
+}
+
+/// The function that a bare name means, in a call with this many arguments.
+///
+/// # Safety
+///
+/// The context is live. It owns the result or lends it from the import table.
+pub(crate) unsafe fn resolve_function(
+    ctx: *mut KotlinContext,
+    name: &CStr,
+    arguments: Option<c_int>,
+) -> *const c_char {
+    if name.is_empty() {
+        return ptr::null();
+    }
+    // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
-        let name = CStr::from_ptr(name);
-        if name.is_empty() {
-            return ptr::null();
-        }
         let scope = cbm_kotlin_name_context(ctx);
         if name.to_bytes().contains(&b'.') {
             return cbm_arena_strdup(scope.arena, name.as_ptr());
@@ -369,22 +423,36 @@ unsafe extern "C" fn cbm_kotlin_resolve_function_name(
         if let Some(imported) = scope.imported_name(ctx, name, Kind::Function) {
             return imported;
         }
+        // A function of the package that does not fit yields to the library.
+        let mut misfit = ptr::null();
         if scope.has_package() {
             let candidate = scope.join(scope.package, name);
             if scope.is_registered(candidate, Kind::Function) {
-                return candidate;
+                if scope
+                    .named(name, candidate, |row| row.takes(arguments))
+                    .is_some()
+                {
+                    return candidate;
+                }
+                misfit = candidate;
             }
         }
-        if scope.is_registered(name.as_ptr(), Kind::Function) {
+        if misfit.is_null() && scope.is_registered(name.as_ptr(), Kind::Function)
+        {
             return cbm_arena_strdup(scope.arena, name.as_ptr());
         }
         let imported = scope.wildcard_or_default(name, Kind::Function);
         if !imported.is_null() {
             // The file's own package comes before the library.
             let own = scope.sole_function(name, |row, qn| {
-                row.extension_of.is_null() && scope.shares_default_package(qn)
+                row.extension_of.is_null()
+                    && scope.shares_default_package(qn)
+                    && row.takes(arguments)
             });
             return own.map_or(imported, |row| scope.copy_name(Some(row)));
+        }
+        if !misfit.is_null() {
+            return misfit;
         }
         scope.copy_name(scope.sole_function(name, |_, _| true))
     }
@@ -402,7 +470,7 @@ pub(crate) unsafe fn own_extension(
     ctx: *mut KotlinContext,
     receiver: &CStr,
     name: &CStr,
-    arguments: usize,
+    arguments: c_int,
 ) -> *const RegisteredFunc {
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
@@ -411,17 +479,9 @@ pub(crate) unsafe fn own_extension(
             !row.extension_of.is_null()
                 && receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes())
                     == receiver_leaf(receiver.to_bytes())
-                && usize::try_from(cbm_kotlin_function_param_count(row.function))
-                    == Ok(arguments)
+                && row.takes(Some(arguments))
         };
-        // Overloads share one name, so every row with it counts.
-        let named = |qn: *const c_char| {
-            if !scope.is_registered(qn, Kind::Function) {
-                return None;
-            }
-            let wanted = CStr::from_ptr(qn);
-            scope.sole_function(name, |row, qn| qn == wanted && fits(row))
-        };
+        let named = |qn| scope.named(name, qn, &fits);
         if let Some(qn) = scope.imported_name(ctx, name, Kind::Function) {
             return named(qn).map_or(ptr::null(), |row| row.function);
         }

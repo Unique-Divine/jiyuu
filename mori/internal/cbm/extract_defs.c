@@ -4123,18 +4123,48 @@ static int find_jvm_modifiers(TSNode node, CBMLanguage lang, TSNode *out, int ma
     return cbm_find_children_by_kind(node, wrapper, out, max);
 }
 
-static bool kotlin_is_private(TSNode node, const char *source) {
+static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition *def) {
+    TSNode parent = ts_node_parent(node);
+    const char *kind = ts_node_is_null(parent) ? "" : ts_node_type(parent);
+    def->is_nested = strcmp(kind, "class_body") == 0 || strcmp(kind, "enum_class_body") == 0;
     TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
     if (ts_node_is_null(modifiers)) {
-        return false;
+        return;
     }
     TSNode visibility = cbm_find_child_by_kind(modifiers, "visibility_modifier");
     if (ts_node_is_null(visibility)) {
-        return false;
+        return;
     }
     uint32_t start = ts_node_start_byte(visibility);
     size_t len = ts_node_end_byte(visibility) - start;
-    return len == strlen("private") && strncmp(source + start, "private", len) == 0;
+    def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
+}
+
+/* The parameters, their modifiers and their defaults are siblings:
+ * `(` parameter_modifiers parameter `=` expression `,` parameter `)`. */
+static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
+                                 CBMDefinition *def) {
+    bool optional = false; /* the next parameter is a vararg */
+    bool vararg = false;
+    uint32_t count = ts_node_child_count(params);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode child = ts_node_child(params, i);
+        const char *kind = ts_node_type(child);
+        if (strcmp(kind, "parameter_modifiers") == 0) {
+            const char *text = cbm_node_text(a, child, source);
+            optional = text && strstr(text, "vararg");
+            vararg = vararg || optional;
+        } else if (strcmp(kind, "parameter") == 0) {
+            def->min_args += optional ? 0 : 1;
+            def->max_args++;
+            optional = false;
+        } else if (strcmp(kind, "=") == 0) {
+            def->min_args--;
+        }
+    }
+    if (vararg) {
+        def->max_args = -1;
+    }
 }
 
 // Count direct children of `node` that are decorator/annotation nodes (used by
@@ -7121,7 +7151,12 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
         }
     }
 
-    def.is_private = ctx->language == CBM_LANG_KOTLIN && kotlin_is_private(node, ctx->source);
+    if (ctx->language == CBM_LANG_KOTLIN) {
+        kotlin_set_visibility(node, ctx->source, &def);
+        if (!ts_node_is_null(params)) {
+            kotlin_set_arg_range(a, params, ctx->source, &def);
+        }
+    }
 
     // C++: trailing return type (auto f() -> Type)
     if (def.return_type && strcmp(def.return_type, "auto") == 0 &&
@@ -8312,6 +8347,9 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     def.is_exported = cbm_is_exported(name, ctx->language);
     if (ctx->language == CBM_LANG_CSHARP && !ctx->enclosing_class_qn) {
         def.decl_namespace = cs_type_decl_namespace(ctx, node);
+    }
+    if (ctx->language == CBM_LANG_KOTLIN) {
+        kotlin_set_visibility(node, ctx->source, &def);
     }
     if (ctx->language == CBM_LANG_SWIFT && ctx->module_qn) {
         TSNode kind_node = ts_node_child_by_field_name(node, TS_FIELD("declaration_kind"));

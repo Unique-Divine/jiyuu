@@ -1,6 +1,6 @@
 //! Resolve Kotlin calls and select the receiver for a trailing lambda.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_named};
@@ -29,9 +29,22 @@ unsafe extern "C" {
     ) -> *const *const c_char;
 }
 
-pub(crate) fn trailing_lambda(
-    call: BorrowedNode<'_>,
-) -> Option<BorrowedNode<'_>> {
+/// How many arguments a call passes, a trailing lambda included.
+pub(crate) fn argument_count(call: BorrowedNode<'_>) -> Option<c_int> {
+    if call.kind() != c"call_expression" {
+        return None;
+    }
+    let suffix = child_kind(call, c"call_suffix").unwrap_or(call);
+    let listed = child_kind(suffix, c"value_arguments").map_or(0, |list| {
+        list.named_children()
+            .filter(|child| child.kind() == c"value_argument")
+            .count()
+    });
+    let lambda = usize::from(trailing_lambda(call).is_some());
+    c_int::try_from(listed + lambda).ok()
+}
+
+fn trailing_lambda(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     call.indexed_children().find_map(|mut node| {
         if node.kind() == c"call_suffix" {
             node = child_kind(node, c"annotated_lambda")

@@ -32,6 +32,9 @@ pub(crate) struct Definition {
     params: *const Name,
     param_count: c_int,
     interface: bool,
+    nested: bool,
+    min_args: c_int,
+    max_args: c_int,
 }
 
 unsafe extern "C" {
@@ -45,15 +48,13 @@ unsafe extern "C" {
         name: Name,
         qualified: Name,
         interface: bool,
+        nested: bool,
         bases: *const Name,
         field_map: *const c_void,
     );
     fn cbm_kotlin_add_cross_func(
         reg: *mut TypeRegistry,
-        name: Name,
-        qualified: Name,
-        receiver: Name,
-        extension_of: Name,
+        def: &Definition,
         signature: Type,
     );
 }
@@ -164,20 +165,14 @@ unsafe fn register_cross_def(
                     def.name,
                     def.qualified,
                     label == b"Interface" || def.interface,
+                    def.nested,
                     bases,
                     field_map,
                 );
             }
             b"Method" | b"Function" | b"Constructor" => {
                 let ty = signature(arena, def);
-                cbm_kotlin_add_cross_func(
-                    reg,
-                    def.name,
-                    def.qualified,
-                    def.receiver,
-                    def.extension_of,
-                    ty,
-                );
+                cbm_kotlin_add_cross_func(reg, def, ty);
             }
             _ => {}
         }

@@ -24,6 +24,7 @@ typedef enum {
      * Ordinary call resolution keeps its historical language-specific choice,
      * but a function value cannot name one materialized definition exactly. */
     CBM_FUNC_FLAG_AMBIGUOUS_BINDING = 1 << 10,
+    CBM_FUNC_FLAG_KOTLIN_ARGS = 1 << 11, // min_params and max_params are known
 } CBMFuncFlags;
 
 // Registered function/method with full type signature.
@@ -46,6 +47,8 @@ typedef struct {
     const char *sig;
     /* Kotlin only: the receiver type as written in `fun T.f()`. NULL = no extension. */
     const char *extension_of;
+    int max_params; /* Kotlin only: -1 = any number, for a `vararg` */
+    bool is_nested; /* Kotlin only: in a class or object of another file */
 } CBMRegisteredFunc;
 
 // Registered type with fields and method names.
@@ -61,6 +64,7 @@ typedef struct {
     const char **type_param_names; // NULL-terminated, e.g., ["T", "K", NULL] for template classes
     bool is_interface;
     bool is_object; // Kotlin `object`/`companion object` singleton (member calls are static)
+    bool is_nested; // Kotlin: in a class or object of another file
 
     // --- TS-specific fields (NULL/empty for non-TS types — backward compatible) ---
     // TS interfaces / object types may be callable: `interface F { (x:number): string }`.

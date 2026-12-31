@@ -18,6 +18,7 @@
 #include "pipeline/lsp_surface.h"
 #include "foundation/mem_core.h"
 #include "foundation/sanitized.h"
+#include "foundation/str_util.h"
 #include "result_spill.h"
 #include "resolve_stats.h"
 #include "pipeline/pipeline_internal.h"
@@ -598,6 +599,9 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
                             ? cbm_arena_strdup(arena, src->receiver)
                             : NULL;
     dst->is_private = src->is_private;
+    dst->is_nested = src->is_nested;
+    dst->min_args = src->min_args;
+    dst->max_args = src->max_args;
     dst->alias_target = (lang == CBM_LANG_GO && src->alias_target)
                             ? cbm_arena_strdup(arena, src->alias_target)
                             : NULL;
@@ -1184,6 +1188,10 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
         for (int di = 0; di < fr->defs.count; di++) {
             if (pxc_build_lsp_def(arena, &fr->defs.items[di], def_modules[fi], namespace_name,
                                   files[fi].language, &defs[idx], bs.reg ? &bs : NULL) == 0) {
+                if (files[fi].language == CBM_LANG_KOTLIN &&
+                    cbm_str_ends_with(files[fi].rel_path, ".kts")) {
+                    defs[idx].is_private = true; /* no other file sees a script's */
+                }
                 idx++;
             }
         }
@@ -3137,7 +3145,7 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
     if (caller_lang == CBM_LANG_PYTHON) {
         pxc_mark_reexport_targets(idx, selected, all_defs, &total);
     }
-    /* No other file can call a private top-level function. */
+    /* No other file can use a private top-level function or class. */
     for (int i = 0; i < idx->def_count; i++) {
         const CBMLSPDef *d = &all_defs[i];
         if (selected[i] && d->is_private && !d->receiver_type &&
@@ -3161,7 +3169,13 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
     int n = 0;
     for (int i = 0; i < idx->def_count; i++) {
         if (selected[i]) {
-            out[n++] = all_defs[i];
+            out[n] = all_defs[i];
+            /* Its own file may use a nested declaration by its bare name. */
+            if (own_module && out[n].def_module_qn &&
+                strcmp(out[n].def_module_qn, own_module) == 0) {
+                out[n].is_nested = false;
+            }
+            n++;
         }
     }
     *out_count = n;
