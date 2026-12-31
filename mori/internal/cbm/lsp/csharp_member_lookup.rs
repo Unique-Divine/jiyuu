@@ -91,8 +91,8 @@ unsafe fn search(
             }
         }
 
-        // The native frontier is LIFO. A later parent or a part's parent
-        // can win over the first parent on the original type.
+        // The frontier is LIFO, so parents go in backwards. C# lists the base
+        // class first, and its methods come before those of the interfaces.
         let mut frontier = [c""; WALK_LIMIT];
         let mut pending = 0;
         for declaration in types {
@@ -102,6 +102,7 @@ unsafe fn search(
                 pending += 1;
             }
         }
+        frontier[..pending].reverse();
         let mut visited = [c""; WALK_LIMIT];
         let mut count = 0;
         while pending > 0 && count < WALK_LIMIT {
@@ -124,12 +125,14 @@ unsafe fn search(
                 cbm_registry_lookup_type(registry, parent.as_ptr());
             if !declaration.is_null() {
                 let declaration = cbm_cs_type_candidate(declaration, -1);
+                let first = pending;
                 for parent in
                     parents(declaration.parents).take(WALK_LIMIT - pending)
                 {
                     frontier[pending] = parent;
                     pending += 1;
                 }
+                frontier[first..pending].reverse();
             }
         }
         ptr::null()

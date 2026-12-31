@@ -1594,7 +1594,7 @@ TEST(cslsp_member_candidate_order) {
         {"other.first.Worker.Hit", "cs_method_inherited", 0.95f, "value.Hit()"},
         /* The own parent comes before the parent of another copy. */
         {"other.parents.OwnBase.FromBase", "cs_method_inherited", 0.95f, "value.FromBase()"},
-        {"other.parents.Contract.FromInterface", "cs_method_inherited", 0.95f,
+        {"other.parents.OwnBase.FromInterface", "cs_method_inherited", 0.95f,
          "value.FromInterface()"},
         {"unimported.Early.Extend", "cs_extension_method", 0.90f, "value.Extend()"},
         {"System.Object.ToString", "cs_method_inherited", 0.95f, "value.ToString()"},
