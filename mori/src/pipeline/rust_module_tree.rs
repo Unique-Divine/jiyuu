@@ -1,0 +1,1110 @@
+//! The files behind the modules and type aliases of a Rust crate, from the scope that
+//! `doclink_rs.c` stores for each file. Its records `N` (inline module), `D` (`mod name;`),
+//! `U` (import) and `T` (item) are described there.
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, c_char};
+use std::sync::{Mutex, PoisonError};
+
+/// A module: the file that holds it, and its inline modules in that file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Module {
+    pub(crate) file: String,
+    pub(crate) inline: Vec<String>,
+}
+
+impl Module {
+    /// The path of `name` inside the file.
+    fn path_of(&self, name: &str) -> String {
+        let mut path = self.inline.clone();
+        path.push(name.to_owned());
+        path.join("::")
+    }
+}
+
+/// How many imports to follow for the modules of one path, in case they form a circle.
+const MAX_LINKS: usize = 8;
+
+/// How deep one search for a type may go, to protect the stack.
+const MAX_DEPTH: usize = 64;
+
+/// The file and the own name of a type.
+type Home = (String, String);
+
+/// One search for a type. It looks into each module once: glob imports often form
+/// circles, as when a module has `pub use part::*` and `part` has `use super::*`.
+#[derive(Default)]
+struct Search {
+    known: HashMap<(Module, String), Option<Home>>,
+    depth: usize,
+    /// How many paths were followed.
+    steps: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Declared {
+    Inline,
+    /// `mod name;`, whose file follows from its name.
+    Named,
+    /// `#[path = "file"] mod name;`
+    File(String),
+    /// The file depends on the build, as with `cfg_attr`, or two records disagree.
+    Open,
+}
+
+/// What one file declares.
+#[derive(Default)]
+struct Scope {
+    /// By the path inside the file, such as `types::deep`.
+    modules: HashMap<String, Declared>,
+    /// The types, by the path inside the file. A type alias is one too.
+    types: HashSet<String>,
+    /// What an import or a type alias stands for, by its path inside the file. `None`
+    /// when it differs, as under two `cfg`.
+    links: HashMap<String, Option<String>>,
+    /// The paths of the glob imports in each module of the file.
+    globs: HashMap<String, Vec<String>>,
+}
+
+impl Scope {
+    /// `None` when `text` is not the scope of a Rust file.
+    fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        if lines.next() != Some("rs1") {
+            return None;
+        }
+        let mut scope = Self::default();
+        let mut inline = HashMap::from([("0", String::new())]);
+        for line in lines {
+            let fields: Vec<&str> = line.split('\t').collect();
+            match fields[..] {
+                ["N", id, parent, _, _, flags, name] => {
+                    let Some(path) = nested(&inline, parent, name) else {
+                        continue;
+                    };
+                    let module = if unclear(flags) {
+                        Declared::Open
+                    } else {
+                        Declared::Inline
+                    };
+                    scope.declare(path.clone(), module);
+                    inline.insert(id, path);
+                }
+                ["D", parent, flags, name, file] => {
+                    let Some(path) = nested(&inline, parent, name) else {
+                        continue;
+                    };
+                    let module = if unclear(flags) {
+                        Declared::Open
+                    } else if file == "-" {
+                        Declared::Named
+                    } else {
+                        Declared::File(file.to_owned())
+                    };
+                    scope.declare(path, module);
+                }
+                ["U", module, _, kind, local, path] => {
+                    if kind == "g" {
+                        if let Some(module) = inline.get(module) {
+                            let globs =
+                                scope.globs.entry(module.clone()).or_default();
+                            globs.push(path.to_owned());
+                        }
+                    } else if let (Some(at), "b" | "s") =
+                        (nested(&inline, module, local), kind)
+                    {
+                        scope.link(at, path);
+                    }
+                }
+                ["T", module, _, _, _, kind, name, _, target] => {
+                    let Some(at) = nested(&inline, module, name) else {
+                        continue;
+                    };
+                    if kind == "A" && target != "-" {
+                        scope.link(at.clone(), target);
+                    }
+                    if matches!(kind, "S" | "E" | "U" | "R" | "A") {
+                        scope.types.insert(at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(scope)
+    }
+
+    fn link(&mut self, at: String, target: &str) {
+        self.links
+            .entry(at)
+            .and_modify(|known| {
+                if known.as_deref() != Some(target) {
+                    *known = None;
+                }
+            })
+            .or_insert_with(|| Some(target.to_owned()));
+    }
+
+    fn declare(&mut self, path: String, module: Declared) {
+        self.modules
+            .entry(path)
+            .and_modify(|known| {
+                if *known != module {
+                    *known = Declared::Open;
+                }
+            })
+            .or_insert(module);
+    }
+}
+
+/// Whether the file of a module depends on the build. The first flag is the visibility,
+/// where `c` stands for `pub(crate)`.
+fn unclear(flags: &str) -> bool {
+    flags.chars().skip(1).any(|flag| flag == 'c')
+}
+
+/// The path of `name` in the inline module `parent`.
+fn nested(
+    inline: &HashMap<&str, String>,
+    parent: &str,
+    name: &str,
+) -> Option<String> {
+    let parent = inline.get(parent)?;
+    Some(if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}::{name}")
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct ModuleTree {
+    files: HashSet<String>,
+    /// A file is missing here when its scope was too large to store.
+    scopes: HashMap<String, Scope>,
+    /// The modules that mount a file with `#[path]`.
+    mounts: HashMap<String, Vec<Module>>,
+    /// The types found so far, because many files import the same ones.
+    answers: Mutex<HashMap<(Module, String), Option<Home>>>,
+}
+
+fn split_file(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+/// `dir` joined with a relative path. `None` when it leaves the repository.
+fn join(dir: &str, path: &str) -> Option<String> {
+    if path.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> =
+        dir.split('/').filter(|part| !part.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+impl ModuleTree {
+    #[cfg(test)]
+    fn new<'a>(
+        files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    ) -> Self {
+        let mut tree = Self::default();
+        for (file, rows) in files {
+            tree.add(file, Some(&tests::scope(rows.unwrap_or_default())));
+        }
+        tree.link();
+        tree
+    }
+
+    fn add(&mut self, file: &str, scope: Option<&str>) {
+        self.files.insert(file.to_owned());
+        if let Some(scope) = scope.and_then(Scope::parse) {
+            self.scopes.insert(file.to_owned(), scope);
+        }
+    }
+
+    /// Find the mounts once every file is added.
+    fn link(&mut self) {
+        // Where a mounted file looks for its own modules does not depend on its
+        // mount, but a `#[path]` inside an inline module depends on whether the file
+        // around it is mounted. So those come second.
+        for nested in [false, true] {
+            let mut found = Vec::new();
+            for (file, scope) in &self.scopes {
+                for (path, module) in &scope.modules {
+                    let Declared::File(target) = module else {
+                        continue;
+                    };
+                    let mut inline: Vec<String> =
+                        path.split("::").map(str::to_owned).collect();
+                    inline.pop();
+                    if inline.is_empty() == nested {
+                        continue;
+                    }
+                    let parent = Module {
+                        file: file.clone(),
+                        inline,
+                    };
+                    if let Some(target) = self.mounted_file(&parent, target) {
+                        found.push((target, parent));
+                    }
+                }
+            }
+            for (target, parent) in found {
+                self.mounts.entry(target).or_default().push(parent);
+            }
+        }
+    }
+
+    /// The folder for the files of a module's children.
+    fn child_dir(&self, module: &Module) -> Option<String> {
+        let (dir, name) = split_file(&module.file);
+        let stem = name.strip_suffix(".rs")?;
+        let owns_folder = matches!(stem, "mod" | "lib" | "main")
+            || self.mounts.contains_key(&module.file)
+            // A test program or an extra binary is a crate root of its own.
+            || self.parents(&Module { file: module.file.clone(), inline: Vec::new() }).is_empty();
+        let base = if owns_folder {
+            dir.to_owned()
+        } else {
+            join(dir, stem)?
+        };
+        join(&base, &module.inline.join("/"))
+    }
+
+    /// The file of `#[path = "target"]` in `module`. At the top of a file the path
+    /// starts at the file's folder, and in an inline module at that module's folder.
+    fn mounted_file(&self, module: &Module, target: &str) -> Option<String> {
+        let dir = if module.inline.is_empty() {
+            split_file(&module.file).0.to_owned()
+        } else {
+            self.child_dir(module)?
+        };
+        join(&dir, target)
+    }
+
+    /// The module `name` in `module`. `None` when no file or more than one fits.
+    fn child(&self, module: &Module, name: &str) -> Option<Module> {
+        let scope = self.scopes.get(&module.file)?;
+        let file = match scope.modules.get(&module.path_of(name)) {
+            Some(Declared::Open) => return None,
+            Some(Declared::Inline) => {
+                let mut inner = module.clone();
+                inner.inline.push(name.to_owned());
+                return Some(inner);
+            }
+            Some(Declared::File(target)) => self
+                .mounted_file(module, target)
+                .filter(|file| self.files.contains(file))?,
+            Some(Declared::Named) | None => {
+                let dir = self.child_dir(module)?;
+                let mut fits = [format!("{name}.rs"), format!("{name}/mod.rs")]
+                    .into_iter()
+                    .filter_map(|path| join(&dir, &path))
+                    .filter(|file| self.files.contains(file));
+                let file = fits.next()?;
+                if fits.next().is_some() {
+                    return None;
+                }
+                file
+            }
+        };
+        Some(Module {
+            file,
+            inline: Vec::new(),
+        })
+    }
+
+    /// The modules around `module`, as `super` names them. There are none around a
+    /// crate root, and several when files mount `module` twice or when `lib.rs` and
+    /// `main.rs` are side by side.
+    fn parents(&self, module: &Module) -> Vec<Module> {
+        if !module.inline.is_empty() {
+            let mut outer = module.clone();
+            outer.inline.pop();
+            return vec![outer];
+        }
+        if let Some(mounts) = self.mounts.get(&module.file) {
+            return mounts.clone();
+        }
+        let (dir, name) = split_file(&module.file);
+        let dir = match name {
+            "lib.rs" | "main.rs" => return Vec::new(),
+            "mod.rs" => split_file(dir).0,
+            _ => dir,
+        };
+        let (above, folder) = split_file(dir);
+        ["mod.rs", "lib.rs", "main.rs"]
+            .into_iter()
+            .filter_map(|name| join(dir, name))
+            .chain(join(above, &format!("{folder}.rs")))
+            .filter(|file| *file != module.file && self.files.contains(file))
+            .map(|file| Module {
+                file,
+                inline: Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Every module that an import in `file` can start from. The place of an import
+    /// is not stored, so it can also be in an inline module.
+    fn starts(&self, file: &str) -> Vec<Module> {
+        let top = Module {
+            file: file.to_owned(),
+            inline: Vec::new(),
+        };
+        let inner = self.scopes.get(file).into_iter().flat_map(|scope| {
+            scope
+                .modules
+                .iter()
+                .filter(|(_, module)| **module == Declared::Inline)
+                .map(|(path, _)| Module {
+                    file: file.to_owned(),
+                    inline: path.split("::").map(str::to_owned).collect(),
+                })
+        });
+        std::iter::once(top).chain(inner).collect()
+    }
+
+    fn step(
+        from: Vec<Module>,
+        next: impl Fn(&Module) -> Vec<Module>,
+    ) -> Vec<Module> {
+        let mut found: Vec<Module> = from.iter().flat_map(next).collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    fn roots(&self, file: &str) -> Vec<Module> {
+        let mut open = vec![Module {
+            file: file.to_owned(),
+            inline: Vec::new(),
+        }];
+        let mut seen = HashSet::new();
+        let mut roots = Vec::new();
+        while let Some(module) = open.pop() {
+            if !seen.insert(module.clone()) {
+                continue;
+            }
+            let parents = self.parents(&module);
+            // A `mod.rs` without a module around it is no root: `tests/kit/mod.rs`.
+            if parents.is_empty() && split_file(&module.file).1 != "mod.rs" {
+                roots.push(module);
+            }
+            open.extend(parents);
+        }
+        roots
+    }
+
+    /// The module that `crate::path`, or `path` after `supers` times `super::`, names
+    /// in `file`. `None` when it cannot be followed or can mean several modules.
+    pub(crate) fn resolve(
+        &self,
+        file: &str,
+        from_crate: bool,
+        supers: usize,
+        path: &[&str],
+    ) -> Option<Module> {
+        let mut found = if from_crate {
+            self.roots(file)
+        } else {
+            self.starts(file)
+        };
+        for _ in 0..supers {
+            found = Self::step(found, |module| self.parents(module));
+        }
+        for name in path {
+            found = Self::step(found, |module| {
+                self.member(module, name, MAX_LINKS).into_iter().collect()
+            });
+        }
+        let module = found.pop()?;
+        found.is_empty().then_some(module)
+    }
+
+    /// Whether a file of both trees has other modules around it than `before`.
+    fn moved(&self, before: &Self) -> bool {
+        self.files.intersection(&before.files).any(|file| {
+            let around = |tree: &Self| {
+                let mut parents = tree.parents(&Module {
+                    file: file.clone(),
+                    inline: Vec::new(),
+                });
+                parents.sort_unstable();
+                parents
+            };
+            around(self) != around(before)
+        })
+    }
+
+    /// The module that `name` means in `module`: a child, or an import.
+    fn member(
+        &self,
+        module: &Module,
+        name: &str,
+        links: usize,
+    ) -> Option<Module> {
+        if let Some(child) = self.child(module, name) {
+            return Some(child);
+        }
+        let scope = self.scopes.get(&module.file)?;
+        let path = scope.links.get(&module.path_of(name))?.as_deref()?;
+        self.walk(module, &path.split("::").collect::<Vec<_>>(), links)
+    }
+
+    /// The module that `path` means when it is written in `module`.
+    fn walk(
+        &self,
+        module: &Module,
+        path: &[&str],
+        links: usize,
+    ) -> Option<Module> {
+        let links = links.checked_sub(1)?;
+        let mut found = vec![module.clone()];
+        for (at, name) in path.iter().enumerate() {
+            found = match *name {
+                "crate" if at == 0 => self.roots(&module.file),
+                "self" => found,
+                "super" => Self::step(found, |module| self.parents(module)),
+                name => Self::step(found, |module| {
+                    self.member(module, name, links).into_iter().collect()
+                }),
+            };
+        }
+        let module = found.pop()?;
+        found.is_empty().then_some(module)
+    }
+
+    /// The file and the own name of the type that `name` means in `module`, through
+    /// `pub use` and type aliases. An alias that leads out of the crate counts as a type.
+    fn home(&self, module: Module, name: &str) -> Option<Home> {
+        let key = (module, name.to_owned());
+        let answers =
+            || self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(home) = answers().get(&key) {
+            return home.clone();
+        }
+        let home = self.search(&key.0, name, &mut Search::default());
+        answers().insert(key, home.clone());
+        home
+    }
+
+    fn search(
+        &self,
+        module: &Module,
+        name: &str,
+        search: &mut Search,
+    ) -> Option<Home> {
+        let key = (module.clone(), name.to_owned());
+        if let Some(home) = search.known.get(&key) {
+            return home.clone();
+        }
+        if search.depth == MAX_DEPTH {
+            return None;
+        }
+        // Until the answer is known, a circle that leads back here adds nothing.
+        search.known.insert(key.clone(), None);
+        search.depth += 1;
+        let home = self.search_scope(module, name, search);
+        search.depth -= 1;
+        search.known.insert(key, home.clone());
+        home
+    }
+
+    /// The type that `path` means when it is written in `module`.
+    fn follow(
+        &self,
+        module: &Module,
+        path: &str,
+        search: &mut Search,
+    ) -> Option<Home> {
+        search.steps += 1;
+        let (modules, name) = path.rsplit_once("::").unwrap_or(("", path));
+        let modules: Vec<&str> = modules
+            .split("::")
+            .filter(|name| !name.is_empty())
+            .collect();
+        // `type A = A<u8>` and the like say nothing more.
+        if modules.is_empty() && module.path_of(name) == path {
+            return None;
+        }
+        self.search(&self.walk(module, &modules, MAX_LINKS)?, name, search)
+    }
+
+    fn search_scope(
+        &self,
+        module: &Module,
+        name: &str,
+        search: &mut Search,
+    ) -> Option<Home> {
+        let scope = self.scopes.get(&module.file)?;
+        let at = module.path_of(name);
+        let declared = scope.types.contains(&at);
+        if let Some(link) = scope.links.get(&at) {
+            let home = link
+                .as_deref()
+                .and_then(|path| self.follow(module, path, search));
+            if home.is_some() || !declared {
+                return home;
+            }
+        }
+        if declared {
+            // The graph does not say which module of a file a type is in.
+            let same = scope
+                .types
+                .iter()
+                .filter(|path| path.rsplit("::").next() == Some(name));
+            return (same.count() == 1)
+                .then(|| (module.file.clone(), name.to_owned()));
+        }
+        let mut homes: Vec<_> = scope
+            .globs
+            .get(&module.inline.join("::"))?
+            .iter()
+            .filter_map(|path| {
+                self.follow(module, &format!("{path}::{name}"), search)
+            })
+            .collect();
+        homes.sort_unstable();
+        homes.dedup();
+        let home = homes.pop()?;
+        homes.is_empty().then_some(home)
+    }
+}
+
+/// # Safety
+/// `text` is null or a live C string.
+unsafe fn text<'a>(text: *const c_char) -> Option<&'a str> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: The caller lends a live C string.
+    unsafe { CStr::from_ptr(text) }.to_str().ok()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mori_rust_modules_new() -> *mut ModuleTree {
+    Box::into_raw(Box::default())
+}
+
+/// # Safety
+/// `tree` is null or comes from `mori_rust_modules_new`, and is not used again.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_rust_modules_free(tree: *mut ModuleTree) {
+    if !tree.is_null() {
+        // SAFETY: The caller gives the tree back.
+        drop(unsafe { Box::from_raw(tree) });
+    }
+}
+
+/// # Safety
+/// `tree` is live and used by one thread. `file` and `scope` are C strings, and `scope`
+/// can be null.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_rust_modules_add(
+    tree: &mut ModuleTree,
+    file: *const c_char,
+    scope: *const c_char,
+) {
+    // SAFETY: The caller lends both strings for this call.
+    let (file, scope) = unsafe { (text(file), text(scope)) };
+    if let Some(file) = file {
+        tree.add(file, scope);
+    }
+}
+
+/// Call this once, after the last file and before the first search.
+#[unsafe(no_mangle)]
+extern "C" fn mori_rust_modules_link(tree: &mut ModuleTree) {
+    tree.link();
+}
+
+/// Whether a file of both trees has other modules around it now.
+#[unsafe(no_mangle)]
+extern "C" fn mori_rust_modules_moved(
+    before: &ModuleTree,
+    after: &ModuleTree,
+) -> bool {
+    after.moved(before)
+}
+
+/// Write `path` to `out` as a C string, if it fits.
+///
+/// # Safety
+/// `out` has room for `out_len` bytes.
+unsafe fn write_out(path: &str, out: *mut c_char, out_len: usize) -> bool {
+    if path.len() >= out_len {
+        return false;
+    }
+    // SAFETY: `out` has room for the path and its end.
+    unsafe {
+        std::ptr::copy_nonoverlapping(path.as_ptr().cast(), out, path.len());
+        out.add(path.len()).write(0);
+    }
+    true
+}
+
+/// Write the file of the type `name` that an import in `file` names to `out`. `path` has
+/// its modules with dots, after `crate`, `self` and `super`. False when it is not clear,
+/// or when the type has another name there.
+///
+/// # Safety
+/// The strings are live, `path` has `path_len` bytes and `out` room for `out_len`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_rust_modules_find(
+    tree: &ModuleTree,
+    file: *const c_char,
+    from_crate: bool,
+    supers: usize,
+    path: *const c_char,
+    path_len: usize,
+    name: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> bool {
+    // SAFETY: The caller lends the strings for this call.
+    let (file, name, path) = unsafe {
+        (
+            text(file),
+            text(name),
+            std::str::from_utf8(std::slice::from_raw_parts(
+                path.cast(),
+                path_len,
+            )),
+        )
+    };
+    let (Some(file), Some(name), Ok(path)) = (file, name, path) else {
+        return false;
+    };
+    let names: Vec<&str> =
+        path.split('.').filter(|name| !name.is_empty()).collect();
+    tree.resolve(file, from_crate, supers, &names)
+        .and_then(|module| tree.home(module, name))
+        .is_some_and(|(home, own_name)| {
+            // SAFETY: The caller lends the buffer for this call.
+            own_name == name && unsafe { write_out(&home, out, out_len) }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Declared, Module, ModuleTree, Scope, Search};
+
+    /// The scope of `req=far/real_req.rs|types{}|types::deep=kept.rs|os?`,
+    /// where `use state=super::state` is an import and `type State=state::State` an alias.
+    pub(super) fn scope(rows: &str) -> String {
+        let mut text = "rs1\n".to_owned();
+        let mut ids = vec![String::new()];
+        for row in rows.split('|').filter(|row| !row.is_empty()) {
+            let id =
+                |outer: &str| ids.iter().position(|id| id == outer).unwrap();
+            let split = |path: &'_ str| {
+                let (outer, name) = path.rsplit_once("::").unwrap_or(("", path));
+                (id(outer), name.to_owned())
+            };
+            if let Some((name, path)) =
+                row.strip_prefix("use ").and_then(|row| row.split_once('='))
+            {
+                let (module, name) = split(name);
+                text += &if name == "*" {
+                    format!("U\t{module}\t-\tg\t-\t{path}\n")
+                } else {
+                    format!("U\t{module}\t-\tb\t{name}\t{path}\n")
+                };
+                continue;
+            }
+            if let Some(name) = row.strip_prefix("struct ") {
+                let (module, name) = split(name);
+                text += &format!("T\t{module}\t0\t0\tp\tS\t{name}\tS=\t-\n");
+                continue;
+            }
+            if let Some((name, path)) = row
+                .strip_prefix("type ")
+                .and_then(|row| row.split_once('='))
+            {
+                text += &format!("T\t0\t0\t0\tp\tA\t{name}\tT=\t{path}\n");
+                continue;
+            }
+            let (path, file) = row.split_once('=').unwrap_or((row, "-"));
+            let (outer, name) = path.rsplit_once("::").unwrap_or(("", path));
+            let parent = ids.iter().position(|id| id == outer).unwrap();
+            if let Some(name) = name.strip_suffix("{}") {
+                text +=
+                    &format!("N\t{}\t{parent}\t0\t0\t-\t{name}\n", ids.len());
+                ids.push(path.strip_suffix("{}").unwrap().to_owned());
+            } else if let Some(name) = name.strip_suffix('?') {
+                text += &format!("D\t{parent}\t-c\t{name}\t-\n");
+            } else {
+                text += &format!("D\t{parent}\t-\t{name}\t{file}\n");
+            }
+        }
+        text
+    }
+
+    fn at(file: &str, inline: &[&str]) -> Module {
+        Module {
+            file: file.to_owned(),
+            inline: inline.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    fn walk(tree: &ModuleTree, start: &str, path: &str) -> Option<Module> {
+        path.split("::")
+            .try_fold(at(start, &[]), |module, name| tree.child(&module, name))
+    }
+
+    #[test]
+    fn follows_names_mounts_and_inline_modules() {
+        let tree = ModuleTree::new([
+            (
+                "app/src/lib.rs",
+                Some("req=far/real_req.rs|types{}|types::deep=kept.rs|os?"),
+            ),
+            ("app/src/far/real_req.rs", None),
+            ("app/src/far/part.rs", None),
+            ("app/src/mail/mod.rs", None),
+            ("app/src/mail/req.rs", None),
+            ("app/src/types/kept.rs", None),
+            ("app/src/unix.rs", None),
+            ("app/src/ship.rs", Some("parcel_log=ship_parcel_log.rs")),
+            (
+                "app/src/ship_parcel_log.rs",
+                Some("writer=ship_parcel_log_write.rs"),
+            ),
+            ("app/src/ship_parcel_log_write.rs", None),
+            ("app/src/ship/crate_box.rs", None),
+            ("app/src/two.rs", None),
+            ("app/src/two/mod.rs", None),
+        ]);
+        let cases = [
+            ("req", Some(at("app/src/far/real_req.rs", &[]))),
+            // A mounted file looks for its modules in its own folder.
+            ("req::part", Some(at("app/src/far/part.rs", &[]))),
+            ("mail::req", Some(at("app/src/mail/req.rs", &[]))),
+            ("types", Some(at("app/src/lib.rs", &["types"]))),
+            ("types::deep", Some(at("app/src/types/kept.rs", &[]))),
+            (
+                "ship::parcel_log::writer",
+                Some(at("app/src/ship_parcel_log_write.rs", &[])),
+            ),
+            (
+                "ship::crate_box",
+                Some(at("app/src/ship/crate_box.rs", &[])),
+            ),
+            ("os", None),
+            ("two", None),
+            ("gone", None),
+        ];
+        for (path, want) in cases {
+            assert_eq!(walk(&tree, "app/src/lib.rs", path), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn finds_the_module_around() {
+        let tree = ModuleTree::new([
+            ("src/lib.rs", Some("a{}|a::b=b.rs|both=shared.rs")),
+            ("src/a/b.rs", None),
+            ("src/shared.rs", None),
+            ("src/mail/mod.rs", Some("both=../shared.rs")),
+            ("src/mail/req.rs", None),
+            ("src/ship.rs", Some("log=ship_log.rs")),
+            ("src/ship_log.rs", None),
+            ("src/ship/part.rs", None),
+            ("bin/src/lib.rs", None),
+            ("bin/src/main.rs", None),
+            ("bin/src/tool.rs", None),
+        ]);
+        let cases = [
+            (at("src/lib.rs", &[]), vec![]),
+            (at("src/lib.rs", &["a"]), vec![at("src/lib.rs", &[])]),
+            (at("src/a/b.rs", &[]), vec![at("src/lib.rs", &["a"])]),
+            (at("src/mail/req.rs", &[]), vec![at("src/mail/mod.rs", &[])]),
+            (at("src/mail/mod.rs", &[]), vec![at("src/lib.rs", &[])]),
+            (at("src/ship_log.rs", &[]), vec![at("src/ship.rs", &[])]),
+            (at("src/ship/part.rs", &[]), vec![at("src/ship.rs", &[])]),
+            (
+                at("src/shared.rs", &[]),
+                vec![at("src/lib.rs", &[]), at("src/mail/mod.rs", &[])],
+            ),
+            (
+                at("bin/src/tool.rs", &[]),
+                vec![at("bin/src/lib.rs", &[]), at("bin/src/main.rs", &[])],
+            ),
+        ];
+        for (module, want) in cases {
+            let mut found = tree.parents(&module);
+            found.sort_unstable();
+            assert_eq!(found, want, "{module:?}");
+        }
+    }
+
+    #[test]
+    fn follows_an_import_from_its_file() {
+        let tree = ModuleTree::new([
+            ("app/src/lib.rs", Some("req=far/real_req.rs")),
+            ("app/src/main.rs", None),
+            ("app/src/far/real_req.rs", None),
+            ("app/src/mail/mod.rs", None),
+            ("app/src/mail/req.rs", Some("tests{}")),
+            ("app/src/mail/kit.rs", None),
+            ("app/src/kit.rs", None),
+            ("app/tests/run.rs", None),
+            ("app/tests/kit/mod.rs", None),
+        ]);
+        let file = |name: &str| Some(at(name, &[]));
+        /// File, from the crate root, `super` count, modules, result.
+        type Case<'a> = (&'a str, bool, usize, &'a [&'a str], Option<Module>);
+        let cases: [Case<'_>; 10] = [
+            // `main.rs` has no such module, so `lib.rs` decides.
+            (
+                "app/src/mail/kit.rs",
+                true,
+                0,
+                &["req"],
+                file("app/src/far/real_req.rs"),
+            ),
+            (
+                "app/src/mail/kit.rs",
+                true,
+                0,
+                &["mail", "req"],
+                file("app/src/mail/req.rs"),
+            ),
+            (
+                "app/src/mail/kit.rs",
+                false,
+                1,
+                &["req"],
+                file("app/src/mail/req.rs"),
+            ),
+            (
+                "app/src/mail/kit.rs",
+                false,
+                2,
+                &["kit"],
+                file("app/src/kit.rs"),
+            ),
+            (
+                "app/src/mail/mod.rs",
+                false,
+                0,
+                &["kit"],
+                file("app/src/mail/kit.rs"),
+            ),
+            (
+                "app/src/far/real_req.rs",
+                false,
+                1,
+                &["mail"],
+                file("app/src/mail/mod.rs"),
+            ),
+            // From `mod tests`, `super::super` is `mail`, and from the top the root.
+            ("app/src/mail/req.rs", false, 2, &["kit"], None),
+            (
+                "app/tests/run.rs",
+                true,
+                0,
+                &["kit"],
+                file("app/tests/kit/mod.rs"),
+            ),
+            ("app/tests/kit/mod.rs", true, 0, &["run"], None),
+            ("app/src/kit.rs", true, 0, &["gone"], None),
+        ];
+        for (name, from_crate, supers, path, want) in cases {
+            assert_eq!(
+                tree.resolve(name, from_crate, supers, path),
+                want,
+                "{name} {supers} {path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn notices_moved_modules() {
+        type Files<'a> = &'a [(&'a str, &'a str)];
+        let moved = |old: Files<'_>, new: Files<'_>| {
+            let read = |files: Files<'_>| {
+                ModuleTree::new(
+                    files.iter().map(|(file, rows)| (*file, Some(*rows))),
+                )
+            };
+            read(new).moved(&read(old))
+        };
+        // A second crate root, with and without a mount.
+        let one: Files<'_> =
+            &[("src/lib.rs", "req=far/real.rs"), ("src/kit.rs", "")];
+        for rows in ["", "req=far/next.rs"] {
+            let two: Files<'_> = &[one[0], one[1], ("src/main.rs", rows)];
+            assert!(moved(one, two) && moved(two, one), "{rows}");
+        }
+        // Two files mount `sub/s.rs`, and one of them goes.
+        let lib = ("src/lib.rs", "s=sub/s.rs");
+        let (sub, outer) =
+            (("src/sub/s.rs", ""), ("src/a/mod.rs", "s=../sub/s.rs"));
+        assert!(moved(&[lib, sub, outer], &[lib, sub]));
+        assert!(moved(&[lib, sub], &[lib, sub, outer]));
+        // A new file that mounts only new files, and one that mounts nothing.
+        assert!(!moved(
+            &[lib, sub],
+            &[lib, sub, ("src/n.rs", "m=m_impl.rs"), ("src/m_impl.rs", "")]
+        ));
+        assert!(!moved(&[lib, sub], &[lib, sub, ("src/n.rs", "")]));
+    }
+
+    #[test]
+    fn tells_the_visibility_from_an_unclear_path() {
+        for (flags, declared) in [
+            ("-", Declared::File("a.rs".to_owned())),
+            ("p", Declared::File("a.rs".to_owned())),
+            ("c", Declared::File("a.rs".to_owned())),
+            ("ct", Declared::File("a.rs".to_owned())),
+            ("cc", Declared::Open),
+            ("-tc", Declared::Open),
+        ] {
+            let text = format!("rs1\nD\t0\t{flags}\tm\ta.rs\n");
+            let scope = Scope::parse(&text).unwrap();
+            assert_eq!(scope.modules["m"], declared, "{flags}");
+        }
+    }
+
+    /// Every part imports all of its parent, which re-exports all of every part.
+    #[test]
+    fn searches_each_module_once() {
+        const PARTS: usize = 200;
+        let name = |part: usize| format!("src/hub/part{part}.rs");
+        let hub: Vec<_> = (0..PARTS)
+            .map(|part| format!("part{part}|use *=part{part}"))
+            .collect();
+        let hub = hub.join("|");
+        let names: Vec<_> = (0..PARTS).map(name).collect();
+        let last = "use *=super|struct Last|struct Twice";
+        let mut files =
+            vec![("src/lib.rs", Some("hub")), ("src/hub/mod.rs", Some(&*hub))];
+        files.extend(names.iter().enumerate().map(|(part, file)| {
+            let rows = match part {
+                0 => "use *=super|type Alias=super::Last|struct Twice",
+                1 => "use *=super|use Alias=super::part199::Last",
+                199 => last,
+                _ => "use *=super",
+            };
+            (&**file, Some(rows))
+        }));
+        let tree = ModuleTree::new(files);
+        let hub = tree.resolve("src/lib.rs", true, 0, &["hub"]).unwrap();
+        let last = Some((name(199), "Last".to_owned()));
+        // The two routes to `Alias` agree. Two parts declare `Twice`.
+        for (wanted, home) in [
+            ("Last", last.clone()),
+            ("Alias", last),
+            ("Twice", None),
+            ("Missing", None),
+        ] {
+            let mut search = Search::default();
+            assert_eq!(tree.search(&hub, wanted, &mut search), home, "{wanted}");
+            assert!(search.steps <= 4 * PARTS + 4, "{wanted}: {}", search.steps);
+            assert_eq!(tree.home(hub.clone(), wanted), home, "{wanted}");
+        }
+    }
+
+    #[test]
+    fn finds_the_file_of_a_type() {
+        let tree = ModuleTree::new([
+            (
+                "src/lib.rs",
+                Some("app|far=far/two.rs|front|inl{}|struct inl::Lamp"),
+            ),
+            (
+                "src/app/mod.rs",
+                Some(
+                    "server|state|next|use Plain=state::Plain|use *=globbed|use *=empty",
+                ),
+            ),
+            (
+                "src/app/server.rs",
+                Some(
+                    "use state=super::state|type State=state::State|\
+                     type Far=crate::far::Far|type Conn=dep::Conn|\
+                     type Other=crate::far::Far|type Loop=self::Loop|type Bare=Bare",
+                ),
+            ),
+            (
+                "src/app/state.rs",
+                Some("struct State|struct Plain|struct Two|a{}|struct a::Two"),
+            ),
+            ("src/app/next.rs", Some("struct State")),
+            ("src/app/globbed.rs", Some("struct Glob")),
+            ("src/app/empty.rs", None),
+            (
+                "src/far/two.rs",
+                Some("type Far=super::app::server::Real|use Far2=self::Far"),
+            ),
+            (
+                "src/front.rs",
+                Some(
+                    "use Handle=handle::Handle|use Named=handle::Handle|use Ext=dep::Ext|\
+                     use Handle2=self::Again|use Again=self::Handle2|use kit=crate::app|\
+                     use Unsure=handle::Handle|use Unsure=crate::app::state::Plain|\
+                     prelude{}|use prelude::Plain=crate::app::Plain|use prelude::*=super::handle",
+                ),
+            ),
+            ("src/front/handle.rs", Some("struct Handle")),
+        ]);
+        let home = |path: &str, name: &str| {
+            let path: Vec<&str> = path.split("::").collect();
+            let module = tree.resolve("src/lib.rs", true, 0, &path)?;
+            tree.home(module, name)
+        };
+        let found = [
+            // A re-export of a child, by name and by glob.
+            ("front", "Handle", "src/front/handle.rs", "Handle"),
+            ("app", "Glob", "src/app/globbed.rs", "Glob"),
+            ("app", "Plain", "src/app/state.rs", "Plain"),
+            // Under another name.
+            ("front", "Named", "src/front/handle.rs", "Handle"),
+            // An imported module, and two steps from an inline one.
+            ("front::kit::state", "State", "src/app/state.rs", "State"),
+            ("front::prelude", "Plain", "src/app/state.rs", "Plain"),
+            ("front::prelude", "Handle", "src/front/handle.rs", "Handle"),
+            ("inl", "Lamp", "src/lib.rs", "Lamp"),
+            // Aliases. One that cannot be followed is a type of its own.
+            ("app::server", "State", "src/app/state.rs", "State"),
+            ("app::server", "Conn", "src/app/server.rs", "Conn"),
+            ("app::server", "Loop", "src/app/server.rs", "Loop"),
+            ("app::server", "Bare", "src/app/server.rs", "Bare"),
+            ("app::server", "Far", "src/far/two.rs", "Far"),
+        ];
+        for (path, name, file, own) in found {
+            let want = Some((file.to_owned(), own.to_owned()));
+            assert_eq!(home(path, name), want, "{path}::{name}");
+        }
+        for (path, name) in [
+            ("front", "Ext"),
+            ("front", "Handle2"),
+            ("front", "Unsure"),
+            ("front", "Missing"),
+            // Two modules of the file have such a type.
+            ("app::state", "Two"),
+        ] {
+            assert_eq!(home(path, name), None, "{path}::{name}");
+        }
+    }
+
+    #[test]
+    fn a_path_cannot_leave_the_repository() {
+        let tree = ModuleTree::new([
+            ("lib.rs", Some("up=../x.rs|root=/x.rs")),
+            ("x.rs", None),
+        ]);
+        assert_eq!(walk(&tree, "lib.rs", "up"), None);
+        assert_eq!(walk(&tree, "lib.rs", "root"), None);
+    }
+}
