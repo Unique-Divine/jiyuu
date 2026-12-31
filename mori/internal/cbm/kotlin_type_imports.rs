@@ -11,10 +11,13 @@ use crate::native_type_registry::{Arena, cbm_arena_strndup};
 const UNKNOWN: &[u8] = b"?";
 
 /// The name of a type without `?`, parentheses and type arguments: `user_type` nodes
-/// hold it, as in `Outer.Inner<T>?`.
+/// hold it, as in `Outer.Inner<T>?`. None for a function type: `() -> Dog` is no `Dog`.
 pub(crate) fn named_type(
     mut node: BorrowedNode<'_>,
 ) -> Option<BorrowedNode<'_>> {
+    if node.kind() == c"function_type" {
+        return None;
+    }
     while node.kind() != c"user_type" {
         node = node.named_children().find(|child| {
             matches!(
