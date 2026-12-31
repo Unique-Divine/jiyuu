@@ -719,6 +719,9 @@ int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *g
      * qualified name only, as the full build does (cbm_node_props_generated);
      * without it the proxy came back into the short-name index.
      *
+     * And the mark of a Rust method with several implementations: it keeps a
+     * re-resolved call to the method weak (cbm_call_confidence).
+     *
      * And the extractor's test verdict: the registry seed reads it back
      * (cbm_node_is_test) to rank a test definition below real code, as the
      * full build does with CBMDefinition.is_test; without it every proxy
@@ -744,6 +747,10 @@ int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *g
             " 'swift_type_path', json_extract(properties, '$.swift_type_path'),"
             " 'swift_extension', json_extract(properties, '$.swift_extension'),"
             " 'swift_imports', json_extract(properties, '$.swift_imports'))"
+            " WHEN label = 'Method'"
+            " AND instr(properties, '\"" CBM_PROP_SEVERAL_IMPLS "\"') > 0"
+            " THEN json_object('" CBM_PROP_SEVERAL_IMPLS "',"
+            " json_extract(properties, '$." CBM_PROP_SEVERAL_IMPLS "'))"
             " WHEN instr(properties, '\"base_classes\"') > 0"
             " THEN json_object('base_classes', json_extract(properties, '$.base_classes')) END,"
             " start_line, end_line,"
