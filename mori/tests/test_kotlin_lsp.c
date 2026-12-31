@@ -5996,6 +5996,7 @@ TEST(ktlsp_cross_file_regression) {
     const char *locals[] = {NULL, "broken", "route", "route", "alt"};
     const char *targets[] = {"remote.Second.act", NULL, "remote.First.act",
                              "remote.Second.act", "remote.Second.act"};
+    /* `route` can mean either function, and both take no arguments. So it has no row. */
     const struct {
         const char *source;
         const char *module;
@@ -6015,12 +6016,10 @@ TEST(ktlsp_cross_file_regression) {
          {{"run", "kotlin.io.println", 12, 21}}},
         {"fun run() { println() }", "solo", 0, false, false, 1,
          {{"solo.run", "kotlin.io.println", 12, 21}}},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 2,
-         {{"demo.Main.probe", "remote.First.act", 18, 25},
-          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 2,
-         {{"demo.Main.probe", "remote.First.act", 18, 25},
-          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 1,
+         {{"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 1,
+         {{"demo.Main.probe", "remote.Second.act", 30, 35}}},
         {"fun probe(box: Box) { box.read() }\n", "demo.Main", 5, false, false, 1,
          {{"demo.Main.probe", "remote.Box.read", 22, 32}}},
         {"fun probe(box: Box) { box.read() }\n", "demo.Main", 9, false, false, 0, {{0}}},
