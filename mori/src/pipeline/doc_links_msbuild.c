@@ -2575,31 +2575,6 @@ bool cbm_msb_compiles(const cbm_msb_t *m, const char *rel_path) {
     return true;
 }
 
-/* `sdk`: names with an optional version, separated by ';' (`A;B/1.0`). */
-static bool sdks_known(const char *sdk) {
-    static const char own[] = "Microsoft.";
-    for (const char *p = sdk; p; p = strchr(p, ';')) {
-        p += strspn(p, "; \t\r\n");
-        if (*p && strncmp(p, own, sizeof(own) - SKIP_ONE) != 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool cbm_msb_known_sdks(const cbm_msb_t *m, const char *rel_path) {
-    int at = (m && rel_path) ? msb_file_index(m, rel_path) : CBM_NOT_FOUND;
-    if (at < 0) {
-        return false;
-    }
-    const msb_file_t *f = &m->files[at];
-    bool known = sdks_known(f->sdk);
-    for (int i = 0; known && i < f->nrecs; i++) {
-        known = f->recs[i].tag != 'I' || sdks_known(f->recs[i].f[3]);
-    }
-    return known;
-}
-
 /* The usings ImplicitUsings brings in, or NULL. An ImplicitUsings that some
  * file sets to a value this reader does not know leaves the usings open. */
 static const char *const *msb_implicit(msb_eval_t *ev, int project) {

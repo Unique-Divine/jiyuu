@@ -2,6 +2,8 @@
 
 mod global_usings;
 
+mod links;
+
 mod projects;
 
 use super::scope::{Using, UsingIndex};
@@ -30,7 +32,7 @@ pub(super) struct Unit {
     using_capacity: c_int,
     pub(super) using_index: UsingIndex,
     pub(super) open: bool,
-    unread: bool,
+    pub(super) unread: bool,
 }
 
 #[repr(C)]

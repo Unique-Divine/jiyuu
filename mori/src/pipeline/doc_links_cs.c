@@ -516,7 +516,7 @@ typedef struct {
     int nunits;
     int ucap;
     cbm_msb_t *msb;             /* the repository's MSBuild project files */
-    bool shared_usings;         /* a file outside every project has global usings */
+    bool shared_usings;         /* any project can have global usings that were not read */
     CBMHashTable *project_dirs; /* metadata for directories that hold a *.csproj */
     const char **projects;      /* the *.csproj files, in path order */
     int nprojects;
@@ -2548,6 +2548,46 @@ static void *cs_build(const cbm_doclink_build_in_t *in) {
     return build_index(in, false);
 }
 
+/* What a project file links or imports (csharp_doc_links/units/links.rs). */
+enum { CS_LINKS_NOTHING, CS_LINKS_REPO_FILES, CS_LINKS_UNKNOWN };
+extern int mori_cs_project_links(const char *repository, const char *file, bool project);
+
+/* The stored project files name no source files, so the usings that a project gets from
+ * a linked one are not known. Such a project counts as not read, if a file elsewhere has
+ * a global using. What an import links can reach every project. */
+static void mark_linked_usings(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
+    int with_using = CS_NONE; /* the unit whose files have one; nunits: several */
+    for (int i = 0; i < ix->nfiles; i++) {
+        const cs_file_t *f = &ix->files[i];
+        for (int u = 0; f->unit >= 0 && u < f->nusings; u++) {
+            if (f->usings[u].global && with_using != f->unit) {
+                with_using = with_using == CS_NONE ? f->unit : ix->nunits;
+            }
+        }
+    }
+    for (int i = 0; i < in->file_count; i++) {
+        const char *path = in->files[i].rel_path;
+        if (!cbm_msb_is_project_scope(in->files[i].scope)) {
+            continue;
+        }
+        const char *ext = strrchr(path, '.');
+        const char *slash = strrchr(path, '/');
+        bool project = ext && strcmp(ext, ".csproj") == 0;
+        const char *dir = ix_strndup(ix, path, slash ? (size_t)(slash - path) : 0);
+        int unit = project && dir ? (int)(intptr_t)cbm_ht_get(ix->unit_by_dir, dir) - 1 : CS_NONE;
+        int links = mori_cs_project_links(in->ctx->repo_path, path, project);
+        if (links == CS_LINKS_NOTHING ||
+            (links == CS_LINKS_REPO_FILES && (with_using == CS_NONE || with_using == unit))) {
+            continue;
+        }
+        if (unit >= 0) {
+            ix->units[unit].unread = true;
+        } else {
+            ix->shared_usings = true;
+        }
+    }
+}
+
 void *cbm_doclink_cs_build_usings(const cbm_doclink_build_in_t *in) {
     cs_index_t *ix = build_index(in, true);
     if (ix) {
@@ -2555,6 +2595,7 @@ void *cbm_doclink_cs_build_usings(const cbm_doclink_build_in_t *in) {
         for (int i = 0; i < ix->nunits; i++) {
             ix->shared_usings |= ix->units[i].group == CS_NONE && ix->units[i].nusings > 0;
         }
+        mark_linked_usings(ix, in);
     }
     return ix;
 }
