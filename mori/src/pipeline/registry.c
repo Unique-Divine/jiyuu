@@ -3448,11 +3448,6 @@ static cbm_resolution_t registry_resolve_chain(const cbm_registry_t *r, const ch
         /* Strategy 3+4: name lookup */
         res = resolve_name_lookup(r, callee_name, module_qn, import_map_vals, import_map_count,
                                   skip_members, lang, caller_test);
-        /* The resolvers of calls ask cbm_registry_script_local_vetoed themselves, after
-         * the hint from the receiver's name. */
-        if (lang == CBM_LANG_COUNT && cbm_registry_script_local_vetoed(r, module_qn, &res)) {
-            res = empty_result();
-        }
     }
     return res;
 }
@@ -5196,12 +5191,20 @@ int cbm_registry_swift_candidates_in_file(const cbm_registry_t *r, const CBMCall
     return SWIFT_INCOMPATIBLE;
 }
 
+/* For every name but that of a call: the resolvers of calls ask
+ * cbm_registry_script_local_vetoed themselves, after the hint from the receiver's name. */
+static cbm_resolution_t refuse_script_local(const cbm_registry_t *r, const char *module_qn,
+                                            cbm_resolution_t res) {
+    return cbm_registry_script_local_vetoed(r, module_qn, &res) ? empty_result() : res;
+}
+
 cbm_resolution_t cbm_registry_resolve(const cbm_registry_t *r, const char *callee_name,
                                       const char *module_qn, const char **import_map_keys,
                                       const char **import_map_vals, int import_map_count) {
-    return registry_resolve_scoped(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                                   import_map_count, module_qn ? strlen(module_qn) : 0, false,
-                                   CBM_LANG_COUNT, false);
+    cbm_resolution_t res = registry_resolve_scoped(
+        r, callee_name, module_qn, import_map_keys, import_map_vals, import_map_count,
+        module_qn ? strlen(module_qn) : 0, false, CBM_LANG_COUNT, false);
+    return refuse_script_local(r, module_qn, res);
 }
 
 static size_t lang_scope_len(const char *module_qn, CBMLanguage lang) {
@@ -5213,18 +5216,20 @@ cbm_resolution_t cbm_registry_resolve_lang(const cbm_registry_t *r, const char *
                                            const char *module_qn, const char **import_map_keys,
                                            const char **import_map_vals, int import_map_count,
                                            CBMLanguage lang) {
-    return registry_resolve_scoped(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                                   import_map_count, lang_scope_len(module_qn, lang), false,
-                                   CBM_LANG_COUNT, false);
+    cbm_resolution_t res = registry_resolve_scoped(
+        r, callee_name, module_qn, import_map_keys, import_map_vals, import_map_count,
+        lang_scope_len(module_qn, lang), false, CBM_LANG_COUNT, false);
+    return refuse_script_local(r, module_qn, res);
 }
 
 cbm_resolution_t cbm_registry_resolve_ref(const cbm_registry_t *r, const char *ref_name,
                                           const char *module_qn, const char **import_map_keys,
                                           const char **import_map_vals, int import_map_count,
-                                          CBMLanguage lang, bool caller_test) {
-    return registry_resolve_scoped(r, ref_name, module_qn, import_map_keys, import_map_vals,
-                                   import_map_count, lang_scope_len(module_qn, lang), false,
-                                   CBM_LANG_COUNT, caller_test);
+                                          CBMLanguage lang, bool caller_test, bool unpacked) {
+    cbm_resolution_t res = registry_resolve_scoped(
+        r, ref_name, module_qn, import_map_keys, import_map_vals, import_map_count,
+        lang_scope_len(module_qn, lang), false, CBM_LANG_COUNT, caller_test);
+    return unpacked ? res : refuse_script_local(r, module_qn, res);
 }
 
 static cbm_resolution_t resolve_call_lang(const cbm_registry_t *r, const char *callee_name,
@@ -5414,9 +5419,10 @@ cbm_resolution_t cbm_registry_resolve_lineage(const cbm_registry_t *r, const cha
      * and stores the relation-vetoed answer of the default variant — sharing
      * it would poison one variant with the other's semantics. SQL files hold
      * few distinct relation refs, so the chain walk stays cheap. */
-    return registry_resolve_chain(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                                  import_map_count, module_qn ? strlen(module_qn) : 0, false,
-                                  CBM_LANG_COUNT, false);
+    cbm_resolution_t res = registry_resolve_chain(
+        r, callee_name, module_qn, import_map_keys, import_map_vals, import_map_count,
+        module_qn ? strlen(module_qn) : 0, false, CBM_LANG_COUNT, false);
+    return refuse_script_local(r, module_qn, res);
 }
 
 /* Python looks a bare name up in the calling def's own scope, then in each

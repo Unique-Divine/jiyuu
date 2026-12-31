@@ -18863,6 +18863,16 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
                                   "export function state() {\n  useForm();\n"
                                   "  const [value, setState] = useState(0);\n"
                                   "  setState('a');\n}\n"},
+        {"app/reference.ts", USE_FORM "export function reference() {\n"
+                                      "  const { reset } = useForm();\n"
+                                      "  return { onClick: reset };\n}\n"},
+        {"app/global.ts", USE_FORM "export function global() {\n  useForm();\n"
+                                   "  return { onClick: reset };\n}\n"},
+        /* Two scripts in one file, and the second takes out another name. */
+        {"app/twice.svelte", "<script context=\"module\">\n" USE_FORM
+                             "export function twice() {\n  const { register } = useForm();\n"
+                             "  register('a');\n}\n</script>\n<script>\n" USE_FORM
+                             "const { watch } = useForm();\n</script>\n<p>x</p>\n"},
         {"app/callback.ts", USE_FORM "export function callback(submit: any) {\n  useForm();\n"
                                      "  submit('a');\n}\n"},
     };
@@ -18876,6 +18886,7 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
         {".typed", ".register", 1}, {".variable", ".watch", 1},   {".parameter", ".reset", 1},
         {".member", ".trigger", 1}, {".renamed", ".getState", 1}, {".renamed", ".other", 0},
         {".array", ".setAll", 1},   {".state", ".setState", 0},   {".callback", ".submit", 0},
+        {".twice", ".register", 1},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
     for (int fillers = 0; fillers <= 52; fillers += 52) {
@@ -18908,6 +18919,8 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
             }
             ASSERT_EQ(calls, want[i].calls);
         }
+        ASSERT_EQ(named_edge_count(s, project, "USAGE", "reference", "reset"), 1);
+        ASSERT_EQ(named_edge_count(s, project, "USAGE", "global", "reset"), 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);
         th_rmtree(tmp);

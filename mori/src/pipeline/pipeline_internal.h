@@ -284,11 +284,13 @@ cbm_resolution_t cbm_registry_resolve_lang(const cbm_registry_t *r, const char *
  * READS, WRITES): `caller_test` is that definition's test verdict
  * (cbm_pipeline_caller_is_test). Test or test-double code may use test code
  * as freely as real code, so for it no candidate takes the registry's test
- * penalty; a production reference keeps the full rule. */
+ * penalty; a production reference keeps the full rule. `unpacked`: the file takes
+ * the name out of an object (CBMUsage.name_is_unpacked), so it can be a function
+ * inside another one. */
 cbm_resolution_t cbm_registry_resolve_ref(const cbm_registry_t *r, const char *ref_name,
                                           const char *module_qn, const char **import_map_keys,
                                           const char **import_map_vals, int import_map_count,
-                                          CBMLanguage lang, bool caller_test);
+                                          CBMLanguage lang, bool caller_test, bool unpacked);
 /* The CALLS variant: as cbm_registry_resolve_lang, except that a bare C call
  * (no `.` / `->`) does not consider Field or Method nodes, which it can never
  * call, and that in a C# file a built-in type keyword root (`int.TryParse`)

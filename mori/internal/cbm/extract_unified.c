@@ -3237,11 +3237,26 @@ static void collect_script_unpacked(CBMExtractCtx *ctx, TSNode node, CBMHashTabl
     }
 }
 
-/* After the walk: a function can stand above the declaration it uses. */
-static void mark_unpacked_callees(CBMCallArray *calls, const CBMHashTable *names) {
-    for (int i = 0; i < calls->count; i++) {
-        CBMCall *call = &calls->items[i];
-        call->callee_is_unpacked = call->callee_name && cbm_ht_has(names, call->callee_name);
+/* After the walk: a function can stand above the declaration it uses. A Vue or Svelte file has
+ * a walk for each of its scripts, so a mark is only ever set. */
+static void mark_unpacked_names(CBMFileResult *result, const CBMHashTable *names) {
+    for (int i = 0; i < result->calls.count; i++) {
+        CBMCall *call = &result->calls.items[i];
+        if (call->callee_name && cbm_ht_has(names, call->callee_name)) {
+            call->callee_is_unpacked = true;
+        }
+    }
+    for (int i = 0; i < result->usages.count; i++) {
+        CBMUsage *usage = &result->usages.items[i];
+        if (usage->ref_name && cbm_ht_has(names, usage->ref_name)) {
+            usage->name_is_unpacked = true;
+        }
+    }
+    for (int i = 0; i < result->rw.count; i++) {
+        CBMReadWrite *rw = &result->rw.items[i];
+        if (rw->var_name && cbm_ht_has(names, rw->var_name)) {
+            rw->name_is_unpacked = true;
+        }
     }
 }
 
@@ -3384,7 +3399,7 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
     }
 
     if (unpacked) {
-        mark_unpacked_callees(&ctx->result->calls, unpacked);
+        mark_unpacked_names(ctx->result, unpacked);
         cbm_ht_free(unpacked);
     }
     cbm_finalize_lexical_usages(ctx, &state);
