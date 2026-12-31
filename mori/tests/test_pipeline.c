@@ -14833,7 +14833,7 @@ static void stage_trace(cbm_stage_write_t *run, const char *call) {
     snprintf(run->calls + used, sizeof(run->calls) - used, "%s;", call);
 }
 
-#define STAGE_STATUS_OP(name, field)                 \
+#define STAGE_STATUS_OP(name, field)                  \
     static int trace_##name(cbm_stage_write_t *run) { \
         stage_trace(run, #name);                      \
         return run->field;                            \
@@ -14883,8 +14883,8 @@ static void trace_mark(cbm_stage_write_t *run, const char *block) {
 static bool trace_replace(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows, int count) {
     for (int i = 0; i < count; i++) {
         char row[96];
-        snprintf(row, sizeof(row), "%s:%d:%s:%s:%s", rows[i].rel_path, rows[i].line,
-                 rows[i].syntax, rows[i].raw, rows[i].reason);
+        snprintf(row, sizeof(row), "%s:%d:%s:%s:%s", rows[i].rel_path, rows[i].line, rows[i].syntax,
+                 rows[i].raw, rows[i].reason);
         stage_trace(run, row);
     }
     return run->replaced;
@@ -14935,13 +14935,12 @@ TEST(pipeline_stage_doc_link_rows_match_c) {
             cbm_stage_write_t c = rust;
             const cbm_doc_link_row_t *lent = count > 0 ? rows : NULL;
             bool layer_failed = (bits & 2) != 0;
-            ASSERT_EQ(cbm_rust_stage_write_doc_links(&rust, lent, count, layer_failed,
-                                                     trace_replace),
-                      cbm_pipeline_test_stage_write_doc_links_c(&c, lent, count, layer_failed,
-                                                                trace_replace));
+            ASSERT_EQ(
+                cbm_rust_stage_write_doc_links(&rust, lent, count, layer_failed, trace_replace),
+                cbm_pipeline_test_stage_write_doc_links_c(&c, lent, count, layer_failed,
+                                                          trace_replace));
             ASSERT_STR_EQ(rust.calls, c.calls);
-            ASSERT_EQ(strstr(rust.calls, ":0::doc-link layer failed:error;") != NULL,
-                      layer_failed);
+            ASSERT_EQ(strstr(rust.calls, ":0::doc-link layer failed:error;") != NULL, layer_failed);
         }
     }
     PASS();
@@ -14981,8 +14980,7 @@ TEST(pipeline_stage_publish_outcomes_match_c) {
                   cbm_pipeline_test_stage_publish_c(&c, &ops, c.written));
         ASSERT_STR_EQ(rust.calls, c.calls);
         /* Finalization owns the stage, so nothing discards it twice. */
-        ASSERT_NEQ(strstr(rust.calls, "finalize;") != NULL,
-                   strstr(rust.calls, "discard;") != NULL);
+        ASSERT_NEQ(strstr(rust.calls, "finalize;") != NULL, strstr(rust.calls, "discard;") != NULL);
     }
     PASS();
 }
