@@ -13,13 +13,6 @@ pub(crate) struct Module {
 }
 
 impl Module {
-    fn top(file: &str) -> Self {
-        Self {
-            file: file.to_owned(),
-            inline: Vec::new(),
-        }
-    }
-
     /// The path of `name` inside the file.
     fn path_of(&self, name: &str) -> String {
         let mut path = self.inline.clone();
