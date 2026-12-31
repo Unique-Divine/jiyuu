@@ -552,6 +552,45 @@ TEST(ktlsp_else_branch_calls) {
     PASS();
 }
 
+/* A class name means the nested class of the nearest class around, then an
+ * import by name, then the package. The parents of a class do not see its own
+ * nested classes. */
+TEST(ktlsp_nested_class_names) {
+    const char *nested = "open class Dog { fun speak() {} }\n"
+                         "class Out {\n"
+                         "    fun inner(d: Dog) { d.speak() }\n"
+                         "    fun made() { val d = Dog()\n d.speak() }\n"
+                         "    class Dog { fun speak() {} }\n"
+                         "    class Deep {\n"
+                         "        fun deep(d: Dog) { d.speak() }\n"
+                         "    }\n"
+                         "}\n"
+                         "class Pack(val d: Dog) : Dog() {\n"
+                         "    class Dog { fun speak() {} }\n"
+                         "    fun own() { speak() }\n"
+                         "    fun field() { d.speak() }\n"
+                         "}\n"
+                         "fun plain(d: Dog) { d.speak() }\n"
+                         "fun Out.receiver(d: Dog) { d.speak() }\n"
+                         "fun dotted(d: Out.Dog) { d.speak() }\n"
+                         "fun built() { val d = Out.Dog()\n d.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun inner", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun made", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun deep", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun own", "speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun field", "d.speak()", "test.Main.Pack.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun plain", "d.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "Out.receiver", "d.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun dotted", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun built", "d.speak()", "test.Main.Out.Dog.speak"));
+    const char *imported = "package app\n"
+                           "import other.Pet\n"
+                           "class Pet { fun speak() {} }\n"
+                           "fun go(p: Pet) { p.speak() }\n";
+    ASSERT_FALSE(ktlsp_call_reaches(imported, "fun go", "p.speak()", "app.Pet.speak"));
+    PASS();
+}
+
 TEST(ktlsp_if_value_type) {
     const char *source = "class Dog { fun speak() {}\n fun pup(): Dog = this }\n"
                          "class Cat { fun speak() {} }\n"
@@ -6057,6 +6096,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_smartcast_is);
     RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_secondary_constructor_body);
+    RUN_TEST(ktlsp_nested_class_names);
     RUN_TEST(ktlsp_if_value_type);
     RUN_TEST(ktlsp_primary_constructor_parameters);
     RUN_TEST(ktlsp_smartcast_as);
