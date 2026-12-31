@@ -755,6 +755,46 @@ TEST(ktlsp_scope_apply) {
     PASS();
 }
 
+/* The type before `.()` receives the calls in the lambda, never the return type. */
+TEST(ktlsp_lambda_receiver_from_declaration) {
+    CBMFileResult *r = extract_kotlin("class Dog { fun speak() {} }\n"
+                                      "class Fox { fun speak() {} }\n"
+                                      "class Den<P> {\n"
+                                      "    fun speak() {}\n"
+                                      "    fun make(block: Dog.() -> Fox) {}\n"
+                                      "    fun unit(block: (suspend Dog?.() -> Unit)?) {}\n"
+                                      "    fun last(a: Fox.() -> Unit, b: Dog.() -> Unit) {}\n"
+                                      "    fun each(block: (Dog) -> Fox) {}\n"
+                                      "    fun <T> with(value: T, block: T.() -> Fox) {}\n"
+                                      "    fun part(block: P.() -> Fox) {}\n"
+                                      "}\n"
+                                      "fun useMake(d: Den<Int>) { d.make { speak() } }\n"
+                                      "fun useUnit(d: Den<Int>) { d.unit { speak() } }\n"
+                                      "fun useLast(d: Den<Int>) { d.last({ }) { speak() } }\n"
+                                      "fun useEach(d: Den<Int>) { d.each { speak() } }\n"
+                                      "fun useWith(d: Den<Int>) { d.with(1) { speak() } }\n"
+                                      "fun usePart(d: Den<Int>) { d.part { speak() } }\n");
+    ASSERT_NOT_NULL(r);
+    static const struct {
+        const char *caller;
+        bool dog;
+    } cases[] = {{"useMake", true},  {"useUnit", true},  {"useLast", true},
+                 {"useEach", false}, {"useWith", false}, {"usePart", false}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int dog = count_resolved(r, cases[i].caller, "Dog.speak");
+        int other = count_resolved(r, cases[i].caller, "Fox.speak") +
+                    count_resolved(r, cases[i].caller, "Den.speak");
+        if (dog != (cases[i].dog ? 1 : 0) || other != 0) {
+            printf("  %s: Dog.speak %d, others %d\n", cases[i].caller, dog, other);
+            wrong++;
+        }
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(0, wrong);
+    PASS();
+}
+
 /* ── 13. Type aliases ──────────────────────────────────────── */
 
 TEST(ktlsp_typealias) {
@@ -3053,13 +3093,26 @@ TEST(ktlsp_method_dsl_receiver_regression) {
     } cases[] = {
         {"", NULL},
         {"fun plain(label: String) {}\n", NULL},
-        /* The pinned grammar wraps the receiver and exposes the return type
-         * as the first direct user_type child of the function type. */
-        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Unit"},
-        {"fun both(label: String, a: First.() -> FirstResult, b: Second.() -> SecondResult) {}\n",
-         "lambda_receiver:demo.FirstResult"},
+        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Head"},
+        {"fun make(block: Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog"},
+        {"fun make(block: suspend Dog.(Int) -> Fox) {}\n", "lambda_receiver:demo.Dog"},
+        {"fun make(block: Dog?.() -> Fox) {}\n", "lambda_receiver:demo.Dog"},
+        {"fun make(block: (Dog.() -> Fox)?) {}\n", "lambda_receiver:demo.Dog"},
+        {"fun make(block: Box<Dog>.() -> Fox) {}\n", "lambda_receiver:demo.Box"},
+        {"fun make(block: @Ann Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog"},
         {"fun qualified(block: ui.widgets.Box.() -> ui.widgets.Result) {}\n",
-         "lambda_receiver:ui.widgets.Result"},
+         "lambda_receiver:ui.widgets.Box"},
+        /* A lambda after the call belongs to the last parameter. */
+        {"fun both(label: String, a: First.() -> FirstResult, b: Second.() -> SecondResult) {}\n",
+         "lambda_receiver:demo.Second"},
+        {"fun first(a: First.() -> Unit, label: String) {}\n", NULL},
+        /* No receiver, or one that only the call knows. */
+        {"fun each(block: (Dog) -> Fox) {}\n", "lambda_receiver:"},
+        {"fun each(block: () -> Fox) {}\n", "lambda_receiver:"},
+        {"fun each(block: (Dog.() -> Unit) -> Fox) {}\n", "lambda_receiver:"},
+        {"fun <T> with(block: T.() -> Fox) {}\n", "lambda_receiver:"},
+        {"fun <T> with(block: T?.() -> Fox) {}\n", "lambda_receiver:"},
+        {"fun list(blocks: List<Dog.() -> Unit>) {}\n", NULL},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3103,7 +3156,7 @@ TEST(ktlsp_method_dsl_receiver_regression) {
     const CBMRegisteredFunc *head = cbm_registry_lookup_func(&registry, "demo.Page.head");
     ASSERT_NOT_NULL(head);
     ASSERT_NOT_NULL(head->decorator_qns);
-    ASSERT_STR_EQ("lambda_receiver:demo.Unit", head->decorator_qns[0]);
+    ASSERT_STR_EQ("lambda_receiver:demo.Head", head->decorator_qns[0]);
     ASSERT_NULL(head->decorator_qns[1]);
     ts_tree_delete(tree);
     cbm_arena_destroy(&arena);
@@ -5983,6 +6036,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_lambda_it_object);
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
+    RUN_TEST(ktlsp_lambda_receiver_from_declaration);
     RUN_TEST(ktlsp_typealias);
     RUN_TEST(ktlsp_enum_class);
     RUN_TEST(ktlsp_sealed_when);

@@ -5,6 +5,7 @@ use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_named};
 use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_dsl_receiver::LAMBDA_RECEIVER;
 use crate::kotlin_expression_nodes::{
     kotlin_lookup_method, kotlin_resolve_function_name, kt_type_qn_of,
 };
@@ -60,14 +61,15 @@ fn trailing_lambda(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     })
 }
 
-// The function and the null-terminated decorator list belong to the live registry.
+// The receiver that the declaration gives its lambda, null when it says that there
+// is none, and `None` when it says nothing. The function and the null-terminated
+// decorator list belong to the live registry.
 unsafe fn decorator_receiver(
     arena: *mut Arena,
     function: *const RegisteredFunc,
-) -> Type {
-    const PREFIX: &[u8] = b"lambda_receiver:";
+) -> Option<Type> {
     if function.is_null() {
-        return ptr::null();
+        return None;
     }
     // SAFETY: Decorators and strings are registry-owned; the result uses the live arena.
     unsafe {
@@ -78,16 +80,23 @@ unsafe fn decorator_receiver(
                 if value.is_null() {
                     break;
                 }
-                if CStr::from_ptr(value).to_bytes().starts_with(PREFIX) {
-                    return cbm_type_named(
-                        arena.cast(),
-                        value.add(PREFIX.len()),
-                    );
+                if let Some(name) = CStr::from_ptr(value)
+                    .to_bytes()
+                    .strip_prefix(LAMBDA_RECEIVER)
+                {
+                    return Some(if name.is_empty() {
+                        ptr::null()
+                    } else {
+                        cbm_type_named(
+                            arena.cast(),
+                            value.add(LAMBDA_RECEIVER.len()),
+                        )
+                    });
                 }
                 decorators = decorators.add(1);
             }
         }
-        ptr::null()
+        None
     }
 }
 
@@ -116,7 +125,7 @@ unsafe fn receiver_type(
                             arena,
                             kotlin_lookup_method(ctx, class, member),
                         );
-                        if !hint.is_null() {
+                        if let Some(hint) = hint {
                             return hint;
                         }
                     }
@@ -133,6 +142,7 @@ unsafe fn receiver_type(
                     return ptr::null();
                 }
                 decorator_receiver(arena, cbm_registry_lookup_func(registry, qn))
+                    .unwrap_or(ptr::null())
             }
             _ => ptr::null(),
         }
