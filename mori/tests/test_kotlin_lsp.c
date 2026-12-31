@@ -581,6 +581,28 @@ TEST(ktlsp_member_takes_arguments) {
     PASS();
 }
 
+/* An override takes the default values of its parent. An overload with exactly
+ * the given number of arguments comes before one that needs defaults. */
+TEST(ktlsp_override_arguments) {
+    const char *source = "abstract class Base {\n"
+                         "    abstract fun join(o: Int, kind: Int = 1): Int\n"
+                         "    fun check(config: String): Int = 1\n"
+                         "    abstract fun check(config: String, level: Int): Int\n"
+                         "}\n"
+                         "class Table : Base() {\n"
+                         "    override fun join(o: Int, kind: Int): Int = 1\n"
+                         "    override fun check(config: String, level: Int): Int = 1\n"
+                         "}\n"
+                         "fun go(t: Table) {\n"
+                         "    t.join(1)\n    t.join(1, 2)\n    t.check(\"a\")\n"
+                         "    t.check(\"a\", 1)\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.join(1)", "test.Main.Table.join"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.join(1, 2)", "test.Main.Table.join"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.check(\"a\")", "test.Main.Base.check"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.check(\"a\", 1)", "test.Main.Table.check"));
+    PASS();
+}
+
 /* A class name means the nested class of the nearest class around, then an
  * import by name, then the package. The parents of a class do not see its own
  * nested classes. */
@@ -6557,6 +6579,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_secondary_constructor_body);
     RUN_TEST(ktlsp_member_takes_arguments);
+    RUN_TEST(ktlsp_override_arguments);
     RUN_TEST(ktlsp_nested_class_names);
     RUN_TEST(ktlsp_open_type_tests);
     RUN_TEST(ktlsp_if_value_type);

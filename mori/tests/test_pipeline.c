@@ -32504,6 +32504,42 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     PASS();
 }
 
+/* An override inherits the default values of its parent and cannot state them. */
+TEST(pipeline_kotlin_override_inherits_defaults) {
+    const char *files[] = {"a/Base.kt", "b/Use.kt"};
+    const char *contents[] = {
+        "package a\n"
+        "abstract class Base {\n"
+        "    abstract fun join(o: Base, kind: Int = 1, on: String? = null): Int\n"
+        "}\n"
+        "open class Table : Base() {\n"
+        "    override fun join(o: Base, kind: Int, on: String?): Int = 1\n"
+        "}\n"
+        "fun near(t: Table) { t.join(t) }\n",
+        "package b\nimport a.Table\nobject Users : Table()\n"
+        "fun far(t: Table) { t.join(t, 2) }\n"
+        "fun child(t: Table) { Users.join(t) }\n"
+        "fun tooMany(t: Table) { t.join(t, 1, \"a\", 2) }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    const char *typed = "\"strategy\":\"lsp_kt_";
+    ASSERT_EQ(1, count_calls_with(s, project, ".near", ".Table.join", typed));
+    ASSERT_EQ(1, count_calls_with(s, project, ".far", ".Table.join", typed));
+    ASSERT_EQ(1, count_calls_with(s, project, ".child", ".Table.join", typed));
+    ASSERT_EQ(0, count_calls_with(s, project, ".tooMany", ".join", typed));
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
 /* Classes with a second constructor. The graph has it as the method Box.Box, and the class
  * stands for the primary one. The number of arguments decides, then their names, then types
  * that are certain. The interface matters: with one in the file, the pass over one file
@@ -43417,6 +43453,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_override_inherits_defaults);
     RUN_TEST(pipeline_kotlin_constructor_choice);
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
     RUN_TEST(pipeline_kotlin_property_of_own_nested_class);

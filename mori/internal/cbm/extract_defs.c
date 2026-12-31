@@ -4151,6 +4151,8 @@ extern const char *mori_kotlin_primary_constructor(CBMArena *arena, TSNode node,
  * `(` parameter_modifiers parameter `=` expression `,` parameter `)`. */
 static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
                                  CBMDefinition *def) {
+    TSNode function = ts_node_parent(params);
+    TSNode modifiers = cbm_find_child_by_kind(function, "modifiers");
     bool optional = false; /* the next parameter is a vararg */
     bool vararg = false;
     uint32_t count = ts_node_child_count(params);
@@ -4167,6 +4169,14 @@ static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
             optional = false;
         } else if (strcmp(kind, "=") == 0) {
             def->min_args--;
+        }
+    }
+    /* An override inherits default values and cannot state them. */
+    uint32_t modifier_count = ts_node_is_null(modifiers) ? 0 : ts_node_child_count(modifiers);
+    for (uint32_t i = 0; i < modifier_count; i++) {
+        const char *text = cbm_node_text(a, ts_node_child(modifiers, i), source);
+        if (text && strcmp(text, "override") == 0) {
+            def->min_args = 0;
         }
     }
     if (vararg) {

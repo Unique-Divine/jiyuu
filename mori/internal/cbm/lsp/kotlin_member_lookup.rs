@@ -148,6 +148,8 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
 
 struct ArgumentFit {
     arguments: c_int,
+    /// Skip a method that could take one argument more.
+    exact: bool,
     method: *const RegisteredFunc,
 }
 
@@ -164,6 +166,7 @@ unsafe extern "C" fn fit_overload(
         if fit.method.is_null()
             && cbm_kotlin_knows_arguments(row)
             && cbm_kotlin_function_takes(row, fit.arguments)
+            && !(fit.exact && cbm_kotlin_function_takes(row, fit.arguments + 1))
         {
             fit.method = row;
         }
@@ -173,7 +176,8 @@ unsafe extern "C" fn fit_overload(
 
 /// The method that takes this many arguments: the found one, or else an
 /// overload in its class or in the parents of `owner`. Null if none does. A
-/// method whose parameters are unknown takes any number.
+/// method whose parameters are unknown takes any number. If the found one could
+/// take more, an overload with exactly this many parameters comes first.
 ///
 /// # Safety
 ///
@@ -187,11 +191,16 @@ pub(crate) unsafe fn overload_for(
 ) -> *const RegisteredFunc {
     // SAFETY: The caller lends the registry and the method.
     unsafe {
-        if cbm_kotlin_function_takes(found, arguments) {
+        let takes = cbm_kotlin_function_takes(found, arguments);
+        if takes
+            && (!cbm_kotlin_knows_arguments(found)
+                || !cbm_kotlin_function_takes(found, arguments + 1))
+        {
             return found;
         }
         let mut fit = ArgumentFit {
             arguments,
+            exact: takes,
             method: ptr::null(),
         };
         let receiver = cbm_kotlin_function_name(found).receiver;
@@ -209,7 +218,11 @@ pub(crate) unsafe fn overload_for(
                 layer = cbm_registry_fallback(layer);
             }
         }
-        fit.method
+        if fit.method.is_null() && takes {
+            found
+        } else {
+            fit.method
+        }
     }
 }
 
