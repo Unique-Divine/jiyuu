@@ -2109,7 +2109,8 @@ TEST(cslsp_cross_registry_parents) {
         CS_TYPE("p.x.Same.Same", "Same", "p.x.Same", "K", .is_partial = false),
         CS_TYPE("p.y.Same.Same", "Same", "p.y.Same", "K", .is_partial = false),
         CS_TYPE("p.n.Nest.Item", "Item", "p.n.Nest", "K", .is_partial = false),
-        CS_TYPE("p.n.Nest.Outer.Item", "Item", "p.n.Nest", "K", .is_partial = false),
+        /* Extraction gives a nested type no namespace, and its parents stay as written. */
+        CS_TYPE("p.n.Nest.Outer.Item", "Item", "p.n.Nest", NULL, .is_partial = false),
         /* From here on: types with parents. */
         CS_TYPE("p.a.Child.Child", "Child", "p.a.Child", "K", .embedded_types = "Base|IOutside"),
         CS_TYPE("p.a.Inner.Inner", "Inner", "p.a.Inner", "K.Sub", .embedded_types = "Base"),
@@ -2120,7 +2121,7 @@ TEST(cslsp_cross_registry_parents) {
         CS_TYPE("p.a.Blind.Blind", "Blind", "p.a.Blind", "Other", .embedded_types = "Far"),
         CS_TYPE("p.a.Either.Either", "Either", "p.a.Either", "K", .embedded_types = "Pair"),
         CS_TYPE("p.a.Copies.Copies", "Copies", "p.a.Copies", "K", .embedded_types = "Same"),
-        CS_TYPE("p.n.Nest.Outer.Use", "Use", "p.n.Nest", "K", .embedded_types = "Item"),
+        CS_TYPE("p.n.Nest.Outer.Use", "Use", "p.n.Nest", NULL, .embedded_types = "Item"),
         CS_TYPE("p.a.Damaged.Damaged", "Damaged", "p.a.Damaged", NULL, .embedded_types = "Base"),
     };
 #undef CS_TYPE
@@ -2135,7 +2136,7 @@ TEST(cslsp_cross_registry_parents) {
         {"p.a.Blind.Blind", {"Far"}},
         {"p.a.Either.Either", {"Pair"}},
         {"p.a.Copies.Copies", {"Same"}},
-        {"p.n.Nest.Outer.Use", {"p.n.Nest.Outer.Item"}},
+        {"p.n.Nest.Outer.Use", {"Item"}},
         {"p.a.Damaged.Damaged", {"Base"}},
     };
     CBMArena arena;
