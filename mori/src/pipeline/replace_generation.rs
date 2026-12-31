@@ -232,11 +232,16 @@ fn prepare(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_replacement_prepare(
     database: *const c_char,
-    replacement: &mut Replacement,
+    replacement: *mut Replacement,
     quarantine_invalid: bool,
 ) -> bool {
-    replacement.quarantined = false;
-    replacement.backup_path.fill(0);
+    // C may lend storage it never filled in, so clear it before a reference
+    // to it exists.
+    // SAFETY: C lends writable storage, and zero is valid for every field.
+    let replacement = unsafe {
+        replacement.write_bytes(0, 1);
+        &mut *replacement
+    };
     // SAFETY: C lends a terminated path.
     let database = unsafe { CStr::from_ptr(database) };
     let ready = prepare(database, replacement, quarantine_invalid);
