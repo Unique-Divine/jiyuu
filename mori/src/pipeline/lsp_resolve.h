@@ -365,6 +365,12 @@ static inline int cbm_pipeline_invocation_site_rank(const CBMResolvedCall *resol
     return call->requires_lsp_resolution || call->source_origin != resolved->source_origin ? 0 : 1;
 }
 
+/* A Kotlin row that names a target which cannot take the arguments of the call. It has no
+ * confidence, so it never gives an edge. */
+static inline bool cbm_pipeline_lsp_rejected(const CBMResolvedCall *resolved) {
+    return resolved->strategy && strcmp(resolved->strategy, "lsp_kt_rejected") == 0;
+}
+
 /* A resolver row that proves the call's receiver is a type OUTSIDE the project:
  * PHP `$r->m()` / `R::m()` where `R` is imported from a vendor namespace
  * (#1186). When its target has no graph node, it rules out every name-only
@@ -1475,6 +1481,31 @@ static inline bool cbm_pipeline_class_has_node(const cbm_gbuf_t *gbuf, const cha
     for (int i = 0; i < count; i++) {
         if (hits[i] && hits[i]->qualified_name && cbm_label_is_type_like(hits[i]->label) &&
             cbm_pipeline_node_in_callee_package(hits[i], class_qn, packages)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* True if the lookup by name found the target that the Kotlin resolver has rejected for this
+ * call. Both passes then drop the guess. */
+static inline bool cbm_pipeline_kotlin_guess_rejected(CBMLanguage lang,
+                                                      const CBMResolvedCallArray *calls,
+                                                      const CBMCall *call, const cbm_gbuf_t *gbuf,
+                                                      const char *project_name,
+                                                      const char *guess_qn) {
+    if (lang != CBM_LANG_KOTLIN || !guess_qn || !guess_qn[0]) {
+        return false;
+    }
+    for (int i = 0; i < calls->count; i++) {
+        const CBMResolvedCall *row = &calls->items[i];
+        if (!cbm_pipeline_lsp_rejected(row) || !row->callee_qn ||
+            cbm_pipeline_invocation_site_rank(row, call) != 2) {
+            continue;
+        }
+        const cbm_gbuf_node_t *node =
+            cbm_pipeline_lsp_target_node_policy(gbuf, project_name, row->callee_qn, true, false);
+        if (node && strcmp(node->qualified_name, guess_qn) == 0) {
             return true;
         }
     }

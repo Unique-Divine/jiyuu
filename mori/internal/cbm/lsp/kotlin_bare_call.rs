@@ -130,7 +130,7 @@ unsafe fn dispatch_receiver(
     // SAFETY: The assigned receiver, call site and context are live.
     unsafe {
         let arguments = argument_count(BorrowedNode::from_root(site));
-        let row = callee(ctx, owner, name, arguments);
+        let row = callee(ctx, owner, name, arguments, site);
         if row.is_null() {
             return None;
         }

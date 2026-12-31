@@ -3,10 +3,12 @@
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 
+use crate::kotlin_bare_call::cbm_kotlin_emit_bare_call;
 use crate::kotlin_expression_nodes::kotlin_lookup_method;
 use crate::kotlin_member_lookup::{ancestors, overload_for};
 use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_count, cbm_ht_get};
+use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_strdup, cbm_arena_strndup,
     cbm_registry_lookup_func, cbm_registry_lookup_method,
@@ -1125,7 +1127,9 @@ pub(crate) unsafe fn function_confidence(
 }
 
 /// The method or extension that a call on `owner` with this many arguments
-/// means. Null if the class has no method of this name, or none fits.
+/// means. Null if the class has no method of this name, or none fits. If none
+/// fits, the call at `site` records the found one as rejected, so that the lookup
+/// by name does not bring it back.
 ///
 /// # Safety
 ///
@@ -1135,6 +1139,7 @@ pub(crate) unsafe fn callee(
     owner: *const c_char,
     name: *const c_char,
     arguments: Option<c_int>,
+    site: &RawNode,
 ) -> *const RegisteredFunc {
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
@@ -1145,11 +1150,21 @@ pub(crate) unsafe fn callee(
         let registry = cbm_kotlin_name_context(ctx).registry;
         let (owner, name) = (CStr::from_ptr(owner), CStr::from_ptr(name));
         let fits = overload_for(registry, owner, name, found, arguments);
-        if fits.is_null() {
-            own_extension(ctx, owner, name, arguments)
-        } else {
-            fits
+        if !fits.is_null() {
+            return fits;
         }
+        let own = own_extension(ctx, owner, name, arguments);
+        if own.is_null() {
+            cbm_kotlin_emit_bare_call(
+                ctx,
+                site,
+                cbm_kotlin_function_name(found).qualified,
+                c"lsp_kt_rejected".as_ptr(),
+                ptr::null(),
+                0.0,
+            );
+        }
+        own
     }
 }
 

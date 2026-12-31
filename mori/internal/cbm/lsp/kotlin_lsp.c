@@ -216,7 +216,8 @@ static void kt_emit_resolved_kind(KotlinLSPContext *ctx, const char *callee_qn,
     if (!ctx->resolved_calls || !ctx->enclosing_func_qn || !callee_qn) {
         return;
     }
-    if (confidence < 0.60f) {
+    /* A rejected target is no result, but the lookup by name must know of it. */
+    if (confidence < 0.60f && (!strategy || strcmp(strategy, "lsp_kt_rejected") != 0)) {
         return;
     }
 

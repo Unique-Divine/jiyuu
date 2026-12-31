@@ -34361,6 +34361,75 @@ TEST(pipeline_kotlin_constructor_calls) {
     PASS();
 }
 
+/* If no method takes the arguments of a call, the lookup by name must not bring one back.
+ * The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_rejected_target_stays_out) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Json.kt", "app/Use.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "class Json {\n"
+        "    fun decode(text: String): Any = text\n"
+        "    fun three(): Any = this.decode(\"a\", 1, 2)\n"
+        "    fun bare(): Any = decode(\"a\", 1, 2)\n"
+        "    fun right(): Any = this.decode(\"a\")\n"
+        "}\n"
+        "object Store {\n"
+        "    fun put(text: String): Any = text\n"
+        "}\n"
+        "fun near(): Any = Store.put(\"a\", 1)\n"
+        "fun nearRight(): Any = Store.put(\"a\")\n",
+        "package app\n"
+        "fun many(json: Json): Any = json.decode(\"a\", 1, 2)\n"
+        "fun made(): Any = Json().decode(\"a\", 1, 2)\n"
+        "fun far(): Any = Store.put(\"a\", 1)\n"
+        "fun one(json: Json): Any = json.decode(\"a\")\n"
+        "fun madeOne(): Any = Json().decode(\"a\")\n"
+        "fun farRight(): Any = Store.put(\"a\")\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {{".Json.three", ".Json.decode", 0}, {".Json.bare", ".Json.decode", 0},
+                 {".near", ".Store.put", 0},         {".many", ".Json.decode", 0},
+                 {".made", ".Json.decode", 0},       {".far", ".Store.put", 0},
+                 {".Json.right", ".Json.decode", 1}, {".nearRight", ".Store.put", 1},
+                 {".one", ".Json.decode", 1},        {".madeOne", ".Json.decode", 1},
+                 {".farRight", ".Store.put", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int typed = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            int any = count_calls_with(s, project, calls[i].caller, calls[i].callee, NULL);
+            if (typed != calls[i].edges || any != calls[i].edges) {
+                printf("  %s with %d files: %d edges, %d typed, expected %d\n", calls[i].caller,
+                       counts[c], any, typed, calls[i].edges);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* Two packages have the same classes. A typed call goes to its own package,
  * also if the folder has another name. An import by name comes before the
  * class of the own package. Two `actual` classes of one package stay
@@ -45804,6 +45873,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_library_lambda_keeps_receiver);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
+    RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);
     RUN_TEST(pipeline_kotlin_constructor_choice);
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);

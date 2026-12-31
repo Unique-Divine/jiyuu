@@ -3983,7 +3983,10 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * vetoed call still reaches route/HTTP classification. */
         if (cbm_registry_name_guess_vetoed(rc->registry, lang, &res) ||
             (!call->callee_is_unpacked &&
-             cbm_registry_script_local_vetoed(rc->registry, module_qn, &res))) {
+             cbm_registry_script_local_vetoed(rc->registry, module_qn, &res)) ||
+            (!lsp_target &&
+             cbm_pipeline_kotlin_guess_rejected(lang, &result->resolved_calls, call, rc->main_gbuf,
+                                                rc->project_name, res.qualified_name))) {
             res = (cbm_resolution_t){0};
         }
         atomic_fetch_add_explicit(&rc->time_ns_rc_hint, extract_now_ns() - _rc_t0,
