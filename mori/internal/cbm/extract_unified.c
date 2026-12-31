@@ -2346,12 +2346,12 @@ static void handle_yaml_nested(CBMExtractCtx *ctx, TSNode node) {
 
 // --- Main unified cursor walk ---
 
-// Scan infra bindings for YAML/JSON/HCL languages.
+// Scan infra bindings for YAML and HCL. JSON has no block mappings to find.
 static void scan_infra_bindings(CBMExtractCtx *ctx, TSNode node) {
-    if (ctx->language == CBM_LANG_YAML || ctx->language == CBM_LANG_JSON) {
+    if (ctx->language == CBM_LANG_YAML) {
         const char *nk = ts_node_type(node);
         if (strcmp(nk, "block_sequence") == 0 || strcmp(nk, "block_mapping") == 0 ||
-            strcmp(nk, "array") == 0 || strcmp(nk, "document") == 0) {
+            strcmp(nk, "document") == 0) {
             scan_yaml_for_infra_bindings(ctx, node);
         }
     } else if (ctx->language == CBM_LANG_HCL) {
