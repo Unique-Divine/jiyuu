@@ -151,7 +151,6 @@ impl Run {
     unsafe fn start(
         &self,
         registry: *const TypeRegistry,
-        root: &RawNode,
         module: Name,
     ) {
         // SAFETY: The native context is initialized in caller-owned storage.
@@ -166,6 +165,14 @@ impl Run {
                 self.resolved,
             );
             cbm_rust_run_wiring(self.context, self.manifest, self.synthetic);
+        }
+    }
+
+    /// # Safety
+    /// The context is started, and the root belongs to this run's source.
+    unsafe fn collect_uses(&self, root: &RawNode) {
+        // SAFETY: The context copies every name into its arena.
+        unsafe {
             cbm_rust_collect_uses(
                 self.context,
                 self.arena.cast(),
@@ -197,7 +204,8 @@ unsafe extern "C" fn cbm_rust_run_local(run: &LocalRun, root: &RawNode) {
             run.run.source,
         );
         cbm_registry_finalize(run.registry);
-        run.run.start(run.registry, root, module);
+        run.run.start(run.registry, module);
+        run.run.collect_uses(root);
         for index in 0..run.import_count {
             let import = cbm_rust_run_local_import(run.extraction, index);
             if !import.name.is_null() && !import.path.is_null() {
@@ -239,7 +247,9 @@ unsafe extern "C" fn cbm_rust_run_cross(run: &CrossRun) {
             );
             run.scratch
         };
-        run.run.start(registry, &parsed.root, run.run.module);
+        run.run.start(registry, run.run.module);
+        // The first row for a name wins. The caller already resolved these
+        // paths to graph names, so they go before the raw `use` paths.
         for index in 0..run.import_count.max(0) as usize {
             let name = *run.import_names.add(index);
             if name.is_null() {
@@ -250,6 +260,7 @@ unsafe extern "C" fn cbm_rust_run_cross(run: &CrossRun) {
                 rust_lsp_add_use(run.run.context, name, path);
             }
         }
+        run.run.collect_uses(&parsed.root);
         cbm_rust_process_file(run.run.context, &parsed.root);
     }
 }
