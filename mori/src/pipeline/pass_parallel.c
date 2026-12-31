@@ -2136,8 +2136,8 @@ static bool emit_normal_calls_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *sour
     char props[CBM_SZ_2K];
     int n = snprintf(props, sizeof(props),
                      "{\"callee\":\"%s\",\"confidence\":%.2f,\"strategy\":\"%s\",\"candidates\":%d",
-                     esc_c, res->confidence, res->strategy ? res->strategy : "unknown",
-                     res->candidate_count);
+                     esc_c, cbm_call_confidence(target->properties_json, res->confidence),
+                     res->strategy ? res->strategy : "unknown", res->candidate_count);
     return finalize_and_emit(gbuf, source->id, target->id, "CALLS", props, n, call);
 }
 
