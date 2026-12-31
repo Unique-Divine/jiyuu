@@ -38,7 +38,7 @@ struct FunctionName {
     qualified: *const c_char,
     short: *const c_char,
     receiver: *const c_char,
-    extension: bool,
+    extension_of: *const c_char,
 }
 
 #[repr(C)]
@@ -370,10 +370,63 @@ unsafe extern "C" fn cbm_kotlin_resolve_function_name(
         if !imported.is_null() {
             // The file's own package comes before the library.
             let own = scope.sole_function(name, |row, qn| {
-                !row.extension && scope.shares_default_package(qn)
+                row.extension_of.is_null() && scope.shares_default_package(qn)
             });
             return if own.is_null() { imported } else { own };
         }
         scope.sole_function(name, |_, _| true)
     }
+}
+
+/// The project's own extension that `receiver.name()` means, when the library
+/// class `receiver` has a function with this name too. An explicit import and
+/// the file's own package come before the library's extensions.
+///
+/// # Safety
+///
+/// The caller lends a live context and C strings.
+pub(crate) unsafe fn own_extension(
+    ctx: *mut KotlinContext,
+    receiver: &CStr,
+    name: &CStr,
+) -> *const RegisteredFunc {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let scope = cbm_kotlin_name_context(ctx);
+        let extends = |row: &FunctionName| {
+            !row.extension_of.is_null()
+                && receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes())
+                    == receiver_leaf(receiver.to_bytes())
+        };
+        let find = |qn: *const c_char| {
+            let row = cbm_registry_lookup_func(scope.registry, qn);
+            (!row.is_null() && extends(&cbm_kotlin_function_name(row)))
+                .then_some(row)
+        };
+        if let Some(qn) = scope.imported_name(ctx, name, Kind::Function) {
+            return find(qn).unwrap_or(ptr::null());
+        }
+        let qn = if scope.has_package() {
+            scope.join(scope.package, name)
+        } else {
+            scope.sole_function(name, |row, qn| {
+                extends(row) && scope.shares_default_package(qn)
+            })
+        };
+        if qn.is_null() {
+            return ptr::null();
+        }
+        find(qn).unwrap_or(ptr::null())
+    }
+}
+
+/// `List` for `kotlin.collections.List<T>?`.
+fn receiver_leaf(text: &[u8]) -> &[u8] {
+    let end = text
+        .iter()
+        .position(|byte| matches!(byte, b'<' | b'?'))
+        .unwrap_or(text.len());
+    let text = text[..end].trim_ascii();
+    let start = text.iter().rposition(|&byte| byte == b'.');
+    &text[start.map_or(0, |dot| dot + 1)..]
 }

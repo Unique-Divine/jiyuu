@@ -17,6 +17,7 @@ use crate::kotlin_member_lookup::{
     cbm_kotlin_lookup_property_type, kt_join_dot,
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
+use crate::kotlin_names::own_extension;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
@@ -65,6 +66,11 @@ unsafe fn qualified(function: *const RegisteredFunc) -> Name {
     }
     // SAFETY: The resolver borrows this row from the native registry.
     unsafe { cbm_kotlin_registered_func_qn(function) }
+}
+
+fn is_library(qn: &CStr) -> bool {
+    let qn = qn.to_bytes();
+    qn.starts_with(b"kotlin.") || qn.starts_with(b"java.")
 }
 
 unsafe fn signature_return(function: *const RegisteredFunc) -> Type {
@@ -168,8 +174,19 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             receiver.as_raw(),
         ));
         if !owner.is_null() && !view.registry.is_null() {
-            let method = kotlin_lookup_method(ctx, owner, member);
-            let target = qualified(method);
+            let mut method = kotlin_lookup_method(ctx, owner, member);
+            let mut target = qualified(method);
+            if !target.is_null() && is_library(CStr::from_ptr(target)) {
+                let own = own_extension(
+                    ctx.cast(),
+                    CStr::from_ptr(owner),
+                    CStr::from_ptr(member),
+                );
+                if !own.is_null() {
+                    method = own;
+                    target = qualified(own);
+                }
+            }
             if !target.is_null() {
                 // Member QNs nest under the receiver; extension QNs do not.
                 let nested = CStr::from_ptr(target)

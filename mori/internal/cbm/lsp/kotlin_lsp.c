@@ -564,7 +564,7 @@ typedef struct {
     const char *qualified;
     const char *short_name;
     const char *receiver;
-    bool extension;
+    const char *extension_of;
 } CBMKotlinFunctionName;
 
 typedef struct {
@@ -595,7 +595,7 @@ CBMKotlinRegistryFunctions cbm_kotlin_registry_functions(const CBMTypeRegistry *
 
 CBMKotlinFunctionName cbm_kotlin_function_name(const CBMRegisteredFunc *row) {
     return (CBMKotlinFunctionName){row->qualified_name, row->short_name, row->receiver_type,
-                                   (row->flags & CBM_FUNC_FLAG_KOTLIN_EXTENSION) != 0};
+                                   row->extension_of};
 }
 
 CBMKotlinFunctionName cbm_kotlin_registry_function(const CBMTypeRegistry *reg, int row) {
@@ -1255,6 +1255,7 @@ typedef struct {
     const char *name;
     const char *label;
     const char *receiver;
+    const char *extension_of;
     const char *namespace_qn;
     const char *module;
     const char *returns;
@@ -1270,7 +1271,8 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
     const CBMLSPDef *d = &defs[index];
     return (KotlinCrossDefinition){
         .qualified = d->qualified_name, .name = d->short_name, .label = d->label,
-        .receiver = d->receiver_type, .namespace_qn = d->namespace_name, .module = d->def_module_qn,
+        .receiver = d->receiver_type, .extension_of = d->extension_of,
+        .namespace_qn = d->namespace_name, .module = d->def_module_qn,
         .returns = d->return_types, .bases = d->embedded_types, .params = d->signature_param_types,
         .param_count = d->signature_param_count, .interface = d->is_interface,
     };
@@ -1279,7 +1281,8 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
                                bool interface, const char **bases, const CBMHashTable *field_map);
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               const char *receiver, bool extension, const CBMType *signature);
+                               const char *receiver, const char *extension_of,
+                               const CBMType *signature);
 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
                                bool interface, const char **bases, const CBMHashTable *field_map) {
@@ -1296,10 +1299,11 @@ void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const cha
 }
 
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               const char *receiver, bool extension, const CBMType *signature) {
+                               const char *receiver, const char *extension_of,
+                               const CBMType *signature) {
     CBMRegisteredFunc func = {.qualified_name = qualified, .short_name = name,
                               .receiver_type = receiver, .signature = signature, .min_params = -1,
-                              .flags = extension ? CBM_FUNC_FLAG_KOTLIN_EXTENSION : 0};
+                              .extension_of = extension_of};
     cbm_registry_add_func(reg, func);
 }
 

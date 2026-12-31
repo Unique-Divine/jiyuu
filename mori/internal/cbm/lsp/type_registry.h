@@ -24,7 +24,6 @@ typedef enum {
      * Ordinary call resolution keeps its historical language-specific choice,
      * but a function value cannot name one materialized definition exactly. */
     CBM_FUNC_FLAG_AMBIGUOUS_BINDING = 1 << 10,
-    CBM_FUNC_FLAG_KOTLIN_EXTENSION = 1 << 11, // `fun T.f()`: needs a receiver, is no member
 } CBMFuncFlags;
 
 // Registered function/method with full type signature.
@@ -45,6 +44,8 @@ typedef struct {
     /* Callable identity (#2061): this overload's signature suffix; its graph
      * QN is qualified_name + sig. NULL = none (always, until enabled). */
     const char *sig;
+    /* Kotlin only: the receiver type as written in `fun T.f()`. NULL = no extension. */
+    const char *extension_of;
 } CBMRegisteredFunc;
 
 // Registered type with fields and method names.

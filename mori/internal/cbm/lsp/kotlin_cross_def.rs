@@ -24,6 +24,7 @@ pub(crate) struct Definition {
     pub(crate) name: Name,
     pub(crate) label: Name,
     receiver: Name,
+    extension_of: Name,
     namespace: Name,
     module: Name,
     returns: Name,
@@ -52,7 +53,7 @@ unsafe extern "C" {
         name: Name,
         qualified: Name,
         receiver: Name,
-        extension: bool,
+        extension_of: Name,
         signature: Type,
     );
 }
@@ -169,14 +170,12 @@ unsafe fn register_cross_def(
             }
             b"Method" | b"Function" | b"Constructor" => {
                 let ty = signature(arena, def);
-                // The extractor calls `fun T.f()` a method without a class.
-                let extension = label == b"Method" && def.receiver.is_null();
                 cbm_kotlin_add_cross_func(
                     reg,
                     def.name,
                     def.qualified,
                     def.receiver,
-                    extension,
+                    def.extension_of,
                     ty,
                 );
             }

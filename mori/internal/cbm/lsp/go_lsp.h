@@ -56,6 +56,8 @@ typedef struct {
      * by the registrar against def_module_qn like return_types. NULL = not an
      * identity alias. */
     const char *alias_target;
+    /* Kotlin only: the receiver type as written in `fun T.f()`. */
+    const char *extension_of;
 } CBMLSPDef;
 
 // Parse source, build registry from defs + stdlib, run LSP.
