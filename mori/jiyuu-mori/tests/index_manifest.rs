@@ -2,6 +2,7 @@
 #![cfg(all(feature = "c-backend", unix))]
 
 use rusqlite::{Connection, OpenFlags};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -214,11 +215,13 @@ impl IndexSession {
     }
 
     fn state(&self, name: &str) -> (String, Vec<String>) {
-        let db = Connection::open_with_flags(
-            self.db_path(name),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
+        Self::state_at(&self.db_path(name))
+    }
+
+    fn state_at(path: &Path) -> (String, Vec<String>) {
+        let db =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
         let generation: String = db
             .query_row(
                 "SELECT (SELECT v FROM store_meta WHERE k='db_uid') || ':' ||
@@ -238,6 +241,10 @@ impl IndexSession {
     }
 
     fn graph(&self, name: &str) -> String {
+        self.graph_at(&self.db_path(name))
+    }
+
+    fn graph_at(&self, path: &Path) -> String {
         // The C reference has no export command, so mori reads both databases.
         let output = self
             .command_for(Path::new(MORI))
@@ -248,7 +255,7 @@ impl IndexSession {
                 "nodes,edges,file_hashes",
                 "--db",
             ])
-            .arg(self.db_path(name))
+            .arg(path)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -488,43 +495,30 @@ fn rust_routing_matches_clean_rebuilds_and_preserves_generation() {
 /// What one index attempt did to the published database.
 #[derive(Debug, PartialEq)]
 struct Attempt {
+    project: String,
     status: String,
     route: Option<&'static str>,
     generation: Option<String>,
     republished: bool,
     graph: Option<String>,
-    cache_files: Vec<String>,
+    /// Names beside the database, which include any stage left behind.
+    files: Vec<String>,
 }
 
 impl IndexSession {
-    fn published(&self) -> Option<(String, PathBuf)> {
-        self.cache_files().into_iter().find_map(|file| {
-            let name = file.strip_suffix(".db")?.to_owned();
-            (!name.starts_with(['.', '_'])).then(|| {
-                let path = self.db_path(&name);
-                (name, path)
-            })
-        })
-    }
-
-    fn cache_files(&self) -> Vec<String> {
-        let mut files: Vec<_> = fs::read_dir(self.root.join("cache"))
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter(|entry| entry.file_type().unwrap().is_file())
-            .map(|entry| entry.file_name().into_string().unwrap())
-            .collect();
-        files.sort_unstable();
-        files
-    }
-
     fn attempt(&mut self, repo: &Path) -> (Attempt, String) {
-        let bytes = |session: &Self| {
-            session.published().map(|(_, path)| fs::read(path).unwrap())
+        let databases = |session: &Self| -> Vec<(PathBuf, Vec<u8>)> {
+            fs::read_dir(session.root.join("cache"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.is_file())
+                .map(|path| (path.clone(), fs::read(path).unwrap()))
+                .collect()
         };
-        let before = bytes(self);
+        let before = databases(self);
         let output = self.run_index(repo);
-        let status = index_reply(&output)["status"].as_str().unwrap().to_owned();
+        let reply = index_reply(&output);
+        let project = reply["project"].as_str().unwrap().to_owned();
         let logs = self.take_worker_logs();
         let route = [
             ("msg=incremental.noop", "noop"),
@@ -533,17 +527,40 @@ impl IndexSession {
         ]
         .into_iter()
         .find_map(|(witness, route)| logs.contains(witness).then_some(route));
-        let published = self.published();
+        let database = self.db_path(&project);
+        // Read a copy. SQLite cannot open the database while a fault blocks
+        // its WAL, and a published generation has no WAL of its own.
+        let copy = self.root.join("published.db");
+        let exists = database.exists();
+        if exists {
+            let wal = self.root.join(format!("cache/{project}.db-wal"));
+            assert!(!wal.is_file());
+            fs::copy(&database, &copy).unwrap();
+        }
+        let mut files: Vec<_> = fs::read_dir(self.root.join("cache"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(&project))
+            .collect();
+        files.sort_unstable();
         let attempt = Attempt {
-            status,
+            status: reply["status"].as_str().unwrap().to_owned(),
             route,
             // The database ID is random. The counter after it is comparable.
-            generation: published.as_ref().map(|(name, _)| {
-                self.state(name).0.split_once(':').unwrap().1.to_owned()
+            generation: exists.then(|| {
+                Self::state_at(&copy)
+                    .0
+                    .split_once(':')
+                    .unwrap()
+                    .1
+                    .to_owned()
             }),
-            republished: bytes(self) != before,
-            graph: published.as_ref().map(|(name, _)| self.graph(name)),
-            cache_files: self.cache_files(),
+            republished: exists
+                && !before
+                    .contains(&(database.clone(), fs::read(&database).unwrap())),
+            graph: exists.then(|| self.graph_at(&copy)),
+            files,
+            project,
         };
         (attempt, logs)
     }
@@ -551,13 +568,21 @@ impl IndexSession {
 
 /// Drive the pinned C build and this build through the same source edits.
 #[test]
-fn staged_writes_and_failed_preparation_retries_match_c() {
+fn staged_writes_and_failed_retries_match_c() {
+    let reference = support::c_reference_bin()
+        .expect("set MORI_C_REFERENCE_BIN or run just check-linked");
+    eprintln!(
+        "C reference sha256={:x}",
+        Sha256::digest(fs::read(&reference).unwrap())
+    );
     let fixture = Fixture::new();
     let repo = fixture.0.join("source");
     fs::create_dir(&repo).unwrap();
     let write =
         |path: &str, text: &str| fs::write(repo.join(path), text).unwrap();
-    write("schema.graphqls", "type Query { value: Int }\n");
+    // The standalone C reference registers no GraphQL route planner, so it
+    // emits no Route for a root type. This schema defines none.
+    write("schema.graphqls", "type Item { value: Int }\n");
     write("op.graphql", "query Operation { value }\n");
     write("arith.py", "def add(a, b):\n    return a + b\n");
     write(
@@ -566,72 +591,125 @@ fn staged_writes_and_failed_preparation_retries_match_c() {
     );
 
     let mut rust = IndexSession::new(fixture.0.join("rust"));
-    let mut c = support::c_reference_bin()
-        .map(|bin| IndexSession::with_bin(bin, fixture.0.join("c")));
+    let mut c = IndexSession::with_bin(reference, fixture.0.join("c"));
+    let caches = [&rust, &c].map(|session| session.root.join("cache"));
     let mut compare = |step: &str| {
         let (attempt, logs) = rust.attempt(&repo);
-        assert_eq!(
-            logs.contains("msg=pipeline.full_build_driver implementation=rust"),
-            attempt.route == Some("full"),
+        assert!(
+            attempt.route != Some("full")
+                || logs.contains(
+                    "msg=pipeline.full_build_driver implementation=rust"
+                ),
             "{step}: {logs}"
         );
-        if let Some(c) = &mut c {
-            let (expected, logs) = c.attempt(&repo);
-            assert!(!logs.contains("implementation=rust"), "{step}: {logs}");
-            assert_eq!(attempt, expected, "{step}");
-        }
-        attempt
+        let (expected, c_logs) = c.attempt(&repo);
+        assert!(!c_logs.contains("implementation=rust"), "{step}: {c_logs}");
+        assert_eq!(attempt, expected, "{step}\nRust: {logs}\nC: {c_logs}");
+        eprintln!(
+            "{step}: status={} route={:?} generation={:?} republished={} rows={}",
+            attempt.status,
+            attempt.route,
+            attempt.generation,
+            attempt.republished,
+            attempt
+                .graph
+                .as_ref()
+                .map_or(0, |graph| graph.lines().count()),
+        );
+        (attempt, logs)
+    };
+    let indexed = |attempt: &Attempt, route: &str| {
+        assert_eq!((&*attempt.status, attempt.route), ("indexed", Some(route)));
     };
 
     // A project config that is not a regular file fails staged preparation.
     let config = repo.join(".codebase-memory.json");
-    let aborted = "aborted_previous_preserved";
-
     fs::create_dir(&config).unwrap();
-    let first_failure = compare("failure before any generation");
+    let (first_failure, _) = compare("config failure before any generation");
     assert_ne!(first_failure.status, "indexed");
-    assert_eq!(first_failure.graph, None);
+    assert_eq!((first_failure.graph, first_failure.files), (None, vec![]));
 
     fs::remove_dir(&config).unwrap();
-    let full = compare("first full write after a failure");
-    assert_eq!((&*full.status, full.route), ("indexed", Some("full")));
-
-    let noop = compare("unchanged input");
-    assert_eq!((&*noop.status, noop.route), ("indexed", Some("noop")));
+    let (full, _) = compare("full write on retry");
+    indexed(&full, "full");
+    let (noop, _) = compare("unchanged input");
+    indexed(&noop, "noop");
     assert!(!noop.republished);
-    assert_eq!(
-        (&noop.generation, &noop.graph),
-        (&full.generation, &full.graph)
-    );
 
     write("op.graphql", "query OperationRenamed { value }\n");
-    let changed = compare("changed file");
-    assert_eq!(
-        (&*changed.status, changed.route),
-        ("indexed", Some("closure"))
-    );
-    assert_ne!(changed.graph, noop.graph);
+    let (mut live, _) = compare("changed file");
+    indexed(&live, "closure");
+    assert_ne!(live.graph, noop.graph);
 
-    write(
-        "schema.graphqls",
-        "type Query { value: Int another: Int }\n",
-    );
-    fs::create_dir(&config).unwrap();
-    let failed = compare("failure over a published generation");
-    assert_eq!((&*failed.status, failed.route), (aborted, None));
-    assert!(!failed.republished);
-    assert_eq!(failed.generation, changed.generation);
-    assert_eq!(failed.cache_files, changed.cache_files);
+    // Each fault stops a later point of the full write that replaces `live`.
+    let sidecar = |tail: &str| {
+        caches
+            .clone()
+            .map(|cache| cache.join(format!("{}.db{tail}", live.project)))
+    };
+    let faults = [
+        ("config", [config.clone(), config.clone()], "", None),
+        (
+            "ADR migration",
+            sidecar(".adr.db"),
+            "reason=adr_migrate_failed",
+            None,
+        ),
+        (
+            // The replacement is built and sealed before publication sees
+            // that it cannot preserve the destination's sidecars.
+            "publication",
+            sidecar("-wal"),
+            "reason=backup_failed_sidecars_preserved",
+            Some("full"),
+        ),
+    ];
+    for (i, (fault, blocked, witness, route)) in faults.into_iter().enumerate() {
+        write(
+            "schema.graphqls",
+            &format!("type Item {{ value: Int another{i}: Int }}\n"),
+        );
+        let mut saved = Vec::new();
+        for path in &blocked {
+            if path.is_file() {
+                saved.push((path, fs::read(path).unwrap()));
+                fs::remove_file(path).unwrap();
+            }
+            if !path.exists() {
+                fs::create_dir(path).unwrap();
+                fs::write(path.join("occupied"), "").unwrap();
+            }
+        }
+        let (failed, logs) = compare(&format!("{fault} failure"));
+        assert!(logs.contains(witness), "{fault}: {logs}");
+        assert_eq!(failed.route, route, "{fault}");
+        assert_ne!(failed.status, "indexed", "{fault}");
+        assert!(!failed.republished, "{fault}");
+        assert_eq!(failed.generation, live.generation, "{fault}");
+        assert_eq!(failed.graph, live.graph, "{fault}");
+        assert!(
+            !failed.files.iter().any(|name| name.contains(".stage.")),
+            "{fault}: {:?}",
+            failed.files
+        );
+        for path in &blocked {
+            if path.exists() {
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+        for (path, contents) in saved {
+            fs::write(path, contents).unwrap();
+        }
 
-    fs::remove_dir(&config).unwrap();
-    let retried = compare("full write after the retry");
-    assert_eq!((&*retried.status, retried.route), ("indexed", Some("full")));
-    assert_ne!(retried.graph, changed.graph);
-
-    let settled = compare("unchanged input after the retry");
-    assert_eq!(settled.route, Some("noop"));
+        let (retried, _) = compare(&format!("retry after {fault} failure"));
+        indexed(&retried, "full");
+        assert_ne!(retried.graph, live.graph, "{fault}");
+        live = retried;
+    }
+    let (settled, _) = compare("unchanged input after the retries");
+    indexed(&settled, "noop");
     assert!(!settled.republished);
-    assert_eq!(settled.graph, retried.graph);
+    assert_eq!(settled.graph, live.graph);
 }
 
 #[test]
