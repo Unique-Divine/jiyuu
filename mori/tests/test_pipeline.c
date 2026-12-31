@@ -33214,10 +33214,10 @@ TEST(pipeline_kotlin_star_imports) {
     const char *contents[FILES + PADDING] = {
         "package app.shapes\nclass Box { fun open(): Int = 1 }\n",
         "package app.shapes\nclass Crate { fun open(): Int = 2\n fun hit(): Int = 2 }\n",
-        "package app.tools\nclass Hammer { fun hit(): Int = 1 }\n"
+        "package app.tools\nclass Hammer { fun hit(): Int = 1\n fun onlyOne(): Int = 1 }\n"
         "class Box { fun open(): Int = 3 }\n",
         "package app.use\nimport kotlin.math.*\nimport app.shapes.*\n"
-        "fun stars(b: Box) { b.open() }\n",
+        "fun stars(b: Box) { b.open() }\nfun guess(x: Lost) { x.onlyOne() }\n",
         "package app.use\nimport app.shapes.*\nimport app.tools.*\nimport app.tools.Box\n"
         "fun named(b: Box, h: Hammer) {\n    b.open()\n    h.hit()\n}\n"};
     char names[PADDING][32];
@@ -33241,6 +33241,9 @@ TEST(pipeline_kotlin_star_imports) {
         ASSERT_EQ(1, count_calls_with(s, project, ".stars", "Shapes.Box.open", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Box.open", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".named", "Tools.Hammer.hit", typed));
+        /* The star imports do not lower the confidence of a guess by name. */
+        ASSERT_EQ(1, count_calls_with(s, project, ".guess", "Tools.Hammer.onlyOne",
+                                      "\"confidence\":0.75"));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
