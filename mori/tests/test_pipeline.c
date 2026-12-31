@@ -34085,7 +34085,7 @@ TEST(pipeline_kotlin_function_imports) {
  * the resolver gives no answer. An extension counts only with a receiver around the call. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_several_functions_fit) {
-    enum { FILES = 30, PADDING = 60 };
+    enum { FILES = 32, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
         "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
@@ -34094,7 +34094,7 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt",
         "app/one/Types.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt",
         "app/one/Own.kt",     "app/use/OneByName.kt",  "app/tp/Slots.kt",     "app/use/Slots.kt",
-        "app/tq/Query.kt",    "app/use/Closer.kt"};
+        "app/tq/Query.kt",    "app/use/Closer.kt",     "app/tq/Sock.kt",      "app/tq/SockJvm.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
         "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
@@ -34168,7 +34168,11 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "package app.use\nimport app.tp.*\nimport app.tq.*\n"
         "class Mine : Query() {\n    fun closer() { append(1) }\n"
         "    fun closerInLambda() { unknown { append(1) } }\n}\n"
-        "fun <K> undecided(k: K) { Later(k) }\n"};
+        "fun <K> undecided(k: K) { Later(k) }\nfun platform() { Sock(\"host\", 1) }\n",
+        "package app.tq\nexpect class Sock(host: String, port: Int)\n",
+        "package app.tq\nclass Raw\n"
+        "actual class Sock internal constructor(val raw: Raw) {\n"
+        "    actual constructor(host: String, port: Int) : this(Raw())\n}\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -34208,7 +34212,8 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".shortClass", ".Slots.setLength", 0},
                  {".closer", ".Query.append", 1},
                  {".closer", ".Slots.append", 0},
-                 {".closerInLambda", ".Query.append", 0}};
+                 {".closerInLambda", ".Query.append", 0},
+                 {".platform", ".SockJvm.Sock.Sock", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -34414,6 +34419,17 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
         "    val source = Buffer().write(b)\n"
         "    return p.push(source)\n"
         "}\n"
+        "open class In\n"
+        "open class Out\n"
+        "class Coder {\n"
+        "    fun code(i: In, n: Any): Raw = Raw()\n"
+        "    fun code(o: Out, n: Any): Buffer = Buffer()\n"
+        "    fun code(i: Raw, n: Any): Raw = Raw()\n"
+        "}\n"
+        "fun overloadOpen(c: Coder, p: Pipe, o: Out): Any {\n"
+        "    val source = c.code(o, outside)\n"
+        "    return source.write(Bytes())\n"
+        "}\n"
         "fun overloadUnknown(p: Pipe): Any {\n"
         "    val source = Buffer().write(outside.bytes())\n"
         "    return p.push(source)\n"
@@ -34421,17 +34437,28 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
     static const struct {
         const char *caller, *callee;
         int edges;
-    } calls[] = {{".Json.three", ".Json.decode", 0},   {".Json.bare", ".Json.decode", 0},
-                 {".near", ".Store.put", 0},           {".many", ".Json.decode", 0},
-                 {".made", ".Json.decode", 0},         {".far", ".Store.put", 0},
-                 {".Json.right", ".Json.decode", 1},   {".nearRight", ".Store.put", 1},
-                 {".one", ".Json.decode", 1},          {".madeOne", ".Json.decode", 1},
-                 {".farRight", ".Store.put", 1},       {".sameFile", ".Own.own", 0},
-                 {".sameFileRight", ".Own.own", 1},    {".tooMany", ".Own.own", 0},
-                 {".tooFew", ".Own.own", 0},           {".inApply", ".Own.own", 0},
-                 {".withDefault", ".Own.own", 1},      {".variable", ".Own.all", 1},
-                 {".trailing", ".Own.block", 1},       {".overload", ".Pipe.push", 1},
-                 {".overloadUnknown", ".Pipe.push", 1}};
+    } calls[] = {{".Json.three", ".Json.decode", 0},
+                 {".Json.bare", ".Json.decode", 0},
+                 {".near", ".Store.put", 0},
+                 {".many", ".Json.decode", 0},
+                 {".made", ".Json.decode", 0},
+                 {".far", ".Store.put", 0},
+                 {".Json.right", ".Json.decode", 1},
+                 {".nearRight", ".Store.put", 1},
+                 {".one", ".Json.decode", 1},
+                 {".madeOne", ".Json.decode", 1},
+                 {".farRight", ".Store.put", 1},
+                 {".sameFile", ".Own.own", 0},
+                 {".sameFileRight", ".Own.own", 1},
+                 {".tooMany", ".Own.own", 0},
+                 {".tooFew", ".Own.own", 0},
+                 {".inApply", ".Own.own", 0},
+                 {".withDefault", ".Own.own", 1},
+                 {".variable", ".Own.all", 1},
+                 {".trailing", ".Own.block", 1},
+                 {".overload", ".Pipe.push", 1},
+                 {".overloadUnknown", ".Pipe.push", 1},
+                 {".overloadOpen", ".Buffer.write", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

@@ -192,6 +192,7 @@ enum Known<'a> {
     Class(&'a [u8]),
 }
 
+#[derive(Clone)]
 struct Argument<'a> {
     name: Option<Vec<u8>>,
     /// `*list` passes the items of an array, which only a `vararg` takes.
@@ -665,9 +666,13 @@ pub(crate) unsafe fn constructor_target(
         let (Some(primary), Some(secondary)) = (primary, secondary) else {
             return certain(method);
         };
-        // Both fit, as far as the known types say. An equal score decides nothing either:
-        // the type `() -> T` is as unknown as `T`.
-        let open = primary.0 >= Fit::Types && primary == secondary
+        // Both fit, as far as the known types say. An equal score of a type parameter
+        // decides nothing either: the type `() -> T` is as unknown as `T`. Without one,
+        // it is the same constructor of an `expect` and an `actual` class.
+        let generic = arguments
+            .iter()
+            .any(|argument| argument.ty == Known::TypeParameter);
+        let open = generic && primary.0 >= Fit::Types && primary == secondary
             || primary.0 == Fit::Types && secondary.0 == Fit::Types;
         let takes_secondary =
             secondary > primary || (open && secondary == primary);
@@ -682,6 +687,8 @@ pub(crate) unsafe fn constructor_target(
 pub(crate) struct KnownArguments {
     registry: *const TypeRegistry,
     arguments: Vec<Argument<'static>>,
+    /// The same with every type that is known, also of a class that others extend.
+    declared: Vec<Argument<'static>>,
 }
 
 impl KnownArguments {
@@ -713,6 +720,7 @@ impl KnownArguments {
                     || is_certain_it(ctx, value)
             });
             cbm_kotlin_redirect_calls(ctx, calls);
+            let declared = arguments.clone();
             for argument in &mut arguments {
                 // A value of a class that others extend can be of any of them.
                 if matches!(argument.ty, Known::Class(name) if !is_final(name)) {
@@ -722,8 +730,25 @@ impl KnownArguments {
             Self {
                 registry: cbm_kotlin_constructor_view(ctx).registry,
                 arguments,
+                declared,
             }
         }
+    }
+
+    /// How many arguments have exactly the type that the function declares for them, or
+    /// `None` if it cannot take them.
+    ///
+    /// # Safety
+    ///
+    /// The registry owns the row.
+    pub(crate) unsafe fn exact(
+        &self,
+        function: *const RegisteredFunc,
+    ) -> Option<i32> {
+        // SAFETY: The caller lends the row.
+        let score =
+            unsafe { fit(function, &self.declared, &|ty| self.class(ty)) };
+        (score.0 >= Fit::Types).then_some(score.1)
     }
 
     /// The class of a parameter, if it names one for certain. The text `Text` can be an

@@ -1269,6 +1269,11 @@ pub(crate) unsafe fn call_return(
         }
         let types = KnownArguments::new(ctx, call);
         overloads.rows.retain(|&row| types.fit(row));
+        if !agree(&overloads.rows) {
+            // Kotlin prefers the overload that declares the very type of an argument.
+            let best = overloads.rows.iter().map(|&row| types.exact(row)).max();
+            overloads.rows.retain(|&row| Some(types.exact(row)) == best);
+        }
         match overloads.rows[..] {
             [first, ..] if agree(&overloads.rows) => {
                 cbm_kotlin_bare_signature_return(first)
