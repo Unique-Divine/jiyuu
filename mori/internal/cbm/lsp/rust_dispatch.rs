@@ -6,11 +6,14 @@ use std::ptr::null;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, RegisteredType, TypeRegistry,
+    Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_sprintf,
     cbm_registry_lookup_type,
 };
+use crate::rust_imports::cbm_rust_resolve_use;
 use crate::rust_local_defs::{ABSTRACT, TRAIT_IMPL};
+use crate::rust_path::cbm_rust_path_normalize;
 use crate::rust_statement::{NAMED, TEMPLATE, cbm_rust_type_view};
+use crate::ts_member_lookup::cbm_registry_lookup_method_aliased;
 use crate::ts_relater::terminated;
 
 const MAX_LOOKUP_DEPTH: c_int = 16;
@@ -659,6 +662,43 @@ pub(super) unsafe extern "C" fn cbm_rust_lookup_method(
             registry,
         }
         .member(receiver, name, 0)
+    }
+}
+
+/// A method from this file's `impl` for a type that it imports. The graph
+/// files it under this module, `shop.pass.Node.key`, not under the type.
+///
+/// # Safety
+/// The context, arena, registry, and any non-null strings are live.
+pub(super) unsafe fn cbm_rust_local_impl_method(
+    ctx: *mut c_void,
+    arena: *mut Arena,
+    registry: *const TypeRegistry,
+    module: *const c_char,
+    receiver: *const c_char,
+    name: *const c_char,
+) -> *const RegisteredFunc {
+    if module.is_null() || receiver.is_null() || name.is_null() {
+        return null();
+    }
+    // SAFETY: The caller lends a live context, registry and query strings.
+    unsafe {
+        let path = CStr::from_ptr(receiver).to_bytes();
+        let Some(dot) = path.iter().rposition(|&byte| byte == b'.') else {
+            return null();
+        };
+        let short = receiver.add(dot + 1);
+        // Without this import, the file means another type by the short name.
+        let import = cbm_rust_resolve_use(ctx, short);
+        if import.is_null()
+            || CStr::from_ptr(cbm_rust_path_normalize(arena.cast(), import))
+                != CStr::from_ptr(receiver)
+        {
+            return null();
+        }
+        let local =
+            cbm_arena_sprintf(arena, ffi_output::c_str(c"%s.%s"), module, short);
+        cbm_registry_lookup_method_aliased(registry, local, name)
     }
 }
 

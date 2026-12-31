@@ -71,6 +71,7 @@ typedef struct {
     const char ***glob_modules;
     int *glob_count;
     const void **scope;
+    const char *module;
 } RustImportTable;
 
 RustImportTable cbm_rust_import_table(RustLSPContext *ctx) {
@@ -82,6 +83,7 @@ RustImportTable cbm_rust_import_table(RustLSPContext *ctx) {
         .glob_modules = &ctx->glob_module_qns,
         .glob_count = &ctx->glob_count,
         .scope = &ctx->use_scope,
+        .module = ctx->module_qn,
     };
 }
 

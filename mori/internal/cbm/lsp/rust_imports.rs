@@ -6,7 +6,11 @@ use std::{ptr, slice};
 
 use crate::ffi_output;
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
+use crate::native_type_registry::{
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
+    cbm_registry_lookup_func, cbm_registry_lookup_type,
+};
+use crate::rust_expr_calls::cbm_rust_expr_function;
 use crate::rust_path::{cbm_rust_path_normalize, leaf};
 
 type Names = *mut *const c_char;
@@ -20,6 +24,7 @@ struct ImportTable {
     glob_modules: *mut Names,
     glob_count: *mut c_int,
     scope: *mut *const c_void,
+    module: *const c_char,
 }
 
 unsafe extern "C" {
@@ -124,9 +129,10 @@ pub(super) unsafe extern "C" fn rust_lsp_add_use(
 /// Add the pipeline's imports. It lists them without their modules, so a name
 /// that the file already imports somewhere stays in the module it is in.
 ///
-/// With `resolved`, the paths are graph names, which are better than the
-/// text of a `use`. They replace it for a name that is imported once. For a
-/// name imported in several places, the list does not say which one it means.
+/// With a `registry`, the paths are graph names. One replaces the text of a
+/// `use` for a name that is imported once, unless the text already names a
+/// definition. For a name imported in several places, the list does not say
+/// which one it means. No `use` can import a method, so such a path is wrong.
 ///
 /// # Safety
 /// The context is live and extends its table exclusively. Every name is
@@ -134,7 +140,7 @@ pub(super) unsafe extern "C" fn rust_lsp_add_use(
 pub(super) unsafe fn add_pipeline_imports<'a>(
     ctx: *mut c_void,
     imports: impl Iterator<Item = (&'a CStr, &'a CStr)>,
-    resolved: bool,
+    registry: Option<*const TypeRegistry>,
 ) {
     // SAFETY: The context lends its initialized import table fields.
     let table = unsafe { cbm_rust_import_table(ctx) };
@@ -151,20 +157,36 @@ pub(super) unsafe fn add_pipeline_imports<'a>(
     }
     for (local, path) in imports {
         let (name, path) = (ffi_output::c_str(local), ffi_output::c_str(path));
-        // SAFETY: The context and its arena are live and copy both names.
+        // SAFETY: The context and its arena are live and copy both names. The
+        // registry outlives the run.
         unsafe {
+            let function = registry.map_or(ptr::null(), |registry| {
+                cbm_registry_lookup_func(registry, path)
+            });
+            if !function.is_null()
+                && !cbm_rust_expr_function(function).receiver.is_null()
+            {
+                continue;
+            }
             match bound.get_mut(local) {
                 None => rust_lsp_add_use(ctx, name, path),
-                Some(only) if resolved => {
+                Some(only) => {
                     // The first path for a name wins.
-                    if let Some(row) = only.take() {
-                        ffi_output::write(
-                            (*table.module_paths).add(row),
-                            cbm_arena_strdup(table.arena, path),
-                        );
+                    if let Some(registry) = registry
+                        && let Some(row) = only.take()
+                    {
+                        let slot = (*table.module_paths).add(row);
+                        if cbm_registry_lookup_type(registry, *slot).is_null()
+                            && cbm_registry_lookup_func(registry, *slot)
+                                .is_null()
+                        {
+                            ffi_output::write(
+                                slot,
+                                cbm_arena_strdup(table.arena, path),
+                            );
+                        }
                     }
                 }
-                Some(_) => {}
             }
         }
     }
@@ -217,10 +239,41 @@ fn split_alias(text: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
+/// The file's module and how many inline modules a `use` is inside.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    module: &'a [u8],
+    depth: usize,
+}
+
+impl Place<'_> {
+    /// `super::Cart` in an inline module is `Cart` of this file. The graph
+    /// names every definition of a file after the file's module.
+    fn own_name(self, target: &[u8]) -> Option<Vec<u8>> {
+        let mut rest = target;
+        for _ in 0..self.depth {
+            let Some(next) = rest.strip_prefix(b"super::") else {
+                break;
+            };
+            rest = next.trim_ascii_start();
+        }
+        let own = rest.len() < target.len()
+            && !rest.starts_with(b"super::")
+            && !self.module.is_empty();
+        own.then(|| [self.module, b".", rest].concat())
+    }
+}
+
 /// # Safety
 /// The caller lends a live context and arena. The names contain no NUL.
-unsafe fn add_use(ctx: *mut c_void, alias: &[u8], target: &[u8]) {
+unsafe fn add_use(
+    ctx: *mut c_void,
+    place: Place<'_>,
+    alias: &[u8],
+    target: &[u8],
+) {
     let alias = CString::new(alias).expect("alias comes from C string text");
+    let target = place.own_name(target).unwrap_or_else(|| target.to_vec());
     let target = CString::new(target).expect("target comes from C string text");
     // SAFETY: The context copies both names before the C strings are dropped.
     unsafe {
@@ -237,6 +290,7 @@ unsafe fn add_use(ctx: *mut c_void, alias: &[u8], target: &[u8]) {
 unsafe fn collect_declaration(
     ctx: *mut c_void,
     arena: *mut c_void,
+    place: Place<'_>,
     text: &[u8],
 ) {
     // The names become C strings, so stop at the first NUL byte.
@@ -272,21 +326,21 @@ unsafe fn collect_declaration(
             // SAFETY: The names borrow NUL-free declaration text.
             unsafe {
                 if path == b"self" {
-                    add_use(ctx, alias, prefix);
+                    add_use(ctx, place, alias, prefix);
                 } else {
                     let mut target =
                         Vec::with_capacity(prefix.len() + 2 + path.len());
                     target.extend_from_slice(prefix);
                     target.extend_from_slice(b"::");
                     target.extend_from_slice(path);
-                    add_use(ctx, alias, &target);
+                    add_use(ctx, place, alias, &target);
                 }
             }
         }
     } else {
         let (path, alias) = split_alias(text);
         // SAFETY: The names borrow NUL-free declaration text.
-        unsafe { add_use(ctx, alias, path) };
+        unsafe { add_use(ctx, place, alias, path) };
     }
 }
 
@@ -315,9 +369,16 @@ pub(super) unsafe extern "C" fn cbm_rust_collect_uses(
         )
     };
     // SAFETY: The live context owns its current scope.
-    let current = unsafe { cbm_rust_import_table(ctx) }.scope;
-    let mut pending = vec![(root, ptr::null())];
-    while let Some((node, scope)) = pending.pop() {
+    let table = unsafe { cbm_rust_import_table(ctx) };
+    let current = table.scope;
+    let module = if table.module.is_null() {
+        b"".as_slice()
+    } else {
+        // SAFETY: The context lends its terminated module name.
+        unsafe { CStr::from_ptr(table.module) }.to_bytes()
+    };
+    let mut pending = vec![(root, ptr::null(), 0)];
+    while let Some((node, scope, depth)) = pending.pop() {
         match node.kind().to_bytes() {
             b"use_declaration" => {
                 // The argument leaves out `pub`, `use` and the semicolon.
@@ -328,17 +389,21 @@ pub(super) unsafe extern "C" fn cbm_rust_collect_uses(
                     // SAFETY: The context and its arena are live.
                     unsafe {
                         ffi_output::write(current, scope);
-                        collect_declaration(ctx, arena, text);
+                        let place = Place { module, depth };
+                        collect_declaration(ctx, arena, place, text);
                     }
                 }
             }
             // Push in source order so the stack visits siblings in reverse.
             b"mod_item" => {
                 let scope = node.as_raw().identity();
-                pending.extend(node.children().map(|child| (child, scope)));
+                pending.extend(
+                    node.children().map(|child| (child, scope, depth + 1)),
+                );
             }
             b"source_file" | b"declaration_list" => {
-                pending.extend(node.children().map(|child| (child, scope)));
+                pending
+                    .extend(node.children().map(|child| (child, scope, depth)));
             }
             _ => {}
         }
