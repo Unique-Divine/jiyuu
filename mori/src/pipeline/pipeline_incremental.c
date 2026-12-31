@@ -1630,6 +1630,7 @@ typedef struct {
     int count;
     int n_changed;
     int n_dependents;
+    bool git_only; /* no file changed, only the commit or the branch */
     int fatal_rc; /* configured probe failures cannot decline to a full retry */
     cbm_lsp_surface_row_t *stored_rows; /* whole previous generation */
     int stored_count;
@@ -3722,6 +3723,7 @@ typedef struct {
     char **paths; /* capacity stored_count + fresh_count */
     int stored_count, fresh_count;
     int changed_count, deleted_count;
+    bool git_only;
 } closure_manifest_delta_t;
 
 typedef bool (*closure_path_fn)(void *context, const char *path);
@@ -3869,6 +3871,7 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
     }
     run->n_changed = delta.changed_count;
     run->n_deleted = delta.deleted_count;
+    run->plan->git_only = delta.git_only;
     return NULL;
 }
 
@@ -5435,11 +5438,13 @@ typedef struct {
     bool (*rehydrate)(closure_run_t *);
     int (*rebuild)(closure_run_t *);
     bool (*patch)(closure_run_t *);
+    bool (*refresh_git)(closure_run_t *);
     int (*publish)(closure_run_t *);
     void (*finish)(closure_run_t *, int);
 } closure_execute_ops_t;
 
-extern int mori_closure_execute(closure_run_t *run, const closure_execute_ops_t *ops);
+extern int mori_closure_execute(closure_run_t *run, const closure_execute_ops_t *ops,
+                                bool git_only);
 
 typedef struct {
     void (*prepare)(closure_run_t *);
@@ -6552,12 +6557,17 @@ static bool closure_execute_patch(closure_run_t *run) {
         .complexity = closure_patch_complexity,
         .importance = closure_patch_importance,
     };
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (atomic_exchange(&g_incr_test_patch_pending, false)) {
-        run->test_patch = g_incr_test_patch;
-    }
-#endif
     return mori_closure_patch(run, &ops);
+}
+
+/* No file changed, so the clone keeps its graph and every stored row. */
+static bool closure_execute_refresh_git(closure_run_t *run) {
+    run->doc_rows = run->plan->doc_rows;
+    run->doc_row_count = run->plan->doc_row_count;
+    run->plan->doc_rows = NULL;
+    run->plan->doc_row_count = 0;
+    run->doc_candidates_merged = true;
+    return closure_patch_git(run) == 0;
 }
 
 extern void mori_closure_coverage_build(const cbm_closure_coverage_input_t *input,
@@ -6777,10 +6787,16 @@ static int run_closure_delta(cbm_pipeline_t *p, const char *db_path, const char 
         .rehydrate = closure_execute_rehydrate,
         .rebuild = closure_execute_rebuild,
         .patch = closure_execute_patch,
+        .refresh_git = closure_execute_refresh_git,
         .publish = closure_execute_publish,
         .finish = closure_execute_finish,
     };
-    return mori_closure_execute(&run, &ops);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_exchange(&g_incr_test_patch_pending, false)) {
+        run.test_patch = g_incr_test_patch;
+    }
+#endif
+    return mori_closure_execute(&run, &ops, plan->git_only && ci == 0 && deleted_count == 0);
 }
 
 /* ── Incremental pipeline entry point ────────────────────────────── */
