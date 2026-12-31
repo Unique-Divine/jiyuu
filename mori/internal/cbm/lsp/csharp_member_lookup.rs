@@ -85,6 +85,7 @@ unsafe fn lookup(
                     && name(candidate.namespace) == Some(namespace)
                     && name(candidate.qualified).is_some()
                     && name(candidate.qualified) != name(owner.qualified)
+                    && candidate.type_param_count == owner.type_param_count
                 {
                     twins[twin_count] = Some(candidate);
                     twin_count += 1;

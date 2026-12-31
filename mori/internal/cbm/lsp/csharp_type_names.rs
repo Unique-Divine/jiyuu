@@ -54,7 +54,7 @@ pub(crate) struct TypeCandidate {
     pub(crate) namespace: Name,
     pub(crate) parents: *const Name,
     index: c_int,
-    type_param_count: u8,
+    pub(crate) type_param_count: u8,
     partial: bool,
 }
 
@@ -499,20 +499,23 @@ impl<'a> TypeNames<'a> {
         }
         // SAFETY: The context arena owns the dotted namespace string.
         let namespace = unsafe { name(self.namespace()) }.unwrap_or(c"");
-        let mut best: Option<(usize, TypeCandidate)> = None;
+        // `Box<int>` is a poor guess for a type `Box` without parameters.
+        let type_args = self.type_args.get();
+        let mut best: Option<((bool, usize), TypeCandidate)> = None;
         self.short_types(short, |candidate| {
             // SAFETY: The registry owns all non-null candidate names.
             if unsafe { name(candidate.short) } != Some(short) {
                 return;
             }
             let qualified = unsafe { name(candidate.qualified) }.unwrap_or(c"");
-            let score = namespace
+            let near = namespace
                 .to_bytes()
                 .iter()
                 .zip(qualified.to_bytes())
                 .take_while(|(ns, qn)| *ns == *qn)
                 .filter(|(ns, _)| **ns == b'.')
                 .count();
+            let score = (type_args == Some(candidate.type_param_count), near);
             // The native fallback breaks score ties on the index in the
             // candidate's own registry, including across overlay links.
             if best.is_none_or(|(previous, row)| {

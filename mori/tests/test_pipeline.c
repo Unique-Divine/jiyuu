@@ -17667,6 +17667,16 @@ TEST(pipeline_csharp_types_with_one_full_name) {
                           "    public void Many() { var a = new Box<int>(1); a.Go(); }\n"
                           "    public void Param(Box<string> b) { b.Go(); }\n"
                           "}\n"},
+        /* The project file imports Shop.Core here, which Mori does not read. */
+        {"app/Guess.cs", "namespace Elsewhere;\n"
+                         "public class Guess { public void Implicit(Box<int> b) { b.Go(); } }\n"},
+        /* `Bag` has no constructor, so the one of `Bag<T>` must not stand in. */
+        {"src/Bag.A.cs", "namespace Shop.Core;\n"
+                         "public class Bag<T> { public Bag() {} }\n"},
+        {"src/Bag.cs", "namespace Shop.Core;\n"
+                       "public class Bag { public int Size() { return 1; } }\n"},
+        {"src/UseBag.cs", "namespace Shop.Core;\n"
+                          "public class UseBag { public void Default() { new Bag(); } }\n"},
         {"test/P1/Sink.cs",
          "namespace Shop.Support;\n"
          "public class Sink { public Sink(int n) {} public int Put() { return 1; } }\n"},
@@ -17717,6 +17727,8 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".Many", ".src.Box.A.Box.Box", "cs_ctor"},
         {".Many", ".src.Box.A.Box.Go", "cs_method_typed"},
         {".Param", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Implicit", ".src.Box.A.Box.Go", "cs_method_typed"},
+        {".Default", ".src.Bag.Bag", "cs_ctor_synthetic"},
         {".OwnCopy", ".P2.Sink.Sink.Sink", "cs_ctor"},
         {".OwnCopy", ".P2.Sink.Sink.Put", "cs_method_typed"},
         {".Versions", ".Lock.Lock", "cs_ctor"},
