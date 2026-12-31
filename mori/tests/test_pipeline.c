@@ -1442,14 +1442,16 @@ TEST(pipeline_adr_written_during_reindex_survives) {
         fclose(f);
     }
     cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
     cbm_pipeline_t *p2 = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p2);
-    ASSERT_EQ(cbm_pipeline_run(p2), 0);
-    /* Pin the route so this stays a full-rebuild test if routing changes. */
-    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
+    int rc = cbm_pipeline_run(p2);
+    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(p2);
     cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, 0);
+    /* Pin the route so this stays a full-rebuild test if routing changes. */
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
 
     cbm_store_t *s = cbm_store_open_path(db_path);
     ASSERT_NOT_NULL(s);
@@ -8343,13 +8345,14 @@ TEST(pipeline_adr_written_during_delta_reindex_survives) {
                     "}\n");
 
     cbm_pipeline_incremental_test_reset_faults();
-    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
     cbm_pipeline_t *incr = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(incr);
-    ASSERT_EQ(cbm_pipeline_run(incr), 0);
+    cbm_pipeline_incremental_test_before_final_manifest_once(write_adr_before_final_manifest, &ctx);
+    int rc = cbm_pipeline_run(incr);
     cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(incr);
     cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, 0);
     /* Must be the DELTA route, not a full rebuild — otherwise this proves nothing. */
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
 
@@ -12977,10 +12980,10 @@ TEST(pipeline_concurrent_sweep_must_not_remove_inflight_stage) {
 
     cbm_pipeline_incremental_test_reset_faults();
     racing_sweep_arg_t race_arg = {.tmp_dir = tmp, .db_path = db_path, .stage_survived = false};
-    cbm_pipeline_incremental_test_after_stage_created_once(racing_sweep_hook, &race_arg);
-
     cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
+    cbm_pipeline_incremental_test_after_stage_created_once(racing_sweep_hook, &race_arg);
+
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
     int rc = cbm_pipeline_run(p);
@@ -13337,10 +13340,10 @@ TEST(pipeline_source_addition_before_publication_is_left_to_the_next_run) {
         .replacement = "def LateDiscoveredGeneration():\n    return 3\n",
         .write_rc = -1,
     };
-    cbm_pipeline_incremental_test_before_final_manifest_once(
-        mutate_semantic_input_before_final_manifest, &mutation);
     cbm_pipeline_t *raced = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(raced);
+    cbm_pipeline_incremental_test_before_final_manifest_once(
+        mutate_semantic_input_before_final_manifest, &mutation);
     int raced_rc = cbm_pipeline_run(raced);
     cbm_pipeline_free(raced);
 
@@ -13463,10 +13466,10 @@ TEST(pipeline_tsconfig_mutation_before_publication_preserves_previous_generation
         .replacement = tsconfig_b,
         .write_rc = -1,
     };
-    cbm_pipeline_incremental_test_before_final_manifest_once(
-        mutate_semantic_input_before_final_manifest, &mutation);
     cbm_pipeline_t *raced = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
     ASSERT_NOT_NULL(raced);
+    cbm_pipeline_incremental_test_before_final_manifest_once(
+        mutate_semantic_input_before_final_manifest, &mutation);
     int raced_rc = cbm_pipeline_run(raced);
     cbm_pipeline_free(raced);
 
@@ -13553,7 +13556,9 @@ TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds) {
     ASSERT_NOT_NULL(first);
     cbm_pipeline_incremental_test_before_final_manifest_once(
         fail_unresolved_capture_before_publication, first);
-    ASSERT_EQ(cbm_pipeline_run(first), 0);
+    int first_rc = cbm_pipeline_run(first);
+    cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(first_rc, 0);
     char project[256];
     snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(first));
     cbm_pipeline_free(first);
@@ -15947,6 +15952,101 @@ TEST(pipeline_changed_names_match_c) {
     ASSERT_GT(seen[2], 0);
     ASSERT_GT(found_names, 0);
     ASSERT_GT(found_members, 0);
+    PASS();
+}
+
+TEST(pipeline_path_names_match_c) {
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s", th_mktempdir("cbm-path-names"));
+    ASSERT_EQ(
+        th_write_file(TH_PATH(repo, "package.json"), "{\"name\":\"shop\",\"main\":\"web/pay.ts\"}"),
+        0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "web/package.json"),
+                            "{\"name\":\"@shop/web\",\"files\":[\"cart.ts\"]}"),
+              0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "bad/package.json"), "{\"name\":\"x\", cart.ts"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "bad/no/package.json"), "{\"name\":7}"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "mod/go.mod"), "module shop\n"), 0);
+    static const char *const paths[] = {
+        "a.py",          "app/__init__.py",  "app/new/a.b.py",  "lib/x/__init__.py",
+        "web/cart.ts",   "web/new/cart.ts",  "web/index.tsx",   "web/pay.ts",
+        "bad/cart.ts",   "bad/no/cart.js",   "bad/no/index.js", "index.js",
+        ".rc.js",        "web/.js",          "mod/a.go",        "mod/sub/a.go",
+        "root.go",       "crate/src/lib.rs", "crate/mod.rs",    "crate/lib.py",
+        "docs/new/a.md", "docs/data.json",   "tool.zig",        "Makefile",
+        "deep/a/b/c.sh", "web/style.css",    "app/a.py",        "native/pick.c"};
+    enum { PATHS = sizeof(paths) / sizeof(paths[0]) };
+    static const char *const known[] = {"app/a.py", "web/cart.ts", "deep/a/x.sh", "webs/pay.ts",
+                                        "docs"};
+    enum { KNOWN = sizeof(known) / sizeof(known[0]) };
+    cbm_file_info_t files[KNOWN] = {0};
+    cbm_file_hash_t stored[KNOWN] = {0};
+    for (int i = 0; i < KNOWN; i++) {
+        files[i].rel_path = (char *)known[i];
+        stored[i].rel_path = known[i];
+    }
+    cbm_path_alias_t entries[] = {
+        {.alias_prefix = "~cart", .target_prefix = "web/new/cart"},
+        {.alias_prefix = "~web", .target_prefix = "web/"},
+        {.alias_prefix = "~deep", .target_prefix = "web/index/more"},
+        {.alias_prefix = "@/", .target_prefix = "web/", .has_wildcard = true},
+        {.alias_prefix = "~none"},
+        {.alias_prefix = "", .target_prefix = "web/"},
+    };
+    cbm_path_alias_map_t map = {.entries = entries, .count = sizeof(entries) / sizeof(entries[0])};
+    cbm_path_alias_scope_t scopes[] = {{.map = NULL}, {.map = &map}};
+    cbm_path_alias_collection_t aliases = {.scopes = scopes, .count = 2};
+    static const char *const surfaces[] = {
+        NULL,
+        "",
+        "{\"py\":{\"events\":[{\"n\":\"fee\"},{\"n\":\"\"},{\"n\":7},3,{\"m\":\"x\"}]}}",
+        "{\"py\":{\"events\":{\"n\":\"fee\"}}}",
+        "{\"py\":",
+        "[]"};
+    cbm_pipeline_t *pipeline = cbm_pipeline_new(repo, NULL, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(pipeline);
+    static const char *const wanted[] = {"new_file_language", "crate_root_changed",
+                                         "module_root_changed"};
+    int reasons[3] = {0};
+    int kinds[17] = {0};
+    int packages = 0;
+    int shortcuts = 0;
+    for (int i = 0; i < PATHS; i++) {
+        for (int variant = 0; variant < 8; variant++) {
+            bool deleted = variant & 1;
+            int count = variant & 2 ? KNOWN : 0;
+            char out[2][CBM_SZ_2K];
+            const char *reason[2];
+            for (int rust = 0; rust < 2; rust++) {
+                /* The other generation has no file, so a mix-up of both shows. */
+                reason[rust] = cbm_pipeline_test_path_names(
+                    rust, pipeline, paths[i], deleted, files, deleted ? count : 0, stored,
+                    deleted ? 0 : count, variant & 4 ? &aliases : NULL,
+                    surfaces[(i + variant) % (int)(sizeof(surfaces) / sizeof(surfaces[0]))],
+                    out[rust], sizeof(out[rust]));
+            }
+            ASSERT_STR_EQ(reason[0] ? reason[0] : "", reason[1] ? reason[1] : "");
+            ASSERT_STR_EQ(out[0], out[1]);
+            for (int r = 0; r < 3; r++) {
+                reasons[r] += reason[0] && strcmp(reason[0], wanted[r]) == 0;
+            }
+            for (const char *line = out[0]; line && *line; line = strchr(line, '\n') + 1) {
+                kinds[atoi(line)]++;
+            }
+            packages += strstr(out[0], "2 @shop/web\n") != NULL;
+            shortcuts += strstr(out[0], "2 ~cart\n") != NULL;
+        }
+    }
+    cbm_pipeline_free(pipeline);
+    th_rmtree(repo);
+    for (int r = 0; r < 3; r++) {
+        ASSERT_GT(reasons[r], 0);
+    }
+    for (int kind = 1; kind <= 16; kind *= 2) {
+        ASSERT_GT(kinds[kind], 0);
+    }
+    ASSERT_GT(packages, 0);
+    ASSERT_GT(shortcuts, 0);
     PASS();
 }
 
@@ -19191,7 +19291,9 @@ TEST(pipeline_csharp_types_with_one_full_name) {
                           "    public void Param(Box<string> b) { b.Go(); }\n"
                           "    public void Static() { Box<int>.Empty.Go(); }\n"
                           "}\n"},
-        /* The project file imports Shop.Core here, which Mori does not read. */
+        /* Only the project file imports Shop.Core here. */
+        {"app/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n"
+                           "    <Using Include=\"Shop.Core\" />\n  </ItemGroup>\n</Project>\n"},
         {"app/Guess.cs", "namespace Elsewhere;\n"
                          "public class Guess { public void Implicit(Box<int> b) { b.Go(); } }\n"},
         /* `Bag` has no constructor, so the one of `Bag<T>` must not stand in. */
@@ -19360,12 +19462,237 @@ TEST(pipeline_csharp_types_with_one_full_name) {
     PASS();
 }
 
+/* A global using counts in every file of its project, from a source file or the project
+ * file, and in no other project. */
+TEST(pipeline_csharp_global_usings) {
+#define CS_TYPE_WITH_GO(ns, type)                                                              \
+    "namespace " ns ";\npublic class " type " { public " type "(int n) {} public void Go" type \
+    "() {} }\n"
+    static const char *const files[][2] = {
+        {"src/Shop/Shop.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n"
+                                 "    <Using Include=\"Lib.Taxes\" />\n"
+                                 "    <Using Include=\"Lib.Tools.Round\" Static=\"true\" />\n"
+                                 "    <Using Include=\"Lib.Cash.Coin\" Alias=\"Money\" />\n"
+                                 "  </ItemGroup>\n</Project>\n"},
+        {"src/Shop/Usings.cs", "global using Lib.Rules;\n"
+                               "global using static Lib.Tools.Floor;\n"
+                               "global using Paper = global::Lib.Cash.Bill;\n"},
+        {"src/Shop/Cart.cs", "namespace Shop;\npublic class Cart {\n"
+                             "    public void InShop() { var d = new Rule(1); d.GoRule(); var t = "
+                             "new Tax(1); t.GoTax();"
+                             " var m = new Money(1); m.GoCoin(); var p = new Paper(1); p.GoBill();"
+                             " UpTo(1); DownTo(1); }\n"
+                             "    public void ByProperty(Bag bag) { bag.Tax.GoTax(); }\n}\n"},
+        {"src/Shop/Bag.cs", "namespace Shop;\npublic class Bag { public Tax Tax; }\n"},
+        {"src/Shop/Child.cs", "namespace Shop;\npublic class Child : Rule {\n"
+                              "    public Child() : base(1) {}\n"
+                              "    public void InChild() { GoRule(); }\n}\n"},
+        {"src/Other/Other.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n"},
+        {"src/Other/Uses.cs", "namespace Other;\npublic class Uses {\n"
+                              "    public void InOther() { var d = new Rule(1); d.GoRule();"
+                              " var t = new Tax(1); t.GoTax(); }\n}\n"},
+        /* No file sets the property, so the project may have a using that Mori misses. */
+        {"src/Open/Open.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n"
+                                 "    <Using Include=\"$(HelperNamespace)\" />\n"
+                                 "  </ItemGroup>\n</Project>\n"},
+        {"src/Open/Page.cs", "namespace Open;\npublic class Page {\n"
+                             "    public void InOpen() { var d = new Rule(1); d.GoRule(); }\n"
+                             "    public void InOpenMany(Pack<int> p) { p.GoPack(); }\n}\n"},
+        {"src/Lib/Pack.cs", CS_TYPE_WITH_GO("Lib.Packs", "Pack")},
+        {"src/Lib/PackT.cs", "namespace Lib.Packs;\n"
+                             "public class Pack<T> { public void GoPack() {} }\n"},
+        /* A shared folder without a project file: any project can compile it. */
+        {"src/common/Shared.cs", "namespace Common;\npublic class Shared {\n"
+                                 "    public void InShared() { Rule d = null; d.GoRule(); }\n}\n"},
+        /* The class sees a type nested in its other part. */
+        {"src/Other/Box.cs", "namespace Other;\npublic partial class Box {\n"
+                             "    public void InBox() { Lid.Shut(); }\n}\n"},
+        {"src/Other/Box.Lid.cs", "namespace Other;\npublic partial class Box {\n"
+                                 "    class Lid { public static void Shut() {} }\n}\n"},
+        {"src/Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n"},
+        {"src/Lib/Rule.cs", CS_TYPE_WITH_GO("Lib.Rules", "Rule")},
+        {"src/Lib/Tax.cs", CS_TYPE_WITH_GO("Lib.Taxes", "Tax")},
+        {"src/Lib/Coin.cs", CS_TYPE_WITH_GO("Lib.Cash", "Coin")},
+        {"src/Lib/Bill.cs", CS_TYPE_WITH_GO("Lib.Cash", "Bill")},
+        {"src/Lib/Round.cs", "namespace Lib.Tools;\npublic static class Round { "
+                             "public static int UpTo(int n) { return n; } }\n"},
+        {"src/Lib/Floor.cs", "namespace Lib.Tools;\npublic static class Floor { "
+                             "public static int DownTo(int n) { return n; } }\n"},
+    };
+#undef CS_TYPE_WITH_GO
+    static const char *const right[][3] = {
+        {".InShop", ".Rule.Rule.Rule", "cs_ctor"},
+        {".InShop", ".Rule.Rule.GoRule", "\"confidence\":0.95"},
+        {".InShop", ".Tax.Tax.Tax", "cs_ctor"},
+        {".InShop", ".Tax.Tax.GoTax", "\"confidence\":0.95"},
+        {".InShop", ".Coin.Coin.GoCoin", "cs_method_typed"},
+        {".InShop", ".Bill.Bill.GoBill", "cs_method_typed"},
+        {".InShop", ".Round.Round.UpTo", "cs_using_static"},
+        {".InShop", ".Floor.Floor.DownTo", "cs_using_static"},
+        {".InChild", ".Rule.Rule.GoRule", "cs_inherited_method"},
+        {".InOpen", ".Rule.Rule.GoRule", "\"confidence\":0.95"},
+        {".InOpenMany", ".PackT.Pack.GoPack", "\"confidence\":0.95"},
+        {".InShared", ".Rule.Rule.GoRule", "\"confidence\":0.95"},
+        {".InBox", ".Lid.Shut", "\"confidence\":0.95"},
+        /* `bag.Tax` is a property, and the file sees its type. */
+        {".ByProperty", ".Tax.Tax.GoTax", "\"confidence\":0.95"},
+    };
+    char tmp[256];
+    /* Few files take the sequential route, many the parallel one. */
+    for (int pads = 0; pads <= 52; pads += 52) {
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_global_XXXXXX");
+        if (!cbm_mkdtemp(tmp)) {
+            FAIL("tmpdir");
+        }
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < pads; i++) {
+            char name[64];
+            snprintf(name, sizeof(name), "pad/p%d.py", i);
+            write_temp_file(tmp, name, "x = 1\n");
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/cs_global.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        const char *project = cbm_pipeline_project_name(p);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
+            if (count_calls_with(s, project, right[i][0], right[i][1], right[i][2]) != 1) {
+                printf("  %d pads: %s -> %s: no %s edge\n", pads, right[i][0], right[i][1],
+                       right[i][2]);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
+        ASSERT_EQ(count_calls_with(s, project, ".InOther", "", "\"confidence\":0.95"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
+TEST(pipeline_csharp_global_usings_from_elsewhere) {
+    /* jiyuu#1949: each project gets its using in a way that Mori does not follow, so the
+     * call on a type known by its short name stays strong. Without one it is a guess. */
+#define CS_PROJECT(items) "<Project Sdk=\"Microsoft.NET.Sdk\">\n" items "</Project>\n"
+    static const char using_file[] = "global using Lib.Taxes;\n";
+    static const struct {
+        const char *what;
+        const char *project;
+        const char *file; /* NULL: none */
+        const char *text;
+        int strong;
+    } cases[] = {
+        {"nothing", CS_PROJECT(""), NULL, NULL, 0},
+        {"linked file",
+         CS_PROJECT("<ItemGroup><Compile Include=\"../build/G.cs\" /></ItemGroup>\n"),
+         "src/build/G.cs", using_file, 1},
+        {"shared items", CS_PROJECT("<Import Project=\"../build/S.projitems\" />\n"),
+         "src/build/G.cs", using_file, 1},
+        {"file outside every project", CS_PROJECT(""), "src/build/G.cs", using_file, 1},
+        {"missing import", CS_PROJECT("<Import Project=\"../build/gone.props\" />\n"), NULL, NULL,
+         1},
+        {"unknown import", CS_PROJECT("<Import Project=\"$(Tools)/a.props\" />\n"), NULL, NULL, 1},
+        {"other SDK", "<Project Sdk=\"Acme.Sdk\">\n</Project>\n", NULL, NULL, 1},
+        {"second SDK", "<Project Sdk=\"Microsoft.NET.Sdk;Acme.Sdk/1.0\">\n</Project>\n", NULL, NULL,
+         1},
+        {"file of another project",
+         CS_PROJECT("<ItemGroup><Compile Include=\"../Lib/G.cs\" /></ItemGroup>\n"), "src/Lib/G.cs",
+         using_file, 1},
+        {"files of another project",
+         CS_PROJECT("<ItemGroup><Compile Include=\"..\\Lib\\**\\G*.cs\" /></ItemGroup>\n"),
+         "src/Lib/G.cs", using_file, 1},
+        {"another project without a link", CS_PROJECT(""), "src/Lib/G.cs", using_file, 0},
+        {"link without a global using",
+         CS_PROJECT("<ItemGroup><Compile Include=\"../Lib/Tax.cs\" /></ItemGroup>\n"), NULL, NULL,
+         0},
+        {"link by a property",
+         CS_PROJECT("<ItemGroup><Compile Include=\"$(LibDir)/G.cs\" /></ItemGroup>\n"), NULL, NULL,
+         1},
+        {"link in Directory.Build.props", CS_PROJECT(""), "src/Directory.Build.props",
+         "<Project>\n<ItemGroup><Compile Include=\"$(LibDir)/G.cs\" /></ItemGroup>\n</Project>\n",
+         1},
+        {"SDK in Directory.Build.props", CS_PROJECT(""), "src/Directory.Build.props",
+         "<Project>\n<Import Project=\"Sdk.props\" Sdk=\"Acme.Sdk\" />\n</Project>\n", 1},
+        {"SDK element", CS_PROJECT("<Sdk Name=\"Acme.Sdk\" Version=\"1.0\" />\n"), NULL, NULL, 1},
+        {"own SDK", "<Project Sdk=\"Microsoft.NET.Sdk.Web\">\n</Project>\n", NULL, NULL, 0},
+    };
+#undef CS_PROJECT
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_elsewhere_XXXXXX");
+        if (!cbm_mkdtemp(tmp)) {
+            FAIL("tmpdir");
+        }
+        write_temp_file(tmp, "src/Lib/Lib.csproj",
+                        "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+        write_temp_file(tmp, "src/Lib/Tax.cs",
+                        "namespace Lib.Taxes;\npublic class Tax { public void Go() {} }\n");
+        write_temp_file(tmp, "src/Shop/Cart.cs",
+                        "namespace Shop;\npublic class Cart {\n"
+                        "    public void Total() { var t = new Tax(); t.Go(); }\n}\n");
+        /* The file sees these types, whatever the project's usings are. */
+        write_temp_file(tmp, "src/Lib/Inner.cs",
+                        "namespace Shop.Kit.Inner;\npublic class Info { public void Size() {} }\n");
+        write_temp_file(tmp, "src/Shop/Relative.cs",
+                        "namespace Shop.Kit {\nusing Inner;\npublic class Relative {\n"
+                        "    public void ByRelative(Info i) { i.Size(); }\n}\n}\n");
+        write_temp_file(tmp, "src/Lib/Hooks.cs",
+                        "namespace Lib.Events;\npublic class Hooks { public void Start() {} }\n"
+                        "public class Context { public Hooks Hooks { get; } }\n"
+                        "public class Host { public class Room { public void Open() {} } }\n");
+        write_temp_file(tmp, "src/Shop/Property.cs",
+                        "namespace Shop;\npublic class Property {\n"
+                        "    public void ByMember(Lib.Events.Context c) { c.Hooks.Start(); }\n}\n"
+                        "public class Guest : Lib.Events.Host {\n"
+                        "    public void ByParent(Room r) { r.Open(); }\n}\n");
+        write_temp_file(tmp, "src/Shop/Shop.csproj", cases[i].project);
+        if (cases[i].file) {
+            write_temp_file(tmp, cases[i].file, cases[i].text);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/cs_elsewhere.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        int strong = count_calls_with(s, cbm_pipeline_project_name(p), ".Total", ".Tax.Tax.Go",
+                                      "\"confidence\":0.95");
+        if (strong != cases[i].strong) {
+            printf("  %s: %d strong calls, expected %d\n", cases[i].what, strong, cases[i].strong);
+            wrong++;
+        }
+        static const char *const seen[][2] = {{".ByRelative", ".Info.Size"},
+                                              {".ByMember", ".Hooks.Start"},
+                                              {".ByParent", ".Room.Open"}};
+        for (size_t k = 0; k < sizeof(seen) / sizeof(seen[0]); k++) {
+            if (count_calls_with(s, cbm_pipeline_project_name(p), seen[k][0], seen[k][1],
+                                 "\"confidence\":0.95") != 1) {
+                printf("  %s: %s -> %s is not strong\n", cases[i].what, seen[k][0], seen[k][1]);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 TEST(pipeline_csharp_constructor_needs_visible_type) {
-    /* #1811: the resolver does not read global usings of other files, so it can
-     * only guess `Discount` in Cart.cs by its short name. The guess must not
-     * beat the name match with a private class of a test. `Vendor.Ui` is not in
-     * the project, so its Widget must not become the project's at a high
-     * confidence. */
+    /* #1811: no using leads from Cart.cs to `Discount`, so the resolver can only
+     * guess it by its short name. The guess must not beat the name match with a private class of a
+     * test. `Vendor.Ui` is not in the project, so its Widget must not become the project's at a
+     * high confidence. */
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_ctor_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
@@ -19377,7 +19704,6 @@ TEST(pipeline_csharp_constructor_needs_visible_type) {
     write_temp_file(tmp, "src/Discount.cs",
                     "namespace Shop.Rules;\n"
                     "public class Discount { public Discount(int n) {} }\n");
-    write_temp_file(tmp, "src/GlobalUsings.cs", "global using Shop.Rules;\n");
     write_temp_file(tmp, "src/Uses.cs",
                     "using Vendor.Ui;\nnamespace Alone;\n"
                     "public class Uses { public void Vendor() { new Widget(1); } }\n");
@@ -33985,7 +34311,7 @@ TEST(pipeline_kotlin_function_imports) {
  * the resolver gives no answer. An extension counts only with a receiver around the call. The
  * padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_several_functions_fit) {
-    enum { FILES = 26, PADDING = 60 };
+    enum { FILES = 28, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/aa/Query.kt",    "app/bb/Query.kt",       "app/use/Both.kt",     "app/aa/OwnStar.kt",
         "app/db/Session.kt",  "app/use/Checks.kt",     "app/ws/Types.kt",     "app/ws/Creator.kt",
@@ -33993,7 +34319,7 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "app/inner/Codec.kt", "app/use/LocalPlain.kt", "app/use/LocalExt.kt", "app/plug/Host.kt",
         "app/plug/Build.kt",  "app/use/Blocks.kt",     "app/use/Named.kt",    "app/use/Own.kt",
         "app/one/Types.kt",   "app/use/One.kt",        "app/net/Net.kt",      "app/use/Net.kt",
-        "app/one/Own.kt",     "app/use/OneByName.kt"};
+        "app/one/Own.kt",     "app/use/OneByName.kt",  "app/tp/Slots.kt",     "app/use/Slots.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.aa\nfun query(a: Int) {}\nfun pair(a: Int) {}\n",
         "package app.bb\nfun query(a: String) {}\nfun pair(a: Int, b: Int) {}\n",
@@ -34050,7 +34376,18 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "package app.use\nimport app.net.*\n"
         "fun plainAfterExtension() { unknown { request { }.build() } }\n",
         "package app.one\nfun classInOwnPackage() { Codec(1) }\n",
-        "package app.use\nimport app.one.Codec\nfun classByName() { Codec(1) }\n"};
+        "package app.use\nimport app.one.Codec\nfun classByName() { Codec(1) }\n",
+        "package app.tp\nclass Slot<TOuter>\nopen class Page\nclass Ab\n"
+        "fun <TOuter> TOuter.insert(slot: Slot<TOuter>) {}\n"
+        "fun <TPage : Page> TPage.append(n: Int) {}\nfun Ab.setLength(n: Int) {}\n"
+        "open class Wrap<T : Any> protected constructor(val from: Slot<T>, id: T?) {\n"
+        "    constructor(id: T, from: Slot<T>) : this(from, id)\n}\n",
+        "package app.use\nimport app.tp.*\n"
+        "fun longTypeParameter(s: Slot<String>) { unknown { insert(s) } }\n"
+        "class Home : Page() {\n    fun insideBound() { append(1) }\n}\n"
+        "class Shed {\n    fun shortClass() { setLength(1) }\n"
+        "    fun Home.inExtension() { append(1) }\n}\n"
+        "fun <K : Any> wraps(id: K, from: Slot<K>) { Wrap(id, from) }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -34082,7 +34419,12 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".classByName", ".one.Types.Codec", 1},
                  {".functionInOneFile", ".one.Types.Codec", 1},
                  {".plainAfterExtension", ".Net.request", 1},
-                 {".plainAfterExtension", ".Request.build", 1}};
+                 {".plainAfterExtension", ".Request.build", 1},
+                 {".longTypeParameter", ".Slots.insert", 1},
+                 {".insideBound", ".Slots.append", 1},
+                 {".inExtension", ".Slots.append", 1},
+                 {".wraps", ".Slots.Wrap.Wrap", 1},
+                 {".shortClass", ".Slots.setLength", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -34109,6 +34451,9 @@ TEST(pipeline_kotlin_several_functions_fit) {
                 wrong++;
             }
         }
+        /* `K` is no Slot, so only the second constructor takes it first. */
+        ASSERT_TRUE(
+            cross_file_call_has_strategy(s, project, "wraps", "Wrap", "\"confidence\":0.95"));
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
@@ -34796,7 +35141,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":7', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":8', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -35042,7 +35387,18 @@ TEST(pipeline_kotlin_surface_has_type_names) {
         "    fun T.any() {}\n"
         "}\n"
         "fun Pet?.top() {}\n"
-        "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"};
+        "class Shut(n: Far, val pet: Pet? = null, private val far: Far)\n"
+        "class Element\n"
+        "fun <Element, Rest> generic(one: Element?, two: Dog, three: Rest) {}\n"
+        "fun real(one: Element) {}\n"
+        "fun <String> library(one: String): String = one\n"
+        "class Holder<Element> {\n    fun ofClass(one: Element, vararg two: Element) {}\n"
+        "    fun listOf(one: List<Element>) {}\n}\n"
+        "fun <TOuter> TOuter.longName() {}\n"
+        "fun <TPet : Pet, TNear : TPet> TNear.bounded(one: TPet) {}\n"
+        "fun <TPet> TPet.where(one: Int) where TPet : Pet {}\n"
+        "class Outer<Pet : Dog> {\n    fun <Pet : Box<Int>> Pet.shadow(one: Pet) {}\n    fun "
+        "Pet.shadowOuter() {}\n}\n"};
     static const struct {
         const char *name;
         const char *key;
@@ -35069,7 +35425,23 @@ TEST(pipeline_kotlin_surface_has_type_names) {
         {"other", "lr", NULL},
         {"other", "ext", NULL},
         {"inside", "ext", "Dog"},
-        {"any", "ext", "T"},
+        {"any", "ext", "?"},
+        {"generic", "spt[0]", "?"},
+        {"generic", "spt[1]", "Dog"},
+        {"generic", "spt[2]", "?"},
+        {"real", "spt[0]", "Element"},
+        {"library", "spt[0]", "?"},
+        {"library", "ret", NULL},
+        {"ofClass", "spt[0]", "?"},
+        {"ofClass", "spt[1]", "?"},
+        {"listOf", "spt[0]", "List<Element>"},
+        {"longName", "ext", "?"},
+        {"bounded", "ext", "?"},
+        {"bounded", "spt[0]", "?"},
+        {"shadow", "ext", "?"},
+        {"shadowOuter", "ext", "?"},
+        {"where", "ext", "?"},
+        {"where", "spt[0]", "Int"},
         {"top", "ext", "Pet?"},
     };
     ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
@@ -35118,12 +35490,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 7}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 8}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 7; version++) {
+        for (int version = 3; version <= 8; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -45465,6 +45837,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_kotlin_stores_constructor_parameters);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
+    RUN_TEST(pipeline_csharp_global_usings);
+    RUN_TEST(pipeline_csharp_global_usings_from_elsewhere);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_rust_hint_follows_module_paths);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);
@@ -46076,6 +46450,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_repair_refusals_match_c);
     RUN_TEST(pipeline_changed_names_match_c);
     RUN_TEST(pipeline_edge_writers_match_c);
+    RUN_TEST(pipeline_path_names_match_c);
     RUN_TEST(pipeline_replacement_leaves_the_files_c_left);
     RUN_TEST(pipeline_full_reindex_quarantines_corrupt_destination_without_overwrite);
     RUN_TEST(pipeline_full_reindex_replaces_legacy_schema_without_quarantine);

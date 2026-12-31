@@ -931,6 +931,52 @@ TEST(cv_incremental_kotlin_class_visibility) {
 
 /* The stored definitions have no file path. A repair sets it again, and still
  * knows that a file in `Lib` means the `Gear` of `Lib`, not of `Lib.Core`. */
+/* A global using comes, changes and goes, and the files that it applies to stay as they
+ * are. */
+TEST(cv_incremental_csharp_global_using) {
+    char repo[300];
+    char dbdir[300];
+#define PROJECT(items) "<Project Sdk=\"Microsoft.NET.Sdk\">\n" items "</Project>\n"
+    static const cv_file_t files[] = {
+        {"src/Shop.csproj", PROJECT("")},
+        {"src/Tax.cs", "namespace Lib.Taxes;\npublic class Tax { public Tax(int n) {} "
+                       "public void Go() {} }\n"},
+        {"src/Fee.cs", "namespace Lib.Fees;\npublic class Tax { public Tax(int n) {} "
+                       "public void Go() {} }\n"},
+        {"src/Cart.cs", "namespace Shop;\npublic class Cart { public void Total() { "
+                        "var t = new Tax(1); t.Go(); } }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *name;
+        const char *content; /* NULL: the file goes */
+        const char *call;    /* NULL: nothing decides */
+    } steps[] = {
+        {"src/Usings.cs", "global using Lib.Taxes;\n", ".Total>cvinc.src.Tax.Tax.Go\n"},
+        {"src/Usings.cs", "global using Lib.Fees;\n", ".Total>cvinc.src.Fee.Tax.Go\n"},
+        /* Only the caller is read again, not the file with the using. */
+        {"src/Cart.cs",
+         "namespace Shop;\npublic class Cart { public void Total() { "
+         "var t = new Tax(1); int n = 2; t.Go(); } }\n",
+         ".Total>cvinc.src.Fee.Tax.Go\n"},
+        {"src/Usings.cs", NULL, NULL},
+        {"src/Shop.csproj", PROJECT("<ItemGroup><Using Include=\"Lib.Fees\" /></ItemGroup>\n"),
+         ".Total>cvinc.src.Fee.Tax.Go\n"},
+        {"src/Shop.csproj", PROJECT(""), NULL},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_TRUE(!steps[i].call || strstr(sig, steps[i].call));
+    }
+#undef PROJECT
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 TEST(cv_incremental_csharp_folder_with_dot) {
     char repo[300];
     char dbdir[300];
@@ -1272,6 +1318,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_kotlin_property_type);
     RUN_TEST(cv_incremental_kotlin_class_visibility);
     RUN_TEST(cv_incremental_csharp_folder_with_dot);
+    RUN_TEST(cv_incremental_csharp_global_using);
     RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
     RUN_TEST(cv_incremental_script_function_scope);
     RUN_TEST(cv_incremental_script_function_in_repeated_name);
