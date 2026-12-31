@@ -1,19 +1,22 @@
 //! Run the Rust resolver with either a local or a shared registry.
 
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null_mut;
+use std::slice;
 
 use crate::ffi_output;
 use crate::native_parser::{
     ParseOptions, RawLanguage, RawParser, RawTree, cbm_parse_source,
     ts_parser_delete, ts_parser_new, ts_parser_set_language, ts_tree_delete,
 };
-use crate::native_tree::RawNode;
+use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, TypeRegistry, cbm_registry_finalize};
 use crate::rust_cargo::CargoManifest;
 use crate::rust_cross_defs::cbm_rust_cross_populate;
 use crate::rust_file_walk::cbm_rust_process_file;
-use crate::rust_imports::{cbm_rust_collect_uses, rust_lsp_add_use};
+use crate::rust_imports::{
+    Resolved, add_pipeline_imports, cbm_rust_collect_uses, own_names,
+};
 
 type Name = *const c_char;
 type Context = c_void;
@@ -93,6 +96,13 @@ unsafe extern "C" {
     ) -> Import;
     fn tree_sitter_rust() -> *const RawLanguage;
     fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
+}
+
+/// # Safety
+/// A non-null name is NUL-terminated and outlives the run.
+unsafe fn text<'a>(name: Name) -> Option<&'a CStr> {
+    // SAFETY: The caller lends the name.
+    (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) })
 }
 
 impl Parsed {
@@ -198,12 +208,14 @@ unsafe extern "C" fn cbm_rust_run_local(run: &LocalRun, root: &RawNode) {
         );
         cbm_registry_finalize(run.registry);
         run.run.start(run.registry, root, module);
-        for index in 0..run.import_count {
-            let import = cbm_rust_run_local_import(run.extraction, index);
-            if !import.name.is_null() && !import.path.is_null() {
-                rust_lsp_add_use(run.run.context, import.name, import.path);
-            }
-        }
+        add_pipeline_imports(
+            run.run.context,
+            (0..run.import_count).filter_map(|index| {
+                let import = cbm_rust_run_local_import(run.extraction, index);
+                text(import.name).zip(text(import.path))
+            }),
+            None,
+        );
         cbm_rust_process_file(run.run.context, root);
     }
 }
@@ -240,16 +252,23 @@ unsafe extern "C" fn cbm_rust_run_cross(run: &CrossRun) {
             run.scratch
         };
         run.run.start(registry, &parsed.root, run.run.module);
-        for index in 0..run.import_count.max(0) as usize {
-            let name = *run.import_names.add(index);
-            if name.is_null() {
-                continue;
-            }
-            let path = *run.import_paths.add(index);
-            if !path.is_null() {
-                rust_lsp_add_use(run.run.context, name, path);
-            }
-        }
+        let source = slice::from_raw_parts(
+            run.run.source.cast::<u8>(),
+            run.run.length as usize,
+        );
+        let own_names = own_names(BorrowedNode::from_root(&parsed.root), source);
+        add_pipeline_imports(
+            run.run.context,
+            (0..run.import_count.max(0) as usize).filter_map(|index| {
+                // A row without a name may come without a list of paths.
+                let name = text(*run.import_names.add(index))?;
+                Some((name, text(*run.import_paths.add(index))?))
+            }),
+            Some(Resolved {
+                registry,
+                own_names,
+            }),
+        );
         cbm_rust_process_file(run.run.context, &parsed.root);
     }
 }
