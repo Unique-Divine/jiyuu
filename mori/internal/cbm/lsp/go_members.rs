@@ -104,6 +104,25 @@ pub(super) fn field(
     })
 }
 
+/// Whether `name` is the client struct that protoc generates beside the server
+/// interface: `shipClient` for `ShipServer`. It has every method of the
+/// interface, but a server never is one.
+fn is_client_of(interface: &CStr, name: &CStr) -> bool {
+    let service = interface.to_bytes().strip_suffix(b"Server");
+    let client = name.to_bytes().strip_suffix(b"Client");
+    service.zip(client).is_some_and(|(service, client)| {
+        !service.ends_with(b".") && service.eq_ignore_ascii_case(client)
+    })
+}
+
+/// Whether protoc generated `name` as the server that answers no call.
+fn is_unimplemented(name: &CStr) -> bool {
+    name.to_bytes()
+        .rsplit(|&byte| byte == b'.')
+        .next()
+        .is_some_and(|name| name.starts_with(b"Unimplemented"))
+}
+
 pub(super) fn concrete_interface_method<'file>(
     file: &File<'file>,
     interface: &CStr,
@@ -117,6 +136,7 @@ pub(super) fn concrete_interface_method<'file>(
     let project_interface = interface.to_bytes().contains(&b'/');
     let mut implementation = None;
     let mut ambiguous = false;
+    let mut client = false;
     file.for_each_type(|candidate| {
         if candidate.is_interface() || candidate.alias().is_some() {
             return true;
@@ -131,6 +151,10 @@ pub(super) fn concrete_interface_method<'file>(
             .names(methods)
             .all(|member| file.direct_method(name, member).is_some())
         {
+            if is_client_of(interface, name) {
+                client = true;
+                return true;
+            }
             if implementation.is_some() {
                 ambiguous = true;
                 return false;
@@ -142,5 +166,9 @@ pub(super) fn concrete_interface_method<'file>(
     if ambiguous {
         return None;
     }
-    file.direct_method(implementation?, member)
+    let implementation = implementation?;
+    if client && is_unimplemented(implementation) {
+        return None; // generated code only: the real server is not known
+    }
+    file.direct_method(implementation, member)
 }

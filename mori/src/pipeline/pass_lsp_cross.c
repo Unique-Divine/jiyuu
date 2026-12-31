@@ -1168,6 +1168,15 @@ static int pxc_build_py_namespace_records(CBMArena *arena, const CBMFileResult *
     return written;
 }
 
+void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const char *rel_path) {
+    if (count > 0 && defs[0].lang == CBM_LANG_CSHARP) {
+        const char *path = cbm_arena_strdup(arena, rel_path);
+        for (int i = 0; i < count; i++) {
+            defs[i].file_path = path;
+        }
+    }
+}
+
 /* Collect a project-wide CBMLSPDef[] from all cached results. Returns a
  * malloc'd array (caller frees) of length *out_count. String fields are
  * borrowed from cache[i]->arena and from def_modules[i] (also borrowed).
@@ -1291,6 +1300,7 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
                 idx++;
             }
         }
+        cbm_pxc_set_file_path(arena, &defs[file_start], idx - file_start, files[fi].rel_path);
         if (files[fi].language == CBM_LANG_PYTHON) {
             pxc_fold_py_field_types(arena, fr, defs, file_start, idx, &bs, def_modules[fi]);
             /* Package namespace records (re-exports), reserved in the bound
@@ -1667,6 +1677,19 @@ void cbm_pxc_ts_modes(CBMLanguage lang, const char *rel_path, bool *out_js, bool
     if (lang == CBM_LANG_TYPESCRIPT && rl >= 5 && strcmp(rel_path + rl - 5, ".d.ts") == 0) {
         *out_dts = true;
     }
+}
+
+bool cbm_pxc_is_generated_file(const char *rel) {
+    static const char *const marks[] = {
+        ".pb.go",  "zz_generated", "_generated.go", ".gen.go", "/applyconfigurations/",
+        "_pb2.py", "_pb2_grpc.py", ".pb.cc",        ".pb.h",   ".pb-c.c",
+        ".pb-c.h"};
+    for (size_t i = 0; rel && i < sizeof(marks) / sizeof(marks[0]); i++) {
+        if (strstr(rel, marks[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Returns true when this language has a cross-file LSP wired up. */
@@ -2473,8 +2496,9 @@ void cbm_pxc_dispatch_file_with_php_bindings(
             used_prebuilt = true;
             break;
         case CBM_LANG_CSHARP:
-            cbm_run_cs_lsp_cross_with_registry(&scratch, source, source_len, def_module, &overlay,
-                                               imp_vals, imp_count, result->cached_tree, &out);
+            cbm_run_cs_lsp_cross_with_registry(&scratch, source, source_len, rel, def_module,
+                                               &overlay, imp_vals, imp_count, result->cached_tree,
+                                               &out);
             used_prebuilt = true;
             break;
         case CBM_LANG_JAVA:
@@ -2610,6 +2634,37 @@ bool cbm_pxc_build_rust_manifest(const cbm_pipeline_ctx_t *ctx, CBMArena *marena
     cbm_cargo_parse(marena, toml, toml_len, out_m);
     free(toml); /* cargo parser copies into marena */
     return true;
+}
+
+/* The first `per_file` rows come from the per-file LSP and the others from the cross-file
+ * pass. Drop another target of the cross-file pass for a call that the per-file LSP
+ * resolved: with two targets, the call counts as ambiguous and loses both. */
+static void pxc_keep_per_file_answers(CBMResolvedCallArray *calls, int per_file) {
+    if (calls->count <= per_file) {
+        return;
+    }
+    CBMArena keys;
+    pxc_scratch_take(PXC_SCRATCH_KEYS, &keys);
+    CBMHashTable *resolved = cbm_ht_create((uint32_t)per_file + SKIP_ONE);
+    int kept = 0;
+    for (int i = 0; resolved && i < calls->count; i++) {
+        const CBMResolvedCall *row = &calls->items[i];
+        bool exact = row->caller_qn && row->callee_qn && row->site_end_byte > row->site_start_byte;
+        char *key = exact ? pxc_occurrence_key(&keys, row) : NULL;
+        if (i < per_file) {
+            if (key && !row->reason && row->confidence >= CBM_LSP_CONFIDENCE_FLOOR) {
+                cbm_ht_set(resolved, key, calls);
+            }
+        } else if (key && cbm_ht_get(resolved, key)) {
+            continue;
+        }
+        calls->items[kept++] = *row;
+    }
+    if (resolved) {
+        calls->count = kept;
+    }
+    cbm_ht_free(resolved);
+    pxc_scratch_give(PXC_SCRATCH_KEYS, &keys);
 }
 
 int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
@@ -2803,6 +2858,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
          * failure mode). */
         cbm_index_mark_start(files[i].rel_path);
         bool had_error = cache[i]->has_error;
+        int per_file = cache[i]->resolved_calls.count;
         cbm_php_vendor_names_t php_bindings;
         cbm_pipeline_php_vendor_names_build(ctx->gbuf, ctx->project_name, files[i].rel_path,
                                             cache[i], &php_bindings);
@@ -2810,6 +2866,9 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
             lang, cache[i], source, source_len, files[i].rel_path, def_modules[i],
             &cross_registries, module_def_index, all_defs, def_count, imp_keys, imp_vals, imp_count,
             NULL, NULL, &php_bindings, ctx->cancelled);
+        if (cbm_pxc_is_generated_file(files[i].rel_path)) {
+            pxc_keep_per_file_answers(&cache[i]->resolved_calls, per_file);
+        }
         cbm_pipeline_php_vendor_names_free(&php_bindings);
         cbm_index_mark_done(files[i].rel_path);
         if (!had_error && cache[i]->has_error && ctx->pipeline)
