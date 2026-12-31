@@ -782,6 +782,42 @@ TEST(cv_incremental_variant_partners) {
     PASS();
 }
 
+/* The block of a Kotlin builder has the receiver that the builder declares, also when the
+ * builder is in another file and the receiver in a third one that the caller does not
+ * import. If only that receiver changes, an update corrects the callers. */
+TEST(cv_incremental_kotlin_builder_receiver) {
+    char repo[300];
+    char dbdir[300];
+#define KENNEL(receiver)                                                                   \
+    "package kennel\nimport pets.*\nimport wild.Fox\nclass Kennel {\n    fun speak() {}\n" \
+    "    fun make(block: " receiver ".() -> Unit) {}\n    }\n"                             \
+    "fun build(block: " receiver ".() -> Unit) {}\n"
+    static const cv_file_t files[] = {
+        {"pets/Dog.kt", "package pets\nclass Dog {\n    fun speak() {}\n}\n"},
+        {"wild/Fox.kt", "package wild\nclass Fox {\n    fun speak() {}\n}\n"},
+        {"kennel/Kennel.kt", KENNEL("Dog")},
+        {"use/Use.kt", "package use\nimport kennel.Kennel\nimport kennel.build\n"
+                       "fun member(k: Kennel) { k.make { speak() } }\n"
+                       "fun top() { build { speak() } }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    static char sig[8192];
+    ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".member>cvinc.pets.Dog.Dog.speak\n"));
+    ASSERT_NOT_NULL(strstr(sig, ".top>cvinc.pets.Dog.Dog.speak\n"));
+    ASSERT_TRUE(
+        cv_edit_matches_full(repo, dbdir, "kennel/Kennel.kt", KENNEL("Fox"), sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".member>cvinc.wild.Fox.Fox.speak\n"));
+    ASSERT_NOT_NULL(strstr(sig, ".top>cvinc.wild.Fox.Fox.speak\n"));
+#undef KENNEL
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* C platform files: each variant keeps its own node, calls and variant_key
  * through a repair of either file. */
 TEST(cv_incremental_platform_files) {
@@ -844,5 +880,6 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_c_non_variants_keep_their_nodes);
     RUN_TEST(cv_no_cross_language_name_binding);
     RUN_TEST(cv_incremental_variant_partners);
+    RUN_TEST(cv_incremental_kotlin_builder_receiver);
     RUN_TEST(cv_incremental_platform_files);
 }
