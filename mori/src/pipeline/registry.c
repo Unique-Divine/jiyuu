@@ -1046,6 +1046,16 @@ bool cbm_suppress_external_import_shadow(const char *callee_name, const char *st
     return external_binding;
 }
 
+const char *cbm_import_bound_name(bool is_go, const char *callee_name, char *buf, size_t buf_len) {
+    const char *dot = is_go && callee_name ? strchr(callee_name, '.') : NULL;
+    if (!dot || (size_t)(dot - callee_name) >= buf_len) {
+        return callee_name;
+    }
+    memcpy(buf, callee_name, (size_t)(dot - callee_name));
+    buf[dot - callee_name] = '\0';
+    return buf;
+}
+
 bool cbm_go_suppress_weak_method_match(bool is_go, bool is_method, const char *strategy,
                                        double confidence) {
     /* Go analog of the TS/JS guard above, same failure class: a selector call

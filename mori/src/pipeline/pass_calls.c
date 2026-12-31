@@ -1627,6 +1627,9 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
      * spark.Spark.get` + `get("/x", handler)`) is exactly a bare call bound by
      * a package specifier. Suppressing only the plain-CALLS fall-through keeps
      * every Route node and service edge main-identical. */
+    char bound_buf[CBM_SZ_256];
+    const char *import_bound_name =
+        cbm_import_bound_name(lang == CBM_LANG_GO, call->callee_name, bound_buf, sizeof(bound_buf));
     bool drop_plain_call =
         (cbm_suppress_weak_member_match(suppress_weak_member, call->is_method, res.strategy) &&
          !cbm_weak_member_unique_name_exempt(lang == CBM_LANG_PYTHON,
@@ -1643,7 +1646,7 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
         (lang == CBM_LANG_PYTHON && cbm_suppress_weak_import_bound_call(true, true, res.strategy) &&
          cbm_python_import_binding_contradicts(imports, call->callee_name, res.qualified_name,
                                                ctx->gbuf, ctx->project_name, rel)) ||
-        cbm_suppress_external_import_shadow(call->callee_name, res.strategy, imports, imp_keys,
+        cbm_suppress_external_import_shadow(import_bound_name, res.strategy, imports, imp_keys,
                                             imp_count, cbm_pipeline_get_pkgmap(),
                                             cbm_pipeline_get_nsmap()) ||
         /* MUST match pass_parallel.c exactly. */

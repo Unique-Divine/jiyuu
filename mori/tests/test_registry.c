@@ -2381,6 +2381,33 @@ TEST(external_import_shadow_drops_package_bound_bare_call) {
     PASS();
 }
 
+/* `time.Parse` in Go: the file imports the package, so the package decides. */
+TEST(external_import_shadow_drops_go_package_call) {
+    CBMImport imports[] = {{.local_name = "time", .module_path = "time"},
+                           {.local_name = "parse", .module_path = "example.com/shop/parse"}};
+    CBMImportArray arr = {.items = imports, .count = 2, .cap = 2};
+    const char *keys[] = {"parse"}; /* a package of the project */
+    static const struct {
+        const char *callee;
+        bool is_go;
+        bool dropped;
+    } calls[] = {{"time.Parse", true, true},   {"time.Now().Format", true, true},
+                 {"parse.Parse", true, false}, {"cart.Parse", true, false},
+                 {"Parse", true, false},       {"time.Parse", false, false}};
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        char buf[16];
+        const char *name = cbm_import_bound_name(calls[i].is_go, calls[i].callee, buf, sizeof(buf));
+        ASSERT_EQ(
+            cbm_suppress_external_import_shadow(name, "unique_name", &arr, keys, 1, NULL, NULL),
+            calls[i].dropped);
+        /* An answer that knows the import or the type stays. */
+        ASSERT_FALSE(
+            cbm_suppress_external_import_shadow(name, "lsp_direct", &arr, keys, 1, NULL, NULL));
+    }
+    ASSERT_NULL(cbm_import_bound_name(true, NULL, NULL, 0));
+    PASS();
+}
+
 TEST(external_import_shadow_keeps_everything_else) {
     /* Negative space: every input that is NOT "bare call bound to a package
      * import the graph could not resolve" must keep its edge. */
@@ -3864,6 +3891,7 @@ SUITE(registry) {
     RUN_TEST(python_external_base_contradicts_django_shapes);
     RUN_TEST(weak_call_guards_share_one_drop_list);
     RUN_TEST(external_import_shadow_drops_package_bound_bare_call);
+    RUN_TEST(external_import_shadow_drops_go_package_call);
     RUN_TEST(external_import_shadow_keeps_everything_else);
     RUN_TEST(external_import_shadow_relative_binding_wins_the_tie);
     RUN_TEST(external_import_shadow_windows_relative_specifier_kept);
