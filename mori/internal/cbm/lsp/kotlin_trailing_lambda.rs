@@ -54,7 +54,9 @@ pub(crate) fn argument_count(call: BorrowedNode<'_>) -> Option<c_int> {
     c_int::try_from(listed + lambda).ok()
 }
 
-fn trailing_lambda(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn trailing_lambda(
+    call: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
     call.indexed_children().find_map(|mut node| {
         if node.kind() == c"call_suffix" {
             node = child_kind(node, c"annotated_lambda")
