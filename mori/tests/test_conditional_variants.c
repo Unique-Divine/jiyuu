@@ -989,6 +989,36 @@ TEST(cv_incremental_script_function_scope) {
     PASS();
 }
 
+/* `price` lies inside the first of two `setup` methods, which share one node.
+ * A repair of another file must still know that it is local. */
+TEST(cv_incremental_script_function_in_repeated_name) {
+    char repo[300];
+    char dbdir[300];
+#define USER(body)                   \
+    "import { pad } from './pad';\n" \
+    "function check() {\n  pad();\n" body "  price('card');\n}\n"
+    static const cv_file_t files[] = {
+        {"src/shop.ts", "export const a = {\n  setup() {\n"
+                        "    function price(label: string) {\n      return label;\n    }\n"
+                        "    return price('a');\n  },\n};\n"
+                        "export const b = {\n  setup() {\n    return 2;\n  },\n};\n"},
+        {"src/pad.ts", "export function pad() {\n  return 0;\n}\n"},
+        {"src/user.ts", USER("")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "src/user.ts", USER("  const k = 1;\n"), sig,
+                                     sizeof(sig)));
+#undef USER
+    ASSERT_NOT_NULL(strstr(sig, ".check>cvinc.src.pad.pad\n"));
+    ASSERT_NOT_NULL(strstr(sig, "cvinc.src.shop.setup>cvinc.src.shop.price\n"));
+    ASSERT_NULL(strstr(sig, ".check>cvinc.src.shop."));
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* C platform files: each variant keeps its own node, calls and variant_key
  * through a repair of either file. */
 TEST(cv_incremental_platform_files) {
@@ -1056,5 +1086,6 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_kotlin_class_visibility);
     RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
     RUN_TEST(cv_incremental_script_function_scope);
+    RUN_TEST(cv_incremental_script_function_in_repeated_name);
     RUN_TEST(cv_incremental_platform_files);
 }

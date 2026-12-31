@@ -15087,6 +15087,11 @@ TEST(pipeline_delta_preseed_matches_c) {
         " (16,'shop','Method','from','shop.AppError.from','e.rs',1,1,"
         "'{\"several_impls\":\"From<IoError>\",\"parent_class\":\"shop.AppError\"}'),"
         " (17,'shop','Function','from','shop.from','e.rs',1,1,'{\"several_impls\":\"From<A>\"}'),"
+        " (18,'shop','Function','setup','shop.s.setup','s.ts',9,9,"
+        "'{\"is_test\":true,\"variants\":[{\"file_path\":\"s.ts\",\"start_line\":2,"
+        "\"end_line\":7},{\"file_path\":\"s.ts\",\"start_line\":9,\"end_line\":9}]}'),"
+        " (19,'shop','Class','Two','shop.s.Two','s.ts',1,1,"
+        "'{\"variants\":[{\"file_path\":\"s.ts\",\"start_line\":1,\"end_line\":1}]}'),"
         " (90,'far','Function','f','far.f','f.py',1,1,'{}');";
     static const char *const extra[] = {
         "",
@@ -15121,6 +15126,8 @@ TEST(pipeline_delta_preseed_matches_c) {
         bool owner =
             strstr(nodes[0].text, "{\"parent_class\":\"shop.order.Order\",\"is_test\":true}");
         bool macro = strstr(nodes[0].text, "shop.M|");
+        bool places = strstr(nodes[0].text, "|9|9|{\"is_test\":true,\"variants\":[{") &&
+                      strstr(nodes[0].text, "|shop.s.Two|s.ts|1|1|{}\n");
         if (!same_nodes) {
             fprintf(stderr, "case %zu\nRust:\n%sC:\n%s", c, nodes[0].text, nodes[1].text);
         }
@@ -15130,6 +15137,7 @@ TEST(pipeline_delta_preseed_matches_c) {
         ASSERT_TRUE(same_nodes);
         ASSERT_EQ(max_id[0], expected[c]);
         ASSERT_EQ(owner, c == 0);
+        ASSERT_EQ(places, c == 0);
         ASSERT_FALSE(macro);
     }
     PASS();
@@ -16022,16 +16030,21 @@ TEST(pipeline_repair_refusals_match_c) {
         {"api/gone.go", NULL},
         {"api/gone.graphql", NULL},
         {"gone/gqlgen.yml", NULL},
+        {"stem.py", ""},
+        {"unit.go", "package main\n"},
         {"mark/resolver.go", "package mark\n\nfunc (c *cache) Get() {}\n"},
         {"mark/empty.resolvers.go", "package mark\n"},
         {"gen/x.go", "package gen\n\nfunc (r *xResolver) Get() {}\n"},
         {"web/x.go", "package web\n\nfunc (r *xResolver) Get() {}\n"},
         {"gqlgen.yml", "schema:\n  - api/*.graphql\nresolver:\n  layout: follow-schema\n"
                        "  dir: gen\n  package: gen\n"},
+        {"stem/x.py", ""},
+        {"unit/z.py", ""},
+        {"api.py", ""},
     };
     enum {
         FILES = sizeof(files) / sizeof(files[0]),
-        NEW = 5, /* the last files, from mark/ on, are on disk only */
+        NEW = 8, /* the last files, from mark/ on, are on disk only */
     };
     static const char *const reasons[] = {
         "k8s_bundle_input_changed", "helm_chart_changed",        "helm_values_changed",
@@ -16039,7 +16052,8 @@ TEST(pipeline_repair_refusals_match_c) {
         "k8s_lookup_failed",        "k8s_manifest_changed",      "graphql_store_error",
         "graphql_schema_changed",   "graphql_config_changed",    "graphql_resolver_changed",
         "terraform_input_changed",  "ansible_role_vars_changed", "ansible_lookup_failed",
-        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent"};
+        "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent",
+        "stem_mark_changed"};
     enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
     char repo[CBM_SZ_256];
     snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());
@@ -16054,6 +16068,7 @@ TEST(pipeline_repair_refusals_match_c) {
     for (int i = 0; i < FILES; i++) {
         stored[i].rel_path = files[i][0];
         on_disk[i].rel_path = (char *)files[i][0];
+        on_disk[i].language = cbm_language_for_filename(files[i][0]);
     }
     int refused[REASONS] = {0};
     int accepted = 0;

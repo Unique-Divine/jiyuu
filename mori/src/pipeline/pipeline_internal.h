@@ -2515,6 +2515,14 @@ const char *cbm_rust_refuse_terraform(const char *const *paths, int count);
 const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, void *data,
                                     cbm_refusal_ask_fn ask, const char *const *paths, int changed,
                                     int count);
+/* The module name that the parsers give a file. The caller frees it. */
+char *cbm_pipeline_parsed_module(const char *project, const char *rel_path);
+/* The first `deleted` paths of `touched` are gone, the others new. */
+const char *cbm_rust_refuse_stem_marks(const char *project, const void *data,
+                                       const char *(*file)(const void *data, int index,
+                                                           bool *folder_is_module),
+                                       int file_count, const char *const *touched, int deleted,
+                                       int count);
 const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
                                               const char *const *paths, int count);
 /* changed_names.rs: 1 if a changed file adds a name, 0 if not, -1 if a surface
@@ -2543,6 +2551,7 @@ void cbm_pipeline_test_doc_rows(bool rust, const cbm_doc_link_row_t *rows, int c
 typedef enum {
     CBM_TEST_REFUSE_KUBERNETES,
     CBM_TEST_REFUSE_GRAPHQL,
+    CBM_TEST_REFUSE_STEM_MARKS,
     CBM_TEST_REFUSE_TERRAFORM,
     CBM_TEST_REFUSE_ANSIBLE,
     CBM_TEST_REFUSE_ANSIBLE_DEPENDENT,
