@@ -41,7 +41,8 @@ owner task:  connect -> check login -> ready -> watch -> connection lost
    because it queues behind that part.
 4. **The owner reconnects by itself.** It retries until the network returns, with
    delays from 1 to 30 seconds. While a call is waiting, it retries every second.
-   After a reconnect it asks Telegram for the messages it missed.
+   After a reconnect it asks Telegram for the messages it missed. If Telegram
+   asks for a wait during login, the owner waits that long before it retries.
    The delay resets only after a connection has lasted a minute.
 
 Method `PolicyTelegramClient._call` applies the wait. Every request on the main
@@ -94,17 +95,17 @@ part. Everything else counts as a possible write.
   reconnects until a call arrives.
 - **A queue for every request:** One slow request would hold up every chat. Only
   connecting has to happen one at a time.
-- **Exiting so that systemd restarts the service:** This ends every chat's MCP
-  session, and each one then has to reconnect by hand.
+- **Exiting so that systemd restarts the service:** This interrupts every chat's
+  running calls.
 - **A lower-level MTProto client:** This would remove the dependency on
   Telethon's private attributes. It is a larger change, worth another look if
   Telethon updates keep breaking this module.
 
 ## Consequences
 
-- The shared service starts and serves while Telegram is offline or the login is
-  revoked, so callers see the reason. A stdio server still exits when it can't
-  connect.
+- The daemon starts and serves while Telegram is offline, so callers see the
+  reason. It exits at startup only if Telegram rejects every login. Otherwise it
+  runs, and calls for a rejected login report the command to log in again.
 - Tool `mcp_info` reports each account's connection state, last answer, last
   error, and reconnect count.
 - More calls can end in `outcome_unknown`, because Telethon no longer resends

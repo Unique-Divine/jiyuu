@@ -1503,6 +1503,41 @@ TEST(name_guess_vetoed_across_languages) {
     PASS();
 }
 
+/* `price` of shop.ts, shop.py and shop.go is one entry. Callers of all three languages can
+ * mean it, whatever file came first. A definition in an unknown language adds no caller. */
+TEST(name_of_several_languages_fits_each) {
+    static const struct {
+        const char *label;
+        CBMLanguage lang;
+    } files[] = {{"Variable", CBM_LANG_TYPESCRIPT},
+                 {"Function", CBM_LANG_PYTHON},
+                 {"Function", CBM_LANG_GO}};
+    enum { FILES = sizeof(files) / sizeof(files[0]) };
+    for (int first = 0; first < FILES; first++) {
+        for (int step = 1; step < FILES; step++) {
+            cbm_registry_t *r = cbm_registry_new();
+            for (int i = 0; i < FILES; i++) {
+                int f = (first + i * step) % FILES;
+                cbm_registry_add_lang(r, "price", "proj.shop.price", files[f].label, files[f].lang,
+                                      false);
+            }
+            cbm_registry_add_lang(r, "price", "proj.shop.price", "Function", CBM_LANG_COUNT, false);
+            cbm_registry_add_lang(r, "pay", "proj.shop.pay", "Function", CBM_LANG_PYTHON, false);
+            cbm_resolution_t res = {"proj.shop.price", "unique_name", 0.75, 1};
+            for (int f = 0; f < FILES; f++) {
+                ASSERT_FALSE(cbm_registry_name_guess_vetoed(r, files[f].lang, &res));
+            }
+            ASSERT_FALSE(cbm_registry_name_guess_vetoed(r, CBM_LANG_VUE, &res));
+            ASSERT_TRUE(cbm_registry_name_guess_vetoed(r, CBM_LANG_JAVA, &res));
+            res.qualified_name = "proj.shop.pay";
+            ASSERT_FALSE(cbm_registry_name_guess_vetoed(r, CBM_LANG_PYTHON, &res));
+            ASSERT_TRUE(cbm_registry_name_guess_vetoed(r, CBM_LANG_TYPESCRIPT, &res));
+            cbm_registry_free(r);
+        }
+    }
+    PASS();
+}
+
 /* tests/cov.c and tests/cov.py share the module QN proj.tests.cov (module QNs
  * drop the extension): a same_module answer across languages is that
  * collision, not evidence. Within the caller's language it stands. */
@@ -4034,6 +4069,7 @@ SUITE(registry) {
     RUN_TEST(cross_language_suffix_match_drops_py_vs_js);
     RUN_TEST(lang_resolution_compatible_families);
     RUN_TEST(name_guess_vetoed_across_languages);
+    RUN_TEST(name_of_several_languages_fits_each);
     RUN_TEST(same_module_vetoed_across_languages);
     RUN_TEST(cross_language_config_caller_drops_unique_name_too);
     RUN_TEST(registry_tie_break_is_independent_of_registration_order);

@@ -16307,6 +16307,196 @@ TEST(pipeline_infra_routes_match_c) {
     PASS();
 }
 
+TEST(pipeline_unresolved_calls_match_c) {
+    enum { MISSING = 1100, CALLS = 700, ROUNDS = 400 };
+    CBMResolvedCall *missing = calloc(MISSING, sizeof(*missing));
+    CBMCall *calls = calloc(CALLS, sizeof(*calls));
+    CBMCallEvidence *evidence = calloc(CALLS, sizeof(*evidence));
+    char *longest = malloc(140001);
+    ASSERT_TRUE(missing && calls && evidence && longest);
+    memset(longest, 'x', 140000);
+    longest[140000] = '\0';
+    char *half = longest + 80000; /* 60,000 bytes: two fit, three do not */
+    static const char *const names[] = {"shop.pay",    "pay",       "Shop::pay", "p->pay",
+                                        "shop.tax",    "a.b(int)",  "",          "x. pay",
+                                        "caf\xc3\xa9", "bad\xff.z", "q\"\\",     "tab\there"};
+    enum { NAMES = sizeof(names) / sizeof(names[0]) };
+    static const char *const strategies[] = {"lsp_unresolved", "lsp_unresolved", "lsp_unresolved",
+                                             "lsp_direct", NULL};
+    int none = 0;
+    int cut = 0;
+    int full = 0;
+    int edges = 0;
+    int candidates = 0;
+    uint32_t seed = 7;
+    for (int round = 0; round < ROUNDS; round++) {
+        /* Few places, so that both lists meet and repeat each other. */
+        int missing_count = round % 40 == 0 ? MISSING : (int)(next_below(&seed, 12));
+        int call_count = round % 40 == 0 ? CALLS : (int)(next_below(&seed, 16));
+        uint32_t places = round % 40 == 0 ? 900 : 4;
+        for (int i = 0; i < missing_count; i++) {
+            uint32_t start = next_below(&seed, places);
+            uint32_t odd = next_below(&seed, 60);
+            missing[i] = (CBMResolvedCall){
+                .kind = odd == 1 ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION,
+                .caller_qn = odd == 2 ? NULL : names[next_below(&seed, NAMES)],
+                .callee_qn = odd == 3   ? NULL
+                             : odd == 4 ? longest
+                                        : names[next_below(&seed, NAMES)],
+                .strategy = strategies[next_below(&seed, 5)],
+                .reason = odd < 12   ? half
+                          : odd < 40 ? names[next_below(&seed, NAMES)]
+                                     : NULL,
+                .site_start_byte = start,
+                .site_end_byte = start + next_below(&seed, 2),
+                .source_origin = odd % 9 ? CBM_SOURCE_ORIGIN_RAW : CBM_SOURCE_ORIGIN_PREPROCESSED};
+        }
+        for (int i = 0; i < call_count; i++) {
+            uint32_t start = next_below(&seed, places);
+            uint32_t odd = next_below(&seed, 60);
+            calls[i] = (CBMCall){.callee_name = odd == 1 ? NULL : names[next_below(&seed, NAMES)],
+                                 .enclosing_func_qn = odd % 4 == 0 ? NULL
+                                                      : odd == 5   ? half
+                                                                 : names[next_below(&seed, NAMES)],
+                                 .start_line = (int)(next_below(&seed, 3)),
+                                 .site_start_byte = start,
+                                 .site_end_byte = start + next_below(&seed, 2),
+                                 .source_origin = odd % 9 ? CBM_SOURCE_ORIGIN_RAW
+                                                          : CBM_SOURCE_ORIGIN_PREPROCESSED};
+            evidence[i] = (CBMCallEvidence){
+                .calls_emitted = next_below(&seed, 4) == 0,
+                .candidate_qn = next_below(&seed, 3) ? NULL : names[next_below(&seed, NAMES)]};
+        }
+        CBMFileResult result = {.resolved_calls = {.items = missing, .count = missing_count},
+                                .calls = {.items = calls, .count = call_count}};
+        const CBMCallEvidence *given = round % 7 ? evidence : NULL;
+        char *detail[2];
+        bool ok[2];
+        for (int rust = 0; rust < 2; rust++) {
+            ok[rust] = cbm_pipeline_test_unresolved(rust, &result, given, &detail[rust]);
+        }
+        ASSERT_EQ(ok[0], ok[1]);
+        ASSERT_EQ(detail[0] != NULL, detail[1] != NULL);
+        if (detail[0]) {
+            ASSERT_STR_EQ(detail[0], detail[1]);
+            bool is_cut = strstr(detail[0], "\"truncated\"") != NULL;
+            cut += is_cut;
+            full += !is_cut;
+            candidates += strstr(detail[0], "\"candidate\"") != NULL;
+        }
+        none += ok[0] && !detail[0];
+        if (given && detail[0]) {
+            /* Without the evidence, calls with an edge stay in the list. */
+            char *all;
+            ASSERT_TRUE(cbm_pipeline_test_unresolved(false, &result, NULL, &all));
+            edges += strlen(all) > strlen(detail[0]);
+            cbm_pipeline_test_unresolved_free(all);
+        }
+        cbm_pipeline_test_unresolved_free(detail[0]);
+        cbm_pipeline_test_unresolved_free(detail[1]);
+    }
+    free(longest);
+    free(evidence);
+    free(calls);
+    free(missing);
+    ASSERT_GT(none, 0);
+    ASSERT_GT(cut, 0);
+    ASSERT_GT(full, 0);
+    ASSERT_GT(edges, 0);
+    ASSERT_GT(candidates, 0);
+    PASS();
+}
+
+typedef struct {
+    CBMResolvedCall missing[512];
+    CBMCall calls[512];
+    CBMCallEvidence evidence[512];
+    int count;
+} unresolved_limit_t;
+
+static void unresolved_limit_add(unresolved_limit_t *list, uint32_t place, const char *caller,
+                                 const char *callee, const char *reason, const char *candidate) {
+    int i = list->count++;
+    list->missing[i] = (CBMResolvedCall){.caller_qn = caller,
+                                         .callee_qn = callee,
+                                         .strategy = "lsp_unresolved",
+                                         .reason = reason,
+                                         .site_start_byte = place,
+                                         .site_end_byte = place + 1};
+    list->calls[i] =
+        (CBMCall){.callee_name = callee, .site_start_byte = place, .site_end_byte = place + 1};
+    list->evidence[i] = (CBMCallEvidence){.candidate_qn = candidate};
+}
+
+/* One text of a list gets longer. The C code finds the longest that is not cut.
+ * There, and one byte beside it, both versions must agree. */
+TEST(pipeline_unresolved_limit_matches_c) {
+    enum { LONGEST = 140000, SHAPES = 4, FILLS = 4 };
+    static const char fills[FILLS] = {'x', '"', '\\', '\x1f'};
+    unresolved_limit_t *list = malloc(sizeof(*list));
+    char *text = malloc(LONGEST + 1);
+    ASSERT_TRUE(list && text);
+    text[LONGEST] = '\0';
+    for (int kind = 0; kind < SHAPES * FILLS * 2; kind++) {
+        int shape = kind / 2 % SHAPES;
+        bool second = kind % 2; /* the text is the candidate, which only the second pass counts */
+        memset(text, fills[kind / 2 / SHAPES], LONGEST);
+        int fits = 0;
+        int too_long = LONGEST;
+        for (int step = 0; step < 3 || too_long - fits > 1;) {
+            bool found = too_long - fits <= 1;
+            int length = found ? fits - 1 + step++ : (fits + too_long) / 2;
+            const char *fill = text + LONGEST - length;
+            list->count = 0;
+            for (int i = 0; shape == 2 && i < 505; i++) {
+                unresolved_limit_add(list, 100 + 2 * (uint32_t)i, "", "a", "", NULL);
+            }
+            unresolved_limit_add(list, 1, "q\"\\\x1f", "pay", NULL, "tax\x1f\"");
+            if (shape == 1) {
+                unresolved_limit_add(list, 1, "q\"\\\x1f", "pay", NULL, NULL);
+            }
+            unresolved_limit_add(list, 3, "shop", "pay", second ? "" : fill, second ? fill : NULL);
+            if (shape == 3) { /* the same entry again, now at the end */
+                unresolved_limit_add(list, 1, "q\"\\\x1f", "pay", NULL, NULL);
+            } else {
+                unresolved_limit_add(list, 5, "", "a", "", NULL);
+            }
+            /* Two calls at one place count for nothing, so a repeated entry has one. */
+            for (int i = 1; i < list->count; i++) {
+                if (list->calls[i].site_start_byte == 1 && (shape == 1 || shape == 3) &&
+                    list->evidence[i].candidate_qn == NULL) {
+                    list->calls[i].callee_name = "other";
+                }
+            }
+            CBMFileResult result = {
+                .resolved_calls = {.items = list->missing, .count = list->count},
+                .calls = {.items = list->calls, .count = list->count}};
+            char *detail[2];
+            for (int rust = 0; rust < 2; rust++) {
+                ASSERT_TRUE(
+                    cbm_pipeline_test_unresolved(rust, &result, list->evidence, &detail[rust]));
+                ASSERT_NOT_NULL(detail[rust]);
+            }
+            bool is_cut = strstr(detail[0], "\"truncated\"") != NULL;
+            ASSERT_STR_EQ(detail[0], detail[1]);
+            cbm_pipeline_test_unresolved_free(detail[0]);
+            cbm_pipeline_test_unresolved_free(detail[1]);
+            if (found) {
+                ASSERT_EQ(is_cut, length > fits);
+            } else if (is_cut) {
+                too_long = length;
+            } else {
+                fits = length;
+            }
+        }
+        ASSERT_GT(fits, 0);
+        ASSERT_LT(too_long, LONGEST);
+    }
+    free(text);
+    free(list);
+    PASS();
+}
+
 /* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
@@ -35348,6 +35538,151 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
     PASS();
 }
 
+/* A literal has a type of the library for certain, so it rules out a function that cannot take
+ * it, and no other. A nested class `String` is not what `String` means outside of its class. */
+TEST(pipeline_kotlin_literals_and_nested_class_names) {
+    static const struct {
+        const char *literal, *parameter;
+        int edges;
+    } values[] = {
+        {"3L", "Foo", 0},
+        {"0x3L", "Foo", 0},
+        {"0b1L", "Foo", 0},
+        {"3", "Foo", 0},
+        {"1.5", "Foo", 0},
+        {"1e3", "Foo", 0},
+        {"1.5f", "Foo", 0},
+        {"1F", "Foo", 0},
+        {"'c'", "Foo", 0},
+        {"true", "Foo", 0},
+        {"\"a\"", "Foo", 0},
+        {"\"a${1}\"", "Foo", 0},
+        {"3L", "Int", 0},
+        {"1.5", "Float", 0},
+        {"1.5f", "Double", 0},
+        {"null", "Foo?", 1},
+        {"3u", "UInt", 1},
+        {"3L", "Long", 1},
+        {"3L", "Long?", 1},
+        {"3L", "Number", 1},
+        {"3L", "Any", 1},
+        {"3L", "Comparable<Long>", 1},
+        {"3L", "Item", 1},
+        {"3L", "Span", 1},
+        {"1.0", "Double", 1},
+        {"1.0", "Double?", 1},
+        {"1.0", "Number", 1},
+        {"1.0", "Any", 1},
+        {"1.0", "Comparable<Double>", 1},
+        {"1.0", "Item", 1},
+        {"1.0", "Rate", 1},
+        {"1.0f", "Float", 1},
+        {"1.0f", "Float?", 1},
+        {"1.0f", "Number", 1},
+        {"1.0f", "Any", 1},
+        {"1.0f", "Comparable<Float>", 1},
+        {"1.0f", "Item", 1},
+        {"1.0f", "Ratio", 1},
+    };
+    enum { VALUES = sizeof(values) / sizeof(values[0]), FILES = 6, PADDING = 60 };
+    static char sinks[VALUES * 128];
+    static char uses[VALUES * 128];
+    size_t sunk = (size_t)snprintf(sinks, sizeof(sinks), "package app\nclass Foo\n");
+    size_t used = (size_t)snprintf(uses, sizeof(uses), "package use\nimport app.*\n");
+    for (int i = 0; i < VALUES; i++) {
+        sunk += (size_t)snprintf(sinks + sunk, sizeof(sinks) - sunk,
+                                 "class N%d {\n    fun <Item> put%d(k: %s) {}\n}\n", i, i,
+                                 values[i].parameter);
+        used += (size_t)snprintf(uses + used, sizeof(uses) - used,
+                                 "fun use%d(n: N%d) { n.put%d(%s) }\n", i, i, i, values[i].literal);
+        ASSERT_LT(sunk, sizeof(sinks));
+        ASSERT_LT(used, sizeof(uses));
+    }
+    const char *files[FILES + PADDING] = {"app/Sinks.kt", "use/Uses.kt",  "app/Names.kt",
+                                          "app/Ext.kt",   "app/Value.kt", "use/Value.kt"};
+    const char *contents[FILES + PADDING] = {
+        sinks,
+        uses,
+        "package app\n"
+        "typealias Span = Long\n"
+        "typealias Rate = Double\n"
+        "typealias Ratio = Float\n"
+        "class Sink { fun put(k: Foo) {} }\n",
+        "package app\n"
+        "fun Sink.put(k: Long) {}\n",
+        "package app\n"
+        "sealed class Value {\n"
+        "    class String : Value()\n"
+        "    class Int : Value()\n"
+        "    class Own : Value()\n"
+        "    fun inside(o: Out, x: String) { o.add(x) }\n"
+        "}\n"
+        "class Out { fun add(k: Value) {} }\n"
+        "fun text(o: Out, x: String) { o.add(x) }\n"
+        "fun number(o: Out, x: Int) { o.add(x) }\n"
+        "fun literal(o: Out) { o.add(\"a\") }\n"
+        "fun nested(o: Out, x: Value.String) { o.add(x) }\n"
+        "fun own(o: Out, x: Value.Own) { o.add(x) }\n",
+        "package use\n"
+        "import app.*\n"
+        "fun long(s: Sink) { s.put(3L) }\n"
+        "fun hex(s: Sink) { s.put(0x3L) }\n"
+        "fun otherText(o: Out, x: String) { o.add(x) }\n"
+        "fun otherNested(o: Out, x: Value.String) { o.add(x) }\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {
+        {".long", ".Ext.put", 1},   {".long", ".Sink.put", 0},     {".hex", ".Ext.put", 1},
+        {".hex", ".Sink.put", 0},   {".inside", ".Out.add", 1},    {".text", ".Out.add", 0},
+        {".number", ".Out.add", 0}, {".literal", ".Out.add", 0},   {".nested", ".Out.add", 1},
+        {".own", ".Out.add", 1},    {".otherText", ".Out.add", 0}, {".otherNested", ".Out.add", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (int i = 0; i < VALUES; i++) {
+            char caller[32];
+            char callee[32];
+            snprintf(caller, sizeof(caller), ".use%d", i);
+            snprintf(callee, sizeof(callee), ".put%d", i);
+            int found = count_lsp_calls(s, project, caller, callee);
+            if (found != values[i].edges) {
+                printf("  %s for %s with %d files: %d edges, expected %d\n", values[i].literal,
+                       values[i].parameter, counts[c], found, values[i].edges);
+                wrong++;
+            }
+        }
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].edges) {
+                printf("  %s to %s with %d files: %d edges, expected %d\n", calls[i].caller,
+                       calls[i].callee, counts[c], found, calls[i].edges);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A member and an extension take two arguments each. The extension is the target only if the
  * type of an argument rules the member out for certain: a type alias or a type parameter does not.
  */
@@ -46925,6 +47260,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
     RUN_TEST(pipeline_kotlin_companion_calls);
     RUN_TEST(pipeline_kotlin_guessed_types_rule_out_nothing);
+    RUN_TEST(pipeline_kotlin_literals_and_nested_class_names);
     RUN_TEST(pipeline_kotlin_argument_types_choose_extension);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);
     RUN_TEST(pipeline_kotlin_constructor_choice);
@@ -47178,6 +47514,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_path_names_match_c);
     RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_infra_routes_match_c);
+    RUN_TEST(pipeline_unresolved_calls_match_c);
+    RUN_TEST(pipeline_unresolved_limit_matches_c);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the

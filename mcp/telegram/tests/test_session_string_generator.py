@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import session_string_generator
+from telegram_mcp.session_store import ProfileMissing, StoreError
 
 
 class _NS:
@@ -174,6 +175,34 @@ def test_parse_args_rejects_conflicting_login_modes(monkeypatch):
         session_string_generator._parse_args()
 
 
+@pytest.fixture(autouse=True)
+def no_saved_profile(monkeypatch):
+    def missing(_state, _name):
+        raise ProfileMissing("missing")
+
+    monkeypatch.setattr(session_string_generator, "read_profile", missing)
+
+
+def test_login_checks_the_encrypted_store_before_asking_for_anything(monkeypatch, tmp_path):
+    def broken(_state, _name):
+        raise StoreError("encrypt-secrets is not available")
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": pytest.fail("asked too early"))
+    monkeypatch.setattr(session_string_generator, "_check_installation", lambda: None)
+
+    monkeypatch.setattr(session_string_generator, "read_profile", broken)
+    with pytest.raises(SystemExit, match="encrypt-secrets is not available"):
+        asyncio.run(session_string_generator.enroll(["--qr"]))
+
+    (tmp_path / "telegram-mcp").mkdir()
+    (tmp_path / "telegram-mcp" / "secrets").mkdir(mode=0o755)
+    monkeypatch.setenv("BOKU_HOME", str(tmp_path))
+    with pytest.raises(SystemExit, match="must be private"):
+        asyncio.run(session_string_generator.enroll(["--qr"]))
+
+
 def test_main_disconnects_when_authentication_fails(monkeypatch):
     disconnected = []
 
@@ -240,7 +269,7 @@ def test_setup_saves_the_session_without_printing_it(monkeypatch, capsys, tmp_pa
     monkeypatch.setattr(session_string_generator, "TelegramClient", Client)
     monkeypatch.setattr(session_string_generator, "import_profile", save)
 
-    session_string_generator.main()
+    assert asyncio.run(session_string_generator.enroll()) == "default"
 
     (profile,) = saved
     assert profile.user_id == 123

@@ -3598,8 +3598,13 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
     for (int i = 0; i < idx->def_count; i++) {
         if (selected[i]) {
             out[n] = all_defs[i];
-            /* Its own file may use a nested declaration by its bare name. */
-            if (own_module && out[n].def_module_qn &&
+            /* Its own file may use a nested function by its bare name. A nested class has
+             * that name only inside the class around it, also in its own file. */
+            const char *label = out[n].label;
+            bool is_type =
+                label && (strcmp(label, "Class") == 0 || strcmp(label, "Interface") == 0 ||
+                          strcmp(label, "Enum") == 0 || strcmp(label, "Type") == 0);
+            if (!is_type && own_module && out[n].def_module_qn &&
                 strcmp(out[n].def_module_qn, own_module) == 0) {
                 out[n].is_nested = false;
             }

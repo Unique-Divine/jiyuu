@@ -1067,11 +1067,117 @@ static void unresolved_json_free(void *ctx, void *ptr) {
 }
 
 enum {
-    UNRESOLVED_KEY_OVERHEAD = 128,
     UNRESOLVED_INITIAL_ROWS = 64,
     UNRESOLVED_ROW_GROWTH = 2,
-    UNRESOLVED_MAX_SITES = 1000,
     UNRESOLVED_MAX_JSON_BYTES = 128 * 1024,
+};
+
+static bool unresolved_call_is_missing(const CBMResolvedCall *rc) {
+    return rc->kind == CBM_RESOLVED_INVOCATION && rc->strategy &&
+           strcmp(rc->strategy, "lsp_unresolved") == 0 && rc->caller_qn && rc->callee_qn;
+}
+
+static bool unresolved_has_missing_calls(const CBMFileResult *result) {
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        if (unresolved_call_is_missing(&result->resolved_calls.items[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+typedef struct {
+    yyjson_mut_doc *doc;
+    yyjson_mut_val *sites;
+    const CBMFileResult *result;
+    const CBMCallEvidence *evidence;
+} unresolved_list_t;
+
+static bool unresolved_write_site(const unresolved_list_t *list, const CBMResolvedCall *rc,
+                                  const CBMCall *call, const char *caller, const char *candidate) {
+    yyjson_mut_doc *doc = list->doc;
+    yyjson_mut_val *site = yyjson_mut_obj(doc);
+    bool ok =
+        site && yyjson_mut_obj_add_strcpy(doc, site, "caller", caller) &&
+        yyjson_mut_obj_add_strcpy(doc, site, "leaf", cbm_lsp_bare_segment(rc->callee_qn)) &&
+        yyjson_mut_obj_add_uint(doc, site, "start_byte", rc->site_start_byte) &&
+        yyjson_mut_obj_add_uint(doc, site, "end_byte", rc->site_end_byte) &&
+        yyjson_mut_obj_add_uint(doc, site, "source_origin", rc->source_origin) &&
+        yyjson_mut_obj_add_strcpy(doc, site, "reason", rc->reason ? rc->reason : "unresolved");
+    if (ok && call && call->start_line > 0) {
+        ok = yyjson_mut_obj_add_int(doc, site, "line", call->start_line);
+    }
+    if (ok && candidate) {
+        ok = yyjson_mut_obj_add_strcpy(doc, site, "candidate", candidate);
+    }
+    return ok && yyjson_mut_arr_add_val(list->sites, site);
+}
+
+static bool unresolved_write_cut(const unresolved_list_t *list) {
+    yyjson_mut_val *marker = yyjson_mut_obj(list->doc);
+    return marker && yyjson_mut_obj_add_bool(list->doc, marker, "truncated", true) &&
+           yyjson_mut_arr_add_val(list->sites, marker);
+}
+
+static bool unresolved_read_missing(const void *data, int index, cbm_unresolved_call_t *out) {
+    const unresolved_list_t *list = data;
+    const CBMResolvedCall *rc = &list->result->resolved_calls.items[index];
+    if (!unresolved_call_is_missing(rc)) {
+        return false;
+    }
+    *out = (cbm_unresolved_call_t){.leaf = cbm_lsp_bare_segment(rc->callee_qn),
+                                   .caller = rc->caller_qn,
+                                   .reason = rc->reason,
+                                   .start = rc->site_start_byte,
+                                   .end = rc->site_end_byte,
+                                   .origin = (uint32_t)rc->source_origin};
+    return true;
+}
+
+static bool unresolved_read_call(const void *data, int index, cbm_unresolved_call_t *out) {
+    const unresolved_list_t *list = data;
+    const CBMCall *call = &list->result->calls.items[index];
+    if (!call->callee_name || call->site_end_byte <= call->site_start_byte) {
+        return false;
+    }
+    const CBMCallEvidence *evidence = list->evidence ? &list->evidence[index] : NULL;
+    *out = (cbm_unresolved_call_t){.leaf = cbm_lsp_bare_segment(call->callee_name),
+                                   .caller = call->enclosing_func_qn,
+                                   .candidate = evidence ? evidence->candidate_qn : NULL,
+                                   .start = call->site_start_byte,
+                                   .end = call->site_end_byte,
+                                   .origin = (uint32_t)call->source_origin,
+                                   .has_edge = evidence && evidence->calls_emitted};
+    return true;
+}
+
+static bool unresolved_put_site(void *data, int missing, int call_index) {
+    const unresolved_list_t *list = data;
+    const CBMResolvedCall *rc = &list->result->resolved_calls.items[missing];
+    const CBMCall *call = call_index >= 0 ? &list->result->calls.items[call_index] : NULL;
+    const char *caller = call && call->enclosing_func_qn ? call->enclosing_func_qn : rc->caller_qn;
+    const char *candidate = call && list->evidence ? list->evidence[call_index].candidate_qn : NULL;
+    return unresolved_write_site(list, rc, call, caller, candidate);
+}
+
+/* unresolved_calls.rs chooses the entries. */
+static bool unresolved_collect(unresolved_list_t *list) {
+    const cbm_unresolved_source_t source = {
+        .missing = unresolved_read_missing,
+        .missing_count = list->result->resolved_calls.count,
+        .call = unresolved_read_call,
+        .call_count = list->result->calls.count,
+        .put = unresolved_put_site,
+    };
+    int cut = cbm_rust_unresolved_sites(&source, list);
+    return cut >= 0 && (cut == 0 || unresolved_write_cut(list));
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that unresolved_calls.rs replaces, for comparison. */
+enum {
+    UNRESOLVED_KEY_OVERHEAD = 128,
+    UNRESOLVED_MAX_SITES = 1000,
     UNRESOLVED_SITE_OVERHEAD = 256,
     UNRESOLVED_TRUNCATION_RESERVE = 32,
     UNRESOLVED_JSON_ARRAY_BYTES = 2,
@@ -1102,8 +1208,7 @@ typedef struct {
 } unresolved_carrier_t;
 
 typedef struct {
-    yyjson_mut_doc *doc;
-    yyjson_mut_val *sites;
+    const unresolved_list_t *list;
     CBMHashTable *carriers;
     CBMHashTable *seen;
     const CBMFileResult *result;
@@ -1135,23 +1240,6 @@ static void unresolved_capture_free(unresolved_capture_t *capture) {
         cbm_ht_foreach(capture->seen, unresolved_key_free, NULL);
         cbm_ht_free(capture->seen);
     }
-    if (capture->doc) {
-        yyjson_mut_doc_free(capture->doc);
-    }
-}
-
-static bool unresolved_call_is_missing(const CBMResolvedCall *rc) {
-    return rc->kind == CBM_RESOLVED_INVOCATION && rc->strategy &&
-           strcmp(rc->strategy, "lsp_unresolved") == 0 && rc->caller_qn && rc->callee_qn;
-}
-
-static bool unresolved_has_missing_calls(const CBMFileResult *result) {
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        if (unresolved_call_is_missing(&result->resolved_calls.items[i])) {
-            return true;
-        }
-    }
-    return false;
 }
 
 static size_t unresolved_json_char_bytes(unsigned char ch) {
@@ -1277,23 +1365,8 @@ static bool unresolved_append_site(unresolved_capture_t *capture, const CBMResol
         capture->truncated = true;
         return true;
     }
-    yyjson_mut_doc *doc = capture->doc;
-    yyjson_mut_val *site = yyjson_mut_obj(doc);
-    bool ok =
-        site && yyjson_mut_obj_add_strcpy(doc, site, "caller", caller) &&
-        yyjson_mut_obj_add_strcpy(doc, site, "leaf", leaf) &&
-        yyjson_mut_obj_add_uint(doc, site, "start_byte", rc->site_start_byte) &&
-        yyjson_mut_obj_add_uint(doc, site, "end_byte", rc->site_end_byte) &&
-        yyjson_mut_obj_add_uint(doc, site, "source_origin", rc->source_origin) &&
-        yyjson_mut_obj_add_strcpy(doc, site, "reason", rc->reason ? rc->reason : "unresolved");
-    if (ok && call && call->start_line > 0) {
-        ok = yyjson_mut_obj_add_int(doc, site, "line", call->start_line);
-    }
-    if (ok && candidate) {
-        ok = yyjson_mut_obj_add_strcpy(doc, site, "candidate", candidate);
-    }
     capture->json_bytes += site_bytes;
-    return ok && yyjson_mut_arr_add_val(capture->sites, site);
+    return unresolved_write_site(capture->list, rc, call, caller, candidate);
 }
 
 static bool unresolved_collect_site(unresolved_capture_t *capture, const CBMResolvedCall *rc) {
@@ -1345,13 +1418,64 @@ static bool unresolved_collect_sites(unresolved_capture_t *capture) {
             return false;
         }
     }
-    if (capture->truncated) {
-        yyjson_mut_val *marker = yyjson_mut_obj(capture->doc);
-        return marker && yyjson_mut_obj_add_bool(capture->doc, marker, "truncated", true) &&
-               yyjson_mut_arr_add_val(capture->sites, marker);
-    }
-    return true;
+    return !capture->truncated || unresolved_write_cut(capture->list);
 }
+
+static bool unresolved_collect_c(unresolved_list_t *list) {
+    unresolved_capture_t capture = {.list = list,
+                                    .carriers = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
+                                    .seen = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
+                                    .result = list->result,
+                                    .evidence = list->evidence,
+                                    .json_bytes = UNRESOLVED_JSON_ARRAY_BYTES +
+                                                  UNRESOLVED_TRUNCATION_RESERVE};
+    bool ok = capture.carriers && capture.seen && unresolved_build_carriers(&capture) &&
+              unresolved_collect_sites(&capture);
+    unresolved_capture_free(&capture);
+    return ok;
+}
+#endif
+
+/* The stored text of the unresolved calls, or NULL if there are none. */
+static bool unresolved_detail(const CBMFileResult *result, const CBMCallEvidence *evidence,
+                              bool (*collect)(unresolved_list_t *list), char **detail) {
+    *detail = NULL;
+    yyjson_alc allocator = {.malloc = unresolved_json_alloc,
+                            .realloc = unresolved_json_realloc,
+                            .free = unresolved_json_free};
+    unresolved_list_t list = {
+        .doc = yyjson_mut_doc_new(&allocator), .result = result, .evidence = evidence};
+    list.sites = list.doc ? yyjson_mut_arr(list.doc) : NULL;
+    bool ok = list.sites != NULL;
+    if (ok) {
+        yyjson_mut_doc_set_root(list.doc, list.sites);
+        ok = collect(&list);
+    }
+    if (ok && yyjson_mut_arr_size(list.sites) > 0) {
+        *detail = cbm_json_write_text(list.doc, &allocator, NULL);
+        /* The estimate reserves overhead and escaping. Enforce the serialized
+         * limit as well, before any detail is transferred to persistence. */
+        ok = *detail && strlen(*detail) <= UNRESOLVED_MAX_JSON_BYTES;
+    }
+    if (!ok) {
+        cbm_free(CBM_MEM_CLASS_RESOLVE, *detail);
+        *detail = NULL;
+    }
+    yyjson_mut_doc_free(list.doc);
+    return ok;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_unresolved(bool rust, const CBMFileResult *result,
+                                  const CBMCallEvidence *evidence, char **detail) {
+    return unresolved_detail(result, evidence, rust ? unresolved_collect : unresolved_collect_c,
+                             detail);
+}
+
+void cbm_pipeline_test_unresolved_free(char *detail) {
+    cbm_free(CBM_MEM_CLASS_RESOLVE, detail);
+}
+#endif
 
 /* Caller holds unresolved_mutex. Ownership transfers only on success. */
 static bool unresolved_append_row(cbm_pipeline_t *p, const char *path, const char *detail) {
@@ -1383,33 +1507,13 @@ void cbm_pipeline_record_unresolved_calls(cbm_pipeline_t *p, const char *rel_pat
     if (!unresolved_has_missing_calls(result)) {
         return;
     }
-    yyjson_alc allocator = {.malloc = unresolved_json_alloc,
-                            .realloc = unresolved_json_realloc,
-                            .free = unresolved_json_free};
-    unresolved_capture_t capture = {.doc = yyjson_mut_doc_new(&allocator),
-                                    .carriers = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
-                                    .seen = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
-                                    .result = result,
-                                    .evidence = evidence,
-                                    .json_bytes = UNRESOLVED_JSON_ARRAY_BYTES +
-                                                  UNRESOLVED_TRUNCATION_RESERVE};
-    capture.sites = capture.doc ? yyjson_mut_arr(capture.doc) : NULL;
-    bool ok = capture.doc && capture.carriers && capture.seen && capture.sites;
-    if (capture.doc) {
-        yyjson_mut_doc_set_root(capture.doc, capture.sites);
-    }
-    ok = ok && unresolved_build_carriers(&capture) && unresolved_collect_sites(&capture);
-    if (ok && yyjson_mut_arr_size(capture.sites) > 0) {
-        char *detail = cbm_json_write_text(capture.doc, &allocator, NULL);
+    char *detail = NULL;
+    bool ok = unresolved_detail(result, evidence, unresolved_collect, &detail);
+    if (detail) {
         char *path = cbm_mem_strdup(CBM_MEM_CLASS_RESOLVE, rel_path);
-        /* The estimate reserves overhead and escaping. Enforce the serialized
-         * limit as well, before any detail is transferred to persistence. */
-        ok = detail && strlen(detail) <= UNRESOLVED_MAX_JSON_BYTES;
-        if (ok) {
-            cbm_mutex_lock(&p->unresolved_mutex);
-            ok = unresolved_append_row(p, path, detail);
-            cbm_mutex_unlock(&p->unresolved_mutex);
-        }
+        cbm_mutex_lock(&p->unresolved_mutex);
+        ok = unresolved_append_row(p, path, detail);
+        cbm_mutex_unlock(&p->unresolved_mutex);
         if (!ok) {
             cbm_free(CBM_MEM_CLASS_RESOLVE, detail);
             cbm_free(CBM_MEM_CLASS_RESOLVE, path);
@@ -1418,7 +1522,6 @@ void cbm_pipeline_record_unresolved_calls(cbm_pipeline_t *p, const char *rel_pat
     if (!ok) {
         p->unresolved_capture_failed = true;
     }
-    unresolved_capture_free(&capture);
 }
 
 void cbm_pipeline_mark_unresolved_capture_failed(cbm_pipeline_t *p) {

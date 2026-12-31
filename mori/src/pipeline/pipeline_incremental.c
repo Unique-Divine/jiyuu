@@ -1528,11 +1528,22 @@ static void registry_visitor(const cbm_gbuf_node_t *node, void *userdata) {
     }
 }
 
+static void registry_shared_visitor(void *userdata, const char *qualified_name,
+                                    const char *file_path) {
+    registry_seed_t *seed = userdata;
+    void *v = seed->lang_by_path ? cbm_ht_get(seed->lang_by_path, file_path) : NULL;
+    if (v) {
+        cbm_registry_note_language(seed->registry, qualified_name,
+                                   (CBMLanguage)((uintptr_t)v - SKIP_ONE));
+    }
+}
+
 /* Seed the registry from every registry symbol in the graph buffer, with
- * languages taken from the discovered files (see registry_visitor). */
-static void registry_seed_from_gbuf(cbm_registry_t *registry, const cbm_gbuf_t *gbuf,
-                                    const char *project, const cbm_file_info_t *files,
-                                    int file_count) {
+ * languages taken from the discovered files (see registry_visitor). A node
+ * names one file; the store knows the others that define it. */
+static bool registry_seed_from_gbuf(cbm_registry_t *registry, const cbm_gbuf_t *gbuf,
+                                    cbm_store_t *store, const char *project,
+                                    const cbm_file_info_t *files, int file_count) {
     registry_seed_t seed = {.registry = registry, .lang_by_path = NULL, .project = project};
     if (files && file_count > 0) {
         seed.lang_by_path = cbm_ht_create((size_t)file_count * PAIR_LEN);
@@ -1547,9 +1558,11 @@ static void registry_seed_from_gbuf(cbm_registry_t *registry, const cbm_gbuf_t *
     }
     cbm_gbuf_foreach_node(gbuf, registry_visitor, &seed);
     cbm_registry_mark_script_locals(registry, gbuf);
+    bool ok = cbm_delta_shared_definitions(store, project, registry_shared_visitor, &seed);
     if (seed.lang_by_path) {
         cbm_ht_free(seed.lang_by_path);
     }
+    return ok;
 }
 
 static void free_incremental_result_cache(CBMFileResult **cache, int count) {
@@ -4409,9 +4422,14 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
         const char *path = run->changed_paths[i / PAIR_LEN];
         for (int j = 0; probe_rc == 0 && j < node_counts[i]; j++) {
             const cbm_node_t *n = &nodes[i][j];
-            /* The name stays if another file has it too, but it can be nested there. */
+            /* The name stays if another file has it too, but it can be nested there, or
+             * the callers in the language of this file lose it. The name of a file does
+             * not always tell its language. */
+            CBMLanguage lang = cbm_path_language(path);
+            CBMLanguage other = n->file_path ? cbm_path_language(n->file_path) : CBM_LANG_COUNT;
             bool matters = i % PAIR_LEN == 0 || cbm_path_is_script(path) ||
-                           (n->file_path && cbm_path_is_script(n->file_path));
+                           lang == CBM_LANG_COUNT || other == CBM_LANG_COUNT ||
+                           !cbm_lang_resolution_compatible(lang, other);
             if (matters && n->qualified_name && closure_label_has_name(n->label) &&
                 !cbm_ht_get(walk.fresh, n->qualified_name)) {
                 closure_names_add_definition(&run->names, n->label, n->name, n->qualified_name);
@@ -6187,7 +6205,10 @@ static bool closure_rehydrate_seed_registry(closure_rehydrate_run_t *rehydrate) 
     if (!run->registry) {
         return false;
     }
-    registry_seed_from_gbuf(run->registry, run->gbuf, run->project, run->files, run->file_count);
+    if (!registry_seed_from_gbuf(run->registry, run->gbuf, run->staging, run->project, run->files,
+                                 run->file_count)) {
+        return false;
+    }
     cbm_log_info("delta.preseed_done", "registry", itoa_buf(cbm_registry_size(run->registry)),
                  "elapsed_ms", itoa_buf((int)elapsed_ms(rehydrate->started)));
     return true;

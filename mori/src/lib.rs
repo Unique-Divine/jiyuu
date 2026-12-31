@@ -1837,6 +1837,9 @@ mod stage_files;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/unresolved_calls.rs"]
+mod unresolved_calls;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/python_annotation.rs"]

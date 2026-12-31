@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import sys
 from typing import NoReturn
 
 from telethon.sessions import StringSession
@@ -34,6 +35,7 @@ from .session_store import (
     create_profile,
     lock_authorization,
     lock_profile_writes,
+    login_required,
     read_profile,
     valid_name,
     verify_authorization,
@@ -248,6 +250,85 @@ async def apply(migration: Migration, remove_session_files: bool) -> None:
         if remove_session_files:
             for source in migration.sessions.values():
                 source.remove()
+
+
+def inherited_settings() -> tuple[tuple[str, ...], dict[str, str]]:
+    """The accounts this process's environment asks for, and its Telegram settings.
+
+    The labels are empty when the environment names no account.
+    """
+    selected = os.environ.get(STORED, "").strip()
+    explicit = (
+        tuple(valid_name(label.strip()) for label in selected.split(",")) if selected else ()
+    )
+    if len(explicit) != len(set(explicit)):
+        raise StoreError("Stored profile names must be distinct")
+    settings = {key: os.environ[key] for key in API_KEYS if os.environ.get(key)}
+    labels: set[str] = set()
+    for key, value in os.environ.items():
+        match = SESSION_KEY.fullmatch(key)
+        if not value:
+            continue
+        if not match:
+            if key.startswith(("TELEGRAM_SESSION_STRING_", "TELEGRAM_SESSION_NAME_")):
+                raise StoreError(
+                    "Unsupported legacy account label. Run telegram-mcp-migrate --help."
+                )
+            continue
+        label = valid_name((match[2] or "default").lower())
+        if not explicit or label in explicit:
+            settings[key] = value
+            labels.add(label)
+    return explicit or tuple(sorted(labels)), settings
+
+
+def ignored_logins() -> str | None:
+    """Name the plaintext logins in this environment, which a connected client never uses."""
+    names = sorted(
+        key for key, value in os.environ.items() if value and SESSION_KEY.fullmatch(key)
+    )
+    if not names:
+        return None
+    return (
+        f"Telegram MCP ignores {', '.join(names)} and uses the encrypted login instead. "
+        "The user can remove the setting from this client's configuration."
+    )
+
+
+async def migrate_inherited(state: State, accounts: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Return the accounts to serve, importing legacy logins that have no profile yet.
+
+    ``accounts`` replaces the ones that the environment names.
+    """
+    requested, settings = inherited_settings()
+    labels = accounts or requested or ("default",)
+    missing = set()
+    for label in labels:
+        try:
+            read_profile(state, label)
+        except ProfileMissing:
+            missing.add(label)
+    if not missing:
+        return labels
+    # An already usable encrypted profile wins for its label. Inherited values
+    # remain in the launcher's environment until the explicit migrator cleans it.
+    sources = {STORED: ",".join(labels)}
+    for key, value in settings.items():
+        match = SESSION_KEY.fullmatch(key)
+        if match is None or (match[2] or "default").lower() in missing:
+            sources[key] = value
+    for label in sorted(missing):
+        if not any(
+            (match := SESSION_KEY.fullmatch(key)) is not None
+            and (match[2] or "default").lower() == label
+            for key in sources
+        ):
+            raise login_required(label, "is missing")
+    migration = plan([], {}, Path.cwd(), inherited=sources)
+    with lock_profile_writes(state), ExitStack() as locks:
+        await _verified_profiles(state, migration, locks, create_only=True)
+    print("Migrated existing Telegram logins into encrypted profiles.", file=sys.stderr)
+    return labels
 
 
 def _report_environment(sources: list[ConfigSource]) -> None:
