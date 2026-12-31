@@ -16,7 +16,7 @@ pub(crate) struct TypeMembers {
     pub(crate) field_types: *const Type,
     method_names: *const *const c_char,
     pub(crate) embedded_types: *const *const c_char,
-    alias_of: *const c_char,
+    pub(crate) alias_of: *const c_char,
 }
 
 unsafe extern "C" {
