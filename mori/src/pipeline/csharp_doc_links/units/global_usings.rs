@@ -28,6 +28,7 @@ struct MsbuildResult {
 
 unsafe extern "C" {
     fn cbm_msb_has(model: *const c_void, path: *const c_char) -> bool;
+    fn cbm_msb_known_sdks(model: *const c_void, path: *const c_char) -> bool;
     fn cbm_msb_eval_context_new(model: *const c_void) -> *mut c_void;
     fn cbm_msb_eval_context_free(context: *mut c_void);
     fn cbm_msb_eval_context_eval(
@@ -188,6 +189,9 @@ impl Inputs {
             self.append(unit, directive.kind, directive.alias, directive.target)
         });
         unit.open |= result.open;
+        unit.unread |= result.unevaluable > 0
+            || result.outside > 0
+            || !unsafe { cbm_msb_known_sdks(self.model, project) };
         totals.unevaluable += result.unevaluable;
         totals.outside += result.outside;
         unsafe {

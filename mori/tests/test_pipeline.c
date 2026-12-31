@@ -19476,6 +19476,73 @@ TEST(pipeline_csharp_global_usings) {
     PASS();
 }
 
+TEST(pipeline_csharp_global_usings_from_elsewhere) {
+    /* jiyuu#1949: each project gets its using in a way that Mori does not follow, so the
+     * call on a type known by its short name stays strong. Without one it is a guess. */
+#define CS_PROJECT(items) "<Project Sdk=\"Microsoft.NET.Sdk\">\n" items "</Project>\n"
+    static const char using_file[] = "global using Lib.Taxes;\n";
+    static const struct {
+        const char *what;
+        const char *project;
+        const char *file; /* NULL: none */
+        const char *text;
+        int strong;
+    } cases[] = {
+        {"nothing", CS_PROJECT(""), NULL, NULL, 0},
+        {"linked file",
+         CS_PROJECT("<ItemGroup><Compile Include=\"../build/G.cs\" /></ItemGroup>\n"),
+         "src/build/G.cs", using_file, 1},
+        {"shared items", CS_PROJECT("<Import Project=\"../build/S.projitems\" />\n"),
+         "src/build/G.cs", using_file, 1},
+        {"file outside every project", CS_PROJECT(""), "src/build/G.cs", using_file, 1},
+        {"missing import", CS_PROJECT("<Import Project=\"../build/gone.props\" />\n"), NULL, NULL,
+         1},
+        {"unknown import", CS_PROJECT("<Import Project=\"$(Tools)/a.props\" />\n"), NULL, NULL, 1},
+        {"other SDK", "<Project Sdk=\"Acme.Sdk\">\n</Project>\n", NULL, NULL, 1},
+        {"second SDK", "<Project Sdk=\"Microsoft.NET.Sdk;Acme.Sdk/1.0\">\n</Project>\n", NULL, NULL,
+         1},
+        {"own SDK", "<Project Sdk=\"Microsoft.NET.Sdk.Web\">\n</Project>\n", NULL, NULL, 0},
+    };
+#undef CS_PROJECT
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_cs_elsewhere_XXXXXX");
+        if (!cbm_mkdtemp(tmp)) {
+            FAIL("tmpdir");
+        }
+        write_temp_file(tmp, "src/Lib/Lib.csproj",
+                        "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+        write_temp_file(tmp, "src/Lib/Tax.cs",
+                        "namespace Lib.Taxes;\npublic class Tax { public void Go() {} }\n");
+        write_temp_file(tmp, "src/Shop/Cart.cs",
+                        "namespace Shop;\npublic class Cart {\n"
+                        "    public void Total() { var t = new Tax(); t.Go(); }\n}\n");
+        write_temp_file(tmp, "src/Shop/Shop.csproj", cases[i].project);
+        if (cases[i].file) {
+            write_temp_file(tmp, cases[i].file, cases[i].text);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/cs_elsewhere.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        int strong = count_calls_with(s, cbm_pipeline_project_name(p), ".Total", ".Tax.Tax.Go",
+                                      "\"confidence\":0.95");
+        if (strong != cases[i].strong) {
+            printf("  %s: %d strong calls, expected %d\n", cases[i].what, strong, cases[i].strong);
+            wrong++;
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 TEST(pipeline_csharp_constructor_needs_visible_type) {
     /* #1811: no using leads from Cart.cs to `Discount`, so the resolver can only
      * guess it by its short name. The guess must not beat the name match with a private class of a
@@ -45274,6 +45341,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_stores_constructor_parameters);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);
     RUN_TEST(pipeline_csharp_global_usings);
+    RUN_TEST(pipeline_csharp_global_usings_from_elsewhere);
     RUN_TEST(pipeline_parallel_field_hint_picks_visible_owner);
     RUN_TEST(pipeline_rust_hint_follows_module_paths);
     RUN_TEST(pipeline_go_multi_init_nodes_survive);

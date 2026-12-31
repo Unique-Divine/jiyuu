@@ -33,6 +33,10 @@ bool cbm_msb_has(const cbm_msb_t *m, const char *rel_path);
  * added: nothing is known about it. */
 bool cbm_msb_compiles(const cbm_msb_t *m, const char *rel_path);
 
+/* True when every SDK that `rel_path` names is one of Microsoft's own. Another one
+ * can add global usings that no file of the repository shows. */
+bool cbm_msb_known_sdks(const cbm_msb_t *m, const char *rel_path);
+
 typedef struct {
     char kind;         /* n: a namespace, s: a type (using static), a: an alias */
     const char *alias; /* kind a: the alias; "" otherwise */

@@ -30,6 +30,7 @@ pub(super) struct Unit {
     using_capacity: c_int,
     pub(super) using_index: UsingIndex,
     pub(super) open: bool,
+    unread: bool,
 }
 
 #[repr(C)]
@@ -139,6 +140,7 @@ impl UnitTables {
             using_capacity: 0,
             using_index: UsingIndex::default(),
             open: false,
+            unread: false,
         };
         if let Some(project) = project {
             let basename =

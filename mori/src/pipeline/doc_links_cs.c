@@ -432,6 +432,7 @@ typedef struct {
     int cap;
     cs_using_index_t using_index;
     bool open; /* a global using could not be evaluated, or names something outside */
+    bool unread; /* its project files have parts that were not read or evaluated */
 } cs_unit_t;
 
 /* Why a reference is ambiguous. The row says `ambiguous`; the index's log
@@ -515,6 +516,7 @@ typedef struct {
     int nunits;
     int ucap;
     cbm_msb_t *msb;             /* the repository's MSBuild project files */
+    bool shared_usings;         /* a file outside every project has global usings */
     CBMHashTable *project_dirs; /* metadata for directories that hold a *.csproj */
     const char **projects;      /* the *.csproj files, in path order */
     int nprojects;
@@ -2550,6 +2552,9 @@ void *cbm_doclink_cs_build_usings(const cbm_doclink_build_in_t *in) {
     cs_index_t *ix = build_index(in, true);
     if (ix) {
         ix->rejected = 0; /* the complete index reports them */
+        for (int i = 0; i < ix->nunits; i++) {
+            ix->shared_usings |= ix->units[i].group == CS_NONE && ix->units[i].nusings > 0;
+        }
     }
     return ix;
 }
@@ -2571,8 +2576,11 @@ bool cbm_doclink_cs_each_global_using(const void *index, const char *rel_path,
         const cs_using_t *u = &unit->usings[i];
         visit(ud, u->kind, u->alias, u->target);
     }
-    /* A file outside every project can be compiled by any of them. */
-    return !unit->open && (unit->group != CS_NONE || ix->nprojects == 0);
+    if (ix->nprojects == 0) {
+        return !unit->open;
+    }
+    /* Any project can compile a file outside every project, and then has its usings. */
+    return !unit->open && !unit->unread && !ix->shared_usings && unit->group != CS_NONE;
 }
 
 /* The working state of one file's references: the memo of their lookups. */
