@@ -1708,6 +1708,9 @@ mod sequential_driver;
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/stage_files.rs"]
+mod stage_files;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;
 
