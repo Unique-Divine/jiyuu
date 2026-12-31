@@ -19599,6 +19599,84 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
     PASS();
 }
 
+/* A bare call of a name that the file neither imports nor gives a value cannot mean a function
+ * inside a function of another file, also when no other function has the name (jiyuu#2127). */
+TEST(pipeline_bare_call_leaves_nested_script_functions) {
+#define NESTED(name) "  function " name "(a) {\n    return a;\n  }\n"
+    static const char *const files[][2] = {
+        {"shop/cart.ts", "export function setup() {\n" NESTED("price") NESTED("visit")
+                             NESTED("cleanup") NESTED("toggle") NESTED("halt") NESTED("send")
+                                 NESTED("reset") "  price('a');\n"
+                                                 "  return cleanup;\n}\n"},
+        /* Its own file, in a hidden folder. */
+        {".site/menu.ts", "export function bar() {\n  onMounted(show);\n  function show() {\n"
+                          "    lift('a');\n  }\n" NESTED("lift") "}\n"},
+        {"app/global.ts", "export function global() {\n  price('a');\n}\n"},
+        {"app/parameter.js", "export function parameter(visit) {\n  visit('a');\n}\n"},
+        {"app/page.vue", "<script>\nfunction page() {\n  price('a');\n}\n</script>\n"},
+        {"app/value.ts", "export function value() {\n  const cleanup = make();\n"
+                         "  cleanup('a');\n}\n"},
+        {"app/pair.ts", "export function pair() {\n  const [on, toggle] = make();\n"
+                        "  toggle('a');\n}\n"},
+        {"app/later.ts", "let halt: any;\nexport function later() {\n  halt('a');\n}\n"
+                         "export function begin() {\n  halt = make();\n}\n"},
+        /* An import whose file is not known. */
+        {"app/alias.ts", "import { send } from './gone';\nexport function alias() {\n"
+                         "  send('a');\n}\n"},
+        {"app/taken.ts", "export function taken() {\n  const { reset } = make();\n"
+                         "  reset('a');\n}\n"},
+    };
+#undef NESTED
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int calls;
+    } want[] = {
+        {".setup", ".price", 1},     {".show", ".lift", 1},  {".global", ".price", 0},
+        {".parameter", ".visit", 0}, {".page", ".price", 0}, {".pair", ".toggle", 1},
+        {".value", ".cleanup", 1},   {".later", ".halt", 1}, {".alias", ".send", 1},
+        {".taken", ".reset", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_nested_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.ts", i);
+            snprintf(body, sizeof(body), "export function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/nested.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int calls = count_calls_with(s, project, want[i].caller, want[i].callee, NULL);
+            if (calls != want[i].calls) {
+                printf("  %d fillers: %s -> %s: %d\n", fillers, want[i].caller, want[i].callee,
+                       calls);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
 /* #1955: `#[path]` says which file a module is, whatever other files are called. */
 TEST(pipeline_rust_hint_follows_module_paths) {
     static const char *const files[][2] = {
@@ -46941,6 +47019,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_csharp_parallel_field_hint_requires_owner_segment);
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
+    RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
     RUN_TEST(pipeline_kotlin_surface_has_type_names);
