@@ -449,7 +449,10 @@ pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
         _ => {}
     }
 
-    let _scope = if scoped_statement || kind == b"block" {
+    // Each case is a block of its own, also after a `fallthrough`.
+    let is_block =
+        matches!(kind, b"block" | b"expression_case" | b"default_case");
+    let _scope = if scoped_statement || is_block {
         let Some(scope) = file.push_scope() else {
             return;
         };

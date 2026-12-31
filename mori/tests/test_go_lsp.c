@@ -1101,7 +1101,20 @@ TEST(golsp_crossfile_variable_hides_import) {
         "func inVar() { var clock = clock.One(); clock.Parse(\"a\") }\n"
         "func inIf() { if clock := clock.One(); true { clock.Parse(\"a\") } }\n"
         "func inRange() { for _, clock := range clock.All() { clock.Parse(\"a\") } }\n"
-        "func afterBlock(c clock.Clock) { { time := c; _ = time }; time.Parse(\"a\") }\n";
+        "func afterBlock(c clock.Clock) { { time := c; _ = time }; time.Parse(\"a\") }\n"
+        "func inCase(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tcase 1:\n\t\ttime := c\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func nextCase(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tcase 1:\n\t\ttime := c\n\t\t_ = time\n\tcase 2:\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func nextDefault(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tcase 1:\n\t\ttime := c\n\t\t_ = time\n\tdefault:\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func afterDefault(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tdefault:\n\t\ttime := c\n\t\t_ = time\n\tcase 2:\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func fallsThrough(c clock.Clock, n int) {\n\tswitch n {\n"
+        "\tcase 1:\n\t\ttime := c\n\t\t_ = time\n\t\tfallthrough\n"
+        "\tcase 2:\n\t\ttime.Parse(\"a\")\n\t}\n}\n"
+        "func inHead(c clock.Clock) {\n\tswitch time := c; {\n"
+        "\tcase true:\n\t\ttime.Parse(\"a\")\n\t}\n}\n";
     CBMLSPDef defs[] = {
         {.qualified_name = "myapp/clock.Clock",
          .short_name = "Clock",
@@ -1140,6 +1153,12 @@ TEST(golsp_crossfile_variable_hides_import) {
         {"byValue", "Parse", "myapp/clock.Clock.Parse"},
         {"byImport", "Parse", "time.Parse"},
         {"afterBlock", "Parse", "time.Parse"},
+        {"inCase", "Parse", "myapp/clock.Clock.Parse"},
+        {"nextCase", "Parse", "time.Parse"},
+        {"nextDefault", "Parse", "time.Parse"},
+        {"afterDefault", "Parse", "time.Parse"},
+        {"fallsThrough", "Parse", "time.Parse"},
+        {"inHead", "Parse", "myapp/clock.Clock.Parse"},
         {"inDeclaration", "Make", "myapp/clock.Make"},
         {"inDeclaration", "Parse", "myapp/clock.Clock.Parse"},
         {"inVar", "One", "myapp/clock.One"},
