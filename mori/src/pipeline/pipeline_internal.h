@@ -748,9 +748,12 @@ typedef struct {
     const cbm_gbuf_node_t *node; /* the one that cbm_script_spans_add reads */
 } cbm_script_spans_t;
 
-/* Collect the definitions of a node; other languages and labels are skipped. The
- * strings are borrowed until cbm_script_locals_finish. A node of the store has no
- * graph (NULL). */
+bool cbm_path_is_script(const char *path);
+
+/* Collect the places of a node, if one is in a script. `shop.py` beside `shop.ts`
+ * shares its nodes; a place in another language counts as top level. The strings
+ * are borrowed until cbm_script_locals_finish. A node of the store has no graph
+ * (NULL). */
 void cbm_script_spans_add(cbm_script_spans_t *spans, const cbm_gbuf_t *gbuf,
                           const cbm_gbuf_node_t *node);
 
