@@ -16407,6 +16407,96 @@ TEST(pipeline_unresolved_calls_match_c) {
     PASS();
 }
 
+typedef struct {
+    CBMResolvedCall missing[512];
+    CBMCall calls[512];
+    CBMCallEvidence evidence[512];
+    int count;
+} unresolved_limit_t;
+
+static void unresolved_limit_add(unresolved_limit_t *list, uint32_t place, const char *caller,
+                                 const char *callee, const char *reason, const char *candidate) {
+    int i = list->count++;
+    list->missing[i] = (CBMResolvedCall){.caller_qn = caller,
+                                         .callee_qn = callee,
+                                         .strategy = "lsp_unresolved",
+                                         .reason = reason,
+                                         .site_start_byte = place,
+                                         .site_end_byte = place + 1};
+    list->calls[i] =
+        (CBMCall){.callee_name = callee, .site_start_byte = place, .site_end_byte = place + 1};
+    list->evidence[i] = (CBMCallEvidence){.candidate_qn = candidate};
+}
+
+/* One text of a list gets longer. The C code finds the longest that is not cut.
+ * There, and one byte beside it, both versions must agree. */
+TEST(pipeline_unresolved_limit_matches_c) {
+    enum { LONGEST = 140000, SHAPES = 4, FILLS = 4 };
+    static const char fills[FILLS] = {'x', '"', '\\', '\x1f'};
+    unresolved_limit_t *list = malloc(sizeof(*list));
+    char *text = malloc(LONGEST + 1);
+    ASSERT_TRUE(list && text);
+    text[LONGEST] = '\0';
+    for (int kind = 0; kind < SHAPES * FILLS * 2; kind++) {
+        int shape = kind / 2 % SHAPES;
+        bool second = kind % 2; /* the text is the candidate, which only the second pass counts */
+        memset(text, fills[kind / 2 / SHAPES], LONGEST);
+        int fits = 0;
+        int too_long = LONGEST;
+        for (int step = 0; step < 3 || too_long - fits > 1;) {
+            bool found = too_long - fits <= 1;
+            int length = found ? fits - 1 + step++ : (fits + too_long) / 2;
+            const char *fill = text + LONGEST - length;
+            list->count = 0;
+            for (int i = 0; shape == 2 && i < 505; i++) {
+                unresolved_limit_add(list, 100 + 2 * (uint32_t)i, "", "a", "", NULL);
+            }
+            unresolved_limit_add(list, 1, "q\"\\\x1f", "pay", NULL, "tax\x1f\"");
+            if (shape == 1) {
+                unresolved_limit_add(list, 1, "q\"\\\x1f", "pay", NULL, NULL);
+            }
+            unresolved_limit_add(list, 3, "shop", "pay", second ? "" : fill, second ? fill : NULL);
+            if (shape == 3) { /* the same entry again, now at the end */
+                unresolved_limit_add(list, 1, "q\"\\\x1f", "pay", NULL, NULL);
+            } else {
+                unresolved_limit_add(list, 5, "", "a", "", NULL);
+            }
+            /* Two calls at one place count for nothing, so a repeated entry has one. */
+            for (int i = 1; i < list->count; i++) {
+                if (list->calls[i].site_start_byte == 1 && (shape == 1 || shape == 3) &&
+                    list->evidence[i].candidate_qn == NULL) {
+                    list->calls[i].callee_name = "other";
+                }
+            }
+            CBMFileResult result = {
+                .resolved_calls = {.items = list->missing, .count = list->count},
+                .calls = {.items = list->calls, .count = list->count}};
+            char *detail[2];
+            for (int rust = 0; rust < 2; rust++) {
+                ASSERT_TRUE(
+                    cbm_pipeline_test_unresolved(rust, &result, list->evidence, &detail[rust]));
+                ASSERT_NOT_NULL(detail[rust]);
+            }
+            bool is_cut = strstr(detail[0], "\"truncated\"") != NULL;
+            ASSERT_STR_EQ(detail[0], detail[1]);
+            cbm_pipeline_test_unresolved_free(detail[0]);
+            cbm_pipeline_test_unresolved_free(detail[1]);
+            if (found) {
+                ASSERT_EQ(is_cut, length > fits);
+            } else if (is_cut) {
+                too_long = length;
+            } else {
+                fits = length;
+            }
+        }
+        ASSERT_GT(fits, 0);
+        ASSERT_LT(too_long, LONGEST);
+    }
+    free(text);
+    free(list);
+    PASS();
+}
+
 /* Every file changed alone, and with a dependent, in Rust and in C. */
 TEST(pipeline_edge_writers_match_c) {
     static const char rows[] =
@@ -47139,6 +47229,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_infra_routes_match_c);
     RUN_TEST(pipeline_unresolved_calls_match_c);
+    RUN_TEST(pipeline_unresolved_limit_matches_c);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the
