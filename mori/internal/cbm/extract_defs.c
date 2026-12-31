@@ -4123,6 +4123,20 @@ static int find_jvm_modifiers(TSNode node, CBMLanguage lang, TSNode *out, int ma
     return cbm_find_children_by_kind(node, wrapper, out, max);
 }
 
+static bool kotlin_is_private(TSNode node, const char *source) {
+    TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
+    if (ts_node_is_null(modifiers)) {
+        return false;
+    }
+    TSNode visibility = cbm_find_child_by_kind(modifiers, "visibility_modifier");
+    if (ts_node_is_null(visibility)) {
+        return false;
+    }
+    uint32_t start = ts_node_start_byte(visibility);
+    size_t len = ts_node_end_byte(visibility) - start;
+    return len == strlen("private") && strncmp(source + start, "private", len) == 0;
+}
+
 // Count direct children of `node` that are decorator/annotation nodes (used by
 // languages like Scala where the annotation is a direct child of the def node).
 static int count_child_decorators(TSNode node, const CBMLangSpec *spec) {
@@ -7106,6 +7120,8 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
             break;
         }
     }
+
+    def.is_private = ctx->language == CBM_LANG_KOTLIN && kotlin_is_private(node, ctx->source);
 
     // C++: trailing return type (auto f() -> Type)
     if (def.return_type && strcmp(def.return_type, "auto") == 0 &&

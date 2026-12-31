@@ -40,8 +40,9 @@
  * a version-2 surface holds the raw result text and must be re-extracted.
  * 4: Go identity aliases carry their target in "al" (#2033); a version-3
  * surface has no alias targets and must be re-extracted.
- * 5: Kotlin extensions carry their receiver type in "ext", and a Kotlin file
- * without a package line has no "ns" guessed from its folder. */
+ * 5: Kotlin extensions carry their receiver type in "ext", private functions
+ * are marked in "pv", and a Kotlin file without a package line has no "ns"
+ * guessed from its folder. */
 enum { SURFACE_CODEC_VERSION = 5 };
 
 /* Labels the incremental name registry serves that pxc_map_label does NOT
@@ -491,6 +492,7 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
         add_str_array_or_null(doc, o, "dec", d->decorators, -1);
         add_str_or_null(doc, o, "al", d->alias_target);
         add_str_or_null(doc, o, "ext", d->extension_of);
+        yyjson_mut_obj_add_bool(doc, o, "pv", d->is_private);
         yyjson_mut_arr_add_val(lsp, o);
     }
     yyjson_mut_obj_add_val(doc, root, "lsp", lsp);
@@ -841,6 +843,7 @@ int cbm_lsp_surface_defs_from_json(CBMArena *arena, const char *defs_json, CBMLS
         d->decorators = arena_str_array(arena, yyjson_obj_get(o, "dec"), true, &dec_count);
         d->alias_target = arena_str_or_null(arena, yyjson_obj_get(o, "al"));
         d->extension_of = arena_str_or_null(arena, yyjson_obj_get(o, "ext"));
+        d->is_private = yyjson_get_bool(yyjson_obj_get(o, "pv"));
         if (!d->qualified_name || !d->short_name || !d->label) {
             /* A def the writer could not have produced: qn/sn/label are
              * unconditionally present in build_lsp_def output. Corrupt row. */

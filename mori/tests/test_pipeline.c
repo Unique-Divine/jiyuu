@@ -31442,11 +31442,11 @@ TEST(pipeline_go_grouped_types) {
  * folder of Prices.kt does not name its package. The padding files make the
  * second run a parallel one. */
 TEST(pipeline_kotlin_default_package) {
-    enum { FILES = 6, PADDING = 60 };
+    enum { FILES = 7, PADDING = 60 };
     const char *files[FILES + PADDING] = {"src/main/kotlin/shop/Prices.kt", "Main.kt",
                                           "other/Other.kt",
                                           "Imported.kt", "text/Text.kt",
-                                          "text/Use.kt"};
+                                          "text/Use.kt", "Starred.kt"};
     const char *contents[FILES + PADDING] = {
         "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
         "class Pair(val left: Int)\n"
@@ -31462,10 +31462,18 @@ TEST(pipeline_kotlin_default_package) {
         "fun imported(a: Int, b: Int): Int = maxOf(a, b)\n",
         "package text\n"
         "fun String.trim(): String = this\n"
-        "fun List<Int>.first(): Int = 1\n",
+        "fun List<Int>.first(): Int = 1\n"
+        "fun String.lines(limit: Int): String = this\n"
+        "private fun String.reversed(): String = this\n"
+        "private fun require(ok: Boolean) {}\n",
         "package text\n"
         "fun tidy(s: String): String = s.trim()\n"
-        "fun lead(s: String): Char = s.first()\n"};
+        "fun lead(s: String): Char = s.first()\n"
+        "fun split(s: String) { s.lines() }\n"
+        "fun turned(s: String) { s.reversed() }\n"
+        "fun needed() { require(true) }\n",
+        "import text.*\n"
+        "fun starred(s: String): String = s.trim()\n"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -31486,10 +31494,15 @@ TEST(pipeline_kotlin_default_package) {
         ASSERT_TRUE(cross_file_call_exists(s, project, "best", "maxOf"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "both", "Pair"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "opened", "getOrNull"));
-        /* The package's own String.trim comes before the library's, but its
-         * List.first does not take a String. */
+        /* The package's own String.trim comes before the library's. Its
+         * List.first takes no String, its String.lines needs an argument, and
+         * other files do not see its private functions. */
         ASSERT_TRUE(cross_file_call_exists(s, project, "tidy", "trim"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "starred", "trim"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "lead", "first"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "split", "lines"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "turned", "reversed"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "needed", "require"));
         /* An explicit import comes before the default package. */
         ASSERT_FALSE(cross_file_call_exists(s, project, "imported", "maxOf"));
         ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));

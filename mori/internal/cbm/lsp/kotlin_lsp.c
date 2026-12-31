@@ -565,6 +565,7 @@ typedef struct {
     const char *short_name;
     const char *receiver;
     const char *extension_of;
+    const CBMRegisteredFunc *function;
 } CBMKotlinFunctionName;
 
 typedef struct {
@@ -595,7 +596,21 @@ CBMKotlinRegistryFunctions cbm_kotlin_registry_functions(const CBMTypeRegistry *
 
 CBMKotlinFunctionName cbm_kotlin_function_name(const CBMRegisteredFunc *row) {
     return (CBMKotlinFunctionName){row->qualified_name, row->short_name, row->receiver_type,
-                                   row->extension_of};
+                                   row->extension_of, row};
+}
+
+/* The number of parameters, defaulted ones included. */
+int cbm_kotlin_function_param_count(const CBMRegisteredFunc *row);
+int cbm_kotlin_function_param_count(const CBMRegisteredFunc *row) {
+    if (!row->signature || row->signature->kind != CBM_TYPE_FUNC) {
+        return -1;
+    }
+    const CBMType *const *params = (const CBMType *const *)row->signature->data.func.param_types;
+    int count = 0;
+    while (params && params[count]) {
+        count++;
+    }
+    return count;
 }
 
 CBMKotlinFunctionName cbm_kotlin_registry_function(const CBMTypeRegistry *reg, int row) {

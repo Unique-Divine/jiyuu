@@ -5,6 +5,7 @@ use std::ptr;
 
 use crate::ffi_output::c_str;
 use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
@@ -18,6 +19,7 @@ use crate::kotlin_member_lookup::{
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
 use crate::kotlin_names::own_extension;
+use crate::kotlin_trailing_lambda::trailing_lambda;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
@@ -66,6 +68,20 @@ unsafe fn qualified(function: *const RegisteredFunc) -> Name {
     }
     // SAFETY: The resolver borrows this row from the native registry.
     unsafe { cbm_kotlin_registered_func_qn(function) }
+}
+
+/// How many arguments a call passes, a trailing lambda included.
+fn argument_count(call: BorrowedNode<'_>) -> Option<usize> {
+    if call.kind() != c"call_expression" {
+        return None;
+    }
+    let suffix = child_kind(call, c"call_suffix").unwrap_or(call);
+    let listed = child_kind(suffix, c"value_arguments").map_or(0, |list| {
+        list.named_children()
+            .filter(|child| child.kind() == c"value_argument")
+            .count()
+    });
+    Some(listed + usize::from(trailing_lambda(call).is_some()))
 }
 
 fn is_library(qn: &CStr) -> bool {
@@ -176,11 +192,16 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
         if !owner.is_null() && !view.registry.is_null() {
             let mut method = kotlin_lookup_method(ctx, owner, member);
             let mut target = qualified(method);
-            if !target.is_null() && is_library(CStr::from_ptr(target)) {
+            if !target.is_null()
+                && is_library(CStr::from_ptr(target))
+                && let Some(arguments) =
+                    argument_count(BorrowedNode::from_root(site))
+            {
                 let own = own_extension(
                     ctx.cast(),
                     CStr::from_ptr(owner),
                     CStr::from_ptr(member),
+                    arguments,
                 );
                 if !own.is_null() {
                     method = own;

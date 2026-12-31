@@ -39,6 +39,7 @@ struct FunctionName {
     short: *const c_char,
     receiver: *const c_char,
     extension_of: *const c_char,
+    function: *const RegisteredFunc,
 }
 
 #[repr(C)]
@@ -49,6 +50,7 @@ struct RegistryFunctions {
 
 unsafe extern "C" {
     fn cbm_kotlin_name_context(ctx: *const KotlinContext) -> NameContext;
+    fn cbm_kotlin_function_param_count(row: *const RegisteredFunc) -> c_int;
     fn cbm_kotlin_registry_functions(
         registry: *const TypeRegistry,
     ) -> RegistryFunctions;
@@ -162,13 +164,10 @@ impl NameContext {
         // SAFETY: The caller lends live import rows. The curated default
         // import list is static and the native accessor supplies its length.
         unsafe {
-            for index in 0..self.count.max(0) as usize {
-                let target = *self.targets.add(index);
-                if *self.kinds.add(index) == WILDCARD && !target.is_null() {
-                    let candidate = self.join(target, name);
-                    if self.is_registered(candidate, kind) {
-                        return candidate;
-                    }
+            for package in self.wildcards() {
+                let candidate = self.join(package, name);
+                if self.is_registered(candidate, kind) {
+                    return candidate;
                 }
             }
             let mut count = 0;
@@ -188,9 +187,9 @@ impl NameContext {
         &self,
         name: &CStr,
         accept: impl Fn(&FunctionName, &CStr) -> bool,
-    ) -> *const c_char {
+    ) -> Option<FunctionName> {
         let mut registry = self.registry;
-        let mut only: Option<&CStr> = None;
+        let mut only: Option<FunctionName> = None;
         // SAFETY: The caller keeps the registry chain and function strings live.
         unsafe {
             while !registry.is_null() {
@@ -210,20 +209,37 @@ impl NameContext {
                     if !accept(&row, qn) {
                         continue;
                     }
-                    if let Some(previous) = only {
-                        if previous != qn {
-                            return ptr::null();
+                    match &only {
+                        Some(previous)
+                            if CStr::from_ptr(previous.qualified) != qn =>
+                        {
+                            return None;
                         }
-                    } else {
-                        only = Some(qn);
+                        Some(_) => {}
+                        None => only = Some(row),
                     }
                 }
                 registry = rows.fallback;
             }
-            only.map_or(ptr::null(), |qn| {
-                cbm_arena_strdup(self.arena, qn.as_ptr())
-            })
         }
+        only
+    }
+
+    unsafe fn copy_name(&self, row: Option<FunctionName>) -> *const c_char {
+        // SAFETY: The row's name and the arena are live.
+        row.map_or(ptr::null(), |row| unsafe {
+            cbm_arena_strdup(self.arena, row.qualified)
+        })
+    }
+
+    /// The packages that the file imports with a star.
+    unsafe fn wildcards(&self) -> impl Iterator<Item = *const c_char> {
+        (0..self.count.max(0) as usize).filter_map(|index| {
+            // SAFETY: The caller lends live import rows.
+            let (kind, target) =
+                unsafe { (*self.kinds.add(index), *self.targets.add(index)) };
+            (kind == WILDCARD && !target.is_null()).then_some(target)
+        })
     }
 
     /// Whether this file and a top-level declaration are both in the default
@@ -372,15 +388,16 @@ unsafe extern "C" fn cbm_kotlin_resolve_function_name(
             let own = scope.sole_function(name, |row, qn| {
                 row.extension_of.is_null() && scope.shares_default_package(qn)
             });
-            return if own.is_null() { imported } else { own };
+            return own.map_or(imported, |row| scope.copy_name(Some(row)));
         }
-        scope.sole_function(name, |_, _| true)
+        scope.copy_name(scope.sole_function(name, |_, _| true))
     }
 }
 
-/// The project's own extension that `receiver.name()` means, when the library
-/// class `receiver` has a function with this name too. An explicit import and
-/// the file's own package come before the library's extensions.
+/// The project's own extension that a call `receiver.name(..)` with this many
+/// arguments means, when the library class `receiver` has a function with this
+/// name too. Kotlin looks at explicit imports, the file's own package and star
+/// imports before the library's extensions.
 ///
 /// # Safety
 ///
@@ -389,34 +406,45 @@ pub(crate) unsafe fn own_extension(
     ctx: *mut KotlinContext,
     receiver: &CStr,
     name: &CStr,
+    arguments: usize,
 ) -> *const RegisteredFunc {
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
         let scope = cbm_kotlin_name_context(ctx);
-        let extends = |row: &FunctionName| {
+        let fits = |row: &FunctionName| {
             !row.extension_of.is_null()
                 && receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes())
                     == receiver_leaf(receiver.to_bytes())
+                && usize::try_from(cbm_kotlin_function_param_count(row.function))
+                    == Ok(arguments)
         };
-        let find = |qn: *const c_char| {
-            let row = cbm_registry_lookup_func(scope.registry, qn);
-            (!row.is_null() && extends(&cbm_kotlin_function_name(row)))
-                .then_some(row)
+        // Overloads share one name, so every row with it counts.
+        let named = |qn: *const c_char| {
+            if !scope.is_registered(qn, Kind::Function) {
+                return None;
+            }
+            let wanted = CStr::from_ptr(qn);
+            scope.sole_function(name, |row, qn| qn == wanted && fits(row))
         };
         if let Some(qn) = scope.imported_name(ctx, name, Kind::Function) {
-            return find(qn).unwrap_or(ptr::null());
+            return named(qn).map_or(ptr::null(), |row| row.function);
         }
-        let qn = if scope.has_package() {
-            scope.join(scope.package, name)
+        let own = if scope.has_package() {
+            named(scope.join(scope.package, name))
         } else {
-            scope.sole_function(name, |row, qn| {
-                extends(row) && scope.shares_default_package(qn)
-            })
+            None
         };
-        if qn.is_null() {
-            return ptr::null();
-        }
-        find(qn).unwrap_or(ptr::null())
+        own.or_else(|| {
+            scope.sole_function(name, |row, qn| {
+                scope.shares_default_package(qn) && fits(row)
+            })
+        })
+        .or_else(|| {
+            scope
+                .wildcards()
+                .find_map(|package| named(scope.join(package, name)))
+        })
+        .map_or(ptr::null(), |row| row.function)
     }
 }
 

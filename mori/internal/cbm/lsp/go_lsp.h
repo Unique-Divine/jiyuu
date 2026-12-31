@@ -58,6 +58,8 @@ typedef struct {
     const char *alias_target;
     /* Kotlin only: the receiver type as written in `fun T.f()`. */
     const char *extension_of;
+    /* Kotlin only: a function that other files cannot see. */
+    bool is_private;
 } CBMLSPDef;
 
 // Parse source, build registry from defs + stdlib, run LSP.

@@ -597,6 +597,7 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     dst->extension_of = (lang == CBM_LANG_KOTLIN && src->receiver)
                             ? cbm_arena_strdup(arena, src->receiver)
                             : NULL;
+    dst->is_private = src->is_private;
     dst->alias_target = (lang == CBM_LANG_GO && src->alias_target)
                             ? cbm_arena_strdup(arena, src->alias_target)
                             : NULL;
@@ -3135,6 +3136,15 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
     }
     if (caller_lang == CBM_LANG_PYTHON) {
         pxc_mark_reexport_targets(idx, selected, all_defs, &total);
+    }
+    /* No other file can call a private top-level function. */
+    for (int i = 0; i < idx->def_count; i++) {
+        const CBMLSPDef *d = &all_defs[i];
+        if (selected[i] && d->is_private && !d->receiver_type &&
+            (!own_module || !d->def_module_qn || strcmp(d->def_module_qn, own_module) != 0)) {
+            selected[i] = false;
+            total--;
+        }
     }
 
     if (total == 0) {
