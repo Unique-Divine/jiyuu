@@ -65,6 +65,8 @@ typedef struct {
     bool is_nested;
     int min_args;
     int max_args;
+    /* C# types with parents only, as in CBMDefinition. */
+    const char *usings;
 } CBMLSPDef;
 
 // Parse source, build registry from defs + stdlib, run LSP.

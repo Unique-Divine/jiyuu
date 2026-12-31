@@ -552,6 +552,125 @@ TEST(ktlsp_else_branch_calls) {
     PASS();
 }
 
+TEST(ktlsp_if_value_type) {
+    const char *source = "class Dog { fun speak() {}\n fun pup(): Dog = this }\n"
+                         "class Cat { fun speak() {} }\n"
+                         "fun same(a: Boolean) { val y = if (a) Dog() else Dog(); y.speak() }\n"
+                         "fun leaves(a: Boolean) { val y = if (a) Dog() else return; y.speak() }\n"
+                         "fun first(a: Boolean) { val y = if (a) return else Dog(); y.speak() }\n"
+                         "fun orNull(a: Boolean) { val y = if (a) Dog() else null; y?.speak() }\n"
+                         "fun nullOr(a: Boolean) { val y = if (a) { null } else Dog(); y!!.speak() }\n"
+                         "fun cast(x: Any) { val y = if (x is Dog) x.pup() else return }\n"
+                         "fun fails(a: Boolean) { val y = if (a) Dog() else throw E(); y.speak() }\n"
+                         "fun other(n: Int) { val y = when (n) { 0 -> return\n else -> Dog() }\n"
+                         " y.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun same", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun leaves", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun first", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun orNull", "y?.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun nullOr", "y!!.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun cast", "x.pup()", "test.Main.Dog.pup"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun fails", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun other", "y.speak()", "test.Main.Dog.speak"));
+    /* Two types: neither branch may decide. */
+    CBMFileResult *r = extract_kotlin(
+        "class Dog { fun speak() {} }\n"
+        "class Cat { fun speak() {} }\n"
+        "fun run(a: Boolean) { val y = if (a) Dog() else Cat(); y.speak() }\n");
+    ASSERT_NOT_NULL(r);
+    for (int i = 0; i < r->resolved_calls.count; i++) {
+        const char *callee = r->resolved_calls.items[i].callee_qn;
+        ASSERT_TRUE(!callee || !strstr(callee, ".speak"));
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(ktlsp_primary_constructor_parameters) {
+    const char *source = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "class Kept(val f: Fox) { init { f.speak() } }\n"
+                         "class Plain(f: Fox) { init { f.speak() } }\n"
+                         "class Next(f: Owl) { init { f.speak() } }\n"
+                         "class Hidden(f: Fox) { init { val f = Owl()\n f.speak() } }\n"
+                         "class Second(val f: Fox) {\n"
+                         "    constructor(n: Int) : this(Fox()) { f.speak() }\n"
+                         "    constructor(o: Owl) : this(o.speak())\n"
+                         "}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Kept", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Plain", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Next", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Hidden", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "class Second", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "o: Owl", "o.speak()", "test.Main.Owl.speak"));
+    /* A plain parameter ends with the init blocks, and it wins over a property. */
+    const char *hidden = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "val f: Owl = Owl()\n"
+                         "class Method(f: Fox) { fun go() { f.speak() } }\n"
+                         "class Second(f: Fox) { constructor(n: Int) : this(Fox()) { f.speak() } }\n"
+                         "class Argument(val f: Fox) { constructor() : this(f.speak()) }\n"
+                         "class Both(f: Fox) { val f: Owl = Owl()\n init { f.speak() } }\n"
+                         "class Own(f: Fox) { val f: Owl = Owl()\n fun go() { f.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Method", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Second", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Argument", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Both", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hidden, "class Own", "f.speak()", "test.Main.Owl.speak"));
+    const char *parent = "class Fox { fun speak(): Int = 1 }\n"
+                         "class Owl { fun speak(): Int = 2 }\n"
+                         "open class Base { val f: Owl = Owl() }\n"
+                         "class Method(f: Fox) : Base() { fun go() { f.speak() } }\n"
+                         "class Init : Base() { init { f.speak() } }\n"
+                         "class Hidden(f: Fox) : Base() { init { f.speak() } }\n"
+                         "open class Kept(val f: Owl)\n"
+                         "class Child(f: Fox) : Kept(Owl()) { fun go() { f.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Method", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Init", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Hidden", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(parent, "class Child", "f.speak()", "test.Main.Owl.speak"));
+    /* A private property does not reach a subclass. */
+    const char *hides = "class Fox { fun speak(): Int = 1 }\n"
+                        "class Owl { fun speak(): Int = 2 }\n"
+                        "val f: Owl = Owl()\n"
+                        "open class Base(private val f: Fox)\n"
+                        "class Method : Base(Fox()) { fun go() { f.speak() } }\n"
+                        "class Init : Base(Fox()) { init { f.speak() } }\n"
+                        "open class Body { private val f: Fox = Fox() }\n"
+                        "class Child : Body() { fun go() { f.speak() } }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(hides, "class Method", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hides, "class Init", "f.speak()", "test.Main.Owl.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(hides, "class Child", "f.speak()", "test.Main.Owl.speak"));
+    /* A property ends with its class. */
+    const char *leak = "class Fox { fun speak(): Int = 1 }\n"
+                       "class A { val f = Fox() }\n"
+                       "class B { init { f.speak() } }\n";
+    CBMFileResult *r = extract_kotlin(leak);
+    ASSERT_NOT_NULL(r);
+    int rows = 0;
+    for (int i = 0; i < r->resolved_calls.count; i++) {
+        const char *callee = r->resolved_calls.items[i].callee_qn;
+        rows += callee && strstr(callee, ".speak") != NULL;
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(rows, 0);
+    PASS();
+}
+
+TEST(ktlsp_secondary_constructor_body) {
+    const char *source = "class Repo { fun load() {} }\n"
+                         "class Cache { fun load() {} }\n"
+                         "class Service {\n"
+                         "    constructor(repo: Repo) { repo.load() }\n"
+                         "    constructor(cache: Cache, repo: Repo) : this(repo) {\n"
+                         "        cache.load()\n"
+                         "    }\n"
+                         "}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "(repo: Repo)", "repo.load()", "test.Main.Repo.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "this(repo)", "cache.load()", "test.Main.Cache.load"));
+    PASS();
+}
+
 TEST(ktlsp_smartcast_as) {
     CBMFileResult *r = extract_kotlin("class Animal { fun speak() {} }\n"
                                       "fun handle(x: Any) { (x as Animal).speak() }\n");
@@ -5067,6 +5186,8 @@ TEST(ktlsp_class_registration_occurrences) {
         const char *field_type;
     } expected_types[] = {
         {"demo.Label", "Label", true, false, NULL, NULL, NULL},
+        /* Rust adds this row: the properties that a subclass can see. */
+        {"demo.Outer.<inherited>", "<inherited>", false, false, NULL, "text", "demo.String"},
         {"demo.Outer", "Outer", false, false, "demo.Label", "text", "demo.String"},
         {"demo.Outer.Nested", "Nested", false, false, NULL, NULL, NULL},
         {"demo.Outer.Alone", "Alone", false, true, NULL, NULL, NULL},
@@ -5097,6 +5218,8 @@ TEST(ktlsp_class_registration_occurrences) {
          NULL},
     };
     static const KotlinExpectedCall expected_local[] = {
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
+         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
          0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
@@ -5113,6 +5236,8 @@ TEST(ktlsp_class_registration_occurrences) {
          0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
     };
     static const KotlinExpectedCall expected_cross[] = {
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
+         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
          0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
@@ -5823,6 +5948,9 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_interface_dispatch);
     RUN_TEST(ktlsp_smartcast_is);
     RUN_TEST(ktlsp_else_branch_calls);
+    RUN_TEST(ktlsp_secondary_constructor_body);
+    RUN_TEST(ktlsp_if_value_type);
+    RUN_TEST(ktlsp_primary_constructor_parameters);
     RUN_TEST(ktlsp_smartcast_as);
     RUN_TEST(ktlsp_when_smartcast);
     RUN_TEST(ktlsp_safe_call);

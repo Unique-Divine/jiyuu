@@ -1,6 +1,7 @@
 //! Build Rust cross-file registry rows from ordered definitions and impl relations.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::mem::offset_of;
 use std::ptr::{null, null_mut};
 use std::slice;
 
@@ -46,6 +47,15 @@ pub(super) struct Definition {
     is_relation: bool,
     is_abstract: bool,
 }
+
+// `rust_lsp.c` checks the same numbers for CBMRustLSPDef.
+const _: () = assert!(
+    size_of::<usize>() != 8
+        || (size_of::<Definition>() == 104
+            && offset_of!(Definition, signature_count) == 80
+            && offset_of!(Definition, trait_name) == 88
+            && offset_of!(Definition, is_abstract) == 98)
+);
 
 #[repr(C)]
 struct Registry {

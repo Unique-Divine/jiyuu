@@ -7904,6 +7904,9 @@ static void cs_note_file_namespace(CBMExtractCtx *ctx, TSNode top) {
  * grammar does not know (a `ref partial struct` with members does it), leaving
  * the types after it parented straight under the compilation unit. Calling
  * those global would let them hide every imported type of the same name. */
+extern const char *mori_csharp_type_usings(CBMArena *arena, TSNode node, const char *source,
+                                           size_t source_len);
+
 static const char *cs_type_decl_namespace(CBMExtractCtx *ctx, TSNode node) {
     CBMArena *a = ctx->arena;
     const char *source = ctx->source;
@@ -8392,6 +8395,9 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
         }
     }
     def.base_classes = extract_base_classes(a, node, ctx->source, ctx->language);
+    if (def.decl_namespace && def.base_classes && ctx->source_len >= 0) {
+        def.usings = mori_csharp_type_usings(a, node, ctx->source, (size_t)ctx->source_len);
+    }
     // Go identity alias `type A = B` (#2033): keep the aliased type text so the
     // cross-file registries can set alias_of. A defined type `type A B` is a
     // type_spec and never gets here with this kind.
@@ -9265,9 +9271,18 @@ static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
 
     // Check for "impl Trait for Struct" pattern
     const char *impl_trait = NULL;
+    const char **trait_props = NULL;
     TSNode trait_node = ts_node_child_by_field_name(node, TS_FIELD("trait"));
     if (!ts_node_is_null(trait_node)) {
         char *trait_name = cbm_node_text(a, trait_node, ctx->source);
+        if (trait_name && strchr(trait_name, '<')) {
+            trait_props = cbm_arena_alloc(a, (PAIR_LEN + SKIP_ONE) * sizeof(*trait_props));
+            if (trait_props) {
+                trait_props[0] = CBM_PROP_SEVERAL_IMPLS;
+                trait_props[SKIP_ONE] = cbm_arena_strdup(a, trait_name);
+                trait_props[PAIR_LEN] = NULL;
+            }
+        }
         /* Strip generic args from the trait: `From<Feet>` → `From`,
          * `Index<usize>` → `Index`, `AsRef<str>` → `AsRef`. Qualified paths
          * like `io::Write` / `fmt::Display` have no `<` and are preserved. */
@@ -9323,6 +9338,7 @@ static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
         def.file_path = ctx->rel_path;
         def.parent_class = type_qn;
         def.impl_trait = impl_trait;
+        def.extra_props = trait_props;
         def.start_line = ts_node_start_point(child).row + TS_LINE_OFFSET;
         def.end_line = ts_node_end_point(child).row + TS_LINE_OFFSET;
         def.is_exported = cbm_is_exported(name, ctx->language);
@@ -13819,6 +13835,33 @@ static bool markdown_diagram_labels(void *opaque, const TSNode *fence, const cha
     return true;
 }
 
+/* Every method of a generic trait arrives with CBM_PROP_SEVERAL_IMPLS. Keep it
+ * where one qualified name has several forms of the trait. Two `cfg` twins of
+ * one form are the same method and lose it. */
+static void keep_several_impls(CBMFileResult *result) {
+    CBMHashTable *forms = NULL; /* qualified name -> its first form, or "" once they differ */
+    enum { FORMS_CAP = 64 };
+    for (int pass = 0; pass < PAIR_LEN; pass++) {
+        for (int i = 0; i < result->defs.count; i++) {
+            CBMDefinition *def = &result->defs.items[i];
+            if (!def->impl_trait || !def->extra_props) {
+                continue;
+            }
+            if (!forms && !(forms = cbm_ht_create(FORMS_CAP))) {
+                return;
+            }
+            const char *form = def->extra_props[SKIP_ONE];
+            const char *first = cbm_ht_get(forms, def->qualified_name);
+            if (pass == 0 && (!first || strcmp(first, form) != 0)) {
+                cbm_ht_set(forms, def->qualified_name, (void *)(first ? "" : form));
+            } else if (pass != 0 && first && first[0]) {
+                def->extra_props = NULL;
+            }
+        }
+    }
+    cbm_ht_free(forms);
+}
+
 void cbm_extract_definitions_without_module(CBMExtractCtx *ctx) {
     if (ctx->language == CBM_LANG_MARKDOWN) {
         if (ctx->source_len > 0 && !ts_node_is_null(ctx->root)) {
@@ -13846,6 +13889,9 @@ void cbm_extract_definitions_without_module(CBMExtractCtx *ctx) {
         drop_c_typedefs_shadowed_by_tags(ctx, first);
     } else {
         walk_defs(ctx, ctx->root, spec, 0);
+        if (ctx->language == CBM_LANG_RUST) {
+            keep_several_impls(ctx->result);
+        }
     }
 
     // Extract module-level variables

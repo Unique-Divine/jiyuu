@@ -1707,6 +1707,9 @@ mod full_build_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/full_coverage.rs"]
 mod full_coverage;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/generation_dump.rs"]
+mod generation_dump;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/githistory_driver.rs"]
 mod githistory_driver;
@@ -1731,7 +1734,7 @@ mod resolver_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;
 #[cfg(any(feature = "native-engine-abi", test))]

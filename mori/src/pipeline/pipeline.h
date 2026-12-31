@@ -367,6 +367,11 @@ bool cbm_def_props_generated(const char *const *extra_props);
  * string property. Pure; unit-tested in test_registry.c. */
 bool cbm_node_props_generated(const char *properties_json);
 
+/* The confidence of a call to a node: at most a name match when the node stands
+ * for several implementations of a trait (cbm.h CBM_PROP_SEVERAL_IMPLS), because
+ * the type of the argument would have to choose among them. */
+double cbm_call_confidence(const char *target_properties_json, double confidence);
+
 /* True when code in `caller` can call a symbol defined in `target` by bare
  * name: same language, same interop family (JS/TS + script hosts, C/C++/CUDA/
  * ObjC, JVM, .NET, ...; the table lives in registry.c), or Swift with the C

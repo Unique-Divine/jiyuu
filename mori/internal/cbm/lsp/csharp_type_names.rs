@@ -12,8 +12,8 @@ use crate::native_type_registry::{
     cbm_registry_lookup_type,
 };
 
-const USING_NAMESPACE: c_int = 0;
-const USING_ALIAS: c_int = 2;
+pub(crate) const USING_NAMESPACE: c_int = 0;
+pub(crate) const USING_ALIAS: c_int = 2;
 const VISIBLE_NAMESPACE_LIMIT: usize = 128;
 const QUALIFIER_DEPTH_LIMIT: c_int = 8;
 
@@ -713,7 +713,98 @@ pub(crate) unsafe fn type_name_is_visible(
     }
 }
 
-/// C lends the file context, its arena, and any non-null raw name.
+/// The declaration that `raw` names in the list of parents of type `own`, or
+/// `None` when it leads to no type of the project or to several.
+pub(crate) unsafe fn resolve_parent(
+    ctx: *mut CSharpContext,
+    own: &CStr,
+    raw: &CStr,
+) -> Option<Name> {
+    // SAFETY: The caller lends the live context and both names.
+    unsafe {
+        let view = cbm_cs_name_view(ctx);
+        let names = TypeNames::new(ctx, &view, raw);
+        let mut bare = names.bare(raw)?;
+        // `Box<T> : Box` is left to the method lookup, which knows that a
+        // constructor is not inherited.
+        if name_parts(bare).1 == name_parts(own).1 {
+            return None;
+        }
+        // The list is stored without type arguments.
+        names.type_args.set(None);
+
+        // The namespace of the type comes first. After it, C# goes outwards
+        // scope by scope, and the search below does not follow that order for
+        // aliases and for usings inside a namespace. When another scope could
+        // go first, the parent stays unresolved.
+        let text = bare.to_bytes();
+        let first = text.split(|&byte| byte == b'.').next().unwrap_or(text);
+        let alias = names.usings.iter().find(|using| {
+            using.kind == USING_ALIAS
+                && name(using.local).map(CStr::to_bytes) == Some(first)
+        });
+        let declares = |namespace: &CStr| {
+            let mut found = false;
+            visit_short_types(view.registry, bare, |row| {
+                found = name(row.short) == Some(bare)
+                    && name(row.namespace) == Some(namespace);
+                !found
+            });
+            found
+        };
+        let mut enclosing = names.enclosing_namespaces();
+        if !enclosing.next().is_some_and(declares) {
+            let imported = |inside: bool| {
+                names.usings.iter().filter(move |using| {
+                    using.kind == USING_NAMESPACE
+                        && using.in_namespace == inside
+                        && name(using.target).is_some_and(declares)
+                })
+            };
+            let inside = imported(true).count();
+            let outer = enclosing.any(declares)
+                || view.namespace_count > 0 && declares(c"");
+            // An alias goes before the namespaces that the file imports.
+            let unclear = if alias.is_some() {
+                inside > 0 || outer
+            } else {
+                inside > 1
+                    || inside == 1 && (outer || imported(false).count() > 0)
+            };
+            if unclear {
+                return None;
+            }
+            if let Some(alias) = alias {
+                let target = names.bare(name(alias.target)?)?;
+                let rest = bare.as_ptr().add(first.len());
+                bare = name(cbm_arena_sprintf(
+                    view.arena,
+                    c"%s%s".as_ptr(),
+                    target.as_ptr(),
+                    rest,
+                ))?;
+            }
+        }
+
+        let found = names.search_scopes(bare, view.qualifier_depth);
+        let row = cbm_registry_lookup_type(view.registry, name(found)?.as_ptr());
+        if row.is_null() || names.undecided.get() {
+            return None;
+        }
+        // `Base` and `Base<T>` can both be meant.
+        let row = cbm_cs_type_candidate(row, -1);
+        let mut namesake = false;
+        visit_short_types(view.registry, name(row.short)?, |other| {
+            namesake = name(other.short) == name(row.short)
+                && name(other.namespace) == name(row.namespace)
+                && !row.namespace.is_null()
+                && other.type_param_count != row.type_param_count;
+            !namesake
+        });
+        (!namesake).then_some(row.qualified)
+    }
+}
+
 /// Whether another type with the full name of `qualified` is as near to the file
 /// and has the method too.
 pub(crate) unsafe fn equal_copy_has_method(
@@ -759,6 +850,7 @@ pub(crate) unsafe fn equal_copy_has_method(
     }
 }
 
+/// C lends the file context, its arena, and any non-null raw name.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_cs_resolve_type_name(
     ctx: *mut CSharpContext,
