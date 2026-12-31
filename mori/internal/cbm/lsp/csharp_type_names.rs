@@ -735,8 +735,8 @@ pub(crate) unsafe fn resolve_parent(
 
         // The namespace of the type comes first. After it, C# goes outwards
         // scope by scope, and the search below does not follow that order for
-        // aliases and for usings inside a namespace. When one of these fits,
-        // the name must fit nowhere else.
+        // aliases and for usings inside a namespace. When another scope could
+        // go first, the parent stays unresolved.
         let text = bare.to_bytes();
         let first = text.split(|&byte| byte == b'.').next().unwrap_or(text);
         let alias = names.usings.iter().find(|using| {
@@ -762,11 +762,16 @@ pub(crate) unsafe fn resolve_parent(
                 })
             };
             let inside = imported(true).count();
-            let outside = imported(false).count()
-                + enclosing.filter(|&outer| declares(outer)).count()
-                + usize::from(view.namespace_count > 0 && declares(c""));
-            let close = inside + usize::from(alias.is_some());
-            if close > 1 || close == 1 && outside > 0 {
+            let outer = enclosing.any(declares)
+                || view.namespace_count > 0 && declares(c"");
+            // An alias goes before the namespaces that the file imports.
+            let unclear = if alias.is_some() {
+                inside > 0 || outer
+            } else {
+                inside > 1
+                    || inside == 1 && (outer || imported(false).count() > 0)
+            };
+            if unclear {
                 return None;
             }
             if let Some(alias) = alias {
