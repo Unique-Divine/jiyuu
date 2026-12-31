@@ -3148,8 +3148,10 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * same_module / import_map strategies so a genuine same-file or
          * imported call to a builtin-named sub still resolves. Placed after the
          * field-type hint so a hint cannot re-introduce a suppressed edge.
-         * Gated to Perl — other languages are unaffected. */
-        if (cbm_perl_suppress_generic_match(lang == CBM_LANG_PERL, call->is_method,
+         * Gated to Perl — other languages are unaffected. A target the LSP
+         * resolved is no short-name match, so it is kept (#1291). */
+        if (!lsp_target &&
+            cbm_perl_suppress_generic_match(lang == CBM_LANG_PERL, call->is_method,
                                             call->callee_name, res.strategy)) {
             continue;
         }
