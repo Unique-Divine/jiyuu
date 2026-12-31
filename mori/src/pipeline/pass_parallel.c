@@ -1056,7 +1056,6 @@ static void pp_extract_file(extract_ctx_t *ec, int worker_id, int file_idx, int 
         pp_err_add(errs, fi->rel_path, size_text, "lsp_skipped");
     }
 
-    cbm_script_top_level_last(&result->defs, fi->rel_path);
     /* Create definition nodes in local gbuf */
     for (int d = 0; d < result->defs.count; d++) {
         CBMDefinition *def = &result->defs.items[d];

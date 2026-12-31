@@ -2198,7 +2198,6 @@ struct cbm_script_span {
     const char *qn;
     int start;
     int end;
-    int def; /* its position among the definitions of the file */
     bool is_function;
     bool is_local; /* inside another one; set by script_spans_sort */
 };
@@ -2207,19 +2206,8 @@ static bool lang_is_script(CBMLanguage lang) {
     return lang == CBM_LANG_JAVASCRIPT || lang == CBM_LANG_TYPESCRIPT || lang == CBM_LANG_TSX;
 }
 
-void cbm_script_spans_add(cbm_script_spans_t *spans, const char *label, const char *file_path,
-                          const char *qualified_name, int start_line, int end_line) {
-    if (!label || !file_path || !qualified_name || spans->failed) {
-        return;
-    }
-    bool is_function = strcmp(label, "Function") == 0;
-    if (!is_function && strcmp(label, "Method") != 0) {
-        return;
-    }
-    const char *slash = strrchr(file_path, '/');
-    if (!lang_is_script(cbm_language_for_filename(slash ? slash + SKIP_ONE : file_path))) {
-        return;
-    }
+static void script_span_push(const char *file, int start, int end, void *userdata) {
+    cbm_script_spans_t *spans = userdata;
     if (spans->count == spans->cap) {
         int cap = spans->cap ? spans->cap * PAIR_LEN : CBM_SZ_256;
         struct cbm_script_span *grown = realloc(spans->items, (size_t)cap * sizeof(*grown));
@@ -2230,11 +2218,29 @@ void cbm_script_spans_add(cbm_script_spans_t *spans, const char *label, const ch
         spans->items = grown;
         spans->cap = cap;
     }
-    spans->items[spans->count++] = (struct cbm_script_span){.file = file_path,
-                                                            .qn = qualified_name,
-                                                            .start = start_line,
-                                                            .end = end_line,
-                                                            .is_function = is_function};
+    const cbm_gbuf_node_t *node = spans->node;
+    /* A definition in another file, such as `a.js` beside `a.ts`, counts as one at the
+     * top level. */
+    bool same_file = strcmp(file, node->file_path) == 0;
+    spans->items[spans->count++] =
+        (struct cbm_script_span){.file = node->file_path,
+                                 .qn = node->qualified_name,
+                                 .start = same_file ? start : 0,
+                                 .end = same_file ? end : 0,
+                                 .is_function = strcmp(node->label, "Function") == 0};
+}
+
+void cbm_script_spans_add(cbm_script_spans_t *spans, const cbm_gbuf_t *gbuf,
+                          const cbm_gbuf_node_t *node) {
+    if (!node->label || !node->file_path || !node->qualified_name || spans->failed ||
+        (strcmp(node->label, "Function") != 0 && strcmp(node->label, "Method") != 0)) {
+        return;
+    }
+    const char *slash = strrchr(node->file_path, '/');
+    if (lang_is_script(cbm_language_for_filename(slash ? slash + SKIP_ONE : node->file_path))) {
+        spans->node = node;
+        cbm_gbuf_foreach_span(gbuf, node, script_span_push, spans);
+    }
 }
 
 /* By file, then the outer one first. */
@@ -2266,11 +2272,6 @@ static void script_spans_sort(cbm_script_spans_t *spans) {
     }
 }
 
-static void script_spans_free(cbm_script_spans_t *spans) {
-    free(spans->items);
-    *spans = (cbm_script_spans_t){0};
-}
-
 CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans) {
     CBMHashTable *locals = spans->failed ? NULL : cbm_ht_create(CBM_SZ_256);
     if (locals) {
@@ -2280,60 +2281,35 @@ CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans) {
                 cbm_ht_set(locals, spans->items[i].qn, (void *)spans->items[i].qn);
             }
         }
+        /* Two functions of a file with one name share a node, and other files can name
+         * the one at the top level. */
+        for (int i = 0; i < spans->count; i++) {
+            if (!spans->items[i].is_local) {
+                cbm_ht_delete(locals, spans->items[i].qn);
+            }
+        }
     }
-    script_spans_free(spans);
+    free(spans->items);
+    *spans = (cbm_script_spans_t){0};
     return locals;
 }
 
-void cbm_script_top_level_last(CBMDefArray *defs, const char *rel_path) {
-    cbm_script_spans_t spans = {0};
-    for (int i = 0; i < defs->count; i++) {
-        const CBMDefinition *def = &defs->items[i];
-        int before = spans.count;
-        cbm_script_spans_add(&spans, def->label, rel_path, def->qualified_name,
-                             (int)def->start_line, (int)def->end_line);
-        if (spans.count > before) {
-            spans.items[before].def = i;
-        }
-    }
-    CBMHashTable *top = spans.count > SKIP_ONE ? cbm_ht_create(CBM_SZ_64) : NULL;
-    if (top) {
-        script_spans_sort(&spans);
-        for (int i = 0; i < spans.count; i++) {
-            const struct cbm_script_span *s = &spans.items[i];
-            const struct cbm_script_span *other = cbm_ht_get(top, s->qn);
-            if (!s->is_local && s->is_function && (!other || other->def < s->def)) {
-                cbm_ht_set(top, s->qn, (void *)s);
-            }
-        }
-        for (int i = 0; i < spans.count; i++) {
-            struct cbm_script_span *s = &spans.items[i];
-            struct cbm_script_span *last = s->is_local ? cbm_ht_get(top, s->qn) : NULL;
-            if (last && last->def < s->def) {
-                CBMDefinition def = defs->items[last->def];
-                defs->items[last->def] = defs->items[s->def];
-                defs->items[s->def] = def;
-                int position = last->def;
-                last->def = s->def;
-                s->def = position;
-            }
-        }
-        cbm_ht_free(top);
-    }
-    script_spans_free(&spans);
-}
+typedef struct {
+    cbm_script_spans_t spans;
+    const cbm_gbuf_t *gbuf;
+} script_span_walk_t;
 
 static void script_span_visit(const cbm_gbuf_node_t *node, void *userdata) {
-    cbm_script_spans_add(userdata, node->label, node->file_path, node->qualified_name,
-                         node->start_line, node->end_line);
+    script_span_walk_t *walk = userdata;
+    cbm_script_spans_add(&walk->spans, walk->gbuf, node);
 }
 
 CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf) {
-    cbm_script_spans_t spans = {0};
+    script_span_walk_t walk = {.gbuf = gbuf};
     if (gbuf) {
-        cbm_gbuf_foreach_node(gbuf, script_span_visit, &spans);
+        cbm_gbuf_foreach_node(gbuf, script_span_visit, &walk);
     }
-    return cbm_script_locals_finish(&spans);
+    return cbm_script_locals_finish(&walk.spans);
 }
 
 static void mark_script_local(const char *key, void *value, void *userdata) {

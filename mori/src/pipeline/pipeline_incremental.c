@@ -4108,13 +4108,17 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
         ready = cbm_store_find_nodes_by_file(run->store, run->project, run->changed_paths[i],
                                              &nodes[i], &node_counts[i]) == CBM_STORE_OK;
         for (int j = 0; ready && j < node_counts[i]; j++) {
-            if (nodes[i][j].qualified_name) {
-                cbm_ht_set(walk.stored, nodes[i][j].qualified_name,
-                           (void *)nodes[i][j].qualified_name);
+            const cbm_node_t *n = &nodes[i][j];
+            if (n->qualified_name) {
+                cbm_ht_set(walk.stored, n->qualified_name, (void *)n->qualified_name);
             }
-            cbm_script_spans_add(&spans, nodes[i][j].label, nodes[i][j].file_path,
-                                 nodes[i][j].qualified_name, nodes[i][j].start_line,
-                                 nodes[i][j].end_line);
+            const cbm_gbuf_node_t node = {.label = (char *)n->label,
+                                          .qualified_name = (char *)n->qualified_name,
+                                          .file_path = (char *)n->file_path,
+                                          .start_line = n->start_line,
+                                          .end_line = n->end_line,
+                                          .properties_json = (char *)n->properties_json};
+            cbm_script_spans_add(&spans, NULL, &node);
         }
     }
     walk.stored_locals = cbm_script_locals_finish(&spans);

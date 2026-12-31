@@ -2132,27 +2132,36 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
     PASS();
 }
 
-TEST(script_top_level_function_describes_the_shared_node) {
-    CBMDefinition items[] = {
-        {.label = "Class", .name = "Box", .qualified_name = "p.card.Box"},
-        {.label = "Function", .name = "describe", .qualified_name = "p.card.describe"},
-        {.label = "Function", .name = "other", .qualified_name = "p.card.other"},
-        {.label = "Function", .name = "describe", .qualified_name = "p.card.describe"},
-    };
-    static const uint32_t lines[][2] = {{1, 2}, {3, 5}, {6, 12}, {7, 9}};
-    for (int i = 0; i < 4; i++) {
-        items[i].start_line = lines[i][0];
-        items[i].end_line = lines[i][1];
-    }
-    CBMDefArray defs = {.items = items, .count = 4};
-    cbm_script_top_level_last(&defs, "src/card.py"); /* another language */
-    ASSERT_EQ(items[3].start_line, 7);
-    for (int run = 0; run < 2; run++) { /* the second run changes nothing */
-        cbm_script_top_level_last(&defs, "src/card.ts");
-        ASSERT_EQ(items[3].start_line, 3);
-        ASSERT_EQ(items[1].start_line, 7);
-        ASSERT_STR_EQ(items[0].name, "Box");
-        ASSERT_STR_EQ(items[2].name, "other");
+/* A top-level and a nested function with one name share a node, in either order. */
+TEST(script_function_with_a_top_level_namesake_is_not_local) {
+    for (int first = 0; first < 2; first++) {
+        cbm_gbuf_t *graph = cbm_gbuf_new("p", "/p");
+        ASSERT_NOT_NULL(graph);
+        int top = first ? 1 : 8;
+        cbm_gbuf_upsert_node(graph, "Function", "other", "p.card.other", "card.ts", 3, 7, "{}");
+        cbm_gbuf_upsert_node(graph, "Function", "describe", "p.card.describe", "card.ts", 4, 6,
+                             "{}");
+        cbm_gbuf_upsert_node(graph, "Function", "own", "p.card.own", "card.ts", 5, 5, "{}");
+        cbm_gbuf_upsert_node(graph, "Function", "describe", "p.card.describe", "card.ts", top,
+                             top + 1, "{}");
+        CBMHashTable *locals = cbm_script_locals_of_gbuf(graph);
+        ASSERT_NOT_NULL(locals);
+        ASSERT_FALSE(cbm_ht_has(locals, "p.card.describe"));
+        ASSERT_TRUE(cbm_ht_has(locals, "p.card.own"));
+        cbm_ht_free(locals);
+        /* The store has the lines of both in the properties of the node. */
+        cbm_gbuf_settle_variants(graph);
+        cbm_script_spans_t spans = {0};
+        const char *names[] = {"p.card.other", "p.card.describe", "p.card.own"};
+        for (int i = 0; i < 3; i++) {
+            cbm_script_spans_add(&spans, NULL, cbm_gbuf_find_by_qn(graph, names[i]));
+        }
+        locals = cbm_script_locals_finish(&spans);
+        ASSERT_NOT_NULL(locals);
+        ASSERT_FALSE(cbm_ht_has(locals, "p.card.describe"));
+        ASSERT_TRUE(cbm_ht_has(locals, "p.card.own"));
+        cbm_ht_free(locals);
+        cbm_gbuf_free(graph);
     }
     PASS();
 }
@@ -4007,7 +4016,7 @@ SUITE(registry) {
     RUN_TEST(java_call_never_binds_data_member);
     RUN_TEST(generated_member_registers_by_qn_only);
     RUN_TEST(script_local_function_is_found_in_its_own_file_only);
-    RUN_TEST(script_top_level_function_describes_the_shared_node);
+    RUN_TEST(script_function_with_a_top_level_namesake_is_not_local);
     RUN_TEST(go_import_path_names_the_folder_of_its_package);
     RUN_TEST(generated_member_mark_on_defs_and_nodes);
     RUN_TEST(dynamic_suppress_drops_weak_method_matches);

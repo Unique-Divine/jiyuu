@@ -740,23 +740,20 @@ typedef struct {
     int count;
     int cap;
     bool failed;
+    const cbm_gbuf_node_t *node; /* the one that cbm_script_spans_add reads */
 } cbm_script_spans_t;
 
-/* Collect one definition; other languages and labels are skipped. The strings
- * are borrowed until cbm_script_locals_finish. */
-void cbm_script_spans_add(cbm_script_spans_t *spans, const char *label, const char *file_path,
-                          const char *qualified_name, int start_line, int end_line);
+/* Collect the definitions of a node; other languages and labels are skipped. The
+ * strings are borrowed until cbm_script_locals_finish. A node of the store has no
+ * graph (NULL). */
+void cbm_script_spans_add(cbm_script_spans_t *spans, const cbm_gbuf_t *gbuf,
+                          const cbm_gbuf_node_t *node);
 
 /* The local ones as a set (key = value = borrowed qualified name), NULL if
  * memory ran out. Frees the collected spans. */
 CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans);
 
 CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf);
-
-/* Two functions of a file with the same name share one node, which describes the
- * last of them. Put a top-level function behind those inside other functions, since
- * it is the one that other files can name. */
-void cbm_script_top_level_last(CBMDefArray *defs, const char *rel_path);
 
 /* Tell the registry about these functions. A guess by name from another file
  * that lands on one is refused; their own file still finds them. The full index
