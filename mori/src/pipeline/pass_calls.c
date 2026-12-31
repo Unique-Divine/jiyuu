@@ -1193,10 +1193,10 @@ static bool calls_emit_lsp_target(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
     /* A call on a JVM library binds its exact QN only: no tail match onto a
      * same-named project function. MUST match pass_parallel.c. */
     const cbm_gbuf_node_t *target_node =
-        jvm_external ? cbm_pipeline_lsp_target_node_strict(ctx->gbuf, ctx->project_name,
-                                                           lsp->callee_qn, allow_tail)
-                     : cbm_pipeline_lsp_call_target_node(ctx->gbuf, ctx->project_name, lsp,
-                                                         allow_tail);
+        jvm_external
+            ? cbm_pipeline_lsp_target_node_strict(ctx->gbuf, ctx->project_name, lsp->callee_qn,
+                                                  allow_tail)
+            : cbm_pipeline_lsp_call_target_node(ctx->gbuf, ctx->project_name, lsp, allow_tail);
     if (!target_node || source_node->id == target_node->id) {
         return false;
     }

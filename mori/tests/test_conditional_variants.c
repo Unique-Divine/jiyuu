@@ -712,25 +712,33 @@ static bool cv_signature(const char *db_path, char *out, size_t n) {
 
 /* Rewrite `name` in `repo`, repair the incremental DB, index the same tree
  * from scratch, and compare. */
-static bool cv_edit_matches_full(const char *repo, const char *dbdir, const char *name,
-                                 const char *content, char *sig, size_t n) {
+static bool cv_edit_equals_full(const char *repo, const char *dbdir, const char *name,
+                                const char *content, char *sig, size_t n,
+                                cbm_incremental_route_t *route) {
     char inc_db[600];
     char full_db[600];
     snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
     snprintf(full_db, sizeof(full_db), "%s/full.db", dbdir);
     static char full_sig[8192];
     const cv_file_t file = {name, content};
-    cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    bool ok = cv_write(repo, &file) && cv_pipeline(repo, inc_db, &route);
-    if (route != CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR) {
-        fprintf(stderr, "  [incremental %s] route %d, not closure repair\n", name, (int)route);
-        ok = false;
-    }
+    bool ok = cv_write(repo, &file) && cv_pipeline(repo, inc_db, route);
     unlink(full_db);
     ok = ok && cv_pipeline(repo, full_db, NULL) && cv_signature(inc_db, sig, n) &&
          cv_signature(full_db, full_sig, sizeof(full_sig));
     if (ok && strcmp(sig, full_sig) != 0) {
         fprintf(stderr, "  [incremental %s] repaired:\n%s  full:\n%s", name, sig, full_sig);
+        ok = false;
+    }
+    return ok;
+}
+
+/* The same for an edit that a repair of the changed files must handle. */
+static bool cv_edit_matches_full(const char *repo, const char *dbdir, const char *name,
+                                 const char *content, char *sig, size_t n) {
+    cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
+    bool ok = cv_edit_equals_full(repo, dbdir, name, content, sig, n, &route);
+    if (route != CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR) {
+        fprintf(stderr, "  [incremental %s] route %d, not closure repair\n", name, (int)route);
         ok = false;
     }
     return ok;
@@ -777,6 +785,175 @@ TEST(cv_incremental_variant_partners) {
                                      sig, sizeof(sig)));
     ASSERT_TRUE(strstr(sig, "cvinc.pick.Pick>cvinc.pick.alpha\n") &&
                 strstr(sig, "cvinc.pick.Pick>cvinc.pick.beta\n"));
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* The block of a Kotlin builder has the receiver that the builder declares, also when the
+ * builder is in another file and the receiver in a third one that the caller does not
+ * import. If only that receiver changes, an update corrects the callers: it indexes in
+ * full, as for every changed parameter type. */
+TEST(cv_incremental_kotlin_builder_receiver) {
+    char repo[300];
+    char dbdir[300];
+#define KENNEL(receiver)                                                                   \
+    "package kennel\nimport pets.*\nimport wild.Fox\nclass Kennel {\n    fun speak() {}\n" \
+    "    fun make(block: " receiver ".() -> Unit) {}\n    }\n"                             \
+    "fun build(block: " receiver ".() -> Unit) {}\n"
+    static const cv_file_t files[] = {
+        {"pets/Dog.kt", "package pets\nclass Dog {\n    fun speak() {}\n}\n"},
+        {"wild/Fox.kt", "package wild\nclass Fox {\n    fun speak() {}\n}\n"},
+        {"kennel/Kennel.kt", KENNEL("Dog")},
+        {"use/Use.kt", "package use\nimport kennel.Kennel\nimport kennel.build\n"
+                       "fun member(k: Kennel) { k.make { speak() } }\n"
+                       "fun top() { build { speak() } }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    static char sig[8192];
+    ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".member>cvinc.pets.Dog.Dog.speak\n"));
+    ASSERT_NOT_NULL(strstr(sig, ".top>cvinc.pets.Dog.Dog.speak\n"));
+    ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "kennel/Kennel.kt", KENNEL("Fox"), sig,
+                                    sizeof(sig), NULL));
+    ASSERT_NOT_NULL(strstr(sig, ".member>cvinc.wild.Fox.Fox.speak\n"));
+    ASSERT_NOT_NULL(strstr(sig, ".top>cvinc.wild.Fox.Fox.speak\n"));
+#undef KENNEL
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* `find().mate.eat()` depends on the type of `mate`, in a file that the caller neither
+ * imports nor has an edge to. */
+TEST(cv_incremental_kotlin_property_type) {
+    char repo[300];
+    char dbdir[300];
+#define PET(first, mate)                                       \
+    "package c\nimport a.Dog\nimport a.Cat\nimport d.Animal\n" \
+    "open class Pet(" first ") : Animal() {\n    " mate " = TODO()\n}\n"
+#define ANIMAL(old) \
+    "package d\nimport a.Dog\nimport a.Cat\nopen class Animal {\n    " old " = TODO()\n}\n"
+    static const cv_file_t files[] = {
+        {"a/Use.kt", "package a\nimport b.find\nfun prop() = find().mate.eat()\n"},
+        {"a/Prim.kt", "package a\nimport b.find\nfun prim() = find().first.eat()\n"},
+        {"a/Base.kt", "package a\nimport b.find\nfun base() = find().old.eat()\n"},
+        {"a/Dog.kt", "package a\nclass Dog {\n    fun eat(): Int = 1\n}\n"},
+        {"a/Cat.kt", "package a\nclass Cat {\n    fun eat(): Int = 2\n}\n"},
+        {"b/Make.kt", "package b\nimport c.Pet\nfun find(): Pet = TODO()\n"},
+        {"c/Pet.kt", PET("val first: Dog", "val mate: Dog")},
+        {"d/Animal.kt", ANIMAL("val old: Dog")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *path, *content, *call; /* the new call, if a type is known */
+    } edits[] = {
+        {"c/Pet.kt", PET("val first: Dog", "val mate: Cat"), ".prop>cvinc.a.Cat.Cat.eat\n"},
+        {"c/Pet.kt", PET("val first: Cat", "val mate: Cat"), ".prim>cvinc.a.Cat.Cat.eat\n"},
+        {"d/Animal.kt", ANIMAL("val old: Cat"), ".base>cvinc.a.Cat.Cat.eat\n"},
+        {"c/Pet.kt", PET("val first: Cat", "private val mate: Cat"), NULL},
+        {"c/Pet.kt", PET("private val first: Cat", "private val mate: Cat"), NULL},
+        {"c/Pet.kt", PET("val first: Dog", "val mate: Dog"), ".prop>cvinc.a.Dog.Dog.eat\n"},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(
+            cv_edit_matches_full(repo, dbdir, edits[i].path, edits[i].content, sig, sizeof(sig)));
+        ASSERT_TRUE(!edits[i].call || strstr(sig, edits[i].call));
+    }
+#undef PET
+#undef ANIMAL
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* If a class becomes visible or hidden, `Dog` can mean another class in a file whose
+ * callers do not write `Dog`. A nested class needs the name of the class around it. */
+TEST(cv_incremental_kotlin_class_visibility) {
+    char repo[300];
+    char dbdir[300];
+#define DOG(package, before) \
+    "package " package "\n" before "class Dog {\n    fun eat(): Int = 1\n}\n"
+    static const cv_file_t files[] = {
+        {"use/Use.kt", "package use\nimport own.fetch\nfun run() = fetch().eat()\n"},
+        {"own/Fetch.kt", "package own\nimport x.*\nimport y.*\nfun fetch(): Dog = TODO()\n"},
+        {"own/Dog.kt", DOG("own", "private ")},
+        {"x/Dog.kt", DOG("x", "")},
+        {"y/Dog.kt", DOG("y", "private ")},
+        {"own/Base.kt", "package own\nopen class Base {\n    class Dog {\n"
+                        "        fun eat(): Int = 2\n    }\n}\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    static char sig[8192];
+    ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".run>cvinc.x.Dog.Dog.eat\n"));
+    static const struct {
+        const char *path, *content, *call; /* NULL: no longer the class of x */
+    } edits[] = {
+        /* `Base.Dog` has the same registered name, so no class is certain. */
+        {"own/Dog.kt", DOG("own", ""), NULL},
+        {"own/Base.kt", "package own\nopen class Base\n", ".run>cvinc.own.Dog.Dog.eat\n"},
+        {"own/Dog.kt", DOG("own", "private "), ".run>cvinc.x.Dog.Dog.eat\n"},
+        {"y/Dog.kt", DOG("y", "internal "), NULL},
+        {"y/Dog.kt", DOG("y", "private "), ".run>cvinc.x.Dog.Dog.eat\n"},
+    };
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, edits[i].path, edits[i].content, sig,
+                                        sizeof(sig), NULL));
+        if (edits[i].call) {
+            ASSERT_NOT_NULL(strstr(sig, edits[i].call));
+        } else {
+            ASSERT_NULL(strstr(sig, ".run>cvinc.x.Dog.Dog.eat\n"));
+        }
+    }
+#undef DOG
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* An import by name goes before a class of the own package, also for a parent. */
+TEST(cv_incremental_kotlin_parent_of_same_name) {
+    char repo[300];
+    char dbdir[300];
+#define CHILD(import, parent) "package shapes\n" import "class Child : " parent "()\n"
+    static const cv_file_t files[] = {
+        {"lib/Base.kt", "package lib\nopen class Base {\n    fun area(): Int = 1\n}\n"},
+        {"shapes/Base.kt", "package shapes\nopen class Base {\n    fun area(): Int = 2\n}\n"},
+        {"shapes/Child.kt", CHILD("import lib.Base\n", "Base")},
+        {"shapes/Round.java", "package shapes;\npublic class Round extends Base {\n}\n"},
+        {"use/Use.kt", "package use\nimport shapes.Child\nfun run(c: Child) { c.area() }\n"},
+        {"use/Java.kt", "package use\nimport shapes.Round\nfun java(r: Round) { r.area() }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    static char sig[8192];
+    ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".run>cvinc.lib.Base.Base.area\n"));
+    ASSERT_NOT_NULL(strstr(sig, ".java>cvinc.shapes.Base.Base.area\n"));
+    static const struct {
+        const char *content, *call;
+    } edits[] = {
+        {CHILD("", "Base"), ".run>cvinc.shapes.Base.Base.area\n"},
+        {CHILD("import lib.Base as Far\n", "Far"), ".run>cvinc.lib.Base.Base.area\n"},
+        {CHILD("import lib.*\n", "Base"), ".run>cvinc.shapes.Base.Base.area\n"},
+    };
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "shapes/Child.kt", edits[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_NOT_NULL(strstr(sig, edits[i].call));
+    }
+#undef CHILD
     th_rmtree(repo);
     th_rmtree(dbdir);
     PASS();
@@ -910,6 +1087,10 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_c_non_variants_keep_their_nodes);
     RUN_TEST(cv_no_cross_language_name_binding);
     RUN_TEST(cv_incremental_variant_partners);
+    RUN_TEST(cv_incremental_kotlin_builder_receiver);
+    RUN_TEST(cv_incremental_kotlin_property_type);
+    RUN_TEST(cv_incremental_kotlin_class_visibility);
+    RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
     RUN_TEST(cv_incremental_script_function_scope);
     RUN_TEST(cv_incremental_script_function_in_repeated_name);
     RUN_TEST(cv_incremental_platform_files);
