@@ -1016,14 +1016,18 @@ pub(crate) unsafe fn needs_no_other_receiver(
         if scope.declares_extension(function) {
             return true;
         }
-        if cbm_kotlin_member_takes(row.function, arguments.unwrap_or(-1))
-            && (around.other)()
+        let unknown_object = (around.other)();
+        if unknown_object
+            && cbm_kotlin_member_takes(row.function, arguments.unwrap_or(-1))
         {
             return false;
         }
         let fits = |row: &FunctionName| {
             row.extension_of.is_null() || extends_any(&scope, row, &around.known)
         };
+        // Without an unknown object, nothing here has the type of the extension. The name
+        // of a method is enough then to leave the call open.
+        let counted = arguments.filter(|_| unknown_object);
         scope.imported_name(ctx, name, Kind::Function).is_some()
             || scope.named(name, function, fits).is_some()
             || !(STRING_BUILDER_METHODS.contains(&name)
@@ -1031,7 +1035,7 @@ pub(crate) unsafe fn needs_no_other_receiver(
                     !kotlin_lookup_method(ctx, class.as_ptr(), name.as_ptr())
                         .is_null()
                 })
-                || scope.has_method(name, arguments))
+                || scope.has_method(name, counted))
     }
 }
 

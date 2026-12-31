@@ -33998,7 +33998,7 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "package app.use\nimport app.plug.*\nimport app.plug.build.host\n"
         "fun memberFirst() { host { install(1) } }\nfun otherCount() { host { start(1) } }\n"
         "fun Host.noBlock() { install(1) }\n"
-        "fun Host.inBlock() { host { install(1) } }\n",
+        "fun Host.inBlock() { host { install(1) } }\nfun noObject() { start(1) }\n",
         "package app.use\nimport app.plug.install\nimport app.plug.build.host\n"
         "fun namedImport() { host { install(1) } }\n",
         "package app.use\nimport app.plug.*\nimport app.plug.build.*\n"
@@ -34027,6 +34027,7 @@ TEST(pipeline_kotlin_several_functions_fit) {
                  {".otherCount", ".Host.start", 1},
                  {".noBlock", ".Host.install", 1},
                  {".inBlock", ".Host.install", 0},
+                 {".noObject", ".Host.start", 0},
                  {".namedImport", ".Host.install", 0},
                  {".keepsType", ".MemCache.reader", 1}};
     char names[PADDING][32];
