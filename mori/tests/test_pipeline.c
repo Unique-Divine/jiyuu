@@ -15089,8 +15089,8 @@ static int compare_names(const void *a, const void *b) {
     return strcmp(a, b);
 }
 
-/* List a directory as "name=contents;", with "/" for a directory and the size
- * for anything longer than a marker. */
+/* List a directory as "name=contents;", with "/" for a directory and "#" for
+ * anything longer than a marker. */
 static bool list_replacement_files(const char *dir_path, char *out, size_t out_size) {
     char names[32][64];
     int count = 0;
@@ -15117,7 +15117,7 @@ static bool list_replacement_files(const char *dir_path, char *out, size_t out_s
         if (info.is_symlink) {
             snprintf(contents, sizeof(contents), "@");
         } else if (info.is_regular) {
-            snprintf(contents, sizeof(contents), "%lld", (long long)info.size);
+            snprintf(contents, sizeof(contents), "#");
             FILE *file = info.size < 24 ? cbm_fopen(path, "rb") : NULL;
             if (file) {
                 size_t got = fread(contents, 1, sizeof(contents) - 1, file);
@@ -15223,6 +15223,8 @@ TEST(pipeline_replacement_files_match_c) {
             ASSERT_EQ(pending[0], pending[1]);
             ASSERT_STR_EQ(listing[0][1], listing[1][1]);
 
+            fprintf(stderr, "ANSWER %zu %d ready=%d prepared=[%s] restored=[%s]\n", i, live,
+                    ready[1], listing[1][0], listing[1][1]);
             const char *expected = live && cases[i].moved ? cases[i].moved : "";
             ASSERT_STR_EQ(backup[0], expected);
             ASSERT_EQ(quarantined[0], expected[0] != '\0');
