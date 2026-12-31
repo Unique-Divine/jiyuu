@@ -14,6 +14,18 @@ pub(crate) struct Module {
 }
 
 impl Module {
+    /// The inline module `inline` of `file`, such as `outer::inner`.
+    fn new(file: &str, inline: &str) -> Self {
+        Self {
+            file: file.to_owned(),
+            inline: inline
+                .split("::")
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+
     /// The path of `name` inside the file.
     fn path_of(&self, name: &str) -> String {
         let mut path = self.inline.clone();
@@ -64,6 +76,28 @@ struct Scope {
     links: HashMap<String, Option<String>>,
     /// The paths of the glob imports in each module of the file.
     globs: HashMap<String, Vec<String>>,
+    /// The `impl` blocks: the inline module, and the type as it is written there.
+    impls: Vec<(String, String)>,
+}
+
+/// The name that other crates use for the library of a `Cargo.toml`, and the path of its
+/// root in the package. `None` when it has no library name that is written there.
+fn library(manifest: &str) -> Option<(String, &str)> {
+    let mut lines = manifest.lines();
+    if (lines.next(), lines.next()) != (Some("rs1"), Some("C")) {
+        return None;
+    }
+    let (mut package, mut name, mut root) = (None, None, "src/lib.rs");
+    for line in lines {
+        match line.split('\t').collect::<Vec<_>>()[..] {
+            ["K", "package", "name", value] => package = Some(value),
+            ["K", "lib", "name", value] => name = Some(value),
+            ["K", "lib", "path", value] => root = value,
+            _ => {}
+        }
+    }
+    let name = name.or(package).filter(|name| *name != "?")?;
+    Some((name.replace('-', "_"), root))
 }
 
 impl Scope {
@@ -114,6 +148,11 @@ impl Scope {
                         (nested(&inline, module, local), kind)
                     {
                         scope.link(at, path);
+                    }
+                }
+                ["I", module, _, _, path, _] => {
+                    if let Some(module) = inline.get(module) {
+                        scope.impls.push((module.clone(), path.to_owned()));
                     }
                 }
                 ["T", module, _, _, _, kind, name, _, target] => {
@@ -183,6 +222,10 @@ pub(crate) struct ModuleTree {
     scopes: HashMap<String, Scope>,
     /// The modules that mount a file with `#[path]`.
     mounts: HashMap<String, Vec<Module>>,
+    /// The root files of the libraries with each name.
+    crates: HashMap<String, Vec<String>>,
+    /// Each type, as its file and its path inside the file, by its own name.
+    types: HashMap<String, Vec<(String, String)>>,
     /// The types found so far, because many files import the same ones.
     answers: Mutex<HashMap<(Module, String), Option<Home>>>,
 }
@@ -225,13 +268,23 @@ impl ModuleTree {
 
     fn add(&mut self, file: &str, scope: Option<&str>) {
         self.files.insert(file.to_owned());
-        if let Some(scope) = scope.and_then(Scope::parse) {
+        if let Some((name, root)) = scope.and_then(library) {
+            let root = join(split_file(file).0, root);
+            self.crates.entry(name).or_default().extend(root);
+        } else if let Some(scope) = scope.and_then(Scope::parse) {
             self.scopes.insert(file.to_owned(), scope);
         }
     }
 
     /// Find the mounts once every file is added.
     fn link(&mut self) {
+        for (file, scope) in &self.scopes {
+            for path in &scope.types {
+                let name = path.rsplit("::").next().unwrap_or(path);
+                let same = self.types.entry(name.to_owned()).or_default();
+                same.push((file.clone(), path.clone()));
+            }
+        }
         // Where a mounted file looks for its own modules does not depend on its
         // mount, but a `#[path]` inside an inline module depends on whether the file
         // around it is mounted. So those come second.
@@ -456,8 +509,24 @@ impl ModuleTree {
             return Some(child);
         }
         let scope = self.scopes.get(&module.file)?;
-        let path = scope.links.get(&module.path_of(name))?.as_deref()?;
-        self.walk(module, &path.split("::").collect::<Vec<_>>(), links)
+        if let Some(path) = scope.links.get(&module.path_of(name)) {
+            let path: Vec<&str> = path.as_deref()?.split("::").collect();
+            return self.walk(module, &path, links);
+        }
+        if links == 0 {
+            return None;
+        }
+        // One level is enough here: many globs that lead to each other would take long.
+        let globs = scope.globs.get(&module.inline.join("::"))?;
+        let found = globs.iter().filter_map(|path| {
+            let path: Vec<&str> = path.split("::").collect();
+            self.child(&self.walk(module, &path, 1)?, name)
+        });
+        let mut found: Vec<Module> = found.collect();
+        found.sort_unstable();
+        found.dedup();
+        let member = found.pop()?;
+        found.is_empty().then_some(member)
     }
 
     /// The module that `path` means when it is written in `module`.
@@ -474,6 +543,11 @@ impl ModuleTree {
                 "crate" if at == 0 => self.roots(&module.file),
                 "self" => found,
                 "super" => Self::step(found, |module| self.parents(module)),
+                name if at == 0 => self
+                    .member(module, name, links)
+                    .or_else(|| self.other_crate(name))
+                    .into_iter()
+                    .collect(),
                 name => Self::step(found, |module| {
                     self.member(module, name, links).into_iter().collect()
                 }),
@@ -481,6 +555,121 @@ impl ModuleTree {
         }
         let module = found.pop()?;
         found.is_empty().then_some(module)
+    }
+
+    /// The root module of the library `name`, when the project has one of that name.
+    fn other_crate(&self, name: &str) -> Option<Module> {
+        let [root] = &self.crates.get(name)?[..] else {
+            return None;
+        };
+        self.files.contains(root).then(|| Module {
+            file: root.clone(),
+            inline: Vec::new(),
+        })
+    }
+
+    /// The type that `path` means when it is written in `module`.
+    fn written(&self, module: &Module, path: &str) -> Option<Home> {
+        let (modules, name) = path.rsplit_once("::").unwrap_or(("", path));
+        let modules: Vec<&str> = modules
+            .split("::")
+            .filter(|name| !name.is_empty())
+            .collect();
+        self.walk(module, &modules, MAX_LINKS)
+            .and_then(|module| self.home(module, name))
+            .or_else(|| self.only_fit(module, path, MAX_LINKS))
+    }
+
+    /// The only type of the crate that fits `path`, for a path that cannot be followed.
+    /// The scopes do not have what a macro call declares, as in
+    /// `cfg_sync! { pub use notify::Notify; }`.
+    fn only_fit(
+        &self,
+        module: &Module,
+        path: &str,
+        links: usize,
+    ) -> Option<Home> {
+        let links = links.checked_sub(1)?;
+        let (first, rest) = path.split_once("::").unwrap_or((path, ""));
+        let scope = self.scopes.get(&module.file)?;
+        if let Some(link) = scope.links.get(&module.path_of(first)) {
+            let link = link.as_deref().filter(|link| *link != path)?;
+            return if rest.is_empty() {
+                self.only_fit(module, link, links)
+            } else {
+                self.only_fit(module, &format!("{link}::{rest}"), links)
+            };
+        }
+        // The import can be in the file around it: `mod tests { use super::*; }`.
+        let globs = scope.globs.get(&module.inline.join("::"));
+        if let Some(from) = globs.into_iter().flatten().find_map(|glob| {
+            let glob: Vec<&str> = glob.split("::").collect();
+            let from = self.walk(module, &glob, 1)?;
+            let scope = self.scopes.get(&from.file)?;
+            scope
+                .links
+                .contains_key(&from.path_of(first))
+                .then_some(from)
+        }) {
+            return self.only_fit(&from, path, links);
+        }
+        let (modules, name) = rest.rsplit_once("::").unwrap_or(("", rest));
+        let modules: Vec<&str> = modules
+            .split("::")
+            .filter(|name| !name.is_empty())
+            .collect();
+        let root = match first {
+            "crate" => match &self.roots(&module.file)[..] {
+                [root] => root.clone(),
+                _ => return None,
+            },
+            _ => self.other_crate(first)?,
+        };
+        // An import that is there and leads out of the project is an answer too.
+        if let Some(at) = self.walk(&root, &modules, MAX_LINKS)
+            && let Some(scope) = self.scopes.get(&at.file)
+            && scope.links.contains_key(&at.path_of(name))
+        {
+            return None;
+        }
+        let dir = split_file(&root.file).0;
+        let mut fits = self.types.get(name)?.iter().filter(|(file, inner)| {
+            let Some(file) = file
+                .strip_prefix(dir)
+                .and_then(|file| file.strip_suffix(".rs"))
+            else {
+                return false;
+            };
+            let mut around = file.split('/').chain(inner.split("::"));
+            (dir.is_empty() || file.starts_with('/'))
+                && modules.iter().all(|name| around.any(|part| part == *name))
+        });
+        let (file, _) = fits.next()?;
+        fits.next()
+            .is_none()
+            .then(|| (file.clone(), name.to_owned()))
+    }
+
+    /// Whether `file` has an `impl` block for the type `home`.
+    fn implements(&self, file: &str, home: &Home) -> bool {
+        self.scopes.get(file).is_some_and(|scope| {
+            scope.impls.iter().any(|(inline, path)| {
+                self.written(&Module::new(file, inline), path).as_ref()
+                    == Some(home)
+            })
+        })
+    }
+
+    /// Whether only one module of the file has a type of that name. The graph does not
+    /// say which module of a file a type is in.
+    fn is_alone(&self, (file, name): &Home) -> bool {
+        self.scopes.get(file).is_none_or(|scope| {
+            let same = scope
+                .types
+                .iter()
+                .filter(|path| path.rsplit("::").next() == Some(name));
+            same.count() == 1
+        })
     }
 
     /// The file and the own name of the type that `name` means in `module`, through
@@ -552,18 +741,24 @@ impl ModuleTree {
             let home = link
                 .as_deref()
                 .and_then(|path| self.follow(module, path, search));
-            if home.is_some() || !declared {
+            // A derive macro can have the name of a trait that a glob brings.
+            let macro_only = || {
+                let (modules, _) = link.as_deref()?.rsplit_once("::")?;
+                let modules: Vec<&str> = modules.split("::").collect();
+                let from = self.walk(module, &modules, MAX_LINKS)?;
+                let scope = self.scopes.get(&from.file)?;
+                let known = from.path_of(name);
+                (from.inline.is_empty()
+                    && !scope.links.contains_key(&known)
+                    && !scope.globs.contains_key(""))
+                .then_some(())
+            };
+            if home.is_some() || (!declared && macro_only().is_none()) {
                 return home;
             }
         }
         if declared {
-            // The graph does not say which module of a file a type is in.
-            let same = scope
-                .types
-                .iter()
-                .filter(|path| path.rsplit("::").next() == Some(name));
-            return (same.count() == 1)
-                .then(|| (module.file.clone(), name.to_owned()));
+            return Some((module.file.clone(), name.to_owned()));
         }
         let mut homes: Vec<_> = scope
             .globs
@@ -688,10 +883,61 @@ unsafe extern "C" fn mori_rust_modules_find(
         path.split('.').filter(|name| !name.is_empty()).collect();
     tree.resolve(file, from_crate, supers, &names)
         .and_then(|module| tree.home(module, name))
+        .filter(|home| tree.is_alone(home))
         .is_some_and(|(home, own_name)| {
             // SAFETY: The caller lends the buffer for this call.
             own_name == name && unsafe { write_out(&home, out, out_len) }
         })
+}
+
+/// Write the file and the own name of the type that `path` means when it is written in the
+/// inline module `module` of `file`, such as `b::Card`. False when it is not clear.
+///
+/// # Safety
+/// The strings are live, and each buffer has room for `out_len` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_rust_modules_written(
+    tree: &ModuleTree,
+    file: *const c_char,
+    module: *const c_char,
+    path: *const c_char,
+    out_file: *mut c_char,
+    out_name: *mut c_char,
+    out_len: usize,
+) -> bool {
+    // SAFETY: The caller lends the strings for this call.
+    let (file, module, path) = unsafe { (text(file), text(module), text(path)) };
+    let (Some(file), Some(module), Some(path)) = (file, module, path) else {
+        return false;
+    };
+    tree.written(&Module::new(file, module), path)
+        .is_some_and(|(home, name)| {
+            // SAFETY: The caller lends the buffers for this call.
+            unsafe {
+                write_out(&home, out_file, out_len)
+                    && write_out(&name, out_name, out_len)
+            }
+        })
+}
+
+/// Whether `file` has an `impl` block for the type `name` of the file `type_file`.
+///
+/// # Safety
+/// The strings are live.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_rust_modules_implements(
+    tree: &ModuleTree,
+    file: *const c_char,
+    type_file: *const c_char,
+    name: *const c_char,
+) -> bool {
+    // SAFETY: The caller lends the strings for this call.
+    let (file, home, name) =
+        unsafe { (text(file), text(type_file), text(name)) };
+    let (Some(file), Some(home), Some(name)) = (file, home, name) else {
+        return false;
+    };
+    tree.implements(file, &(home.to_owned(), name.to_owned()))
 }
 
 #[cfg(test)]
@@ -1061,7 +1307,7 @@ mod tests {
         let home = |path: &str, name: &str| {
             let path: Vec<&str> = path.split("::").collect();
             let module = tree.resolve("src/lib.rs", true, 0, &path)?;
-            tree.home(module, name)
+            tree.home(module, name).filter(|home| tree.is_alone(home))
         };
         let found = [
             // A re-export of a child, by name and by glob.
@@ -1095,6 +1341,94 @@ mod tests {
             ("app::state", "Two"),
         ] {
             assert_eq!(home(path, name), None, "{path}::{name}");
+        }
+    }
+
+    #[test]
+    fn finds_the_type_that_a_path_in_the_code_names() {
+        let mut tree = ModuleTree::default();
+        for (file, rows) in [
+            ("app/src/lib.rs", "a|b|ib|use Card=b::Card"),
+            ("app/src/a.rs", "struct Card"),
+            ("app/src/b.rs", "struct Card|t{}|struct t::Card"),
+            (
+                "app/src/ib.rs",
+                "use b=crate::b|use Card=crate::a::Card|use C2=b::Card|\
+                 use Far=my_kit::Card|use Lost=twin::Card|use Out=other::Card|\
+                 use Hidden=face::sync::Notify|inner{}|use inner::Card=crate::b::Card|use inner::*=super",
+            ),
+            ("kit/code/root.rs", "part|use *=part"),
+            ("kit/code/part.rs", "struct Card|struct Show"),
+            (
+                "face/src/lib.rs",
+                "use *=my_kit|use Error=std::io::Error|use Show=face_derive::Show",
+            ),
+            ("face/src/error.rs", "struct Error"),
+            ("face/src/sync/notify.rs", "struct Notify|struct Twice"),
+            ("face/src/sync/other.rs", "struct Twice"),
+            ("face_derive/src/lib.rs", ""),
+            ("one/src/lib.rs", "struct Card"),
+            ("two/src/lib.rs", "struct Card"),
+        ] {
+            tree.add(file, Some(&scope(rows)));
+        }
+        for (file, rows) in [
+            (
+                "kit/Cargo.toml",
+                "K\tpackage\tname\tkit\nK\tlib\tname\tmy-kit\nK\tlib\tpath\tcode/root.rs\n",
+            ),
+            ("face/Cargo.toml", "K\tpackage\tname\tface\n"),
+            ("face_derive/Cargo.toml", "K\tpackage\tname\tface-derive\n"),
+            ("one/Cargo.toml", "K\tpackage\tname\ttwin\n"),
+            ("two/Cargo.toml", "K\tpackage\tname\ttwin\n"),
+            ("Cargo.toml", "W\n"),
+        ] {
+            tree.add(file, Some(&format!("rs1\nC\n{rows}")));
+        }
+        tree.link();
+        for (inline, path, want) in [
+            (&[][..], "Card", Some("app/src/a.rs")),
+            (&[], "b::Card", Some("app/src/b.rs")),
+            (&[], "crate::b::Card", Some("app/src/b.rs")),
+            (&[], "crate::Card", Some("app/src/b.rs")),
+            (&[], "super::a::Card", Some("app/src/a.rs")),
+            (&[], "C2", Some("app/src/b.rs")),
+            (&["inner"], "Card", Some("app/src/b.rs")),
+            (&["inner"], "C2", Some("app/src/b.rs")),
+            (&["inner"], "Hidden", Some("face/src/sync/notify.rs")),
+            // Another crate of the project, through its import and its full path.
+            (&[], "Far", Some("kit/code/part.rs")),
+            (&[], "my_kit::Card", Some("kit/code/part.rs")),
+            // A module that a glob import brings from another crate.
+            (&[], "face::part::Card", Some("kit/code/part.rs")),
+            // The macro call around `mod sync` and `pub use` is not in the scopes.
+            (&[], "face::sync::Notify", Some("face/src/sync/notify.rs")),
+            (&[], "Hidden", Some("face/src/sync/notify.rs")),
+            (&[], "face::time::Notify", None),
+            (&[], "face::sync::Twice", None),
+            // This import is known, and it leads out of the project.
+            (&[], "face::Error", None),
+            // `Show` is a derive macro there, and the glob brings the trait.
+            (&[], "face::Show", Some("kit/code/part.rs")),
+            // Two libraries have this name, and the project has none with that one.
+            (&[], "Lost", None),
+            (&[], "Out", None),
+            (&[], "kit::Card", None),
+            (&[], "String", None),
+        ] {
+            let home = tree.written(&at("app/src/ib.rs", inline), path);
+            assert_eq!(
+                home.as_ref().map(|(file, _)| file.as_str()),
+                want,
+                "{inline:?} {path}"
+            );
+            // `C2`, `Far` and `Hidden` are the names of imports.
+            let own = match path.rsplit("::").next() {
+                Some("Notify" | "Hidden") => "Notify",
+                Some("Show") => "Show",
+                _ => "Card",
+            };
+            assert!(home.is_none_or(|(_, name)| name == own));
         }
     }
 

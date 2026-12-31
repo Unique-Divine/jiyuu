@@ -9319,6 +9319,20 @@ static void extract_class_methods(CBMExtractCtx *ctx, TSNode class_node, const c
 
 // --- Rust impl block extraction ---
 
+/* The inline modules around an impl block, as `outer::inner`: the names in it are looked up
+ * from there. */
+static const char *rust_impl_module(CBMExtractCtx *ctx, TSNode node) {
+    const char *module = "";
+    for (TSNode at = ts_node_parent(node); !ts_node_is_null(at); at = ts_node_parent(at)) {
+        if (strcmp(ts_node_type(at), "mod_item") == 0) {
+            char *name = cbm_node_text(
+                ctx->arena, ts_node_child_by_field_name(at, TS_FIELD("name")), ctx->source);
+            module = module[0] ? cbm_arena_sprintf(ctx->arena, "%s::%s", name, module) : name;
+        }
+    }
+    return module;
+}
+
 static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec) {
     CBMArena *a = ctx->arena;
 
@@ -9370,6 +9384,7 @@ static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
             it.trait_name = trait_name;
             it.struct_name = type_name;
             it.struct_qn = type_qn;
+            it.module = rust_impl_module(ctx, node);
             cbm_impltrait_push(&ctx->result->impl_traits, a, it);
             impl_trait = trait_name;
         }

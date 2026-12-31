@@ -419,6 +419,7 @@ static void cr_walk(cr_ctx_t *c, CBMFileResult *r) {
         cr_str(c, &r->impl_traits.items[i].trait_name);
         cr_str(c, &r->impl_traits.items[i].struct_name);
         cr_str(c, &r->impl_traits.items[i].struct_qn);
+        cr_str(c, &r->impl_traits.items[i].module);
     }
     cr_array(c, (void **)&r->resolved_calls.items, r->resolved_calls.count,
              sizeof(CBMResolvedCall));

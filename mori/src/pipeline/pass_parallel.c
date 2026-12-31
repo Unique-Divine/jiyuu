@@ -4741,25 +4741,8 @@ static void resolve_file_semantic(resolve_ctx_t *rc, resolve_worker_state_t *ws,
                              php_vendor);
         resolve_def_decorators(rc, ws, def, node, module_qn, imp_keys, imp_vals, imp_count, lang);
     }
-    for (int t = 0; t < result->impl_traits.count; t++) {
-        CBMImplTrait *it = &result->impl_traits.items[t];
-        if (!it->trait_name || !it->struct_name) {
-            continue;
-        }
-        const char *tqn = resolve_as_class(rc->registry, it->trait_name, module_qn, imp_keys,
-                                           imp_vals, imp_count, lang);
-        const char *sqn = resolve_as_class(rc->registry, it->struct_name, module_qn, imp_keys,
-                                           imp_vals, imp_count, lang);
-        if (!tqn || !sqn) {
-            continue;
-        }
-        const cbm_gbuf_node_t *tn = cbm_gbuf_find_by_qn(rc->main_gbuf, tqn);
-        const cbm_gbuf_node_t *sn = cbm_gbuf_find_by_qn(rc->main_gbuf, sqn);
-        if (tn && sn && tn->id != sn->id) {
-            cbm_gbuf_insert_edge(ws->local_edge_buf, sn->id, tn->id, "IMPLEMENTS", "{}");
-            ws->semantic_resolved++;
-        }
-    }
+    ws->semantic_resolved +=
+        cbm_pipeline_rust_impl_edges(rc->pctx, rc->main_gbuf, ws->local_edge_buf, result, rel);
 }
 
 /* F4: get (or lazily build ONCE) the shared all_defs Rust registry. Called by the

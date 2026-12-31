@@ -3034,6 +3034,8 @@ static void sequential_finish(cbm_sequential_run_t *run, int rc) {
         cbm_arena_destroy(&ctx->seq_cross_arena);
         ctx->seq_cross_arena_live = false;
     }
+    mori_rust_modules_free(ctx->rust_modules);
+    ctx->rust_modules = NULL;
     if (ctx->seq_cross_def_modules) {
         for (int i = 0; i < ctx->seq_cross_def_module_count; i++) {
             free(ctx->seq_cross_def_modules[i]);
@@ -3239,11 +3241,7 @@ static int parallel_run_resolve(cbm_parallel_run_t *run) {
         int surface_count = 0;
         if (cbm_lsp_surface_build_rows(ctx, ctx->project_name, cache, files, file_count, all_defs,
                                        def_starts, &surface_rows, &surface_count) == 0) {
-            rust_modules = mori_rust_modules_new();
-            for (int i = 0; i < surface_count; i++) {
-                cbm_lsp_surface_add_rust_modules(rust_modules, &surface_rows[i]);
-            }
-            mori_rust_modules_link(rust_modules);
+            rust_modules = cbm_lsp_surface_rust_modules(surface_rows, surface_count);
             cbm_pipeline_set_lsp_surfaces(ctx->pipeline, surface_rows, surface_count);
         } else {
             cbm_log_warn("lsp_surface.serialize_failed", "files", itoa_buf(file_count));
