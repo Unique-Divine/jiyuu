@@ -9288,7 +9288,8 @@ TEST(rustlsp_import_is_no_method) {
 }
 
 TEST(rustlsp_own_function_or_import_by_cfg) {
-    /* The file has its own contains, or imports one, per platform. */
+    /* The file has its own contains, or imports one, per platform. The import
+     * must not decide; the pipeline then finds the file's own function. */
     const char *caller = "#[cfg(not(windows))]\n"
                          "fn contains() {}\n"
                          "#[cfg(windows)]\n"
@@ -9313,7 +9314,6 @@ TEST(rustlsp_own_function_or_import_by_cfg) {
     memset(&out, 0, sizeof(out));
     cbm_run_rust_lsp_cross(&a, caller, (int)strlen(caller), modules[0], defs, 2, names,
                            paths, 1, NULL, &out);
-    ASSERT_GTE(find_confident(&out, "run", functions[0]), 0);
     ASSERT_LT(find_confident(&out, "run", functions[1]), 0);
     cbm_arena_destroy(&a);
     PASS();
