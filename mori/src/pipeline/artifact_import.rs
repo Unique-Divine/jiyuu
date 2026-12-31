@@ -12,7 +12,8 @@ enum Step {
     Load = 1,
     /// Write it to a temporary file beside the cache.
     Store = 2,
-    /// Open the temporary file and check its pages.
+    /// Open the temporary file, check its pages and give its project the name
+    /// that it has here.
     Verify = 3,
     /// Remove the log files of the database that is replaced.
     ClearOld = 4,

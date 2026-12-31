@@ -1620,6 +1620,8 @@ typedef struct {
      * the arenas live exactly as long as cr.arena itself. */
     CBMArena *rehydrate_arenas;
     int rehydrate_arena_count;
+    /* The Rust modules of the files that this run does not read, then of all. */
+    cbm_rust_modules_t *rust_modules;
 } closure_resolve_t;
 
 typedef struct {
@@ -2236,6 +2238,13 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
             closure->fresh_rows = NULL;
             closure->fresh_count = 0;
         }
+        if (closure->rust_modules) {
+            for (int i = 0; i < closure->fresh_count; i++) {
+                cbm_lsp_surface_add_rust_modules(closure->rust_modules, &closure->fresh_rows[i]);
+            }
+            mori_rust_modules_link(closure->rust_modules);
+            ctx->rust_modules = closure->rust_modules;
+        }
         all_def_count = closure->base_def_count + fresh_count;
         if (all_def_count > 0) {
             all_defs = closure_join_defs(closure, changed_files, fresh_count > 0 ? ci : 0,
@@ -2310,6 +2319,7 @@ static int incr_run_parallel_resolve(incremental_file_run_t *run) {
                                   run->shared_registries ? &run->cross_registries : NULL);
         cbm_doclinks_end(run->ctx);
     }
+    run->ctx->rust_modules = NULL;
     if (run->module_def_index) {
         cbm_pxc_free_module_def_index(run->module_def_index);
     }
@@ -4524,6 +4534,50 @@ static const closure_partition_ops_t closure_partition_ops = {
     .mark_deleted_scope_changed = closure_partition_mark_deleted_scope_changed,
 };
 
+/* Whether a Rust file that came or went puts other files into other modules: a crate
+ * root, or a file with `#[path]`. Their imports can then lead elsewhere, and so can those
+ * of the files that import them, so no list of files is certain. A changed `mod`, `use`
+ * or alias in a file that stays is a changed scope, which declines before this. */
+static bool closure_rust_modules_moved(const closure_surface_plan_t *state) {
+    const closure_plan_run_t *run = state->run;
+    int paths = run->n_changed + run->n_deleted;
+    bool rust = false;
+    for (int i = 0; run->stored_paths && i < paths && !rust; i++) {
+        const char *path = run->changed_paths[i];
+        rust = cbm_language_for_filename(path) == CBM_LANG_RUST &&
+               (i >= run->n_changed || !cbm_ht_get(run->stored_paths, path));
+    }
+    if (!rust) {
+        return false;
+    }
+    CBMHashTable *gone = cbm_ht_create((size_t)paths);
+    if (!gone) {
+        return true;
+    }
+    for (int i = 0; i < paths; i++) {
+        cbm_ht_set(gone, run->changed_paths[i], (void *)run);
+    }
+    cbm_rust_modules_t *before = mori_rust_modules_new();
+    cbm_rust_modules_t *after = mori_rust_modules_new();
+    for (int i = 0; i < run->plan->stored_count; i++) {
+        const cbm_lsp_surface_row_t *row = &run->plan->stored_rows[i];
+        cbm_lsp_surface_add_rust_modules(before, row);
+        if (!cbm_ht_get(gone, row->rel_path)) {
+            cbm_lsp_surface_add_rust_modules(after, row);
+        }
+    }
+    for (int i = 0; i < run->probe_count; i++) {
+        cbm_lsp_surface_add_rust_modules(after, &run->probe_rows[i]);
+    }
+    mori_rust_modules_link(before);
+    mori_rust_modules_link(after);
+    bool moved = mori_rust_modules_moved(before, after);
+    mori_rust_modules_free(before);
+    mori_rust_modules_free(after);
+    cbm_ht_free(gone);
+    return moved;
+}
+
 static const char *closure_surface_partition_targets(closure_surface_plan_t *state) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_partition_observer_t observer = closure_partition_next_observer;
@@ -4536,6 +4590,9 @@ static const char *closure_surface_partition_targets(closure_surface_plan_t *sta
         observer.observe(observer.userdata, why);
     }
 #endif
+    if (!why && closure_rust_modules_moved(state)) {
+        why = "rust_module_path_changed";
+    }
     return why;
 }
 
@@ -5998,7 +6055,9 @@ static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64
     }
     run->cr.files = run->files;
     run->cr.file_count = run->file_count;
+    run->cr.rust_modules = mori_rust_modules_new();
     for (int i = 0; i < rehydrate->count; i++) {
+        cbm_lsp_surface_add_rust_modules(run->cr.rust_modules, rehydrate->eligible[i]);
         int count = rehydrate->row_counts[i];
         if (count > 0) {
             run->cr.base_files[run->cr.base_file_count++] =
@@ -6761,6 +6820,7 @@ static void closure_execute_finish(closure_run_t *run, int result) {
             cbm_arena_destroy(&run->cr.rehydrate_arenas[i]);
         }
         free(run->cr.rehydrate_arenas);
+        mori_rust_modules_free(run->cr.rust_modules);
         cbm_arena_destroy(&run->cr.arena);
     }
     free(run->cov);

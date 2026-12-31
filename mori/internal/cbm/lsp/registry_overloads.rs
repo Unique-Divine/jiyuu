@@ -15,11 +15,11 @@ const TYPE_REFERENCE: u32 = 12;
 const TYPE_RVALUE_REF: u32 = 13;
 
 type Row = *const RegisteredFunc;
-type Visitor =
+pub(super) type Visitor =
     unsafe extern "C" fn(*mut c_void, c_int, Row, Type, c_int) -> bool;
 
 unsafe extern "C" {
-    fn cbm_registry_visit_overloads(
+    pub(super) fn cbm_registry_visit_overloads(
         registry: *const TypeRegistry,
         receiver: *const c_char,
         key: *const c_char,

@@ -58,6 +58,7 @@ enum { PP_CSHARP_M_PREFIX_LEN = 2 };
 #define PP_RETAIN_TOTAL_HARD_MAX_BYTES (1024ULL * 1024 * 1024)  /* 1 GiB default ceiling */
 #define PP_RETAIN_PER_FILE_HARD_MAX_BYTES (32ULL * 1024 * 1024) /* 32 MiB per file */
 #include "pipeline/definition_props.h"
+#include "pipeline/lsp_surface.h"
 #include "pipeline/pipeline.h"
 #include "pipeline/pipeline_internal.h"
 #include "pipeline/doc_links.h" /* cbm_doclinks_resolve_file: MENTIONS beside CALLS */
@@ -2406,8 +2407,40 @@ bool extract_grpc_service_method(const char *callee, char *service, size_t srv_s
     return stripped && service[0] && method[0];
 }
 
-/* Emit GRPC_CALLS edge via gRPC Route node. */
-static void emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, const CBMCall *call,
+/* True when the definition itself, or the class around it, is named as a
+ * generated gRPC client or servicer. The project and the folders come first in
+ * a qualified name and may contain the same words, so only the part that the
+ * target's file defines counts. */
+static bool grpc_stub_in_file(const cbm_gbuf_node_t *target, const char *qn, const char *project) {
+    static const char *const words[] = {"ServiceClient", "ServiceGrpc", "Servicer"};
+    enum { WORDS = sizeof(words) / sizeof(words[0]) };
+    bool found = false;
+    for (int i = 0; i < WORDS && !found; i++) {
+        found = strstr(qn, words[i]) != NULL;
+    }
+    if (!found || !target || !target->file_path || !target->qualified_name ||
+        strcmp(target->qualified_name, qn) != 0) {
+        return found;
+    }
+    const char *slash = strrchr(target->file_path, '/');
+    CBMLanguage lang = cbm_language_for_filename(slash ? slash + SKIP_ONE : target->file_path);
+    char *module = cbm_pipeline_fqn_module_dir(project, target->file_path, pp_module_is_dir(lang));
+    size_t len = module ? strlen(module) : 0;
+    if (len > 0 && strncmp(qn, module, len) == 0 && qn[len] == '.') {
+        qn += len;
+    }
+    free(module);
+    for (int i = 0; i < WORDS; i++) {
+        if (strstr(qn, words[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Emit GRPC_CALLS edge via gRPC Route node. False when neither the callee nor
+ * the resolved name gives a service and a method: no edge was written. */
+static bool emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, const CBMCall *call,
                            const cbm_resolution_t *res) {
     char service[CBM_SZ_256];
     char method[CBM_SZ_256];
@@ -2421,7 +2454,7 @@ static void emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, cons
         if (!res->qualified_name ||
             !extract_grpc_service_method(res->qualified_name, service, sizeof(service), method,
                                          sizeof(method))) {
-            return;
+            return false;
         }
     }
 
@@ -2441,6 +2474,7 @@ static void emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, cons
              "{\"callee\":\"%s\",\"service\":\"%s\",\"method\":\"%s\",\"confidence\":%.2f}", esc_c,
              service, method, res->confidence);
     cbm_gbuf_insert_edge(gbuf, source->id, route_id, "GRPC_CALLS", props);
+    return true;
 }
 
 /* Emit TRPC_CALLS edge. Extract procedure path from callee chain. */
@@ -2510,12 +2544,9 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
      * Go pattern: pb.NewCartServiceClient(conn).GetCart(ctx, req)
      * Tree-sitter extracts GetCart as the callee, which resolves to the
      * generated pb interface method (QN contains "ServiceClient"). */
-    if (svc == CBM_SVC_NONE && res->qualified_name) {
-        if (strstr(res->qualified_name, "ServiceClient") != NULL ||
-            strstr(res->qualified_name, "ServiceGrpc") != NULL ||
-            strstr(res->qualified_name, "Servicer") != NULL) {
-            svc = CBM_SVC_GRPC;
-        }
+    if (svc == CBM_SVC_NONE && res->qualified_name &&
+        grpc_stub_in_file(target, res->qualified_name, project_name)) {
+        svc = CBM_SVC_GRPC;
     }
 
     if (svc == CBM_SVC_ROUTE_REG) {
@@ -2540,7 +2571,10 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
         emit_http_async_service_edge(gbuf, source, call, res, svc, arg);
         http_edge_emitted = svc == CBM_SVC_HTTP;
     } else if (svc == CBM_SVC_GRPC) {
-        emit_grpc_edge(gbuf, source, call, res);
+        /* A constructor or a helper class has no service method: an ordinary call. */
+        if (!emit_grpc_edge(gbuf, source, call, res) && !suppress_plain_calls) {
+            calls_emitted = emit_normal_calls_edge(gbuf, source, target, call, res);
+        }
     } else if (svc == CBM_SVC_GRAPHQL) {
         /* As pass_calls.c: GraphQL edges plus the plain CALLS edge to an
          * in-project client wrapper. */
@@ -3160,6 +3194,17 @@ static const cbm_gbuf_node_t *fth_find_home(const resolve_ctx_t *rc, const fth_f
     const char *value = fth_import_value(file, type_name);
     const cbm_gbuf_node_t *home = NULL;
     const cbm_gbuf_node_t *node;
+    char path[CBM_SZ_1K];
+    if (rc->pctx->rust_modules &&
+        mori_rust_modules_find(rc->pctx->rust_modules, file->rel, import->from_crate,
+                               (size_t)import->supers, import->path, import->modules_len, type_name,
+                               path, sizeof(path))) {
+        for (int next = 0; (node = fth_next_type(file, types, &next)) != NULL;) {
+            if (strcmp(node->file_path, path) == 0) {
+                return node;
+            }
+        }
+    }
     if (import->modules_len == 0 && import->supers == SKIP_ONE && !import->from_crate) {
         home = fth_parent_type(file, types);
     }
@@ -3797,8 +3842,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                 jvm_external
                     ? cbm_pipeline_lsp_target_node_strict(rc->main_gbuf, rc->project_name,
                                                           lsp->callee_qn, allow_tail)
-                    : cbm_pipeline_lsp_target_node(rc->main_gbuf, rc->project_name, lsp->callee_qn,
-                                                   allow_tail);
+                    : cbm_pipeline_lsp_call_target_node(rc->main_gbuf, rc->project_name, lsp,
+                                                        allow_tail);
             if (lsp_target) {
                 res.qualified_name = lsp_target->qualified_name;
                 res.strategy = lsp->strategy ? lsp->strategy : "lsp_override";
@@ -5008,14 +5053,15 @@ static void resolve_worker(int worker_id, void *ctx_ptr) {
                  * this file, not to a stale extraction marker. */
                 cbm_index_mark_start(rel);
                 bool had_error = result->has_error;
-                /* The LSP map also binds annotation-only imports (#1277);
-                 * only a file that records one needs its own map, every
-                 * other file passes the CALLS map unchanged. MUST match the
+                /* The LSP map also binds annotation-only imports (#1277) and
+                 * every Kotlin star import; only a file that records one
+                 * needs its own map, every other file passes the CALLS map
+                 * unchanged. MUST match the
                  * sequential dispatch in pass_lsp_cross.c. */
                 const char **lsp_keys = NULL;
                 const char **lsp_vals = NULL;
                 int lsp_count = 0;
-                bool own_lsp_map = cbm_pxc_result_has_type_only_import(result);
+                bool own_lsp_map = cbm_pxc_needs_lsp_import_map(lang, result);
                 if (own_lsp_map) {
                     cbm_pxc_build_import_map_ex(rc->main_gbuf, rc->project_name, rel, lang, result,
                                                 true, &lsp_keys, &lsp_vals, &lsp_count);

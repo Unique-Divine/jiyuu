@@ -47,13 +47,15 @@
  * 5, C# files only: types carry their number of type parameters in "tp" and
  * `partial` in "pt" (#1946).
  * 6, C# files only: types with parents carry the `using` lines they see in "us".
+ * 6, Kotlin files only: a class has the parameters of its primary constructor in "fd",
+ * and a secondary constructor has the names of its own in "pn".
  * An index without files of these two languages stays valid. */
 static uint32_t surface_codec_version(uint32_t language) {
     switch (language) {
     case CBM_LANG_CSHARP:
         return 6;
     case CBM_LANG_KOTLIN:
-        return 5;
+        return 6;
     default:
         return 4;
     }
@@ -462,6 +464,18 @@ const char *cbm_lsp_surface_package(CBMArena *arena, const char *json) {
     return name;
 }
 
+void cbm_lsp_surface_add_rust_modules(cbm_rust_modules_t *modules,
+                                      const cbm_lsp_surface_row_t *row) {
+    size_t len = row->rel_path ? strlen(row->rel_path) : 0;
+    if (len < strlen(".rs") || strcmp(row->rel_path + len - strlen(".rs"), ".rs") != 0) {
+        return;
+    }
+    char *scope = NULL;
+    (void)cbm_doclinks_scope_from_surface_json(row->defs_json, &scope);
+    mori_rust_modules_add(modules, row->rel_path, scope);
+    cbm_free(CBM_MEM_CLASS_OTHER, scope);
+}
+
 /* Serialize one file's surface: its slice of all_defs plus the registry-only
  * symbols from its raw extraction defs. Returns a malloc'd JSON string and its
  * length. */
@@ -516,6 +530,7 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
             yyjson_mut_obj_add_bool(doc, o, "in", d->is_nested);
             yyjson_mut_obj_add_int(doc, o, "amin", d->min_args);
             yyjson_mut_obj_add_int(doc, o, "amax", d->max_args);
+            add_str_or_null(doc, o, "pn", d->parameter_names);
         }
         yyjson_mut_arr_add_val(lsp, o);
     }
@@ -874,6 +889,7 @@ int cbm_lsp_surface_defs_from_json(CBMArena *arena, const char *defs_json, CBMLS
         d->is_nested = yyjson_get_bool(yyjson_obj_get(o, "in"));
         d->min_args = yyjson_get_int(yyjson_obj_get(o, "amin"));
         d->max_args = yyjson_get_int(yyjson_obj_get(o, "amax"));
+        d->parameter_names = arena_str_or_null(arena, yyjson_obj_get(o, "pn"));
         if (!d->qualified_name || !d->short_name || !d->label) {
             /* A def the writer could not have produced: qn/sn/label are
              * unconditionally present in build_lsp_def output. Corrupt row. */

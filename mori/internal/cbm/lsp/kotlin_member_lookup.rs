@@ -1,13 +1,17 @@
 //! Resolve Kotlin methods and properties through the native type registry.
 
 use std::collections::HashSet;
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::kotlin_names::{cbm_kotlin_function_name, cbm_kotlin_function_takes};
 use crate::native_type_registry::{
     RegisteredFunc, RegisteredType, TypeRegistry, cbm_registry_lookup_func,
     cbm_registry_lookup_type,
+};
+use crate::registry_overloads::{
+    cbm_registry_fallback, cbm_registry_visit_overloads,
 };
 
 #[repr(C)]
@@ -17,6 +21,7 @@ pub(crate) struct TypeMembers {
     method_names: *const *const c_char,
     pub(crate) embedded_types: *const *const c_char,
     alias_of: *const c_char,
+    qualified: *const c_char,
 }
 
 unsafe extern "C" {
@@ -31,6 +36,7 @@ unsafe extern "C" {
     fn cbm_kotlin_registered_func_qn(
         func: *const RegisteredFunc,
     ) -> *const c_char;
+    fn cbm_kotlin_knows_arguments(row: *const RegisteredFunc) -> bool;
     fn cbm_kotlin_synth_method(
         arena: *mut c_void,
         receiver: *const c_char,
@@ -101,13 +107,7 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
                 method_name,
             );
             if !direct.is_null() {
-                let qn = cbm_kotlin_registered_func_qn(direct);
-                let is_member = !qn.is_null()
-                    && CStr::from_ptr(qn)
-                        .to_bytes()
-                        .strip_prefix(current.to_bytes())
-                        .is_some_and(|suffix| suffix.starts_with(b"."));
-                if !is_member {
+                if !is_member(direct, current) {
                     let member = cbm_registry_lookup_func(
                         registry,
                         kt_join_dot(arena, current_qn, method_name),
@@ -141,6 +141,105 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
     ptr::null()
 }
 
+struct ArgumentFit<'a> {
+    class: &'a CStr,
+    arguments: c_int,
+    /// Skip an extension, and a method that could take one argument more.
+    exact: bool,
+    method: *const RegisteredFunc,
+}
+
+/// Whether the row is declared in this class. The row of an extension has the class as
+/// its receiver too, but is named after the package.
+unsafe fn is_member(row: *const RegisteredFunc, class: &CStr) -> bool {
+    // SAFETY: The caller lends a live row, which owns its name.
+    unsafe {
+        let qualified = cbm_kotlin_registered_func_qn(row);
+        !qualified.is_null()
+            && CStr::from_ptr(qualified)
+                .to_bytes()
+                .strip_prefix(class.to_bytes())
+                .is_some_and(|rest| rest.starts_with(b"."))
+    }
+}
+
+unsafe extern "C" fn fit_overload(
+    ctx: *mut c_void,
+    _index: c_int,
+    row: *const RegisteredFunc,
+    _signature: Type,
+    _min_params: c_int,
+) -> bool {
+    // SAFETY: The synchronous visitor lends the fit and a live row.
+    unsafe {
+        let fit = &mut *ctx.cast::<ArgumentFit<'_>>();
+        if fit.method.is_null()
+            && cbm_kotlin_knows_arguments(row)
+            && cbm_kotlin_function_takes(row, fit.arguments)
+            && !(fit.exact
+                && (cbm_kotlin_function_takes(row, fit.arguments + 1)
+                    || !is_member(row, fit.class)))
+        {
+            fit.method = row;
+        }
+        !fit.method.is_null()
+    }
+}
+
+/// The method that takes this many arguments: the found one, or else an
+/// overload in its class or in the parents of `owner`. Null if none does. A
+/// method whose parameters are unknown takes any number. If the found one could
+/// take more, an overload with exactly this many parameters comes first.
+///
+/// # Safety
+///
+/// The registry is live and owns the method, and the names are C strings.
+pub(crate) unsafe fn overload_for(
+    registry: *const TypeRegistry,
+    owner: &CStr,
+    name: &CStr,
+    found: *const RegisteredFunc,
+    arguments: c_int,
+) -> *const RegisteredFunc {
+    // SAFETY: The caller lends the registry and the method.
+    unsafe {
+        let takes = cbm_kotlin_function_takes(found, arguments);
+        if takes
+            && (!cbm_kotlin_knows_arguments(found)
+                || !cbm_kotlin_function_takes(found, arguments + 1))
+        {
+            return found;
+        }
+        let mut fit = ArgumentFit {
+            class: owner,
+            arguments,
+            exact: takes,
+            method: ptr::null(),
+        };
+        let receiver = cbm_kotlin_function_name(found).receiver;
+        let own = (!receiver.is_null()).then(|| CStr::from_ptr(receiver));
+        for class in own.into_iter().chain(ancestors(registry, owner)) {
+            fit.class = class;
+            let mut layer = registry;
+            while !layer.is_null() && fit.method.is_null() {
+                cbm_registry_visit_overloads(
+                    layer,
+                    class.as_ptr(),
+                    name.as_ptr(),
+                    fit_overload,
+                    (&raw mut fit).cast(),
+                );
+                layer = cbm_registry_fallback(layer);
+            }
+        }
+        if fit.method.is_null() && takes {
+            found
+        } else {
+            fit.method
+        }
+    }
+}
+
 /// A registered class and everything that it extends, the nearest first. The
 /// class `Any` says nothing, so it is left out.
 ///
@@ -163,6 +262,8 @@ pub(crate) unsafe fn ancestors(
                 continue;
             }
             for parent in names(cbm_kotlin_type_members(row).embedded_types) {
+                let parent =
+                    sibling(registry, found[next - 1], parent).unwrap_or(parent);
                 if parent != c"kotlin.Any" && !found.contains(&parent) {
                     found.push(parent);
                 }
@@ -170,6 +271,31 @@ pub(crate) unsafe fn ancestors(
         }
     }
     found
+}
+
+/// The class that a parent written without its package means, if it is declared next to
+/// `class`. The index stores the names of parents as the source has them.
+unsafe fn sibling<'a>(
+    registry: *const TypeRegistry,
+    class: &CStr,
+    parent: &CStr,
+) -> Option<&'a CStr> {
+    // SAFETY: The registry is live and owns the names of its rows.
+    unsafe {
+        if parent.to_bytes().contains(&b'.')
+            || !cbm_registry_lookup_type(registry, parent.as_ptr()).is_null()
+        {
+            return None;
+        }
+        let class = class.to_bytes();
+        let package = class.iter().rposition(|&byte| byte == b'.')?;
+        let name =
+            CString::new([&class[..=package], parent.to_bytes()].concat())
+                .ok()?;
+        let row = cbm_registry_lookup_type(registry, name.as_ptr());
+        (!row.is_null())
+            .then(|| CStr::from_ptr(cbm_kotlin_type_members(row).qualified))
+    }
 }
 
 /// # Safety

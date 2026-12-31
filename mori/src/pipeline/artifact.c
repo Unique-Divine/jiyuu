@@ -501,7 +501,9 @@ static bool artifact_basis_tree_clean(void *data) {
 
 static int artifact_basis_rows(void *data, const cbm_file_hash_t **rows, int *count) {
     artifact_basis_t *basis = data;
-    basis->store = cbm_store_open_path(basis->db_path);
+    /* A normal open would put the index into WAL mode. The next update could
+     * then not replace it while another program reads it. */
+    basis->store = cbm_store_open_path_query(basis->db_path);
     if (!basis->store) {
         return 1;
     }
@@ -1202,7 +1204,8 @@ int cbm_artifact_test_export_c(void *data, cbm_artifact_step_fn step) {
  * is logged with the store's reason so a team ADR that did not arrive is
  * diagnosable instead of silently missing. */
 static void artifact_import_restore_adr(const char *cache_db_path) {
-    cbm_store_t *restore = cbm_store_open_path_existing(cache_db_path);
+    /* This only reads the index. A normal open would put it into WAL mode. */
+    cbm_store_t *restore = cbm_store_open_path_query(cache_db_path);
     if (!restore) {
         cbm_log_warn("artifact.import", "err", "adr_restore", "detail", "reopen_imported_db",
                      "path", cache_db_path);
@@ -1219,6 +1222,7 @@ static void artifact_import_restore_adr(const char *cache_db_path) {
 typedef struct {
     const char *repo_path;
     const char *cache_db_path;
+    const char *project;  /* its name here, or NULL to keep the exported one */
     size_t original_size; /* as the description names it */
     char *data;
     size_t size;
@@ -1288,6 +1292,13 @@ static int import_step_store(artifact_import_t *run) {
         cbm_mkdir_p_ex(cache_dir, ART_DIR_PERMS, CBM_MKDIR_FOLLOW_OWNED);
     }
 
+    /* An import that was killed can leave the log of its temporary file.
+     * SQLite would apply it to the new file, which has the same name. */
+    if (cbm_remove_db_sidecars(run->tmp_path) != 0) {
+        cbm_log_error("artifact.import", "err", "remove_old_log", "path", run->tmp_path);
+        return CBM_NOT_FOUND;
+    }
+
     cbm_artifact_file_error_t ioerr;
     int rc = cbm_rust_artifact_write_file(run->tmp_path, run->data, run->size, &ioerr);
     free(run->data); /* large, so not kept while the file is checked */
@@ -1306,6 +1317,24 @@ static int import_step_store(artifact_import_t *run) {
 }
 
 static int import_step_verify(const artifact_import_t *run) {
+    /* An export has few indexes. Opening the store makes the others, so the
+     * rows are renamed first. */
+    int renamed =
+        run->project ? cbm_rust_artifact_rename(run->tmp_path, run->project, run->repo_path) : 0;
+    if (renamed == 2) {
+        cbm_log_warn("artifact.import", "skip", "project_name_clash", "project", run->project,
+                     "detail",
+                     "the program, a path or a builtin uses the exported or the local name");
+        return CBM_NOT_FOUND;
+    }
+    if (renamed == 3) {
+        cbm_log_warn("artifact.import", "skip", "invalid_project_name", "project", run->project);
+        return CBM_NOT_FOUND;
+    }
+    if (renamed < 0) {
+        cbm_log_error("artifact.import", "err", "rename_project", "project", run->project);
+        return CBM_NOT_FOUND;
+    }
     /* cbm_store_open_path creates missing indexes and the search table. */
     cbm_store_t *store = cbm_store_open_path(run->tmp_path);
     if (!store) {
@@ -1314,12 +1343,25 @@ static int import_step_verify(const artifact_import_t *run) {
     }
     /* The shallow check reads only the projects table, so a file with damaged
      * pages was installed (#895). */
-    bool intact = cbm_store_check_integrity_deep(store);
-    if (!intact) {
+    int rc = cbm_store_check_integrity_deep(store) ? 0 : CBM_NOT_FOUND;
+    if (rc != 0) {
         cbm_log_error("artifact.import", "err", "integrity_check_failed");
+    } else if (renamed) {
+        /* The search table keeps words of the names, but not its text. */
+        rc = cbm_store_fts_rebuild(store, NULL, 0);
+        if (rc != 0) {
+            cbm_log_error("artifact.import", "err", "fill_search_table");
+        }
+    }
+    /* Only the main file is installed. It must hold everything that is still
+     * in the log, and be on disk. */
+    if (rc == 0 && cbm_store_seal_for_atomic_publish(store) != 0) {
+        cbm_log_error("artifact.import", "err", "seal_imported_db", "detail",
+                      cbm_store_error(store));
+        rc = CBM_NOT_FOUND;
     }
     cbm_store_close(store);
-    return intact ? 0 : CBM_NOT_FOUND;
+    return rc == 0 ? 0 : CBM_NOT_FOUND;
 }
 
 static int import_step_install(const artifact_import_t *run) {
@@ -1348,6 +1390,7 @@ static int artifact_import_step(void *data, cbm_artifact_import_step_t step) {
         return import_step_install(run);
     case CBM_IMPORT_STEP_DISCARD:
         cbm_unlink(run->tmp_path);
+        (void)cbm_remove_db_sidecars(run->tmp_path);
         return 0;
     case CBM_IMPORT_STEP_TIDY:
         cbm_remove_db_sidecars(run->tmp_path);
@@ -1366,11 +1409,12 @@ static int artifact_import_step(void *data, cbm_artifact_import_step_t step) {
     return CBM_NOT_FOUND;
 }
 
-int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
+int cbm_artifact_import(const char *repo_path, const char *cache_db_path, const char *project) {
     if (!repo_path || !cache_db_path) {
         return CBM_NOT_FOUND;
     }
-    artifact_import_t run = {.repo_path = repo_path, .cache_db_path = cache_db_path};
+    artifact_import_t run = {
+        .repo_path = repo_path, .cache_db_path = cache_db_path, .project = project};
     snprintf(run.tmp_path, sizeof(run.tmp_path), "%s.import_tmp", cache_db_path);
     return cbm_rust_artifact_import(&run, artifact_import_step);
 }
@@ -1673,6 +1717,12 @@ int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_pa
     }
     cbm_store_free_file_hashes(run.rows, run.row_count);
     if (run.store) {
+        /* Opening the store put the index into WAL mode. In that mode the next
+         * update cannot replace it while another program reads it. */
+        if (cbm_store_seal_for_atomic_publish(run.store) != 0) {
+            cbm_log_warn("artifact.reconcile", "err", "leave_wal_mode", "detail",
+                         cbm_store_error(run.store));
+        }
         cbm_store_close(run.store);
     }
     if (rc != 0) {

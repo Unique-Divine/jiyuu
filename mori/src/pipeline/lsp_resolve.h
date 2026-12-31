@@ -1445,6 +1445,36 @@ static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_target_node_policy(
     return callable_ambiguous ? NULL : unique_callable;
 }
 
+/* Whether a name ends in the same part twice, as the secondary constructor `Box.Box`. */
+static inline bool cbm_pipeline_qn_is_constructor(const char *qn) {
+    const char *tail = cbm_pipeline_qn_class_method_tail(qn);
+    const char *dot = tail ? strchr(tail, '.') : NULL;
+    if (!dot) {
+        return false;
+    }
+    size_t len = (size_t)(dot - tail);
+    return cbm_qn_callable_base_len(tail) == len + SKIP_ONE + len &&
+           strncmp(tail, dot + SKIP_ONE, len) == 0;
+}
+
+/* The node that a resolved call targets. A Kotlin call that constructs a class through its
+ * primary constructor names the class. The search by name knows only callables, so it would
+ * take the secondary constructor `Box.Box` for `Box`, which the resolver has ruled out. */
+static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_call_target_node(const cbm_gbuf_t *gbuf,
+                                                                       const char *project_name,
+                                                                       const CBMResolvedCall *lsp,
+                                                                       bool allow_tail_match) {
+    const cbm_gbuf_node_t *node =
+        cbm_pipeline_lsp_target_node(gbuf, project_name, lsp->callee_qn, allow_tail_match);
+    if (node && lsp->strategy && strcmp(lsp->strategy, "lsp_kt_constructor") == 0 &&
+        strcmp(node->label, "Method") == 0 &&
+        cbm_pipeline_qn_is_constructor(node->qualified_name) &&
+        !cbm_pipeline_qn_is_constructor(lsp->callee_qn)) {
+        return NULL;
+    }
+    return node;
+}
+
 /* True when the file imports `type_name` and that import leads to the type that
  * owns `member_qn`: the import value is the owner's QN or a module above it. */
 static inline bool cbm_pipeline_import_names_owner(const char *member_qn, const char *type_name,
