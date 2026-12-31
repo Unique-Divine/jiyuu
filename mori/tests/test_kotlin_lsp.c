@@ -2328,26 +2328,26 @@ TEST(ktlsp_cross_signature_type_regression) {
 }
 
 TEST(ktlsp_expression_classification_regression) {
-    const char source[] =
-        "fun classify(left: Int, right: Int) {\n"
-        "    val sum = left + right\n"
-        "    val order = left < right\n"
-        "    val equal = left == right\n"
-        "    val identical = left === right\n"
-        "    val range = left..<right\n"
-        "    val negated = -left\n"
-        "    counter++\n"
-        "    val text = \"expression\"\n"
-        "    val nil = null\n"
-        "    val read = box[0]\n"
-        "    box[1] = 1\n"
-        "    consume(picked)\n"
-        "    consume(deepArg + right)\n"
-        "    val direct = ::render\n"
-        "    val bound = holder::render\n"
-        "    val alias = ::local\n"
-        "    val choice = if (true) ::branch else ::render\n"
-        "}\n";
+    const char source[] = "fun classify(left: Int, right: Int) {\n"
+                          "    val sum = left + right\n"
+                          "    val order = left < right\n"
+                          "    val equal = left == right\n"
+                          "    val identical = left === right\n"
+                          "    val range = left..<right\n"
+                          "    val negated = -left\n"
+                          "    counter++\n"
+                          "    val text = \"expression\"\n"
+                          "    val nil = null\n"
+                          "    val read = box[0]\n"
+                          "    box[1] = 1\n"
+                          "    consume(picked)\n"
+                          "    consume(deepArg + right)\n"
+                          "    val direct = ::render\n"
+                          "    val bound = holder::render\n"
+                          "    val typed = Holder::render\n"
+                          "    val alias = ::local\n"
+                          "    val choice = if (true) ::branch else ::render\n"
+                          "}\n";
     int len = (int)(sizeof(source) - 1);
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -2408,6 +2408,7 @@ TEST(ktlsp_expression_classification_regression) {
         {"deepArg", ARGUMENT, NULL, false},
         {"::render", REFERENCE, "demo.render", false},
         {"holder::render", REFERENCE, "demo.Holder.render", false},
+        {"Holder::render", REFERENCE, "demo.Holder.render", false},
         {"::local", REFERENCE, "demo.render", false},
         {"::branch", REFERENCE, NULL, false},
     };
@@ -2456,6 +2457,13 @@ TEST(ktlsp_expression_classification_regression) {
             break;
         }
     }
+    /* A variable of the type's name hides the type, even when its own type is unknown. */
+    cbm_scope_bind(ctx.current_scope, "Holder", cbm_type_unknown());
+    const uint32_t typed = (uint32_t)(strstr(source, "Holder::render") - source);
+    TSNode shadowed = ts_node_named_descendant_for_byte_range(
+        root, typed, typed + (uint32_t)strlen("Holder::render"));
+    ASSERT_NULL(
+        cbm_kotlin_exact_callable_reference_target(&ctx, ctx.current_scope, &registry, &shadowed));
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
