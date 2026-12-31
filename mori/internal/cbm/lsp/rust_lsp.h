@@ -93,7 +93,10 @@ typedef struct {
     const char **use_local_names;
     const char **use_module_paths;
     int use_count;
-    CBMNameRows use_rows; /* use_local_names by name, rows in table order */
+    CBMNameRows use_rows; /* rows by inline module and name, in table order */
+    /* The inline `mod` being collected or walked; NULL is the file itself.
+     * An import inside one is visible only there. */
+    const void *use_scope;
 
     const char **glob_module_qns;
     int glob_count;
