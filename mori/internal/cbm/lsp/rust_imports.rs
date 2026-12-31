@@ -182,14 +182,12 @@ unsafe fn collect_declaration(
     arena: *mut c_void,
     text: &[u8],
 ) {
-    // The C collector reads the raw declaration up to its first NUL byte.
+    // The names become C strings, so stop at the first NUL byte.
     let end = text
         .iter()
         .position(|&byte| byte == 0)
         .unwrap_or(text.len());
     let text = &text[..end];
-    let text = text.strip_prefix(b"use ").unwrap_or(text);
-    let text = skip_spaces(text.strip_suffix(b";").unwrap_or(text));
 
     if let Some(module) = text.strip_suffix(b"::*") {
         let module =
@@ -263,7 +261,11 @@ pub(super) unsafe extern "C" fn cbm_rust_collect_uses(
     while let Some(node) = pending.pop() {
         match node.kind().to_bytes() {
             b"use_declaration" => {
-                if let Some(text) = node.text(source) {
+                // The argument leaves out `pub`, `use` and the semicolon.
+                if let Some(text) = node
+                    .field(c"argument")
+                    .and_then(|argument| argument.text(source))
+                {
                     // SAFETY: The context and its arena are live.
                     unsafe { collect_declaration(ctx, arena, text) };
                 }
