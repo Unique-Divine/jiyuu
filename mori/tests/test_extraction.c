@@ -17323,7 +17323,7 @@ TEST(spawn_patterns_extracted_calls) {
         {"subprocess.check_output", "make"},
         {"system", "rm"},
         {"os/exec.Command", "kubectl"},
-        {"spawn", "node"},
+        {"child_process.spawn", "node"},
     };
     const size_t file_count = sizeof(fixtures) / sizeof(fixtures[0]);
     const size_t expected_count = sizeof(expected) / sizeof(expected[0]);
