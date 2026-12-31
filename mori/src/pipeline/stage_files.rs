@@ -520,11 +520,18 @@ mod tests {
             ("/c/a.db.stage.aB3x_Z", "/c/a.db.stage.aB3x_Z"),
             ("/c/a.db.stage.aB/xyZ", "/c/a.db.stage.aB/xyZ"),
             ("/c/x.stage.y.db", "/c/x.stage.y.db"),
+            (r"/c/a.db.stage.aB\xyZ", r"/c/a.db.stage.aB\xyZ"),
+            ("/c/a.db.stage.aB3xyZ.stage.aB3xyZ", "/c/a.db.stage.aB3xyZ"),
+            ("a.db", "a.db"),
             (".stage.aB3xyZ", ".stage.aB3xyZ"),
+            ("/.stage.aB3xyZ", "/"),
             ("", ""),
         ] {
             assert_eq!(root(path.as_bytes()), expected.as_bytes(), "{path}");
         }
+        // Paths are bytes. A stray UTF-8 byte is not a stage character.
+        let path = b"/c/\xc3\xa9.db.stage.aB3xy\xc3";
+        assert_eq!(root(path), path);
     }
 
     #[test]

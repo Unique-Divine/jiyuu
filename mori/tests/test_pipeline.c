@@ -12487,42 +12487,7 @@ TEST(pipeline_sweep_reclaims_orphans_of_other_projects_and_keeps_their_live_stag
     PASS();
 }
 
-typedef struct {
-    size_t (*root_length)(const char *path);
-    char *(*create)(const char *final_path);
-    int (*discard)(const char *stage_path);
-    void (*sweep)(const char *final_path);
-} stage_files_t;
-
-static const stage_files_t STAGE_FILES[] = {
-    {cbm_rust_stage_root_length, cbm_pipeline_create_staging_path, cbm_rust_stage_discard,
-     cbm_rust_stage_sweep},
-    {cbm_pipeline_test_stage_root_length_c, cbm_pipeline_test_stage_create_c,
-     cbm_pipeline_test_stage_discard_c, cbm_pipeline_test_stage_sweep_c},
-};
-enum { STAGE_FILES_COUNT = sizeof(STAGE_FILES) / sizeof(STAGE_FILES[0]) };
-
-TEST(pipeline_stage_names_and_failures_match_c) {
-    static const char *const paths[] = {
-        "",
-        "a.db",
-        "/c/a.db",
-        "/c/a.db.stage.aB3xyZ",
-        "/c/a.db.stage.aB3xy",
-        "/c/a.db.stage.aB3xyZ0",
-        "/c/a.db.stage.aB3x_Z",
-        "/c/a.db.stage.aB/xyZ",
-        "/c/a.db.stage.aB\\xyZ",
-        "/c/a.db.stage.aB3xyZ.stage.aB3xyZ",
-        "/c/x.stage.y.db",
-        ".stage.aB3xyZ",
-        "/.stage.aB3xyZ",
-        "/c/\xc3\xa9.db.stage.aB3xy\xc3",
-    };
-    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-        ASSERT_EQ(STAGE_FILES[0].root_length(paths[i]), STAGE_FILES[1].root_length(paths[i]));
-    }
-
+TEST(pipeline_stage_creation_and_discard) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "%s/cbm_stage_names_XXXXXX", cbm_tmpdir());
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -12532,36 +12497,32 @@ TEST(pipeline_stage_names_and_failures_match_c) {
     snprintf(staged, sizeof(staged), "%s/a.db.stage.aB3xyZ", tmp);
     char expected[512];
     snprintf(expected, sizeof(expected), "%s/a.db.stage.", tmp);
-    for (int i = 0; i < STAGE_FILES_COUNT; i++) {
-        const stage_files_t *files = &STAGE_FILES[i];
-        ASSERT_NULL(files->create(NULL));
-        errno = 0;
-        ASSERT_NULL(files->create(missing));
-        ASSERT_EQ(errno, EEXIST);
-        ASSERT_EQ(files->discard(NULL), 0);
+    ASSERT_NULL(cbm_pipeline_create_staging_path(NULL));
+    errno = 0;
+    ASSERT_NULL(cbm_pipeline_create_staging_path(missing));
+    ASSERT_EQ(errno, EEXIST);
+    ASSERT_EQ(cbm_rust_stage_discard(NULL), 0);
 
-        char *stage = files->create(staged);
-        ASSERT_NOT_NULL(stage);
-        ASSERT_EQ(strlen(stage), strlen(expected) + 6);
-        ASSERT_EQ(strncmp(stage, expected, strlen(expected)), 0);
-        char sidecar[600];
-        snprintf(sidecar, sizeof(sidecar), "%s.lock", stage);
-        ASSERT_TRUE(path_exists(stage));
-        ASSERT_TRUE(path_exists(sidecar));
-        ASSERT_EQ(cbm_pipeline_stage_lock_hold(stage), -1);
-        ASSERT_EQ(files->discard(stage), 0);
-        ASSERT_FALSE(path_exists(stage));
-        ASSERT_FALSE(path_exists(sidecar));
-        ASSERT_EQ(files->discard(stage), 0);
-        free(stage);
-    }
+    char *stage = cbm_pipeline_create_staging_path(staged);
+    ASSERT_NOT_NULL(stage);
+    ASSERT_EQ(strlen(stage), strlen(expected) + 6);
+    ASSERT_EQ(strncmp(stage, expected, strlen(expected)), 0);
+    char sidecar[600];
+    snprintf(sidecar, sizeof(sidecar), "%s.lock", stage);
+    ASSERT_TRUE(path_exists(stage));
+    ASSERT_TRUE(path_exists(sidecar));
+    ASSERT_EQ(cbm_pipeline_stage_lock_hold(stage), -1);
+    ASSERT_EQ(cbm_rust_stage_discard(stage), 0);
+    ASSERT_FALSE(path_exists(stage));
+    ASSERT_FALSE(path_exists(sidecar));
+    ASSERT_EQ(cbm_rust_stage_discard(stage), 0);
+    free(stage);
     th_rmtree(tmp);
     PASS();
 }
 
 #ifndef _WIN32
-/* A stage belongs to the process that created it until that process dies. Both
- * implementations must agree on that lock, whichever one created the stage. */
+/* A stage belongs to the process that created it until that process dies. */
 TEST(pipeline_stage_sweep_respects_other_processes) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "%s/cbm_stage_process_XXXXXX", cbm_tmpdir());
@@ -12572,61 +12533,57 @@ TEST(pipeline_stage_sweep_respects_other_processes) {
     snprintf(sweeper_db, sizeof(sweeper_db), "%s/sweeper.db", tmp);
     static const char contents[] = "stage bytes";
 
-    for (int writer = 0; writer < STAGE_FILES_COUNT; writer++) {
-        for (int sweeper = 0; sweeper < STAGE_FILES_COUNT; sweeper++) {
-            int ready[2];
-            ASSERT_EQ(pipe(ready), 0);
-            fflush(NULL);
-            pid_t pid = fork();
-            ASSERT_TRUE(pid >= 0);
-            if (pid == 0) {
-                char name[600] = "";
-                (void)close(ready[0]);
-                char *stage = STAGE_FILES[writer].create(writer_db);
-                char wal[700];
-                if (stage) {
-                    snprintf(name, sizeof(name), "%s", stage);
-                    snprintf(wal, sizeof(wal), "%s-wal", stage);
-                    if (th_write_file(stage, contents) != 0 || th_write_file(wal, contents) != 0) {
-                        name[0] = '\0';
-                    }
-                }
-                (void)!write(ready[1], name, sizeof(name));
-                for (;;) {
-                    (void)pause();
-                }
-            }
-            (void)close(ready[1]);
-            char stage[600] = "";
-            ssize_t got = read(ready[0], stage, sizeof(stage));
-            (void)close(ready[0]);
-            char wal[700];
-            char sidecar[700];
+    int ready[2];
+    ASSERT_EQ(pipe(ready), 0);
+    fflush(NULL);
+    pid_t pid = fork();
+    ASSERT_TRUE(pid >= 0);
+    if (pid == 0) {
+        char name[600] = "";
+        (void)close(ready[0]);
+        char *stage = cbm_pipeline_create_staging_path(writer_db);
+        char wal[700];
+        if (stage) {
+            snprintf(name, sizeof(name), "%s", stage);
             snprintf(wal, sizeof(wal), "%s-wal", stage);
-            snprintf(sidecar, sizeof(sidecar), "%s.lock", stage);
-
-            STAGE_FILES[sweeper].sweep(sweeper_db);
-            bool kept = file_has_content(stage, contents) && file_has_content(wal, contents) &&
-                        path_exists(sidecar);
-            int stolen = cbm_pipeline_stage_lock_hold(stage);
-
-            (void)kill(pid, SIGKILL);
-            int status = 0;
-            pid_t reaped = waitpid(pid, &status, 0);
-            bool left = path_exists(stage) && path_exists(wal) && path_exists(sidecar);
-            STAGE_FILES[sweeper].sweep(sweeper_db);
-            bool removed = !path_exists(stage) && !path_exists(wal) && !path_exists(sidecar);
-
-            ASSERT_EQ(got, (ssize_t)sizeof(stage));
-            ASSERT_TRUE(stage[0] != '\0');
-            ASSERT_TRUE(kept);
-            ASSERT_EQ(stolen, -1);
-            ASSERT_EQ(reaped, pid);
-            ASSERT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
-            ASSERT_TRUE(left);
-            ASSERT_TRUE(removed);
+            if (th_write_file(stage, contents) != 0 || th_write_file(wal, contents) != 0) {
+                name[0] = '\0';
+            }
+        }
+        (void)!write(ready[1], name, sizeof(name));
+        for (;;) {
+            (void)pause();
         }
     }
+    (void)close(ready[1]);
+    char stage[600] = "";
+    ssize_t got = read(ready[0], stage, sizeof(stage));
+    (void)close(ready[0]);
+    char wal[700];
+    char sidecar[700];
+    snprintf(wal, sizeof(wal), "%s-wal", stage);
+    snprintf(sidecar, sizeof(sidecar), "%s.lock", stage);
+
+    cbm_rust_stage_sweep(sweeper_db);
+    bool kept = file_has_content(stage, contents) && file_has_content(wal, contents) &&
+                path_exists(sidecar);
+    int stolen = cbm_pipeline_stage_lock_hold(stage);
+
+    (void)kill(pid, SIGKILL);
+    int status = 0;
+    pid_t reaped = waitpid(pid, &status, 0);
+    bool left = path_exists(stage) && path_exists(wal) && path_exists(sidecar);
+    cbm_rust_stage_sweep(sweeper_db);
+    bool removed = !path_exists(stage) && !path_exists(wal) && !path_exists(sidecar);
+
+    ASSERT_EQ(got, (ssize_t)sizeof(stage));
+    ASSERT_TRUE(stage[0] != '\0');
+    ASSERT_TRUE(kept);
+    ASSERT_EQ(stolen, -1);
+    ASSERT_EQ(reaped, pid);
+    ASSERT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    ASSERT_TRUE(left);
+    ASSERT_TRUE(removed);
     th_rmtree(tmp);
     PASS();
 }
@@ -12771,64 +12728,62 @@ TEST(pipeline_kill_around_final_rename_keeps_one_generation) {
     int (*const deaths[])(const char *, const char *, void *) = {die_before_rename,
                                                                  die_after_rename};
     for (int renamed = 0; renamed < 2; renamed++) {
-        for (int sweeper = 0; sweeper < STAGE_FILES_COUNT; sweeper++) {
-            char tmp[256];
-            snprintf(tmp, sizeof(tmp), "%s/cbm_rename_kill_XXXXXX", cbm_tmpdir());
-            ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
-            write_temp_file(tmp, "generation.py", "def BeforeKill():\n    return 1\n");
-            char db_path[512];
-            snprintf(db_path, sizeof(db_path), "%s/generation.db", tmp);
-            cbm_pipeline_incremental_test_reset_faults();
-            cbm_pipeline_t *baseline = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
-            ASSERT_NOT_NULL(baseline);
-            ASSERT_EQ(cbm_pipeline_run(baseline), 0);
-            char project[256];
-            snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(baseline));
-            cbm_pipeline_free(baseline);
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s/cbm_rename_kill_XXXXXX", cbm_tmpdir());
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        write_temp_file(tmp, "generation.py", "def BeforeKill():\n    return 1\n");
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/generation.db", tmp);
+        cbm_pipeline_incremental_test_reset_faults();
+        cbm_pipeline_t *baseline = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(baseline);
+        ASSERT_EQ(cbm_pipeline_run(baseline), 0);
+        char project[256];
+        snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(baseline));
+        cbm_pipeline_free(baseline);
 
-            write_temp_file(tmp, "generation.py", "def AfterKill():\n    return 2\n# changed\n");
-            fflush(NULL);
-            pid_t pid = fork();
-            ASSERT_TRUE(pid >= 0);
-            if (pid == 0) {
-                cbm_pipeline_t *killed = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
-                if (killed) {
-                    cbm_pipeline_set_rename_hook_for_tests(killed, deaths[renamed], NULL);
-                    (void)cbm_pipeline_run(killed);
-                }
-                _exit(1);
+        write_temp_file(tmp, "generation.py", "def AfterKill():\n    return 2\n# changed\n");
+        fflush(NULL);
+        pid_t pid = fork();
+        ASSERT_TRUE(pid >= 0);
+        if (pid == 0) {
+            cbm_pipeline_t *killed = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            if (killed) {
+                cbm_pipeline_set_rename_hook_for_tests(killed, deaths[renamed], NULL);
+                (void)cbm_pipeline_run(killed);
             }
-            int status = 0;
-            ASSERT_EQ(waitpid(pid, &status, 0), pid);
-            ASSERT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
-            int left = count_generation_stage_artifacts(tmp, "generation.db");
-
-            STAGE_FILES[sweeper].sweep(db_path);
-            int swept = count_generation_stage_artifacts(tmp, "generation.db");
-            int before = -1;
-            int after = -1;
-            observe_named_generation(db_path, project, "BeforeKill", "AfterKill", &before, &after);
-
-            cbm_pipeline_t *retry = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
-            ASSERT_NOT_NULL(retry);
-            int retry_rc = cbm_pipeline_run(retry);
-            cbm_pipeline_free(retry);
-            int retry_before = -1;
-            int retry_after = -1;
-            observe_named_generation(db_path, project, "BeforeKill", "AfterKill", &retry_before,
-                                     &retry_after);
-            int remaining = count_generation_stage_artifacts(tmp, "generation.db");
-            th_rmtree(tmp);
-
-            ASSERT_TRUE(left > 0);
-            ASSERT_EQ(swept, 0);
-            ASSERT_EQ(before, renamed ? 0 : 1);
-            ASSERT_EQ(after, renamed ? 1 : 0);
-            ASSERT_EQ(retry_rc, 0);
-            ASSERT_EQ(retry_before, 0);
-            ASSERT_EQ(retry_after, 1);
-            ASSERT_EQ(remaining, 0);
+            _exit(1);
         }
+        int status = 0;
+        ASSERT_EQ(waitpid(pid, &status, 0), pid);
+        ASSERT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+        int left = count_generation_stage_artifacts(tmp, "generation.db");
+
+        cbm_rust_stage_sweep(db_path);
+        int swept = count_generation_stage_artifacts(tmp, "generation.db");
+        int before = -1;
+        int after = -1;
+        observe_named_generation(db_path, project, "BeforeKill", "AfterKill", &before, &after);
+
+        cbm_pipeline_t *retry = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(retry);
+        int retry_rc = cbm_pipeline_run(retry);
+        cbm_pipeline_free(retry);
+        int retry_before = -1;
+        int retry_after = -1;
+        observe_named_generation(db_path, project, "BeforeKill", "AfterKill", &retry_before,
+                                 &retry_after);
+        int remaining = count_generation_stage_artifacts(tmp, "generation.db");
+        th_rmtree(tmp);
+
+        ASSERT_TRUE(left > 0);
+        ASSERT_EQ(swept, 0);
+        ASSERT_EQ(before, renamed ? 0 : 1);
+        ASSERT_EQ(after, renamed ? 1 : 0);
+        ASSERT_EQ(retry_rc, 0);
+        ASSERT_EQ(retry_before, 0);
+        ASSERT_EQ(retry_after, 1);
+        ASSERT_EQ(remaining, 0);
     }
     PASS();
 }
@@ -12926,7 +12881,7 @@ TEST(pipeline_sweep_removes_dead_writer_stage_keeps_locked_stage) {
 
 /* #2111 create->register TOCTOU guard. The bug this pins: create_staging_path()
  * used to make the stage's main file visible (via mkstemp) BEFORE taking its
- * sidecar lock, and sweep_orphan_stages() treats an absent lock sidecar
+ * sidecar lock, and the orphan sweep treats an absent lock sidecar
  * (ENOENT) as a confirmed-dead writer (kernel released the lock on death). So a
  * second, concurrent cbm_pipeline_run() against the SAME final_path, landing
  * its own sweep in that narrow unlocked window, removed the first run's
@@ -12967,7 +12922,7 @@ static bool find_sole_stage_path(const char *dir, const char *db_basename, char 
     cbm_dirent_t *entry;
     while ((entry = cbm_readdir(d)) != NULL) {
         size_t name_len = strlen(entry->name);
-        enum { STAGE_SUFFIX_RANDOM_CHARS = 6 }; /* mirrors CBM_STAGE_SUFFIX_RANDOM_CHARS */
+        enum { STAGE_SUFFIX_RANDOM_CHARS = 6 }; /* mirrors RANDOM_LEN in stage_files.rs */
         if (strncmp(entry->name, prefix, prefix_len) == 0 &&
             name_len == prefix_len + STAGE_SUFFIX_RANDOM_CHARS) {
             snprintf(out, out_sz, "%s/%s", dir, entry->name);
@@ -12983,7 +12938,7 @@ static void *racing_sweep_thread(void *arg) {
     racing_sweep_arg_t *a = (racing_sweep_arg_t *)arg;
     cbm_pipeline_t *p = cbm_pipeline_new(a->tmp_dir, a->db_path, CBM_MODE_FULL);
     if (p) {
-        /* Its own sweep_orphan_stages() runs at the very start, before this
+        /* Its own orphan sweep runs at the very start, before this
          * run mints its own stage -- exactly like the first run's. Cancel
          * immediately: this run must reach the sweep and nothing past it. */
         cbm_pipeline_cancel(p);
@@ -13112,18 +13067,12 @@ TEST(pipeline_finish_live_noop_order) {
         {true, true, 19, 19, "DCPE"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        live_noop_trace_t native = {.input = &cases[i], .consumed_before_checks = true};
-        live_noop_trace_t rust = native;
-        int native_rc = cbm_pipeline_test_finish_live_noop_c((cbm_source_publish_t *)&native, &ops);
-        int rust_rc = cbm_rust_finish_live_noop((cbm_source_publish_t *)&rust, &ops);
-        ASSERT_EQ(native_rc, cases[i].expected);
-        ASSERT_EQ(rust_rc, native_rc);
-        ASSERT_EQ(native.count, strlen(cases[i].steps));
-        ASSERT_EQ(rust.count, native.count);
-        ASSERT_STR_EQ(native.steps, cases[i].steps);
-        ASSERT_STR_EQ(rust.steps, native.steps);
-        ASSERT_TRUE(native.consumed && native.consumed_before_checks);
-        ASSERT_TRUE(rust.consumed && rust.consumed_before_checks);
+        live_noop_trace_t trace = {.input = &cases[i], .consumed_before_checks = true};
+        int rc = cbm_rust_finish_live_noop((cbm_source_publish_t *)&trace, &ops);
+        ASSERT_EQ(rc, cases[i].expected);
+        ASSERT_EQ(trace.count, strlen(cases[i].steps));
+        ASSERT_STR_EQ(trace.steps, cases[i].steps);
+        ASSERT_TRUE(trace.consumed && trace.consumed_before_checks);
     }
     PASS();
 }
@@ -14821,6 +14770,101 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
     PASS();
 }
 #endif /* _WIN32 */
+
+/* Both routing decisions record their callbacks here. `yes` holds one answer
+ * per bit, in the order of the callbacks. */
+typedef struct {
+    char calls[160];
+    unsigned yes;
+    int format;
+} route_trace_t;
+struct cbm_live_generation {
+    route_trace_t trace;
+};
+struct cbm_staged_generation {
+    route_trace_t trace;
+};
+
+static bool route_answer(route_trace_t *trace, const char *call, unsigned bit) {
+    size_t used = strlen(trace->calls);
+    snprintf(trace->calls + used, sizeof(trace->calls) - used, "%s;", call);
+    return (trace->yes >> bit) & 1;
+}
+
+#define ROUTE_CHECK(type, name, bit)                  \
+    static bool route_##name(type *run) {             \
+        return route_answer(&run->trace, #name, bit); \
+    }
+ROUTE_CHECK(cbm_live_generation_t, live_exists, 0)
+ROUTE_CHECK(cbm_live_generation_t, live_open, 1)
+ROUTE_CHECK(cbm_live_generation_t, live_intact, 2)
+ROUTE_CHECK(cbm_live_generation_t, live_exact, 3)
+ROUTE_CHECK(cbm_staged_generation_t, staged_copy, 0)
+ROUTE_CHECK(cbm_staged_generation_t, staged_exists, 1)
+ROUTE_CHECK(cbm_staged_generation_t, staged_intact, 2)
+
+static int route_live_format(cbm_live_generation_t *run) {
+    (void)route_answer(&run->trace, "format", 0);
+    return run->trace.format;
+}
+
+static void route_live_close(cbm_live_generation_t *run) {
+    (void)route_answer(&run->trace, "close", 0);
+}
+
+static void route_staged_full(cbm_staged_generation_t *run, const char *reason, bool warn) {
+    (void)route_answer(&run->trace, reason, 0);
+    (void)route_answer(&run->trace, warn ? "warn" : "info", 0);
+}
+
+TEST(pipeline_live_generation_check_matches_c) {
+    static const cbm_live_generation_ops_t ops = {
+        .current_format = CBM_INDEX_FORMAT_VERSION,
+        .exists = route_live_exists,
+        .open = route_live_open,
+        .intact = route_live_intact,
+        .format = route_live_format,
+        .exact = route_live_exact,
+        .close = route_live_close,
+    };
+    int reused = 0;
+    for (unsigned yes = 0; yes < 16; yes++) {
+        for (int older = 0; older < 2; older++) {
+            cbm_live_generation_t rust = {
+                .trace = {.yes = yes, .format = CBM_INDEX_FORMAT_VERSION - older}};
+            cbm_live_generation_t c = rust;
+            bool current = cbm_rust_live_generation_current(&rust, &ops);
+            ASSERT_EQ(current, cbm_pipeline_test_live_generation_current_c(&c, &ops));
+            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
+            reused += current;
+        }
+    }
+    /* Only a generation that passes every check is reused. */
+    ASSERT_EQ(reused, 1);
+    PASS();
+}
+
+TEST(pipeline_staged_generation_open_matches_c) {
+    static const cbm_staged_open_ops_t ops = {
+        .copy = route_staged_copy,
+        .exists = route_staged_exists,
+        .intact = route_staged_intact,
+        .full = route_staged_full,
+    };
+    int usable = 0;
+    for (unsigned yes = 0; yes < 8; yes++) {
+        for (int final_existed = 0; final_existed < 2; final_existed++) {
+            cbm_staged_generation_t rust = {.trace = {.yes = yes}};
+            cbm_staged_generation_t c = rust;
+            bool opened = cbm_rust_staged_generation_open(&rust, &ops, final_existed);
+            ASSERT_EQ(opened, cbm_pipeline_test_staged_generation_open_c(&c, &ops, final_existed));
+            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
+            usable += opened;
+        }
+    }
+    ASSERT_EQ(usable, 2);
+    PASS();
+}
 
 /* Records each callback, so that two implementations can be compared. */
 struct cbm_stage_write {
@@ -31981,6 +32025,170 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* A Kotlin file without a package line sees the other files without one before
+ * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
+ * other.check, and println(1) is no call of the extension Any?.println. The
+ * folder of Prices.kt does not name its package. The padding files make the
+ * second run a parallel one. */
+TEST(pipeline_kotlin_default_package) {
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"src/main/kotlin/shop/Prices.kt", "Main.kt",
+                                          "other/Other.kt",
+                                          "Imported.kt", "text/Text.kt",
+                                          "text/Use.kt", "Starred.kt",
+                                          "Inner.kt", "build.gradle.kts",
+                                          "gate/Gate.kt", "Passed.kt"};
+    const char *contents[FILES + PADDING] = {
+        "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
+        "fun beside(a: Int, b: Int): Int = maxOf(a, b)\n"
+        "class Pair(val left: Int)\n"
+        "class Result(val left: Int) { fun getOrNull(): Int = left }\n"
+        "fun Any?.println() {}\n"
+        "fun error(first: Int, second: Int, vararg rest: Int) {}\n",
+        "fun best(a: Int, b: Int): Int = maxOf(a, b)\n"
+        "fun both() { Pair(1) }\n"
+        "fun checked() { check(true) }\n"
+        "fun shown() { println(1) }\n"
+        "fun opened(r: Result): Int = r.getOrNull()\n"
+        "fun failed() { error(1) }\n"
+        "fun reported() { error(1, 2, 3, 4) }\n"
+        "fun tripled() { Triple(1, 2, 3) }\n"
+        "fun listed() { listOf(1) }\n"
+        "fun mapped() { mapOf(1 to 2) }\n"
+        "fun demanded() { requireNotNull(1) }\n",
+        "package other\nfun check(ok: Boolean) {}\n",
+        "import kotlin.comparisons.maxOf\n"
+        "fun imported(a: Int, b: Int): Int = maxOf(a, b)\n",
+        "package text\n"
+        "fun String.trim(): String = this\n"
+        "fun List<Int>.first(): Int = 1\n"
+        "fun String.lines(limit: Int): String = this\n"
+        "fun String.drop(count: Int, from: Int = 0): String = this\n"
+        "private fun String.reversed(): String = this\n"
+        "private fun require(ok: Boolean) {}\n",
+        "package text\n"
+        "fun tidy(s: String): String = s.trim()\n"
+        "fun lead(s: String): Char = s.first()\n"
+        "fun split(s: String) { s.lines() }\n"
+        "fun turned(s: String) { s.reversed() }\n"
+        "fun needed() { require(true) }\n"
+        "fun dropped(s: String) { s.drop(1) }\n",
+        "import text.*\n"
+        "fun starred(s: String): String = s.trim()\n",
+        "class Box { class Triple(val a: Int, val b: Int, val c: Int) }\n"
+        "object Lists {\n"
+        "    fun listOf(a: Int) {}\n"
+        "}\n"
+        "object Needs { fun requireNotNull(a: Int) {} }\n",
+        "fun mapOf(a: Any) {}\n",
+        "package gate\n"
+        "object Gate {\n"
+        "    fun check(ok: Boolean) {}\n"
+        "}\n",
+        "import gate.Gate.check\nfun passed() { check(true) }\n"
+        "fun crowded() { check(true, 2, 3) }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        /* Only the types of the arguments tell this maxOf from the library's. */
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "best", "maxOf",
+                                                 "\"confidence\":0.75"));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "beside", "maxOf",
+                                                 "\"confidence\":0.95"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "both", "Pair"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "opened", "getOrNull"));
+        /* The package's own String.trim comes before the library's. Its
+         * List.first takes no String, its String.lines needs an argument, and
+         * other files do not see its private functions. */
+        ASSERT_TRUE(cross_file_call_exists(s, project, "tidy", "trim"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "starred", "trim"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "dropped", "drop"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "lead", "first"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "split", "lines"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "turned", "reversed"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "needed", "require"));
+        /* The arguments decide between the project's error and the library's. */
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "reported", "error",
+                                                 "\"confidence\":0.95"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "failed", "error"));
+        /* A nested class, a member of an object and a function of a script need
+         * more than their bare name in another file. */
+        ASSERT_FALSE(cross_file_call_exists(s, project, "tripled", "Triple"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "listed", "listOf"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "demanded", "requireNotNull"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "mapped", "mapOf"));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "passed", "check",
+                                                 "\"strategy\":\"lsp_kt_top_level\""));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "passed", "check",
+                                                 "\"confidence\":0.75"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "crowded", "check"));
+        /* An explicit import comes before the default package. */
+        ASSERT_FALSE(cross_file_call_exists(s, project, "imported", "maxOf"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "shown", "println"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* An index from before the Kotlin fields existed is read again in full. */
+TEST(pipeline_kotlin_old_surface_rebuilds) {
+    const char *files[] = {"Prices.kt", "Main.kt"};
+    const char *contents[] = {"private fun check(ok: Boolean) {}\n"
+                              "fun total(a: Int, b: Int = 0): Int = a\n",
+                              "fun use() {}\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw,
+                           "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
+                           "'\"v\":5', '\"v\":4'), '\"pv\":true,', '') "
+                           "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(raw), 1);
+    sqlite3_close(raw);
+    write_temp_file(g_lang_tmpdir, "Main.kt", "fun use() { check(true); total(1) }\n");
+
+    p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "full");
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_TRUE(cross_file_call_exists(s, project, "use", "total"));
+    ASSERT_FALSE(cross_file_call_exists(s, project, "use", "check"));
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
 TEST(pipeline_kotlin_project) {
     /* Port of TestPipelineKotlinProject */
     const char *files[] = {"Main.kt", "Service.kt"};
@@ -42377,6 +42585,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_type_classification);
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
+    RUN_TEST(pipeline_kotlin_default_package);
+    RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
     RUN_TEST(pipeline_bom_stripping);
@@ -42708,7 +42918,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_minted_stage_is_owned_until_released);
     RUN_TEST(pipeline_stale_zero_byte_stage_beside_valid_db_routes_incremental_and_is_swept);
     RUN_TEST(pipeline_sweep_reclaims_orphans_of_other_projects_and_keeps_their_live_stages);
-    RUN_TEST(pipeline_stage_names_and_failures_match_c);
+    RUN_TEST(pipeline_stage_creation_and_discard);
 #ifndef _WIN32
     RUN_TEST(pipeline_stage_sweep_respects_other_processes);
     RUN_TEST(pipeline_kill_around_final_rename_keeps_one_generation);
@@ -42789,6 +42999,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_live_generation_check_matches_c);
+    RUN_TEST(pipeline_staged_generation_open_matches_c);
     RUN_TEST(pipeline_stage_fts_steps_match_c);
     RUN_TEST(pipeline_stage_doc_link_rows_match_c);
     RUN_TEST(pipeline_stage_publish_outcomes_match_c);
