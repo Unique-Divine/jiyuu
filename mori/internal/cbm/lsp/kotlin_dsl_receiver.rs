@@ -17,8 +17,11 @@ unsafe extern "C" {
 }
 
 /// Starts the decorator that names the receiver. Nothing follows it when the lambda
-/// has none, or one that depends on the call.
+/// has none, and `UNKNOWN` when it has one that Mori cannot name.
 pub(crate) const LAMBDA_RECEIVER: &[u8] = b"lambda_receiver:";
+/// Starts the decorator that names the type of `it`, for a lambda with one parameter.
+pub(crate) const LAMBDA_IT: &[u8] = b"lambda_it:";
+pub(crate) const UNKNOWN: &CStr = c"?";
 
 /// The function type of a parameter, also as `(Page.() -> Unit)?`.
 fn function_type(parameter: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
@@ -39,21 +42,19 @@ fn function_type(parameter: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     }
 }
 
-/// Whether `receiver` names a type parameter of the method or of a class around
-/// it. The context lends the source of both nodes.
+/// Whether `ty` names a type parameter of the method or of a class around it.
+/// The context lends the source of both nodes.
 unsafe fn is_type_parameter(
     ctx: *mut KotlinContext,
     method: BorrowedNode<'_>,
-    receiver: BorrowedNode<'_>,
+    ty: BorrowedNode<'_>,
 ) -> bool {
     // SAFETY: The text is null or a string in the arena of the context.
     let text = |node: BorrowedNode<'_>| unsafe {
         let text = cbm_kotlin_type_node_text(ctx, node.as_raw());
         (!text.is_null()).then(|| CStr::from_ptr(text))
     };
-    let Some(receiver) =
-        first_descendant(receiver, c"user_type", 4).and_then(text)
-    else {
+    let Some(ty) = first_descendant(ty, c"user_type", 4).and_then(text) else {
         return false;
     };
     std::iter::successors(Some(method), |node| node.parent())
@@ -64,8 +65,67 @@ unsafe fn is_type_parameter(
                 .filter_map(|parameter| {
                     child_kind(parameter, c"type_identifier")
                 })
-                .any(|name| text(name) == Some(receiver))
+                .any(|name| text(name) == Some(ty))
         })
+}
+
+/// The full name of a type, `UNKNOWN` when it depends on the call or has no name.
+unsafe fn type_name<'a>(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    method: BorrowedNode<'_>,
+    ty: BorrowedNode<'_>,
+) -> &'a CStr {
+    // SAFETY: Both nodes borrow the live tree, and the arena owns the name.
+    unsafe {
+        if is_type_parameter(ctx, method, ty) {
+            return UNKNOWN;
+        }
+        let name =
+            kt_type_qn_of(cbm_kotlin_parse_type_node(ctx, arena, ty.as_raw()));
+        if name.is_null() {
+            UNKNOWN
+        } else {
+            CStr::from_ptr(name)
+        }
+    }
+}
+
+/// The type of the only parameter of a function type, as in `(Cart) -> Unit` or
+/// `(cart: Cart) -> Unit`. Such a lambda has an `it`.
+fn only_parameter(function: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+    let list = child_kind(function, c"function_type_parameters")?;
+    let mut types = list.named_children().filter(|node| {
+        !matches!(
+            node.kind().to_bytes(),
+            b"line_comment" | b"multiline_comment" | b"parameter_modifiers"
+        )
+    });
+    let first = types.next().filter(|_| types.next().is_none())?;
+    if first.kind() == c"parameter" {
+        first.named_children().last()
+    } else {
+        Some(first)
+    }
+}
+
+unsafe fn tag(arena: *mut Arena, prefix: &[u8], name: &CStr) -> *const c_char {
+    let name = name.to_bytes_with_nul();
+    let bytes = prefix.len() + name.len();
+    // SAFETY: The checked allocation has room for both parts.
+    unsafe {
+        let tag = cbm_arena_alloc(arena, bytes).cast::<u8>();
+        if !tag.is_null() {
+            ptr::copy_nonoverlapping(prefix.as_ptr(), tag, prefix.len());
+            ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                tag.add(prefix.len()),
+                name.len(),
+            );
+            cbm_ffi_mark_written(tag.cast(), bytes);
+        }
+        tag.cast()
+    }
 }
 
 /// # Safety
@@ -90,57 +150,28 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_method_dsl_receiver(
     // Only the last parameter takes a lambda that is written after the call.
     let Some(function) = parameters
         .indexed_children()
-        .filter(|node| node.is_named() && node.kind() == c"parameter")
-        .last()
+        .rfind(|node| node.is_named() && node.kind() == c"parameter")
         .and_then(function_type)
     else {
         return ptr::null_mut();
     };
-    // SAFETY: The method borrows the live tree of the context.
     let receiver = child_kind(function, c"receiver_type")
-        .and_then(|node| node.indexed_children().find(|node| node.is_named()))
-        .filter(|&receiver| unsafe {
-            !is_type_parameter(ctx, method, receiver)
-        });
-    // SAFETY: The names borrow the live arena. Both allocations are checked
-    // before writing the initialized bytes and list terminator.
+        .and_then(|node| node.indexed_children().find(|node| node.is_named()));
+    // SAFETY: The names borrow the live arena. The allocations are checked
+    // before writing the entries and the list terminator.
     unsafe {
-        let name = receiver.map_or(ptr::null(), |receiver| {
-            kt_type_qn_of(cbm_kotlin_parse_type_node(
-                ctx,
-                arena,
-                receiver.as_raw(),
-            ))
-        });
-        let name = if name.is_null() {
-            c""
-        } else {
-            CStr::from_ptr(name)
-        };
-        let list_bytes = 2 * mem::size_of::<*const c_char>();
+        let name = |ty| type_name(ctx, arena, method, ty);
+        let receiver = tag(arena, LAMBDA_RECEIVER, receiver.map_or(c"", name));
+        let it = only_parameter(function)
+            .map_or(ptr::null(), |ty| tag(arena, LAMBDA_IT, name(ty)));
+        let list_bytes = 3 * mem::size_of::<*const c_char>();
         let list = cbm_arena_alloc(arena, list_bytes).cast::<*const c_char>();
-        if list.is_null() {
+        if receiver.is_null() || list.is_null() {
             return ptr::null_mut();
         }
-        let name = name.to_bytes_with_nul();
-        let tag_bytes = LAMBDA_RECEIVER.len() + name.len();
-        let tag = cbm_arena_alloc(arena, tag_bytes).cast::<u8>();
-        if tag.is_null() {
-            return ptr::null_mut();
-        }
-        ptr::copy_nonoverlapping(
-            LAMBDA_RECEIVER.as_ptr(),
-            tag,
-            LAMBDA_RECEIVER.len(),
-        );
-        ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            tag.add(LAMBDA_RECEIVER.len()),
-            name.len(),
-        );
-        list.write(tag.cast());
-        list.add(1).write(ptr::null());
-        cbm_ffi_mark_written(tag.cast(), tag_bytes);
+        list.write(receiver);
+        list.add(1).write(it);
+        list.add(2).write(ptr::null());
         cbm_ffi_mark_written(list.cast(), list_bytes);
         list
     }

@@ -3,9 +3,9 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
-use crate::go_eval::native::{Type, cbm_type_named};
+use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
-use crate::kotlin_dsl_receiver::LAMBDA_RECEIVER;
+use crate::kotlin_dsl_receiver::{LAMBDA_IT, LAMBDA_RECEIVER, UNKNOWN};
 use crate::kotlin_expression_nodes::{
     kotlin_lookup_method, kotlin_resolve_function_name, kt_type_qn_of,
 };
@@ -19,6 +19,7 @@ use crate::native_type_registry::{
 };
 
 unsafe extern "C" {
+    fn cbm_type_is_unknown(ty: Type) -> bool;
     fn cbm_kotlin_resolve_outer_call(ctx: *mut KotlinContext, call: &RawNode);
     fn cbm_kotlin_resolve_call_child(ctx: *mut KotlinContext, child: &RawNode);
     fn cbm_kotlin_navigation_member_text(
@@ -61,91 +62,162 @@ fn trailing_lambda(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     })
 }
 
-// The receiver that the declaration gives its lambda, null when it says that there
-// is none, and `None` when it says nothing. The function and the null-terminated
-// decorator list belong to the live registry.
-unsafe fn decorator_receiver(
+/// What a call gives its lambda for `this` and `it`. Null keeps the outer one. The
+/// unknown type hides it, because a wrong type is worse than none.
+struct LambdaTypes {
+    this: Type,
+    it: Type,
+}
+
+impl LambdaTypes {
+    const OUTER: Self = Self {
+        this: ptr::null(),
+        it: ptr::null(),
+    };
+}
+
+// The types that the declaration gives its lambda, `None` when it says nothing.
+// The function and the null-terminated decorator list belong to the live registry.
+unsafe fn declared_types(
     arena: *mut Arena,
     function: *const RegisteredFunc,
-) -> Option<Type> {
+) -> Option<LambdaTypes> {
     if function.is_null() {
         return None;
     }
     // SAFETY: Decorators and strings are registry-owned; the result uses the live arena.
     unsafe {
         let mut decorators = cbm_kotlin_registered_func_decorators(function);
-        if !decorators.is_null() {
-            loop {
-                let value = *decorators;
-                if value.is_null() {
-                    break;
-                }
-                if let Some(name) = CStr::from_ptr(value)
-                    .to_bytes()
-                    .strip_prefix(LAMBDA_RECEIVER)
-                {
-                    return Some(if name.is_empty() {
-                        ptr::null()
-                    } else {
-                        cbm_type_named(
-                            arena.cast(),
-                            value.add(LAMBDA_RECEIVER.len()),
-                        )
-                    });
-                }
-                decorators = decorators.add(1);
-            }
+        if decorators.is_null() {
+            return None;
         }
-        None
+        let (mut this, mut it) = (None, None);
+        while !(*decorators).is_null() {
+            let value = *decorators;
+            let ty = |prefix: &[u8]| {
+                let name =
+                    CStr::from_ptr(value).to_bytes().strip_prefix(prefix)?;
+                Some(if name.is_empty() {
+                    ptr::null()
+                } else if name == UNKNOWN.to_bytes() {
+                    cbm_type_unknown()
+                } else {
+                    cbm_type_named(arena.cast(), value.add(prefix.len()))
+                })
+            };
+            this = this.or_else(|| ty(LAMBDA_RECEIVER));
+            it = it.or_else(|| ty(LAMBDA_IT));
+            decorators = decorators.add(1);
+        }
+        this.map(|this| LambdaTypes {
+            this,
+            it: it.unwrap_or(ptr::null()),
+        })
     }
 }
 
-// The callee borrows the context's tree. The registry and arena stay live.
-unsafe fn receiver_type(
+/// The value of the first argument of a call.
+fn first_argument(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+    let suffix = child_kind(call, c"call_suffix").unwrap_or(call);
+    child_kind(child_kind(suffix, c"value_arguments")?, c"value_argument")?
+        .named_children()
+        .last()
+}
+
+// The call borrows the context's tree. The registry and arena stay live.
+unsafe fn lambda_types(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     registry: *const TypeRegistry,
+    call: BorrowedNode<'_>,
     callee: BorrowedNode<'_>,
-) -> Type {
+) -> LambdaTypes {
     // SAFETY: All nodes, names, and types borrow the live context or the registry.
     unsafe {
+        let known = |ty: Type| {
+            if ty.is_null() { cbm_type_unknown() } else { ty }
+        };
         match callee.kind().to_bytes() {
             b"navigation_expression" => {
                 let Some(receiver) = callee.named_children().next() else {
-                    return ptr::null();
+                    return LambdaTypes::OUTER;
                 };
                 let outer =
                     cbm_kotlin_eval_expression_type(ctx, receiver.as_raw());
-                let class = kt_type_qn_of(outer);
-                if !class.is_null() {
-                    let member =
-                        cbm_kotlin_navigation_member_text(ctx, callee.as_raw());
-                    if !member.is_null() {
-                        let hint = decorator_receiver(
-                            arena,
-                            kotlin_lookup_method(ctx, class, member),
-                        );
-                        if let Some(hint) = hint {
-                            return hint;
-                        }
-                    }
+                let member =
+                    cbm_kotlin_navigation_member_text(ctx, callee.as_raw());
+                if member.is_null() {
+                    return LambdaTypes::OUTER;
                 }
-                outer
+                let class = kt_type_qn_of(outer);
+                if !class.is_null()
+                    && let Some(types) = declared_types(
+                        arena,
+                        kotlin_lookup_method(ctx, class, member),
+                    )
+                {
+                    return types;
+                }
+                match CStr::from_ptr(member).to_bytes() {
+                    b"let" | b"also" => LambdaTypes {
+                        it: known(outer),
+                        ..LambdaTypes::OUTER
+                    },
+                    b"apply" | b"run" => LambdaTypes {
+                        this: known(outer),
+                        it: known_or_outer(outer),
+                    },
+                    _ => LambdaTypes {
+                        this: known_or_outer(outer),
+                        it: known_or_outer(outer),
+                    },
+                }
             }
             b"identifier" | b"simple_identifier" => {
                 let name = cbm_kotlin_type_node_text(ctx, callee.as_raw());
                 if name.is_null() {
-                    return ptr::null();
+                    return LambdaTypes::OUTER;
                 }
                 let qn = kotlin_resolve_function_name(ctx, name);
-                if qn.is_null() || registry.is_null() {
-                    return ptr::null();
+                if !qn.is_null()
+                    && !registry.is_null()
+                    && let Some(types) = declared_types(
+                        arena,
+                        cbm_registry_lookup_func(registry, qn),
+                    )
+                {
+                    return types;
                 }
-                decorator_receiver(arena, cbm_registry_lookup_func(registry, qn))
-                    .unwrap_or(ptr::null())
+                let library =
+                    qn.is_null() || CStr::from_ptr(qn) == c"kotlin.with";
+                if library && CStr::from_ptr(name) == c"with" {
+                    return LambdaTypes {
+                        this: first_argument(call).map_or_else(
+                            || cbm_type_unknown(),
+                            |value| {
+                                known(cbm_kotlin_eval_expression_type(
+                                    ctx,
+                                    value.as_raw(),
+                                ))
+                            },
+                        ),
+                        ..LambdaTypes::OUTER
+                    };
+                }
+                LambdaTypes::OUTER
             }
-            _ => ptr::null(),
+            _ => LambdaTypes::OUTER,
         }
+    }
+}
+
+/// Null for the unknown type.
+unsafe fn known_or_outer(ty: Type) -> Type {
+    // SAFETY: The type is null or lives in the resolver arena.
+    if unsafe { cbm_type_is_unknown(ty) } {
+        ptr::null()
+    } else {
+        ty
     }
 }
 
@@ -178,14 +250,15 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
             && let Some(callee) =
                 call.indexed_children().find(|child| child.is_named())
         {
-            let receiver = receiver_type(ctx, arena, registry, callee);
+            let types = lambda_types(ctx, arena, registry, call, callee);
             cbm_kotlin_process_lambda(
                 ctx,
                 arena,
                 scope,
                 it_type,
                 this_type,
-                receiver,
+                types.this,
+                types.it,
                 lambda.as_raw(),
             );
         }

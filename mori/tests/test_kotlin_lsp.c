@@ -77,7 +77,8 @@ extern void cbm_kotlin_process_call_with_lambda(
     const CBMType **it_type, const CBMType **this_type, const TSNode *call);
 extern void cbm_kotlin_process_lambda(KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope,
                                       const CBMType **it_type, const CBMType **this_type,
-                                      const CBMType *receiver_type, const TSNode *lambda);
+                                      const CBMType *lambda_this, const CBMType *lambda_it,
+                                      const TSNode *lambda);
 extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *arena,
                                               CBMScope **scope, const TSNode *node);
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
@@ -787,6 +788,53 @@ TEST(ktlsp_lambda_receiver_from_declaration) {
                     count_resolved(r, cases[i].caller, "Den.speak");
         if (dog != (cases[i].dog ? 1 : 0) || other != 0) {
             printf("  %s: Dog.speak %d, others %d\n", cases[i].caller, dog, other);
+            wrong++;
+        }
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(0, wrong);
+    PASS();
+}
+
+/* A lambda inside a builder block has its own `this` and `it`. One that Mori does not
+ * know must not leave the outer type in place. */
+TEST(ktlsp_lambda_hides_outer_types) {
+    const char *source = "class Cart { fun add(n: Int) {} }\n"
+                         "class Shelf { fun add(n: Int) {} }\n"
+                         "class Store {\n"
+                         "    fun shelf(size: Int, block: Shelf.() -> Unit) {}\n"
+                         "    fun taking(block: (Cart) -> Unit) {}\n"
+                         "    fun withArg(block: Shelf.(Int) -> Unit) {}\n"
+                         "    fun plain(block: () -> Unit) {}\n"
+                         "    fun <T> generic(value: T, block: T.() -> Unit) {}\n"
+                         "}\n"
+                         "fun arg(s: Store) { s.withArg { it.add(1) } }\n"
+                         "fun own(s: Store) { s.withArg { add(it) } }\n"
+                         "fun taken(s: Store) { s.shelf(1) { s.taking { it.add(1) } } }\n"
+                         "fun within(s: Store, c: Cart) { s.shelf(1) { with(c) { add(1) } } }\n"
+                         "fun lost(s: Store) { s.shelf(1) { with(gone()) { add(1) } } }\n"
+                         "fun gone1(s: Store) { s.shelf(1) { gone().apply { add(1) } } }\n"
+                         "fun gone2(s: Store) { s.taking { gone().let { it.add(1) } } }\n"
+                         "fun generic1(s: Store) { s.shelf(1) { s.generic(Cart()) { add(1) } } }\n"
+                         "fun plain1(s: Store) { s.shelf(1) { s.plain { add(1) } } }\n"
+                         "fun let1(s: Store, c: Cart) { s.shelf(1) { c.let { add(1) } } }\n"
+                         "fun let2(s: Store, c: Cart) { s.shelf(1) { c.let { it.add(1) } } }\n"
+                         "fun apply1(s: Store, c: Cart) { s.shelf(1) { c.apply { add(1) } } }\n";
+    static const struct {
+        const char *caller;
+        int cart;
+        int shelf;
+    } cases[] = {{".arg", 0, 0},    {".own", 0, 1},   {".taken", 1, 0}, {".within", 1, 0},
+                 {".lost", 0, 0},   {".gone1", 0, 0}, {".gone2", 0, 0}, {".generic1", 0, 0},
+                 {".plain1", 0, 1}, {".let1", 0, 1},  {".let2", 1, 0},  {".apply1", 1, 0}};
+    CBMFileResult *r = extract_kotlin(source);
+    ASSERT_NOT_NULL(r);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int cart = count_resolved(r, cases[i].caller, "Cart.add");
+        int shelf = count_resolved(r, cases[i].caller, "Shelf.add");
+        if (cart != cases[i].cart || shelf != cases[i].shelf) {
+            printf("  %s: Cart.add %d, Shelf.add %d\n", cases[i].caller, cart, shelf);
             wrong++;
         }
     }
@@ -3080,29 +3128,34 @@ TEST(ktlsp_method_dsl_receiver_regression) {
     const struct {
         const char *source;
         const char *decorator;
+        const char *it;
     } cases[] = {
-        {"", NULL},
-        {"fun plain(label: String) {}\n", NULL},
-        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Head"},
-        {"fun make(block: Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog"},
-        {"fun make(block: suspend Dog.(Int) -> Fox) {}\n", "lambda_receiver:demo.Dog"},
-        {"fun make(block: Dog?.() -> Fox) {}\n", "lambda_receiver:demo.Dog"},
-        {"fun make(block: (Dog.() -> Fox)?) {}\n", "lambda_receiver:demo.Dog"},
-        {"fun make(block: Box<Dog>.() -> Fox) {}\n", "lambda_receiver:demo.Box"},
-        {"fun make(block: @Ann Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog"},
+        {"", NULL, NULL},
+        {"fun plain(label: String) {}\n", NULL, NULL},
+        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Head", NULL},
+        {"fun make(block: Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: suspend Dog.(Int) -> Fox) {}\n", "lambda_receiver:demo.Dog",
+         "lambda_it:kotlin.Int"},
+        {"fun make(block: Dog.(Fox, Fox) -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: Dog?.() -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: (Dog.() -> Fox)?) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: Box<Dog>.() -> Fox) {}\n", "lambda_receiver:demo.Box", NULL},
+        {"fun make(block: @Ann Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
         {"fun qualified(block: ui.widgets.Box.() -> ui.widgets.Result) {}\n",
-         "lambda_receiver:ui.widgets.Box"},
+         "lambda_receiver:ui.widgets.Box", NULL},
         /* A lambda after the call belongs to the last parameter. */
         {"fun both(label: String, a: First.() -> FirstResult, b: Second.() -> SecondResult) {}\n",
-         "lambda_receiver:demo.Second"},
-        {"fun first(a: First.() -> Unit, label: String) {}\n", NULL},
+         "lambda_receiver:demo.Second", NULL},
+        {"fun first(a: First.() -> Unit, label: String) {}\n", NULL, NULL},
         /* No receiver, or one that only the call knows. */
-        {"fun each(block: (Dog) -> Fox) {}\n", "lambda_receiver:"},
-        {"fun each(block: () -> Fox) {}\n", "lambda_receiver:"},
-        {"fun each(block: (Dog.() -> Unit) -> Fox) {}\n", "lambda_receiver:"},
-        {"fun <T> with(block: T.() -> Fox) {}\n", "lambda_receiver:"},
-        {"fun <T> with(block: T?.() -> Fox) {}\n", "lambda_receiver:"},
-        {"fun list(blocks: List<Dog.() -> Unit>) {}\n", NULL},
+        {"fun each(block: (Dog) -> Fox) {}\n", "lambda_receiver:", "lambda_it:demo.Dog"},
+        {"fun each(block: (dog: Dog?) -> Fox) {}\n", "lambda_receiver:", "lambda_it:demo.Dog"},
+        {"fun <T> each(block: (T) -> Fox) {}\n", "lambda_receiver:", "lambda_it:?"},
+        {"fun each(block: () -> Fox) {}\n", "lambda_receiver:", NULL},
+        {"fun each(block: (Dog.() -> Unit) -> Fox) {}\n", "lambda_receiver:", "lambda_it:?"},
+        {"fun <T> with(block: T.() -> Fox) {}\n", "lambda_receiver:?", NULL},
+        {"fun <T> with(block: T?.() -> Fox) {}\n", "lambda_receiver:?", NULL},
+        {"fun list(blocks: List<Dog.() -> Unit>) {}\n", NULL, NULL},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3126,7 +3179,13 @@ TEST(ktlsp_method_dsl_receiver_regression) {
         ASSERT_EQ(cases[i].decorator == NULL, actual == NULL);
         if (actual) {
             ASSERT_STR_EQ(cases[i].decorator, actual[0]);
-            ASSERT_TRUE(actual[1] == NULL);
+            if (cases[i].it) {
+                ASSERT_NOT_NULL(actual[1]);
+                ASSERT_STR_EQ(cases[i].it, actual[1]);
+                ASSERT_NULL(actual[2]);
+            } else {
+                ASSERT_NULL(actual[1]);
+            }
         }
         ts_tree_delete(tree);
     }
@@ -3669,17 +3728,23 @@ TEST(ktlsp_for_variable_shadows_callable_alias) {
 TEST(ktlsp_lambda_walk_regression) {
     const struct {
         const char *lambda;
-        bool known_receiver;
+        enum { OUTER, KNOWN, HIDDEN } types;
         const char *targets[2];
         int count;
     } cases[] = {
-        {"{ }", true, {NULL}, 0},
-        {"{ it.touch()\n it.touch() }", true, {"demo.Receiver.touch", "demo.Receiver.touch"}, 2},
-        {"{ touch() }", true, {"demo.Receiver.touch"}, 1},
-        {"{ value -> it.touch()\n touch() }", true,
-         {"demo.PreviousIt.touch", "demo.Receiver.touch"}, 2},
-        {"{ it.touch()\n touch() }", false, {"demo.PreviousIt.touch", "demo.PreviousThis.touch"}, 2},
-        {"{ value: demo.Receiver -> value() }", true, {NULL}, 0},
+        {"{ }", KNOWN, {NULL}, 0},
+        {"{ it.touch()\n it.touch() }", KNOWN, {"demo.Receiver.touch", "demo.Receiver.touch"}, 2},
+        {"{ touch() }", KNOWN, {"demo.Receiver.touch"}, 1},
+        {"{ value -> it.touch()\n touch() }",
+         KNOWN,
+         {"demo.PreviousIt.touch", "demo.Receiver.touch"},
+         2},
+        {"{ it.touch()\n touch() }",
+         OUTER,
+         {"demo.PreviousIt.touch", "demo.PreviousThis.touch"},
+         2},
+        {"{ it.touch()\n touch() }", HIDDEN, {NULL}, 0},
+        {"{ value: demo.Receiver -> value() }", KNOWN, {NULL}, 0},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3726,9 +3791,11 @@ TEST(ktlsp_lambda_walk_regression) {
         ctx.this_type = prev_this;
         CBMScope *outer = ctx.current_scope;
         cbm_scope_bind_callable(outer, "value", cbm_type_unknown(), "demo.outerCallable");
-        const CBMType *receiver = cases[i].known_receiver ? known_receiver : cbm_type_unknown();
-        cbm_kotlin_process_lambda(&ctx, &arena, &ctx.current_scope, &ctx.it_type,
-                                   &ctx.this_type, receiver, &lambda);
+        const CBMType *type = cases[i].types == KNOWN    ? known_receiver
+                              : cases[i].types == HIDDEN ? cbm_type_unknown()
+                                                         : NULL;
+        cbm_kotlin_process_lambda(&ctx, &arena, &ctx.current_scope, &ctx.it_type, &ctx.this_type,
+                                  type, type, &lambda);
         ASSERT_TRUE(ctx.current_scope == outer);
         ASSERT_TRUE(ctx.it_type == prev_it);
         ASSERT_TRUE(ctx.this_type == prev_this);
@@ -6027,6 +6094,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
     RUN_TEST(ktlsp_lambda_receiver_from_declaration);
+    RUN_TEST(ktlsp_lambda_hides_outer_types);
     RUN_TEST(ktlsp_typealias);
     RUN_TEST(ktlsp_enum_class);
     RUN_TEST(ktlsp_sealed_when);
