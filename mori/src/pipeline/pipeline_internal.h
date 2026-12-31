@@ -284,11 +284,13 @@ cbm_resolution_t cbm_registry_resolve_lang(const cbm_registry_t *r, const char *
  * READS, WRITES): `caller_test` is that definition's test verdict
  * (cbm_pipeline_caller_is_test). Test or test-double code may use test code
  * as freely as real code, so for it no candidate takes the registry's test
- * penalty; a production reference keeps the full rule. */
+ * penalty; a production reference keeps the full rule. `unpacked`: the file takes
+ * the name out of an object (CBMUsage.name_is_unpacked), so it can be a function
+ * inside another one. */
 cbm_resolution_t cbm_registry_resolve_ref(const cbm_registry_t *r, const char *ref_name,
                                           const char *module_qn, const char **import_map_keys,
                                           const char **import_map_vals, int import_map_count,
-                                          CBMLanguage lang, bool caller_test);
+                                          CBMLanguage lang, bool caller_test, bool unpacked);
 /* The CALLS variant: as cbm_registry_resolve_lang, except that a bare C call
  * (no `.` / `->`) does not consider Field or Method nodes, which it can never
  * call, and that in a C# file a built-in type keyword root (`int.TryParse`)
@@ -720,6 +722,56 @@ bool cbm_node_is_test(const cbm_gbuf_node_t *n);
 /* Give the entry of a QN that several definitions share the label and the test
  * verdict of the node that the graph kept. `lang`: the language of its file. */
 void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CBMLanguage lang);
+
+/* Whether the first part of a Go import path is that of the standard library. */
+bool cbm_go_is_std_path(const char *path);
+
+/* Can the Go package of this import path have a function in `file_path`? The folder
+ * of a package has the name of the last part of its path. This holds without a go.mod. */
+bool cbm_go_import_can_hold(const char *import_path, const char *file_path);
+
+/* Does the file import the callee, or the Go package in front of it, from outside of
+ * the project, so that this guess at a project function is wrong? */
+bool cbm_suppress_external_import_call(bool is_go, const char *callee_name,
+                                       const cbm_resolution_t *res, const CBMImportArray *imports,
+                                       const char **import_map_keys, int import_map_count,
+                                       const cbm_gbuf_t *gbuf);
+
+/* The JavaScript and TypeScript functions that lie inside another function or
+ * method of their file. No other file can name them. Their qualified names do
+ * not show it (`file.describe`), so the line ranges decide. */
+typedef struct {
+    struct cbm_script_span *items;
+    int count;
+    int cap;
+    bool failed;
+    const cbm_gbuf_node_t *node; /* the one that cbm_script_spans_add reads */
+} cbm_script_spans_t;
+
+/* Collect the definitions of a node; other languages and labels are skipped. The
+ * strings are borrowed until cbm_script_locals_finish. A node of the store has no
+ * graph (NULL). */
+void cbm_script_spans_add(cbm_script_spans_t *spans, const cbm_gbuf_t *gbuf,
+                          const cbm_gbuf_node_t *node);
+
+/* The local ones as a set (key = value = borrowed qualified name), NULL if
+ * memory ran out. Frees the collected spans. */
+CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans);
+
+CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf);
+
+/* Tell the registry about these functions. A guess by name from another file
+ * that lands on one is refused; their own file still finds them. The full index
+ * and the update call it with the complete graph, so both decide alike. */
+void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
+
+/* Whether `res` is a weak guess by name at a script function inside another function,
+ * for a caller in another file (`module_qn`). A better guess can be right: `const { stop }
+ * = start()` gives the function that `start` returns. A veto, not a re-pick: the next
+ * candidate would be a worse guess. The registry applies it itself except for calls:
+ * pass_calls.c and pass_parallel.c MUST apply it beside cbm_registry_name_guess_vetoed. */
+bool cbm_registry_script_local_vetoed(const cbm_registry_t *r, const char *module_qn,
+                                      const cbm_resolution_t *res);
 
 void cbm_pipeline_result_release(CBMFileResult *r, bool loaded);
 
@@ -2465,7 +2517,29 @@ const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, voi
                                     int count);
 const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
                                               const char *const *paths, int count);
+/* changed_names.rs: 1 if a changed file adds a name, 0 if not, -1 if a surface
+ * cannot be read. */
+int cbm_rust_surface_adds_names(const char *stored, const char *fresh);
+/* `fresh` is NULL for a deleted file. `put` copies the name. */
+bool cbm_rust_surface_removed_names(const char *stored, const char *fresh,
+                                    bool (*put)(void *data, const char *name, size_t len),
+                                    void *data);
+/* The files of the unresolved links that mention a removed name, or a member of
+ * one of the paths. */
+void cbm_rust_doc_rows_of_names(const cbm_doc_link_row_t *rows, int count,
+                                bool (*has)(const void *removed, const char *name),
+                                const void *removed, void (*put)(void *data, const char *rel),
+                                void *data);
+void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
+                                  const char *const *paths, int path_count,
+                                  void (*put)(void *data, const char *rel), void *data);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_surface_names(bool rust, const char *stored, const char *fresh,
+                                    CBMHashTable *removed);
+void cbm_pipeline_test_names_free(CBMHashTable *names);
+void cbm_pipeline_test_doc_rows(bool rust, const cbm_doc_link_row_t *rows, int count,
+                                const CBMHashTable *removed, char *const *paths, int path_count,
+                                CBMHashTable *of_names, CBMHashTable *of_members);
 typedef enum {
     CBM_TEST_REFUSE_KUBERNETES,
     CBM_TEST_REFUSE_GRAPHQL,

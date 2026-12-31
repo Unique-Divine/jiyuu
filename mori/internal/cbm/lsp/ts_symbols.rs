@@ -551,7 +551,8 @@ struct RawUsage {
     may_be_reference: bool,
     blocked: bool,
     local_shadow: bool,
-    member_access: bool,
+    /// Two C bit fields: `is_member_access` and `name_is_unpacked`.
+    member_bits: u8,
 }
 
 /// # Safety

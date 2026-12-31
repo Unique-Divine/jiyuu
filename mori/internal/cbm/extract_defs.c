@@ -11208,12 +11208,13 @@ static void walk_variables_iter(CBMExtractCtx *ctx, TSNode root, const CBMLangSp
 
     while (stack.count > 0) {
         TSNode node = ts_nstack_pop(&stack);
-        uint32_t count = ts_node_child_count(node);
-        for (int i = (int)count - SKIP_CHAR; i >= 0; i--) {
-            TSNode child = ts_node_child(node, (uint32_t)i);
-            if (ts_node_is_null(child)) {
-                continue;
-            }
+        /* All children go on the stack, the last one first. Only those to walk
+         * into stay there. */
+        int keep = stack.count;
+        ts_nstack_push_children(&stack, node);
+        int end = stack.count;
+        for (int i = keep; i < end; i++) {
+            TSNode child = stack.items[i];
             if (cbm_kind_in_set(child, spec->variable_node_types)) {
                 /* parent of `child` is `node` (we're iterating its children) —
                  * pass it directly to avoid the O(n) ts_node_parent rescan. */
@@ -11228,9 +11229,10 @@ static void walk_variables_iter(CBMExtractCtx *ctx, TSNode root, const CBMLangSp
                 strcmp(ck, "section") == 0 || strcmp(ck, "object") == 0 ||
                 strcmp(ck, "array") == 0 || strcmp(ck, "pair") == 0 || strcmp(ck, "element") == 0 ||
                 strcmp(ck, "content") == 0) {
-                ts_nstack_push(&stack, child);
+                stack.items[keep++] = child;
             }
         }
+        stack.count = keep;
     }
 }
 
@@ -11282,15 +11284,20 @@ static TSNode find_json_toplevel_object(TSNode root) {
     if (!ts_node_is_null(obj)) {
         return obj;
     }
-    uint32_t n = ts_node_named_child_count(root);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode inner = cbm_find_child_by_kind(ts_node_named_child(root, i), "object");
-        if (!ts_node_is_null(inner)) {
-            return inner;
+    /* A file that does not parse has all its nodes in one flat list, so step
+     * from child to child: ts_node_named_child(root, i) counts from the first. */
+    TSNode inner = {0};
+    TSTreeCursor cursor = ts_tree_cursor_new(root);
+    bool more = ts_tree_cursor_goto_first_child(&cursor);
+    while (more && ts_node_is_null(inner)) {
+        TSNode child = ts_tree_cursor_current_node(&cursor);
+        if (ts_node_is_named(child)) {
+            inner = cbm_find_child_by_kind(child, "object");
         }
+        more = ts_tree_cursor_goto_next_sibling(&cursor);
     }
-    TSNode null_node = {0};
-    return null_node;
+    ts_tree_cursor_delete(&cursor);
+    return inner;
 }
 
 /* #519: a config file's own prose sits in a top-level `description` (or one of
