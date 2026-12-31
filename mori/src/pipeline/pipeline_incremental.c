@@ -1620,6 +1620,8 @@ typedef struct {
      * the arenas live exactly as long as cr.arena itself. */
     CBMArena *rehydrate_arenas;
     int rehydrate_arena_count;
+    /* The Rust modules of the files that this run does not read, then of all. */
+    cbm_rust_modules_t *rust_modules;
 } closure_resolve_t;
 
 typedef struct {
@@ -1628,6 +1630,7 @@ typedef struct {
     int count;
     int n_changed;
     int n_dependents;
+    bool git_only; /* no file changed, only the commit or the branch */
     int fatal_rc; /* configured probe failures cannot decline to a full retry */
     cbm_lsp_surface_row_t *stored_rows; /* whole previous generation */
     int stored_count;
@@ -2236,6 +2239,13 @@ static int incr_prepare_cross_file(incremental_file_run_t *run) {
             closure->fresh_rows = NULL;
             closure->fresh_count = 0;
         }
+        if (closure->rust_modules) {
+            for (int i = 0; i < closure->fresh_count; i++) {
+                cbm_lsp_surface_add_rust_modules(closure->rust_modules, &closure->fresh_rows[i]);
+            }
+            mori_rust_modules_link(closure->rust_modules);
+            ctx->rust_modules = closure->rust_modules;
+        }
         all_def_count = closure->base_def_count + fresh_count;
         if (all_def_count > 0) {
             all_defs = closure_join_defs(closure, changed_files, fresh_count > 0 ? ci : 0,
@@ -2310,6 +2320,7 @@ static int incr_run_parallel_resolve(incremental_file_run_t *run) {
                                   run->shared_registries ? &run->cross_registries : NULL);
         cbm_doclinks_end(run->ctx);
     }
+    run->ctx->rust_modules = NULL;
     if (run->module_def_index) {
         cbm_pxc_free_module_def_index(run->module_def_index);
     }
@@ -3799,6 +3810,7 @@ typedef struct {
     char **paths; /* capacity stored_count + fresh_count */
     int stored_count, fresh_count;
     int changed_count, deleted_count;
+    bool git_only;
 } closure_manifest_delta_t;
 
 typedef bool (*closure_path_fn)(void *context, const char *path);
@@ -3946,6 +3958,7 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
     }
     run->n_changed = delta.changed_count;
     run->n_deleted = delta.deleted_count;
+    run->plan->git_only = delta.git_only;
     return NULL;
 }
 
@@ -4524,6 +4537,50 @@ static const closure_partition_ops_t closure_partition_ops = {
     .mark_deleted_scope_changed = closure_partition_mark_deleted_scope_changed,
 };
 
+/* Whether a Rust file that came or went puts other files into other modules: a crate
+ * root, or a file with `#[path]`. Their imports can then lead elsewhere, and so can those
+ * of the files that import them, so no list of files is certain. A changed `mod`, `use`
+ * or alias in a file that stays is a changed scope, which declines before this. */
+static bool closure_rust_modules_moved(const closure_surface_plan_t *state) {
+    const closure_plan_run_t *run = state->run;
+    int paths = run->n_changed + run->n_deleted;
+    bool rust = false;
+    for (int i = 0; run->stored_paths && i < paths && !rust; i++) {
+        const char *path = run->changed_paths[i];
+        rust = cbm_language_for_filename(path) == CBM_LANG_RUST &&
+               (i >= run->n_changed || !cbm_ht_get(run->stored_paths, path));
+    }
+    if (!rust) {
+        return false;
+    }
+    CBMHashTable *gone = cbm_ht_create((size_t)paths);
+    if (!gone) {
+        return true;
+    }
+    for (int i = 0; i < paths; i++) {
+        cbm_ht_set(gone, run->changed_paths[i], (void *)run);
+    }
+    cbm_rust_modules_t *before = mori_rust_modules_new();
+    cbm_rust_modules_t *after = mori_rust_modules_new();
+    for (int i = 0; i < run->plan->stored_count; i++) {
+        const cbm_lsp_surface_row_t *row = &run->plan->stored_rows[i];
+        cbm_lsp_surface_add_rust_modules(before, row);
+        if (!cbm_ht_get(gone, row->rel_path)) {
+            cbm_lsp_surface_add_rust_modules(after, row);
+        }
+    }
+    for (int i = 0; i < run->probe_count; i++) {
+        cbm_lsp_surface_add_rust_modules(after, &run->probe_rows[i]);
+    }
+    mori_rust_modules_link(before);
+    mori_rust_modules_link(after);
+    bool moved = mori_rust_modules_moved(before, after);
+    mori_rust_modules_free(before);
+    mori_rust_modules_free(after);
+    cbm_ht_free(gone);
+    return moved;
+}
+
 static const char *closure_surface_partition_targets(closure_surface_plan_t *state) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_partition_observer_t observer = closure_partition_next_observer;
@@ -4536,6 +4593,9 @@ static const char *closure_surface_partition_targets(closure_surface_plan_t *sta
         observer.observe(observer.userdata, why);
     }
 #endif
+    if (!why && closure_rust_modules_moved(state)) {
+        why = "rust_module_path_changed";
+    }
     return why;
 }
 
@@ -5570,11 +5630,13 @@ typedef struct {
     bool (*rehydrate)(closure_run_t *);
     int (*rebuild)(closure_run_t *);
     bool (*patch)(closure_run_t *);
+    bool (*refresh_git)(closure_run_t *);
     int (*publish)(closure_run_t *);
     void (*finish)(closure_run_t *, int);
 } closure_execute_ops_t;
 
-extern int mori_closure_execute(closure_run_t *run, const closure_execute_ops_t *ops);
+extern int mori_closure_execute(closure_run_t *run, const closure_execute_ops_t *ops,
+                                bool git_only);
 
 typedef struct {
     void (*prepare)(closure_run_t *);
@@ -5900,6 +5962,8 @@ typedef struct {
 
 extern bool mori_closure_rehydrate(closure_rehydrate_run_t *run,
                                    const closure_rehydrate_ops_t *ops);
+extern bool mori_closure_rows_readable(closure_rehydrate_run_t *run,
+                                       const closure_rehydrate_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static void closure_observe_rehydrate_step(closure_run_t *run, char step, int result) {
@@ -6088,7 +6152,9 @@ static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64
     }
     run->cr.files = run->files;
     run->cr.file_count = run->file_count;
+    run->cr.rust_modules = mori_rust_modules_new();
     for (int i = 0; i < rehydrate->count; i++) {
+        cbm_lsp_surface_add_rust_modules(run->cr.rust_modules, rehydrate->eligible[i]);
         int count = rehydrate->row_counts[i];
         if (count > 0) {
             run->cr.base_files[run->cr.base_file_count++] =
@@ -6105,7 +6171,8 @@ static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64
     return true;
 }
 
-static bool closure_execute_rehydrate(closure_run_t *run) {
+/* `read_only` checks the stored rows and loads nothing else. */
+static bool closure_read_rows(closure_run_t *run, bool read_only) {
     static const closure_rehydrate_ops_t ops = {
         .create_graph = closure_rehydrate_create_graph,
         .preseed = closure_rehydrate_preseed,
@@ -6121,7 +6188,8 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
         run->test_rehydrate_schedule = g_incr_test_rehydrate_schedule;
     }
 #endif
-    bool ok = mori_closure_rehydrate(&rehydrate, &ops);
+    bool ok = read_only ? mori_closure_rows_readable(&rehydrate, &ops)
+                        : mori_closure_rehydrate(&rehydrate, &ops);
     free(rehydrate.eligible);
     free(rehydrate.row_defs);
     free(rehydrate.row_counts);
@@ -6137,6 +6205,10 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
     cbm_log_info("delta.rehydrate", "defs", itoa_buf(run->cr.base_def_count), "elapsed_ms",
                  itoa_buf((int)elapsed_ms(rehydrate.started)));
     return true;
+}
+
+static bool closure_execute_rehydrate(closure_run_t *run) {
+    return closure_read_rows(run, false);
 }
 
 typedef struct {
@@ -6685,12 +6757,21 @@ static bool closure_execute_patch(closure_run_t *run) {
         .complexity = closure_patch_complexity,
         .importance = closure_patch_importance,
     };
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (atomic_exchange(&g_incr_test_patch_pending, false)) {
-        run->test_patch = g_incr_test_patch;
-    }
-#endif
     return mori_closure_patch(run, &ops);
+}
+
+/* No file changed, so the clone keeps its graph and every stored row. Only the
+ * document candidates go if this run does not want them. */
+static bool closure_execute_refresh_git(closure_run_t *run) {
+    if (!closure_read_rows(run, true)) {
+        return false;
+    }
+    run->doc_rows = run->plan->doc_rows;
+    run->doc_row_count = run->plan->doc_row_count;
+    run->plan->doc_rows = NULL;
+    run->plan->doc_row_count = 0;
+    run->doc_candidates_merged = cbm_pipeline_doc_candidates_enabled(run->pipeline);
+    return closure_patch_git(run) == 0;
 }
 
 extern void mori_closure_coverage_build(const cbm_closure_coverage_input_t *input,
@@ -6851,6 +6932,7 @@ static void closure_execute_finish(closure_run_t *run, int result) {
             cbm_arena_destroy(&run->cr.rehydrate_arenas[i]);
         }
         free(run->cr.rehydrate_arenas);
+        mori_rust_modules_free(run->cr.rust_modules);
         cbm_arena_destroy(&run->cr.arena);
     }
     free(run->cov);
@@ -6909,10 +6991,16 @@ static int run_closure_delta(cbm_pipeline_t *p, const char *db_path, const char 
         .rehydrate = closure_execute_rehydrate,
         .rebuild = closure_execute_rebuild,
         .patch = closure_execute_patch,
+        .refresh_git = closure_execute_refresh_git,
         .publish = closure_execute_publish,
         .finish = closure_execute_finish,
     };
-    return mori_closure_execute(&run, &ops);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_exchange(&g_incr_test_patch_pending, false)) {
+        run.test_patch = g_incr_test_patch;
+    }
+#endif
+    return mori_closure_execute(&run, &ops, plan->git_only && ci == 0 && deleted_count == 0);
 }
 
 /* ── Incremental pipeline entry point ────────────────────────────── */
