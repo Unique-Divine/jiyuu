@@ -452,13 +452,15 @@ static const char *pxc_jvm_def_qn(CBMArena *arena, const CBMDefinition *src,
     return cbm_arena_sprintf(arena, "%s.%s", namespace_name, src->name);
 }
 
-static const char *pxc_infer_jvm_namespace(CBMArena *arena, const char *rel_path,
-                                           CBMLanguage lang) {
-    if (!arena || !rel_path || !pxc_is_jvm_lang(lang)) {
+/* The package of a Java file without a package line, from its folder. Kotlin
+ * does not tie packages to folders: such a file is in the default package. */
+static const char *pxc_infer_java_namespace(CBMArena *arena, const char *rel_path,
+                                            CBMLanguage lang) {
+    if (!arena || !rel_path || lang != CBM_LANG_JAVA) {
         return NULL;
     }
     const char *root = NULL;
-    const char *lang_root = lang == CBM_LANG_KOTLIN ? "kotlin/" : "java/";
+    const char *lang_root = "java/";
     if (strncmp(rel_path, "src/main/", 9) == 0 &&
         strncmp(rel_path + 9, lang_root, strlen(lang_root)) == 0) {
         root = rel_path + 9 + strlen(lang_root);
@@ -466,7 +468,7 @@ static const char *pxc_infer_jvm_namespace(CBMArena *arena, const char *rel_path
                strncmp(rel_path + 9, lang_root, strlen(lang_root)) == 0) {
         root = rel_path + 9 + strlen(lang_root);
     } else {
-        const char *needle = lang == CBM_LANG_KOTLIN ? "/kotlin/" : "/java/";
+        const char *needle = "/java/";
         root = strstr(rel_path, needle);
         if (root) {
             root += strlen(needle);
@@ -1154,7 +1156,7 @@ CBMLSPDef *cbm_pxc_collect_all_defs(const cbm_pipeline_ctx_t *ctx, CBMArena *are
         }
         const char *namespace_name = fr->namespace_name;
         if ((!namespace_name || !namespace_name[0]) && files[fi].rel_path) {
-            namespace_name = pxc_infer_jvm_namespace(arena, files[fi].rel_path, files[fi].language);
+            namespace_name = pxc_infer_java_namespace(arena, files[fi].rel_path, files[fi].language);
         }
         /* One import map per FILE (not per def, and not per base name): the
          * cross-file base-class resolution below needs the same local-name →

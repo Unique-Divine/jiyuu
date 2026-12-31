@@ -229,8 +229,8 @@ impl NameContext {
     /// Whether this file and a top-level declaration are both in the default
     /// package. A file without a `package` line has its module as the package,
     /// or none. Such declarations keep their graph name, which starts with the
-    /// project, or have a package that was guessed from their folder.
-    unsafe fn shares_default_package(&self, qn: &CStr, name: &CStr) -> bool {
+    /// project.
+    unsafe fn shares_default_package(&self, qn: &CStr) -> bool {
         // SAFETY: The context lends NUL-terminated names or null.
         let [package, module, project] =
             [self.package, self.module, self.project].map(|text| {
@@ -240,33 +240,19 @@ impl NameContext {
                     unsafe { CStr::from_ptr(text) }.to_bytes()
                 }
             });
-        if !package.is_empty() && package != module {
-            return false;
-        }
-        let Some(owner) = parent(qn.to_bytes(), name.to_bytes()) else {
-            return false;
-        };
-        let folder = module
-            .iter()
-            .rposition(|&byte| byte == b'.')
-            .map_or(b"".as_slice(), |dot| &module[..dot]);
-        let within = |text: &[u8], prefix: &[u8]| {
-            !prefix.is_empty()
-                && text
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with(b"."))
-        };
-        within(owner, project)
-            || folder
-                .strip_suffix(owner)
-                .is_some_and(|rest| rest.ends_with(b"."))
+        (package.is_empty() || package == module)
+            && !project.is_empty()
+            && qn
+                .to_bytes()
+                .strip_prefix(project)
+                .is_some_and(|rest| rest.starts_with(b"."))
     }
 
     /// Like `shares_default_package`, but not for a class inside another one.
     unsafe fn is_default_class(&self, qn: &CStr, name: &CStr) -> bool {
         // SAFETY: The registry is live and the owner name stays in the arena.
         unsafe {
-            self.shares_default_package(qn, name)
+            self.shares_default_package(qn)
                 && parent(qn.to_bytes(), name.to_bytes()).is_some_and(|owner| {
                     let owner = cbm_arena_strndup(
                         self.arena,
@@ -384,7 +370,7 @@ unsafe extern "C" fn cbm_kotlin_resolve_function_name(
         if !imported.is_null() {
             // The file's own package comes before the library.
             let own = scope.sole_function(name, |row, qn| {
-                !row.extension && scope.shares_default_package(qn, name)
+                !row.extension && scope.shares_default_package(qn)
             });
             return if own.is_null() { imported } else { own };
         }

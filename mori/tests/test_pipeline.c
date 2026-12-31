@@ -31229,10 +31229,12 @@ TEST(pipeline_go_grouped_types) {
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
  * other.check, and println(1) is no call of the extension Any?.println. The
- * padding files make the second run a parallel one. */
+ * folder of Prices.kt does not name its package. The padding files make the
+ * second run a parallel one. */
 TEST(pipeline_kotlin_default_package) {
     enum { FILES = 4, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"Prices.kt", "Main.kt", "other/Other.kt",
+    const char *files[FILES + PADDING] = {"src/main/kotlin/shop/Prices.kt", "Main.kt",
+                                          "other/Other.kt",
                                           "Imported.kt"};
     const char *contents[FILES + PADDING] = {
         "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
