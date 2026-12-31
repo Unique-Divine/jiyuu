@@ -14771,6 +14771,101 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
 }
 #endif /* _WIN32 */
 
+/* Both routing decisions record their callbacks here. `yes` holds one answer
+ * per bit, in the order of the callbacks. */
+typedef struct {
+    char calls[160];
+    unsigned yes;
+    int format;
+} route_trace_t;
+struct cbm_live_generation {
+    route_trace_t trace;
+};
+struct cbm_staged_generation {
+    route_trace_t trace;
+};
+
+static bool route_answer(route_trace_t *trace, const char *call, unsigned bit) {
+    size_t used = strlen(trace->calls);
+    snprintf(trace->calls + used, sizeof(trace->calls) - used, "%s;", call);
+    return (trace->yes >> bit) & 1;
+}
+
+#define ROUTE_CHECK(type, name, bit)                  \
+    static bool route_##name(type *run) {             \
+        return route_answer(&run->trace, #name, bit); \
+    }
+ROUTE_CHECK(cbm_live_generation_t, live_exists, 0)
+ROUTE_CHECK(cbm_live_generation_t, live_open, 1)
+ROUTE_CHECK(cbm_live_generation_t, live_intact, 2)
+ROUTE_CHECK(cbm_live_generation_t, live_exact, 3)
+ROUTE_CHECK(cbm_staged_generation_t, staged_copy, 0)
+ROUTE_CHECK(cbm_staged_generation_t, staged_exists, 1)
+ROUTE_CHECK(cbm_staged_generation_t, staged_intact, 2)
+
+static int route_live_format(cbm_live_generation_t *run) {
+    (void)route_answer(&run->trace, "format", 0);
+    return run->trace.format;
+}
+
+static void route_live_close(cbm_live_generation_t *run) {
+    (void)route_answer(&run->trace, "close", 0);
+}
+
+static void route_staged_full(cbm_staged_generation_t *run, const char *reason, bool warn) {
+    (void)route_answer(&run->trace, reason, 0);
+    (void)route_answer(&run->trace, warn ? "warn" : "info", 0);
+}
+
+TEST(pipeline_live_generation_check_matches_c) {
+    static const cbm_live_generation_ops_t ops = {
+        .current_format = CBM_INDEX_FORMAT_VERSION,
+        .exists = route_live_exists,
+        .open = route_live_open,
+        .intact = route_live_intact,
+        .format = route_live_format,
+        .exact = route_live_exact,
+        .close = route_live_close,
+    };
+    int reused = 0;
+    for (unsigned yes = 0; yes < 16; yes++) {
+        for (int older = 0; older < 2; older++) {
+            cbm_live_generation_t rust = {
+                .trace = {.yes = yes, .format = CBM_INDEX_FORMAT_VERSION - older}};
+            cbm_live_generation_t c = rust;
+            bool current = cbm_rust_live_generation_current(&rust, &ops);
+            ASSERT_EQ(current, cbm_pipeline_test_live_generation_current_c(&c, &ops));
+            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
+            reused += current;
+        }
+    }
+    /* Only a generation that passes every check is reused. */
+    ASSERT_EQ(reused, 1);
+    PASS();
+}
+
+TEST(pipeline_staged_generation_open_matches_c) {
+    static const cbm_staged_open_ops_t ops = {
+        .copy = route_staged_copy,
+        .exists = route_staged_exists,
+        .intact = route_staged_intact,
+        .full = route_staged_full,
+    };
+    int usable = 0;
+    for (unsigned yes = 0; yes < 8; yes++) {
+        for (int final_existed = 0; final_existed < 2; final_existed++) {
+            cbm_staged_generation_t rust = {.trace = {.yes = yes}};
+            cbm_staged_generation_t c = rust;
+            bool opened = cbm_rust_staged_generation_open(&rust, &ops, final_existed);
+            ASSERT_EQ(opened, cbm_pipeline_test_staged_generation_open_c(&c, &ops, final_existed));
+            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
+            usable += opened;
+        }
+    }
+    ASSERT_EQ(usable, 2);
+    PASS();
+}
+
 /* Records each callback, so that two implementations can be compared. */
 struct cbm_stage_write {
     char calls[256];
@@ -31930,6 +32025,170 @@ TEST(pipeline_go_grouped_types) {
     PASS();
 }
 
+/* A Kotlin file without a package line sees the other files without one before
+ * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
+ * other.check, and println(1) is no call of the extension Any?.println. The
+ * folder of Prices.kt does not name its package. The padding files make the
+ * second run a parallel one. */
+TEST(pipeline_kotlin_default_package) {
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"src/main/kotlin/shop/Prices.kt", "Main.kt",
+                                          "other/Other.kt",
+                                          "Imported.kt", "text/Text.kt",
+                                          "text/Use.kt", "Starred.kt",
+                                          "Inner.kt", "build.gradle.kts",
+                                          "gate/Gate.kt", "Passed.kt"};
+    const char *contents[FILES + PADDING] = {
+        "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
+        "fun beside(a: Int, b: Int): Int = maxOf(a, b)\n"
+        "class Pair(val left: Int)\n"
+        "class Result(val left: Int) { fun getOrNull(): Int = left }\n"
+        "fun Any?.println() {}\n"
+        "fun error(first: Int, second: Int, vararg rest: Int) {}\n",
+        "fun best(a: Int, b: Int): Int = maxOf(a, b)\n"
+        "fun both() { Pair(1) }\n"
+        "fun checked() { check(true) }\n"
+        "fun shown() { println(1) }\n"
+        "fun opened(r: Result): Int = r.getOrNull()\n"
+        "fun failed() { error(1) }\n"
+        "fun reported() { error(1, 2, 3, 4) }\n"
+        "fun tripled() { Triple(1, 2, 3) }\n"
+        "fun listed() { listOf(1) }\n"
+        "fun mapped() { mapOf(1 to 2) }\n"
+        "fun demanded() { requireNotNull(1) }\n",
+        "package other\nfun check(ok: Boolean) {}\n",
+        "import kotlin.comparisons.maxOf\n"
+        "fun imported(a: Int, b: Int): Int = maxOf(a, b)\n",
+        "package text\n"
+        "fun String.trim(): String = this\n"
+        "fun List<Int>.first(): Int = 1\n"
+        "fun String.lines(limit: Int): String = this\n"
+        "fun String.drop(count: Int, from: Int = 0): String = this\n"
+        "private fun String.reversed(): String = this\n"
+        "private fun require(ok: Boolean) {}\n",
+        "package text\n"
+        "fun tidy(s: String): String = s.trim()\n"
+        "fun lead(s: String): Char = s.first()\n"
+        "fun split(s: String) { s.lines() }\n"
+        "fun turned(s: String) { s.reversed() }\n"
+        "fun needed() { require(true) }\n"
+        "fun dropped(s: String) { s.drop(1) }\n",
+        "import text.*\n"
+        "fun starred(s: String): String = s.trim()\n",
+        "class Box { class Triple(val a: Int, val b: Int, val c: Int) }\n"
+        "object Lists {\n"
+        "    fun listOf(a: Int) {}\n"
+        "}\n"
+        "object Needs { fun requireNotNull(a: Int) {} }\n",
+        "fun mapOf(a: Any) {}\n",
+        "package gate\n"
+        "object Gate {\n"
+        "    fun check(ok: Boolean) {}\n"
+        "}\n",
+        "import gate.Gate.check\nfun passed() { check(true) }\n"
+        "fun crowded() { check(true, 2, 3) }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        /* Only the types of the arguments tell this maxOf from the library's. */
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "best", "maxOf",
+                                                 "\"confidence\":0.75"));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "beside", "maxOf",
+                                                 "\"confidence\":0.95"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "both", "Pair"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "opened", "getOrNull"));
+        /* The package's own String.trim comes before the library's. Its
+         * List.first takes no String, its String.lines needs an argument, and
+         * other files do not see its private functions. */
+        ASSERT_TRUE(cross_file_call_exists(s, project, "tidy", "trim"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "starred", "trim"));
+        ASSERT_TRUE(cross_file_call_exists(s, project, "dropped", "drop"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "lead", "first"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "split", "lines"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "turned", "reversed"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "needed", "require"));
+        /* The arguments decide between the project's error and the library's. */
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "reported", "error",
+                                                 "\"confidence\":0.95"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "failed", "error"));
+        /* A nested class, a member of an object and a function of a script need
+         * more than their bare name in another file. */
+        ASSERT_FALSE(cross_file_call_exists(s, project, "tripled", "Triple"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "listed", "listOf"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "demanded", "requireNotNull"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "mapped", "mapOf"));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "passed", "check",
+                                                 "\"strategy\":\"lsp_kt_top_level\""));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "passed", "check",
+                                                 "\"confidence\":0.75"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "crowded", "check"));
+        /* An explicit import comes before the default package. */
+        ASSERT_FALSE(cross_file_call_exists(s, project, "imported", "maxOf"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "checked", "check"));
+        ASSERT_FALSE(cross_file_call_exists(s, project, "shown", "println"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* An index from before the Kotlin fields existed is read again in full. */
+TEST(pipeline_kotlin_old_surface_rebuilds) {
+    const char *files[] = {"Prices.kt", "Main.kt"};
+    const char *contents[] = {"private fun check(ok: Boolean) {}\n"
+                              "fun total(a: Int, b: Int = 0): Int = a\n",
+                              "fun use() {}\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw,
+                           "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
+                           "'\"v\":5', '\"v\":4'), '\"pv\":true,', '') "
+                           "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(raw), 1);
+    sqlite3_close(raw);
+    write_temp_file(g_lang_tmpdir, "Main.kt", "fun use() { check(true); total(1) }\n");
+
+    p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "full");
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_TRUE(cross_file_call_exists(s, project, "use", "total"));
+    ASSERT_FALSE(cross_file_call_exists(s, project, "use", "check"));
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
 TEST(pipeline_kotlin_project) {
     /* Port of TestPipelineKotlinProject */
     const char *files[] = {"Main.kt", "Service.kt"};
@@ -42326,6 +42585,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_type_classification);
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
+    RUN_TEST(pipeline_kotlin_default_package);
+    RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
     RUN_TEST(pipeline_bom_stripping);
@@ -42738,6 +42999,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_live_generation_check_matches_c);
+    RUN_TEST(pipeline_staged_generation_open_matches_c);
     RUN_TEST(pipeline_stage_fts_steps_match_c);
     RUN_TEST(pipeline_stage_doc_link_rows_match_c);
     RUN_TEST(pipeline_stage_publish_outcomes_match_c);
