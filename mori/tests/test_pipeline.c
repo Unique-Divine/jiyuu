@@ -31451,6 +31451,7 @@ TEST(pipeline_kotlin_default_package) {
                                           "gate/Gate.kt", "Passed.kt"};
     const char *contents[FILES + PADDING] = {
         "fun <T : Comparable<T>> maxOf(a: T, b: T): T = if (a > b) a else b\n"
+        "fun beside(a: Int, b: Int): Int = maxOf(a, b)\n"
         "class Pair(val left: Int)\n"
         "class Result(val left: Int) { fun getOrNull(): Int = left }\n"
         "fun Any?.println() {}\n"
@@ -31514,6 +31515,8 @@ TEST(pipeline_kotlin_default_package) {
         /* Only the types of the arguments tell this maxOf from the library's. */
         ASSERT_TRUE(cross_file_call_has_strategy(s, project, "best", "maxOf",
                                                  "\"confidence\":0.75"));
+        ASSERT_TRUE(cross_file_call_has_strategy(s, project, "beside", "maxOf",
+                                                 "\"confidence\":0.95"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "both", "Pair"));
         ASSERT_TRUE(cross_file_call_exists(s, project, "opened", "getOrNull"));
         /* The package's own String.trim comes before the library's. Its

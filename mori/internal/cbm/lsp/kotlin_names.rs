@@ -515,7 +515,8 @@ fn library_takes(name: &CStr, arguments: Option<c_int>) -> bool {
 
 /// How sure it is that a bare name means this function. If the library has a
 /// function that takes as many arguments, only their types can decide, and
-/// nothing compares those. An import of the name settles it.
+/// nothing compares those. An import of the name settles it. So does the pass
+/// over one file, which knows only functions that the file itself declares.
 ///
 /// # Safety
 ///
@@ -530,7 +531,8 @@ pub(crate) unsafe fn function_confidence(
     unsafe {
         let scope = cbm_kotlin_name_context(ctx);
         let library = scope.library_name(name, Kind::Function);
-        if library.is_null()
+        if scope.cross_type_short.is_null()
+            || library.is_null()
             || CStr::from_ptr(library) == CStr::from_ptr(function)
             || !library_takes(name, arguments)
             || scope.imported_name(ctx, name, Kind::Function).is_some()
