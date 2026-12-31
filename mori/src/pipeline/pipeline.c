@@ -3830,11 +3830,14 @@ static void discard_generation_frozen(const char *path, cbm_pipeline_t *frozen) 
     frozen_cleanup_note(frozen, cbm_rust_stage_discard(path));
 }
 
-typedef struct {
-    bool quarantined;
-    char backup_path[CBM_SZ_4K];
-} cbm_replacement_prepare_t;
+int cbm_replacement_remove_sidecars(const char *path, int *error) {
+    int rc = cbm_remove_db_sidecars(path);
+    *error = errno;
+    return rc;
+}
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* C comparator for src/pipeline/replace_generation.rs. */
 static int replacement_sidecar_path(char *out, size_t out_size, const char *base,
                                     const char *suffix) {
     int n = snprintf(out, out_size, "%s%s", base, suffix);
@@ -3981,6 +3984,17 @@ static int prepare_existing_generation_for_replace(const char *db_path,
     }
     return 0;
 }
+
+bool cbm_pipeline_test_replacement_prepare_c(const char *path, cbm_replacement_prepare_t *prepared,
+                                             bool quarantine_invalid) {
+    return prepare_existing_generation_for_replace(path, prepared, quarantine_invalid) == 0;
+}
+
+bool cbm_pipeline_test_replacement_rollback_c(const char *path,
+                                              cbm_replacement_prepare_t *prepared) {
+    return rollback_quarantined_generation(path, prepared) == 0;
+}
+#endif
 
 typedef struct {
     const cbm_pipeline_generation_t *generation;
@@ -4403,7 +4417,7 @@ bool cbm_stage_install_clean_destination_sidecars(cbm_stage_finalize_t *run) {
 
 bool cbm_stage_install_prepare_destination(cbm_stage_finalize_t *run) {
     stage_install_begin_prepare(run);
-    if (prepare_existing_generation_for_replace(run->destination, &run->prepared, false) != 0) {
+    if (!cbm_rust_replacement_prepare(run->destination, &run->prepared, false)) {
         return false;
     }
     stage_install_prepared(run);
@@ -4411,7 +4425,7 @@ bool cbm_stage_install_prepare_destination(cbm_stage_finalize_t *run) {
 }
 
 bool cbm_stage_install_rollback(cbm_stage_finalize_t *run) {
-    return rollback_quarantined_generation(run->destination, &run->prepared) == 0;
+    return cbm_rust_replacement_rollback(run->destination, &run->prepared);
 }
 
 bool cbm_stage_install_rename(cbm_stage_finalize_t *run) {
@@ -6109,8 +6123,9 @@ static void publish_destination_preserve_sidecars(cbm_source_commit_t *commit) {
 
 static int publish_destination_prepare_uncopied(cbm_source_commit_t *commit) {
     /* Quarantine unreadable databases so replacement preserves their only copy. */
-    return prepare_existing_generation_for_replace(commit->publish->final_path, &commit->prepared,
-                                                   true);
+    return cbm_rust_replacement_prepare(commit->publish->final_path, &commit->prepared, true)
+               ? 0
+               : CBM_PIPELINE_PERSIST_FAILED;
 }
 
 static bool publish_destination_prepare_store(cbm_source_commit_t *commit) {
@@ -6147,7 +6162,9 @@ static void source_commit_report_failure(cbm_source_commit_t *commit) {
 }
 
 static int source_commit_rollback(cbm_source_commit_t *commit) {
-    return rollback_quarantined_generation(commit->publish->final_path, &commit->prepared);
+    return cbm_rust_replacement_rollback(commit->publish->final_path, &commit->prepared)
+               ? 0
+               : CBM_PIPELINE_PERSIST_FAILED;
 }
 
 static int source_commit_release(cbm_source_commit_t *commit) {

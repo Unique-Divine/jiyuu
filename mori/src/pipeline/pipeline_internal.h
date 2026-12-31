@@ -2263,7 +2263,17 @@ int cbm_rust_stage_release(const char *stage_path);
 int cbm_rust_stage_remove_files(const char *stage_path);
 int cbm_rust_stage_discard(const char *stage_path);
 void cbm_rust_stage_sweep(const char *final_path);
+/* src/pipeline/replace_generation.rs. Prepare fills *prepared, which records
+ * where an unreadable live database went. Rollback puts that database back. */
+typedef struct {
+    bool quarantined;
+    char backup_path[4096];
+} cbm_replacement_prepare_t;
+bool cbm_rust_replacement_prepare(const char *path, cbm_replacement_prepare_t *prepared,
+                                  bool quarantine_invalid);
+bool cbm_rust_replacement_rollback(const char *path, cbm_replacement_prepare_t *prepared);
 /* Native file operations that report errno or stdio status to Rust. */
+int cbm_replacement_remove_sidecars(const char *path, int *error);
 int cbm_stage_lock_probe(const char *sidecar, int *error);
 int cbm_stage_create_file(const char *path);
 
@@ -2776,6 +2786,10 @@ bool cbm_pipeline_test_stage_write_doc_links_c(cbm_stage_write_t *run,
                                                cbm_stage_doc_links_replace_fn replace);
 int cbm_pipeline_test_stage_publish_c(cbm_stage_write_t *run, const cbm_stage_publish_ops_t *ops,
                                       bool ok);
+bool cbm_pipeline_test_replacement_prepare_c(const char *path, cbm_replacement_prepare_t *prepared,
+                                             bool quarantine_invalid);
+bool cbm_pipeline_test_replacement_rollback_c(const char *path,
+                                              cbm_replacement_prepare_t *prepared);
 /* The C stage file code that src/pipeline/stage_files.rs replaces. Each side
  * keeps its own table of held locks. */
 size_t cbm_pipeline_test_stage_root_length_c(const char *path);
