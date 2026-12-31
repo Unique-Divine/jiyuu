@@ -12920,7 +12920,7 @@ static bool find_sole_stage_path(const char *dir, const char *db_basename, char 
     cbm_dirent_t *entry;
     while ((entry = cbm_readdir(d)) != NULL) {
         size_t name_len = strlen(entry->name);
-        enum { STAGE_SUFFIX_RANDOM_CHARS = 6 }; /* mirrors CBM_STAGE_SUFFIX_RANDOM_CHARS */
+        enum { STAGE_SUFFIX_RANDOM_CHARS = 6 }; /* mirrors RANDOM_LEN in stage_files.rs */
         if (strncmp(entry->name, prefix, prefix_len) == 0 &&
             name_len == prefix_len + STAGE_SUFFIX_RANDOM_CHARS) {
             snprintf(out, out_sz, "%s/%s", dir, entry->name);

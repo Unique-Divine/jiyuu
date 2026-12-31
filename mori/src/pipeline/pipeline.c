@@ -47,7 +47,6 @@ enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3 };
 #include "foundation/mem_core.h"
 #include "result_spill.h"
 #include "cbm.h"
-#include "foundation/secure_random.h"
 /* C11 guarantees stdbool.h; keep yyjson's Boolean types aligned with ours. */
 #ifndef YYJSON_HAS_STDBOOL_H
 #define YYJSON_HAS_STDBOOL_H 1
@@ -55,6 +54,7 @@ enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3 };
 #include "yyjson/yyjson.h"
 #include "foundation/json_writer.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
