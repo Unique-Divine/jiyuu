@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+from functools import partial
 import inspect
 import io
 import json
@@ -24,6 +25,7 @@ from telegram_mcp.connection import (
     WrongAccount,
 )
 from telegram_mcp.fill import Action, PoolTransport
+from telegram_mcp.session_store import LoginRequired, Profile, State, StoreError
 from telegram_mcp.tools import accounts, events, groups, profile
 
 READ = functions.help.GetNearestDcRequest
@@ -318,7 +320,7 @@ async def test_a_download_continues_on_the_new_connection(telegram):
 async def test_revoked_login_fails_at_once_and_stops_connecting(telegram):
     telegram.errors["GetStateRequest"] = (401, "AUTH_KEY_UNREGISTERED")
     async with connected(telegram) as client:
-        with pytest.raises(LoginRevoked, match="Log in again"):
+        with pytest.raises(LoginRevoked, match="revoked or has expired.*login --profile main$"):
             await client(READ())
         connections = telegram.connections
         started = time.monotonic()
@@ -426,13 +428,11 @@ async def test_message_handlers_wait_for_the_connection_like_tool_calls(telegram
         async def without_leaving(event):
             seen["plain handler"] = client.owner.acts_for_current_task()
 
-        def activity():
+        def record(*_):
             seen["incoming handler"] = client.owner.acts_for_current_task()
-            return asyncio.Event()
 
-        monkeypatch.setattr(events, "_get_activity_event", activity)
-        monkeypatch.setattr(events, "_pending_msgs", {})
-        for handler in (without_leaving, events._on_new_incoming):
+        monkeypatch.setattr(events, "record", record)
+        for handler in (without_leaving, partial(events._on_new_incoming, "main")):
             client.add_event_handler(handler, telethon_events.NewMessage(incoming=True))
         telegram.missed = ["hello"]
         telegram.drop()
@@ -454,12 +454,10 @@ async def test_tools_report_connection_failures(telegram, monkeypatch):
         assert result["error"]["type"] == "offline"
         assert result["error"]["sent"] == "no"
 
-        assert "main: (Telegram is offline" in await accounts.list_accounts()
-        waited = json.loads(await events.wait_for_new_message(timeout=0.01))
-        assert waited["reason"] == "offline"
-        assert waited["offline_accounts"] == ["main"]
+        assert "main (current): (Telegram is offline" in await accounts.list_accounts()
+        assert json.loads(events._no_event("main")) == {"event": False, "reason": "offline"}
 
-        info = server_info.account_info("main", client, {})["connection"]
+        info = server_info.account_info("main", client)["connection"]
         assert info["state"] == "offline"
         assert info["lastAnswer"] and info["lastError"]
 
@@ -482,22 +480,55 @@ async def test_shutdown_is_quick_and_answers_running_calls(telegram):
 
 
 @pytest.mark.asyncio
-async def test_stdio_startup_fails_clearly_when_telegram_cannot_be_used(telegram, monkeypatch):
-    monkeypatch.setattr(runner, "STARTUP_WAIT_SECONDS", 0.5)
-    client = telegram.client()
-    telegram.errors["GetStateRequest"] = (401, "AUTH_KEY_UNREGISTERED")
-    runner._start_owner("main", client)
-    with pytest.raises(RuntimeError, match="Interactive phone login is disabled"):
-        await runner._require_connection("main", client)
-    await client.owner.stop()
+async def test_startup_needs_a_usable_login_but_not_a_connection(telegram, monkeypatch):
+    async def start(*user_ids):
+        owners = [
+            runner._start_owner("main", telegram.client(), Profile(1, "a" * 32, "", user_id))
+            for user_id in user_ids
+        ]
+        try:
+            await runner._require_a_usable_login(owners)
+        finally:
+            states = [owner.state for owner in owners]
+            await asyncio.gather(*(owner.stop() for owner in owners))
+        return states
 
-    telegram.errors.clear()
+    assert await start(USER_ID) == ["ready"]
+    # One bad login doesn't take the others down.
+    assert await start(USER_ID + 1, USER_ID) == ["revoked", "ready"]
+    with pytest.raises(StoreError, match="does not match the approved human profile"):
+        await start(USER_ID + 1)
+    telegram.errors["GetStateRequest"] = (401, "AUTH_KEY_UNREGISTERED")
+    with pytest.raises(LoginRequired, match="login --profile main$"):
+        await start(USER_ID, USER_ID)
+
     await telegram.stop()
-    client = telegram.client()
-    runner._start_owner("main", client)
-    with pytest.raises(TelegramOffline):
-        await runner._require_connection("main", client)
-    await client.owner.stop()
+    monkeypatch.setattr(runner, "STARTUP_WAIT_SECONDS", 0.3)
+    assert (await start(USER_ID))[0] in ("connecting", "offline")
+
+
+@pytest.mark.asyncio
+async def test_a_login_rejected_while_reading_the_profile_is_not_a_wrong_account(telegram):
+    telegram.errors["GetUsersRequest"] = (401, "SESSION_REVOKED")
+    owner = runner._start_owner("main", telegram.client(), Profile(1, "a" * 32, "", USER_ID))
+    try:
+        await until(lambda: owner.state == "offline")
+        assert owner.refusal is None
+        telegram.errors["GetStateRequest"] = (401, "SESSION_REVOKED")
+        await until(lambda: owner.state == "revoked")
+        assert isinstance(owner.refusal, LoginRequired)
+    finally:
+        await owner.stop()
+
+
+@pytest.mark.asyncio
+async def test_wait_tools_name_the_login_command_after_a_revocation(telegram, monkeypatch):
+    telegram.errors["GetStateRequest"] = (401, "SESSION_REVOKED")
+    async with connected(telegram) as client:
+        await until(lambda: client.owner.state == "revoked")
+        monkeypatch.setitem(runtime.clients, "main", client)
+        with pytest.raises(LoginRevoked, match="login --profile main$"):
+            events._no_event("main")
 
 
 @pytest.mark.parametrize(
@@ -554,12 +585,12 @@ def test_telethon_still_has_the_private_attributes_that_connection_uses():
 
 
 @pytest.mark.asyncio
-async def test_a_fill_that_cannot_reach_telegram_is_retried(telegram, monkeypatch, tmp_path):
-    from test_broker_fill import create_request, fixture_state
+async def test_a_fill_that_cannot_reach_telegram_is_retried(telegram, monkeypatch):
+    from test_broker_fill import create_request
 
     async with connected(telegram) as client:
         await client(READ())
-        transport = PoolTransport(client, fixture_state(monkeypatch, tmp_path), str(USER_ID), b"")
+        transport = PoolTransport(client, State.discover(), str(USER_ID), b"")
         await transport.snapshot()
         identity = transport.identity
 
@@ -579,14 +610,12 @@ async def test_a_fill_that_cannot_reach_telegram_is_retried(telegram, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_a_fill_whose_connection_drops_after_sending_stays_uncertain(
-    telegram, monkeypatch, tmp_path
-):
-    from test_broker_fill import create_request, fixture_state
+async def test_a_fill_whose_connection_drops_after_sending_stays_uncertain(telegram):
+    from test_broker_fill import create_request
 
     async with connected(telegram) as client:
         await client(READ())
-        transport = PoolTransport(client, fixture_state(monkeypatch, tmp_path), str(USER_ID), b"")
+        transport = PoolTransport(client, State.discover(), str(USER_ID), b"")
         await transport.snapshot()
         telegram.silent = {"CreateChannelRequest"}
         action = Action.parse(create_request() | {"accountId": str(USER_ID)})
@@ -651,7 +680,7 @@ async def test_an_owner_that_ends_by_mistake_says_so_at_once(telegram, monkeypat
         monkeypatch.setattr(client.owner, "_pause", broken)
         await telegram.stop()
         await until(client.owner._task.done)
-        with pytest.raises(TelegramOffline, match="RuntimeError: bug.*Restart"):
+        with pytest.raises(TelegramOffline, match="RuntimeError: bug.* restart$"):
             await asyncio.wait_for(client(READ()), 0.2)
 
 

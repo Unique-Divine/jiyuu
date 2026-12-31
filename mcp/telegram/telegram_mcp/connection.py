@@ -25,6 +25,7 @@ from telethon.errors import AuthKeyNotFound, InvalidBufferError
 from telethon.network import MTProtoSender
 
 from telegram_mcp.call_history import record_failure
+from telegram_mcp.session_store import StoreError, login_required, shell_command
 
 if TYPE_CHECKING:
     from telegram_mcp.request_policy import PolicyTelegramClient
@@ -54,7 +55,6 @@ MAX_KEY_NOT_FOUND = 3
 
 # Errors that mean Telegram no longer accepts the login.
 LOGIN_ERRORS = (errors.UnauthorizedError, errors.AuthKeyDuplicatedError)
-LOGIN_HELP = "Log in again as the README's Authenticate section describes, then restart it."
 
 
 class TelegramConnectionError(Exception):
@@ -94,7 +94,7 @@ class OutcomeUnknown(TelegramConnectionError):
     sent = "unknown"
 
 
-class WrongAccount(Exception):
+class WrongAccount(StoreError):
     """The saved login belongs to a different account than the profile says."""
 
 
@@ -204,6 +204,8 @@ class ConnectionOwner:
         self.state: ConnectionState = "connecting"
         self.since = time.time()
         self.last_error: Optional[str] = None
+        # Why the login can't be used, once retrying can't help.
+        self.refusal: Optional[StoreError] = None
         self.connections = 0
         self._client = client
         self._verify = verify
@@ -234,7 +236,7 @@ class ConnectionOwner:
         self._waiting += hurry
         try:
             while True:
-                self._raise_if_final()
+                self.raise_if_final()
                 if self._link is not None and self._link.is_proven():
                     return self._link
                 if hurry:
@@ -353,10 +355,15 @@ class ConnectionOwner:
             except Exception as error:
                 self.last_error = _describe(error)
                 if self._is_final(error):
+                    wrong = isinstance(error, WrongAccount)
+                    self.refusal = error if wrong else login_required(self.label)
                     self._set_state("revoked")
                     return
                 if isinstance(error, InvalidBufferError) and error.code == 429:
                     floor = MAX_RETRY_SECONDS
+                elif isinstance(error, errors.FloodWaitError):
+                    # Asking again sooner can make Telegram extend the wait.
+                    floor = error.seconds
             if self.connections > connections and self._stable:
                 delay = RETRY_SECONDS
             self._set_state("offline")
@@ -542,17 +549,14 @@ class ConnectionOwner:
             "so check before trying again."
         )
 
-    def _raise_if_final(self) -> None:
+    def raise_if_final(self) -> None:
         if self.state == "revoked":
-            raise LoginRevoked(
-                f"Telegram account '{self.label}' can't be used ({self.last_error}). "
-                f"Nothing was sent. {LOGIN_HELP}"
-            )
+            raise LoginRevoked(f"Nothing was sent. {self.refusal}")
         if self.state == "stopped" or self._task is None:
             reason = f" ({self.last_error})" if self.last_error else ""
             raise TelegramOffline(
                 f"The Telegram connection is stopped{reason}. Nothing was sent. "
-                "Restart the Telegram MCP server."
+                f"Ask the user to run this in a terminal: {shell_command('restart')}"
             )
 
     def _set_state(self, state: ConnectionState) -> None:
