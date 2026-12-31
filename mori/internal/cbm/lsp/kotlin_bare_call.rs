@@ -11,8 +11,9 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
 use crate::kotlin_names::{
-    Around, called_function, callee, cannot_take, function_confidence,
-    imports_other, is_class, is_function_like_class, needs_no_other_receiver,
+    Around, call_return, called_function, callee, cannot_take,
+    function_confidence, imports_other, is_class, is_function_like_class,
+    needs_no_other_receiver,
 };
 use crate::kotlin_trailing_lambda::{
     UNDECIDED, argument_count, around_library_builders,
@@ -146,7 +147,7 @@ unsafe fn dispatch_receiver(
             ptr::null(),
             0.70,
         );
-        let result = cbm_kotlin_bare_signature_return(row);
+        let result = call_return(ctx, row, site);
         Some(if result.is_null() {
             cbm_type_unknown()
         } else {

@@ -1,12 +1,16 @@
 //! Resolve Kotlin class and function names against imports and registry rows.
 
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
-use crate::kotlin_bare_call::cbm_kotlin_emit_bare_call;
+use crate::go_eval::native::Type;
+use crate::kotlin_bare_call::{
+    cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
+};
 use crate::kotlin_constructors::KnownArguments;
-use crate::kotlin_expression_nodes::kotlin_lookup_method;
+use crate::kotlin_expression_nodes::{kotlin_lookup_method, kt_type_qn_of};
 use crate::kotlin_member_lookup::{ancestors, overload_for};
+use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_count, cbm_ht_get};
 use crate::native_tree::{BorrowedNode, RawNode};
@@ -14,6 +18,9 @@ use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_strdup, cbm_arena_strndup,
     cbm_registry_lookup_func, cbm_registry_lookup_method,
     cbm_registry_lookup_method_by_args, cbm_registry_lookup_type,
+};
+use crate::registry_overloads::{
+    cbm_registry_fallback, cbm_registry_visit_overloads,
 };
 
 const UNKNOWN: c_int = 0;
@@ -1177,6 +1184,97 @@ pub(crate) unsafe fn member_for(
             reject(ctx, site, found);
         }
         own
+    }
+}
+
+struct Overloads {
+    arguments: c_int,
+    rows: Vec<*const RegisteredFunc>,
+}
+
+unsafe extern "C" fn collect_overload(
+    ctx: *mut c_void,
+    _index: c_int,
+    row: *const RegisteredFunc,
+    _signature: Type,
+    _min_params: c_int,
+) -> bool {
+    // SAFETY: The synchronous visitor lends the list and a live row.
+    unsafe {
+        let overloads = &mut *ctx.cast::<Overloads>();
+        if cbm_kotlin_function_takes(row, overloads.arguments) {
+            overloads.rows.push(row);
+        }
+    }
+    false
+}
+
+/// The type of a call of `method`, or null if it is not known. Overloads that take as
+/// many arguments can return other types. Then the types of the arguments decide.
+///
+/// # Safety
+///
+/// The context and the call are live, and the registry owns the method.
+pub(crate) unsafe fn call_return(
+    ctx: *mut KotlinContext,
+    method: *const RegisteredFunc,
+    site: &RawNode,
+) -> Type {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let declared = cbm_kotlin_bare_signature_return(method);
+        let function = cbm_kotlin_function_name(method);
+        let call = BorrowedNode::from_root(site);
+        let (false, Some(arguments)) =
+            (function.receiver.is_null(), argument_count(call))
+        else {
+            return declared;
+        };
+        let mut overloads = Overloads {
+            arguments,
+            rows: Vec::new(),
+        };
+        let mut layer = cbm_kotlin_name_context(ctx).registry;
+        while !layer.is_null() {
+            cbm_registry_visit_overloads(
+                layer,
+                function.receiver,
+                function.short,
+                collect_overload,
+                (&raw mut overloads).cast(),
+            );
+            layer = cbm_registry_fallback(layer);
+        }
+        // The same class can have a full and a short name here.
+        let class = |row: *const RegisteredFunc| {
+            let returns = cbm_kotlin_bare_signature_return(row);
+            let name = if returns.is_null() {
+                ptr::null()
+            } else {
+                kt_type_qn_of(returns)
+            };
+            (!name.is_null()).then(|| {
+                let name = CStr::from_ptr(name).to_bytes();
+                name.rsplit(|&byte| byte == b'.').next().unwrap_or(name)
+            })
+        };
+        // A function with an expression body can have no written type.
+        let agree = |rows: &[*const RegisteredFunc]| {
+            let mut known = rows.iter().filter_map(|&row| class(row));
+            let first = known.next();
+            known.all(|other| Some(other) == first)
+        };
+        if agree(&overloads.rows) {
+            return declared;
+        }
+        let types = KnownArguments::new(ctx, call);
+        overloads.rows.retain(|&row| types.fit(row));
+        match overloads.rows[..] {
+            [first, ..] if agree(&overloads.rows) => {
+                cbm_kotlin_bare_signature_return(first)
+            }
+            _ => ptr::null(),
+        }
     }
 }
 

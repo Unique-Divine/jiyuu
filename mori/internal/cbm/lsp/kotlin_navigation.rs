@@ -19,7 +19,8 @@ use crate::kotlin_member_lookup::{
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
 use crate::kotlin_names::{
-    callee, cbm_kotlin_function_name, is_class, member_for, own_extension,
+    call_return, callee, cbm_kotlin_function_name, is_class, member_for,
+    own_extension,
 };
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{
@@ -228,7 +229,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                     }
                 }
                 emit(ctx, site, target, strategy, 0.90);
-                let declared = cbm_kotlin_bare_signature_return(method);
+                let declared = call_return(ctx, method, site);
                 if !declared.is_null() {
                     return declared;
                 }

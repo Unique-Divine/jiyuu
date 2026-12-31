@@ -34364,9 +34364,9 @@ TEST(pipeline_kotlin_constructor_calls) {
 /* If no method takes the arguments of a call, the lookup by name must not bring one back.
  * The padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_rejected_target_stays_out) {
-    enum { FILES = 4, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"app/Json.kt", "app/Use.kt", "app/Own.kt",
-                                          "app/Calls.kt"};
+    enum { FILES = 5, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Json.kt", "app/Use.kt", "app/Own.kt", "app/Calls.kt",
+                                          "app/Pipe.kt"};
     const char *contents[FILES + PADDING] = {
         "package app\n"
         "class Json {\n"
@@ -34399,20 +34399,39 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
         "fun inApply(): Any = outside.Buffer().apply { own(1, 2, 3) }\n"
         "fun withDefault(): Int = own(1)\n"
         "fun variable(): Int = all(1, 2, 3)\n"
-        "fun trailing(): Int = block(1) { }\n"};
+        "fun trailing(): Int = block(1) { }\n",
+        "package app\n"
+        "class Bytes\n"
+        "class Raw\n"
+        "class Buffer {\n"
+        "    fun write(b: Bytes): Buffer = this\n"
+        "    fun write(r: Raw): Int = 1\n"
+        "}\n"
+        "class Pipe {\n"
+        "    fun push(source: Buffer): Any = source\n"
+        "}\n"
+        "fun overload(p: Pipe, b: Bytes): Any {\n"
+        "    val source = Buffer().write(b)\n"
+        "    return p.push(source)\n"
+        "}\n"
+        "fun overloadUnknown(p: Pipe): Any {\n"
+        "    val source = Buffer().write(outside.bytes())\n"
+        "    return p.push(source)\n"
+        "}\n"};
     static const struct {
         const char *caller, *callee;
         int edges;
-    } calls[] = {{".Json.three", ".Json.decode", 0}, {".Json.bare", ".Json.decode", 0},
-                 {".near", ".Store.put", 0},         {".many", ".Json.decode", 0},
-                 {".made", ".Json.decode", 0},       {".far", ".Store.put", 0},
-                 {".Json.right", ".Json.decode", 1}, {".nearRight", ".Store.put", 1},
-                 {".one", ".Json.decode", 1},        {".madeOne", ".Json.decode", 1},
-                 {".farRight", ".Store.put", 1},     {".sameFile", ".Own.own", 0},
-                 {".sameFileRight", ".Own.own", 1},  {".tooMany", ".Own.own", 0},
-                 {".tooFew", ".Own.own", 0},         {".inApply", ".Own.own", 0},
-                 {".withDefault", ".Own.own", 1},    {".variable", ".Own.all", 1},
-                 {".trailing", ".Own.block", 1}};
+    } calls[] = {{".Json.three", ".Json.decode", 0},   {".Json.bare", ".Json.decode", 0},
+                 {".near", ".Store.put", 0},           {".many", ".Json.decode", 0},
+                 {".made", ".Json.decode", 0},         {".far", ".Store.put", 0},
+                 {".Json.right", ".Json.decode", 1},   {".nearRight", ".Store.put", 1},
+                 {".one", ".Json.decode", 1},          {".madeOne", ".Json.decode", 1},
+                 {".farRight", ".Store.put", 1},       {".sameFile", ".Own.own", 0},
+                 {".sameFileRight", ".Own.own", 1},    {".tooMany", ".Own.own", 0},
+                 {".tooFew", ".Own.own", 0},           {".inApply", ".Own.own", 0},
+                 {".withDefault", ".Own.own", 1},      {".variable", ".Own.all", 1},
+                 {".trailing", ".Own.block", 1},       {".overload", ".Pipe.push", 1},
+                 {".overloadUnknown", ".Pipe.push", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
