@@ -443,14 +443,7 @@ TEST(rustlsp_vec_macro_with_inner_call) {
         "    let v = vec![val(), val()];\n"
         "}\n");
     ASSERT_NOT_NULL(r);
-    /* The val() calls inside vec! should be attributed to run() if the
-     * tree-sitter macro grammar exposes them as call_expression nodes.
-     * Some grammars represent macro arguments as raw token streams, in
-     * which case the inner calls cannot be recovered without a real
-     * macro expander. We accept either behaviour as long as it does not
-     * crash. */
-    int n = count_resolved(r, "run", "val");
-    ASSERT_GTE(n, 0);
+    ASSERT_EQ(2, count_resolved(r, "run", "val"));
     cbm_free_result(r);
     PASS();
 }
@@ -8798,7 +8791,9 @@ TEST(rustlsp_macro_expansion_regression) {
          "fn run() { recursive!(); }", 1},
         {"macro_rules! first_rule { ($x:expr) => { target() }; "
          "() => { other() }; } fn run() { first_rule!(); }", 1},
-        {"fn run() { println!(); vec![target(); 2]; }", 0},
+        {"fn run() { println!(); vec![target(); 2]; }", 1},
+        {"fn run() { vec![target(), target()]; vec!(target(); 2); }", 3},
+        {"fn run() { vec![]; }", 0},
         {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target())))))))); }", 1},
         {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target()))))))))); }", 0},
         {"fn run() { println!(target(); 2); }", 0},
@@ -9098,6 +9093,44 @@ TEST(rustlsp_reexport_targets) {
                        "fn run() { Map::new(); BTreeMap::new(); }\n";
     ASSERT_TRUE(rustlsp_call_reaches(list, "Map::new()", "alloc.collections.HashMap.new"));
     ASSERT_TRUE(rustlsp_call_reaches(list, "BTreeMap::new()", "alloc.collections.BTreeMap.new"));
+    PASS();
+}
+
+TEST(rustlsp_vec_macro_targets) {
+    /* From the pane picker tests in herdr-jiyuu/src/app.rs. */
+    const char *list = "fn picker_layout(focused: &str) -> Value { todo!() }\n"
+                       "fn picker_pane(pane_id: &str, focused: bool) -> Value { todo!() }\n"
+                       "fn run() {\n"
+                       "    let replies = vec![\n"
+                       "        picker_layout(\"w1:p1\"),\n"
+                       "        picker_pane(\"w1:p1\", true),\n"
+                       "    ];\n"
+                       "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(list, "picker_layout(\"w1:p1\")",
+                                    "test.src.main.picker_layout"));
+    ASSERT_TRUE(rustlsp_call_reaches(list, "picker_pane(\"w1:p1\", true)",
+                                    "test.src.main.picker_pane"));
+    const char *repeat = "fn run() { let rows = vec![first(); width(2)]; }\n"
+                         "fn first() -> u8 { 1 }\n"
+                         "fn width(n: usize) -> usize { n }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(repeat, "first()", "test.src.main.first"));
+    ASSERT_TRUE(rustlsp_call_reaches(repeat, "width(2)", "test.src.main.width"));
+    PASS();
+}
+
+TEST(rustlsp_nested_macro_sites) {
+    /* Equal argument text at two source sites gives each caller its own row. */
+    CBMFileResult *r = extract_rust("fn event() -> u8 { 1 }\n"
+                                    "fn first() { assert_eq!(got(), vec![event()]); }\n"
+                                    "fn second() { assert_eq!(got(), vec![event()]); }\n"
+                                    "fn both() { assert_eq!(vec![event()], vec![event()]); }\n"
+                                    "fn mixed() { assert!(dbg!(event()) > 0); }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(1, count_resolved(r, "first", "event"));
+    ASSERT_EQ(1, count_resolved(r, "second", "event"));
+    ASSERT_EQ(2, count_resolved(r, "both", "event"));
+    ASSERT_EQ(1, count_resolved(r, "mixed", "event"));
+    cbm_free_result(r);
     PASS();
 }
 
@@ -10422,6 +10455,8 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_registry_trait_regression);
     RUN_TEST(rustlsp_substitution_regression);
     RUN_TEST(rustlsp_reexport_targets);
+    RUN_TEST(rustlsp_vec_macro_targets);
+    RUN_TEST(rustlsp_nested_macro_sites);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
     RUN_TEST(rustlsp_macro_rules_regression);

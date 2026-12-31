@@ -260,6 +260,7 @@ impl Body {
                         | b"debug_assert_eq"
                         | b"debug_assert_ne"
                         | b"dbg"
+                        | b"vec"
                 )
             {
                 cbm_rust_resolve_macro_args(self.ctx, ffi_node(&node));
