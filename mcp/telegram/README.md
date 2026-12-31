@@ -173,6 +173,24 @@ Errors are not covered yet. Most are plain text, such as `Error: ...` or
 `An error occurred (code: ...)`, and some repeat caller input, such as an
 invalid ID. Rate limits and timeouts return a JSON object under key `error`.
 
+### When Telegram Is Unreachable
+
+The server keeps its Telegram connection open and reconnects by itself after a
+network outage or laptop sleep. A tool call waits up to 10 seconds for the
+connection. If the call still can't finish, its `error.type` says why:
+
+- `offline`: Nothing was sent. Try again later.
+- `connection_lost`: The connection dropped during a read. It is safe to try
+  again.
+- `outcome_unknown`: The connection dropped during a change, such as sending a
+  message. It may have gone through, so check before trying again.
+- `login_revoked`: Telegram no longer accepts the saved login.
+  [Authenticate](#authenticate) again, then restart the server.
+
+Tool `mcp_info` shows each account's connection state and last error. The
+[design document](../../docs/06-telegram-connection-owner.md) explains how this
+works.
+
 ## Inspect Tool Call History
 
 On Linux and macOS, the server appends metadata for each `tools/call` to
