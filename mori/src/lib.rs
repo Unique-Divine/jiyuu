@@ -1714,6 +1714,9 @@ mod source_publish;
 #[path = "pipeline/stage_files.rs"]
 mod stage_files;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/existing_generation.rs"]
+mod existing_generation;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;
 

@@ -3444,27 +3444,54 @@ typedef struct {
  * copy of it would route to that no-op and publish the same database again,
  * so the run ends here with nothing copied, sealed or renamed. Any doubt
  * answers false and the run copies and routes exactly as before. */
-static bool live_generation_current(void *data) {
-    const existing_generation_route_t *route = data;
-    cbm_pipeline_t *p = route->pipeline;
+struct cbm_live_generation {
+    const existing_generation_route_t *route;
+    cbm_store_t *store;
+};
+
+static bool live_generation_exists(cbm_live_generation_t *live) {
     struct stat db_st;
-    if (!p->live_db_path || stat(p->live_db_path, &db_st) != 0) {
-        return false;
-    }
-    cbm_store_t *store = cbm_store_open_path_query(p->live_db_path);
-    if (!store) {
-        return false;
-    }
-    int fmt = 0;
-    bool current = cbm_store_check_integrity(store);
-    if (current) {
-        cbm_store_get_format_version(store, &fmt);
-        current = fmt == CBM_INDEX_FORMAT_VERSION &&
-                  cbm_pipeline_incremental_generation_exact(p, store, route->baseline,
-                                                            route->baseline_count);
-    }
-    cbm_store_close(store);
-    return current;
+    const char *path = live->route->pipeline->live_db_path;
+    return path && stat(path, &db_st) == 0;
+}
+
+static bool live_generation_open(cbm_live_generation_t *live) {
+    live->store = cbm_store_open_path_query(live->route->pipeline->live_db_path);
+    return live->store != NULL;
+}
+
+static bool live_generation_intact(cbm_live_generation_t *live) {
+    return cbm_store_check_integrity(live->store);
+}
+
+static int live_generation_format(cbm_live_generation_t *live) {
+    int format = 0;
+    cbm_store_get_format_version(live->store, &format);
+    return format;
+}
+
+static bool live_generation_exact(cbm_live_generation_t *live) {
+    const existing_generation_route_t *route = live->route;
+    return cbm_pipeline_incremental_generation_exact(route->pipeline, live->store, route->baseline,
+                                                     route->baseline_count);
+}
+
+static void live_generation_close(cbm_live_generation_t *live) {
+    cbm_store_close(live->store);
+}
+
+static bool live_generation_current(void *data) {
+    static const cbm_live_generation_ops_t ops = {
+        .current_format = CBM_INDEX_FORMAT_VERSION,
+        .exists = live_generation_exists,
+        .open = live_generation_open,
+        .intact = live_generation_intact,
+        .format = live_generation_format,
+        .exact = live_generation_exact,
+        .close = live_generation_close,
+    };
+    cbm_live_generation_t live = {.route = data};
+    return cbm_rust_live_generation_current(&live, &ops);
 }
 
 static int finish_live_route(void *data) {
@@ -3480,10 +3507,11 @@ static int finish_live_route(void *data) {
     return 0;
 }
 
-typedef struct {
+struct cbm_staged_generation {
     const existing_generation_route_t *route;
     char *db_path;
-} staged_generation_t;
+};
+typedef cbm_staged_generation_t staged_generation_t;
 
 typedef struct {
     int force_full_reindex;
@@ -3498,35 +3526,79 @@ typedef struct {
 
 int cbm_rust_staged_generation(staged_generation_t *stage, const staged_generation_ops_t *ops);
 
-static bool staged_generation_open(staged_generation_t *stage) {
+static bool staged_copy(staged_generation_t *stage) {
     cbm_pipeline_t *p = stage->route->pipeline;
     if (p->stage_backup_pending) {
         materialize_stage_backup(p);
     }
-    if (!p->existing_generation) {
-        /* An empty placeholder from a first index or failed backup is not a
-         * database. Reserve invalid_existing_db for a failed integrity check. */
-        const char *reason = p->final_existed ? "existing_db_backup_failed" : "no_existing_db";
-        cbm_log_info("pipeline.route", "path", "full", "reason", reason);
-        cbm_pipeline_note_route(p, "full", reason);
-        return false;
-    }
-    stage->db_path = resolve_db_path(p);
+    return p->existing_generation;
+}
+
+static bool staged_exists(staged_generation_t *stage) {
     struct stat db_st;
-    if (!stage->db_path || stat(stage->db_path, &db_st) != 0) {
-        return false;
-    }
+    stage->db_path = resolve_db_path(stage->route->pipeline);
+    return stage->db_path && stat(stage->db_path, &db_st) == 0;
+}
+
+static bool staged_intact(staged_generation_t *stage) {
     cbm_store_t *store = cbm_store_open_path_query(stage->db_path);
-    bool valid = store && cbm_store_check_integrity(store);
+    bool intact = store && cbm_store_check_integrity(store);
     if (store) {
         cbm_store_close(store);
     }
+    return intact;
+}
+
+static void staged_full(staged_generation_t *stage, const char *reason, bool warn) {
+    cbm_log(warn ? CBM_LOG_WARN : CBM_LOG_INFO, "pipeline.route", "path", "full", "reason", reason,
+            NULL);
+    cbm_pipeline_note_route(stage->route->pipeline, "full", reason);
+}
+
+static bool staged_generation_open(staged_generation_t *stage) {
+    static const cbm_staged_open_ops_t ops = {
+        .copy = staged_copy,
+        .exists = staged_exists,
+        .intact = staged_intact,
+        .full = staged_full,
+    };
+    return cbm_rust_staged_generation_open(stage, &ops, stage->route->pipeline->final_existed);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* C comparators for src/pipeline/existing_generation.rs, over the same callbacks. */
+bool cbm_pipeline_test_live_generation_current_c(cbm_live_generation_t *live,
+                                                 const cbm_live_generation_ops_t *ops) {
+    if (!ops->exists(live) || !ops->open(live)) {
+        return false;
+    }
+    bool current = ops->intact(live);
+    if (current) {
+        current = ops->format(live) == ops->current_format && ops->exact(live);
+    }
+    ops->close(live);
+    return current;
+}
+
+bool cbm_pipeline_test_staged_generation_open_c(cbm_staged_generation_t *stage,
+                                                const cbm_staged_open_ops_t *ops,
+                                                bool final_existed) {
+    if (!ops->copy(stage)) {
+        /* An empty placeholder from a first index or failed backup is not a
+         * database. Reserve invalid_existing_db for a failed integrity check. */
+        ops->full(stage, final_existed ? "existing_db_backup_failed" : "no_existing_db", false);
+        return false;
+    }
+    if (!ops->exists(stage)) {
+        return false;
+    }
+    bool valid = ops->intact(stage);
     if (!valid) {
-        cbm_log_warn("pipeline.route", "path", "full", "reason", "invalid_existing_db");
-        cbm_pipeline_note_route(p, "full", "invalid_existing_db");
+        ops->full(stage, "invalid_existing_db", true);
     }
     return valid;
 }
+#endif
 
 static int staged_generation_read_format(staged_generation_t *stage) {
     cbm_store_t *store = cbm_store_open_path_query(stage->db_path);
