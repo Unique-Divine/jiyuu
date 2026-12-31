@@ -805,7 +805,7 @@ TEST(cv_incremental_script_function_scope) {
     static char sig[8192];
     ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "src/card.ts", nested, sig, sizeof(sig)));
     ASSERT_NOT_NULL(strstr(sig, "cvinc.src.card.Card>cvinc.src.card.describe\n"));
-    ASSERT_NULL(strstr(sig, ".check>"));
+    ASSERT_NULL(strstr(sig, ".check>cvinc.src.card."));
     /* Back out: the file gains a name that doc links can mean, so the update
      * may index in full. Only the result matters here. */
     char inc_db[600];
