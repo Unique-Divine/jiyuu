@@ -836,6 +836,29 @@ TEST(cv_incremental_kotlin_builder_receiver) {
     PASS();
 }
 
+/* Whether a method takes a call depends on its defaults. A default that comes or goes reaches
+ * the callers, also one that has no edge to the method. */
+TEST(cv_incremental_kotlin_default_argument) {
+    char repo[300];
+    char dbdir[300];
+#define SINK(type) "package a\nclass Sink {\n    fun put(k: String, n: " type ") {}\n}\n"
+    static const cv_file_t files[] = {
+        {"a/Sink.kt", SINK("Int")},
+        {"b/Use.kt", "package b\nimport a.*\nfun use(s: Sink) { s.put(\"a\") }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "a/Sink.kt", SINK("Int = 0"), sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".use>cvinc.a.Sink.Sink.put\n"));
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "a/Sink.kt", SINK("Int"), sig, sizeof(sig)));
+    ASSERT_NULL(strstr(sig, ".use>"));
+#undef SINK
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* `find().mate.eat()` depends on the type of `mate`, in a file that the caller neither
  * imports nor has an edge to. */
 TEST(cv_incremental_kotlin_property_type) {
@@ -1296,6 +1319,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_no_cross_language_name_binding);
     RUN_TEST(cv_incremental_variant_partners);
     RUN_TEST(cv_incremental_kotlin_builder_receiver);
+    RUN_TEST(cv_incremental_kotlin_default_argument);
     RUN_TEST(cv_incremental_kotlin_property_type);
     RUN_TEST(cv_incremental_kotlin_class_visibility);
     RUN_TEST(cv_incremental_csharp_folder_with_dot);

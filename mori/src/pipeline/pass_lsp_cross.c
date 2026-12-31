@@ -1978,7 +1978,7 @@ static void pxc_drop_superseded_kt_any(CBMArena *keys, CBMResolvedCallArray *dst
     for (int j = 0; j < src_out->count; j++) {
         const CBMResolvedCall *src = &src_out->items[j];
         if (!src->caller_qn || !src->callee_qn || pxc_is_kt_any_placeholder(src) ||
-            src->site_end_byte <= src->site_start_byte) {
+            cbm_pipeline_lsp_rejected(src) || src->site_end_byte <= src->site_start_byte) {
             continue;
         }
         char *k = pxc_occurrence_key(keys, src);
