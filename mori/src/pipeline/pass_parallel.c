@@ -2708,6 +2708,14 @@ static fth_type_t fth_declared_type(const resolve_ctx_t *rc, CBMLanguage lang,
         return type;
     }
     type.name = member_qn + module_len + SKIP_ONE;
+    if (type.name > end) {
+        /* A function of the file: the file counts as the type of its name. The
+         * parser misses some Kotlin class headers and leaves such methods. */
+        type.name = end;
+        while (type.name > member_qn && type.name[-1] != '.') {
+            type.name--;
+        }
+    }
     type.name_len = (size_t)(end - type.name);
     if (lang == CBM_LANG_CSHARP) {
         /* A C# file can declare several namespaces, so the type itself decides. */

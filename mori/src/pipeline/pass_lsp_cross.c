@@ -2973,13 +2973,15 @@ size_t cbm_pxc_declaring_module(const CBMModuleDefIndex *idx, const CBMLSPDef *a
     if (dot) {
         *dot = '\0'; /* the member's own name */
     }
-    /* The first step drops the owner, which is never a module itself. */
-    while (dot && len == 0 && (dot = strrchr(module, '.')) != NULL) {
-        *dot = '\0';
+    while (dot && len == 0) {
         const pxc_module_entry_t *entry = (const pxc_module_entry_t *)cbm_ht_get(idx->ht, module);
         if (entry && entry->count > 0) {
             *out_namespace = all_defs[entry->indices[0]].namespace_name;
-            len = (size_t)(dot - module);
+            len = strlen(module);
+        }
+        dot = strrchr(module, '.');
+        if (dot) {
+            *dot = '\0';
         }
     }
     free(module);

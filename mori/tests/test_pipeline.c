@@ -17428,6 +17428,7 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
         {"mp/native/Tank.kt", "package mill\nactual class Tank { actual fun drain(): Int = 2\n"
                               "    actual fun drain(n: Int): Int = n }\n"},
         {"mp/farm/Tank.kt", "package farm\nclass Tank { fun drain(): Int = 3 }\n"},
+        {"mp/js/Tank.kt", "package mill\nfun drain(): Int = 5\n"},
         {"mp/farm/Pump.kt", "package farm\nclass Pump { fun drain(): Int = 4 }\n"},
         {"mp/a/Own.kt", "package mill\nfun tankOwn(): Int { val tank = take(); "
                         "return tank.drain() }\n"},
