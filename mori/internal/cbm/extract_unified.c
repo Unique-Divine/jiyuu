@@ -3197,7 +3197,11 @@ static TSNode script_unpacked_name(CBMExtractCtx *ctx, TSNode node) {
         return node;
     }
     if (strcmp(kind, "pair_pattern") == 0) {
-        return ts_node_child_by_field_name(node, TS_FIELD("key"));
+        TSNode key = ts_node_child_by_field_name(node, TS_FIELD("key"));
+        /* `{ "foo": other }`: the text without its quotes. */
+        return !ts_node_is_null(key) && strcmp(ts_node_type(key), "string") == 0
+                   ? cbm_find_child_by_kind(key, "string_fragment")
+                   : key;
     }
     TSNode name;
     TSNode value;

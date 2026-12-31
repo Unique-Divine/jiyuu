@@ -18863,6 +18863,8 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
                                   "export function state() {\n  useForm();\n"
                                   "  const [value, setState] = useState(0);\n"
                                   "  setState('a');\n}\n"},
+        {"app/quoted.ts", USE_FORM "export function quoted() {\n"
+                                   "  const { 'watch': watch } = useForm();\n  watch('a');\n}\n"},
         {"app/reference.ts", USE_FORM "export function reference() {\n"
                                       "  const { reset } = useForm();\n"
                                       "  return { onClick: reset };\n}\n"},
@@ -18886,7 +18888,7 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
         {".typed", ".register", 1}, {".variable", ".watch", 1},   {".parameter", ".reset", 1},
         {".member", ".trigger", 1}, {".renamed", ".getState", 1}, {".renamed", ".other", 0},
         {".array", ".setAll", 1},   {".state", ".setState", 0},   {".callback", ".submit", 0},
-        {".twice", ".register", 1},
+        {".twice", ".register", 1}, {".quoted", ".watch", 1},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
     for (int fillers = 0; fillers <= 52; fillers += 52) {
