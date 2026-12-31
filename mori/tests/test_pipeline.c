@@ -17998,6 +17998,60 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
         {"src/rack/child.rs",
          "use super::Tray;\n"
          "pub fn super_tray() -> u8 { let tray = crate::pool::take(); tray.tilt() }\n"},
+        /* `#[path]` mounts shop_native.rs as shop::native. The unrelated native.rs
+         * files say nothing about it. */
+        {"src/a_wrong.rs",
+         "pub struct Badge { n: u8 }\nimpl Badge { pub fn show(&self) -> u8 { 1 } }\n"
+         "pub struct Rail { n: u8 }\nimpl Rail { pub fn ride(&self) -> u8 { 1 } }\n"
+         "pub struct Stamp { n: u8 }\nimpl Stamp { pub fn mark(&self) -> u8 { 1 } }\n"
+         "pub struct Valve { n: u8 }\nimpl Valve { pub fn poll(&self) -> u8 { 1 } }\n"},
+        {"src/net/native.rs", "pub fn socket() {}\n"},
+        {"src/shop_native.rs",
+         "pub struct Badge { n: u8 }\nimpl Badge { pub fn show(&self) -> u8 { 2 } }\n"},
+        {"src/useshop.rs",
+         "use crate::shop::native::Badge;\n"
+         "pub fn shop_badge() -> u8 { let badge = crate::pool::take(); badge.show() }\n"},
+        {"src/lane/lane_native.rs",
+         "pub struct Rail { n: u8 }\nimpl Rail { pub fn ride(&self) -> u8 { 2 } }\n"},
+        {"src/lane/deep/native.rs", "pub fn dig() {}\n"},
+        {"src/lane/walk.rs",
+         "use super::native::Rail;\n"
+         "pub fn lane_rail() -> u8 { let rail = crate::pool::take(); rail.ride() }\n"},
+        /* Two files fit the import. The nearest one is meant. */
+        {"src/bart/tins.rs",
+         "pub struct Jar { n: u8 }\nimpl Jar { pub fn open(&self) -> u8 { 1 } }\n"},
+        {"src/cart/tins.rs",
+         "pub struct Jar { n: u8 }\nimpl Jar { pub fn open(&self) -> u8 { 2 } }\n"},
+        {"src/cart/inner/pack.rs",
+         "use super::super::tins::Jar;\n"
+         "pub fn cart_jar() -> u8 { let jar = crate::pool::take(); jar.open() }\n"},
+        {"src/ask/deep/form.rs",
+         "pub struct Query { n: u8 }\nimpl Query { pub fn text(&self) -> u8 { 1 } }\n"},
+        {"src/web/form.rs",
+         "pub struct Query { n: u8 }\nimpl Query { pub fn text(&self) -> u8 { 2 } }\n"},
+        {"src/useform.rs",
+         "use crate::form::Query;\n"
+         "pub fn web_query() -> u8 { let query = crate::pool::take(); query.text() }\n"},
+        /* The methods are in another file than the type, or than its alias. */
+        {"src/stamp.rs", "mod labels;\npub struct Stamp { n: u8 }\n"},
+        {"src/stamp/labels.rs", "impl super::Stamp { pub fn mark(&self) -> u8 { 2 } }\n"},
+        {"src/usestamp.rs",
+         "use crate::stamp::Stamp;\n"
+         "pub fn far_stamp() -> u8 { let stamp = crate::pool::take(); stamp.mark() }\n"},
+        {"src/plant/server.rs", "pub type Valve = super::valve::Valve<u8>;\n"},
+        {"src/plant/valve.rs", "pub struct Valve<T> { n: T }\n"
+                               "impl<T> Valve<T> { pub fn poll(&self) -> u8 { 2 } }\n"},
+        {"src/plant/jobs.rs",
+         "use super::server::Valve;\n"
+         "pub fn alias_valve() -> u8 { let valve = crate::pool::take(); valve.poll() }\n"},
+        /* A module that re-exports a type of another crate. */
+        {"src/porch/prelude.rs", "pub use lenses::Lens;\n"},
+        {"src/optic.rs",
+         "pub struct Lens { n: u8 }\nimpl Lens { pub fn focus(&self) -> u8 { 1 } }\n"
+         "pub struct Dial { n: u8 }\nimpl Dial { pub fn focus(&self) -> u8 { 1 } }\n"},
+        {"src/uselens.rs",
+         "use crate::prelude::Lens;\n"
+         "pub fn other_lens() -> u8 { let lens = crate::pool::take(); lens.focus() }\n"},
         {"jv/one/Cask.java", "package cellar;\npublic class Cask { public int tap() { return 1; }\n"
                              "    public int tap(int n) { return n; } }\n"},
         {"jv/two/Cask.java",
@@ -18056,12 +18110,15 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".callIface", ".IRadar.Sweep", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".callPart", ".Crate.Pack", "field_type_hint"), 1);
     static const char *const same_package[][2] = {
-        {".tankOwn", ".mp.common.Tank."},    {".tankNamed", ".mp.common.Tank."},
-        {".tankStar", ".mp.common.Tank."},   {".tankOver", ".mp.common.Tank."},
-        {".mount_latch", ".gate.Latch."},    {".mount_pin", ".hinge_impl.Pin."},
-        {".nest_bolt", ".src.nest.Bolt."},   {".super_tray", ".rack.mod.Tray."},
-        {".dep_bolt", ".dep.src.lib.Bolt."}, {".caskOwn", ".jv.one.Cask."},
-        {".caskStar", ".jv.one.Cask."},
+        {".tankOwn", ".mp.common.Tank."},        {".tankNamed", ".mp.common.Tank."},
+        {".tankStar", ".mp.common.Tank."},       {".tankOver", ".mp.common.Tank."},
+        {".mount_latch", ".gate.Latch."},        {".mount_pin", ".hinge_impl.Pin."},
+        {".nest_bolt", ".src.nest.Bolt."},       {".super_tray", ".rack.mod.Tray."},
+        {".dep_bolt", ".dep.src.lib.Bolt."},     {".caskOwn", ".jv.one.Cask."},
+        {".caskStar", ".jv.one.Cask."},          {".shop_badge", ".shop_native.Badge."},
+        {".lane_rail", ".lane_native.Rail."},    {".cart_jar", ".cart.tins.Jar."},
+        {".web_query", ".web.form.Query."},      {".far_stamp", ".stamp.labels.Stamp."},
+        {".alias_valve", ".plant.valve.Valve."},
     };
     for (size_t i = 0; i < sizeof(same_package) / sizeof(same_package[0]); i++) {
         if (hint_calls_into(s, project, same_package[i][0], "", same_package[i][1]) != 1) {
@@ -18073,6 +18130,7 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".tankNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".caskNone", "", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".gone_clasp", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".other_lens", "", "field_type_hint"), 0);
     ASSERT_EQ(
         count_calls_with(s, project, ".prelude_strut", ".other.Strut.brace", "field_type_hint"), 0);
     ASSERT_EQ(count_calls_with(s, project, ".renamed_wedge", "", "field_type_hint"), 0);
