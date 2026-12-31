@@ -32310,21 +32310,24 @@ TEST(pipeline_kotlin_constructor_calls) {
 }
 
 /* Two packages have the same classes. A typed call goes to its own package,
- * also if the folder has another name. Two `actual` classes of one package stay
+ * also if the folder has another name. An import by name comes before the
+ * class of the own package. Two `actual` classes of one package stay
  * ambiguous. The padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_same_class_in_packages) {
-    enum { FILES = 6, PADDING = 60 };
+    enum { FILES = 7, PADDING = 60 };
 #define PETS "class Dog { fun speak() {} }\nclass Den { fun speak() {} }\n"
 #define SIZES "class Tank { fun size(): Int = 1 }\nclass Vat { fun size(): Int = 1 }\n"
     const char *files[FILES + PADDING] = {"f1/A.kt",      "f2/A.kt",         "odd/Name.kt",
-                                          "jvm/Tank.kt", "native/Tank.kt", "use/Tanks.kt"};
+                                          "jvm/Tank.kt", "native/Tank.kt", "use/Tanks.kt",
+                                          "f1/Imported.kt"};
     const char *contents[FILES + PADDING] = {
         "package f1\n" PETS "fun one(d: Dog) { d.speak() }\n",
         "package f2\n" PETS "fun two(d: Dog) { d.speak() }\n",
         "package shop.pets\n" PETS "class Out {\n    class Dog { fun speak() {} }\n}\n"
         "fun three(d: Dog) { d.speak() }\n",
         "package mill\n" SIZES, "package mill\n" SIZES,
-        "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n"};
+        "package use\nimport mill.Tank\nfun tanks(t: Tank) { t.size() }\n",
+        "package f1\nimport f2.Dog\nfun imported(d: Dog) { d.speak() }\n"};
 #undef PETS
 #undef SIZES
     char names[PADDING][32];
@@ -32348,6 +32351,7 @@ TEST(pipeline_kotlin_same_class_in_packages) {
         ASSERT_EQ(1, count_calls_with(s, project, ".one", "f1.A.Dog.speak", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".two", "f2.A.Dog.speak", typed));
         ASSERT_EQ(1, count_calls_with(s, project, ".three", "odd.Name.Dog.speak", typed));
+        ASSERT_EQ(1, count_calls_with(s, project, ".imported", "f2.A.Dog.speak", typed));
         ASSERT_EQ(0, count_calls_with(s, project, ".tanks", ".size", typed));
         cbm_store_close(s);
         cbm_pipeline_free(p);
