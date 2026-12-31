@@ -1636,6 +1636,71 @@ TEST(artifact_reconcile_restamps_unchanged) {
     PASS();
 }
 
+/* Index a clone from its committed index, as the index tool does. Returns 1 if
+ * the description of that index was written again, 0 if not and -1 on an error. */
+static int index_imported_clone(const char *repo, const char *db, bool imported, bool persistence) {
+    char meta[1152];
+    snprintf(meta, sizeof(meta), "%s/.codebase-memory/artifact.json", repo);
+    /* Blanks that JSON allows and that no export writes. */
+    static const char mark[] = "\n\n \n";
+    FILE *out = fopen(meta, "ab");
+    if (!out) {
+        return -1;
+    }
+    bool marked = fputs(mark, out) >= 0;
+    marked = fclose(out) == 0 && marked;
+    char *project = cbm_project_name_from_path(repo);
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FAST);
+    int rc = -1;
+    if (marked && project && p && cbm_artifact_import(repo, db, project) == 0 &&
+        cbm_artifact_reconcile_hashes(repo, db, project) >= 0) {
+        cbm_pipeline_set_imported(p, imported);
+        cbm_pipeline_set_persistence(p, persistence);
+        if (cbm_pipeline_run(p) == 0) {
+            rc = meta_contains(repo, mark) ? 0 : 1;
+        }
+    }
+    cbm_pipeline_free(p);
+    free(project);
+    return rc;
+}
+
+/* The commit of the index itself moves the commit, so each import saw a change
+ * and wrote the same index again, into a file that is under version control. */
+TEST(artifact_import_leaves_the_files_alone_when_only_the_commit_moved) {
+    setup_artifact_test();
+    char *project = NULL;
+    BUILD_TRUSTED_REPO_OR_FAIL(project);
+    free(project);
+    char repo[1024];
+    ASSERT(clone_to_b(repo, sizeof(repo)));
+    static const struct {
+        const char *name;
+        bool imported, persistence, edit;
+        int written;
+    } cases[] = {
+        {"imported", true, false, false, 0},
+        {"imported, export asked for", true, true, false, 1},
+        {"index was there before", false, false, false, 1},
+        {"imported, a file changed", true, false, true, 1},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(runf("git -C \"%s\" checkout -q -- .", repo), 0);
+        if (cases[i].edit) {
+            char path[1152];
+            snprintf(path, sizeof(path), "%s/a.rs", repo);
+            write_text_file(path, "pub fn f0() { /* changed */ }\n");
+        }
+        char db[1152];
+        snprintf(db, sizeof(db), "%s/import%zu.db", g_tmpdir, i);
+        int written = index_imported_clone(repo, db, cases[i].imported, cases[i].persistence);
+        printf("  %s: written %d\n", cases[i].name, written);
+        ASSERT_EQ(written, cases[i].written);
+    }
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
 TEST(artifact_reconcile_skips_untracked_rows) {
     setup_artifact_test();
     char *proj = NULL;
@@ -1849,6 +1914,7 @@ SUITE(artifact) {
     RUN_TEST(artifact_export_refuses_symlinked_artifact_dir);
     RUN_TEST(artifact_null_safety);
     RUN_TEST(artifact_export_marks_clean_basis);
+    RUN_TEST(artifact_import_leaves_the_files_alone_when_only_the_commit_moved);
     RUN_TEST(artifact_reconcile_restamps_unchanged);
     RUN_TEST(artifact_reconcile_skips_untracked_rows);
     RUN_TEST(artifact_reconcile_skips_untrusted_metadata);
