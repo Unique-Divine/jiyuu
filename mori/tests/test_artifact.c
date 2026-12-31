@@ -502,6 +502,71 @@ TEST(artifact_commit_hash) {
     PASS();
 }
 
+TEST(artifact_metadata_matches_c) {
+    static const char *const projects[] = {"shop", "caf\xc3\xa9 \"x\"\\/y\n\t\x01", "", "bad\xff"};
+    int refused = 0;
+    for (size_t p = 0; p < sizeof(projects) / sizeof(projects[0]); p++) {
+        for (int trusted = 0; trusted < 2; trusted++) {
+            const cbm_artifact_metadata_write_t meta = {
+                .schema_version = CBM_ARTIFACT_SCHEMA_VERSION,
+                .commit = p == 0 ? "" : "0123456789012345678901234567890123456789",
+                .indexed_at = "2026-01-02T03:04:05Z",
+                .project = projects[p],
+                .nodes = 12,
+                .edges = -1,
+                .original_size = UINT64_MAX,
+                .compressed_size = 0,
+                .compression_level = 9,
+                .reconcile_trusted = trusted,
+            };
+            char *rust = cbm_rust_artifact_metadata_write(&meta);
+            char *c = cbm_artifact_test_metadata_write_c(&meta);
+            ASSERT_EQ(rust == NULL, c == NULL);
+            if (rust && c) {
+                ASSERT_STR_EQ(rust, c);
+            }
+            refused += rust == NULL;
+            free(rust);
+            free(c);
+        }
+    }
+    ASSERT_EQ(refused, 2);
+
+    static const char *const stored[] = {
+        "{\"schema_version\":2,\"original_size\":1000,\"commit\":\"ab\","
+        "\"reconcile_basis\":\"git-clean-head\"}",
+        "{\"schema_version\":2.0,\"original_size\":1e3,\"commit\":\"\"}",
+        "{\"schema_version\":-3,\"original_size\":18446744073709551615}",
+        "{\"schema_version\":4294967298,\"original_size\":18446744073709551616}",
+        "{\"schema_version\":\"2\",\"original_size\":null,\"commit\":7,\"reconcile_basis\":true}",
+        "{\"reconcile_basis\":\"git-clean-head \",\"commit\":\"a\\u0000b\"}",
+        "{}",
+        "[2]",
+        "2",
+        " ",
+        "{\"schema_version\":2",
+        "{\"schema_version\":2}x",
+        "{\"commit\":\"\xff\"}",
+    };
+    int parsed = 0;
+    for (size_t i = 0; i < sizeof(stored) / sizeof(stored[0]); i++) {
+        cbm_artifact_metadata_t out[2] = {{0}, {0}};
+        char *commit[2] = {NULL, NULL};
+        size_t len = strlen(stored[i]);
+        bool ok = cbm_rust_artifact_metadata_read(stored[i], len, &out[0], &commit[0]);
+        ASSERT_EQ(ok, cbm_artifact_test_metadata_read_c(stored[i], len, &out[1], &commit[1]));
+        ASSERT_EQ(out[0].schema_version, out[1].schema_version);
+        ASSERT_TRUE(out[0].original_size == out[1].original_size);
+        ASSERT_EQ(out[0].reconcile_trusted, out[1].reconcile_trusted);
+        ASSERT_STR_EQ(commit[0] ? commit[0] : "(none)", commit[1] ? commit[1] : "(none)");
+        parsed += ok;
+        free(commit[0]);
+        free(commit[1]);
+    }
+    ASSERT_EQ(parsed, 9);
+    PASS();
+}
+
 TEST(artifact_schema_version_mismatch) {
     setup_artifact_test();
     create_test_db(g_db);
@@ -1416,6 +1481,7 @@ SUITE(artifact) {
     RUN_TEST(artifact_export_best_roundtrip);
     RUN_TEST(artifact_exists_check);
     RUN_TEST(artifact_commit_hash);
+    RUN_TEST(artifact_metadata_matches_c);
     RUN_TEST(artifact_schema_version_mismatch);
     RUN_TEST(artifact_import_missing);
     RUN_TEST(artifact_gitattributes_created);

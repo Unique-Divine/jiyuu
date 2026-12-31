@@ -10,6 +10,8 @@
 #define CBM_ARTIFACT_H
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 /* Schema version — increment when DB schema changes (new tables/indexes).
  * Import refuses artifacts with schema_version > current.
@@ -110,5 +112,34 @@ bool cbm_artifact_repo_path_is_shell_safe(const char *repo_path);
  * Best-effort: never fails the import. */
 int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_path,
                                   const char *project_name);
+
+/* artifact.json, read and written by src/pipeline/artifact_metadata.rs. */
+typedef struct {
+    int schema_version;
+    const char *commit;
+    const char *indexed_at;
+    const char *project;
+    int nodes;
+    int edges;
+    uint64_t original_size;
+    uint64_t compressed_size;
+    int compression_level;
+    bool reconcile_trusted;
+} cbm_artifact_metadata_write_t;
+typedef struct {
+    int schema_version; /* -1 if the file names none */
+    uint64_t original_size;
+    bool reconcile_trusted;
+} cbm_artifact_metadata_t;
+/* The caller frees the text. NULL if a name is not UTF-8. */
+char *cbm_rust_artifact_metadata_write(const cbm_artifact_metadata_write_t *meta);
+/* False if the text is not JSON. `commit` may be NULL; the caller frees it. */
+bool cbm_rust_artifact_metadata_read(const char *json, size_t len, cbm_artifact_metadata_t *out,
+                                     char **commit);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+char *cbm_artifact_test_metadata_write_c(const cbm_artifact_metadata_write_t *meta);
+bool cbm_artifact_test_metadata_read_c(const char *json, size_t len, cbm_artifact_metadata_t *out,
+                                       char **commit);
+#endif
 
 #endif /* CBM_ARTIFACT_H */

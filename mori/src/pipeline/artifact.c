@@ -597,34 +597,6 @@ static bool db_hashes_match_disk(const char *repo_path, const char *db_path, con
     return match;
 }
 
-/* Read the optional reconcile_basis marker from artifact.json. True only when it
- * is exactly "git-clean-head" (the sole trusted basis this code emits). */
-static bool read_metadata_reconcile_trusted(const char *repo_path) {
-    char meta_path[CBM_SZ_4K];
-    if (!artifact_path(meta_path, sizeof(meta_path), repo_path, CBM_ARTIFACT_META)) {
-        return false;
-    }
-    size_t len = 0;
-    char *json = read_file_alloc(meta_path, &len);
-    if (!json) {
-        return false;
-    }
-    yyjson_doc *doc = yyjson_read(json, len, 0);
-    free(json);
-    if (!doc) {
-        return false;
-    }
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *val = yyjson_obj_get(root, "reconcile_basis");
-    bool trusted = false;
-    if (val) {
-        const char *s = yyjson_get_str(val);
-        trusted = (s && strcmp(s, "git-clean-head") == 0);
-    }
-    yyjson_doc_free(doc);
-    return trusted;
-}
-
 /* Description of why the last export on THIS thread withheld the clean-basis
  * marker; empty when it wrote one. See cbm_artifact_reconcile_basis_last_blocker. */
 static _Thread_local char g_basis_blocker[CBM_SZ_512];
@@ -670,52 +642,27 @@ static bool reconcile_basis_trusted(const char *repo_path, const char *db_path,
 
 /* ── Metadata read/write ─────────────────────────────────────────── */
 
-/* Read schema_version from artifact.json. Returns -1 if missing/invalid. */
-static int read_metadata_version(const char *repo_path) {
+/* Read artifact.json. False if it is missing or not JSON. `commit` is optional;
+ * the caller frees it. */
+static bool read_metadata(const char *repo_path, cbm_artifact_metadata_t *out, char **commit) {
     char meta_path[CBM_SZ_4K];
-    artifact_path(meta_path, sizeof(meta_path), repo_path, CBM_ARTIFACT_META);
-
+    if (!artifact_path(meta_path, sizeof(meta_path), repo_path, CBM_ARTIFACT_META)) {
+        return false;
+    }
     size_t len = 0;
     char *json = read_file_alloc(meta_path, &len);
     if (!json) {
-        return CBM_NOT_FOUND;
+        return false;
     }
-
-    yyjson_doc *doc = yyjson_read(json, len, 0);
+    bool ok = cbm_rust_artifact_metadata_read(json, len, out, commit);
     free(json);
-    if (!doc) {
-        return CBM_NOT_FOUND;
-    }
-
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *ver = yyjson_obj_get(root, "schema_version");
-    int version = ver ? yyjson_get_int(ver) : CBM_NOT_FOUND;
-    yyjson_doc_free(doc);
-    return version;
+    return ok;
 }
 
-/* Read original_size from artifact.json. Returns 0 on error. */
-static size_t read_metadata_original_size(const char *repo_path) {
-    char meta_path[CBM_SZ_4K];
-    artifact_path(meta_path, sizeof(meta_path), repo_path, CBM_ARTIFACT_META);
-
-    size_t len = 0;
-    char *json = read_file_alloc(meta_path, &len);
-    if (!json) {
-        return 0;
-    }
-
-    yyjson_doc *doc = yyjson_read(json, len, 0);
-    free(json);
-    if (!doc) {
-        return 0;
-    }
-
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *val = yyjson_obj_get(root, "original_size");
-    size_t result = val ? (size_t)yyjson_get_uint(val) : 0;
-    yyjson_doc_free(doc);
-    return result;
+/* Read schema_version from artifact.json. Returns -1 if missing/invalid. */
+static int read_metadata_version(const char *repo_path) {
+    cbm_artifact_metadata_t meta;
+    return read_metadata(repo_path, &meta, NULL) ? meta.schema_version : CBM_NOT_FOUND;
 }
 
 /* Write artifact.json metadata. */
@@ -724,30 +671,19 @@ static int write_metadata(const char *repo_path, const char *project_name, const
                           int compression_level, bool reconcile_trusted) {
     char ts[CBM_SZ_64];
     iso_timestamp(ts, sizeof(ts));
-
-    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
-    yyjson_mut_val *root = yyjson_mut_obj(doc);
-    yyjson_mut_doc_set_root(doc, root);
-
-    yyjson_mut_obj_add_int(doc, root, "schema_version", CBM_ARTIFACT_SCHEMA_VERSION);
-    yyjson_mut_obj_add_str(doc, root, "commit", commit);
-    yyjson_mut_obj_add_str(doc, root, "indexed_at", ts);
-    yyjson_mut_obj_add_str(doc, root, "project", project_name);
-    yyjson_mut_obj_add_int(doc, root, "nodes", nodes);
-    yyjson_mut_obj_add_int(doc, root, "edges", edges);
-    yyjson_mut_obj_add_uint(doc, root, "original_size", (uint64_t)original_size);
-    yyjson_mut_obj_add_uint(doc, root, "compressed_size", (uint64_t)compressed_size);
-    yyjson_mut_obj_add_int(doc, root, "compression_level", compression_level);
-    /* Optional clean-basis marker: present only when export verified the DB
-     * matches a clean checked-out tree at `commit` (see cbm_artifact_export).
-     * Older binaries ignore this unknown field, so no schema_version bump. */
-    if (reconcile_trusted) {
-        yyjson_mut_obj_add_str(doc, root, "reconcile_basis", "git-clean-head");
-    }
-
-    size_t json_len = 0;
-    char *json = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY, &json_len);
-    yyjson_mut_doc_free(doc);
+    const cbm_artifact_metadata_write_t meta = {
+        .schema_version = CBM_ARTIFACT_SCHEMA_VERSION,
+        .commit = commit,
+        .indexed_at = ts,
+        .project = project_name,
+        .nodes = nodes,
+        .edges = edges,
+        .original_size = original_size,
+        .compressed_size = compressed_size,
+        .compression_level = compression_level,
+        .reconcile_trusted = reconcile_trusted,
+    };
+    char *json = cbm_rust_artifact_metadata_write(&meta);
     if (!json) {
         return artifact_export_fail("write_metadata", NULL, "json_encode", 0);
     }
@@ -758,13 +694,63 @@ static int write_metadata(const char *repo_path, const char *project_name, const
         return artifact_export_fail("write_metadata", repo_path, "path_too_long", 0);
     }
     artifact_file_error_t ioerr;
-    int rc = write_file_atomic(meta_path, json, json_len, &ioerr);
+    int rc = write_file_atomic(meta_path, json, strlen(json), &ioerr);
     free(json);
     if (rc != 0) {
         return artifact_export_fail("write_metadata", meta_path, ioerr.err, ioerr.err_no);
     }
     return rc;
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/artifact_metadata.rs replaces, for comparison. */
+char *cbm_artifact_test_metadata_write_c(const cbm_artifact_metadata_write_t *meta) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_int(doc, root, "schema_version", meta->schema_version);
+    yyjson_mut_obj_add_str(doc, root, "commit", meta->commit);
+    yyjson_mut_obj_add_str(doc, root, "indexed_at", meta->indexed_at);
+    yyjson_mut_obj_add_str(doc, root, "project", meta->project);
+    yyjson_mut_obj_add_int(doc, root, "nodes", meta->nodes);
+    yyjson_mut_obj_add_int(doc, root, "edges", meta->edges);
+    yyjson_mut_obj_add_uint(doc, root, "original_size", meta->original_size);
+    yyjson_mut_obj_add_uint(doc, root, "compressed_size", meta->compressed_size);
+    yyjson_mut_obj_add_int(doc, root, "compression_level", meta->compression_level);
+    if (meta->reconcile_trusted) {
+        yyjson_mut_obj_add_str(doc, root, "reconcile_basis", "git-clean-head");
+    }
+    char *json = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY, NULL);
+    yyjson_mut_doc_free(doc);
+    return json;
+}
+
+bool cbm_artifact_test_metadata_read_c(const char *json, size_t len, cbm_artifact_metadata_t *out,
+                                       char **commit) {
+    yyjson_doc *doc = yyjson_read(json, len, 0);
+    if (!doc) {
+        return false;
+    }
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *ver = yyjson_obj_get(root, "schema_version");
+    out->schema_version = ver ? yyjson_get_int(ver) : CBM_NOT_FOUND;
+    yyjson_val *size = yyjson_obj_get(root, "original_size");
+    out->original_size = size ? yyjson_get_uint(size) : 0;
+    const char *basis = yyjson_get_str(yyjson_obj_get(root, "reconcile_basis"));
+    out->reconcile_trusted = basis && strcmp(basis, "git-clean-head") == 0;
+    const char *text = yyjson_get_str(yyjson_obj_get(root, "commit"));
+    *commit = NULL;
+    if (text && text[0]) {
+        size_t text_len = strlen(text);
+        *commit = malloc(text_len + ART_NUL);
+        if (*commit) {
+            memcpy(*commit, text, text_len + ART_NUL);
+        }
+    }
+    yyjson_doc_free(doc);
+    return true;
+}
+#endif
 
 /* ── .gitattributes setup ────────────────────────────────────────── */
 
@@ -1158,7 +1144,9 @@ int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
     }
 
     /* Check schema version compatibility */
-    int version = read_metadata_version(repo_path);
+    cbm_artifact_metadata_t meta = {.schema_version = CBM_NOT_FOUND};
+    (void)read_metadata(repo_path, &meta, NULL);
+    int version = meta.schema_version;
     if (version < 0 || version > CBM_ARTIFACT_SCHEMA_VERSION) {
         cbm_log_info("artifact.import", "skip", "schema_version_mismatch", "artifact_ver",
                      itoa_buf(version), "current_ver", itoa_buf(CBM_ARTIFACT_SCHEMA_VERSION));
@@ -1166,7 +1154,7 @@ int cbm_artifact_import(const char *repo_path, const char *cache_db_path) {
     }
 
     /* Get original_size for decompression buffer */
-    size_t original_size = read_metadata_original_size(repo_path);
+    size_t original_size = (size_t)meta.original_size;
     if (original_size == 0) {
         cbm_log_error("artifact.import", "err", "missing_original_size");
         return CBM_NOT_FOUND;
@@ -1321,36 +1309,10 @@ char *cbm_artifact_commit(const char *repo_path) {
         return NULL;
     }
 
-    char meta_path[CBM_SZ_4K];
-    artifact_path(meta_path, sizeof(meta_path), repo_path, CBM_ARTIFACT_META);
-
-    size_t len = 0;
-    char *json = read_file_alloc(meta_path, &len);
-    if (!json) {
-        return NULL;
-    }
-
-    yyjson_doc *doc = yyjson_read(json, len, 0);
-    free(json);
-    if (!doc) {
-        return NULL;
-    }
-
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *val = yyjson_obj_get(root, "commit");
-    char *result = NULL;
-    if (val) {
-        const char *s = yyjson_get_str(val);
-        if (s && s[0]) {
-            size_t slen = strlen(s);
-            result = malloc(slen + ART_NUL);
-            if (result) {
-                memcpy(result, s, slen + ART_NUL);
-            }
-        }
-    }
-    yyjson_doc_free(doc);
-    return result;
+    cbm_artifact_metadata_t meta;
+    char *commit = NULL;
+    (void)read_metadata(repo_path, &meta, &commit);
+    return commit;
 }
 
 /* ── Bootstrap reconciliation ─────────────────────────────────────── */
@@ -1578,7 +1540,8 @@ int cbm_artifact_reconcile_hashes(const char *repo_path, const char *cache_db_pa
     /* 1. The producer-written clean-basis marker must be present. This alone is
      *    NOT trust (see artifact.h) — it only opens the door to the git checks
      *    below, each of which is evaluated against the LOCAL repository. */
-    if (!read_metadata_reconcile_trusted(repo_path)) {
+    cbm_artifact_metadata_t meta;
+    if (!read_metadata(repo_path, &meta, NULL) || !meta.reconcile_trusted) {
         return CBM_NOT_FOUND;
     }
     char *commit = cbm_artifact_commit(repo_path);

@@ -27,6 +27,9 @@ mod ansible;
 #[path = "store/architecture_projection.rs"]
 mod architecture_projection;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_metadata.rs"]
+mod artifact_metadata;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/closure_names.rs"]
 mod closure_names;
 #[cfg(feature = "native-engine-abi")]
