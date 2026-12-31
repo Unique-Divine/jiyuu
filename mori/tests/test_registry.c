@@ -2171,6 +2171,32 @@ TEST(script_function_with_a_top_level_namesake_is_not_local) {
     PASS();
 }
 
+/* `card.js` beside `card.ts` shares its nodes. Each place counts in its own file,
+ * whichever file has the node. */
+TEST(script_function_places_count_in_their_files) {
+    for (int owner = 0; owner < 2; owner++) {
+        const char *file[] = {owner ? "card.js" : "card.ts", owner ? "card.ts" : "card.js"};
+        cbm_gbuf_t *graph = cbm_gbuf_new("p", "/p");
+        ASSERT_NOT_NULL(graph);
+        for (int i = 0; i < 2; i++) {
+            bool js = strcmp(file[i], "card.js") == 0;
+            cbm_gbuf_upsert_node(graph, "Function", "setup", "p.card.setup", file[i], js ? 20 : 1,
+                                 js ? 22 : 9, "{}");
+            cbm_gbuf_upsert_node(graph, "Function", "both", "p.card.both", file[i], js ? 1 : 5,
+                                 js ? 2 : 6, "{}");
+        }
+        cbm_gbuf_upsert_node(graph, "Function", "price", "p.card.price", "card.ts", 3, 4, "{}");
+        CBMHashTable *locals = cbm_script_locals_of_gbuf(graph);
+        ASSERT_NOT_NULL(locals);
+        ASSERT_TRUE(cbm_ht_has(locals, "p.card.price"));
+        ASSERT_FALSE(cbm_ht_has(locals, "p.card.both")); /* at the top level of card.js */
+        ASSERT_FALSE(cbm_ht_has(locals, "p.card.setup"));
+        cbm_ht_free(locals);
+        cbm_gbuf_free(graph);
+    }
+    PASS();
+}
+
 TEST(go_import_path_names_the_folder_of_its_package) {
     static const struct {
         const char *path;
@@ -4029,6 +4055,7 @@ SUITE(registry) {
     RUN_TEST(generated_member_registers_by_qn_only);
     RUN_TEST(script_local_function_is_found_in_its_own_file_only);
     RUN_TEST(script_function_with_a_top_level_namesake_is_not_local);
+    RUN_TEST(script_function_places_count_in_their_files);
     RUN_TEST(go_import_path_names_the_folder_of_its_package);
     RUN_TEST(generated_member_mark_on_defs_and_nodes);
     RUN_TEST(dynamic_suppress_drops_weak_method_matches);
