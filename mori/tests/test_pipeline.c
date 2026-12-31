@@ -15365,7 +15365,7 @@ TEST(pipeline_delta_write_routes_matches_c) {
         {"", 0},
         /* The id of the new route is taken. */
         {"INSERT INTO nodes(id,project,label,name,qualified_name) VALUES"
-         " (4,'shop','Class','T','shop.T');",
+         " (7,'shop','Class','T','shop.T');",
          -1},
         {"CREATE TRIGGER refuse BEFORE INSERT ON edges WHEN NEW.type = 'DATA_FLOWS'"
          " BEGIN SELECT RAISE(ABORT,'no'); END;",
@@ -15393,7 +15393,7 @@ TEST(pipeline_delta_write_routes_matches_c) {
             ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
             ASSERT_EQ(cbm_delta_load_related(store, "shop", gbuf), 0);
             int64_t first_new_id = cbm_gbuf_next_id(gbuf);
-            ASSERT_EQ(first_new_id, 4);
+            ASSERT_EQ(first_new_id, 7); /* three nodes and three edges are loaded */
             int64_t route =
                 cbm_gbuf_upsert_node(gbuf, "Route", "/caf\xc3\xa9", "__route__GET__/caf\xc3\xa9",
                                      "", 0, 0, "{\"method\":\"GET\"}");
@@ -15421,7 +15421,7 @@ TEST(pipeline_delta_write_routes_matches_c) {
         }
         bool kept = strcmp(nodes[0], before[0]) == 0 && strcmp(edges[0], before[1]) == 0;
         /* The derived edges are new, and the edges they came from stay. */
-        bool replaced = strstr(edges[0], "2|DATA_FLOWS|4|{\"via\":\"new\"}") &&
+        bool replaced = strstr(edges[0], "2|DATA_FLOWS|7|{\"via\":\"new\"}") &&
                         !strstr(edges[0], "2|DATA_FLOWS|1|") && !strstr(edges[0], "2|HANDLES|3|") &&
                         strstr(edges[0], "1|HANDLES|3|{\"handler\":\"a\"}") &&
                         !strstr(edges[0], "USAGE");
@@ -15590,6 +15590,8 @@ TEST(pipeline_delta_merge_candidates_matches_c) {
         for (int side = 0; side < 2; side++) {
             cbm_store_t *store = cbm_store_open_memory();
             ASSERT_NOT_NULL(store);
+            /* The first write creates the table. */
+            ASSERT_EQ(cbm_store_doc_candidates_replace(store, "shop", NULL, 0), CBM_STORE_OK);
             ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
             ASSERT_EQ(cbm_store_exec(store, cases[c].before_merge), CBM_STORE_OK);
             if (side == 0) {
