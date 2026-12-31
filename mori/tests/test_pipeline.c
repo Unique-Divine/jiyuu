@@ -14820,6 +14820,101 @@ TEST(pipeline_full_index_survives_nul_device_file_issue2646) {
 }
 #endif /* _WIN32 */
 
+/* Both routing decisions record their callbacks here. `yes` holds one answer
+ * per bit, in the order of the callbacks. */
+typedef struct {
+    char calls[160];
+    unsigned yes;
+    int format;
+} route_trace_t;
+struct cbm_live_generation {
+    route_trace_t trace;
+};
+struct cbm_staged_generation {
+    route_trace_t trace;
+};
+
+static bool route_answer(route_trace_t *trace, const char *call, unsigned bit) {
+    size_t used = strlen(trace->calls);
+    snprintf(trace->calls + used, sizeof(trace->calls) - used, "%s;", call);
+    return (trace->yes >> bit) & 1;
+}
+
+#define ROUTE_CHECK(type, name, bit)                  \
+    static bool route_##name(type *run) {             \
+        return route_answer(&run->trace, #name, bit); \
+    }
+ROUTE_CHECK(cbm_live_generation_t, live_exists, 0)
+ROUTE_CHECK(cbm_live_generation_t, live_open, 1)
+ROUTE_CHECK(cbm_live_generation_t, live_intact, 2)
+ROUTE_CHECK(cbm_live_generation_t, live_exact, 3)
+ROUTE_CHECK(cbm_staged_generation_t, staged_copy, 0)
+ROUTE_CHECK(cbm_staged_generation_t, staged_exists, 1)
+ROUTE_CHECK(cbm_staged_generation_t, staged_intact, 2)
+
+static int route_live_format(cbm_live_generation_t *run) {
+    (void)route_answer(&run->trace, "format", 0);
+    return run->trace.format;
+}
+
+static void route_live_close(cbm_live_generation_t *run) {
+    (void)route_answer(&run->trace, "close", 0);
+}
+
+static void route_staged_full(cbm_staged_generation_t *run, const char *reason, bool warn) {
+    (void)route_answer(&run->trace, reason, 0);
+    (void)route_answer(&run->trace, warn ? "warn" : "info", 0);
+}
+
+TEST(pipeline_live_generation_check_matches_c) {
+    static const cbm_live_generation_ops_t ops = {
+        .current_format = CBM_INDEX_FORMAT_VERSION,
+        .exists = route_live_exists,
+        .open = route_live_open,
+        .intact = route_live_intact,
+        .format = route_live_format,
+        .exact = route_live_exact,
+        .close = route_live_close,
+    };
+    int reused = 0;
+    for (unsigned yes = 0; yes < 16; yes++) {
+        for (int older = 0; older < 2; older++) {
+            cbm_live_generation_t rust = {
+                .trace = {.yes = yes, .format = CBM_INDEX_FORMAT_VERSION - older}};
+            cbm_live_generation_t c = rust;
+            bool current = cbm_rust_live_generation_current(&rust, &ops);
+            ASSERT_EQ(current, cbm_pipeline_test_live_generation_current_c(&c, &ops));
+            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
+            reused += current;
+        }
+    }
+    /* Only a generation that passes every check is reused. */
+    ASSERT_EQ(reused, 1);
+    PASS();
+}
+
+TEST(pipeline_staged_generation_open_matches_c) {
+    static const cbm_staged_open_ops_t ops = {
+        .copy = route_staged_copy,
+        .exists = route_staged_exists,
+        .intact = route_staged_intact,
+        .full = route_staged_full,
+    };
+    int usable = 0;
+    for (unsigned yes = 0; yes < 8; yes++) {
+        for (int final_existed = 0; final_existed < 2; final_existed++) {
+            cbm_staged_generation_t rust = {.trace = {.yes = yes}};
+            cbm_staged_generation_t c = rust;
+            bool opened = cbm_rust_staged_generation_open(&rust, &ops, final_existed);
+            ASSERT_EQ(opened, cbm_pipeline_test_staged_generation_open_c(&c, &ops, final_existed));
+            ASSERT_STR_EQ(rust.trace.calls, c.trace.calls);
+            usable += opened;
+        }
+    }
+    ASSERT_EQ(usable, 2);
+    PASS();
+}
+
 /* Records each callback, so that two implementations can be compared. */
 struct cbm_stage_write {
     char calls[256];
@@ -42349,6 +42444,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_manifest_skips_nul_device_file_issue2646);
     RUN_TEST(pipeline_full_index_survives_nul_device_file_issue2646);
 #endif
+    RUN_TEST(pipeline_live_generation_check_matches_c);
+    RUN_TEST(pipeline_staged_generation_open_matches_c);
     RUN_TEST(pipeline_stage_fts_steps_match_c);
     RUN_TEST(pipeline_stage_doc_link_rows_match_c);
     RUN_TEST(pipeline_stage_publish_outcomes_match_c);
