@@ -1374,8 +1374,8 @@ TEST(cslsp_global_namespace_types_are_not_partial_twins) {
                       "    }\n"
                       "}\n";
     CBMResolvedCallArray out = {0};
-    cbm_run_cs_lsp_cross_with_registry(&arena, src, (int)strlen(src), "p.ToolA.Helper", reg, NULL,
-                                       0, NULL, &out);
+    cbm_run_cs_lsp_cross_with_registry(&arena, src, (int)strlen(src), NULL, "p.ToolA.Helper", reg,
+                                       NULL, 0, NULL, &out);
     const char *caller = "p.ToolA.Helper.Caller.Go";
     bool start_own = has_resolved_row(&out, caller, "p.ToolA.Helper.Helper.Start");
     bool stop_base = has_resolved_row(&out, caller, "p.ToolA.Base.ToolABase.Stop");
@@ -1499,8 +1499,8 @@ TEST(cslsp_name_lookup_occurrences) {
     CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, defs, def_count);
     ASSERT_NOT_NULL(shared);
     CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
-    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
-                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, NULL, "test.main",
+                                       shared, NULL, 0, NULL, &shared_calls);
     cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs, def_count, NULL, 0,
                         NULL, &per_file_calls);
     ASSERT_EQ(0, cs_assert_calls(&shared_calls, source, expected_cross, 3));
@@ -1722,8 +1722,8 @@ TEST(cslsp_generic_and_nullable_occurrences) {
     CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, defs, def_count);
     ASSERT_NOT_NULL(shared);
     CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
-    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
-                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, NULL, "test.main",
+                                       shared, NULL, 0, NULL, &shared_calls);
     cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs, def_count, NULL, 0,
                         NULL, &per_file_calls);
     ASSERT_EQ(0, cs_assert_calls(&shared_calls, source, expected, count));
@@ -1847,8 +1847,8 @@ TEST(cslsp_callable_dispatch_occurrences) {
     CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, defs, def_count);
     ASSERT_NOT_NULL(shared);
     CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
-    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
-                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, NULL, "test.main",
+                                       shared, NULL, 0, NULL, &shared_calls);
     cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs, def_count, NULL, 0,
                         NULL, &per_file_calls);
     const CBMResolvedCallArray *outputs[] = {&local->resolved_calls, &shared_calls, &per_file_calls};
@@ -1967,8 +1967,8 @@ TEST(cslsp_file_body_order) {
     CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, NULL, 0);
     ASSERT_NOT_NULL(shared);
     CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
-    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
-                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, NULL, "test.main",
+                                       shared, NULL, 0, NULL, &shared_calls);
     cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", NULL, 0, NULL, 0,
                         NULL, &per_file_calls);
     const CBMResolvedCallArray *outputs[] = {&local->resolved_calls, &shared_calls, &per_file_calls};
@@ -2080,8 +2080,8 @@ TEST(cslsp_cross_registry_definition_order) {
     ASSERT_NULL(returns[1]);
 
     CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
-    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
-                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, NULL, "test.main",
+                                       shared, NULL, 0, NULL, &shared_calls);
     cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs, def_count, NULL, 0,
                         NULL, &per_file_calls);
     ASSERT_EQ(0, cs_assert_calls(&shared_calls, source, expected_shared, 3));
@@ -2247,8 +2247,8 @@ static int cs_assert_cross_calls(const char *source, CBMLSPDef *defs, int def_co
     ASSERT_NOT_NULL(shared);
     const int source_len = (int)strlen(source);
     CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
-    cbm_run_cs_lsp_cross_with_registry(&arena, source, source_len, "test.main", shared, NULL, 0,
-                                       NULL, &shared_calls);
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, source_len, NULL, "test.main", shared, NULL,
+                                       0, NULL, &shared_calls);
     cbm_run_cs_lsp_cross(&arena, source, source_len, "test.main", defs, def_count, NULL, 0, NULL,
                          &per_file_calls);
     ASSERT_EQ(0, cs_assert_calls(&shared_calls, source, expected, count));
