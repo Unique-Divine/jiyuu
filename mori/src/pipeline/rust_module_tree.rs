@@ -71,6 +71,8 @@ struct Scope {
     modules: HashMap<String, Declared>,
     /// The types, by the path inside the file. A type alias is one too.
     types: HashSet<String>,
+    /// The types of `types` that only their module and the modules in it can name.
+    private: HashSet<String>,
     /// What an import or a type alias stands for, by its path inside the file. `None`
     /// when it differs, as under two `cfg`.
     links: HashMap<String, Option<String>>,
@@ -155,7 +157,7 @@ impl Scope {
                         scope.impls.push((module.clone(), path.to_owned()));
                     }
                 }
-                ["T", module, _, _, _, kind, name, _, target] => {
+                ["T", module, _, _, flags, kind, name, _, target] => {
                     let Some(at) = nested(&inline, module, name) else {
                         continue;
                     };
@@ -163,6 +165,9 @@ impl Scope {
                         scope.link(at.clone(), target);
                     }
                     if matches!(kind, "S" | "E" | "U" | "R" | "A") {
+                        if flags.starts_with('-') {
+                            scope.private.insert(at.clone());
+                        }
                         scope.types.insert(at);
                     }
                 }
@@ -634,6 +639,9 @@ impl ModuleTree {
         }
         let dir = split_file(&root.file).0;
         let mut fits = self.types.get(name)?.iter().filter(|(file, inner)| {
+            if !self.can_name(&module.file, file, inner) {
+                return false;
+            }
             let Some(file) = file
                 .strip_prefix(dir)
                 .and_then(|file| file.strip_suffix(".rs"))
@@ -648,6 +656,22 @@ impl ModuleTree {
         fits.next()
             .is_none()
             .then(|| (file.clone(), name.to_owned()))
+    }
+
+    /// Whether code in the file `from` can name the type `inner` of `file`. One that is
+    /// private is only for the module of `file` and the modules in its folder.
+    fn can_name(&self, from: &str, file: &str, inner: &str) -> bool {
+        let private = |scope: &Scope| scope.private.contains(inner);
+        if from == file || !self.scopes.get(file).is_some_and(private) {
+            return true;
+        }
+        let (dir, name) = split_file(file);
+        let folder = match name {
+            "mod.rs" | "lib.rs" | "main.rs" => dir,
+            _ => file.strip_suffix(".rs").unwrap_or(file),
+        };
+        from.strip_prefix(folder)
+            .is_some_and(|rest| folder.is_empty() || rest.starts_with('/'))
     }
 
     /// Whether `file` has an `impl` block for the type `home`.
@@ -967,9 +991,14 @@ mod tests {
                 };
                 continue;
             }
-            if let Some(name) = row.strip_prefix("struct ") {
+            if let Some((flag, name)) = row
+                .strip_prefix("struct ")
+                .map(|name| ("p", name))
+                .or_else(|| Some(("-", row.strip_prefix("private ")?)))
+            {
                 let (module, name) = split(name);
-                text += &format!("T\t{module}\t0\t0\tp\tS\t{name}\tS=\t-\n");
+                text +=
+                    &format!("T\t{module}\t0\t0\t{flag}\tS\t{name}\tS=\t-\n");
                 continue;
             }
             if let Some((name, path)) = row
@@ -1365,7 +1394,8 @@ mod tests {
             ),
             ("face/src/error.rs", "struct Error"),
             ("face/src/sync/notify.rs", "struct Notify|struct Twice"),
-            ("face/src/sync/other.rs", "struct Twice"),
+            ("face/src/sync/other.rs", "struct Twice|private Notify"),
+            ("face/src/sync/other/part.rs", ""),
             ("face_derive/src/lib.rs", ""),
             ("one/src/lib.rs", "struct Card"),
             ("two/src/lib.rs", "struct Card"),
@@ -1430,6 +1460,9 @@ mod tests {
             };
             assert!(home.is_none_or(|(_, name)| name == own));
         }
+        // The private `Notify` of `other.rs` is one more fit for the code below it.
+        let part = at("face/src/sync/other/part.rs", &[]);
+        assert_eq!(tree.written(&part, "crate::sync::Notify"), None);
     }
 
     #[test]
