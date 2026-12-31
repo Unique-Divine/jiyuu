@@ -991,10 +991,11 @@ mod tests {
                 };
                 continue;
             }
+            // `struct(c) Name` has the visibility `c`, as in `pub(crate)`.
             if let Some((flag, name)) = row
                 .strip_prefix("struct ")
                 .map(|name| ("p", name))
-                .or_else(|| Some(("-", row.strip_prefix("private ")?)))
+                .or_else(|| row.strip_prefix("struct(")?.split_once(") "))
             {
                 let (module, name) = split(name);
                 text +=
@@ -1394,8 +1395,7 @@ mod tests {
             ),
             ("face/src/error.rs", "struct Error"),
             ("face/src/sync/notify.rs", "struct Notify|struct Twice"),
-            ("face/src/sync/other.rs", "struct Twice|private Notify"),
-            ("face/src/sync/other/part.rs", ""),
+            ("face/src/sync/other.rs", "struct Twice"),
             ("face_derive/src/lib.rs", ""),
             ("one/src/lib.rs", "struct Card"),
             ("two/src/lib.rs", "struct Card"),
@@ -1460,9 +1460,63 @@ mod tests {
             };
             assert!(home.is_none_or(|(_, name)| name == own));
         }
-        // The private `Notify` of `other.rs` is one more fit for the code below it.
-        let part = at("face/src/sync/other/part.rs", &[]);
-        assert_eq!(tree.written(&part, "crate::sync::Notify"), None);
+    }
+
+    #[test]
+    fn a_private_type_is_only_for_the_code_that_can_name_it() {
+        let mut tree = ModuleTree::default();
+        for (file, rows) in [
+            ("face/src/lib.rs", ""),
+            ("face/src/far.rs", ""),
+            // `a`, `b` and the types are declared in a macro call that is not here.
+            ("face/src/sync.rs", ""),
+            (
+                "face/src/sync/a.rs",
+                "struct Crate|struct Super|struct Path|struct Own",
+            ),
+            (
+                "face/src/sync/b.rs",
+                "struct(c) Crate|struct(s) Super|struct(i) Path|struct(-) Own|\
+                 struct(-) Alone|inner{}",
+            ),
+            ("face/src/sync/b/part.rs", ""),
+            ("face/src/sync/b/again.rs", "use Alone=super::Alone"),
+            ("face/src/sync/bb.rs", ""),
+            ("app/src/lib.rs", ""),
+        ] {
+            tree.add(file, Some(&scope(rows)));
+        }
+        for name in ["face", "app"] {
+            let rows = format!("rs1\nC\nK\tpackage\tname\t{name}\n");
+            tree.add(&format!("{name}/Cargo.toml"), Some(&rows));
+        }
+        tree.link();
+        let (a, b) = (Some("face/src/sync/a.rs"), Some("face/src/sync/b.rs"));
+        for (from, inline, path, want) in [
+            // `pub(crate)`, `pub(super)` and `pub(in path)` stay possible, so two fit.
+            ("face/src/far.rs", &[][..], "crate::sync::Crate", None),
+            ("face/src/far.rs", &[], "crate::sync::Super", None),
+            ("face/src/far.rs", &[], "crate::sync::Path", None),
+            // Code outside the module cannot mean its private type.
+            ("face/src/far.rs", &[], "crate::sync::Own", a),
+            ("face/src/sync/bb.rs", &[], "crate::sync::Own", a),
+            ("app/src/lib.rs", &[], "face::sync::Own", a),
+            ("face/src/far.rs", &[], "crate::sync::Alone", None),
+            ("app/src/lib.rs", &[], "face::sync::Alone", None),
+            // The modules inside it can.
+            ("face/src/sync/b/part.rs", &[], "crate::sync::Own", None),
+            ("face/src/sync/b/part.rs", &[], "crate::sync::Alone", b),
+            ("face/src/sync/b.rs", &["inner"], "crate::sync::Alone", b),
+            // An import of the private type that can be followed.
+            ("face/src/sync/b/part.rs", &[], "super::again::Alone", b),
+        ] {
+            let home = tree.written(&at(from, inline), path);
+            assert_eq!(
+                home.as_ref().map(|(file, _)| file.as_str()),
+                want,
+                "{from} {inline:?} {path}"
+            );
+        }
     }
 
     #[test]
