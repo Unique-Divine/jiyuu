@@ -5,7 +5,7 @@ use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::kotlin_ast_signature::{
-    cbm_kotlin_ast_signature, cbm_kotlin_extension_receiver_text,
+    argument_range, cbm_kotlin_ast_signature, cbm_kotlin_extension_receiver_text,
 };
 use crate::kotlin_declarations::name_child;
 use crate::kotlin_function_parameters::cbm_kotlin_bind_function_parameters;
@@ -33,6 +33,8 @@ unsafe extern "C" {
         qualified_name: *const c_char,
         receiver: *const c_char,
         signature: Type,
+        min_args: c_int,
+        max_args: c_int,
     );
 }
 
@@ -90,12 +92,15 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_register_function_declaration(
         }
         let qualified_name = kt_join_dot(arena.cast(), prefix, short_name);
         let signature = cbm_kotlin_ast_signature(ctx, arena, declaration);
+        let (min_args, max_args) = argument_range(ctx, function);
         cbm_kotlin_add_declared_function(
             ctx,
             short_name,
             qualified_name,
             receiver,
             signature,
+            min_args,
+            max_args,
         );
     }
 }
@@ -141,6 +146,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_local_function(
             qualified_name,
             ptr::null(),
             ptr::null(),
+            -1,
+            -1,
         );
 
         // Bind the local name without an exact graph target. Local functions
@@ -155,6 +162,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_local_function(
             alias,
             ptr::null(),
             ptr::null(),
+            -1,
+            -1,
         );
 
         *enclosing_func = qualified_name;

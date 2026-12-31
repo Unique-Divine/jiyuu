@@ -3,6 +3,8 @@
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 
+use crate::kotlin_expression_nodes::kotlin_lookup_method;
+use crate::kotlin_member_lookup::overload_for;
 use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_count, cbm_ht_get};
 use crate::native_type_registry::{
@@ -33,10 +35,10 @@ struct NameContext {
 }
 
 #[repr(C)]
-struct FunctionName {
+pub(crate) struct FunctionName {
     qualified: *const c_char,
     short: *const c_char,
-    receiver: *const c_char,
+    pub(crate) receiver: *const c_char,
     extension_of: *const c_char,
     function: *const RegisteredFunc,
     nested: bool,
@@ -50,7 +52,7 @@ struct RegistryFunctions {
 
 unsafe extern "C" {
     fn cbm_kotlin_name_context(ctx: *const KotlinContext) -> NameContext;
-    fn cbm_kotlin_function_takes(
+    pub(crate) fn cbm_kotlin_function_takes(
         row: *const RegisteredFunc,
         arguments: c_int,
     ) -> bool;
@@ -65,7 +67,9 @@ unsafe extern "C" {
         registry: *const TypeRegistry,
         row: c_int,
     ) -> FunctionName;
-    fn cbm_kotlin_function_name(row: *const RegisteredFunc) -> FunctionName;
+    pub(crate) fn cbm_kotlin_function_name(
+        row: *const RegisteredFunc,
+    ) -> FunctionName;
     fn cbm_kotlin_default_import_packages(
         count: &mut c_int,
     ) -> *const *const c_char;
@@ -764,6 +768,35 @@ pub(crate) unsafe fn function_confidence(
             0.95
         } else {
             0.75
+        }
+    }
+}
+
+/// The method or extension that a call on `owner` with this many arguments
+/// means. Null if the class has no method of this name, or none fits.
+///
+/// # Safety
+///
+/// The caller lends a live context and C strings.
+pub(crate) unsafe fn callee(
+    ctx: *mut KotlinContext,
+    owner: *const c_char,
+    name: *const c_char,
+    arguments: Option<c_int>,
+) -> *const RegisteredFunc {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let found = kotlin_lookup_method(ctx, owner, name);
+        let (false, Some(arguments)) = (found.is_null(), arguments) else {
+            return found;
+        };
+        let registry = cbm_kotlin_name_context(ctx).registry;
+        let (owner, name) = (CStr::from_ptr(owner), CStr::from_ptr(name));
+        let fits = overload_for(registry, owner, name, found, arguments);
+        if fits.is_null() {
+            own_extension(ctx, owner, name, arguments)
+        } else {
+            fits
         }
     }
 }

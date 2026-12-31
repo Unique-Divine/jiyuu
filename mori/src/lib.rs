@@ -747,6 +747,10 @@ mod kotlin_for_statement;
 mod kotlin_lambda;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_constructors.rs"]
+mod kotlin_constructors;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_trailing_lambda.rs"]
 mod kotlin_trailing_lambda;
 
@@ -1401,6 +1405,9 @@ mod java_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/kotlin_imports.rs"]
 mod kotlin_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/kotlin_primary_constructor.rs"]
+mod kotlin_primary_constructor;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lua_imports.rs"]
 mod lua_imports;

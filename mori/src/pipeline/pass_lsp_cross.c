@@ -605,6 +605,14 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     dst->is_nested = src->is_nested;
     dst->min_args = src->min_args;
     dst->max_args = src->max_args;
+    if (lang == CBM_LANG_KOTLIN) {
+        const char *parameters = cbm_arena_strdup(arena, src->constructor_parameters);
+        if (strcmp(src->label, "Method") == 0) {
+            dst->parameter_names = parameters;
+        } else {
+            dst->field_defs = parameters;
+        }
+    }
     dst->alias_target = (lang == CBM_LANG_GO && src->alias_target)
                             ? cbm_arena_strdup(arena, src->alias_target)
                             : NULL;

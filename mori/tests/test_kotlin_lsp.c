@@ -553,6 +553,57 @@ TEST(ktlsp_else_branch_calls) {
     PASS();
 }
 
+/* A call goes to the method, overload or extension that takes its arguments. */
+TEST(ktlsp_member_takes_arguments) {
+    const char *source = "open class Base { fun size(a: Int): Int = 1 }\n"
+                         "class Store : Base() {\n"
+                         "    fun load(key: String, kind: Int): Int = 1\n"
+                         "    fun save(key: String, kind: Int = 1) {}\n"
+                         "    fun all(vararg keys: String) {}\n"
+                         "    fun each(run: (Int) -> Unit) {}\n"
+                         "    fun size(): Int = 1\n"
+                         "    fun one(key: String) {}\n"
+                         "}\n"
+                         "fun Store.load(key: String): Int = 2\n"
+                         "fun Store.save(key: String) {}\n"
+                         "fun go(s: Store) {\n"
+                         "    s.load(\"a\")\n    s.load(\"a\", 1)\n    s.save(\"a\")\n"
+                         "    s.all(\"a\", \"b\")\n    s.each { }\n    s.size(1)\n"
+                         "    s.one()\n}\n"
+                         "fun Store.inside() { load(\"b\") }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\")", "test.Main.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\", 1)", "test.Main.Store.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.save(\"a\")", "test.Main.Store.save"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.all(\"a\", \"b\")", "test.Main.Store.all"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.each { }", "test.Main.Store.each"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.size(1)", "test.Main.Base.size"));
+    ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", "s.one()", "test.Main.Store.one"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "Store.inside", "load(\"b\")", "test.Main.load"));
+    PASS();
+}
+
+/* An override takes the default values of its parent. An overload with exactly
+ * the given number of arguments comes before one that needs defaults. */
+TEST(ktlsp_override_arguments) {
+    const char *source = "abstract class Base {\n"
+                         "    abstract fun join(o: Int, kind: Int = 1): Int\n"
+                         "    fun check(config: String): Int = 1\n"
+                         "    abstract fun check(config: String, level: Int): Int\n"
+                         "}\n"
+                         "class Table : Base() {\n"
+                         "    override fun join(o: Int, kind: Int): Int = 1\n"
+                         "    override fun check(config: String, level: Int): Int = 1\n"
+                         "}\n"
+                         "fun go(t: Table) {\n"
+                         "    t.join(1)\n    t.join(1, 2)\n    t.check(\"a\")\n"
+                         "    t.check(\"a\", 1)\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.join(1)", "test.Main.Table.join"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.join(1, 2)", "test.Main.Table.join"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.check(\"a\")", "test.Main.Base.check"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.check(\"a\", 1)", "test.Main.Table.check"));
+    PASS();
+}
+
 /* A class name means the nested class of the nearest class around, then an
  * import by name, then the package. The parents of a class do not see its own
  * nested classes. */
@@ -6528,6 +6579,8 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_smartcast_is);
     RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_secondary_constructor_body);
+    RUN_TEST(ktlsp_member_takes_arguments);
+    RUN_TEST(ktlsp_override_arguments);
     RUN_TEST(ktlsp_nested_class_names);
     RUN_TEST(ktlsp_open_type_tests);
     RUN_TEST(ktlsp_if_value_type);

@@ -4142,10 +4142,17 @@ static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition
     def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
 }
 
+extern const char *mori_kotlin_secondary_constructor(CBMArena *arena, TSNode node,
+                                                     const char *source, size_t source_len);
+extern const char *mori_kotlin_primary_constructor(CBMArena *arena, TSNode node,
+                                                   const char *source, size_t source_len);
+
 /* The parameters, their modifiers and their defaults are siblings:
  * `(` parameter_modifiers parameter `=` expression `,` parameter `)`. */
 static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
                                  CBMDefinition *def) {
+    TSNode function = ts_node_parent(params);
+    TSNode modifiers = cbm_find_child_by_kind(function, "modifiers");
     bool optional = false; /* the next parameter is a vararg */
     bool vararg = false;
     uint32_t count = ts_node_child_count(params);
@@ -4162,6 +4169,14 @@ static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
             optional = false;
         } else if (strcmp(kind, "=") == 0) {
             def->min_args--;
+        }
+    }
+    /* An override inherits default values and cannot state them. */
+    uint32_t modifier_count = ts_node_is_null(modifiers) ? 0 : ts_node_child_count(modifiers);
+    for (uint32_t i = 0; i < modifier_count; i++) {
+        const char *text = cbm_node_text(a, ts_node_child(modifiers, i), source);
+        if (text && strcmp(text, "override") == 0) {
+            def->min_args = 0;
         }
     }
     if (vararg) {
@@ -8377,6 +8392,10 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     }
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);
+        if (strcmp(def.label, "Class") == 0 && ctx->source_len >= 0) {
+            def.constructor_parameters = mori_kotlin_primary_constructor(
+                a, node, ctx->source, (size_t)ctx->source_len);
+        }
     }
     if (ctx->language == CBM_LANG_SWIFT && ctx->module_qn) {
         TSNode kind_node = ts_node_child_by_field_name(node, TS_FIELD("declaration_kind"));
@@ -8887,6 +8906,11 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
     if (ctx->language == CBM_LANG_RUST &&
         strcmp(ts_node_type(child), "function_signature_item") == 0) {
         def.is_abstract = true;
+    }
+    if (ctx->language == CBM_LANG_KOTLIN && ctx->source_len >= 0 &&
+        strcmp(ts_node_type(child), "secondary_constructor") == 0) {
+        def.constructor_parameters = mori_kotlin_secondary_constructor(
+            a, child, ctx->source, (size_t)ctx->source_len);
     }
 
     TSNode params = find_function_params(child, ctx->language);
