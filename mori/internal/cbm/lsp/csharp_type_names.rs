@@ -59,11 +59,21 @@ pub(crate) struct TypeCandidate {
 }
 
 impl TypeCandidate {
-    /// Whether two declarations with one full name can be parts of one type.
-    pub(crate) fn is_part_with(&self, other: &Self) -> bool {
-        self.partial
-            && other.partial
-            && self.type_param_count == other.type_param_count
+    /// Whether two declarations with one full name can be the same type: parts
+    /// of a `partial` one, or versions of it in one folder that `#if` or the
+    /// project file chooses from.
+    fn is_same_type(&self, other: &Self) -> bool {
+        if self.type_param_count != other.type_param_count {
+            return false;
+        }
+        // SAFETY: The registry keeps the candidate names live.
+        let (a, b) = unsafe {
+            (
+                name(self.qualified).unwrap_or(c""),
+                name(other.qualified).unwrap_or(c""),
+            )
+        };
+        self.partial && other.partial || in_one_folder(a, b)
     }
 }
 
@@ -184,6 +194,14 @@ fn shared_parts(a: &CStr, b: &CStr) -> usize {
         .zip(b.to_bytes().split(dot))
         .take_while(|(a, b)| a == b)
         .count()
+}
+
+/// Whether two types are in files of one folder. Their names end with the file
+/// and the type.
+fn in_one_folder(a: &CStr, b: &CStr) -> bool {
+    let parts =
+        |name: &CStr| name.to_bytes().split(|&byte| byte == b'.').count();
+    parts(a) == parts(b) && shared_parts(a, b) + 2 >= parts(a)
 }
 
 /// The short name is a suffix of the same NUL-terminated string.
@@ -440,7 +458,7 @@ impl<'a> TypeNames<'a> {
                     {
                         undecided |= near == best_near
                             && name(row.qualified) != Some(qualified)
-                            && !row.is_part_with(&candidate);
+                            && !row.is_same_type(&candidate);
                     }
                     _ => {
                         best = Some((near, candidate));
@@ -709,7 +727,7 @@ pub(crate) unsafe extern "C" fn cbm_cs_predefined_alias(raw: Name) -> Name {
 
 #[cfg(test)]
 mod tests {
-    use super::{shared_parts, type_arg_count};
+    use super::{in_one_folder, shared_parts, type_arg_count};
 
     #[test]
     fn counts_the_type_arguments_of_the_last_name() {
@@ -724,6 +742,13 @@ mod tests {
         ] {
             assert_eq!(type_arg_count(raw), count, "{raw:?}");
         }
+    }
+
+    #[test]
+    fn one_folder_is_not_two_projects() {
+        assert!(in_one_folder(c"src.Sink.Unix.Sink", c"src.Sink.Mutex.Sink"));
+        assert!(!in_one_folder(c"test.P1.Sink.Sink", c"test.P2.Sink.Sink"));
+        assert!(!in_one_folder(c"src.Sink.Sink", c"src.old.Sink.Sink"));
     }
 
     #[test]

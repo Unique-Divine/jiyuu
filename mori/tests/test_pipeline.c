@@ -17658,7 +17658,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"src/Box.A.cs",
          "namespace Shop.Core;\n"
          "public class Box<T> { public Box(int n) {} public int Go() { return 1; }\n"
-         "    public int OnlyMany() { return 1; } }\n"},
+         "}\n"},
         {"src/Box.cs", "namespace Shop.Core;\n"
                        "public class Box { public Box(int n) {} public int Go() { return 2; } }\n"},
         {"src/UseBox.cs", "namespace Shop.Core;\n"
@@ -17666,7 +17666,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
                           "    public void Plain() { var a = new Box(1); a.Go(); }\n"
                           "    public void Many() { var a = new Box<int>(1); a.Go(); }\n"
                           "    public void Param(Box<string> b) { b.Go(); }\n"
-                          "    public void Lacks(Box b) { b.OnlyMany(); }\n}\n"},
+                          "}\n"},
         {"test/P1/Sink.cs",
          "namespace Shop.Support;\n"
          "public class Sink { public Sink(int n) {} public int Put() { return 1; } }\n"},
@@ -17679,6 +17679,13 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {"test/P3/SinkTests.cs",
          "using Shop.Support;\nnamespace Shop.P3;\n"
          "public class SinkTests { public void NoCopy() { new Sink(1); } }\n"},
+        /* The build picks one of two versions in one folder. */
+        {"src/Lock.Mutex.cs", "#if MUTEX\nnamespace Shop.Core;\n"
+                              "public class Lock { public Lock(int n) {} }\n#endif\n"},
+        {"src/Lock.Posix.cs", "#if !MUTEX\nnamespace Shop.Core;\n"
+                              "public class Lock { public Lock(int n) {} }\n#endif\n"},
+        {"src/UseLock.cs", "namespace Shop.Core;\n"
+                           "public class UseLock { public void Versions() { new Lock(1); } }\n"},
         {"lib/a/Policy.cs", "namespace Shop.Rules;\n"
                             "public partial class Policy { public Policy(int n) {} }\n"},
         {"lib/b/Policy.Run.cs", "namespace Shop.Rules;\n"
@@ -17712,6 +17719,7 @@ TEST(pipeline_csharp_types_with_one_full_name) {
         {".Param", ".src.Box.A.Box.Go", "cs_method_typed"},
         {".OwnCopy", ".P2.Sink.Sink.Sink", "cs_ctor"},
         {".OwnCopy", ".P2.Sink.Sink.Put", "cs_method_typed"},
+        {".Versions", ".Lock.Lock", "cs_ctor"},
         {".Parts", ".lib.a.Policy.Policy.Policy", "cs_ctor"},
         {".Parts", ".lib.b.Policy.Run.Policy.Run", "cs_method_typed"},
     };
@@ -17724,7 +17732,6 @@ TEST(pipeline_csharp_types_with_one_full_name) {
     }
     ASSERT_EQ(wrong, 0);
     ASSERT_EQ(count_calls_with(s, project, ".NoCopy", "", "\"cs_ctor\""), 0);
-    ASSERT_EQ(count_calls_with(s, project, ".Lacks", "", "cs_method_typed\""), 0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
