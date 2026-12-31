@@ -1262,6 +1262,36 @@ async def mark_as_read(chat_id: Union[int, str], account: str | None = None) -> 
 
 
 @mcp.tool(
+    annotations=ToolAnnotations(
+        title="Clear Mentions And Reactions",
+        openWorldHint=True,
+        destructiveHint=True,
+        idempotentHint=True,
+    )
+)
+@with_account(readonly=False)
+@validate_id("chat_id")
+async def clear_mentions_and_reactions(
+    chat_id: Union[int, str], account: str | None = None
+) -> str:
+    """
+    Clear the unread @mention and reaction badges in a chat without marking its
+    messages as read, so the chat list shows only chats with real unread messages.
+    Args:
+        chat_id: Chat ID or username.
+    """
+    try:
+        cl = get_client(account)
+        await ensure_connected(cl)
+        entity = await resolve_entity(chat_id, cl)
+        await cl(functions.messages.ReadMentionsRequest(peer=entity))
+        await cl(functions.messages.ReadReactionsRequest(peer=entity))
+        return f"Cleared mention and reaction badges in chat {chat_id}."
+    except Exception as e:
+        return log_and_format_error("clear_mentions_and_reactions", e, chat_id=chat_id)
+
+
+@mcp.tool(
     annotations=ToolAnnotations(title="Reply To Message", openWorldHint=True, destructiveHint=True)
 )
 @with_account(readonly=False)
