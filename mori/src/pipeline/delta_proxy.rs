@@ -1,6 +1,9 @@
 //! The properties a stored node keeps when a repair loads it as a proxy: the
 //! few that resolution reads from nodes of unchanged files.
 
+use crate::delta_rows::Text;
+use rusqlite::{Connection, Error, Row};
+
 const GENERATED: &str = "generated";
 
 /// A stored node as the preseed query returns it.
@@ -81,6 +84,133 @@ pub(crate) fn properties(project: &[u8], node: &Stored<'_>) -> Vec<u8> {
     props
 }
 
+/// Every node that an edge can end at, with the properties that resolution
+/// reads. Macros and the like are never looked up, and a large project has
+/// millions of them. A resolver may still name one that is missing here. The
+/// patch then finds the stored row by its qualified name.
+///
+/// The first case keeps what a call through an HTTP client needs, the second
+/// and third what Swift overloads and extensions need, the last what a method
+/// lookup in a base class needs. A generated member keeps its mark, so that it
+/// stays out of the index of short names, and a test keeps its verdict, so
+/// that it ranks below other code.
+const PROXIES: &str = r#"SELECT id, label, name, qualified_name, file_path,
+    CASE WHEN label IN ('Module','Variable')
+        AND instr(properties, '"http_client"') > 0
+    THEN json_object(
+        'http_client', json_extract(properties, '$.http_client'),
+        'http_base_url', json_extract(properties, '$.http_base_url'))
+    WHEN instr(properties, '"param_default_mask"') > 0
+    THEN json_object(
+        'param_default_mask', json_extract(properties, '$.param_default_mask'),
+        'selector_param_count',
+        json_extract(properties, '$.selector_param_count'),
+        'call_selector', json_extract(properties, '$.call_selector'),
+        'return_type', json_extract(properties, '$.return_type'))
+    WHEN instr(properties, '"swift_type_path"') > 0
+        OR instr(properties, '"swift_extension"') > 0
+    THEN json_object(
+        'base_classes', json_extract(properties, '$.base_classes'),
+        'swift_type_path', json_extract(properties, '$.swift_type_path'),
+        'swift_extension', json_extract(properties, '$.swift_extension'),
+        'swift_imports', json_extract(properties, '$.swift_imports'))
+    WHEN instr(properties, '"base_classes"') > 0
+    THEN json_object('base_classes', json_extract(properties, '$.base_classes'))
+    END,
+    start_line, end_line,
+    CASE WHEN label IN ('Method','Variable')
+        AND instr(properties, '"parent_class"') > 0
+    THEN CAST(json_extract(properties, '$.parent_class') AS TEXT) END,
+    CASE WHEN label = 'Method' AND instr(properties, '"generated"') > 0
+    THEN CAST(json_extract(properties, '$.generated') AS TEXT) END,
+    instr(properties, '"is_test":true') > 0
+    FROM nodes WHERE project = ?1 AND label NOT IN
+        ('Macro','Comment','Section','Branch','Commit','Tag')
+    ORDER BY id"#;
+
+/// A stored node as the repair's graph buffer takes it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Proxy<'a> {
+    pub(crate) id: i64,
+    pub(crate) label: &'a [u8],
+    pub(crate) name: &'a [u8],
+    pub(crate) qualified_name: &'a [u8],
+    pub(crate) file: &'a [u8],
+    /// A document that names a line range binds the definition around it.
+    pub(crate) lines: (i32, i32),
+    pub(crate) properties: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Failure {
+    Sql(Error),
+    /// The buffer gave this name another id than its row has. Memory and disk
+    /// would then disagree on what the node is.
+    Id(Vec<u8>),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Sql(error)
+    }
+}
+
+fn bytes<'a>(
+    row: &'a Row<'_>,
+    column: usize,
+) -> rusqlite::Result<Option<&'a [u8]>> {
+    Ok(row.get_ref(column)?.as_bytes_or_null()?)
+}
+
+/// A line number. C read a missing one as 0.
+fn line(row: &Row<'_>, column: usize) -> rusqlite::Result<i32> {
+    let line: Option<i64> = row.get(column)?;
+    Ok(line.unwrap_or_default() as i32)
+}
+
+/// Give every proxy to `put`, which returns the id that the node got. Returns
+/// how many there were.
+pub(crate) fn preseed(
+    db: &Connection,
+    project: &[u8],
+    mut put: impl FnMut(&Proxy<'_>) -> i64,
+) -> Result<usize, Failure> {
+    let mut query = db.prepare(PROXIES)?;
+    let mut rows = query.query([Text(project)])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let stored = Stored {
+            name: bytes(row, 2)?.unwrap_or_default(),
+            qualified_name: bytes(row, 3)?.unwrap_or_default(),
+            picked: bytes(row, 5)?,
+            parent_class: bytes(row, 8)?,
+            generated: bytes(row, 9)?,
+            is_test: row.get::<_, Option<bool>>(10)?.unwrap_or_default(),
+        };
+        let proxy = Proxy {
+            id: row.get(0)?,
+            label: bytes(row, 1)?.unwrap_or_default(),
+            name: stored.name,
+            qualified_name: stored.qualified_name,
+            file: bytes(row, 4)?.unwrap_or_default(),
+            lines: (line(row, 6)?, line(row, 7)?),
+            properties: properties(project, &stored),
+        };
+        if put(&proxy) != proxy.id {
+            return Err(Failure::Id(proxy.qualified_name.to_vec()));
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// The highest node id in the whole database. All projects share one range.
+pub(crate) fn max_id(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("SELECT COALESCE(MAX(id), 0) FROM nodes", [], |row| {
+        row.get(0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +286,63 @@ mod tests {
             }),
             r#"{"is_test":true}"#
         );
+    }
+
+    fn stored() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE nodes (id INTEGER PRIMARY KEY, project TEXT,
+                label TEXT, name TEXT, qualified_name TEXT, file_path TEXT,
+                start_line INTEGER, end_line INTEGER, properties TEXT);
+            INSERT INTO nodes VALUES
+                (3, 'shop', 'Method', 'Reset', 'shop.order.Reset', 'order.go',
+                    4, 9, '{"parent_class":"shop.order.Order","is_test":true}'),
+                (4, 'shop', 'Macro', 'MAX', 'shop.MAX', 'a.h', 1, 1, '{}'),
+                (5, 'shop', 'Function', 'run', 'shop.run', NULL, NULL, NULL,
+                    '{"parent_class":"ignored","generated":"ignored"}'),
+                (9, 'other', 'Function', 'far', 'other.far', 'f', 1, 1, '{}');"#,
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn proxies_come_in_id_order_and_leave_out_what_nobody_looks_up() {
+        let db = stored();
+        let mut seen = Vec::new();
+        let count = preseed(&db, b"shop", |proxy| {
+            seen.push((
+                proxy.id,
+                proxy.file.to_vec(),
+                proxy.lines,
+                String::from_utf8(proxy.properties.clone()).unwrap(),
+            ));
+            proxy.id
+        });
+        assert_eq!(count, Ok(2));
+        let owner = r#"{"parent_class":"shop.order.Order","is_test":true}"#;
+        assert_eq!(
+            seen,
+            [
+                (3, b"order.go".to_vec(), (4, 9), owner.to_owned()),
+                (5, Vec::new(), (0, 0), "{}".to_owned()),
+            ]
+        );
+        assert_eq!(max_id(&db), Ok(9));
+    }
+
+    #[test]
+    fn another_id_or_unreadable_properties_stop_the_load() {
+        let db = stored();
+        assert_eq!(
+            preseed(&db, b"shop", |_| 3),
+            Err(Failure::Id(b"shop.run".to_vec()))
+        );
+        db.execute_batch(
+            r#"UPDATE nodes SET properties = '{"base_classes"' WHERE id = 5"#,
+        )
+        .unwrap();
+        let failed = preseed(&db, b"shop", |proxy| proxy.id);
+        assert!(matches!(failed, Err(Failure::Sql(_))));
     }
 }
