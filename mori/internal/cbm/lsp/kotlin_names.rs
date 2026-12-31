@@ -680,10 +680,11 @@ unsafe extern "C" fn cbm_kotlin_resolve_function_name(
         return ptr::null();
     }
     // SAFETY: The caller lends the context and name.
-    unsafe { resolve_function(ctx, CStr::from_ptr(name), None) }
+    unsafe { resolve_function(ctx, CStr::from_ptr(name), None, true) }
 }
 
 /// The function that a bare name means, in a call with this many arguments.
+/// With `guess`, it can be one that the file does not see.
 ///
 /// # Safety
 ///
@@ -692,6 +693,7 @@ pub(crate) unsafe fn resolve_function(
     ctx: *mut KotlinContext,
     name: &CStr,
     arguments: Option<c_int>,
+    guess: bool,
 ) -> *const c_char {
     if name.is_empty() {
         return ptr::null();
@@ -743,7 +745,14 @@ pub(crate) unsafe fn resolve_function(
         if !misfit.is_null() {
             return misfit;
         }
-        scope.copy_name(scope.sole_function(name, |row, _| row.takes(None)))
+        // Another package's function needs an import, so this one is a guess. The pass
+        // over one file knows only the functions of that file.
+        scope.copy_name(scope.sole_function(name, |row, qn| {
+            row.takes(None)
+                && (guess
+                    || scope.cross_type_short.is_null()
+                    || scope.shares_default_package(qn))
+        }))
     }
 }
 

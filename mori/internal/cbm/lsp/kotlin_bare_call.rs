@@ -307,7 +307,8 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         }
 
         let arguments = argument_count(BorrowedNode::from_root(site));
-        let function = resolve_function(ctx, CStr::from_ptr(name), arguments);
+        let function =
+            resolve_function(ctx, CStr::from_ptr(name), arguments, false);
         if !function.is_null()
             && needs_no_other_receiver(
                 ctx,

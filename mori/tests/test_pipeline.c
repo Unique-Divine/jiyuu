@@ -33509,13 +33509,13 @@ TEST(pipeline_go_grouped_types) {
  * graph name that ends in `tools.show` too. The padding files make the second run a parallel one.
  */
 TEST(pipeline_kotlin_function_imports) {
-    enum { FILES = 17, PADDING = 60 };
+    enum { FILES = 19, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "app/alpha/Show.kt", "app/tools/Show.kt", "app/zeta/Show.kt", "app/other/tools.kt",
         "app/use/Alpha.kt",  "app/use/Tools.kt",  "app/use/Zeta.kt",  "app/use/Alias.kt",
         "app/use/Star.kt",   "app/use/Stars.kt",  "app/tools/Own.kt", "app/dog/Dog.kt",
         "app/use/Dogs.kt",   "app/use/Bare.kt",   "app/use/Named.kt", "app/sql/QueryBuilder.kt",
-        "app/use/Sql.kt"};
+        "app/use/Sql.kt",    "app/far/Zoom.kt",   "app/use/Outer.kt"};
     const char *contents[FILES + PADDING] = {
         "package app.alpha\nfun show(a: Int): Int = 1\nfun Int.mark(): Int = 1\n",
         "package app.tools\nimport app.dog.Dog\nfun show(a: Int): Int = 2\n"
@@ -33546,7 +33546,11 @@ TEST(pipeline_kotlin_function_imports) {
         "package app.use\nimport app.sql.*\n"
         "fun appendText(): String = buildString { append(\"a\") }\n"
         "fun QueryBuilder.appendSql(): QueryBuilder = append(\"a\", 1)\n"
-        "fun onlyQuoted() = unknown { quoted(\"a\") }\n"};
+        "fun onlyQuoted() = unknown { quoted(\"a\") }\n",
+        "package app.far\nfun zoom(a: Int): Int = 1\nfun replace(a: String, b: String) {}\n",
+        "package app.use\nclass Outer {\n    private fun zoom(a: Int): Int = 2\n"
+        "    inner class Inner {\n        fun callsOuter(): Int = zoom(1)\n    }\n}\n"
+        "fun String.pooled(): String = replace(\"a\", \"b\")\n"};
     static const struct {
         const char *caller, *callee;
     } calls[] = {{".byAlpha", ".alpha.Show.show"},
@@ -33597,6 +33601,9 @@ TEST(pipeline_kotlin_function_imports) {
         }
         /* `StringBuilder` has an `append` too, and no import names the extension. */
         ASSERT_EQ(count_lsp_calls(s, project, ".appendText", ".append"), 0);
+        /* Nothing imports the functions of `app.far`. */
+        ASSERT_EQ(count_lsp_calls(s, project, ".callsOuter", ".far.Zoom.zoom"), 0);
+        ASSERT_EQ(count_lsp_calls(s, project, ".pooled", ".far.Zoom.replace"), 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
