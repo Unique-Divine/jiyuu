@@ -35292,9 +35292,9 @@ TEST(pipeline_kotlin_rejected_target_stays_out) {
 /* The functions of a companion object carry the name of their class, and a call through
  * the class means them. */
 TEST(pipeline_kotlin_companion_calls) {
-    enum { FILES = 3, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"app/cfg/Types.kt", "app/use/Use.kt",
-                                          "app/use/Import.kt"};
+    enum { FILES = 5, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/cfg/Types.kt", "app/use/Use.kt", "app/use/Import.kt",
+                                          "build.gradle.kts", "sub/build.gradle"};
     const char *contents[FILES + PADDING] = {"package app.cfg\n"
                                              "open class Base {\n"
                                              "    companion object {\n"
@@ -35335,8 +35335,10 @@ TEST(pipeline_kotlin_companion_calls) {
                                              "}\n"
                                              "class Inherits {\n"
                                              "    companion object : Maker()\n"
-                                             "}\n",
+                                             "}\n"
+                                             "class Holder(val Plain: Plain)\n",
                                              "package app.use\n"
+                                             "import app.cfg.Holder\n"
                                              "import app.cfg.Inherits\n"
                                              "import app.cfg.Named\n"
                                              "import app.cfg.Other\n"
@@ -35349,12 +35351,17 @@ TEST(pipeline_kotlin_companion_calls) {
                                              "fun value(p: Plain): Int = p.both(1)\n"
                                              "fun type(): Int = Plain.both(1)\n"
                                              "fun missing(): Int = Plain.own()\n"
-                                             "fun inherited(): Int = Inherits.produce()\n",
+                                             "fun inherited(): Int = Inherits.produce()\n"
+                                             "fun qualified(): Int = app.cfg.Plain.make()\n"
+                                             "fun property(h: Holder): Int = h.Plain.both(1)\n"
+                                             "fun reference(): Any = run(Plain::make)\n"
+                                             "fun elsewhere(): Int = helper()\n",
                                              "package app.use\n"
                                              "import app.cfg.Plain.Companion.make\n"
                                              "import app.cfg.Named.Factory.build as construct\n"
                                              "fun imported(): Int = make()\n"
-                                             "fun renamed(): Int = construct()\n"};
+                                             "fun renamed(): Int = construct()\n",
+                                             "helper()\n", "helper()\n"};
     static const struct {
         const char *caller, *callee;
         int edges;
@@ -35375,6 +35382,13 @@ TEST(pipeline_kotlin_companion_calls) {
                  {".type", ".Types.Plain.both", 0},
                  {".missing", ".Plain.own", 0},
                  {".inherited", ".Maker.produce", 1},
+                 {".qualified", ".Plain.Companion.make", 1},
+                 {".property", ".Types.Plain.both", 1},
+                 {".property", ".Plain.Companion.both", 0},
+                 {".reference", ".Plain.Companion.make", 1},
+                 {".elsewhere", ".Plain.Companion.helper", 0},
+                 /* Of all callers, the two build scripts too, only `make` means it. */
+                 {"", ".Plain.Companion.helper", 1},
                  {".imported", ".Plain.Companion.make", 1},
                  {".renamed", ".Named.Factory.build", 1}};
     char names[PADDING][32];
