@@ -589,19 +589,40 @@ TEST(ktlsp_nested_class_names) {
     ASSERT_TRUE(
         ktlsp_call_reaches(nested, "fun direct", "Out.Dog().speak()", "test.Main.Out.Dog.speak"));
     /* A property without a written type is read before the class is registered. */
-    static const char *const made[] = {"Dog(1)", "Out.Dog(1)", "Dog<Int>(1)"};
+    static const char *const made[][2] = {
+        {"Dog(1)", "class Dog<T>(val n: T)"},
+        {"Out.Dog(1)", "class Dog<T>(val n: T)"},
+        {"Dog<Int>(1)", "class Dog<T>(val n: T)"},
+        {"Dog", "object Dog"},
+        {"Dog", "data object Dog"},
+        {"if (x) Dog else Dog", "object Dog"},
+    };
     for (size_t i = 0; i < sizeof(made) / sizeof(made[0]); i++) {
         for (int before = 0; before < 2; before++) {
+            char dog[128];
             char source[512];
-            const char *dog = "    class Dog<T>(val n: T) { fun speak() {} }\n";
+            snprintf(dog, sizeof(dog), "    %s { fun speak() {} }\n", made[i][1]);
             snprintf(source, sizeof(source),
-                     "class Out {\n%s    private val d = %s\n    fun go() { d.speak() }\n%s}\n"
-                     "class Cat { fun speak() {} }\n",
-                     before ? dog : "", made[i], before ? "" : dog);
+                     "class Out(x: Boolean) {\n%s    val d = %s\n    fun go() { d.speak() }\n%s}\n"
+                     "class Cat { fun speak() {} }\n"
+                     "fun outside(o: Out) { o.d.speak() }\n",
+                     before ? dog : "", made[i][0], before ? "" : dog);
             ASSERT_TRUE(
                 ktlsp_call_reaches(source, "fun go", "d.speak()", "test.Main.Out.Dog.speak"));
+            ASSERT_TRUE(
+                ktlsp_call_reaches(source, "fun outside", "o.d.speak()", "test.Main.Out.Dog.speak"));
         }
     }
+    const char *references = "class Out {\n"
+                             "    private val say = Dog::speak\n"
+                             "    private val sing = Pal::sing\n"
+                             "    fun local() { val f = Dog::speak }\n"
+                             "    class Dog { fun speak() {} }\n"
+                             "    object Pal { fun sing() {} }\n"
+                             "}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(references, "say = Dog::", "speak", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(references, "= Pal::", "sing", "test.Main.Out.Pal.sing"));
+    ASSERT_TRUE(ktlsp_call_reaches(references, "f = Dog::", "speak", "test.Main.Out.Dog.speak"));
     const char *imported = "package app\n"
                            "import other.Pet\n"
                            "class Pet { fun speak() {} }\n"
