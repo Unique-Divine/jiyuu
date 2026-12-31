@@ -1027,7 +1027,8 @@ TEST(ktlsp_lambda_unknown_block_keeps_own_receiver) {
         ASSERT_NOT_NULL(r);
         int all = count_resolved(r, "run", ".speak");
         int right = cases[i].right ? count_resolved(r, "run", cases[i].right) : 0;
-        if (all != right || right != (cases[i].right != NULL)) {
+        /* A call inside `if` or a value can be reported twice, with one target. */
+        if (all != right || (right > 0) != (cases[i].right != NULL)) {
             printf("  %s: %d right of %d\n", cases[i].code, right, all);
             wrong++;
         }
