@@ -375,6 +375,7 @@ static cbm_gbuf_t *run_parallel_with_extract_opts_and_mutator(
         def_modules ? cbm_pxc_collect_all_defs(&ctx, &cross_arena, result_cache, files, file_count,
                                                ctx.project_name, def_modules, &def_count, NULL)
                     : NULL;
+    mori_kotlin_resolve_types(&cross_arena, all_defs, def_count);
     CBMModuleDefIndex *module_def_index =
         all_defs ? cbm_pxc_build_module_def_index(all_defs, def_count) : NULL;
 
@@ -3378,6 +3379,10 @@ TEST(parallel_csharp_nested_type_and_global_namespace_binding) {
                          "Result.Code";
     const char *pf_handle = "cbm_cs_nested.src.Partner.Cqrs.GrainCommand.GrainCommand."
                            "Handler.Handle";
+    const char *pf_ctor = "cbm_cs_nested.src.Partner.Cqrs.GrainCommand.GrainCommand."
+                          "Result.Result";
+    const char *pf_handler_ctor = "cbm_cs_nested.src.Partner.Cqrs.GrainCommand.GrainCommand."
+                                  "Handler.Handler";
     const char *bo_code = "cbm_cs_nested.src.BackOffice.Cqrs.GrainCommand.GrainCommand."
                           "Result.Code";
     const char *decoy_code = "cbm_cs_nested.src.Decoy.Layouts.GrainCommand.GrainCommand."
@@ -3386,6 +3391,8 @@ TEST(parallel_csharp_nested_type_and_global_namespace_binding) {
                               "Handler.Handle";
     const char *global_check = "cbm_cs_nested.src.Globals.UpdateService.UpdateService.Check";
     const char *other_check = "cbm_cs_nested.src.Decoy.OtherUpdate.UpdateService.Check";
+    const char *global_type = "cbm_cs_nested.src.Globals.UpdateService.UpdateService";
+    const char *other_type = "cbm_cs_nested.src.Decoy.OtherUpdate.UpdateService";
     bool ok[2][N_CHECKS];
     bool all = true;
     for (int g = 0; g < 2; g++) {
@@ -3393,41 +3400,25 @@ TEST(parallel_csharp_nested_type_and_global_namespace_binding) {
         ok[g][0] = has_edge_from_callable_to_qn(gb, "NestedUser.Run", pf_code, "CALLS");
         ok[g][1] = !has_edge_from_callable_to_qn(gb, "NestedUser.Run", bo_code, "CALLS") &&
                    !has_edge_from_callable_to_qn(gb, "NestedUser.Run", decoy_code, "CALLS");
-        /* The ctor EDGE itself joins through the pipeline's textual carrier and
-         * is out of scope here (see PR notes); what must hold is that the
-         * nested type RESOLUTION is right, proven by the Code()/Handle() edges
-         * above, and that no ctor edge binds to a variant the caller cannot
-         * see: neither the BackOffice nor the registry-first decoy. */
-        ok[g][2] = !has_edge_from_callable_to_qn(
-                       gb, "NestedUser.Run",
-                       "cbm_cs_nested.src.BackOffice.Cqrs.GrainCommand.GrainCommand.Result",
-                       "CALLS") &&
-                   !has_edge_from_callable_to_qn(
-                       gb, "NestedUser.Run",
-                       "cbm_cs_nested.src.BackOffice.Cqrs.GrainCommand.GrainCommand."
-                       "Result.Result",
-                       "CALLS");
-        ok[g][3] = !has_edge_from_callable_to_qn(gb, "NestedUser.Run",
-                                                 "cbm_cs_nested.src.Decoy.Layouts.GrainCommand."
-                                                 "GrainCommand.Result.Result",
-                                                 "CALLS");
+        /* The constructor calls bind the visible type: its declared constructor. */
+        ok[g][2] = has_edge_from_callable_to_qn(gb, "NestedUser.Run", pf_ctor, "CALLS") &&
+                   !callable_has_call_target_fragment(gb, "NestedUser.Run", ".BackOffice.") &&
+                   !callable_has_call_target_fragment(gb, "NestedUser.Run", ".Decoy.");
+        ok[g][3] = has_edge_from_callable_to_qn(gb, "ChainedUser.Run", pf_handler_ctor, "CALLS") &&
+                   !callable_has_call_target_fragment(gb, "ChainedUser.Run", ".Decoy.");
         ok[g][4] = has_edge_from_callable_to_qn(gb, "ChainedUser.Run", pf_handle, "CALLS");
         ok[g][5] = !has_edge_from_callable_to_qn(gb, "ChainedUser.Run", decoy_handle, "CALLS");
-        ok[g][6] = has_edge_from_callable_to_qn(gb, "Boot.Boot1", global_check, "CALLS");
-        ok[g][7] = !has_edge_from_callable_to_qn(gb, "Boot.Boot1", other_check, "CALLS");
-        ok[g][8] = has_edge_from_callable_to_qn(gb, "ImportUser.Run2", global_check, "CALLS");
-        ok[g][9] = !has_edge_from_callable_to_qn(gb, "ImportUser.Run2", other_check, "CALLS");
-        ok[g][10] = has_edge_from_callable_to_qn(gb, "NsUsingUser.Run3", other_check, "CALLS");
-        ok[g][11] = !has_edge_from_callable_to_qn(gb, "NsUsingUser.Run3", global_check, "CALLS");
+        /* UpdateService declares no constructor, so `new` binds the class. */
+        ok[g][6] = has_edge_from_callable_to_qn(gb, "Boot.Boot1", global_check, "CALLS") &&
+                   has_edge_from_callable_to_qn(gb, "Boot.Boot1", global_type, "CALLS");
+        ok[g][7] = !callable_has_call_target_fragment(gb, "Boot.Boot1", ".Decoy.");
+        ok[g][8] = has_edge_from_callable_to_qn(gb, "ImportUser.Run2", global_check, "CALLS") &&
+                   has_edge_from_callable_to_qn(gb, "ImportUser.Run2", global_type, "CALLS");
+        ok[g][9] = !callable_has_call_target_fragment(gb, "ImportUser.Run2", ".Decoy.");
+        ok[g][10] = has_edge_from_callable_to_qn(gb, "NsUsingUser.Run3", other_check, "CALLS") &&
+                    has_edge_from_callable_to_qn(gb, "NsUsingUser.Run3", other_type, "CALLS");
+        ok[g][11] = !callable_has_call_target_fragment(gb, "NsUsingUser.Run3", ".Globals.");
         for (int k = 0; k < N_CHECKS; k++) {
-            /* The ctor-edge checks 2/3 gate the parallel path only. In the
-             * sequential path the `new GrainCommand.Result(true)` edge is
-             * still drawn by the textual ctor carrier, not by the resolved
-             * type (the out-of-scope carrier join above); on current main it
-             * lands on the BackOffice Result already with the nested-type
-             * resolution alone. The diagnostic below still prints both. */
-            if (g == 0 && (k == 2 || k == 3))
-                continue;
             all = all && ok[g][k];
         }
     }
@@ -3529,6 +3520,138 @@ TEST(parallel_csharp_parse_damaged_namespace_is_not_global) {
     PASS();
 }
 
+/* jiyuu#1968: the parent, its parent and the caller are in different files. In the second
+ * group, another project has a type of the same full name with a method of its own. In the
+ * third the parent is partial, and in the fourth a `using` alias names it. */
+TEST(parallel_csharp_parent_in_another_file) {
+    static const char *rels[] = {"k/Top.cs",       "k/Base.cs",    "k/Child.cs",  "k/Use.cs",
+                                 "one/Dup.cs",     "one/Base1.cs", "two/Dup.cs",  "one/UseDup.cs",
+                                 "k/Unrelated.cs", "p/Tops.cs",    "p/PartA.cs",  "p/PartB.cs",
+                                 "p/Kids.cs",      "p/UseKids.cs", "q/Lib1.cs",   "q/Other1.cs",
+                                 "q/Same.cs",      "q/Renamed.cs", "q/Inside.cs", "q/UseAlias.cs",
+                                 "q/Own.cs",       "q/Dotted.cs"};
+    static const char *srcs[] = {
+        "namespace Lib.Deep; public class Top { public int High() { return 1; } }\n",
+        "using Lib.Deep;\nnamespace K; public class Base : Top { public int Own() { return 1; } "
+        "}\n",
+        "namespace K; public class Child : Base { }\n",
+        "namespace K; public class Use {\n"
+        "    public void A(Child c) { c.Own(); }\n"
+        "    public void B(Child c) { c.High(); }\n"
+        "}\n",
+        "namespace M; public class Dup : Base1 { }\n",
+        "namespace M; public class Base1 { public int Run() { return 1; } }\n",
+        "namespace M; public class Dup { public int Run() { return 2; } }\n",
+        "namespace M; public class UseDup { public void Go(Dup d) { d.Run(); } }\n",
+        "namespace Z; public class Unrelated {\n"
+        "    public int Own() { return 3; }\n"
+        "    public int High() { return 3; }\n"
+        "}\n",
+        "namespace P;\n"
+        "public class Top { public int Both() { return 1; } }\n"
+        "public class Late { public int Deep() { return 1; } }\n",
+        "namespace P; public partial class Split : Top { }\n"
+        "public partial class Joined { }\n",
+        "namespace P;\n"
+        "public partial class Split { public int Both() { return 2; } public int Only() { return "
+        "2; } }\n"
+        "public partial class Joined : Late { }\n",
+        "namespace P; public class Kid : Split { } public class Kid2 : Joined { }\n",
+        "namespace P; public class UseKids {\n"
+        "    public void A(Kid k) { k.Both(); }\n"
+        "    public void B(Kid k) { k.Only(); }\n"
+        "    public void C(Kid2 k) { k.Deep(); }\n"
+        "}\n",
+        "namespace Lib1; public class Far1 { public int Go() { return 1; } }\n",
+        "namespace Other1; public class Far1 { public int Go() { return 2; } }\n"
+        "public class Shell { public class Core { public int Go() { return 2; } } }\n",
+        "using Lib1;\nusing Far1 = Other1.Far1;\nnamespace Q; public class Same : Far1 { }\n",
+        "using Lib1;\nusing Short = Other1.Far1;\nnamespace Q; public class Renamed : Short { }\n",
+        "namespace Q { using Other1; public class Inside : Far1 { } }\n",
+        "namespace Q; public class UseAlias {\n"
+        "    public void A(Same s) { s.Go(); }\n"
+        "    public void B(Renamed r) { r.Go(); }\n"
+        "    public void C(Inside i) { i.Go(); }\n"
+        "    public void D(R.Own o) { o.Go(); }\n"
+        "    public void E(R.InShell o) { o.Go(); }\n"
+        "    public void F(R.InCase o) { o.Go(); }\n"
+        "}\n",
+        /* The namespace of the type goes before the alias. */
+        "using Far1 = Other1.Far1;\n"
+        "namespace R; public class Own : Far1 { }\n"
+        "public class Far1 { public int Go() { return 3; } }\n",
+        /* The same with a dotted name. The project does not have the second target. */
+        "using Shell = Other1.Shell;\n"
+        "using Case = Gone.Case;\n"
+        "namespace R; public class InShell : Shell.Core { } public class InCase : Case.Core { }\n"
+        "public class Shell { public class Core { public int Go() { return 4; } } }\n"
+        "public class Case { public class Core { public int Go() { return 5; } } }\n",
+    };
+    enum { N_FILES = sizeof(rels) / sizeof(rels[0]) };
+    static const struct {
+        const char *caller;
+        const char *target;
+        bool expected;
+    } edges[] = {
+        {"Use.A", "cbm_cs_parent.k.Base.Base.Own", true},
+        {"Use.A", "cbm_cs_parent.k.Unrelated.Unrelated.Own", false},
+        {"Use.B", "cbm_cs_parent.k.Top.Top.High", true},
+        {"Use.B", "cbm_cs_parent.k.Unrelated.Unrelated.High", false},
+        {"UseDup.Go", "cbm_cs_parent.one.Base1.Base1.Run", true},
+        {"UseDup.Go", "cbm_cs_parent.two.Dup.Dup.Run", false},
+        {"UseKids.A", "cbm_cs_parent.p.PartB.Split.Both", true},
+        {"UseKids.A", "cbm_cs_parent.p.Tops.Top.Both", false},
+        {"UseKids.B", "cbm_cs_parent.p.PartB.Split.Only", true},
+        {"UseKids.C", "cbm_cs_parent.p.Tops.Late.Deep", true},
+        {"UseAlias.A", "cbm_cs_parent.q.Other1.Far1.Go", true},
+        {"UseAlias.A", "cbm_cs_parent.q.Lib1.Far1.Go", false},
+        {"UseAlias.B", "cbm_cs_parent.q.Other1.Far1.Go", true},
+        {"UseAlias.B", "cbm_cs_parent.q.Lib1.Far1.Go", false},
+        {"UseAlias.C", "cbm_cs_parent.q.Other1.Far1.Go", true},
+        {"UseAlias.C", "cbm_cs_parent.q.Lib1.Far1.Go", false},
+        {"UseAlias.D", "cbm_cs_parent.q.Own.Far1.Go", true},
+        {"UseAlias.D", "cbm_cs_parent.q.Other1.Far1.Go", false},
+        {"UseAlias.E", "cbm_cs_parent.q.Dotted.Shell.Core.Go", true},
+        {"UseAlias.E", "cbm_cs_parent.q.Other1.Shell.Core.Go", false},
+        {"UseAlias.F", "cbm_cs_parent.q.Dotted.Case.Core.Go", true},
+    };
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cbm_par_cs_parent_XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("mkdtemp failed");
+    }
+    char paths[N_FILES][512];
+    cbm_file_info_t files[N_FILES] = {0};
+    for (int i = 0; i < N_FILES; i++) {
+        snprintf(paths[i], sizeof(paths[i]), "%s/%s", tmpdir, rels[i]);
+        if (th_write_file(paths[i], srcs[i]) != 0) {
+            th_rmtree(tmpdir);
+            FAIL("failed to write C# parent fixture");
+        }
+        files[i].path = paths[i];
+        files[i].rel_path = (char *)rels[i];
+        files[i].language = CBM_LANG_CSHARP;
+    }
+
+    g_harness_cs_registry = true;
+    cbm_gbuf_t *graph = run_parallel("cbm_cs_parent", tmpdir, files, N_FILES, 2);
+    g_harness_cs_registry = false;
+    ASSERT_NOT_NULL(graph);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); i++) {
+        if (has_edge_from_callable_to_qn(graph, edges[i].caller, edges[i].target, "CALLS") !=
+            edges[i].expected) {
+            printf("  %s -> %s: expected %d\n", edges[i].caller, edges[i].target,
+                   edges[i].expected);
+            wrong++;
+        }
+    }
+    cbm_gbuf_free(graph);
+    th_rmtree(tmpdir);
+    ASSERT_EQ(0, wrong);
+    PASS();
+}
+
 /* #2121, the issue's own two files: C# spells its built-in types as lower-case
  * keywords, so `int.TryParse(...)` calls the BCL, never the project's only
  * TryParse. The LSP's answer (System.Int32.TryParse) has no graph node, so the
@@ -3620,6 +3743,115 @@ TEST(parallel_csharp_keyword_receiver_no_name_guess_issue2121) {
     cbm_gbuf_free(graphs[1]);
     th_rmtree(tmpdir);
     ASSERT_TRUE(all);
+    PASS();
+}
+
+/* From okio: `check(n > 0)` is kotlin.check, and the only project function named
+ * check belongs to an unrelated class. The library call gets no edge to it. */
+TEST(parallel_kotlin_library_call_does_not_use_project_name) {
+    const char *project = "cbm_kt_library_call";
+    static const char *rels[] = {"other/Tester.kt", "app/Main.kt"};
+    static const char *srcs[] = {"package other\n"
+                                 "class Tester {\n"
+                                 "  fun check() {}\n"
+                                 "}\n",
+                                 "package app\n"
+                                 "fun helper() {}\n"
+                                 "fun run(n: Int) {\n"
+                                 "  check(n > 0)\n"
+                                 "  helper()\n"
+                                 "}\n"};
+    enum { N_FILES = 2 };
+
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cbm_par_kt_library_call_XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("mkdtemp failed");
+    }
+    char paths[N_FILES][512];
+    cbm_file_info_t files[N_FILES] = {0};
+    for (int i = 0; i < N_FILES; i++) {
+        snprintf(paths[i], sizeof(paths[i]), "%s/%s", tmpdir, rels[i]);
+        if (th_write_file(paths[i], srcs[i]) != 0) {
+            th_rmtree(tmpdir);
+            FAIL("failed to write Kotlin library call fixture");
+        }
+        files[i].path = paths[i];
+        files[i].rel_path = (char *)rels[i];
+        files[i].language = CBM_LANG_KOTLIN;
+    }
+
+    cbm_gbuf_t *graphs[] = {run_sequential_with_lsp_cross(project, tmpdir, files, N_FILES),
+                            run_parallel(project, tmpdir, files, N_FILES, 2)};
+    th_rmtree(tmpdir);
+    for (int g = 0; g < 2; g++) {
+        cbm_gbuf_t *graph = graphs[g];
+        ASSERT_NOT_NULL(graph);
+        const cbm_gbuf_node_t *check = find_unique_callable_node_by_tail(graph, "Tester.check");
+        const cbm_gbuf_node_t *helper = find_unique_callable_node_by_tail(graph, "Main.helper");
+        ASSERT_NOT_NULL(check);
+        ASSERT_NOT_NULL(helper);
+        ASSERT_FALSE(
+            has_edge_from_callable_to_qn(graph, "Main.run", check->qualified_name, "CALLS"));
+        ASSERT_TRUE(
+            has_edge_from_callable_to_qn(graph, "Main.run", helper->qualified_name, "CALLS"));
+        cbm_gbuf_free(graph);
+    }
+    PASS();
+}
+
+/* A project that declares package kotlin is the library, so its own functions
+ * are the targets. */
+TEST(parallel_kotlin_library_project_keeps_its_calls) {
+    const char *project = "cbm_kt_library_project";
+    static const char *rels[] = {"src/kotlin/Preconditions.kt", "src/kotlin/text/Strings.kt",
+                                 "test/Use.kt"};
+    static const char *srcs[] = {"package kotlin\n"
+                                 "fun check(value: Boolean) {}\n",
+                                 "package kotlin.text\n"
+                                 "fun String.trim(): String = this\n",
+                                 "package test\n"
+                                 "fun String.slug(): String = this\n"
+                                 "fun run(s: String) {\n"
+                                 "  check(true)\n"
+                                 "  s.trim()\n"
+                                 "  s.slug()\n"
+                                 "}\n"};
+    static const char *const tails[] = {"Preconditions.check", "Strings.trim", "Use.slug"};
+    enum { N_FILES = 3 };
+
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cbm_par_kt_library_project_XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("mkdtemp failed");
+    }
+    char paths[N_FILES][512];
+    cbm_file_info_t files[N_FILES] = {0};
+    for (int i = 0; i < N_FILES; i++) {
+        snprintf(paths[i], sizeof(paths[i]), "%s/%s", tmpdir, rels[i]);
+        if (th_write_file(paths[i], srcs[i]) != 0) {
+            th_rmtree(tmpdir);
+            FAIL("failed to write Kotlin library project fixture");
+        }
+        files[i].path = paths[i];
+        files[i].rel_path = (char *)rels[i];
+        files[i].language = CBM_LANG_KOTLIN;
+    }
+
+    cbm_gbuf_t *graphs[] = {run_sequential_with_lsp_cross(project, tmpdir, files, N_FILES),
+                            run_parallel(project, tmpdir, files, N_FILES, 2)};
+    th_rmtree(tmpdir);
+    for (int g = 0; g < 2; g++) {
+        cbm_gbuf_t *graph = graphs[g];
+        ASSERT_NOT_NULL(graph);
+        for (size_t t = 0; t < sizeof(tails) / sizeof(tails[0]); t++) {
+            const cbm_gbuf_node_t *node = find_unique_callable_node_by_tail(graph, tails[t]);
+            ASSERT_NOT_NULL(node);
+            ASSERT_TRUE(
+                has_edge_from_callable_to_qn(graph, "Use.run", node->qualified_name, "CALLS"));
+        }
+        cbm_gbuf_free(graph);
+    }
     PASS();
 }
 
@@ -6323,7 +6555,10 @@ SUITE(parallel) {
     RUN_TEST(parallel_csharp_same_name_class_binds_by_namespace);
     RUN_TEST(parallel_csharp_nested_type_and_global_namespace_binding);
     RUN_TEST(parallel_csharp_parse_damaged_namespace_is_not_global);
+    RUN_TEST(parallel_csharp_parent_in_another_file);
     RUN_TEST(parallel_csharp_keyword_receiver_no_name_guess_issue2121);
+    RUN_TEST(parallel_kotlin_library_call_does_not_use_project_name);
+    RUN_TEST(parallel_kotlin_library_project_keeps_its_calls);
     RUN_TEST(parallel_kotlin_external_protocol_does_not_use_project_class_method_tail);
     RUN_TEST(parallel_kotlin_nonbinary_operator_carriers_reach_graph);
     RUN_TEST(parallel_rust_cross_crate_worker_receives_workspace_manifest);

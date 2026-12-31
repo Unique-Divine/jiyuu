@@ -22,7 +22,7 @@ import pytest
 from telegram_mcp import daemon
 from telegram_mcp.http_service import serve_mcp
 from telegram_mcp.server_info import current_identity
-from telegram_mcp.session_store import LOGIN_REQUIRED_EXIT, RETRY_LATER_EXIT, State, StoreError
+from telegram_mcp.session_store import LOGIN_REQUIRED_EXIT, State, StoreError
 
 
 class Client(ClientSession):
@@ -246,35 +246,33 @@ async def test_instructions_name_the_accounts(machine):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("manager", ["detached", "systemd"])
-async def test_a_flood_wait_at_start_is_not_a_lost_login_and_is_waited_out(machine, manager):
-    if manager == "systemd":
-        machine.install_unit()
-    (machine.home / "flood").write_text("3600")
-    for _ in range(3):
-        error = await refusal(machine)
-        assert re.search(r"Telegram asks for a wait of 3[56]\d\d seconds", error)
-        assert "revoked" not in error
-        assert machine.command("serve").returncode == RETRY_LATER_EXIT
-    assert len(machine.pids("logins")) == 1
-    (machine.home / "flood").unlink()
-    # The hour is over.
-    (machine.run / "flood-wait").write_text(str(time.time() - 1))
-    assert (await one_info(machine))["servicePid"]
+async def test_daemon_starts_offline_and_recovers_for_every_client(machine):
+    offline = machine.home / "offline"
+    offline.touch()
+    async with connect(machine) as first, connect(machine) as second:
+        pid = (await info(first))["servicePid"]
+        for _ in range(2):
+            await until(lambda: offline.exists())
+            for answer in await asyncio.gather(call(first, "get_me"), call(second, "get_me")):
+                assert json.loads(answer)["error"]["type"] == "offline"
+            offline.unlink()
+            for answer in await asyncio.gather(call(first, "get_me"), call(second, "get_me")):
+                assert '"id": 123' in answer
+            assert (await info(second))["accounts"][0]["connection"]["state"] == "ready"
+            offline.touch()
+            while (await info(second))["accounts"][0]["connection"]["state"] == "ready":
+                await asyncio.sleep(0.02)
+        assert (await info(first))["servicePid"] == pid
 
 
 @pytest.mark.asyncio
-async def test_stop_and_a_wrong_time_end_a_flood_wait(machine):
-    wait = machine.run / "flood-wait"
-    assert machine.command("stop").returncode == 0
-    wait.write_text(str(time.time() + 3600))
-    assert "Telegram asks for a wait" in await refusal(machine)
-    assert machine.command("stop").returncode == 0
-    assert not wait.exists()
-    for wrong in ("inf", str(time.time() + 1e9)):
-        wait.write_text(wrong)
-        assert (await one_info(machine))["servicePid"]
-        assert machine.command("stop").returncode == 0
+async def test_a_flood_wait_at_start_is_waited_out(machine):
+    (machine.home / "flood").write_text("3600")
+    async with connect(machine) as client:
+        for _ in range(3):
+            message = json.loads(await call(client, "get_me"))["error"]["message"]
+            assert "Telegram is offline (FloodWaitError: A wait of 3600 seconds" in message
+        assert len(machine.pids("floods")) == 1
 
 
 @pytest.mark.asyncio
@@ -282,7 +280,7 @@ async def test_stop_and_a_wrong_time_end_a_flood_wait(machine):
 async def test_a_unit_without_a_login_stays_down_until_the_login_is_back(machine, problem):
     assert machine.command("service", "install").returncode == 0
     unit = (machine.home / ".config/systemd/user/telegram-mcp.service").read_text()
-    assert f"RestartPreventExitStatus={RETRY_LATER_EXIT} {LOGIN_REQUIRED_EXIT}\n" in unit
+    assert f"RestartPreventExitStatus={LOGIN_REQUIRED_EXIT}\nTimeoutStopSec=45\n" in unit
     machine.install_unit()
     profile = machine.home / "profiles" / "default"
     if problem == "revoked":
@@ -294,14 +292,6 @@ async def test_a_unit_without_a_login_stays_down_until_the_login_is_back(machine
     machine.add_profile("default", 123)
     (machine.home / "revoked").unlink(missing_ok=True)
     assert (await one_info(machine))["servicePid"]
-
-
-@pytest.mark.asyncio
-async def test_an_outage_at_start_is_not_a_lost_login(machine):
-    (machine.home / "outage").touch()
-    error = await refusal(machine)
-    assert "Telegram is unavailable (ServerError)" in error
-    assert "revoked" not in error
 
 
 @pytest.mark.asyncio
@@ -375,10 +365,10 @@ async def test_a_killed_client_does_not_disturb_the_others(machine):
 @pytest.mark.asyncio
 async def test_newer_client_upgrades_an_idle_daemon_only(machine):
     machine.add_profile("work", 7)
-    old = machine.serve("serve", FIXTURE_VERSION="3.2.0a1", TELEGRAM_STORED_ACCOUNTS="work")
+    old = machine.serve("serve", FIXTURE_VERSION="3.1.0a1", TELEGRAM_STORED_ACCOUNTS="work")
     messages = []
-    async with connect(machine, messages=messages, FIXTURE_VERSION="3.2.0a1") as early:
-        assert (await info(early))["version"] == "3.2.0a1"
+    async with connect(machine, messages=messages, FIXTURE_VERSION="3.1.0a1") as early:
+        assert (await info(early))["version"] == "3.1.0a1"
         (machine.home / "hold").touch()
         running = asyncio.create_task(call(early, "get_me"))
         await until(lambda: machine.pids("calls"))
@@ -405,8 +395,8 @@ async def test_newer_client_upgrades_an_idle_daemon_only(machine):
 
 @pytest.mark.asyncio
 async def test_waiting_agents_do_not_hold_up_an_upgrade(machine):
-    machine.serve("serve", FIXTURE_VERSION="3.2.0a1")
-    async with connect(machine, FIXTURE_VERSION="3.2.0a1") as early:
+    machine.serve("serve", FIXTURE_VERSION="3.1.0a1")
+    async with connect(machine, FIXTURE_VERSION="3.1.0a1") as early:
         waiting = asyncio.create_task(call(early, "wait_for_new_message", timeout=50))
         await asyncio.sleep(0.5)
         report = await asyncio.wait_for(one_info(machine), 30)
@@ -423,7 +413,7 @@ async def test_older_client_uses_a_newer_daemon(machine):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("package", ["upgraded", "old"])
 async def test_upgrading_a_systemd_daemon_goes_through_systemd(machine, package):
-    version = {"FIXTURE_VERSION": "3.2.0a1"}
+    version = {"FIXTURE_VERSION": "3.1.0a1"}
     # The process outlives its lock, so systemd still calls the unit active and
     # ignores a start.
     (machine.home / "linger").touch()
@@ -449,7 +439,7 @@ async def test_upgrading_a_systemd_daemon_goes_through_systemd(machine, package)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("supervisor", [{"INVOCATION_ID": "other"}, {"TELEGRAM_BROKER": "1"}])
 async def test_another_supervisors_daemon_is_not_replaced(machine, supervisor):
-    process = machine.serve("serve", FIXTURE_VERSION="3.2.0a1", **supervisor)
+    process = machine.serve("serve", FIXTURE_VERSION="3.1.0a1", **supervisor)
     async with connect(machine) as client:
         assert (await info(client))["servicePid"] == process.pid
         assert "Another service manager runs it" in client.greeting.instructions
@@ -492,7 +482,7 @@ async def test_a_service_that_does_not_return_is_explained(tmp_path, monkeypatch
     monkeypatch.setattr(daemon, "find_unit", lambda state: None)
     monkeypatch.setattr(daemon, "_start_detached", lambda *args: pytest.fail("started a daemon"))
     state = State.discover()
-    record = {"version": "3.2.0", "pid": 1, "accounts": ["default"], "connectionSettings": []}
+    record = {"version": "3.1.0", "pid": 1, "accounts": ["default"], "connectionSettings": []}
     state.last_daemon.write_text(json.dumps({**record, "invocationId": "other"}))
     with pytest.raises(StoreError, match="start it there.* run this once in a terminal: .* stop"):
         await daemon.connect_or_start(state, time.monotonic() + 1)
@@ -501,7 +491,7 @@ async def test_a_service_that_does_not_return_is_explained(tmp_path, monkeypatch
 @pytest.mark.asyncio
 async def test_client_without_the_daemons_proxy_does_not_replace_it(machine):
     proxy = {"TELEGRAM_PROXY_RDNS": "false"}
-    process = machine.serve("serve", FIXTURE_VERSION="3.2.0a1", **proxy)
+    process = machine.serve("serve", FIXTURE_VERSION="3.1.0a1", **proxy)
     async with connect(machine) as client:
         assert (await info(client))["servicePid"] == process.pid
         assert "uses TELEGRAM_PROXY_RDNS, which this client" in client.greeting.instructions
@@ -692,7 +682,7 @@ async def test_status_and_stop_see_a_daemon_that_is_starting(machine):
 
 @pytest.mark.asyncio
 async def test_login_held_by_an_older_server_is_explained(machine):
-    """A per-agent server from before 3.2.0 holds only the lock on the login."""
+    """A per-agent server from before 3.1.0 holds only the lock on the login."""
     machine.serve("serve")
     (lock,) = machine.run.glob("authorization-*.lock")
     machine.processes[0].kill()
@@ -792,7 +782,6 @@ async def test_client_waits_for_a_daemon_that_is_starting_or_stopping(machine, b
     [
         ("missing", "login for account 'work' is missing.* login --profile work$"),
         ("revoked", "login for account 'work' was revoked or has expired.* login --profile work$"),
-        ("offline", "could not reach Telegram .*Check the network"),
     ],
 )
 async def test_agent_sees_why_the_daemon_cannot_start(machine, manager, problem, expected):
@@ -803,10 +792,8 @@ async def test_agent_sees_why_the_daemon_cannot_start(machine, manager, problem,
         machine.install_unit(TELEGRAM_STORED_ACCOUNTS="work")
     error = await refusal(machine, TELEGRAM_STORED_ACCOUNTS="work")
     assert re.search(expected, error)
-    if problem != "offline":
-        command = f"BOKU_HOME={machine.env['BOKU_HOME']} uvx uniquedivine-telegram-mcp@latest"
-        assert command in error
-        assert ".log" not in error
+    assert f"BOKU_HOME={machine.env['BOKU_HOME']} uvx uniquedivine-telegram-mcp@latest" in error
+    assert ".log" not in error
     status = machine.command("status")
     assert status.returncode == 1
     assert "not running" in status.stdout

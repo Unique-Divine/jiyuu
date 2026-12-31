@@ -47,11 +47,12 @@ from pathlib import Path
 import sys
 import time
 
-from telethon import TelegramClient, errors, functions
+from telethon import TelegramClient, errors
 from telethon.crypto.authkey import AuthKey
+from telethon.network import MTProtoSender
 from telethon.sessions import StringSession
 from telethon.tl.types import User
-from telegram_mcp import server_info, session_store
+from telegram_mcp import connection, server_info, session_store
 
 home = Path(os.environ["HOME"])
 
@@ -73,15 +74,14 @@ async def connect(self):
     if (home / "offline").exists():
         raise ConnectionError("fake outage")
 
-async def request(self, request, *args, **kwargs):
-    if isinstance(request, functions.updates.GetStateRequest):
-        note("logins")
-        if (home / "revoked").exists():
-            raise errors.AuthKeyUnregisteredError(request)
-        if (home / "flood").exists():
-            raise errors.FloodWaitError(request, capture=int((home / "flood").read_text()))
-        if (home / "outage").exists():
-            raise errors.ServerError(request, "RPC_CALL_FAIL", 500)
+async def send(self, request, *args, **kwargs):
+    if (home / "revoked").exists():
+        raise errors.AuthKeyUnregisteredError(request)
+
+async def disconnected():
+    while not (home / "offline").exists():
+        await asyncio.sleep(0.02)
+    raise ConnectionError("fake outage")
 
 async def get_entity(self, entity):
     return User(id=int(entity), first_name="Peer")
@@ -91,6 +91,9 @@ async def send_message(self, entity, message, **kwargs):
     note("sends", f"{self.api_id}:{message}")
 
 async def get_me(self):
+    if (home / "flood").exists():
+        note("floods")
+        raise errors.FloodWaitError(None, capture=int((home / "flood").read_text()))
     if (home / "hold").exists():
         note("calls")
         while (home / "hold").exists():
@@ -111,7 +114,12 @@ TelegramClient.get_me = get_me
 TelegramClient.disconnect = nothing
 TelegramClient.get_dialogs = get_dialogs
 TelegramClient.is_connected = lambda self: True
-TelegramClient.__call__ = request
+TelegramClient.catch_up = nothing
+MTProtoSender.send = send
+MTProtoSender.disconnected = property(lambda self: disconnected())
+# Tests of an outage should not wait for as long as a real call does.
+if (home / "offline").exists() or (home / "flood").exists():
+    connection.CALL_WAIT_SECONDS = 1.0
 
 def read_profile(state, name):
     try:

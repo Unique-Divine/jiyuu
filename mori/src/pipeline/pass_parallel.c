@@ -58,6 +58,7 @@ enum { PP_CSHARP_M_PREFIX_LEN = 2 };
 #define PP_RETAIN_TOTAL_HARD_MAX_BYTES (1024ULL * 1024 * 1024)  /* 1 GiB default ceiling */
 #define PP_RETAIN_PER_FILE_HARD_MAX_BYTES (32ULL * 1024 * 1024) /* 32 MiB per file */
 #include "pipeline/definition_props.h"
+#include "pipeline/lsp_surface.h"
 #include "pipeline/pipeline.h"
 #include "pipeline/pipeline_internal.h"
 #include "pipeline/doc_links.h" /* cbm_doclinks_resolve_file: MENTIONS beside CALLS */
@@ -1512,8 +1513,10 @@ static int register_and_link_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *d
      * (helpers.c) — see pass_definitions.c for the per-label rationale, for
      * the generated member registered by qualified name only, and for the
      * test verdict (the extractor's, its file rule, the test-double path
-     * rule), judged on the path the def's node stores. */
-    if (cbm_label_is_registry_symbol(def->label)) {
+     * rule), judged on the path the def's node stores, and for a name that a
+     * folder took. */
+    if (cbm_label_is_registry_symbol(def->label) &&
+        !cbm_pipeline_node_is_dir_container(cbm_gbuf_find_by_qn(ctx->gbuf, def->qualified_name))) {
         if (cbm_def_props_generated(def->extra_props)) {
             cbm_registry_add_qn_only(ctx->registry, def->qualified_name, def->label);
         } else {
@@ -1728,6 +1731,7 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
     cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
     cbm_pipeline_set_nsmap(namespace_map);
 
+    cbm_registry_mark_script_locals(ctx->registry, ctx->gbuf);
     cbm_registry_sort_names(ctx->registry);
     cbm_registry_build_swift_owners(ctx->registry, ctx->gbuf, ctx->repo_path, ctx->excluded_dirs,
                                     ctx->excluded_count);
@@ -1787,6 +1791,8 @@ typedef struct {
      * cbm_run_X_lsp_cross_with_registry — skip per-file build entirely.
      * Stored as CBMCrossLspRegistries* (typedef from pass_lsp_cross.h). */
     CBMCrossLspRegistries *cross_registries;
+    /* Path of each Rust file -> its index plus one. Read-only for the workers. */
+    CBMHashTable *rust_files;
 
     /* Parsed once on the coordinator thread and borrowed read-only by resolve
      * workers.  The pointer is installed into each worker's TLS slot so Rust's
@@ -2020,9 +2026,8 @@ static const char *find_route_path_in_args(const CBMCall *call, const char **out
 }
 
 /* Append the call's args (and, for CALLS, its line) to props and close the
- * brace. Shared with the sequential pass, whose service edges must carry the
- * same bytes (pass_calls.c emit_http_async_edge). */
-void cbm_pipeline_close_call_props(char *props, int n, const CBMCall *call, bool with_line) {
+ * brace. */
+static void close_call_props(char *props, int n, const CBMCall *call, bool with_line) {
     if (n > 0 && (size_t)n < CBM_SZ_2K - PP_ESC_SPACE) {
         size_t pos = append_args_json(props, CBM_SZ_2K, (size_t)n, call);
         if (with_line && call->start_line > 0 && pos < CBM_SZ_2K - PP_LINE_MARGIN) {
@@ -2038,10 +2043,9 @@ void cbm_pipeline_close_call_props(char *props, int n, const CBMCall *call, bool
     }
 }
 
-/* Build props JSON, append args, close brace, emit edge. */
-static bool finalize_and_emit(cbm_gbuf_t *gbuf, int64_t src_id, int64_t tgt_id,
-                              const char *edge_type, char *props, int n, const CBMCall *call) {
-    cbm_pipeline_close_call_props(props, n, call, strcmp(edge_type, "CALLS") == 0);
+bool cbm_pipeline_emit_call_edge(cbm_gbuf_t *gbuf, int64_t src_id, int64_t tgt_id,
+                                 const char *edge_type, char *props, int n, const CBMCall *call) {
+    close_call_props(props, n, call, strcmp(edge_type, "CALLS") == 0);
     return cbm_gbuf_insert_edge(gbuf, src_id, tgt_id, edge_type, props) > 0 &&
            strcmp(edge_type, "CALLS") == 0;
 }
@@ -2097,7 +2101,7 @@ static void emit_http_async_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t
     if (broker) {
         n += snprintf(props + n, sizeof(props) - (size_t)n, ",\"broker\":\"%s\"", broker);
     }
-    finalize_and_emit(gbuf, source->id, route_id, edge_type, props, n, call);
+    cbm_pipeline_emit_call_edge(gbuf, source->id, route_id, edge_type, props, n, call);
 }
 
 /* Emit CONFIGURES edge. */
@@ -2117,7 +2121,7 @@ static void emit_config_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
     char props[CBM_SZ_2K];
     int n = snprintf(props, sizeof(props), "{\"callee\":\"%s\",\"key\":\"%s\",\"confidence\":%.2f",
                      esc_c, esc_k, res->confidence);
-    finalize_and_emit(gbuf, source->id, target->id, "CONFIGURES", props, n, call);
+    cbm_pipeline_emit_call_edge(gbuf, source->id, target->id, "CONFIGURES", props, n, call);
 }
 
 /* Emit normal CALLS edge. */
@@ -2134,9 +2138,9 @@ static bool emit_normal_calls_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *sour
     char props[CBM_SZ_2K];
     int n = snprintf(props, sizeof(props),
                      "{\"callee\":\"%s\",\"confidence\":%.2f,\"strategy\":\"%s\",\"candidates\":%d",
-                     esc_c, res->confidence, res->strategy ? res->strategy : "unknown",
-                     res->candidate_count);
-    return finalize_and_emit(gbuf, source->id, target->id, "CALLS", props, n, call);
+                     esc_c, cbm_call_confidence(target->properties_json, res->confidence),
+                     res->strategy ? res->strategy : "unknown", res->candidate_count);
+    return cbm_pipeline_emit_call_edge(gbuf, source->id, target->id, "CALLS", props, n, call);
 }
 
 /* Classify a resolved call by library identity and emit the appropriate edge. */
@@ -2404,9 +2408,89 @@ bool extract_grpc_service_method(const char *callee, char *service, size_t srv_s
     return stripped && service[0] && method[0];
 }
 
-/* Emit GRPC_CALLS edge via gRPC Route node. */
-static void emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, const CBMCall *call,
-                           const cbm_resolution_t *res) {
+/* True when the definition itself, or the class around it, is named as a
+ * generated gRPC client or servicer. The project and the folders come first in
+ * a qualified name and may contain the same words, so only the part that the
+ * target's file defines counts. */
+bool cbm_pipeline_is_grpc_stub(const cbm_gbuf_node_t *target, const char *qn, const char *project) {
+    static const char *const words[] = {"ServiceClient", "ServiceGrpc", "Servicer"};
+    enum { WORDS = sizeof(words) / sizeof(words[0]) };
+    bool found = false;
+    for (int i = 0; i < WORDS && !found; i++) {
+        found = strstr(qn, words[i]) != NULL;
+    }
+    if (!found || !target || !target->file_path || !target->qualified_name ||
+        strcmp(target->qualified_name, qn) != 0) {
+        return found;
+    }
+    const char *slash = strrchr(target->file_path, '/');
+    CBMLanguage lang = cbm_language_for_filename(slash ? slash + SKIP_ONE : target->file_path);
+    char *module = cbm_pipeline_fqn_module_dir(project, target->file_path, pp_module_is_dir(lang));
+    size_t len = module ? strlen(module) : 0;
+    if (len > 0 && strncmp(qn, module, len) == 0 && qn[len] == '.') {
+        qn += len;
+    }
+    free(module);
+    for (int i = 0; i < WORDS; i++) {
+        if (strstr(qn, words[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The number of definitions called `name` in files with this ending. `last` is
+ * one of them. */
+static int grpc_definitions(const cbm_gbuf_t *graph, const char *name, const char *label,
+                            const char *file_end, const cbm_gbuf_node_t **last) {
+    const cbm_gbuf_node_t **nodes = NULL;
+    int count = 0;
+    int found = 0;
+    (void)cbm_gbuf_find_by_name(graph, name, &nodes, &count);
+    for (int i = 0; i < count; i++) {
+        if (nodes[i]->label && strcmp(nodes[i]->label, label) == 0 &&
+            cbm_str_ends_with(nodes[i]->file_path, file_end)) {
+            *last = nodes[i];
+            found++;
+        }
+    }
+    return found;
+}
+
+/* For a generated Go client, the resolved name has the project and the folders
+ * in front of the service. The .proto route does not. It has no package either:
+ * when two services or two clients share the name, the full name stays, so that
+ * no call is joined to the wrong service. */
+static void grpc_name_as_in_proto(const cbm_gbuf_t *graph, const cbm_gbuf_node_t *target,
+                                  const char *qn, char *service) {
+    const char *dot = strrchr(service, '.');
+    if (!dot || !dot[SKIP_ONE] || !target || !target->qualified_name ||
+        strcmp(target->qualified_name, qn) != 0 ||
+        !cbm_str_ends_with(target->file_path, ".pb.go")) {
+        return;
+    }
+    /* The client's type comes directly before the method. A message can have
+     * such a name too, but only a client has a constructor in the same file. */
+    const char *end = strrchr(qn, '.');
+    const char *type = end;
+    while (type > qn && type[-SKIP_ONE] != '.') {
+        type--;
+    }
+    char constructor[CBM_SZ_256];
+    snprintf(constructor, sizeof(constructor), "New%.*s", (int)(end - type), type);
+    const cbm_gbuf_node_t *found = NULL;
+    if (grpc_definitions(graph, constructor, "Function", ".pb.go", &found) == SKIP_ONE &&
+        strcmp(found->file_path, target->file_path) == 0 &&
+        grpc_definitions(graph, dot + SKIP_ONE, "Class", ".proto", &found) <= SKIP_ONE) {
+        memmove(service, dot + SKIP_ONE, strlen(dot + SKIP_ONE) + SKIP_ONE);
+    }
+}
+
+/* Emit GRPC_CALLS edge via gRPC Route node. False when neither the callee nor
+ * the resolved name gives a service and a method: no edge was written. */
+bool cbm_pipeline_emit_grpc_call(cbm_gbuf_t *gbuf, const cbm_gbuf_t *main_gbuf,
+                                 const cbm_gbuf_node_t *source, const cbm_gbuf_node_t *target,
+                                 const CBMCall *call, const cbm_resolution_t *res) {
     char service[CBM_SZ_256];
     char method[CBM_SZ_256];
     /* Try callee_name first (e.g., "pb.NewCartServiceClient.GetCart") */
@@ -2419,8 +2503,9 @@ static void emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, cons
         if (!res->qualified_name ||
             !extract_grpc_service_method(res->qualified_name, service, sizeof(service), method,
                                          sizeof(method))) {
-            return;
+            return false;
         }
+        grpc_name_as_in_proto(main_gbuf, target, res->qualified_name, service);
     }
 
     char route_qn[CBM_SZ_512];
@@ -2439,11 +2524,12 @@ static void emit_grpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, cons
              "{\"callee\":\"%s\",\"service\":\"%s\",\"method\":\"%s\",\"confidence\":%.2f}", esc_c,
              service, method, res->confidence);
     cbm_gbuf_insert_edge(gbuf, source->id, route_id, "GRPC_CALLS", props);
+    return true;
 }
 
 /* Emit TRPC_CALLS edge. Extract procedure path from callee chain. */
-static void emit_trpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source, const CBMCall *call,
-                           const cbm_resolution_t *res) {
+void cbm_pipeline_emit_trpc_call(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
+                                 const CBMCall *call, const cbm_resolution_t *res) {
     /* tRPC calls: trpc.user.getById.query() → extract "user.getById" */
     const char *callee = call->callee_name;
     if (!callee) {
@@ -2508,12 +2594,9 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
      * Go pattern: pb.NewCartServiceClient(conn).GetCart(ctx, req)
      * Tree-sitter extracts GetCart as the callee, which resolves to the
      * generated pb interface method (QN contains "ServiceClient"). */
-    if (svc == CBM_SVC_NONE && res->qualified_name) {
-        if (strstr(res->qualified_name, "ServiceClient") != NULL ||
-            strstr(res->qualified_name, "ServiceGrpc") != NULL ||
-            strstr(res->qualified_name, "Servicer") != NULL) {
-            svc = CBM_SVC_GRPC;
-        }
+    if (svc == CBM_SVC_NONE && res->qualified_name &&
+        cbm_pipeline_is_grpc_stub(target, res->qualified_name, project_name)) {
+        svc = CBM_SVC_GRPC;
     }
 
     if (svc == CBM_SVC_ROUTE_REG) {
@@ -2538,7 +2621,11 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
         emit_http_async_service_edge(gbuf, source, call, res, svc, arg);
         http_edge_emitted = svc == CBM_SVC_HTTP;
     } else if (svc == CBM_SVC_GRPC) {
-        emit_grpc_edge(gbuf, source, call, res);
+        /* A constructor or a helper class has no service method: an ordinary call. */
+        if (!cbm_pipeline_emit_grpc_call(gbuf, main_gbuf, source, target, call, res) &&
+            !suppress_plain_calls) {
+            calls_emitted = emit_normal_calls_edge(gbuf, source, target, call, res);
+        }
     } else if (svc == CBM_SVC_GRAPHQL) {
         /* As pass_calls.c: GraphQL edges plus the plain CALLS edge to an
          * in-project client wrapper. */
@@ -2547,7 +2634,7 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
             calls_emitted = emit_normal_calls_edge(gbuf, source, target, call, res);
         }
     } else if (svc == CBM_SVC_TRPC) {
-        emit_trpc_edge(gbuf, source, call, res);
+        cbm_pipeline_emit_trpc_call(gbuf, source, call, res);
     } else if (svc == CBM_SVC_CONFIG) {
         emit_config_edge(gbuf, source, target, call, res, arg);
     } else if (!suppress_plain_calls) {
@@ -2677,8 +2764,756 @@ static bool fth_owner_segment_is(const char *candidate_qn, const char *type_name
     return seg_len > 0 && strncmp(seg_start, type_name, seg_len) == 0 && type_name[seg_len] == '\0';
 }
 
+/* The types of one name, and the one that the file's Rust import of it means. */
+typedef struct {
+    char name[CBM_SZ_256];
+    const cbm_gbuf_node_t **nodes;
+    int count;
+    bool imported; /* by a path that starts with `crate`, `self` or `super` */
+    const cbm_gbuf_node_t *home;
+    const char *impl_path; /* the last other file with methods of such a type */
+    bool impl_of_home;     /* and whether they belong to `home` */
+} fth_types_t;
+
+typedef struct {
+    const char *rel;
+    CBMLanguage lang;
+    const CBMImportArray *imports;
+    const char **imp_keys;
+    const char **imp_vals;
+    int imp_count;
+    const char *package; /* declared package or namespace, or NULL */
+    /* Filled when a Rust call first needs them. */
+    bool package_known;
+    size_t crate_len; /* the folder of the nearest Cargo.toml */
+    const cbm_gbuf_node_t **manifests;
+    int manifest_count;
+    fth_types_t types; /* of the last hinted name */
+} fth_file_t;
+
+/* The type that owns a member, by the name and the package it was declared with.
+ * One such type can have several nodes: the parts of a C# partial class, or a
+ * Kotlin class that each source set of a multiplatform project declares. */
+typedef struct {
+    const char *package; /* NULL when unknown */
+    const char *name;    /* with its outer types; points into the member's QN */
+    size_t name_len;
+} fth_type_t;
+
+static fth_type_t fth_declared_type(const resolve_ctx_t *rc, CBMLanguage lang,
+                                    const char *member_qn) {
+    fth_type_t type = {0};
+    const char *end = strrchr(member_qn, '.');
+    size_t module_len =
+        lang == CBM_LANG_CSHARP || lang == CBM_LANG_JAVA || lang == CBM_LANG_KOTLIN
+            ? cbm_pxc_declaring_module(rc->module_def_index, rc->all_defs, member_qn, &type.package)
+            : 0;
+    if (!end || module_len == 0) {
+        return type;
+    }
+    type.name = member_qn + module_len + SKIP_ONE;
+    if (type.name > end) {
+        /* A function of the file: the file counts as the type of its name. The
+         * parser misses some Kotlin class headers and leaves such methods. */
+        type.name = end;
+        while (type.name > member_qn && type.name[-1] != '.') {
+            type.name--;
+        }
+    }
+    type.name_len = (size_t)(end - type.name);
+    if (lang == CBM_LANG_CSHARP) {
+        /* A C# file can declare several namespaces, so the type itself decides. */
+        const CBMTypeRegistry *types =
+            cbm_pxc_registry_for_lang(rc->cross_registries, CBM_LANG_CSHARP);
+        char *owner = types ? cbm_strndup(member_qn, (size_t)(end - member_qn)) : NULL;
+        const CBMRegisteredType *found = owner ? cbm_registry_lookup_type(types, owner) : NULL;
+        type.package = found ? found->namespace_qn : NULL;
+        free(owner);
+    }
+    if (type.package && !type.package[0]) {
+        type.package = NULL;
+    }
+    return type;
+}
+
+/* Whether two members have the same owner. */
+static bool fth_same_owner(const char *a_qn, const fth_type_t *a, const char *b_qn,
+                           const fth_type_t *b) {
+    size_t len = (size_t)(strrchr(a_qn, '.') - a_qn);
+    if (strncmp(a_qn, b_qn, len + SKIP_ONE) == 0 && strrchr(b_qn, '.') == b_qn + len) {
+        return true;
+    }
+    return a->package && b->package && strcmp(a->package, b->package) == 0 &&
+           a->name_len == b->name_len && strncmp(a->name, b->name, a->name_len) == 0;
+}
+
+/* What the file's import of `name` resolved to, or NULL. */
+static const char *fth_import_value(const fth_file_t *file, const char *name) {
+    for (int i = 0; i < file->imp_count; i++) {
+        if (file->imp_keys[i] && file->imp_vals[i] && strcmp(file->imp_keys[i], name) == 0) {
+            return file->imp_vals[i];
+        }
+    }
+    return NULL;
+}
+
+/* The length of the folder of a Cargo.toml, with its slash, or -1. */
+static int fth_manifest_dir_len(const cbm_gbuf_node_t *node) {
+    static const char name[] = "Cargo.toml";
+    const char *path = node->file_path;
+    size_t len = path ? strlen(path) : 0;
+    size_t tail = sizeof(name) - SKIP_ONE;
+    if (len < tail || strcmp(path + len - tail, name) != 0) {
+        return CBM_NOT_FOUND;
+    }
+    return (int)(len - tail);
+}
+
+/* Find the caller's package once per file: the nearest Cargo.toml above it. */
+static void fth_find_package(const resolve_ctx_t *rc, fth_file_t *file) {
+    if (file->package_known) {
+        return;
+    }
+    file->package_known = true;
+    cbm_gbuf_find_by_name(rc->main_gbuf, "Cargo.toml", &file->manifests, &file->manifest_count);
+    for (int i = 0; i < file->manifest_count; i++) {
+        int len = fth_manifest_dir_len(file->manifests[i]);
+        if (len > (int)file->crate_len &&
+            strncmp(file->manifests[i]->file_path, file->rel, (size_t)len) == 0) {
+            file->crate_len = (size_t)len;
+        }
+    }
+}
+
+/* Whether a path is in the caller's package and in no package inside it. */
+static bool fth_in_package(const fth_file_t *file, const char *path) {
+    if (strncmp(path, file->rel, file->crate_len) != 0) {
+        return false;
+    }
+    for (int i = 0; i < file->manifest_count; i++) {
+        int len = fth_manifest_dir_len(file->manifests[i]);
+        if (len > (int)file->crate_len &&
+            strncmp(file->manifests[i]->file_path, path, (size_t)len) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Tests, examples, benchmarks and extra binaries are crates of their own beside
+ * the library: `crate` means their root file. The length of such a folder at the
+ * start of `path`, which is relative to the Cargo.toml, or 0. */
+static size_t fth_own_root_dir_len(const char *path) {
+    static const char *const dirs[] = {"tests/", "examples/", "benches/", "src/bin/"};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        if (strncmp(path, dirs[i], strlen(dirs[i])) == 0) {
+            return strlen(dirs[i]);
+        }
+    }
+    return 0;
+}
+
+typedef enum { FTH_OTHER_PACKAGE, FTH_OTHER_ROOT, FTH_SAME_CRATE } fth_crate_t;
+
+static fth_crate_t fth_compare_crates(const fth_file_t *file, const char *path) {
+    if (!fth_in_package(file, path)) {
+        return FTH_OTHER_PACKAGE;
+    }
+    const char *mine = file->rel + file->crate_len;
+    path += file->crate_len;
+    size_t root = fth_own_root_dir_len(mine);
+    bool same = root == fth_own_root_dir_len(path) && strncmp(path, mine, root) == 0;
+    return same ? FTH_SAME_CRATE : FTH_OTHER_ROOT;
+}
+
+/* Whether the file is in the library, whose modules are the package's other
+ * files. A binary beside it can only be trusted where the path matches. */
+static bool fth_in_library(const resolve_ctx_t *rc, const fth_file_t *file) {
+    const char *path = file->rel + file->crate_len;
+    if (strcmp(path, "src/main.rs") != 0) {
+        return fth_own_root_dir_len(path) == 0;
+    }
+    char lib[CBM_SZ_1K];
+    int written = snprintf(lib, sizeof(lib), "%.*ssrc/lib.rs", (int)file->crate_len, file->rel);
+    char *qn = written > 0 && (size_t)written < sizeof(lib)
+                   ? cbm_pipeline_fqn_compute(rc->project_name, lib, "__file__")
+                   : NULL;
+    bool found = !qn || cbm_gbuf_find_by_qn(rc->main_gbuf, qn);
+    free(qn);
+    return !found;
+}
+
+/* A Rust import that starts with `crate`, `self` or `super`. Its path can lead
+ * to no file: `#[path = "mcp/request.rs"] mod request;` mounts a file at another
+ * place in the module tree, and the graph does not hold inline modules or the
+ * attribute. */
+typedef struct {
+    char path[CBM_SZ_512]; /* after those words, with dots (`request.Arguments`) */
+    size_t modules_len;    /* the part of `path` before the type, or 0 */
+    int supers;
+    bool from_crate;
+} fth_rust_import_t;
+
+/* Read the file's import of `type_name` into `out` when it has such a path. */
+static bool fth_rust_import(const fth_file_t *file, const char *type_name, fth_rust_import_t *out) {
+    const char *path = NULL;
+    for (int i = 0; file->lang == CBM_LANG_RUST && i < file->imports->count; i++) {
+        const CBMImport *imp = &file->imports->items[i];
+        if (imp->local_name && imp->module_path && strcmp(imp->local_name, type_name) == 0) {
+            path = imp->module_path;
+        }
+    }
+    if (!path) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    const char *rest = path;
+    for (;;) {
+        if (strncmp(rest, "crate::", strlen("crate::")) == 0) {
+            out->from_crate = true;
+            rest += strlen("crate::");
+        } else if (strncmp(rest, "super::", strlen("super::")) == 0) {
+            out->supers++;
+            rest += strlen("super::");
+        } else if (strncmp(rest, "self::", strlen("self::")) == 0) {
+            rest += strlen("self::");
+        } else {
+            break;
+        }
+    }
+    if (rest == path) {
+        return false;
+    }
+    size_t used = 0;
+    for (const char *p = rest; *p; p++) {
+        if (used + SKIP_ONE >= sizeof(out->path)) {
+            return false;
+        }
+        bool separator = p[0] == ':' && p[SKIP_ONE] == ':';
+        out->path[used++] = separator ? '.' : *p;
+        p += separator;
+    }
+    out->path[used] = '\0';
+    const char *dot = strrchr(out->path, '.');
+    out->modules_len = dot ? (size_t)(dot - out->path) : 0;
+    /* `BorrowedNode as Node` is no type named Node. */
+    return strcmp(dot ? dot + SKIP_ONE : out->path, type_name) == 0;
+}
+
+/* The length of a Rust file's path as a module: `a/b.rs` and `a/b/mod.rs` are
+ * `a/b`. */
+static size_t fth_module_path_len(const char *path) {
+    static const char *const ends[] = {"/mod.rs", ".rs"};
+    size_t len = strlen(path);
+    for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+        size_t end = strlen(ends[i]);
+        if (len > end && strcmp(path + len - end, ends[i]) == 0) {
+            return len - end;
+        }
+    }
+    return 0;
+}
+
+/* Whether the start of a file name repeats the folder of the file or of the crate:
+ * `lane/lane_native.rs`. `name` points at the file name, `len` ends before `_`. */
+static bool fth_repeats_folder(const char *path, const char *name, size_t len, size_t crate_len) {
+    const size_t ends[] = {(size_t)(name - path), crate_len};
+    for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+        if (ends[i] < len + SKIP_ONE) {
+            continue;
+        }
+        const char *folder = path + ends[i] - SKIP_ONE - len;
+        bool same = folder == path || folder[-1] == '/';
+        for (size_t c = 0; same && c < len; c++) {
+            same = folder[c] == name[c] || (folder[c] == '-' && name[c] == '_');
+        }
+        if (same) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Whether the file's path ends with the modules. */
+static bool fth_path_ends_with(const char *path, const char *modules, size_t modules_len) {
+    size_t len = fth_module_path_len(path);
+    if (modules_len == 0 || len < modules_len) {
+        return false;
+    }
+    const char *tail = path + len - modules_len;
+    for (size_t i = 0; i < modules_len; i++) {
+        if ((tail[i] == '/') != (modules[i] == '.') || (tail[i] != '/' && tail[i] != modules[i])) {
+            return false;
+        }
+    }
+    return tail == path || tail[-1] == '/';
+}
+
+/* The same for file names that join modules, as `#[path]` often mounts them:
+ * `go_eval_native` is `go_eval::native`, and `ui/atlas` is `ui_atlas`. What comes
+ * before the modules in the name must say nothing new. */
+static bool fth_joined_path_ends_with(const char *path, const char *modules, size_t modules_len,
+                                      size_t crate_len) {
+    size_t len = fth_module_path_len(path);
+    if (modules_len == 0 || len < modules_len) {
+        return false;
+    }
+    const char *tail = path + len - modules_len;
+    for (size_t i = 0; i < modules_len; i++) {
+        bool file_gap = tail[i] == '/' || tail[i] == '_';
+        bool module_gap = modules[i] == '.' || modules[i] == '_';
+        if (file_gap != module_gap || (!file_gap && tail[i] != modules[i])) {
+            return false;
+        }
+    }
+    if (tail == path || tail[-1] == '/') {
+        return true;
+    }
+    const char *name = tail;
+    while (name > path && name[-1] != '/') {
+        name--;
+    }
+    return tail[-1] == '_' &&
+           fth_repeats_folder(path, name, (size_t)(tail - SKIP_ONE - name), crate_len);
+}
+
+/* The folder that holds the modules a `self::` or `super::` path starts from. */
+static size_t fth_scope_len(const fth_file_t *file, const fth_rust_import_t *import) {
+    const char *slash = strrchr(file->rel, '/');
+    size_t len = slash ? (size_t)(slash - file->rel) + SKIP_ONE : 0;
+    int up = import->supers - (slash && strcmp(slash, "/mod.rs") == 0 ? 0 : SKIP_ONE);
+    for (; up > 0 && len > 0; up--) {
+        len--;
+        while (len > 0 && file->rel[len - SKIP_ONE] != '/') {
+            len--;
+        }
+    }
+    return len;
+}
+
+/* Whether the package has a file for the last module of the import. A type that
+ * this file does not define is one that it re-exports, perhaps from another
+ * crate, so the other types of that name in this crate say nothing. For a
+ * relative path, only a file in the folder it starts from is that module. */
+static bool fth_module_has_file(const resolve_ctx_t *rc, const fth_file_t *file,
+                                const fth_rust_import_t *import) {
+    const char *end = import->path + import->modules_len;
+    const char *module = end;
+    while (module > import->path && module[-1] != '.') {
+        module--;
+    }
+    char name[CBM_SZ_256];
+    snprintf(name, sizeof(name), "%.*s.rs", (int)(end - module), module);
+    const char *const names[] = {name, "mod.rs"};
+    size_t scope = fth_scope_len(file, import);
+    for (int n = 0; n < PAIR_LEN; n++) {
+        const cbm_gbuf_node_t **nodes = NULL;
+        int count = 0;
+        cbm_gbuf_find_by_name(rc->main_gbuf, names[n], &nodes, &count);
+        for (int i = 0; i < count; i++) {
+            const char *path = nodes[i]->file_path;
+            if (!path) {
+                continue;
+            }
+            bool named = import->from_crate
+                             ? fth_path_ends_with(path, module, (size_t)(end - module))
+                             : strncmp(path, file->rel, scope) == 0 &&
+                                   fth_module_path_len(path) == scope + import->modules_len &&
+                                   fth_path_ends_with(path, import->path, import->modules_len);
+            if (named && fth_compare_crates(file, path) != FTH_OTHER_PACKAGE) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* The file with the highest score; `tie` when several files have it. */
+typedef struct {
+    const cbm_gbuf_node_t *node;
+    int score;
+    bool tie;
+} fth_best_t;
+
+static void fth_offer(fth_best_t *best, const cbm_gbuf_node_t *node, int score) {
+    if (!best->node || score > best->score) {
+        *best = (fth_best_t){.node = node, .score = score};
+    } else if (score == best->score && strcmp(node->file_path, best->node->file_path) != 0) {
+        best->tie = true;
+    }
+}
+
+static const cbm_gbuf_node_t *fth_winner(const fth_best_t *best) {
+    return best->tie ? NULL : best->node;
+}
+
+/* How many leading folders two paths share. */
+static int fth_shared_dirs(const char *a, const char *b) {
+    int count = 0;
+    for (; *a && *a == *b; a++, b++) {
+        count += *a == '/';
+    }
+    return count;
+}
+
+static int fth_depth(const char *path) {
+    int count = 0;
+    for (; *path; path++) {
+        count += *path == '/';
+    }
+    return count;
+}
+
+/* The next type named `type_name` in the caller's crate, or NULL. */
+static const cbm_gbuf_node_t *fth_next_type(const fth_file_t *file, const fth_types_t *types,
+                                            int *next) {
+    while (*next < types->count) {
+        const cbm_gbuf_node_t *node = types->nodes[(*next)++];
+        if (node->file_path && cbm_label_is_type_like(node->label) &&
+            fth_module_path_len(node->file_path) > 0 &&
+            fth_compare_crates(file, node->file_path) == FTH_SAME_CRATE) {
+            return node;
+        }
+    }
+    return NULL;
+}
+
+/* The type in the folder's module that `super::Type` names: `dir/mod.rs`, or
+ * `dir.rs` when there is none. */
+static const cbm_gbuf_node_t *fth_parent_type(const fth_file_t *file, const fth_types_t *types) {
+    const char *slash = strrchr(file->rel, '/');
+    if (!slash || strcmp(slash, "/mod.rs") == 0) {
+        return NULL;
+    }
+    size_t dir = (size_t)(slash - file->rel);
+    fth_best_t best = {0};
+    const cbm_gbuf_node_t *node;
+    for (int next = 0; (node = fth_next_type(file, types, &next)) != NULL;) {
+        const char *path = node->file_path;
+        if (fth_module_path_len(path) == dir && strncmp(path, file->rel, dir) == 0) {
+            fth_offer(&best, node, path[dir] == '/');
+        }
+    }
+    return fth_winner(&best);
+}
+
+/* The type that an import leads to when Mori found no file for its path. */
+static const cbm_gbuf_node_t *fth_lost_type(const resolve_ctx_t *rc, const fth_file_t *file,
+                                            const fth_rust_import_t *import,
+                                            const fth_types_t *types) {
+    if (import->modules_len == 0) {
+        return NULL; /* the crate root has no module name, so this says too little */
+    }
+    size_t scope = import->from_crate ? 0 : fth_scope_len(file, import);
+    fth_best_t exact = {0};
+    fth_best_t joined = {0};
+    fth_best_t only = {0};
+    const cbm_gbuf_node_t *node;
+    for (int next = 0; (node = fth_next_type(file, types, &next)) != NULL;) {
+        const char *path = node->file_path;
+        fth_offer(&only, node, 0);
+        if (strncmp(path, file->rel, scope) != 0) {
+            continue;
+        }
+        /* `crate::request` is the file nearest to the crate's root, and
+         * `super::request` the one nearest to the caller. */
+        int near = import->from_crate ? 0 : fth_shared_dirs(path, file->rel);
+        if (fth_path_ends_with(path, import->path, import->modules_len)) {
+            fth_offer(&exact, node, import->from_crate ? -fth_depth(path) : near);
+        } else if (fth_joined_path_ends_with(path, import->path, import->modules_len,
+                                             file->crate_len)) {
+            fth_offer(&joined, node, near);
+        }
+    }
+    if (exact.node) {
+        return fth_winner(&exact);
+    }
+    /* `shop_native.rs` is clearly `shop::native`, but any `native` could be the
+     * module `native`. */
+    bool clear = joined.node && memchr(import->path, '.', import->modules_len);
+    if (!fth_in_library(rc, file) || (!clear && fth_module_has_file(rc, file, import))) {
+        return NULL;
+    }
+    return fth_winner(joined.node ? &joined : &only);
+}
+
+/* The type that the file's Rust import of `type_name` means, or NULL. */
+static const cbm_gbuf_node_t *fth_find_home(const resolve_ctx_t *rc, const fth_file_t *file,
+                                            const fth_rust_import_t *import,
+                                            const char *type_name) {
+    const fth_types_t *types = &file->types;
+    const char *value = fth_import_value(file, type_name);
+    const cbm_gbuf_node_t *home = NULL;
+    const cbm_gbuf_node_t *node;
+    char path[CBM_SZ_1K];
+    if (rc->pctx->rust_modules &&
+        mori_rust_modules_find(rc->pctx->rust_modules, file->rel, import->from_crate,
+                               (size_t)import->supers, import->path, import->modules_len, type_name,
+                               path, sizeof(path))) {
+        for (int next = 0; (node = fth_next_type(file, types, &next)) != NULL;) {
+            if (strcmp(node->file_path, path) == 0) {
+                return node;
+            }
+        }
+    }
+    if (import->modules_len == 0 && import->supers == SKIP_ONE && !import->from_crate) {
+        home = fth_parent_type(file, types);
+    }
+    if (!home && value) {
+        const cbm_gbuf_node_t *target = cbm_gbuf_find_by_qn(rc->main_gbuf, value);
+        for (int next = 0;
+             target && target->file_path && (node = fth_next_type(file, types, &next)) != NULL;) {
+            if (strcmp(node->file_path, target->file_path) == 0) {
+                home = node;
+            }
+        }
+    } else if (!home) {
+        home = fth_lost_type(rc, file, import, types);
+    }
+    /* The graph does not say what an alias stands for, as in `type Conn =
+     * dep::Conn;`. Then only methods of the alias itself are found. */
+    return home;
+}
+
+/* Find what the file's Rust import of `type_name` means, once per type. */
+static void fth_find_rust_type(const resolve_ctx_t *rc, fth_file_t *file, const char *type_name) {
+    fth_types_t *types = &file->types;
+    if (strcmp(types->name, type_name) == 0) {
+        return;
+    }
+    memset(types, 0, sizeof(*types));
+    snprintf(types->name, sizeof(types->name), "%s", type_name);
+    cbm_gbuf_find_by_name(rc->main_gbuf, type_name, &types->nodes, &types->count);
+    fth_rust_import_t import;
+    file->types.imported = fth_rust_import(file, type_name, &import);
+    if (file->types.imported) {
+        fth_find_package(rc, file);
+        file->types.home = fth_find_home(rc, file, &import, type_name);
+    }
+}
+
+/* How near a type's file is to the file of an `impl` block. A type in a parent
+ * module, such as `stamp.rs` for `stamp/labels.rs`, is nearer than its siblings. */
+static int fth_nearness(const char *type_path, const char *impl_path) {
+    size_t len = fth_module_path_len(type_path);
+    if (strncmp(type_path, impl_path, len) != 0 || impl_path[len] != '/') {
+        return PAIR_LEN * fth_shared_dirs(type_path, impl_path);
+    }
+    int modules = SKIP_ONE;
+    for (size_t i = 0; i < len; i++) {
+        modules += type_path[i] == '/';
+    }
+    return PAIR_LEN * modules + SKIP_ONE;
+}
+
+/* What the import of `type_name` means in another Rust file. Returns false when
+ * that file has no such import. Sets `*home` to NULL when the import leads out of
+ * the crate or cannot be followed, or when this run did not read the file: an
+ * incremental run reads only the changed files and those that depend on them. */
+static bool fth_import_elsewhere(const resolve_ctx_t *rc, const char *path, const char *type_name,
+                                 const cbm_gbuf_node_t **home) {
+    *home = NULL;
+    intptr_t slot = rc->rust_files ? (intptr_t)cbm_ht_get(rc->rust_files, path) : 0;
+    bool loaded = false;
+    CBMFileResult *result =
+        slot == 0 ? NULL
+                  : cbm_pipeline_result_acquire(rc->pctx, rc->result_cache, (int)(slot - SKIP_ONE),
+                                                NULL, &loaded);
+    if (!result) {
+        return true;
+    }
+    bool imported = false;
+    for (int i = 0; i < result->imports.count && !imported; i++) {
+        const char *local = result->imports.items[i].local_name;
+        imported = local && strcmp(local, type_name) == 0;
+    }
+    if (imported) {
+        fth_file_t file = {.rel = path, .lang = CBM_LANG_RUST, .imports = &result->imports};
+        cbm_pxc_build_import_map(rc->main_gbuf, rc->project_name, path, CBM_LANG_RUST, result,
+                                 &file.imp_keys, &file.imp_vals, &file.imp_count);
+        fth_find_rust_type(rc, &file, type_name);
+        *home = file.types.home;
+        cbm_pxc_free_import_map(file.imp_keys, file.imp_vals, file.imp_count);
+    }
+    cbm_pipeline_result_release(result, loaded);
+    return imported;
+}
+
+/* Whether the `impl` blocks of another file belong to the imported type. An import
+ * of that name in the other file decides, and otherwise the nearest type does. */
+static bool fth_impl_of_home(const resolve_ctx_t *rc, const fth_file_t *file, const char *path) {
+    const cbm_gbuf_node_t *home = file->types.home;
+    const cbm_gbuf_node_t *meant = NULL;
+    if (!fth_import_elsewhere(rc, path, file->types.name, &meant)) {
+        fth_best_t best = {0};
+        const cbm_gbuf_node_t *node;
+        for (int next = 0; (node = fth_next_type(file, &file->types, &next)) != NULL;) {
+            fth_offer(&best, node, fth_nearness(node->file_path, path));
+        }
+        meant = fth_winner(&best);
+    }
+    return meant && strcmp(meant->file_path, home->file_path) == 0;
+}
+
+typedef enum { FTH_NOT_OF_HOME, FTH_IN_HOME_FILE, FTH_IN_OTHER_FILE } fth_member_t;
+
+/* Whether a method belongs to the imported type, and where its `impl` block is. */
+static fth_member_t fth_member_of_home(const resolve_ctx_t *rc, fth_file_t *file,
+                                       const cbm_gbuf_node_t *member) {
+    fth_types_t *types = &file->types;
+    if (!types->home || !member->file_path) {
+        return FTH_NOT_OF_HOME;
+    }
+    if (strcmp(member->file_path, types->home->file_path) == 0) {
+        return FTH_IN_HOME_FILE;
+    }
+    if (fth_compare_crates(file, member->file_path) != FTH_SAME_CRATE) {
+        return FTH_NOT_OF_HOME;
+    }
+    const char *dot = strrchr(member->qualified_name, '.');
+    char *owner = cbm_strndup(member->qualified_name, (size_t)(dot - member->qualified_name));
+    const cbm_gbuf_node_t *own = owner ? cbm_gbuf_find_by_qn(rc->main_gbuf, owner) : NULL;
+    free(owner);
+    if (own && cbm_label_is_type_like(own->label)) {
+        return FTH_NOT_OF_HOME;
+    }
+    if (!types->impl_path || strcmp(types->impl_path, member->file_path) != 0) {
+        types->impl_path = member->file_path;
+        types->impl_of_home = fth_impl_of_home(rc, file, member->file_path);
+    }
+    return types->impl_of_home ? FTH_IN_OTHER_FILE : FTH_NOT_OF_HOME;
+}
+
+/* Whether an import of the file names the type that owns `qn`. */
+static bool fth_imports_owner(const fth_file_t *file, const char *qn, const fth_type_t *type,
+                              const char *type_name) {
+    if (cbm_pipeline_import_names_owner(qn, type_name, file->imp_keys, file->imp_vals,
+                                        file->imp_count)) {
+        return true;
+    }
+    size_t package_len = type->package ? strlen(type->package) : 0;
+    for (int i = 0; i < file->imports->count; i++) {
+        const CBMImport *imp = &file->imports->items[i];
+        if (!imp->local_name || !imp->module_path || strcmp(imp->local_name, type_name) != 0) {
+            continue;
+        }
+        const char *path = imp->module_path;
+        if (cbm_pipeline_import_path_names_owner(qn, path) ||
+            (package_len > 0 && strncmp(path, type->package, package_len) == 0 &&
+             path[package_len] == '.' &&
+             strncmp(path + package_len + SKIP_ONE, type->name, type->name_len) == 0 &&
+             path[package_len + SKIP_ONE + type->name_len] == '\0')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Whether the file sees the type without naming it in an import: the type is in
+ * the file's own package or in one that the file imports as a whole. */
+static bool fth_sees_type(const fth_file_t *file, const fth_type_t *type, const char *type_name) {
+    if (!type->package || type->name_len != strlen(type_name)) {
+        return false;
+    }
+    size_t len = strlen(type->package);
+    /* C# also sees the namespaces around its own. */
+    if (file->package && strncmp(file->package, type->package, len) == 0 &&
+        (file->package[len] == '\0' ||
+         (file->lang == CBM_LANG_CSHARP && file->package[len] == '.'))) {
+        return true;
+    }
+    for (int i = 0; i < file->imports->count; i++) {
+        const char *path = file->imports->items[i].module_path;
+        if (path && strncmp(path, type->package, len) == 0 &&
+            (path[len] == '\0' || strcmp(path + len, ".*") == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Whether the file imports `type_name` from outside the project, or from a
+ * definition in it: then no type that the import does not lead to can be meant.
+ * An import that leads to a module may still re-export the type. */
+static bool fth_import_settles(const fth_file_t *file, const char *type_name) {
+    const char *value = fth_import_value(file, type_name);
+    if (value) {
+        const char *leaf = strrchr(value, '.');
+        return leaf && strcmp(leaf + SKIP_ONE, type_name) == 0;
+    }
+    for (int i = 0; i < file->imports->count; i++) {
+        const char *local = file->imports->items[i].local_name;
+        if (local && strcmp(local, type_name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Choose among `cands` the member of the one type `type_name` that the call can
+ * mean. An owner in the caller's file comes first, then the type that a Rust
+ * import leads to, then one that the file imports by name, then one that it sees
+ * through a package, then the only owner of that name that the caller's language
+ * can call. Returns false when no candidate has such an owner. Sets *out to NULL
+ * when several types are left or an import names another one. The candidates are in
+ * QN order, and only the nodes of one type are chosen by it (#1935). */
+static bool fth_pick_owner(const resolve_ctx_t *rc, fth_file_t *file, const char **cands,
+                           int cand_count, int64_t source_id, const char *type_name,
+                           const char **out) {
+    enum { OWN_FILE, HOME, HOME_ELSEWHERE, IMPORTED, VISIBLE, ANYWHERE, RANKS };
+    if (file->lang == CBM_LANG_RUST) {
+        fth_find_rust_type(rc, file, type_name);
+    }
+    const char *match[RANKS] = {NULL};
+    fth_type_t match_type[RANKS] = {{0}};
+    bool several[RANKS] = {false};
+    for (int ci = 0; ci < cand_count; ci++) {
+        const char *qn = cands[ci];
+        if (!fth_owner_segment_is(qn, type_name)) {
+            continue;
+        }
+        const cbm_resolution_t hint = {.qualified_name = qn, .strategy = "field_type_hint"};
+        const cbm_gbuf_node_t *node = cbm_gbuf_find_by_qn(rc->main_gbuf, qn);
+        if (!node || node->id == source_id ||
+            cbm_registry_name_guess_vetoed(rc->registry, file->lang, &hint)) {
+            continue;
+        }
+        const fth_type_t type = fth_declared_type(rc, file->lang, qn);
+        const char *path = node->file_path ? node->file_path : "";
+        if (file->types.imported && fth_compare_crates(file, path) == FTH_OTHER_ROOT) {
+            continue;
+        }
+        bool own = strcmp(path, file->rel) == 0;
+        fth_member_t member = own ? FTH_NOT_OF_HOME : fth_member_of_home(rc, file, node);
+        int rank = own                                             ? OWN_FILE
+                   : member == FTH_IN_HOME_FILE                    ? HOME
+                   : member == FTH_IN_OTHER_FILE                   ? HOME_ELSEWHERE
+                   : fth_imports_owner(file, qn, &type, type_name) ? IMPORTED
+                   : fth_sees_type(file, &type, type_name)         ? VISIBLE
+                                                                   : ANYWHERE;
+        if (!match[rank]) {
+            match[rank] = qn;
+            match_type[rank] = type;
+        } else if (rank != HOME && !fth_same_owner(match[rank], &match_type[rank], qn, &type)) {
+            several[rank] = true;
+        }
+    }
+    int rank = OWN_FILE;
+    while (rank < ANYWHERE && !match[rank]) {
+        rank++;
+    }
+    /* A C# `using` names a namespace, which can end in the name of a type. */
+    bool settled = (rank == ANYWHERE || (rank == VISIBLE && file->lang != CBM_LANG_CSHARP)) &&
+                   fth_import_settles(file, type_name);
+    *out = several[rank] || settled ? NULL : match[rank];
+    return match[rank] != NULL;
+}
+
+/* Rebind an ambiguous match through the receiver's name: `_orderRepo.Save()`
+ * means OrderRepo.Save, or IOrderRepo.Save when no OrderRepo has the method.
+ * Without one clear owner, the earlier resolution stands. */
 static void try_field_type_hint(resolve_ctx_t *rc, cbm_resolution_t *res, const char *callee_name,
-                                int64_t source_id) {
+                                int64_t source_id, fth_file_t *file) {
     if (!res->qualified_name || res->candidate_count <= SKIP_ONE) {
         return;
     }
@@ -2715,17 +3550,14 @@ static void try_field_type_hint(resolve_ctx_t *rc, cbm_resolution_t *res, const 
     const char **cands = NULL;
     int cand_count = 0;
     cbm_registry_find_by_name(rc->registry, method, &cands, &cand_count);
-    for (int ci = 0; ci < cand_count; ci++) {
-        if (fth_owner_segment_is(cands[ci], type_name) ||
-            fth_owner_segment_is(cands[ci], iface_name)) {
-            const cbm_gbuf_node_t *better = cbm_gbuf_find_by_qn(rc->main_gbuf, cands[ci]);
-            if (better && better->id != source_id) {
-                res->qualified_name = cands[ci];
-                res->confidence = PP_FIELD_HINT_CONF;
-                res->strategy = "field_type_hint";
-                return;
-            }
-        }
+    const char *target = NULL;
+    if (!fth_pick_owner(rc, file, cands, cand_count, source_id, type_name, &target)) {
+        fth_pick_owner(rc, file, cands, cand_count, source_id, iface_name, &target);
+    }
+    if (target) {
+        res->qualified_name = target;
+        res->confidence = PP_FIELD_HINT_CONF;
+        res->strategy = "field_type_hint";
     }
 }
 
@@ -2761,6 +3593,14 @@ static bool lsp_idx_keep_best(CBMHashTable *index, const char *key, CBMResolvedC
     }
     if (existing == LSP_IDX_AMBIGUOUS) {
         return true;
+    }
+    bool existing_library = cbm_pipeline_kotlin_library_row(existing, gbuf, project_name);
+    if (existing_library != cbm_pipeline_kotlin_library_row(candidate, gbuf, project_name)) {
+        const char *stored_key = existing_library ? cbm_ht_get_key(index, key) : NULL;
+        if (stored_key) {
+            cbm_ht_set(index, stored_key, candidate);
+        }
+        return cbm_ht_get(index, key) != NULL;
     }
     if (!cbm_pipeline_invocation_targets_equal(existing->callee_qn, candidate->callee_qn, gbuf,
                                                project_name, allow_tail_match)) {
@@ -2913,6 +3753,15 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
     /* Names this file's imports bind onto external libraries, built on the
      * first unresolved call that asks (see pass_calls.c). */
     cbm_external_import_index_t ext_imports = {0};
+    fth_file_t hint_file = {
+        .rel = rel,
+        .lang = lang,
+        .imports = &result->imports,
+        .imp_keys = imp_keys,
+        .imp_vals = imp_vals,
+        .imp_count = imp_count,
+        .package = result->namespace_name,
+    };
     if (result->calls.count > 0 && result->resolved_calls.count > 0) {
         uint32_t capacity = (uint32_t)result->resolved_calls.count * 2u + 16u;
         lsp_exact_idx = cbm_ht_create(capacity);
@@ -3032,22 +3881,19 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                                   memory_order_relaxed);
         _rc_t0 = extract_now_ns();
         const cbm_gbuf_node_t *lsp_target = NULL;
-        /* Mirrors pass_calls.c: a Java call on a JDK/library type is never
-         * bound to a project method found by name. */
-        bool java_external = cbm_pipeline_java_external_target(lang, lsp);
+        /* Mirrors pass_calls.c: a Java or Kotlin call on a library is never
+         * bound to a project function found by name. */
+        bool jvm_external =
+            cbm_pipeline_jvm_external_target(lang, call, lsp, cbm_pipeline_get_nsmap());
         if (lsp) {
             /* Canonicalise to the gbuf node's QN so res.qualified_name matches
              * the gbuf even when the cross-file fallback had to prefix the
              * project name. */
-            bool exact_external_target = call->requires_lsp_resolution &&
-                                         cbm_pipeline_kotlin_external_target(lang, lsp->callee_qn);
-            lsp_target = java_external ? cbm_pipeline_lsp_target_node_strict(
-                                             rc->main_gbuf, rc->project_name, lsp->callee_qn, false)
-                         : exact_external_target
+            lsp_target = jvm_external
                              ? cbm_pipeline_lsp_target_node_strict(rc->main_gbuf, rc->project_name,
                                                                    lsp->callee_qn, allow_tail)
-                             : cbm_pipeline_lsp_target_node(rc->main_gbuf, rc->project_name,
-                                                            lsp->callee_qn, allow_tail);
+                             : cbm_pipeline_lsp_call_target_node(rc->main_gbuf, rc->project_name,
+                                                                 lsp, allow_tail);
             if (lsp_target) {
                 res.qualified_name = lsp_target->qualified_name;
                 res.strategy = lsp->strategy ? lsp->strategy : "lsp_override";
@@ -3088,7 +3934,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                                                           candidates, CBM_SZ_256);
         }
         if ((!res.qualified_name || !res.qualified_name[0]) && !call->requires_lsp_resolution &&
-            !rust_external && !php_vendor_call && !java_external && count == 0) {
+            !rust_external && !php_vendor_call && !jvm_external && count == 0) {
             /* Python LEGB fallback first (MUST match pass_calls.c). */
             res = cbm_registry_resolve_call_scoped(
                 rc->registry, call->callee_name, module_qn, imp_keys, imp_vals, imp_count, lang,
@@ -3129,27 +3975,31 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * diverged), and the Go selector guard could not see them as the weak
          * pick they are. SCIP precision of Go field_type_hint: 0.016. */
         if (lang != CBM_LANG_GO) {
-            try_field_type_hint(rc, &res, call->callee_name, source_node->id);
+            try_field_type_hint(rc, &res, call->callee_name, source_node->id, &hint_file);
         }
         /* Cross-language veto — the same predicate as pass_calls.c, applied
          * AFTER the field-type hint so the hint may still re-pick a compatible
          * candidate first, and BEFORE the empty-resolution fallbacks below so a
          * vetoed call still reaches route/HTTP classification. */
-        if (cbm_registry_name_guess_vetoed(rc->registry, lang, &res)) {
+        if (cbm_registry_name_guess_vetoed(rc->registry, lang, &res) ||
+            (!call->callee_is_unpacked &&
+             cbm_registry_script_local_vetoed(rc->registry, module_qn, &res))) {
             res = (cbm_resolution_t){0};
         }
         atomic_fetch_add_explicit(&rc->time_ns_rc_hint, extract_now_ns() - _rc_t0,
                                   memory_order_relaxed);
 
         /* Perl call-graph noise guard (#476), mirroring the sequential pass
-         * (pass_calls.c). Perl has no LSP resolver; for builtins (push/shift/
-         * keys/...) and method calls ($obj->m, unresolved receiver), suppress
+         * (pass_calls.c). For calls the LSP did not resolve: for builtins (push/
+         * shift/keys/...) and method calls ($obj->m, unresolved receiver), suppress
          * only WEAK cross-file short-name matches and keep the high-confidence
          * same_module / import_map strategies so a genuine same-file or
          * imported call to a builtin-named sub still resolves. Placed after the
          * field-type hint so a hint cannot re-introduce a suppressed edge.
-         * Gated to Perl — other languages are unaffected. */
-        if (cbm_perl_suppress_generic_match(lang == CBM_LANG_PERL, call->is_method,
+         * Gated to Perl — other languages are unaffected. A target the LSP
+         * resolved is no short-name match, so it is kept (#1291). */
+        if (!lsp_target &&
+            cbm_perl_suppress_generic_match(lang == CBM_LANG_PERL, call->is_method,
                                             call->callee_name, res.strategy)) {
             continue;
         }
@@ -3203,9 +4053,9 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
              cbm_python_import_binding_contradicts(&result->imports, call->callee_name,
                                                    res.qualified_name, rc->main_gbuf,
                                                    rc->project_name, rel)) ||
-            cbm_suppress_external_import_shadow(call->callee_name, res.strategy, &result->imports,
-                                                imp_keys, imp_count, cbm_pipeline_get_pkgmap(),
-                                                cbm_pipeline_get_nsmap()) ||
+            cbm_suppress_external_import_call(lang == CBM_LANG_GO, call->callee_name, &res,
+                                              &result->imports, imp_keys, imp_count,
+                                              rc->main_gbuf) ||
             /* MUST match pass_calls.c exactly. */
             (lang == CBM_LANG_PHP && cbm_suppress_weak_member_match(true, true, res.strategy) &&
              cbm_pipeline_php_receiver_type_unindexed(&result->resolved_calls, call,
@@ -3412,8 +4262,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
             continue;
         }
         if (target_node && source_node->id != target_node->id &&
-            cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, call->is_method, call->callee_name,
-                                           res.strategy, target_node->label)) {
+            cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, call->is_method, call->callee_name,
+                                      res.strategy, target_node->label)) {
             /* Same guard as pass_calls.c — a bare Go `init` is a local name,
              * never a package init or a method found by name alone. */
             continue;
@@ -3579,7 +4429,8 @@ static void resolve_file_usages(resolve_ctx_t *rc, resolve_worker_state_t *ws,
                                                    imp_keys, imp_vals, imp_count)
                     : cbm_registry_resolve_ref(rc->registry, usage->ref_name, module_qn, imp_keys,
                                                imp_vals, imp_count, lang,
-                                               cbm_pipeline_caller_is_test(src, rel, lang));
+                                               cbm_pipeline_caller_is_test(src, rel, lang),
+                                               usage->name_is_unpacked);
             if (!res.qualified_name || res.qualified_name[0] == '\0') {
                 continue;
             }
@@ -3605,10 +4456,10 @@ static void resolve_file_usages(resolve_ctx_t *rc, resolve_worker_state_t *ws,
             if (tgt && cbm_suppress_bare_field_ref(lang, usage->is_member_access, tgt->label)) {
                 continue;
             }
-            /* A bare Go `init` names a local (cbm_go_suppress_bare_init_bind).
+            /* A bare Go `init` names a local (cbm_go_suppress_bare_bind).
              * Mirrors the sequential twin (pass_usages.c). */
-            if (tgt && cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, usage->is_member_access,
-                                                      usage->ref_name, res.strategy, tgt->label)) {
+            if (tgt && cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, usage->is_member_access,
+                                                 usage->ref_name, res.strategy, tgt->label)) {
                 continue;
             }
             if (usage->semantic_reference_blocked && (usage->semantic_reference_local_shadow ||
@@ -3718,9 +4569,9 @@ static void resolve_file_rw(resolve_ctx_t *rc, resolve_worker_state_t *ws, CBMFi
             }
             continue;
         }
-        cbm_resolution_t res =
-            cbm_registry_resolve_ref(rc->registry, rw->var_name, module_qn, imp_keys, imp_vals,
-                                     imp_count, lang, cbm_pipeline_caller_is_test(src, rel, lang));
+        cbm_resolution_t res = cbm_registry_resolve_ref(
+            rc->registry, rw->var_name, module_qn, imp_keys, imp_vals, imp_count, lang,
+            cbm_pipeline_caller_is_test(src, rel, lang), rw->name_is_unpacked);
         if (!res.qualified_name || res.qualified_name[0] == '\0') {
             continue;
         }
@@ -3740,10 +4591,10 @@ static void resolve_file_rw(resolve_ctx_t *rc, resolve_worker_state_t *ws, CBMFi
         if (cbm_suppress_bare_field_ref(lang, rw->is_member_access, tgt->label)) {
             continue;
         }
-        /* A bare Go `init` names a local (cbm_go_suppress_bare_init_bind).
+        /* A bare Go `init` names a local (cbm_go_suppress_bare_bind).
          * Mirrors the sequential twin (pass_usages.c). */
-        if (cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, rw->is_member_access, rw->var_name,
-                                           res.strategy, tgt->label)) {
+        if (cbm_go_suppress_bare_bind(lang == CBM_LANG_GO, rw->is_member_access, rw->var_name,
+                                      res.strategy, tgt->label)) {
             continue;
         }
         const char *etype = rw->is_write ? "WRITES" : "READS";
@@ -4115,23 +4966,7 @@ static void resolve_worker(int worker_id, void *ctx_ptr) {
         const char *rel = rc->files[file_idx].rel_path;
         CBMCallEvidence *evidence = NULL;
 
-        /* Skip cross-LSP for machine-generated files — they're huge (10k-
-         * 70k lines for k8s protobuf/openapi), have low semantic value for
-         * graph navigation (boilerplate getters/setters/marshal), and
-         * dominate the cross-LSP wall time when they have even one
-         * unresolved call (tree-sitter parse on a 70k-line file is ~1-2s).
-         * The per-file LSP during extract still indexes their defs/calls
-         * normally — only the cross-file resolution refinement is skipped. */
-        bool is_generated = false;
-        if (rel) {
-            is_generated =
-                (strstr(rel, ".pb.go") != NULL) || (strstr(rel, "zz_generated") != NULL) ||
-                (strstr(rel, "_generated.go") != NULL) || (strstr(rel, ".gen.go") != NULL) ||
-                (strstr(rel, "/applyconfigurations/") != NULL) ||
-                (strstr(rel, "_pb2.py") != NULL) || (strstr(rel, "_pb2_grpc.py") != NULL) ||
-                (strstr(rel, ".pb.cc") != NULL) || (strstr(rel, ".pb.h") != NULL) ||
-                (strstr(rel, ".pb-c.c") != NULL) || (strstr(rel, ".pb-c.h") != NULL);
-        }
+        bool is_generated = cbm_pxc_is_generated_file(rel);
 
         if (result->has_test_definition_owners &&
             (!rc->all_defs || rc->def_count <= 0 || !cbm_pxc_has_cross_lsp(lang) || is_generated ||
@@ -4255,14 +5090,15 @@ static void resolve_worker(int worker_id, void *ctx_ptr) {
                  * this file, not to a stale extraction marker. */
                 cbm_index_mark_start(rel);
                 bool had_error = result->has_error;
-                /* The LSP map also binds annotation-only imports (#1277);
-                 * only a file that records one needs its own map, every
-                 * other file passes the CALLS map unchanged. MUST match the
+                /* The LSP map also binds annotation-only imports (#1277) and
+                 * every Kotlin star import; only a file that records one
+                 * needs its own map, every other file passes the CALLS map
+                 * unchanged. MUST match the
                  * sequential dispatch in pass_lsp_cross.c. */
                 const char **lsp_keys = NULL;
                 const char **lsp_vals = NULL;
                 int lsp_count = 0;
-                bool own_lsp_map = cbm_pxc_result_has_type_only_import(result);
+                bool own_lsp_map = cbm_pxc_needs_lsp_import_map(lang, result);
                 if (own_lsp_map) {
                     cbm_pxc_build_import_map_ex(rc->main_gbuf, rc->project_name, rel, lang, result,
                                                 true, &lsp_keys, &lsp_vals, &lsp_count);
@@ -4541,7 +5377,15 @@ static void resolver_dispatch(cbm_resolver_run_t *run) {
     CBM_PROF_START(t_resolve_dispatch);
     cbm_parallel_for_opts_t opts = {.max_workers = worker_count, .force_pthreads = false};
     cbm_scale_begin(&rc->scale, "parallel_resolve", (long)file_count);
+    rc->rust_files = cbm_ht_create((uint32_t)file_count);
+    for (int i = 0; rc->rust_files && i < file_count; i++) {
+        if (files[i].language == CBM_LANG_RUST) {
+            cbm_ht_set(rc->rust_files, files[i].rel_path, (void *)(intptr_t)(i + SKIP_ONE));
+        }
+    }
     cbm_parallel_for(worker_count, resolve_worker, rc, opts);
+    cbm_ht_free(rc->rust_files);
+    rc->rust_files = NULL;
     cbm_scale_end(&rc->scale);
     CBM_PROF_END_N("parallel_resolve", "1_dispatch_workers_parallel", t_resolve_dispatch,
                    file_count);

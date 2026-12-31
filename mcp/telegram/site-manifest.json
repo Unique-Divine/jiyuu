@@ -6,7 +6,7 @@
   "description": "Telegram MCP server maintained in Jiyuu. Reads and manages chats, messages, contacts, folders, and media through your Telegram user account.",
   "registry": "pypi",
   "package": "uniquedivine-telegram-mcp",
-  "version": "3.2.0",
+  "version": "3.0.3",
   "installCommand": "uvx uniquedivine-telegram-mcp@latest",
   "runtime": "Python >= 3.10",
   "license": "Apache-2.0",
@@ -14,10 +14,31 @@
   "registryUrl": "https://pypi.org/project/uniquedivine-telegram-mcp/",
   "envVars": [
     {
-      "name": "TELEGRAM_STORED_ACCOUNTS",
+      "name": "TELEGRAM_API_ID",
+      "required": true,
+      "secret": true
+    },
+    {
+      "name": "TELEGRAM_API_HASH",
+      "required": true,
+      "secret": true
+    },
+    {
+      "name": "TELEGRAM_SESSION_STRING",
+      "required": false,
+      "secret": true,
+      "note": "Set this or TELEGRAM_SESSION_NAME. For several accounts, set TELEGRAM_SESSION_STRING_<LABEL> or TELEGRAM_SESSION_NAME_<LABEL> per account instead."
+    },
+    {
+      "name": "TELEGRAM_SESSION_NAME",
       "required": false,
       "secret": false,
-      "note": "Comma-separated labels of the encrypted profiles that the shared daemon serves. The default is one profile named default. The login command creates a profile."
+      "note": "Name of a local session file, used instead of TELEGRAM_SESSION_STRING. The session file itself is a credential."
+    },
+    {
+      "name": "TELEGRAM_EXPOSED_TOOLS",
+      "required": false,
+      "secret": false
     },
     {
       "name": "JIYUU_MCP_NO_UPDATE_CHECK",
@@ -2902,18 +2923,13 @@
     {
       "name": "wait_for_new_message",
       "title": "Wait For New Message",
-      "description": "Block until a new incoming private message from a non-bot user arrives, then return immediately with the list of chats that currently have pending (unprocessed) incoming messages. If nothing arrives within `timeout` seconds, returns {\"event\": false, \"reason\": \"timeout\"}. Lets the agent react to events instead of polling. The next call waits for a message newer than this result. Does NOT consume the pending set — use wait_for_settled_message to consume a debounced burst. Other agents' calls don't affect yours.",
+      "description": "Block until a new incoming private message from a non-bot user arrives, then return immediately with the list of chats that currently have pending (unprocessed) incoming messages. If nothing arrives within `timeout` seconds, returns {\"event\": false, \"reason\": \"timeout\"}, or \"offline\" when Telegram is unreachable. Lets the agent react to events instead of polling. Does NOT consume the pending set — use wait_for_settled_message to consume a debounced burst.",
       "readOnly": true,
       "destructive": false,
       "params": [
         {
           "name": "timeout",
           "type": "number",
-          "required": false
-        },
-        {
-          "name": "account",
-          "type": "string",
           "required": false
         }
       ]
@@ -2934,25 +2950,20 @@
           "name": "max_wait_ms",
           "type": "integer",
           "required": false
-        },
-        {
-          "name": "account",
-          "type": "string",
-          "required": false
         }
       ]
     },
     {
       "name": "mcp_info",
       "title": "MCP Info",
-      "description": "Report this server's mode, process, accounts and version.",
+      "description": "Report this server's version, install provenance and update status.",
       "readOnly": true,
       "destructive": false,
       "params": []
     }
   ],
-  "installMarkdown": "Requirements: Linux, macOS, or WSL, and [uv](https://docs.astral.sh/uv/).\nNative Windows is not supported, because the daemon uses a Unix socket.\nCommand `uvx` downloads the package, so there is no separate install step.\n[Log in](#log-in), then [connect your MCP clients](#connect).\n\nThe PyPI project is `uniquedivine-telegram-mcp`. Do not install the unrelated\nPyPI project `telegram-mcp`. CI in\n[Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu) builds and\npublishes this package to PyPI from this directory when its version changes\non `main`. With suffix `@latest`, command `uvx` checks PyPI at each launch\nand runs the newest release. Keep the suffix: plain\n`uvx uniquedivine-telegram-mcp` reuses the version it cached first and never\nupdates.\n\n### Log In\n\nCreate Telegram API credentials at <https://my.telegram.org/apps>. Then run\nthis command in a private terminal:\n\n```sh\nuvx uniquedivine-telegram-mcp@latest login --qr\n```\n\nThe command asks for the API credentials, opens Telegram sign-in, and saves the\nlogin as the encrypted profile `default`. Pass `--phone` instead of `--qr` to\nsign in with a code. If a daemon is already running with this account, the\ncommand restarts it.\n\nThe login is encrypted with [`encrypt-secrets`](https://github.com/Unique-Divine/jiyuu/tree/main/encrypt-secrets).\nThe command uses the copy on PATH, or downloads the matching Jiyuu release\nbinary, verifies its checksum, and caches it on first use.\n\nTo use another account, or several, see [Choose Accounts](#choose-accounts).\n\n### Connect\n\nConfigure each MCP client to run `uvx uniquedivine-telegram-mcp@latest`. The\nfirst client starts the daemon. Later clients use the same daemon and its\nTelegram connection. All tools are available to every client, including tools\nthat send messages. Call `get_me` to check the acting account before a write.\n\n#### Claude Code\n\n```sh\nclaude mcp add telegram -- uvx uniquedivine-telegram-mcp@latest\n```\n\n#### Codex\n\nAdd this entry to file `~/.codex/config.toml`:\n\n```toml\n[mcp_servers.telegram]\ncommand = \"uvx\"\nargs = [\"uniquedivine-telegram-mcp@latest\"]\n```\n\n#### Cursor\n\nAdd this entry to file `~/.cursor/mcp.json`, or to file `.cursor/mcp.json` in\na project:\n\n```json\n{\n  \"mcpServers\": {\n    \"telegram\": {\n      \"command\": \"uvx\",\n      \"args\": [\"uniquedivine-telegram-mcp@latest\"]\n    }\n  }\n}\n```\n\n### Update\n\nWith `@latest`, each new client runs the newest release. When a client finds an\nolder daemon that is idle, it asks the daemon to exit and starts its own\nversion. If a tool call is running, the client uses the older daemon and says\nso, and a later client replaces it. An older client uses a newer daemon as it\nis. Call the `mcp_info` tool to see the daemon's version.\n\nTo upgrade from a version before 3.2.0:\n\n1. Close the agents that run it, or reconnect Telegram MCP in them. An older\n   version can run one server per agent. That server holds the login, and new\n   clients then fail with \"Telegram authorization is already in use by another\n   process on this machine\".\n2. If an older shared daemon is running, run\n   `uvx uniquedivine-telegram-mcp@latest restart` once. Then reconnect Telegram\n   MCP in the agents that still run an older version.\n\nA client also does not replace these daemons. It uses them and tells the user\nwhat to do:\n\n- A daemon that systemd runs from an older package. The client restarts the unit\n  once. If the same version comes back, upgrade the package that the unit runs.\n- A daemon that another service manager runs. Upgrade and restart it there.\n  Commands `restart` and `stop` refuse to touch it.\n- A daemon with `TELEGRAM_*` proxy or device settings that the client does not\n  have. Add them to the client's configuration.\n\nA configuration copied from an older version of this README names an exact\nversion, such as `uniquedivine-telegram-mcp@2.0.3`, and keeps running that\nversion. Replace the version with `@latest` once, then restart. In Claude Code,\nrun `claude mcp remove telegram`, then rerun the `claude mcp add` command\nabove.",
+  "installMarkdown": "Requirements: [uv](https://docs.astral.sh/uv/) and Telegram credentials.\n[Authenticate](#authenticate) explains how to get them. Run the latest\npublished package:\n\n```sh\nuvx uniquedivine-telegram-mcp@latest\n```\n\nThe PyPI project is `uniquedivine-telegram-mcp`. Do not install the unrelated\nPyPI project `telegram-mcp`. CI in\n[Unique-Divine/jiyuu](https://github.com/Unique-Divine/jiyuu) builds and\npublishes this package to PyPI from this directory when its version changes\non `main`. With suffix `@latest`, command `uvx` checks PyPI at each launch\nand runs the newest release. Keep the suffix: plain\n`uvx uniquedivine-telegram-mcp` reuses the version it cached first and never\nupdates.\n\nSet up the encrypted profile from a private terminal. The command prompts\nfor the API credentials and opens Telegram sign-in. Telegram uses\n[`encrypt-secrets`](../../encrypt-secrets) from PATH or downloads the matching\nJiyuu release binary, verifies its checksum, and caches it on first use.\n\n```sh\nuvx --from uniquedivine-telegram-mcp@latest telegram-mcp-generate-session --qr\n```\n\nThe standard server command loads the encrypted `default` profile.\n\n### Claude Code\n\n```sh\nclaude mcp add telegram -- uvx uniquedivine-telegram-mcp@latest\n```\n\n### Codex\n\nAdd this entry to file `~/.codex/config.toml`:\n\n```toml\n[mcp_servers.telegram]\ncommand = \"uvx\"\nargs = [\"uniquedivine-telegram-mcp@latest\"]\n\n```\n\n### Cursor\n\nAdd this entry to file `~/.cursor/mcp.json`, or to file `.cursor/mcp.json` in\na project:\n\n```json\n{\n  \"mcpServers\": {\n    \"telegram\": {\n      \"command\": \"uvx\",\n      \"args\": [\"uniquedivine-telegram-mcp@latest\"]\n    }\n  }\n}\n```\n\n### Update\n\nRestart the MCP server in the client, or restart the client. In Claude Code,\nrun `/mcp` and reconnect the server. Because the configuration names\n`@latest`, command `uvx` installs any newer release on that launch, so the\nconfiguration needs no edit.\n\nA configuration copied from an older version of this README names an exact\nversion, such as `uniquedivine-telegram-mcp@2.0.3`, and keeps running that\nversion. Replace the version with `@latest` once, then restart. In Claude Code,\nrun `claude mcp remove telegram`, then rerun the `claude mcp add` command\nabove.",
   "generatedFrom": {
-    "revision": "314883a67165a96c2459f7d440c03a4068f8839a"
+    "revision": "695bc60863ceeaf84b98f68fb37cbf58310ef780"
   }
 }

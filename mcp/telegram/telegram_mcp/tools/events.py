@@ -16,12 +16,21 @@ from telethon import events as _events
 from telethon import utils
 
 from sanitize import sanitize_name
+from telegram_mcp.connection import leave_owner_context
 from telegram_mcp.inbox import Inbox, record
 from telegram_mcp.runtime import *  # mcp, clients, ToolAnnotations, log_and_format_error
 
 
+def _no_event(label: str) -> str:
+    """Report that no message came, and whether some could be late."""
+    owner = getattr(get_client(label), "owner", None)
+    reason = "timeout" if owner is None or owner.state == "ready" else "offline"
+    return json.dumps({"event": False, "reason": reason}, ensure_ascii=False)
+
+
 async def _on_new_incoming(account: str, event) -> None:
     """Record incoming private (non-bot, non-self) messages for the debounce tools."""
+    leave_owner_context()
     try:
         if not event.is_private:
             return
@@ -67,10 +76,11 @@ async def wait_for_new_message(
     Block until a new incoming private message from a non-bot user arrives, then
     return immediately with the list of chats that currently have pending
     (unprocessed) incoming messages. If nothing arrives within `timeout` seconds,
-    returns {"event": false, "reason": "timeout"}. Lets the agent react to events
-    instead of polling. The next call waits for a message newer than this result.
-    Does NOT consume the pending set — use wait_for_settled_message to consume a
-    debounced burst. Other agents' calls don't affect yours.
+    returns {"event": false, "reason": "timeout"}, or "offline" when Telegram is
+    unreachable. Lets the agent react to events instead of polling. The next call
+    waits for a message newer than this result. Does NOT consume the pending set —
+    use wait_for_settled_message to consume a debounced burst. Other agents' calls
+    don't affect yours.
 
     Args:
         timeout: Max seconds to block (default 50).
@@ -83,7 +93,7 @@ async def wait_for_new_message(
         while inbox.received[label] == reported or not (pending := inbox.chats_of(label)):
             remaining = deadline - time.time()
             if inbox.stopping or remaining <= 0:
-                return json.dumps({"event": False, "reason": "timeout"}, ensure_ascii=False)
+                return _no_event(label)
             await inbox.wait(remaining)
         inbox.reported[label] = inbox.received[label]
         chats = [
@@ -116,7 +126,8 @@ async def wait_for_settled_message(
     settled burst instead of waking the agent on every message. Returns that chat's
     burst summary and removes it from the pending set, so the next call returns the
     next settled chat. If no chat settles within `max_wait_ms`, returns
-    {"event": false, "reason": "timeout"} (caller should simply call again).
+    {"event": false, "reason": "timeout"}, or "offline" when Telegram is
+    unreachable (caller should simply call again).
 
     Recommended usage (replaces blind per-minute polling): call this, get a settled
     chat, process it (read full history -> draft -> notify -> mark read), call again.
@@ -151,7 +162,7 @@ async def wait_for_settled_message(
                         ensure_ascii=False,
                     )
             if inbox.stopping or now >= deadline:
-                return json.dumps({"event": False, "reason": "timeout"}, ensure_ascii=False)
+                return _no_event(label)
             # Wake when the next chat would settle, or sooner for a new message.
             settles = (burst.last_ts + settle for burst in pending.values())
             await inbox.wait(min([deadline, *settles]) - now)

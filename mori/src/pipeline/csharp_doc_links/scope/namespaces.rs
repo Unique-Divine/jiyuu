@@ -75,6 +75,32 @@ fn get(keys: *const HashTable, key: &[u8]) -> c_int {
 }
 
 impl NamespaceTable {
+    /// An empty table for tests that never look up or create a namespace.
+    #[cfg(test)]
+    pub(super) fn for_test(
+        rows: *mut *mut Namespace,
+        count: *mut c_int,
+        capacity: *mut c_int,
+        allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
+    ) -> Self {
+        unsafe extern "C" fn no_copy(
+            _: *mut c_void,
+            _: *const c_char,
+            _: usize,
+        ) -> *const c_char {
+            ptr::null()
+        }
+        Self {
+            rows,
+            count,
+            capacity,
+            keys: ptr::null_mut(),
+            index: ptr::null_mut(),
+            allocate,
+            duplicate: no_copy,
+        }
+    }
+
     fn depth(&self, id: c_int) -> c_int {
         // SAFETY: The current or newly created namespace belongs to this table.
         unsafe { (*(*self.rows).add(id as usize)).depth }

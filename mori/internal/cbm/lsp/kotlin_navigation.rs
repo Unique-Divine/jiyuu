@@ -4,11 +4,12 @@ use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use crate::ffi_output::c_str;
-use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
 use crate::kotlin_call_dispatch::navigation_member;
+use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_cross_def::cross_field_qn;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
@@ -17,6 +18,10 @@ use crate::kotlin_member_lookup::{
     cbm_kotlin_lookup_property_type, kt_join_dot,
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
+use crate::kotlin_names::{
+    callee, cbm_kotlin_function_name, is_class, own_extension,
+};
+use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
@@ -65,6 +70,11 @@ unsafe fn qualified(function: *const RegisteredFunc) -> Name {
     }
     // SAFETY: The resolver borrows this row from the native registry.
     unsafe { cbm_kotlin_registered_func_qn(function) }
+}
+
+fn is_library(qn: &CStr) -> bool {
+    let qn = qn.to_bytes();
+    qn.starts_with(b"kotlin.") || qn.starts_with(b"java.")
 }
 
 unsafe fn signature_return(function: *const RegisteredFunc) -> Type {
@@ -123,13 +133,11 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             return cbm_type_unknown();
         }
         let receiver_kind = receiver.kind().to_bytes();
+        let arguments = argument_count(BorrowedNode::from_root(site));
         if receiver_kind == b"super_expression" {
             if !view.super_class.is_null() {
-                let target = qualified(kotlin_lookup_method(
-                    ctx,
-                    view.super_class,
-                    member,
-                ));
+                let target =
+                    qualified(callee(ctx, view.super_class, member, arguments));
                 if !target.is_null() {
                     emit(ctx, site, target, c"lsp_kt_super", 0.75);
                 }
@@ -138,7 +146,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
         }
         if receiver_kind == b"this_expression" {
             if !view.class.is_null() {
-                let method = kotlin_lookup_method(ctx, view.class, member);
+                let method = callee(ctx, view.class, member, arguments);
                 let target = qualified(method);
                 if !target.is_null() {
                     emit(ctx, site, target, c"lsp_kt_this", 0.70);
@@ -168,8 +176,32 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             receiver.as_raw(),
         ));
         if !owner.is_null() && !view.registry.is_null() {
-            let method = kotlin_lookup_method(ctx, owner, member);
-            let target = qualified(method);
+            let mut method = callee(ctx, owner, member, arguments);
+            let mut target = qualified(method);
+            if method.is_null()
+                && !kotlin_lookup_method(ctx, owner, member).is_null()
+            {
+                // No method of this name takes the arguments.
+                return cbm_type_unknown();
+            }
+            // The registry finds any extension of the class. The imports decide which one
+            // the file sees.
+            if !target.is_null()
+                && (is_library(CStr::from_ptr(target))
+                    || !cbm_kotlin_function_name(method).extension_of.is_null())
+                && let Some(arguments) = arguments
+            {
+                let own = own_extension(
+                    ctx,
+                    CStr::from_ptr(owner),
+                    CStr::from_ptr(member),
+                    arguments,
+                );
+                if !own.is_null() {
+                    method = own;
+                    target = qualified(own);
+                }
+            }
             if !target.is_null() {
                 // Member QNs nest under the receiver; extension QNs do not.
                 let nested = CStr::from_ptr(target)
@@ -208,6 +240,26 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 };
             }
 
+            // `Out.Dog()` makes a nested class.
+            let class = kt_join_dot(view.arena.cast(), owner, member);
+            if BorrowedNode::from_root(site).kind() == c"call_expression"
+                && is_class(ctx, class)
+            {
+                let target = constructor_target(
+                    ctx,
+                    class,
+                    BorrowedNode::from_root(site),
+                );
+                emit(
+                    ctx,
+                    site,
+                    target.qualified,
+                    c"lsp_kt_constructor",
+                    target.confidence,
+                );
+                return cbm_type_named(view.arena.cast(), class);
+            }
+
             let companion =
                 kt_join_dot(view.arena.cast(), owner, c_str(c"Companion"));
             let method = kotlin_lookup_method(ctx, companion, member);
@@ -243,6 +295,19 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 return property;
             }
 
+            // An extension of a library class, such as `fun Int.mark()`.
+            if let Some(arguments) = arguments {
+                let own = own_extension(
+                    ctx,
+                    CStr::from_ptr(owner),
+                    CStr::from_ptr(member),
+                    arguments,
+                );
+                if !own.is_null() {
+                    emit(ctx, site, qualified(own), c"lsp_kt_extension", 0.90);
+                    return signature_return(own);
+                }
+            }
             let target = qualified(cbm_registry_lookup_method(
                 view.registry,
                 owner,

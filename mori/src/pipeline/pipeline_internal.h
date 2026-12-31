@@ -103,6 +103,13 @@ typedef struct {
     const char *base_db_path;
 } cbm_pipeline_frozen_inputs_t;
 
+/* frozen_inputs.rs. `languages` is CBM_LANG_COUNT. */
+bool cbm_rust_frozen_inputs_valid(const cbm_pipeline_frozen_inputs_t *in, unsigned languages);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The same from Rust or from C, for comparison. */
+bool cbm_pipeline_test_frozen_inputs(bool rust, const cbm_pipeline_frozen_inputs_t *in);
+#endif
+
 /* Which route built the candidate. A base whose repair declined is FULL. */
 typedef enum {
     CBM_PIPELINE_FROZEN_ROUTE_FULL = 0,
@@ -284,11 +291,13 @@ cbm_resolution_t cbm_registry_resolve_lang(const cbm_registry_t *r, const char *
  * READS, WRITES): `caller_test` is that definition's test verdict
  * (cbm_pipeline_caller_is_test). Test or test-double code may use test code
  * as freely as real code, so for it no candidate takes the registry's test
- * penalty; a production reference keeps the full rule. */
+ * penalty; a production reference keeps the full rule. `unpacked`: the file takes
+ * the name out of an object (CBMUsage.name_is_unpacked), so it can be a function
+ * inside another one. */
 cbm_resolution_t cbm_registry_resolve_ref(const cbm_registry_t *r, const char *ref_name,
                                           const char *module_qn, const char **import_map_keys,
                                           const char **import_map_vals, int import_map_count,
-                                          CBMLanguage lang, bool caller_test);
+                                          CBMLanguage lang, bool caller_test, bool unpacked);
 /* The CALLS variant: as cbm_registry_resolve_lang, except that a bare C call
  * (no `.` / `->`) does not consider Field or Method nodes, which it can never
  * call, and that in a C# file a built-in type keyword root (`int.TryParse`)
@@ -374,6 +383,16 @@ typedef struct {
 void cbm_pipeline_add_file_structure(const cbm_pipeline_t *p, cbm_gbuf_t *gbuf, const char *root_qn,
                                      const cbm_stem_marks_t *marks, const cbm_file_info_t *files,
                                      int file_count);
+/* file_structure.rs */
+void cbm_rust_add_file_structure(const char *project, cbm_gbuf_t *gbuf, const char *root_qn,
+                                 const cbm_stem_marks_t *marks, const cbm_file_info_t *files,
+                                 int file_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The same from Rust or from C, for comparison. */
+void cbm_pipeline_test_file_structure(bool rust, const char *project, cbm_gbuf_t *gbuf,
+                                      const char *root_qn, const cbm_stem_marks_t *marks,
+                                      const cbm_file_info_t *files, int file_count);
+#endif
 
 void cbm_stem_marks_init(cbm_stem_marks_t *m, const char *project, const cbm_file_info_t *files,
                          int file_count);
@@ -539,6 +558,8 @@ typedef struct {
      * resolve. */
     CBMArena seq_cross_arena;
     bool seq_cross_arena_live;
+    /* Which file holds which Rust module, while calls resolve, or NULL. Borrowed. */
+    const struct cbm_rust_modules *rust_modules;
     /* Sequential lsp_cross only: the per-file module-QN strings the collected
      * defs (and through them the shared cross registries in seq_cross_arena)
      * borrow. The registries outlive the pass so pass_calls can read borrowed
@@ -719,6 +740,59 @@ bool cbm_node_is_test(const cbm_gbuf_node_t *n);
  * verdict of the node that the graph kept. `lang`: the language of its file. */
 void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CBMLanguage lang);
 
+/* Whether the first part of a Go import path is that of the standard library. */
+bool cbm_go_is_std_path(const char *path);
+
+/* Can the Go package of this import path have a function in `file_path`? The folder
+ * of a package has the name of the last part of its path. This holds without a go.mod. */
+bool cbm_go_import_can_hold(const char *import_path, const char *file_path);
+
+/* Does the file import the callee, or the Go package in front of it, from outside of
+ * the project, so that this guess at a project function is wrong? */
+bool cbm_suppress_external_import_call(bool is_go, const char *callee_name,
+                                       const cbm_resolution_t *res, const CBMImportArray *imports,
+                                       const char **import_map_keys, int import_map_count,
+                                       const cbm_gbuf_t *gbuf);
+
+/* The JavaScript and TypeScript functions that lie inside another function or
+ * method of their file. No other file can name them. Their qualified names do
+ * not show it (`file.describe`), so the line ranges decide. */
+typedef struct {
+    struct cbm_script_span *items;
+    int count;
+    int cap;
+    bool failed;
+    const cbm_gbuf_node_t *node; /* the one that cbm_script_spans_add reads */
+} cbm_script_spans_t;
+
+bool cbm_path_is_script(const char *path);
+
+/* Collect the places of a node, if one is in a script. `shop.py` beside `shop.ts`
+ * shares its nodes; a place in another language counts as top level. The strings
+ * are borrowed until cbm_script_locals_finish. A node of the store has no graph
+ * (NULL). */
+void cbm_script_spans_add(cbm_script_spans_t *spans, const cbm_gbuf_t *gbuf,
+                          const cbm_gbuf_node_t *node);
+
+/* The local ones as a set (key = value = borrowed qualified name), NULL if
+ * memory ran out. Frees the collected spans. */
+CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans);
+
+CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf);
+
+/* Tell the registry about these functions. A guess by name from another file
+ * that lands on one is refused; their own file still finds them. The full index
+ * and the update call it with the complete graph, so both decide alike. */
+void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf);
+
+/* Whether `res` is a weak guess by name at a script function inside another function,
+ * for a caller in another file (`module_qn`). A better guess can be right: `const { stop }
+ * = start()` gives the function that `start` returns. A veto, not a re-pick: the next
+ * candidate would be a worse guess. The registry applies it itself except for calls:
+ * pass_calls.c and pass_parallel.c MUST apply it beside cbm_registry_name_guess_vetoed. */
+bool cbm_registry_script_local_vetoed(const cbm_registry_t *r, const char *module_qn,
+                                      const cbm_resolution_t *res);
+
 void cbm_pipeline_result_release(CBMFileResult *r, bool loaded);
 
 /* Log the store counters, close and delete the store, drop the latch. */
@@ -873,11 +947,13 @@ bool cbm_pipeline_http_client_call_url(const cbm_gbuf_t *gbuf, const char *proje
                                        const char **imp_vals, int imp_count, const CBMCall *call,
                                        char *out, size_t out_sz);
 
-/* Finish a call edge's props: `props` is a CBM_SZ_2K buffer holding `n` bytes
- * of an unclosed JSON object. Appends the call's ,"args":[...] (and, when
- * `with_line`, its ,"line":N), then the closing brace. The one formatter
- * behind both passes' HTTP_CALLS / ASYNC_CALLS props (pass_parallel.c). */
-void cbm_pipeline_close_call_props(char *props, int n, const CBMCall *call, bool with_line);
+/* Insert the edge of a call. `props` is a CBM_SZ_2K buffer with the `n` bytes
+ * of an unclosed JSON object. This appends the arguments and, for CALLS, the
+ * line, and closes it. Both call passes use it, so that a repair, which always
+ * takes the parallel pass, writes the edges of a full build. Returns whether
+ * it inserted a CALLS edge (pass_parallel.c). */
+bool cbm_pipeline_emit_call_edge(cbm_gbuf_t *gbuf, int64_t src_id, int64_t tgt_id,
+                                 const char *edge_type, char *props, int n, const CBMCall *call);
 
 /* Go 1.22 ServeMux registrations may name a method and a host before the path
  * ("POST /v1/x", "GET api.example.com/v1/x", #2537). For a Go `Handle` /
@@ -1847,6 +1923,16 @@ typedef struct {
 int cbm_rust_source_publish(cbm_source_publish_t *run, const cbm_source_publish_ops_t *ops,
                             int staged_rc, bool live_noop, bool final_existed);
 
+typedef struct {
+    int abort_preserve_db;
+    void (*discard_placeholder)(cbm_source_publish_t *);
+    bool (*source_matches)(cbm_source_publish_t *);
+    bool (*probe_destination)(cbm_source_publish_t *);
+    int (*export_artifact)(cbm_source_publish_t *);
+} cbm_live_noop_ops_t;
+
+int cbm_rust_finish_live_noop(cbm_source_publish_t *run, const cbm_live_noop_ops_t *ops);
+
 typedef struct cbm_source_commit cbm_source_commit_t;
 typedef struct {
     int persist_failed;
@@ -1870,7 +1956,7 @@ typedef struct {
     int (*probe_sidecars)(cbm_source_commit_t *);
     void (*report_sidecars_preserved)(cbm_source_commit_t *);
     int (*prepare_uncopied)(cbm_source_commit_t *);
-    bool (*prepare_store)(cbm_source_commit_t *);
+    int (*prepare_store)(cbm_source_commit_t *);
 } cbm_publish_destination_ops_t;
 
 int cbm_rust_prepare_publish_destination(cbm_source_commit_t *run,
@@ -1894,8 +1980,38 @@ typedef struct {
     void (*mark)(cbm_stage_write_t *, const char *block);
 } cbm_stage_write_ops_t;
 
-bool cbm_rust_stage_write(cbm_stage_write_t *run, const cbm_stage_write_ops_t *ops,
-                          bool surfaces_in_place, bool doc_candidates_in_place, bool full_build);
+/* The store calls behind full-text search. Each returns a store status. `failed`
+ * runs before `rollback`, which may replace the store error. */
+typedef struct {
+    int (*rebuild)(cbm_stage_write_t *);
+    int (*begin)(cbm_stage_write_t *);
+    int (*refresh)(cbm_stage_write_t *);
+    int (*commit)(cbm_stage_write_t *);
+    void (*rollback)(cbm_stage_write_t *);
+    void (*unavailable)(cbm_stage_write_t *);
+    void (*failed)(cbm_stage_write_t *, const char *phase);
+} cbm_stage_fts_ops_t;
+int cbm_rust_stage_write_fts(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *ops,
+                             bool full_build);
+
+typedef bool (*cbm_stage_doc_links_replace_fn)(cbm_stage_write_t *, const cbm_doc_link_row_t *,
+                                               int count);
+bool cbm_rust_stage_write_doc_links(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows,
+                                    int count, bool layer_failed,
+                                    cbm_stage_doc_links_replace_fn replace);
+
+/* `finalize` takes over the stage file and its lock. `discard` removes both. */
+typedef struct {
+    bool (*open)(cbm_stage_write_t *);
+    cbm_stage_write_ops_t write;
+    void (*close)(cbm_stage_write_t *);
+    bool (*cancelled)(cbm_stage_write_t *);
+    int (*finalize)(cbm_stage_write_t *);
+    void (*discard)(cbm_stage_write_t *);
+} cbm_stage_publish_ops_t;
+int cbm_rust_stage_publish(cbm_stage_write_t *run, const cbm_stage_publish_ops_t *ops,
+                           bool surfaces_in_place, bool doc_candidates_in_place, bool full_build,
+                           int abort_preserve_db, int persist_failed);
 
 /* The store is closed before finalization. Preparing the destination may
  * quarantine the old generation, so late cancellation and rename failure
@@ -1933,6 +2049,31 @@ typedef bool (*cbm_index_exact_fn)(void *proof);
 typedef cbm_index_plan_result_t (*cbm_index_plan_fn)(void *proof);
 typedef int (*cbm_index_route_action_fn)(void *proof);
 /* C lends each proof and its callbacks for a synchronous Rust decision. */
+typedef struct cbm_live_generation cbm_live_generation_t;
+typedef struct {
+    int current_format;
+    bool (*exists)(cbm_live_generation_t *);
+    bool (*open)(cbm_live_generation_t *);
+    bool (*intact)(cbm_live_generation_t *);
+    int (*format)(cbm_live_generation_t *);
+    bool (*exact)(cbm_live_generation_t *);
+    void (*close)(cbm_live_generation_t *);
+} cbm_live_generation_ops_t;
+/* Whether the live database already answers this run. Any doubt is false. */
+bool cbm_rust_live_generation_current(cbm_live_generation_t *live,
+                                      const cbm_live_generation_ops_t *ops);
+
+typedef struct cbm_staged_generation cbm_staged_generation_t;
+typedef struct {
+    bool (*copy)(cbm_staged_generation_t *);
+    bool (*exists)(cbm_staged_generation_t *);
+    bool (*intact)(cbm_staged_generation_t *);
+    void (*full)(cbm_staged_generation_t *, const char *reason, bool warn);
+} cbm_staged_open_ops_t;
+/* Whether the staged copy can be repaired. `full` gets a static reason. */
+bool cbm_rust_staged_generation_open(cbm_staged_generation_t *stage,
+                                     const cbm_staged_open_ops_t *ops, bool final_existed);
+
 int cbm_rust_index_live_route(void *proof, bool live_pending, cbm_index_exact_fn exact,
                               cbm_index_route_action_fn noop, cbm_index_route_action_fn staged);
 cbm_index_route_t cbm_rust_index_staged_route(void *proof, bool force_full_on_mismatch,
@@ -2208,6 +2349,31 @@ char *cbm_pipeline_create_staging_path(const char *final_path);
 int cbm_pipeline_stage_lock_hold(const char *stage_path);
 void cbm_pipeline_stage_lock_drop(const char *stage_path, int lock_fd);
 
+enum { CBM_STAGE_CREATED = 0, CBM_STAGE_STOPPED = 1, CBM_STAGE_EXHAUSTED = 2 };
+/* src/pipeline/stage_files.rs. The caller frees *stage. After exhaustion it
+ * holds the last name tried. io_failed reports a frozen run's I/O failure. */
+int cbm_rust_stage_create(const char *final_path, bool frozen, void (*after_created)(void),
+                          bool *io_failed, char **stage);
+/* Length of the database path that a stage was created for. */
+size_t cbm_rust_stage_root_length(const char *path);
+int cbm_rust_stage_release(const char *stage_path);
+int cbm_rust_stage_remove_files(const char *stage_path);
+int cbm_rust_stage_discard(const char *stage_path);
+void cbm_rust_stage_sweep(const char *final_path);
+/* src/pipeline/replace_generation.rs. Prepare fills *prepared, which records
+ * where an unreadable live database went. Rollback puts that database back. */
+typedef struct {
+    bool quarantined;
+    char backup_path[4096];
+} cbm_replacement_prepare_t;
+bool cbm_rust_replacement_prepare(const char *path, cbm_replacement_prepare_t *prepared,
+                                  bool quarantine_invalid);
+bool cbm_rust_replacement_rollback(const char *path, cbm_replacement_prepare_t *prepared);
+/* Native file operations that report errno or stdio status to Rust. */
+int cbm_replacement_remove_sidecars(const char *path, int *error);
+int cbm_stage_lock_probe(const char *sidecar, int *error);
+int cbm_stage_create_file(const char *path);
+
 /* ── Delta-repair staging primitives (pipeline_delta.c) ──────────
  * Closure-route-only subsystem: clone the live generation, patch exactly
  * the repaired node/edge set, publish through the shared finalize leg. */
@@ -2219,6 +2385,8 @@ typedef struct {
 } cbm_delta_saved_edge_t;
 
 int cbm_delta_stage_clone(const char *final_db_path, char **out_stage_path);
+/* src/pipeline/delta_rows_ffi.rs. The caller returns a snapshot with its count
+ * to cbm_delta_free_snapshot. */
 int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const char *const *paths,
                                int path_count, cbm_delta_saved_edge_t **out, int *out_count);
 void cbm_delta_free_snapshot(cbm_delta_saved_edge_t *items, int count);
@@ -2251,6 +2419,17 @@ int cbm_delta_drop_edgeless(cbm_store_t *store, const char *project, const char 
  * repair, read after the purge), into `out` (its arena owns them); 0, or -1
  * on failure. cbm_envjoin_base_free releases it. */
 int cbm_delta_envjoin_base(cbm_store_t *store, const char *project, cbm_envjoin_base_t *out);
+/* The arrays of cbm_envjoin_base_t as delta_reads_ffi.rs fills them. */
+typedef struct {
+    cbm_envjoin_set_row_t *sets;
+    int set_count;
+    cbm_envjoin_img_row_t *imgs;
+    int img_count;
+    cbm_envjoin_reader_row_t *readers;
+    int reader_count;
+} cbm_delta_envjoin_rows_t;
+extern int cbm_rust_delta_envjoin_base(cbm_store_t *store, const char *project, CBMArena *arena,
+                                       cbm_delta_envjoin_rows_t *out);
 void cbm_envjoin_base_free(cbm_envjoin_base_t *b);
 /* 1 when a stored image copies one of `paths` (a deletion then changes
  * which context the Dockerfile's sources resolve in), 0 when none, -1 on
@@ -2283,6 +2462,179 @@ int cbm_delta_drop_edges_from_label(cbm_store_t *store, const char *project, con
 /* Load every File node into `files` under its database id, without the
  * properties the Git history pass writes. 0 on success. */
 int cbm_delta_load_files(cbm_store_t *store, const char *project, cbm_gbuf_t *files);
+
+/* The passes that a repair runs again over the staged graph. relatedness.rs
+ * decides which of them run. Keep the values aligned with Step there. */
+typedef enum {
+    CBM_RELATED_LOAD = 0,
+    CBM_RELATED_ROUTES = 1,
+    CBM_RELATED_DECORATOR_TAGS = 2,
+    CBM_RELATED_SIMILARITY = 3,
+    CBM_RELATED_SEMANTIC_EDGES = 4,
+    CBM_RELATED_OVERRIDES = 5,
+    CBM_RELATED_WRITE = 6,
+    CBM_RELATED_DOCUMENTS = 7,
+} cbm_related_step_t;
+typedef struct {
+    /* 1 if a changed file holds a definition, 0 if not, negative on an error. */
+    int (*defines)(void *data, int file);
+    int (*step)(void *data, cbm_related_step_t step);
+} cbm_related_ops_t;
+/* `whole` tells whether the passes ran over the whole graph. */
+int cbm_rust_related_steps(void *data, const cbm_related_ops_t *ops, int purged, int changed,
+                           bool fast, bool *whole);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_related_steps_c(void *data, const cbm_related_ops_t *ops, int purged,
+                                      int changed, bool fast, bool *whole);
+#endif
+
+/* src/pipeline/purge_folders.rs gives every folder around a deleted file that
+ * holds no file any more to `folder`: the first `len` bytes of `path`. False if
+ * `folder` fails. */
+typedef struct {
+    const char *(*file)(void *data, int file);
+    bool (*folder)(void *data, const char *path, size_t len);
+} cbm_folder_ops_t;
+bool cbm_rust_emptied_folders(void *data, const cbm_folder_ops_t *ops, const char *const *deleted,
+                              int deleted_count, int file_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_emptied_folders_c(void *data, const cbm_folder_ops_t *ops,
+                                         const char *const *deleted, int deleted_count,
+                                         int file_count);
+#endif
+
+/* src/pipeline/repair_refusals.rs says why a repair cannot take a change, or
+ * NULL. The first `changed` of `count` paths are changed or new files, and the
+ * others are deleted. `ask` answers its questions about the project on disk.
+ * The numbers match `Ask` there. */
+enum {
+    CBM_REFUSAL_EXISTS,
+    CBM_REFUSAL_WERF_CHART,
+    CBM_REFUSAL_HELM_VALUES,
+    CBM_REFUSAL_KUSTOMIZATION,
+    CBM_REFUSAL_COMPOSE_BESIDE,
+    CBM_REFUSAL_MANIFEST,
+    CBM_REFUSAL_TASK_LIST,
+    CBM_REFUSAL_GRAPHQL_FILE,
+    CBM_REFUSAL_GO_FILE,
+    CBM_REFUSAL_GQLGEN_CONFIG,
+    CBM_REFUSAL_SCHEMA,
+    CBM_REFUSAL_METHOD,
+    CBM_REFUSAL_RESOLVER_METHOD,
+};
+typedef bool (*cbm_refusal_ask_fn)(void *data, int what, const char *text);
+/* Writes the resolver folder of a gqlgen config, with its last slash. */
+typedef bool (*cbm_refusal_package_fn)(void *data, const char *config, char *folder, size_t size);
+/* `known` holds the stored paths and then those of the files on disk. */
+const char *cbm_rust_refuse_graphql(cbm_store_t *store, const char *project, void *data,
+                                    cbm_refusal_ask_fn ask, cbm_refusal_package_fn package,
+                                    const char *const *paths, int count, const char *const *known,
+                                    int stored_count, int file_count);
+const char *cbm_rust_refuse_kubernetes(cbm_store_t *store, const char *project, void *data,
+                                       cbm_refusal_ask_fn ask, const char *const *paths,
+                                       int changed, int count);
+const char *cbm_rust_refuse_terraform(const char *const *paths, int count);
+const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, void *data,
+                                    cbm_refusal_ask_fn ask, const char *const *paths, int changed,
+                                    int count);
+/* The module name that the parsers give a file. The caller frees it. */
+char *cbm_pipeline_parsed_module(const char *project, const char *rel_path);
+/* The first `deleted` paths of `touched` are gone, the others new. */
+const char *cbm_rust_refuse_stem_marks(const char *project, const void *data,
+                                       const char *(*file)(const void *data, int index,
+                                                           bool *folder_is_module),
+                                       int file_count, const char *const *touched, int deleted,
+                                       int count);
+const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
+                                              const char *const *paths, int count);
+/* Matches Language in path_names.rs. */
+typedef enum {
+    CBM_PATH_LANGUAGE_UNKNOWN = 0,
+    CBM_PATH_LANGUAGE_DATA = 1,
+    CBM_PATH_LANGUAGE_CODE = 2,
+    CBM_PATH_LANGUAGE_GO = 3,
+    CBM_PATH_LANGUAGE_RUST = 4,
+    CBM_PATH_LANGUAGE_SCRIPT = 5,
+} cbm_path_language_t;
+typedef struct {
+    const char *repo;
+    const char *path;
+    bool deleted;
+    cbm_path_language_t language;
+    /* The stored paths for a new file, the current ones for a deleted one. */
+    const char *const *others;
+    int other_count;
+    const cbm_path_alias_collection_t *aliases;
+} cbm_path_change_t;
+typedef void (*cbm_path_name_put_fn)(void *data, const char *name, size_t len, int kind);
+/* path_names.rs gives the names of a new or deleted file to `put`. Returns why
+ * a repair cannot find its users, or NULL. */
+const char *cbm_rust_path_names(const cbm_path_change_t *change, cbm_path_name_put_fn put,
+                                void *data);
+/* The names that a Python file binds. `surface` can be NULL. */
+void cbm_rust_bound_names(const char *surface, cbm_path_name_put_fn put, void *data);
+typedef struct {
+    const char *const *files;
+    int file_count;
+    const char *const *changed;
+    int changed_count;
+    const char *const *dependents;
+    int dependent_count;
+} cbm_edge_writer_paths_t;
+/* edge_writers.rs gives every further file to read again to `put`. */
+bool cbm_rust_edge_writers(cbm_store_t *store, const char *project,
+                           const cbm_edge_writer_paths_t *paths, void *data,
+                           const char *(*implementor)(void *data, int index, const char *end),
+                           int surface_count, bool (*put)(void *data, const char *path));
+/* changed_names.rs: 1 if a changed file adds a name, 0 if not, -1 if a surface
+ * cannot be read. */
+int cbm_rust_surface_adds_names(const char *stored, const char *fresh);
+/* `fresh` is NULL for a deleted file. `put` copies the name. */
+bool cbm_rust_surface_removed_names(const char *stored, const char *fresh,
+                                    bool (*put)(void *data, const char *name, size_t len),
+                                    void *data);
+/* The files of the unresolved links that mention a removed name, or a member of
+ * one of the paths. */
+void cbm_rust_doc_rows_of_names(const cbm_doc_link_row_t *rows, int count,
+                                bool (*has)(const void *removed, const char *name),
+                                const void *removed, void (*put)(void *data, const char *rel),
+                                void *data);
+void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
+                                  const char *const *paths, int path_count,
+                                  void (*put)(void *data, const char *rel), void *data);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The names that path_names.rs or the C code finds, one per line. */
+const char *cbm_pipeline_test_path_names(bool rust, cbm_pipeline_t *pipeline, const char *path,
+                                         bool deleted, cbm_file_info_t *files, int file_count,
+                                         const cbm_file_hash_t *stored, int stored_count,
+                                         cbm_path_alias_collection_t *aliases, const char *surface,
+                                         char *out, size_t size);
+const char *cbm_pipeline_test_edge_writers(bool rust, cbm_store_t *store, const char *project,
+                                           cbm_file_info_t *files, int file_count, char **changed,
+                                           int changed_count, const char *dependent,
+                                           cbm_lsp_surface_row_t *surfaces, int surface_count,
+                                           char *out, size_t size);
+int cbm_pipeline_test_surface_names(bool rust, const char *stored, const char *fresh,
+                                    CBMHashTable *removed);
+void cbm_pipeline_test_names_free(CBMHashTable *names);
+void cbm_pipeline_test_doc_rows(bool rust, const cbm_doc_link_row_t *rows, int count,
+                                const CBMHashTable *removed, char *const *paths, int path_count,
+                                CBMHashTable *of_names, CBMHashTable *of_members);
+typedef enum {
+    CBM_TEST_REFUSE_KUBERNETES,
+    CBM_TEST_REFUSE_GRAPHQL,
+    CBM_TEST_REFUSE_STEM_MARKS,
+    CBM_TEST_REFUSE_TERRAFORM,
+    CBM_TEST_REFUSE_ANSIBLE,
+    CBM_TEST_REFUSE_ANSIBLE_DEPENDENT,
+    CBM_TEST_REFUSALS,
+} cbm_test_refusal_t;
+const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_store_t *store,
+                                     const char *project, const char *repo_path, char **paths,
+                                     int changed, int deleted, const cbm_file_hash_t *stored,
+                                     int stored_count, const cbm_file_info_t *files,
+                                     int file_count);
+#endif
 
 /* Load the staged graph into `gbuf` for the similarity and semantic passes,
  * and write back the edges and vectors they made. 0 on success. */
@@ -2379,12 +2731,6 @@ void cbm_pipeline_set_rename_hook_for_tests(cbm_pipeline_t *p,
                                             int (*hook)(const char *, const char *, void *),
                                             void *ctx);
 
-/* Test seam: the sequential CALLS pass's args formatter (pass_calls.c), so a
- * test can hand it an argument longer than its formatting buffer and read the
- * props it leaves behind. `props` is a NUL-terminated JSON object of `cap`
- * bytes; the formatter appends its "args" array in place. */
-void cbm_pipeline_calls_append_args_for_tests(char *props, size_t cap, const CBMCall *call);
-
 /* Synchronous thread-local seam for deterministic cross-repo cancellation
  * tests. The callback runs immediately after a CROSS_* edge is committed and
  * is never retained; it must not re-enter cross-repo matching. */
@@ -2392,6 +2738,17 @@ typedef void (*cbm_cross_repo_after_insert_test_hook_t)(const char *project, con
                                                         void *context);
 void cbm_cross_repo_set_after_insert_hook_for_tests(cbm_cross_repo_after_insert_test_hook_t hook,
                                                     void *context);
+
+/* The gRPC and tRPC edges of one call, shared by pass_calls.c and
+ * pass_parallel.c: a project gets the same ones with 50 files or fewer.
+ * `graph` has all definitions of the project; `gbuf` gets the route and the
+ * edge. The gRPC function returns false when it wrote no edge. */
+bool cbm_pipeline_is_grpc_stub(const cbm_gbuf_node_t *target, const char *qn, const char *project);
+bool cbm_pipeline_emit_grpc_call(cbm_gbuf_t *gbuf, const cbm_gbuf_t *graph,
+                                 const cbm_gbuf_node_t *source, const cbm_gbuf_node_t *target,
+                                 const CBMCall *call, const cbm_resolution_t *res);
+void cbm_pipeline_emit_trpc_call(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
+                                 const CBMCall *call, const cbm_resolution_t *res);
 
 /* Parse a gRPC stub call "<service-stub>.<method>" into the canonical proto
  * service name + method. Returns true ONLY when a recognized gRPC stub/client
@@ -2484,6 +2841,23 @@ typedef struct {
 int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
 
 typedef struct {
+    int not_found;
+    bool (*allocate_graph)(cbm_staged_run_t *);
+    bool (*allocate_registry)(cbm_staged_run_t *);
+    void (*record_frozen_oom)(cbm_staged_run_t *);
+    int (*build)(cbm_staged_run_t *);
+    void (*finish)(cbm_staged_run_t *);
+} cbm_staged_full_build_ops_t;
+
+int cbm_rust_staged_full_build(cbm_staged_run_t *run, bool frozen,
+                               const cbm_staged_full_build_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* Records the fault through fired when it runs. NULL disarms the fault. */
+void cbm_pipeline_test_fail_frozen_registry_once(bool *fired);
+#endif
+
+typedef struct {
     void (*release_discovery)(cbm_staged_run_t *);
     void (*transfer_baseline)(cbm_staged_run_t *);
     void (*release_baseline)(cbm_staged_run_t *);
@@ -2562,6 +2936,22 @@ typedef struct {
 
 int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
                              const cbm_final_manifest_gate_ops_t *ops);
+
+/* One dump of a finished full build. A status of 0 lets the next step run. */
+typedef struct cbm_generation_dump cbm_generation_dump_t;
+typedef struct {
+    int (*prepare)(cbm_generation_dump_t *);
+    int (*manifest)(cbm_generation_dump_t *);
+    void (*coverage)(cbm_generation_dump_t *);
+    void (*count)(cbm_generation_dump_t *);
+    int (*publish)(cbm_generation_dump_t *);
+    void (*report)(cbm_generation_dump_t *);
+    void (*report_capped)(cbm_generation_dump_t *);
+    void (*release)(cbm_generation_dump_t *);
+} cbm_generation_dump_ops_t;
+
+int cbm_rust_generation_dump(cbm_generation_dump_t *dump, const cbm_generation_dump_ops_t *ops,
+                             int ignored_stored, int ignored_total);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef int (*cbm_closure_variant_test_query_fn)(void *, const char *const *, int,
@@ -2689,6 +3079,47 @@ void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_
  * binds RED if that ordering regresses. */
 void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_hook_fn hook,
                                                             void *userdata);
+int cbm_pipeline_test_delta_snapshot_inbound_c(cbm_store_t *store, const char *project,
+                                               const char *const *paths, int path_count,
+                                               cbm_delta_saved_edge_t **out, int *out_count);
+void cbm_pipeline_test_delta_free_snapshot_c(cbm_delta_saved_edge_t *items, int count);
+int cbm_pipeline_test_delta_purge_c(cbm_store_t *store, const char *project,
+                                    const char *const *paths, int path_count);
+int cbm_pipeline_test_delta_drop_edgeless_c(cbm_store_t *store, const char *project,
+                                            const char *label);
+int cbm_pipeline_test_delta_drop_unreferenced_c(cbm_store_t *store, const char *project,
+                                                const char *label, const char *const *edge_types);
+int cbm_pipeline_test_delta_drop_edges_from_label_c(cbm_store_t *store, const char *project,
+                                                    const char *type, const char *label);
+int cbm_pipeline_test_delta_build_decl_files_c(cbm_store_t *store, const char *project, CBMArena *a,
+                                               const char ***out);
+int cbm_pipeline_test_delta_image_components_c(cbm_store_t *store, const char *project, CBMArena *a,
+                                               const char ***out);
+int cbm_pipeline_test_delta_envjoin_base_c(cbm_store_t *store, const char *project,
+                                           cbm_envjoin_base_t *out);
+int cbm_pipeline_test_delta_image_holds_any_c(cbm_store_t *store, const char *project,
+                                              const char *const *paths, int path_count);
+int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *project,
+                                          cbm_gbuf_t *gbuf);
+int cbm_pipeline_test_delta_write_routes_c(cbm_store_t *store, const char *project,
+                                           const cbm_gbuf_t *gbuf, int64_t first_new_id);
+int cbm_pipeline_test_delta_write_related_c(cbm_store_t *store, const char *project,
+                                            const cbm_gbuf_t *gbuf);
+int cbm_pipeline_test_delta_merge_candidates_c(cbm_store_t *store, const char *project,
+                                               const char *const *paths, int path_count,
+                                               const cbm_doc_candidate_t *rows, int row_count);
+int cbm_pipeline_test_delta_write_git_c(cbm_store_t *store, const char *project,
+                                        const cbm_gbuf_t *files, const char *branch_name,
+                                        const char *branch_qn, const char *branch_props);
+int cbm_pipeline_test_delta_load_files_c(cbm_store_t *store, const char *project,
+                                         cbm_gbuf_t *files);
+int cbm_pipeline_test_delta_load_related_c(cbm_store_t *store, const char *project,
+                                           cbm_gbuf_t *gbuf);
+int cbm_pipeline_test_delta_file_defines_c(cbm_store_t *store, const char *project,
+                                           const char *path, bool *stored);
+int cbm_pipeline_test_delta_patch_c(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf,
+                                    int64_t max_db_id, const cbm_delta_saved_edge_t *snapshot,
+                                    int snapshot_count);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 

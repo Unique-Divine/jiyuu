@@ -191,7 +191,8 @@ void cbm_gbuf_settle_variants(cbm_gbuf_t *gb);
 
 /* Visit every definition span node `n` stands for: the spans gathered from
  * same-QN collisions (not yet written, or already in its `variants`), else
- * its own. For passes that place a source line inside a definition. */
+ * its own. For passes that place a source line inside a definition. A node that is in no
+ * buffer (`gb` NULL) has its `variants` only. */
 typedef void (*cbm_gbuf_span_fn)(const char *file, int start, int end, void *ud);
 void cbm_gbuf_foreach_span(const cbm_gbuf_t *gb, const cbm_gbuf_node_t *n, cbm_gbuf_span_fn fn,
                            void *ud);

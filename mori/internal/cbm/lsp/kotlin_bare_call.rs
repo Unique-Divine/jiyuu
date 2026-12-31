@@ -5,18 +5,25 @@ use std::ptr;
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
+use crate::kotlin_ast_signature::is_extension;
+use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_expression_nodes::{
-    cbm_kotlin_registered_func_qn, kotlin_lookup_method,
-    kotlin_resolve_function_name, kt_type_qn_of,
+    cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
+};
+use crate::kotlin_names::{
+    Around, called_function, callee, function_confidence, imports_other,
+    is_class, is_function_like_class, needs_no_other_receiver,
+};
+use crate::kotlin_trailing_lambda::{
+    UNDECIDED, argument_count, around_library_builders,
 };
 use crate::kotlin_type_node::{KotlinContext, kotlin_resolve_class_name};
 use crate::native_scope::{
     cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
 };
-use crate::native_tree::RawNode;
+use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
-    cbm_registry_lookup_type,
 };
 
 type Name = *const c_char;
@@ -83,19 +90,16 @@ unsafe fn method(
 
 unsafe fn yields_to_member(
     ctx: *mut KotlinContext,
-    this_type: Type,
+    this_qn: Name,
     name: Name,
     bound: Type,
 ) -> bool {
-    if bound.is_null() {
+    if bound.is_null() || this_qn.is_null() {
         return false;
     }
     // SAFETY: The context, type and non-null names remain live.
     unsafe {
-        if cbm_type_is_unknown(bound)
-            || this_type.is_null()
-            || cbm_type_is_unknown(this_type)
-        {
+        if cbm_type_is_unknown(bound) {
             return false;
         }
         let value_qn = kt_type_qn_of(bound);
@@ -103,10 +107,6 @@ unsafe fn yields_to_member(
             && !kotlin_lookup_method(ctx, value_qn, ffi_output::c_str(c"invoke"))
                 .is_null()
         {
-            return false;
-        }
-        let this_qn = kt_type_qn_of(this_type);
-        if this_qn.is_null() {
             return false;
         }
         let (_, qn) = method(ctx, this_qn, name);
@@ -129,7 +129,12 @@ unsafe fn dispatch_receiver(
     }
     // SAFETY: The assigned receiver, call site and context are live.
     unsafe {
-        let (row, qn) = method(ctx, owner, name);
+        let arguments = argument_count(BorrowedNode::from_root(site));
+        let row = callee(ctx, owner, name, arguments);
+        if row.is_null() {
+            return None;
+        }
+        let qn = cbm_kotlin_registered_func_qn(row);
         if qn.is_null() {
             return None;
         }
@@ -188,8 +193,34 @@ fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
         b"kotlin.lazyOf" => c"kotlin.Lazy",
         b"kotlin.runCatching" => c"kotlin.Result",
         b"kotlin.to" => c"kotlin.Pair",
+        b"kotlin.error" | b"kotlin.TODO" => c"kotlin.Nothing",
         _ => return None,
     })
+}
+
+/// Whether an object can be the receiver of this call that the resolver does not know:
+/// in a lambda, in an object expression, in a nested class, or in a local function of an
+/// extension.
+fn has_other_receiver(call: BorrowedNode<'_>) -> bool {
+    let (mut classes, mut functions) = (0, 0);
+    let mut node = call;
+    while let Some(parent) = node.parent() {
+        match parent.kind().to_bytes() {
+            b"lambda_literal" | b"object_literal" | b"anonymous_function" => {
+                return true;
+            }
+            b"class_body" | b"enum_class_body" => classes += 1,
+            b"function_declaration" => {
+                functions += 1;
+                if functions > 1 && is_extension(parent) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        node = parent;
+    }
+    classes > 1
 }
 
 /// # Safety
@@ -207,6 +238,10 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             return cbm_type_unknown();
         }
 
+        let receiver = around_library_builders(
+            known_qn(view.this_type),
+            CStr::from_ptr(name),
+        );
         if cbm_scope_contains(view.scope.cast(), name) {
             let target = cbm_scope_lookup_callable(view.scope.cast(), name);
             let bound = cbm_scope_lookup(view.scope.cast(), name);
@@ -233,24 +268,44 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
                 return binding.returns;
             }
             // Unknown and callable values shadow methods. A known value without
-            // invoke can yield to a method declared on the current receiver.
+            // invoke can yield to a method of the current receiver or the class around it.
             if binding.callable
                 || binding.function
-                || !yields_to_member(ctx, view.this_type, name, bound)
+                || ![receiver.unwrap_or(ptr::null()), view.enclosing_class]
+                    .into_iter()
+                    .any(|owner| yields_to_member(ctx, owner, name, bound))
             {
                 return cbm_type_unknown();
             }
         }
 
-        let this_qn = known_qn(view.this_type);
+        let Some(this_qn) = receiver else {
+            return cbm_type_unknown();
+        };
         if let Some(result) = dispatch_receiver(ctx, site, this_qn, name) {
             return result;
+        }
+        // The receiver is that of a builder which does not show it. When the class of
+        // the builder has the method too, no target is certain. Both are reported then:
+        // the pass over one file knows only the class around the call, and two targets
+        // for one call leave it open.
+        if !this_qn.is_null() && *this_qn.cast::<u8>() == UNDECIDED {
+            let builder = this_qn.add(1);
+            if !method(ctx, builder, name).1.is_null() {
+                if !view.enclosing_class.is_null()
+                    && !method(ctx, view.enclosing_class, name).1.is_null()
+                {
+                    dispatch_receiver(ctx, site, builder, name);
+                    dispatch_receiver(ctx, site, view.enclosing_class, name);
+                }
+                return cbm_type_unknown();
+            }
         }
 
         let constructor = kotlin_resolve_class_name(ctx, name);
         let is_constructor = !constructor.is_null()
             && !view.registry.is_null()
-            && !cbm_registry_lookup_type(view.registry, constructor).is_null();
+            && is_class(ctx, constructor);
         if !is_constructor
             && !view.enclosing_class.is_null()
             && (this_qn.is_null()
@@ -263,30 +318,71 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         }
 
         let class = kotlin_resolve_class_name(ctx, name);
-        if !class.is_null()
-            && !view.registry.is_null()
-            && !cbm_registry_lookup_type(view.registry, class).is_null()
-        {
+        if !class.is_null() && !view.registry.is_null() && is_class(ctx, class) {
+            let call = BorrowedNode::from_root(site);
+            let target = constructor_target(ctx, class, call);
+            // A function can have the name of a class, and the arguments decide. Its
+            // confidence is above that of the pass over one file, which may see only the
+            // class.
+            let (strategy, confidence) = if CStr::from_ptr(target.qualified)
+                == CStr::from_ptr(class)
+                && is_function_like_class(ctx, class, argument_count(call))
+            {
+                (c"lsp_kt_top_level", 0.96)
+            } else {
+                (c"lsp_kt_constructor", target.confidence)
+            };
             cbm_kotlin_emit_bare_call(
                 ctx,
                 site,
-                class,
-                ffi_output::c_str(c"lsp_kt_constructor"),
+                target.qualified,
+                ffi_output::c_str(strategy),
                 ptr::null(),
-                0.95,
+                confidence,
             );
             return cbm_type_named(view.arena.cast(), class);
         }
 
-        let function = kotlin_resolve_function_name(ctx, name);
-        if !function.is_null() {
+        let arguments = argument_count(BorrowedNode::from_root(site));
+        let call = BorrowedNode::from_root(site);
+        let around = Around {
+            known: [this_qn, view.enclosing_class],
+            other: &|| has_other_receiver(call),
+        };
+        let function =
+            called_function(ctx, CStr::from_ptr(name), arguments, &around);
+        if !function.is_null()
+            && needs_no_other_receiver(
+                ctx,
+                CStr::from_ptr(name),
+                arguments,
+                function,
+                &around,
+            )
+        {
+            // After `import a.show as display`, the call has another name than its target.
+            let renamed = !CStr::from_ptr(function)
+                .to_bytes()
+                .rsplit(|&byte| byte == b'.')
+                .next()
+                .is_some_and(|leaf| leaf == CStr::from_ptr(name).to_bytes());
+            let (strategy, alias) = if renamed {
+                (c"lsp_import_alias", name)
+            } else {
+                (c"lsp_kt_top_level", ptr::null())
+            };
             cbm_kotlin_emit_bare_call(
                 ctx,
                 site,
                 function,
-                ffi_output::c_str(c"lsp_kt_top_level"),
-                ptr::null(),
-                0.95,
+                ffi_output::c_str(strategy),
+                alias,
+                function_confidence(
+                    ctx,
+                    CStr::from_ptr(name),
+                    arguments,
+                    function,
+                ),
             );
             if !view.registry.is_null() {
                 let result = cbm_kotlin_bare_signature_return(
@@ -297,6 +393,12 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
                 }
             }
             if let Some(result) = stdlib_return(CStr::from_ptr(function)) {
+                // An import of this name hides the library's `error`.
+                if result == c"kotlin.Nothing"
+                    && imports_other(ctx, CStr::from_ptr(name), function)
+                {
+                    return cbm_type_unknown();
+                }
                 return cbm_type_named(
                     view.arena.cast(),
                     ffi_output::c_str(result),

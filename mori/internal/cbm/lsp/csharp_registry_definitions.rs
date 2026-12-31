@@ -6,9 +6,10 @@ use std::ptr;
 use crate::csharp_expression_types::{
     cbm_cs_expression_view, cbm_cs_function_signature,
 };
-use crate::csharp_file_bodies::copy_into_arena;
+use crate::csharp_file_bodies::{cbm_cs_add_using_scoped, copy_into_arena};
 use crate::csharp_type_names::{
-    CSharpContext, Name, cbm_cs_predefined_alias, cbm_cs_resolve_type_name, name,
+    CSharpContext, Name, USING_ALIAS, USING_NAMESPACE, cbm_cs_normalize_name,
+    cbm_cs_predefined_alias, cbm_cs_resolve_type_name, name, resolve_parent,
 };
 use crate::go_eval::native::{
     TYPE_FUNC, Type, cbm_type_func, cbm_type_named, cbm_type_unknown,
@@ -34,6 +35,10 @@ struct Definition {
     param_count: c_int,
     csharp: bool,
     interface: bool,
+    type_param_count: u8,
+    partial: bool,
+    usings: Name,
+    file_path: Name,
 }
 
 #[repr(C)]
@@ -58,6 +63,9 @@ struct TypeSeed {
     namespace: Name,
     parents: *const Name,
     interface: bool,
+    type_param_count: u8,
+    partial: bool,
+    file_path: Name,
 }
 
 unsafe extern "C" {
@@ -78,10 +86,24 @@ unsafe extern "C" {
         arena: *mut Arena,
         registry: *const TypeRegistry,
         module: Name,
+        file_path: Name,
         returns: Name,
         params: *const Name,
         count: c_int,
     ) -> Type;
+    fn cbm_cs_definition_context(
+        arena: *mut Arena,
+        registry: *const TypeRegistry,
+        module: Name,
+        file_path: Name,
+        namespace: Name,
+    ) -> *mut CSharpContext;
+    fn cbm_cs_type_row_count(registry: *const TypeRegistry) -> c_int;
+    fn cbm_cs_set_parents(
+        registry: *mut TypeRegistry,
+        index: c_int,
+        parents: *const Name,
+    );
     fn cbm_cs_new_cross_registry(arena: *mut Arena) -> *mut TypeRegistry;
     fn cbm_cs_seal_registry(registry: *mut TypeRegistry);
     fn cbm_csharp_stdlib_register(
@@ -155,7 +177,7 @@ fn local_parents(arena: *mut Arena, def: &Definition) -> *const Name {
         return ptr::null();
     }
     parents.push(ptr::null());
-    copy_into_arena(arena, &parents).unwrap_or(ptr::null())
+    copy_into_arena(arena, &parents).unwrap_or(ptr::null_mut())
 }
 
 fn cross_parents(arena: *mut Arena, def: &Definition) -> *const Name {
@@ -175,7 +197,7 @@ fn cross_parents(arena: *mut Arena, def: &Definition) -> *const Name {
             })
             .collect();
         parents.push(ptr::null());
-        copy_into_arena(arena, &parents).unwrap_or(ptr::null())
+        copy_into_arena(arena, &parents).unwrap_or(ptr::null_mut())
     }
 }
 
@@ -235,7 +257,8 @@ unsafe extern "C" fn cbm_cs_make_definition_signature(
     unsafe {
         let arena = cbm_cs_expression_view(ctx).arena;
         let returns = [parse_type_text(ctx, arena, returns), ptr::null()];
-        let returns = copy_into_arena(arena, &returns).unwrap_or(ptr::null());
+        let returns =
+            copy_into_arena(arena, &returns).unwrap_or(ptr::null_mut());
         let params = cbm_type_materialize_signature_params(
             arena,
             params,
@@ -262,6 +285,9 @@ unsafe fn add_type(
                 namespace: top_level_namespace(def),
                 parents,
                 interface,
+                type_param_count: def.type_param_count,
+                partial: def.partial,
+                file_path: def.file_path,
             },
         );
     }
@@ -299,7 +325,7 @@ unsafe extern "C" fn cbm_cs_seed_local_definitions(
                 };
                 let returns =
                     copy_into_arena(arena, &[cbm_type_unknown(), ptr::null()])
-                        .unwrap_or(ptr::null());
+                        .unwrap_or(ptr::null_mut());
                 let signature = cbm_type_func(
                     arena.cast(),
                     ptr::null(),
@@ -406,6 +432,7 @@ unsafe fn add_cross(
                 arena,
                 registry,
                 def.module,
+                def.file_path,
                 def.returns,
                 def.params,
                 def.param_count,
@@ -417,6 +444,104 @@ unsafe fn add_cross(
                 receiver,
                 signature,
             );
+        }
+    }
+}
+
+/// The context that the type's file gives to the names in its declaration.
+unsafe fn declaration_context(
+    arena: *mut Arena,
+    registry: *const TypeRegistry,
+    def: &Definition,
+) -> *mut CSharpContext {
+    // SAFETY: The definition lends its text and the arena owns the context.
+    unsafe {
+        let ctx = cbm_cs_definition_context(
+            arena,
+            registry,
+            def.module,
+            def.file_path,
+            def.namespace,
+        );
+        if ctx.is_null() {
+            return ctx;
+        }
+        let usings = name(def.usings).unwrap_or(c"").to_bytes();
+        for using in usings.split(|&byte| byte == b'|') {
+            let inside = using.strip_prefix(b"+");
+            let using = inside.unwrap_or(using);
+            let equals = using.iter().position(|&byte| byte == b'=');
+            let (kind, local, target) = match equals {
+                Some(at) => (USING_ALIAS, &using[..at], &using[at + 1..]),
+                None => (USING_NAMESPACE, &using[..0], using),
+            };
+            if target.is_empty() {
+                continue;
+            }
+            let copy = |text: &[u8]| {
+                cbm_arena_strndup(arena, text.as_ptr().cast(), text.len())
+            };
+            let target = cbm_cs_normalize_name(arena, copy(target));
+            cbm_cs_add_using_scoped(
+                ctx,
+                kind,
+                copy(local),
+                target,
+                false,
+                inside.is_some(),
+            );
+        }
+        ctx
+    }
+}
+
+/// Replace the parents' names, as written, by the names of their declarations.
+/// A name that leads to no type or to several stays as it is.
+unsafe fn resolve_parents(
+    arena: *mut Arena,
+    registry: *mut TypeRegistry,
+    rows: &[(c_int, Definition)],
+) {
+    // The declarations of one file follow each other and share a context.
+    let mut last: Option<(&Definition, *mut CSharpContext)> = None;
+    // SAFETY: The rows are in the registry, which no caller has yet. The
+    // definitions lend their text, and the arena owns every new name.
+    unsafe {
+        for (row, def) in rows {
+            let same_file = last.filter(|(previous, _)| {
+                name(previous.module) == name(def.module)
+                    && name(previous.file_path) == name(def.file_path)
+                    && name(previous.namespace) == name(def.namespace)
+                    && name(previous.usings) == name(def.usings)
+            });
+            let ctx = match same_file {
+                Some((_, ctx)) => ctx,
+                None => declaration_context(arena, registry, def),
+            };
+            last = Some((def, ctx));
+            let (Some(own), false) = (name(def.qualified), ctx.is_null()) else {
+                continue;
+            };
+            let mut parents: Vec<Name> = name(def.embedded)
+                .unwrap_or(c"")
+                .to_bytes()
+                .split(|&byte| byte == b'|')
+                .filter(|part| !part.is_empty())
+                .map(|part| {
+                    let raw = cbm_arena_strndup(
+                        arena,
+                        part.as_ptr().cast(),
+                        part.len(),
+                    );
+                    name(raw)
+                        .and_then(|raw| resolve_parent(ctx, own, raw))
+                        .unwrap_or(raw)
+                })
+                .collect();
+            parents.push(ptr::null());
+            if let Some(parents) = copy_into_arena(arena, &parents) {
+                cbm_cs_set_parents(registry, *row, parents);
+            }
         }
     }
 }
@@ -453,6 +578,7 @@ unsafe extern "C" fn cbm_cs_build_cross_registry(
         }
         cbm_csharp_stdlib_register(registry, arena);
         // Qualify signatures only after every C# type is visible and indexed.
+        let mut children = Vec::new();
         for types in [true, false] {
             for index in 0..count {
                 let def = cbm_cs_cross_def(defs, index);
@@ -460,10 +586,22 @@ unsafe extern "C" fn cbm_cs_build_cross_registry(
                     && let Some(label) = name(def.label)
                     && is_type(label) == types
                 {
+                    let row = cbm_cs_type_row_count(registry);
                     add_cross(arena, registry, &def, label);
+                    // A nested type has no namespace here, nor has a type in a
+                    // file that did not parse cleanly.
+                    if cbm_cs_type_row_count(registry) > row
+                        && !def.embedded.is_null()
+                        && !def.namespace.is_null()
+                    {
+                        children.push((row, def));
+                    }
                 }
             }
             cbm_registry_finalize(registry);
+            if types {
+                resolve_parents(arena, registry, &children);
+            }
         }
         cbm_cs_seal_registry(registry);
         registry

@@ -13,7 +13,8 @@ use crate::native_type_registry::{
 };
 use crate::node_helpers::{cbm_arena_strndup, cbm_node_text};
 use crate::rust_dispatch::{
-    cbm_rust_derefs_to_first_arg, cbm_rust_lookup_field, cbm_rust_lookup_method,
+    cbm_rust_derefs_to_first_arg, cbm_rust_local_impl_method,
+    cbm_rust_lookup_field, cbm_rust_lookup_method,
 };
 use crate::rust_imports::cbm_rust_resolve_use;
 use crate::rust_path::{cbm_rust_path_normalize, cbm_rust_path_strip_turbofish};
@@ -342,11 +343,19 @@ impl Evaluator {
             if owner.is_null() {
                 return cbm_type_unknown();
             }
-            let method = cbm_rust_expr_function(cbm_rust_lookup_method(
-                self.view.registry,
-                owner,
-                member,
-            ));
+            let mut method =
+                cbm_rust_lookup_method(self.view.registry, owner, member);
+            if method.is_null() {
+                method = cbm_rust_local_impl_method(
+                    self.ctx,
+                    self.view.arena,
+                    self.view.registry,
+                    self.view.module,
+                    owner,
+                    member,
+                );
+            }
+            let method = cbm_rust_expr_function(method);
             if !method.signature.is_null() {
                 if view.kind == TEMPLATE
                     && !view.children.is_null()

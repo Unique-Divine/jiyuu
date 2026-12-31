@@ -47,23 +47,6 @@ class LoginRequired(StoreError):
     """The user has to sign in to Telegram again."""
 
 
-RETRY_LATER_EXIT = 75
-"""The exit status for TelegramUnavailable (EX_TEMPFAIL). An immediate restart can't help."""
-
-
-class TelegramUnavailable(StoreError):
-    """Telegram did not check the login now, which says nothing about the login."""
-
-    def __init__(self, reason: str, seconds: int = 0):
-        self.seconds = seconds
-        super().__init__(
-            f"Telegram asks for a wait of {seconds} seconds before it checks this login again. "
-            "Retry after that."
-            if seconds
-            else f"Telegram is unavailable ({reason}). Retry later."
-        )
-
-
 def shell_command(*args: str) -> str:
     """The terminal command for a subcommand, which works without an install."""
     home = os.environ.get("BOKU_HOME")
@@ -145,11 +128,6 @@ class State:
     def start_error(self) -> Path:
         """Why the daemon last failed to start, for the client that is waiting."""
         return self.tool / "run" / "start-error"
-
-    @property
-    def flood_wait(self) -> Path:
-        """The Unix time until which Telegram asked the daemon to wait."""
-        return self.tool / "run" / "flood-wait"
 
     @property
     def last_daemon(self) -> Path:

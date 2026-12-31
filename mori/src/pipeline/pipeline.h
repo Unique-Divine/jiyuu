@@ -55,6 +55,9 @@ cbm_pipeline_t *cbm_pipeline_new(const char *repo_path, const char *db_path, cbm
  * When enabled, the pipeline writes a compressed artifact after indexing. */
 void cbm_pipeline_set_persistence(cbm_pipeline_t *p, bool enabled);
 
+/* The repair of this run refreshed the Git data and nothing else. */
+void cbm_pipeline_note_git_only(cbm_pipeline_t *p);
+
 /* Apply a validated discovery resource policy. The value is copied. */
 void cbm_pipeline_set_resource_policy(cbm_pipeline_t *p, const cbm_index_resource_policy_t *policy);
 
@@ -367,6 +370,11 @@ bool cbm_def_props_generated(const char *const *extra_props);
  * string property. Pure; unit-tested in test_registry.c. */
 bool cbm_node_props_generated(const char *properties_json);
 
+/* The confidence of a call to a node: at most a name match when the node stands
+ * for several implementations of a trait (cbm.h CBM_PROP_SEVERAL_IMPLS), because
+ * the type of the argument would have to choose among them. */
+double cbm_call_confidence(const char *target_properties_json, double confidence);
+
 /* True when code in `caller` can call a symbol defined in `target` by bare
  * name: same language, same interop family (JS/TS + script hosts, C/C++/CUDA/
  * ObjC, JVM, .NET, ...; the table lives in registry.c), or Swift with the C
@@ -521,6 +529,16 @@ bool cbm_suppress_external_import_shadow(const char *callee_name, const char *st
                                          const CBMHashTable *indexed_packages,
                                          const CBMHashTable *declared_packages);
 
+/* The name for the guard above to look up in the imports. In Go a file imports packages
+ * and not their members, so it is `time` for `time.Parse`. Otherwise the callee itself.
+ * `buf` holds the result when it is a part of the callee. */
+const char *cbm_import_bound_name(bool is_go, const char *callee_name, char *buf, size_t buf_len);
+
+/* True when the tree itself declares the package that `module_path` is in.
+ * `declared_packages` is the pipeline namespace map; NULL gives false. */
+bool cbm_registry_names_declared_package(const CBMHashTable *declared_packages,
+                                         const char *module_path);
+
 /* Go analog of the TS/JS guard, same failure class: a selector call whose
  * receiver the Go LSP could not type must not be bound by a receiver-blind
  * short-name strategy. Drops suffix_match / fuzzy always, and unique_name only
@@ -530,15 +548,14 @@ bool cbm_suppress_external_import_shadow(const char *callee_name, const char *st
 bool cbm_go_suppress_weak_method_match(bool is_go, bool is_method, const char *strategy,
                                        double confidence);
 
-/* A bare Go `init` (a call or reference that is not the member half of a
- * selector) is always a local name: Go forbids referring to a package init
- * function, and a method or field needs a selector. True when such a name
- * resolved onto a Function (every Go Function named init is a package init;
- * any registry strategy) or onto a Method or Field found by a weak short-name
- * strategy. lsp_* answers are kept. Go only. Pure; unit-tested in
+/* A bare Go name (a call or reference that is not the member half of a selector)
+ * never means a method or a field. True when a weak short-name strategy found one
+ * for it, as for the conversion `int64(n)`. A bare `init` is always a local name,
+ * because Go forbids referring to a package init function: also true for any Function
+ * of that name. lsp_* answers are kept. Go only. Pure; unit-tested in
  * test_registry.c; wired in pass_calls.c, pass_usages.c and pass_parallel.c. */
-bool cbm_go_suppress_bare_init_bind(bool is_go, bool is_member, const char *name,
-                                    const char *strategy, const char *target_label);
+bool cbm_go_suppress_bare_bind(bool is_go, bool is_member, const char *name, const char *strategy,
+                               const char *target_label);
 
 /* Import-binding counterpart (#2127). True when the callee's root identifier
  * is bound by an import of this file whose module chain contradicts the

@@ -11,15 +11,15 @@ use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// A definition.
-const DEFINITION: c_int = 1;
+pub(crate) const DEFINITION: c_int = 1;
 /// A folder, or the name of a code file without its extension.
-const MODULE: c_int = 2;
+pub(crate) const MODULE: c_int = 2;
 /// `index`, `mod`, and so on: written only as the end of a path.
-const ENTRY: c_int = 4;
+pub(crate) const ENTRY: c_int = 4;
 /// The repository path of a file. It is found by its file name.
-const FILE: c_int = 8;
+pub(crate) const FILE: c_int = 8;
 /// Like `FILE`, for a file name that no other file has.
-const FIRST_FILE: c_int = 16;
+pub(crate) const FIRST_FILE: c_int = 16;
 
 /// Shorter names pair up with too many file names.
 const MIN_PAIRED_STEM: usize = 3;

@@ -4,8 +4,9 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{self, null};
 
 use crate::ffi_output;
+use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
-use crate::node_helpers::cbm_arena_strndup;
+use crate::node_helpers::cbm_node_text;
 use crate::rust_statement::cbm_rust_statement_resolve_path;
 
 type Name = *const c_char;
@@ -67,118 +68,17 @@ impl Bounds {
     }
 }
 
-fn in_name(byte: u8) -> bool {
-    // SAFETY: ctype accepts values in the unsigned-char range.
-    byte == b'_' || unsafe { libc::isalnum(byte.into()) != 0 }
-}
-
-fn trim_bound(mut text: &[u8]) -> &[u8] {
-    while let Some(rest) =
-        text.strip_prefix(b" ").or_else(|| text.strip_prefix(b"\t"))
-    {
-        text = rest;
-    }
-    while let Some(rest) =
-        text.strip_suffix(b" ").or_else(|| text.strip_suffix(b"\t"))
-    {
-        text = rest;
-    }
-    text
-}
-
-/// # Safety
-/// The table and resolver context must belong to the same live invocation.
-unsafe fn scan_bounds(table: &Bounds, ctx: *mut c_void, text: &[u8]) {
-    let mut at = 0;
-    while at < text.len() {
-        while text.get(at).is_some_and(|&byte| {
-            matches!(byte, b' ' | b'\n' | b'<' | b',' | b'>' | b'w')
-        }) {
-            at += if text.len() - at > 5 && text[at..].starts_with(b"where") {
-                5
-            } else {
-                1
-            };
+/// The trait named by one bound, without its arguments. Lifetimes and
+/// `?Sized` name none.
+fn trait_node(bound: Node<'_>) -> Option<Node<'_>> {
+    match bound.kind().to_bytes() {
+        b"type_identifier" | b"scoped_type_identifier" => Some(bound),
+        b"generic_type" => bound.field(c"type"),
+        b"function_type" => bound.field(c"trait"),
+        b"higher_ranked_trait_bound" => {
+            bound.field(c"type").and_then(trait_node)
         }
-        if at == text.len() {
-            break;
-        }
-        if text[at] == b'\'' {
-            at += 1;
-            while at < text.len() && in_name(text[at]) {
-                at += 1;
-            }
-            continue;
-        }
-        let start = at;
-        while at < text.len() && in_name(text[at]) {
-            at += 1;
-        }
-        if at == start {
-            at += 1;
-            continue;
-        }
-        // SAFETY: The arena owns a terminated copy of the parameter text.
-        let parameter = unsafe {
-            cbm_arena_strndup(
-                table.arena.cast(),
-                text[start..at].as_ptr().cast(),
-                at - start,
-            )
-        };
-        while matches!(text.get(at), Some(b' ' | b'\t')) {
-            at += 1;
-        }
-        if text.get(at) != Some(&b':') {
-            while at < text.len() && !matches!(text[at], b',' | b'>' | b'\n') {
-                at += 1;
-            }
-            continue;
-        }
-
-        at += 1;
-        let mut start = at;
-        let mut depth = 0_usize;
-        while at < text.len() {
-            match text[at] {
-                b'<' | b'(' | b'[' => depth += 1,
-                b'>' | b')' | b']' if depth == 0 => break,
-                b'>' | b')' | b']' => depth -= 1,
-                b'+' | b',' | b'\n' if depth == 0 => {
-                    let bound = trim_bound(&text[start..at]);
-                    if !bound.is_empty() {
-                        // SAFETY: The copy is writable through its terminator.
-                        // The resolver and bound table borrow arena-owned names.
-                        unsafe {
-                            let name = cbm_arena_strndup(
-                                table.arena.cast(),
-                                bound.as_ptr().cast(),
-                                bound.len(),
-                            );
-                            if !name.is_null() {
-                                if let Some(end) =
-                                    bound.iter().position(|&byte| byte == b'<')
-                                {
-                                    ffi_output::write(name.add(end), 0);
-                                }
-                                let resolved =
-                                    cbm_rust_statement_resolve_path(ctx, name);
-                                table.record(parameter, resolved);
-                            }
-                        }
-                    }
-                    if text[at] != b'+' {
-                        break;
-                    }
-                    start = at + 1;
-                }
-                _ => {}
-            }
-            at += 1;
-        }
-        if matches!(text.get(at), Some(b',' | b'\n')) {
-            at += 1;
-        }
+        _ => None,
     }
 }
 
@@ -207,19 +107,47 @@ pub(super) unsafe extern "C" fn cbm_rust_lookup_type_param_bound(
     null()
 }
 
+/// Record the bounds of a function's type parameters in source order.
+///
 /// # Safety
-/// The caller lends a live context and NUL-terminated generic clause text.
+/// The caller lends a live context and a function node from its source.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn cbm_rust_collect_bounds_from_text(
+pub(super) unsafe extern "C" fn cbm_rust_collect_bounds(
     ctx: *mut c_void,
-    clause: Name,
+    source: Name,
+    function: &RawNode,
 ) {
-    if ctx.is_null() || clause.is_null() {
+    if ctx.is_null() || source.is_null() || function.is_null() {
         return;
     }
-    // SAFETY: The original text and context stay live through the whole scan.
+    // SAFETY: The tree, source and context stay live through the whole walk.
     unsafe {
         let table = cbm_rust_bounds_view(ctx);
-        scan_bounds(&table, ctx, CStr::from_ptr(clause).to_bytes());
+        let text = |node: Node<'_>| {
+            cbm_node_text(table.arena.cast(), *node.as_raw(), source)
+        };
+        let function = Node::from_root(function);
+        // The pinned grammar gives the where clause no field name.
+        let where_clause = function
+            .named_children()
+            .find(|child| child.kind() == c"where_clause");
+        let clauses = [function.field(c"type_parameters"), where_clause];
+        for row in clauses.into_iter().flatten().flat_map(Node::named_children) {
+            // A bound on `&T` or `Vec<T>` says nothing about `T`.
+            let Some(parameter) = row
+                .field(c"name")
+                .or_else(|| row.field(c"left"))
+                .filter(|node| node.kind() == c"type_identifier")
+            else {
+                continue;
+            };
+            let Some(bounds) = row.field(c"bounds") else {
+                continue;
+            };
+            for name in bounds.named_children().filter_map(trait_node) {
+                let path = cbm_rust_statement_resolve_path(ctx, text(name));
+                table.record(text(parameter), path);
+            }
+        }
     }
 }

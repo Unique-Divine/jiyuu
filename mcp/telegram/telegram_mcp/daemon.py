@@ -32,7 +32,6 @@ from .migration_sources import STORED
 from .server_info import current_identity
 from .session_store import (
     LOGIN_REQUIRED_EXIT,
-    RETRY_LATER_EXIT,
     State,
     StoreError,
     lock_file,
@@ -77,7 +76,7 @@ DAEMON_ENVIRONMENT = {
 class Status:
     pid: int
     draining: bool = False
-    # The rest is unknown for a release before 3.2.0, which has no /health.
+    # The rest is unknown for a release before 3.1.0, which has no /health.
     version: str | None = None
     accounts: tuple[str, ...] | None = None
     invocation: str | None = None
@@ -381,7 +380,7 @@ def _run_elsewhere(state: State, daemon: Status, unit: Unit | None) -> bool:
 
 def _outdated_notice(state: State, daemon: Status, unit: Unit | None) -> str:
     notice = (
-        f"The running Telegram MCP daemon ({daemon.version or 'before 3.2.0'}) is older than "
+        f"The running Telegram MCP daemon ({daemon.version or 'before 3.1.0'}) is older than "
         f"this client ({current_identity().version}). "
     )
     if _run_elsewhere(state, daemon, unit):
@@ -538,7 +537,7 @@ async def _drain(state: State) -> bool:
 
 def _describe(running: Status) -> str:
     accounts = "" if running.accounts is None else f", accounts {', '.join(running.accounts)}"
-    version = running.version or "(before 3.2.0)"
+    version = running.version or "(before 3.1.0)"
     return f"Telegram MCP daemon {version} is running (PID {running.pid}{accounts})."
 
 
@@ -668,17 +667,11 @@ def _refuse_elsewhere(state: State, daemon: Status, unit: Unit | None) -> None:
         )
 
 
-def _forget(state: State) -> None:
-    """Drop what would limit the next daemon, so that `stop` always gives a fresh start."""
-    state.last_daemon.unlink(missing_ok=True)
-    state.flood_wait.unlink(missing_ok=True)
-
-
 @_holding_start_lock
 async def stop(state: State) -> int:
     running = await _find_running(state)
     if running is None:
-        _forget(state)
+        state.last_daemon.unlink(missing_ok=True)
         print("The Telegram MCP daemon is not running.")
         return 0
     unit = find_unit(state)
@@ -688,7 +681,7 @@ async def stop(state: State) -> int:
         await _terminate(state, running)
     if managed:
         _run_unit("stop")
-    _forget(state)
+    state.last_daemon.unlink(missing_ok=True)
     print(
         "Stopped the Telegram MCP daemon. "
         "Agents that are still connected start it again on their next request."
@@ -753,7 +746,8 @@ Environment={_unit_quote(f"BOKU_HOME={State.base_dir()}")}
 Environment=TELEGRAM_STORED_ACCOUNTS={",".join(labels)}
 UMask=0077
 Restart=on-failure
-RestartPreventExitStatus={RETRY_LATER_EXIT} {LOGIN_REQUIRED_EXIT}
+RestartPreventExitStatus={LOGIN_REQUIRED_EXIT}
+TimeoutStopSec=45
 
 [Install]
 WantedBy=default.target

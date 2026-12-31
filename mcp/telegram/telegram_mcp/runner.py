@@ -18,46 +18,53 @@ from traceback import extract_tb
 
 from mcp.server.fastmcp import FastMCP
 import nest_asyncio
-from telethon.errors import RPCError
 
 from telegram_mcp import call_history, manual_invites, runtime, server_info
 from telegram_mcp.bot_identity import BotIdentity, for_broker
 from telegram_mcp.broker import Broker, listen
+from telegram_mcp.connection import ConnectionOwner, LoginRevoked, TelegramOffline, WrongAccount
 from telegram_mcp.fill import PoolTransport
 from telegram_mcp.http_service import serve_mcp
-from telegram_mcp.runtime import (
-    LOGIN_ERRORS,
-    check_login,
-    clients,
-    mcp,
-    telegram_unavailable,
-    warm_dialogs,
-)
+from telegram_mcp.request_policy import PolicyTelegramClient
+from telegram_mcp.runtime import clients, mcp, warm_dialogs
 from telegram_mcp.session_store import (
     Profile,
     State,
     StoreError,
     lock_authorization,
-    login_required,
     validate_identity,
 )
 import telegram_mcp.tools  # noqa: F401 - registers MCP tools via decorators
 from telegram_mcp.tools.events import register_incoming_handlers
 
 
-async def _connect_authorized_client(label, client) -> None:
+def _start_owner(label: str, client: PolicyTelegramClient, profile: Profile) -> None:
+    """Give the client a task that keeps it connected."""
+
+    async def verify(connected) -> None:
+        try:
+            validate_identity(await connected.get_me(), profile.user_id)
+        except StoreError as error:
+            raise WrongAccount(str(error)) from None
+
+    client.owner = ConnectionOwner(client, label, verify)
+    client.owner.start()
+
+
+async def _require_usable_login(client: PolicyTelegramClient) -> None:
+    """Refuse to start with a login that Telegram rejects.
+
+    The daemon starts without Telegram, because the owner keeps trying and each
+    call reports the reason. Only the user can repair a login.
+    """
+    assert client.owner is not None
     try:
-        await client.connect()
-        await check_login(client, label)
-    except LOGIN_ERRORS:
-        raise login_required(label) from None
-    except (RPCError, ValueError) as error:
-        raise telegram_unavailable(error) from None
-    except OSError as error:
-        raise StoreError(
-            f"Telegram MCP could not reach Telegram ({type(error).__name__}). "
-            "Check the network and any TELEGRAM_PROXY_* settings, then retry."
-        ) from None
+        await client.owner.ready()
+    except LoginRevoked:
+        assert client.owner.refusal is not None
+        raise client.owner.refusal from None
+    except TelegramOffline:
+        pass
 
 
 async def _main(state: State, profiles: dict[str, Profile]) -> None:
@@ -72,11 +79,9 @@ async def _main(state: State, profiles: dict[str, Profile]) -> None:
             stack.push_async_callback(_disconnect_clients)
             labels = ", ".join(clients)
             print(f"Starting {len(clients)} Telegram client(s) ({labels})...", file=sys.stderr)
-            await asyncio.gather(
-                *(_connect_authorized_client(label, cl) for label, cl in clients.items())
-            )
             for label, profile in profiles.items():
-                validate_identity(await clients[label].get_me(), profile.user_id)
+                _start_owner(label, clients[label], profile)
+            await asyncio.gather(*(_require_usable_login(cl) for cl in clients.values()))
             if broker_enabled:
                 photo = resource_files("telegram_mcp").joinpath("sai-chat-photo.jpg").read_bytes()
                 accounts = {
@@ -101,6 +106,9 @@ async def _main(state: State, profiles: dict[str, Profile]) -> None:
 
             async def _warm_caches() -> None:
                 try:
+                    for cl in clients.values():
+                        if cl.owner is not None:
+                            await cl.owner.wait(None, hurry=False)
                     await asyncio.gather(*(warm_dialogs(cl) for cl in clients.values()))
                 except Exception:
                     print("Telegram entity cache warm failed", file=sys.stderr)
@@ -110,14 +118,10 @@ async def _main(state: State, profiles: dict[str, Profile]) -> None:
             if not broker_enabled:
                 warm_task = asyncio.create_task(_warm_caches())
                 stack.push_async_callback(_cancel_cache_warm, warm_task)
-            print(f"Telegram client(s) started ({labels}). Running MCP server...", file=sys.stderr)
+            print("Running MCP server...", file=sys.stderr)
             await serve_mcp(state, mcp, accounts=tuple(clients))
     except StoreError:
         raise
-    except LOGIN_ERRORS:
-        raise login_required(None) from None
-    except RPCError as error:
-        raise telegram_unavailable(error) from None
     except Exception as error:
         frame = extract_tb(error.__traceback__)[-1]
         raise StoreError(
@@ -127,7 +131,8 @@ async def _main(state: State, profiles: dict[str, Profile]) -> None:
 
 
 async def _disconnect_clients() -> None:
-    await asyncio.gather(*(cl.disconnect() for cl in clients.values()), return_exceptions=True)
+    owners = [cl.owner for cl in clients.values() if cl.owner is not None]
+    await asyncio.gather(*(owner.stop() for owner in owners), return_exceptions=True)
 
 
 async def _cancel_cache_warm(task: asyncio.Task) -> None:

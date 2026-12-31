@@ -443,14 +443,7 @@ TEST(rustlsp_vec_macro_with_inner_call) {
         "    let v = vec![val(), val()];\n"
         "}\n");
     ASSERT_NOT_NULL(r);
-    /* The val() calls inside vec! should be attributed to run() if the
-     * tree-sitter macro grammar exposes them as call_expression nodes.
-     * Some grammars represent macro arguments as raw token streams, in
-     * which case the inner calls cannot be recovered without a real
-     * macro expander. We accept either behaviour as long as it does not
-     * crash. */
-    int n = count_resolved(r, "run", "val");
-    ASSERT_GTE(n, 0);
+    ASSERT_EQ(2, count_resolved(r, "run", "val"));
     cbm_free_result(r);
     PASS();
 }
@@ -7683,7 +7676,7 @@ TEST(rustlsp_use_collection_regression) {
         "    use nested::deep::*;\n"
         "    fn local() { use blocks::Hidden; }\n"
         "}\n"
-        "use crate::new::{self as parent, Thing as Alias, More,};\n"
+        "use crate::new::{\n    self as parent,\n    Thing as Alias,\n    More,\n};\n"
         "use std::fmt::*;\n";
     char wide[4096];
     size_t offset = 0;
@@ -8504,6 +8497,7 @@ TEST(rustlsp_statement_binding_regression) {
 TEST(rustlsp_bounds_regression) {
     static const CBMRustTypeParamBound generics[] = {
         {"T", "core.clone.Clone"}, {"T", "core.fmt.Debug"}, {"U", "core.fmt.Display"},
+        {"V", "core.iter.Iterator"},
     };
     static const CBMRustTypeParamBound where_clause[] = {
         {"X", "core.iter.Iterator"}, {"X", "core.marker.Send"},
@@ -8513,6 +8507,9 @@ TEST(rustlsp_bounds_regression) {
     };
     static const CBMRustTypeParamBound nested[] = {
         {"T", "core.iter.Iterator"}, {"T", "core.marker.Send"},
+    };
+    static const CBMRustTypeParamBound arrow[] = {
+        {"F", "demo.main.Fn"}, {"T", "core.clone.Clone"},
     };
     static const CBMRustTypeParamBound growth[] = {
         {"A", "core.clone.Clone"}, {"B", "core.clone.Clone"}, {"C", "core.clone.Clone"},
@@ -8526,23 +8523,41 @@ TEST(rustlsp_bounds_regression) {
         const char *lookup;
         const char *first_bound;
     } cases[] = {
-        {NULL, NULL, 0, NULL, NULL},
         {"", NULL, 0, "T", NULL},
-        {"where T: Clone", NULL, 0, "T", NULL},
+        {"where T: Clone", generics, 1, "T", "core.clone.Clone"},
+        {"<T: Clone>", generics, 1, "T", "core.clone.Clone"},
+        {"where T: Clone + Debug", generics, 2, "T", "core.clone.Clone"},
+        {"where F: Fn(T) -> Vec<T>, T: Clone", arrow, 2, "T", "core.clone.Clone"},
+        {"where F: for<'a> Fn(&'a T), T: Clone", arrow, 2, "T", "core.clone.Clone"},
+        {"where &'a T: Eq, for<'b> &'b T: Eq, Vec<T>: Eq, T: Clone", generics, 1, "T",
+         "core.clone.Clone"},
+        {"where\n    // T: Eq\n    T: Clone", generics, 1, "T", "core.clone.Clone"},
+        {"<T: 'static + ?Sized + Clone>", generics, 1, "T", "core.clone.Clone"},
         {"<T: Clone + Debug, U: core::fmt::Display, V: Iterator<Item = U>>",
-         generics, 3, "T", "core.clone.Clone"},
+         generics, 4, "T", "core.clone.Clone"},
         {"where X: Iterator<Item = U>, X: Send\n", where_clause, 2, "X", "core.iter.Iterator"},
         {"<'a, E, T: \t Eq  , V: Local,>", lifetimes, 2, "V", "demo.main.Local"},
         {"<T: Iterator<Item = ([A; 2], B)> + Send,>", nested, 2, "Missing", NULL},
         {"<A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone, I: Clone,>",
          growth, 9, "I", "core.clone.Clone"},
     };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         CBMArena arena;
         cbm_arena_init(&arena);
+        bool where = strncmp(cases[i].text, "where", 5) == 0;
+        const char *source = cbm_arena_sprintf(&arena, "fn run%s() %s {}\n",
+                                              where ? "" : cases[i].text,
+                                              where ? cases[i].text : "");
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+        ASSERT_NOT_NULL(tree);
+        ASSERT_TRUE(!ts_node_has_error(ts_tree_root_node(tree)));
+        TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
         RustLSPContext actual;
-        rust_lsp_init(&actual, &arena, "", 0, NULL, "demo.main", NULL);
-        cbm_rust_collect_bounds_from_text(&actual, cases[i].text);
+        rust_lsp_init(&actual, &arena, source, (int)strlen(source), NULL, "demo.main", NULL);
+        cbm_rust_collect_bounds(&actual, source, &function);
         ASSERT_EQ(cases[i].count, actual.type_param_bound_count);
         for (int row = 0; row < cases[i].count; row++) {
             const CBMRustTypeParamBound *expected = &cases[i].rows[row];
@@ -8552,8 +8567,10 @@ TEST(rustlsp_bounds_regression) {
         }
         const char *bound = cbm_rust_lookup_type_param_bound(&actual, cases[i].lookup);
         ASSERT_STR_EQ(cases[i].first_bound, bound);
+        ts_tree_delete(tree);
         cbm_arena_destroy(&arena);
     }
+    ts_parser_delete(parser);
     printf("\n  Verified %zu Rust trait bound regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
@@ -8798,7 +8815,9 @@ TEST(rustlsp_macro_expansion_regression) {
          "fn run() { recursive!(); }", 1},
         {"macro_rules! first_rule { ($x:expr) => { target() }; "
          "() => { other() }; } fn run() { first_rule!(); }", 1},
-        {"fn run() { println!(); vec![target(); 2]; }", 0},
+        {"fn run() { println!(); vec![target(); 2]; }", 1},
+        {"fn run() { vec![target(), target()]; vec!(target(); 2); }", 3},
+        {"fn run() { vec![]; }", 0},
         {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target())))))))); }", 1},
         {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target()))))))))); }", 0},
         {"fn run() { println!(target(); 2); }", 0},
@@ -9064,6 +9083,331 @@ TEST(rustlsp_substitution_regression) {
     PASS();
 }
 
+/* The first occurrence of `call` in the source has one row for `callee`. */
+static bool rustlsp_call_reaches(const char *source, const char *call, const char *callee) {
+    const char *site = strstr(source, call);
+    CBMFileResult *r = extract_rust(source);
+    int found = 0;
+    for (int i = 0; site && r && i < r->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &r->resolved_calls.items[i];
+        found += row->site_start_byte == (uint32_t)(site - source) &&
+                 row->site_end_byte == row->site_start_byte + strlen(call) && row->callee_qn &&
+                 strcmp(row->callee_qn, callee) == 0;
+    }
+    if (found != 1) {
+        printf("\n  %s has %d rows for %s\n", call, found, callee);
+    }
+    cbm_free_result(r);
+    return found == 1;
+}
+
+TEST(rustlsp_reexport_targets) {
+    const char *map = "pub use std::collections::HashMap as Map;\n"
+                      "fn run() { let m = Map::new(); m.len(); }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(map, "Map::new()", "alloc.collections.HashMap.new"));
+    ASSERT_TRUE(rustlsp_call_reaches(map, "m.len()", "alloc.collections.HashMap.len"));
+    /* From mori/src/daemon/ipc/mod.rs. */
+    const char *ipc = "pub(crate) use seams::set_write_failure;\n"
+                      "pub(crate) unsafe fn fail_publication() {\n"
+                      "    set_write_failure(libc::ENOSPC);\n"
+                      "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(ipc, "set_write_failure(libc::ENOSPC)",
+                                    "seams.set_write_failure"));
+    const char *list = "pub use std::collections::{BTreeMap, HashMap as Map};\n"
+                       "fn run() { Map::new(); BTreeMap::new(); }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(list, "Map::new()", "alloc.collections.HashMap.new"));
+    ASSERT_TRUE(rustlsp_call_reaches(list, "BTreeMap::new()", "alloc.collections.BTreeMap.new"));
+    PASS();
+}
+
+TEST(rustlsp_vec_macro_targets) {
+    /* From the pane picker tests in herdr-jiyuu/src/app.rs. */
+    const char *list = "fn picker_layout(focused: &str) -> Value { todo!() }\n"
+                       "fn picker_pane(pane_id: &str, focused: bool) -> Value { todo!() }\n"
+                       "fn run() {\n"
+                       "    let replies = vec![\n"
+                       "        picker_layout(\"w1:p1\"),\n"
+                       "        picker_pane(\"w1:p1\", true),\n"
+                       "    ];\n"
+                       "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(list, "picker_layout(\"w1:p1\")",
+                                    "test.src.main.picker_layout"));
+    ASSERT_TRUE(rustlsp_call_reaches(list, "picker_pane(\"w1:p1\", true)",
+                                    "test.src.main.picker_pane"));
+    const char *repeat = "fn run() { let rows = vec![first(); width(2)]; }\n"
+                         "fn first() -> u8 { 1 }\n"
+                         "fn width(n: usize) -> usize { n }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(repeat, "first()", "test.src.main.first"));
+    ASSERT_TRUE(rustlsp_call_reaches(repeat, "width(2)", "test.src.main.width"));
+    PASS();
+}
+
+TEST(rustlsp_nested_macro_sites) {
+    /* Equal argument text at two source sites gives each caller its own row. */
+    CBMFileResult *r = extract_rust("fn event() -> u8 { 1 }\n"
+                                    "fn first() { assert_eq!(got(), vec![event()]); }\n"
+                                    "fn second() { assert_eq!(got(), vec![event()]); }\n"
+                                    "fn both() { assert_eq!(vec![event()], vec![event()]); }\n"
+                                    "fn mixed() { assert!(dbg!(event()) > 0); }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(1, count_resolved(r, "first", "event"));
+    ASSERT_EQ(1, count_resolved(r, "second", "event"));
+    ASSERT_EQ(2, count_resolved(r, "both", "event"));
+    ASSERT_EQ(1, count_resolved(r, "mixed", "event"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_imported_impl_callers) {
+    /* The graph files key under this module, although Node comes from buffer. */
+    CBMFileResult *r = extract_rust("use super::buffer::Node;\n"
+                                    "struct Local;\n"
+                                    "impl Node { fn key(&self) -> u8 { helper() } }\n"
+                                    "impl Local { fn size(&self) -> u8 { helper() } }\n"
+                                    "fn helper() -> u8 { 4 }\n");
+    ASSERT_NOT_NULL(r);
+    static const char *const callers[] = {"test.src.main.Node.key", "test.src.main.Local.size"};
+    for (int c = 0; c < 2; c++) {
+        int rows = 0;
+        for (int i = 0; i < r->resolved_calls.count; i++) {
+            const CBMResolvedCall *call = &r->resolved_calls.items[i];
+            rows += strcmp(call->caller_qn, callers[c]) == 0 &&
+                    strcmp(call->callee_qn, "test.src.main.helper") == 0;
+        }
+        ASSERT_EQ(1, rows);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_inline_module_imports) {
+    /* `native` imports another Node and size. Its own calls use them, and the
+     * file around it keeps its own. */
+    CBMFileResult *r = extract_rust("pub struct Node { n: u8 }\n"
+                                    "impl Node { fn key(&self) -> u8 { self.n } }\n"
+                                    "fn size() -> u8 { 1 }\n"
+                                    "pub fn outer(node: &Node) -> u8 { node.key() + size() }\n"
+                                    "mod native {\n"
+                                    "    use crate::disk::Node;\n"
+                                    "    use std::process::id as size;\n"
+                                    "    pub fn inner() -> u32 { size() }\n"
+                                    "    pub fn held(node: &Node) -> u8 { node.key() }\n"
+                                    "}\n"
+                                    "pub fn after() -> u8 { size() }\n");
+    ASSERT_NOT_NULL(r);
+    static const struct {
+        const char *caller, *callee;
+        int rows;
+    } want[] = {
+        {"test.src.main.outer", "test.src.main.Node.key", 1},
+        {"test.src.main.outer", "test.src.main.size", 1},
+        {"test.src.main.after", "test.src.main.size", 1},
+        {"test.src.main.inner", "test.src.main.size", 0},
+        {"test.src.main.held", "test.src.main.Node.key", 0},
+    };
+    for (size_t w = 0; w < sizeof(want) / sizeof(want[0]); w++) {
+        int rows = 0;
+        for (int i = 0; i < r->resolved_calls.count; i++) {
+            const CBMResolvedCall *call = &r->resolved_calls.items[i];
+            rows += strcmp(call->caller_qn, want[w].caller) == 0 &&
+                    strcmp(call->callee_qn, want[w].callee) == 0;
+        }
+        ASSERT_EQ(want[w].rows, rows);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
+static int rust_resolved_rows(const CBMResolvedCallArray *out, const char *caller,
+                              const char *callee) {
+    int rows = 0;
+    for (int i = 0; i < out->count; i++) {
+        rows += strcmp(out->items[i].caller_qn, caller) == 0 &&
+                strcmp(out->items[i].callee_qn, callee) == 0;
+    }
+    return rows;
+}
+
+TEST(rustlsp_super_in_inline_module) {
+    /* `super` in native is this file, so inputs.score() is no call of the
+     * function score. */
+    CBMFileResult *r = extract_rust("pub struct Inputs { n: u8 }\n"
+                                    "impl Inputs { fn new() -> Self { Inputs { n: 1 } }\n"
+                                    " fn score(&self) -> u8 { self.n } }\n"
+                                    "fn score() -> u8 { 1 }\n"
+                                    "mod native {\n"
+                                    "    use super::{\n"
+                                    "        Inputs, other,\n"
+                                    "    };\n"
+                                    "    pub fn one(inputs: &Inputs) -> u8 { inputs.score() }\n"
+                                    "    pub fn two() -> u8 { Inputs::new().score() }\n"
+                                    "}\n");
+    ASSERT_NOT_NULL(r);
+    const CBMResolvedCallArray *calls = &r->resolved_calls;
+    ASSERT_EQ(1, rust_resolved_rows(calls, "test.src.main.one", "test.src.main.Inputs.score"));
+    ASSERT_EQ(0, rust_resolved_rows(calls, "test.src.main.one", "test.src.main.score"));
+    ASSERT_EQ(1, rust_resolved_rows(calls, "test.src.main.two", "test.src.main.Inputs.new"));
+    ASSERT_EQ(1, rust_resolved_rows(calls, "test.src.main.two", "test.src.main.Inputs.score"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_imported_impl_methods) {
+    /* The graph files key under this module, although Node comes from buffer. */
+    CBMFileResult *r = extract_rust("use super::buffer::{\n"
+                                    "    Node, find,\n"
+                                    "};\n"
+                                    "impl Node { fn key(&self) -> u8 { 4 } }\n"
+                                    "fn run(node: &Node) -> u8 { node.key() }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(1, rust_resolved_rows(&r->resolved_calls, "test.src.main.run",
+                                    "test.src.main.Node.key"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_impl_sees_the_import_of_the_file) {
+    /* The file gives key to the Node of alt. The Node in tests is another one. */
+    CBMFileResult *r = extract_rust("use crate::alt::Node;\n"
+                                    "impl Node { fn key(&self) -> u8 { 4 } }\n"
+                                    "fn run(node: &Node) -> u8 { node.key() }\n"
+                                    "mod tests {\n"
+                                    "    use crate::store::Node;\n"
+                                    "    fn held(node: &Node) -> u8 { node.key() }\n"
+                                    "}\n");
+    ASSERT_NOT_NULL(r);
+    const CBMResolvedCallArray *calls = &r->resolved_calls;
+    ASSERT_EQ(1, rust_resolved_rows(calls, "test.src.main.run", "test.src.main.Node.key"));
+    ASSERT_EQ(0, rust_resolved_rows(calls, "test.src.main.held", "test.src.main.Node.key"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_import_is_no_method) {
+    /* The list of imports guessed Names.resolve for the function resolve. */
+    const char *caller = "use super::resolve;\nfn run() { resolve(); }\n";
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMRustLSPDef defs[2];
+    memset(defs, 0, sizeof(defs));
+    defs[0].qualified_name = "test.names.Names";
+    defs[0].short_name = "Names";
+    defs[0].label = "Type";
+    defs[0].def_module_qn = "test.names";
+    defs[1].qualified_name = "test.names.Names.resolve";
+    defs[1].short_name = "resolve";
+    defs[1].label = "Method";
+    defs[1].receiver_type = "test.names.Names";
+    defs[1].def_module_qn = "test.names";
+    const char *names[] = {"resolve"};
+    const char *paths[] = {"test.names.Names.resolve"};
+    CBMResolvedCallArray out;
+    memset(&out, 0, sizeof(out));
+    cbm_run_rust_lsp_cross(&a, caller, (int)strlen(caller), "test.go.tests", defs, 2, names, paths,
+                           1, NULL, &out);
+    ASSERT_LT(find_confident(&out, "run", "test.names.Names.resolve"), 0);
+    cbm_arena_destroy(&a);
+    PASS();
+}
+
+TEST(rustlsp_own_function_or_import_by_cfg) {
+    /* The file has its own contains, or imports one, per platform. The import
+     * must not decide; the pipeline then finds the file's own function. */
+    const char *caller = "#[cfg(not(windows))]\n"
+                         "fn contains() {}\n"
+                         "#[cfg(windows)]\n"
+                         "use paths::contains;\n"
+                         "fn run() { contains(); }\n";
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMRustLSPDef defs[2];
+    memset(defs, 0, sizeof(defs));
+    static const char *const modules[] = {"test.projects", "test.projects.paths"};
+    static const char *const functions[] = {"test.projects.contains",
+                                            "test.projects.paths.contains"};
+    for (int d = 0; d < 2; d++) {
+        defs[d].qualified_name = functions[d];
+        defs[d].short_name = "contains";
+        defs[d].label = "Function";
+        defs[d].def_module_qn = modules[d];
+    }
+    const char *names[] = {"contains"};
+    const char *paths[] = {functions[1]};
+    CBMResolvedCallArray out;
+    memset(&out, 0, sizeof(out));
+    cbm_run_rust_lsp_cross(&a, caller, (int)strlen(caller), modules[0], defs, 2, names,
+                           paths, 1, NULL, &out);
+    ASSERT_LT(find_confident(&out, "run", functions[1]), 0);
+    cbm_arena_destroy(&a);
+    PASS();
+}
+
+TEST(rustlsp_resolved_import_paths) {
+    /* Two modules have a Graph with a node method. The list of imports says
+     * which one a `use` over several lines means. */
+    const char *caller = "use super::{\n"
+                         "    native::Graph,\n"
+                         "    native::Pair,\n"
+                         "};\n"
+                         "fn run(graph: &Graph) { graph.node(); }\n";
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMRustLSPDef defs[4];
+    memset(defs, 0, sizeof(defs));
+    static const char *const modules[] = {"test.search.native", "test.edges.native"};
+    static const char *const types[] = {"test.search.native.Graph", "test.edges.native.Graph"};
+    static const char *const methods[] = {"test.search.native.Graph.node",
+                                          "test.edges.native.Graph.node"};
+    for (int m = 0; m < 2; m++) {
+        defs[2 * m].qualified_name = types[m];
+        defs[2 * m].short_name = "Graph";
+        defs[2 * m].label = "Type";
+        defs[2 * m].def_module_qn = modules[m];
+        defs[2 * m + 1].qualified_name = methods[m];
+        defs[2 * m + 1].short_name = "node";
+        defs[2 * m + 1].label = "Method";
+        defs[2 * m + 1].receiver_type = types[m];
+        defs[2 * m + 1].def_module_qn = modules[m];
+    }
+    const char *names[] = {"Graph"};
+    const char *paths[] = {"test.edges.native.Graph"};
+    CBMResolvedCallArray out;
+    memset(&out, 0, sizeof(out));
+    cbm_run_rust_lsp_cross(&a, caller, (int)strlen(caller), "test.edges.docs", defs, 4, names,
+                           paths, 1, NULL, &out);
+    ASSERT_GTE(find_confident(&out, "run", "test.edges.native.Graph.node"), 0);
+    ASSERT_LT(find_confident(&out, "run", "test.search.native.Graph.node"), 0);
+    cbm_arena_destroy(&a);
+    PASS();
+}
+
+TEST(rustlsp_param_bound_targets) {
+    /* From mori/src/watcher/named_watch.rs. */
+    const char *inline_bound = "pub(crate) trait Registry {\n"
+                               "    fn check(&mut self, index: usize) -> Check;\n"
+                               "}\n"
+                               "pub(crate) fn reconcile<R: Registry>(registry: &mut R) {\n"
+                               "    let check = registry.check(0);\n"
+                               "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(inline_bound, "registry.check(0)",
+                                    "test.src.main.Registry.check"));
+    /* write_picker in herdr-jiyuu/src/app.rs, with its bound moved to a where clause. */
+    const char *where_bound = "use std::io::Write;\n"
+                              "fn write_picker<W>(writer: &mut W) -> Result<(), HerdrError>\n"
+                              "where\n"
+                              "    W: Write,\n"
+                              "{\n"
+                              "    writer.flush()?;\n"
+                              "    Ok(())\n"
+                              "}\n";
+    ASSERT_TRUE(rustlsp_call_reaches(where_bound, "writer.flush()", "std.io.Write.flush"));
+    const char *last_bound = "trait Greet { fn hello(&self); }\n"
+                             "fn run<F, T>(f: F, t: T)\n"
+                             "where F: Fn(i32) -> i32, T: Greet { t.hello(); }\n";
+    ASSERT_TRUE(rustlsp_call_reaches(last_bound, "t.hello()", "test.src.main.Greet.hello"));
+    PASS();
+}
+
 extern const char *cbm_rust_trait_name_for_test(CBMArena *arena,
                                                const CBMTypeRegistry *registry,
                                                const char *raw, const char *module);
@@ -9249,9 +9593,8 @@ TEST(rustlsp_expr_calls_regression) {
         }
         RustLSPContext ctx;
         rust_lsp_init(&ctx, &arena, source, len, &registry, "demo.main", NULL);
-        ctx.use_local_names = alias_names;
-        ctx.use_module_paths = alias_paths;
-        ctx.use_count = sizeof(alias_names) / sizeof(alias_names[0]);
+        for (size_t a = 0; a < sizeof(alias_names) / sizeof(alias_names[0]); a++)
+            rust_lsp_add_use(&ctx, alias_names[a], alias_paths[a]);
         cbm_scope_bind(ctx.current_scope, "local", integer);
         if (cases[i].type == boolean && strcmp(expression, "make") == 0) {
             cbm_scope_bind(ctx.current_scope, "make", boolean);
@@ -10384,6 +10727,18 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_expr_calls_regression);
     RUN_TEST(rustlsp_registry_trait_regression);
     RUN_TEST(rustlsp_substitution_regression);
+    RUN_TEST(rustlsp_reexport_targets);
+    RUN_TEST(rustlsp_vec_macro_targets);
+    RUN_TEST(rustlsp_nested_macro_sites);
+    RUN_TEST(rustlsp_imported_impl_callers);
+    RUN_TEST(rustlsp_inline_module_imports);
+    RUN_TEST(rustlsp_own_function_or_import_by_cfg);
+    RUN_TEST(rustlsp_resolved_import_paths);
+    RUN_TEST(rustlsp_super_in_inline_module);
+    RUN_TEST(rustlsp_imported_impl_methods);
+    RUN_TEST(rustlsp_impl_sees_the_import_of_the_file);
+    RUN_TEST(rustlsp_import_is_no_method);
+    RUN_TEST(rustlsp_param_bound_targets);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
     RUN_TEST(rustlsp_macro_rules_regression);

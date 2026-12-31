@@ -27,6 +27,36 @@ mod ansible;
 #[path = "store/architecture_projection.rs"]
 mod architecture_projection;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_basis.rs"]
+mod artifact_basis;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_export.rs"]
+mod artifact_export;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_file.rs"]
+mod artifact_file;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_import.rs"]
+mod artifact_import;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_mark.rs"]
+mod artifact_mark;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_metadata.rs"]
+mod artifact_metadata;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_rename.rs"]
+mod artifact_rename;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_reuse.rs"]
+mod artifact_reuse;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/artifact_snapshot.rs"]
+mod artifact_snapshot;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/closure_kotlin_types.rs"]
+mod closure_kotlin_types;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/closure_names.rs"]
 mod closure_names;
 #[cfg(feature = "native-engine-abi")]
@@ -718,12 +748,20 @@ mod kotlin_run_cross;
 mod kotlin_cross_def;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_names.rs"]
+mod kotlin_type_names;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
 mod kotlin_for_statement;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_lambda.rs"]
 mod kotlin_lambda;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_constructors.rs"]
+mod kotlin_constructors;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_trailing_lambda.rs"]
@@ -1381,6 +1419,12 @@ mod java_imports;
 #[path = "../internal/cbm/kotlin_imports.rs"]
 mod kotlin_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/kotlin_primary_constructor.rs"]
+mod kotlin_primary_constructor;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/kotlin_type_imports.rs"]
+mod kotlin_type_imports;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lua_imports.rs"]
 mod lua_imports;
 #[cfg(feature = "native-engine-abi")]
@@ -1398,6 +1442,10 @@ mod r_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/ruby_imports.rs"]
 mod ruby_imports;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+#[path = "pipeline/rust_module_tree.rs"]
+mod rust_module_tree;
 
 // Its callers need the C program. The pure test build runs its tests alone.
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -1665,6 +1713,9 @@ mod store_vector;
 #[path = "store/vector_ffi.rs"]
 mod store_vector_ffi;
 
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/changed_names.rs"]
+mod changed_names;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_coverage.rs"]
 mod closure_coverage;
@@ -1674,15 +1725,66 @@ mod closure_execute;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_derived.rs"]
+mod delta_derived;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_derived_ffi.rs"]
+mod delta_derived_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_load.rs"]
+mod delta_load;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_load_ffi.rs"]
+mod delta_load_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_patch.rs"]
+mod delta_patch;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_patch_ffi.rs"]
+mod delta_patch_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_proxy.rs"]
+mod delta_proxy;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_proxy_ffi.rs"]
+mod delta_proxy_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_reads.rs"]
+mod delta_reads;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_reads_ffi.rs"]
+mod delta_reads_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/delta_rows.rs"]
+mod delta_rows;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/delta_rows_ffi.rs"]
+mod delta_rows_ffi;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/edge_writers.rs"]
+mod edge_writers;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/existing_generation.rs"]
+mod existing_generation;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/file_structure.rs"]
+mod file_structure;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/frozen_driver.rs"]
 mod frozen_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/frozen_inputs.rs"]
+mod frozen_inputs;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/full_build_driver.rs"]
 mod full_build_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/full_coverage.rs"]
 mod full_coverage;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/generation_dump.rs"]
+mod generation_dump;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/githistory_driver.rs"]
 mod githistory_driver;
@@ -1698,15 +1800,33 @@ mod index_route;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/path_names.rs"]
+mod path_names;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/purge_folders.rs"]
+mod purge_folders;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/relatedness.rs"]
+mod relatedness;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/repair_refusals.rs"]
+mod repair_refusals;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/replace_generation.rs"]
+mod replace_generation;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/resolver_driver.rs"]
 mod resolver_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/stage_files.rs"]
+mod stage_files;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;

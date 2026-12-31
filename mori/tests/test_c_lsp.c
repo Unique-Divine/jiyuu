@@ -16632,8 +16632,8 @@ TEST(seal_cs_shared_registry_readonly) {
     const char *src = "namespace N { class Box { int Unwrap() { return 0; }\n"
                       "  int Caller() { return Unwrap(); } } }\n";
     CBMResolvedCallArray out = {0};
-    cbm_run_cs_lsp_cross_with_registry(&arena, src, (int)strlen(src), "test.mod", reg, NULL, 0,
-                                       NULL, &out);
+    cbm_run_cs_lsp_cross_with_registry(&arena, src, (int)strlen(src), NULL, "test.mod", reg, NULL,
+                                       0, NULL, &out);
     ASSERT_EQ(reg->func_count, fb);
     ASSERT_EQ(reg->type_count, tb);
     cbm_arena_destroy(&arena);
@@ -17034,11 +17034,6 @@ TEST(clsp_scope_class_overlay_ambiguity) {
     PASS();
 }
 
-static int check_clsp_fp_binding(CLSPContext *ctx, const char *name, int expected) {
-    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(ctx, name), expected);
-    return 0;
-}
-
 TEST(clsp_fp_binding_latest_visible_row) {
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -17055,11 +17050,11 @@ TEST(clsp_fp_binding_latest_visible_row) {
                        .fp_bindings = {.names = names, .targets = targets, .scopes = scopes,
                                        .count = 5}};
     // A newer unresolved row still wins over the older exact target.
-    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 2), 0);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, "fp"), 2);
 
     ctx.current_scope = outer;
     ctx.fp_bindings.count = 1;
-    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, "fp"), 0);
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -17077,9 +17072,9 @@ TEST(clsp_fp_binding_ordinary_shadow) {
     const CBMScope *scopes[] = {outer};
     CLSPContext ctx = {.current_scope = current,
                        .fp_bindings = {.names = names, .scopes = scopes, .count = 1}};
-    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, "fp"), 0);
     cbm_scope_bind(middle, "fp", cbm_type_unknown());
-    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, "fp"), -1);
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -17095,14 +17090,14 @@ TEST(clsp_fp_binding_inactive_scope) {
     const CBMScope *scopes[] = {outer, inactive, NULL};
     CLSPContext ctx = {.current_scope = current,
                        .fp_bindings = {.names = names, .scopes = scopes, .count = 3}};
-    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
-    ASSERT_EQ(check_clsp_fp_binding(&ctx, NULL, -1), 0);
-    ASSERT_EQ(check_clsp_fp_binding(NULL, "fp", -1), 0);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, "fp"), 0);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, NULL), -1);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(NULL, "fp"), -1);
 
     ctx.current_scope = NULL;
-    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, "fp"), -1);
     ctx = (CLSPContext){0};
-    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(&ctx, "fp"), -1);
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -20212,6 +20207,59 @@ TEST(clsp_chain_walk_memo_failure) {
     return check_clsp_chain_walk(false, true, 1, 0);
 }
 
+TEST(clsp_chain_walk_growth_in_callback) {
+    /* The innermost operand is a call whose argument is a long sum. Its walk
+     * starts while the outer one still has a link pending, and moves the buffer. */
+    enum { PREFIX = 60, TERMS = 80 };
+    char source[CBM_SZ_1K];
+    int used = snprintf(source, sizeof(source), "void f() { std::move(1");
+    for (int i = 1; i < TERMS; i++)
+        used += snprintf(source + used, sizeof(source) - (size_t)used, " + 1");
+    used += snprintf(source + used, sizeof(source) - (size_t)used, ") + 2 + 3; }");
+    ASSERT_LT(used, (int)sizeof(source));
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)used);
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode fn = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(fn, "body", 4);
+    TSNode root = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    TSNode sum = ts_node_child_by_field_name(root, "left", 4);
+    TSNode call = ts_node_child_by_field_name(sum, "left", 4);
+    ASSERT_STR_EQ(ts_node_type(call), "call_expression");
+    TSNode argument =
+        ts_node_named_child(ts_node_child_by_field_name(call, "arguments", 9), 0);
+    ASSERT_STR_EQ(ts_node_type(argument), "binary_expression");
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, used, &registry, "test", true, NULL);
+    ctx.test_memo_allocations_left = -1;
+    for (int i = 0; i < PREFIX; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, root));
+    ASSERT_EQ(ctx.eval_chain_cap, 64);
+    cbm_c_lsp_test_chain_operands(&ctx, root);
+    (void)cbm_lsp_work_take();
+    ASSERT_EQ(ctx.eval_failure, CBM_LSP_COMPLETE);
+    /* The outer walk alone fits in 64, so the argument's walk grew it. */
+    ASSERT_GT(ctx.eval_chain_cap, 64);
+    ASSERT_EQ(ctx.eval_chain_len, PREFIX);
+    for (int i = 0; i < PREFIX; i++)
+        ASSERT(ts_node_eq(ctx.eval_chain[i], root));
+    ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, root.id));
+    ASSERT_NOT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, sum.id));
+    ASSERT_NOT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, call.id));
+    ASSERT_NOT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, argument.id));
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
 typedef struct {
     const char *operand;
     bool truncated_source;
@@ -20717,6 +20765,7 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_chain_walk_innermost_first);
     RUN_TEST(clsp_chain_walk_cached_operand);
     RUN_TEST(clsp_chain_walk_memo_failure);
+    RUN_TEST(clsp_chain_walk_growth_in_callback);
     RUN_TEST(clsp_issue1527_preprocessed_memo_failure_is_reported);
     RUN_TEST(clsp_issue1527_preprocessed_depth_failure_is_reported);
     RUN_TEST(registry_issue1527_index_preserves_registration_order);
