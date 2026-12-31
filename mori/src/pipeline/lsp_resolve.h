@@ -287,8 +287,14 @@ static inline bool cbm_pipeline_invocation_targets_equal(const char *left_qn, co
     }
     /* Two package-shaped rows that both reach a node only through the tail
      * fallback are still distinct semantic claims. Require at least one row
-     * to name the materialized node exactly (or by project-prefix retry). */
-    if (!left_exact && !right_exact) {
+     * to name the materialized node exactly (or by project-prefix retry).
+     * `app.Dog.speak` and `app.Out.Dog.speak` make one claim: the graph leaves
+     * out the class around, and so does a pass that read the file with a syntax
+     * error which ends that class early. */
+    size_t left_head = (size_t)(left_tail - left_qn);
+    size_t right_head = (size_t)(right_tail - right_qn);
+    size_t head = left_head < right_head ? left_head : right_head;
+    if (!left_exact && !right_exact && (head == 0 || strncmp(left_qn, right_qn, head) != 0)) {
         return false;
     }
     const cbm_gbuf_node_t *left =

@@ -32309,6 +32309,55 @@ TEST(pipeline_kotlin_constructor_calls) {
     PASS();
 }
 
+/* The grammar cannot read `t ?: return false` before a `val` and ends the class
+ * early. The pass over one file repairs its source only if it has the word
+ * "interface", so the two passes name the class app.Prop and app.Check.Prop. The
+ * padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_nested_class_after_syntax_error) {
+    enum { PADDING = 60 };
+    const char *files[1 + PADDING] = {"Check.kt"};
+    const char *contents[1 + PADDING] = {"package app\n"
+                                         "class Check {\n"
+                                         "    fun visit() { Prop().visit() }\n"
+                                         "    inner class Param {\n"
+                                         "        fun test(t: Int?, no: Boolean): Boolean {\n"
+                                         "            t ?: return false\n"
+                                         "            val yes = run {\n"
+                                         "                t > 1\n"
+                                         "            }\n"
+                                         "            return (yes && !no) || (!yes && no)\n"
+                                         "        }\n"
+                                         "    }\n"
+                                         "    // Not an interface.\n"
+                                         "    inner class Prop {\n"
+                                         "        fun visit() {}\n"
+                                         "    }\n"
+                                         "}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[1 + i] = names[i];
+        contents[1 + i] = "package pad\n";
+    }
+    static const int counts[] = {1, 1 + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(1, count_calls_with(s, cbm_pipeline_project_name(p), "Check.visit", "Prop.visit",
+                                      "\"strategy\":\"lsp_kt_method\""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* A Kotlin file without a package line sees the other files without one before
  * the library: Prices.maxOf, not kotlin.comparisons.maxOf. It does not see
  * other.check, and println(1) is no call of the extension Any?.println. The
@@ -42948,6 +42997,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_grouped_types);
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_kotlin_constructor_calls);
+    RUN_TEST(pipeline_kotlin_nested_class_after_syntax_error);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
