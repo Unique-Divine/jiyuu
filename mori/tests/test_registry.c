@@ -1642,8 +1642,8 @@ TEST(go_bare_name_never_binds_method) {
     /* The member half of a selector (`w.init()`, `e.init`) is not bare. */
     ASSERT_FALSE(cbm_go_suppress_bare_bind(true, true, "init", "suffix_match", "Method"));
     ASSERT_FALSE(cbm_go_suppress_bare_bind(true, true, "init", "suffix_match", "Field"));
-    /* Other names and other target kinds are untouched. */
-    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "initAll", "suffix_match", "Method"));
+    /* Only `init` itself refuses a function, and no name another kind. */
+    ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "initAll", "suffix_match", "Function"));
     ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "Init", "suffix_match", "Function"));
     ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Variable"));
     ASSERT_FALSE(cbm_go_suppress_bare_bind(true, false, "init", "suffix_match", "Module"));

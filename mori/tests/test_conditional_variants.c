@@ -788,10 +788,10 @@ TEST(cv_incremental_variant_partners) {
 TEST(cv_incremental_script_function_scope) {
     char repo[300];
     char dbdir[300];
-    static const char open_scope[] = "export function describe(label: string) {\n"
+    static const char open_scope[] = "function describe(label: string) {\n"
                                      "  return label;\n}\n\n"
-                                     "export function Card() {\n  return describe('a');\n}\n";
-    static const char nested[] = "export function Card() {\n  function describe(label: string) {\n"
+                                     "function Card() {\n  return describe('a');\n}\n";
+    static const char nested[] = "function Card() {\n  function describe(label: string) {\n"
                                  "    return label;\n  }\n  return describe('a');\n}\n";
     static const cv_file_t files[] = {
         {"src/card.ts", open_scope},
