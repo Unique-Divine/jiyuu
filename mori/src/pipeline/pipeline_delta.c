@@ -33,7 +33,8 @@
 #include "sqlite3.h"
 #include "store/store.h"
 
-/* Positional bind indices for the snapshot re-link statement. */
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* For the C comparators below. */
 enum {
     DELTA_BIND_1 = 1,
     DELTA_BIND_2 = 2,
@@ -51,6 +52,7 @@ static sqlite3_destructor_type delta_sqlite_transient(void) {
     return dtor;
 }
 #define DELTA_SQLITE_TRANSIENT (delta_sqlite_transient())
+#endif
 
 int cbm_delta_stage_clone(const char *final_db_path, char **out_stage_path) {
     *out_stage_path = NULL;
