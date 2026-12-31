@@ -109,10 +109,9 @@ License summary:
     ```
 
   - `janet`: [sogaiu/tree-sitter-janet-simple](https://github.com/sogaiu/tree-sitter-janet-simple)
-    @ `b08b402207fb`, **CC0-1.0**, see its
-    [COPYING.txt](https://github.com/sogaiu/tree-sitter-janet-simple/blob/b08b402207fba0037d5152ce7c521351147f4388/COPYING.txt).
-    In `scanner.c`, the `#include` line differs and one call
-    `lexer->advance(lexer, false)` is missing.
+    @ `3c1bdcfff374`, **CC0-1.0**, see its
+    [COPYING.txt](https://github.com/sogaiu/tree-sitter-janet-simple/blob/3c1bdcfff374138da03a1db25c75efce623910fe/COPYING.txt).
+    Only the `#include` line of `scanner.c` differs.
   - `protobuf`: [mitchellh/tree-sitter-proto](https://github.com/mitchellh/tree-sitter-proto)
     @ `42d82fa18f8a`, **MIT**. Only the `#include` line of `parser.c` differs.
 
