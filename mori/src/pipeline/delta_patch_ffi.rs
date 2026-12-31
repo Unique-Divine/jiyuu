@@ -6,11 +6,11 @@ use crate::delta_rows_ffi::{CSavedEdge, FAILED, Store, bytes, connection};
 use crate::native_graph_buffer::{Edge as CEdge, Node as CNode};
 use std::ffi::{c_char, c_int, c_void};
 
-type Visit<T> = unsafe extern "C" fn(*const T, *mut c_void);
+pub(crate) type Visit<T> = unsafe extern "C" fn(*const T, *mut c_void);
 
 unsafe extern "C" {
     fn cbm_gbuf_settle_variants(graph: *mut c_void);
-    fn cbm_gbuf_foreach_node(
+    pub(crate) fn cbm_gbuf_foreach_node(
         graph: *const c_void,
         visit: Option<Visit<CNode>>,
         data: *mut c_void,

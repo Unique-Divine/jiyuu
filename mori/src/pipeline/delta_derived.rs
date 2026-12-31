@@ -72,6 +72,97 @@ pub(crate) fn write_routes<'a>(
     db.commit()
 }
 
+/// The vector of a word, by the id that the corpus gave it.
+pub(crate) struct Token<'a> {
+    pub(crate) id: i64,
+    pub(crate) text: &'a [u8],
+    pub(crate) vector: &'a [u8],
+    pub(crate) idf: f32,
+}
+
+/// The tags of a node count the words of all others (`decorator_tags/mod.rs`),
+/// so a repair can change them in unchanged files. `nodes` holds the id and
+/// the properties of each node.
+fn update_decorator_tags<'a>(
+    db: &Connection,
+    nodes: impl IntoIterator<Item = (i64, &'a [u8])>,
+) -> Result<()> {
+    let key = br#""decorators":"#;
+    let mut update = db.prepare(
+        "UPDATE nodes SET properties = CASE \
+         WHEN json_extract(?1, '$.decorator_tags') IS NULL \
+         THEN json_remove(properties, '$.decorator_tags') \
+         ELSE json_set(properties, '$.decorator_tags', \
+         json(json_extract(?1, '$.decorator_tags'))) END \
+         WHERE id = ?2 AND json_extract(properties, '$.decorator_tags') \
+         IS NOT json_extract(?1, '$.decorator_tags')",
+    )?;
+    for (id, properties) in nodes {
+        if properties.windows(key.len()).any(|part| part == key) {
+            update.execute(params![Text(properties), id])?;
+        }
+    }
+    Ok(())
+}
+
+/// Replace all that the similarity and semantic passes store.
+pub(crate) fn write_related<'a>(
+    db: &Connection,
+    project: &[u8],
+    edges: impl IntoIterator<Item = Edge<'a>>,
+    nodes: impl IntoIterator<Item = (i64, &'a [u8])>,
+    vectors: impl IntoIterator<Item = (i64, &'a [u8])>,
+    tokens: impl IntoIterator<Item = Token<'a>>,
+) -> Result<()> {
+    let db = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS node_vectors (
+            node_id INTEGER PRIMARY KEY, project TEXT NOT NULL,
+            vector BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS token_vectors (
+            id INTEGER PRIMARY KEY, project TEXT NOT NULL,
+            token TEXT NOT NULL, vector BLOB NOT NULL, idf INTEGER NOT NULL);",
+    )?;
+    for stale in [
+        "DELETE FROM edges WHERE project = ?1 \
+         AND type IN ('SIMILAR_TO', 'SEMANTICALLY_RELATED')",
+        // Go and Kubernetes have their own passes for these.
+        "DELETE FROM edges WHERE project = ?1 AND type = 'OVERRIDE' \
+         AND source_id IN (SELECT id FROM nodes WHERE project = ?1 \
+         AND label = 'Method' AND file_path NOT LIKE '%.go')",
+        "DELETE FROM node_vectors WHERE project = ?1",
+        "DELETE FROM token_vectors WHERE project = ?1",
+    ] {
+        db.execute(stale, [Text(project)])?;
+    }
+    insert_edges(&db, project, edges)?;
+    update_decorator_tags(&db, nodes)?;
+    {
+        let mut insert = db.prepare(
+            "INSERT INTO node_vectors (node_id, project, vector) \
+             VALUES (?1,?2,?3)",
+        )?;
+        for (id, vector) in vectors {
+            insert.execute(params![id, Text(project), vector])?;
+        }
+        let mut insert = db.prepare(
+            "INSERT INTO token_vectors (id, project, token, vector, idf) \
+             VALUES (?1,?2,?3,?4,?5)",
+        )?;
+        for token in tokens {
+            insert.execute(params![
+                token.id,
+                Text(project),
+                Text(token.text),
+                token.vector,
+                // Thousandths, as in the dump (sqlite_writer.c).
+                (token.idf * 1000.0) as i64,
+            ])?;
+        }
+    }
+    db.commit()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +225,70 @@ mod tests {
         let (nodes, edges) = state(&db);
         assert_eq!(nodes, "1/old 9/new");
         assert_eq!(edges, "2HANDLES1 6DATA_FLOWS1 7DATA_FLOWS9");
+    }
+
+    #[test]
+    fn what_the_semantic_passes_store_is_replaced() {
+        let db = stored();
+        db.execute_batch(
+            r#"DELETE FROM edges;
+            INSERT INTO nodes VALUES
+                (2, 'p', 'Method', 'go', 'm2', 'a.go', 0, 0, '{}'),
+                (3, 'p', 'Method', 'py', 'm3', 'a.py', 0, 0,
+                    '{"decorators":["@x"],"decorator_tags":["old"]}'),
+                (4, 'p', 'Method', 'py', 'm4', 'b.py', 0, 0,
+                    '{"decorators":["@y"],"decorator_tags":["old"]}');
+            INSERT INTO edges VALUES
+                ('p', 1, 2, 'SIMILAR_TO', '{}'),
+                ('p', 2, 3, 'OVERRIDE', '{}'),
+                ('p', 3, 2, 'OVERRIDE', '{}'),
+                ('p', 4, 2, 'CALLS', '{}');"#,
+        )
+        .unwrap();
+        let edge = Edge {
+            ends: (9, 4),
+            kind: Some(b"SIMILAR_TO"),
+            properties: Some(b"{}"),
+        };
+        let nodes: [(i64, &[u8]); 3] = [
+            // Without decorators, the tags are not looked at.
+            (2, br#"{"decorator_tags":["no"]}"#),
+            (3, br#"{"decorators":["@x"],"decorator_tags":["new"]}"#),
+            (4, br#"{"decorators":["@y"]}"#),
+        ];
+        // The second run replaces the vectors of the first.
+        for id in [5, 6] {
+            let token = Token {
+                id,
+                text: b"cart",
+                vector: &[7, 0],
+                idf: 1.2345,
+            };
+            let vector: (i64, &[u8]) = (id, &[1, 0, 255]);
+            write_related(&db, b"p", [edge], nodes, [vector], [token]).unwrap();
+        }
+        assert_eq!(state(&db).1, "2OVERRIDE3 4CALLS2 9SIMILAR_TO4");
+        let stored: String = db
+            .query_row(
+                "SELECT (SELECT group_concat(properties, ' ') FROM \
+                         (SELECT * FROM nodes WHERE id > 1 ORDER BY id)) \
+                 || (SELECT group_concat(node_id || hex(vector)) \
+                     FROM node_vectors) \
+                 || (SELECT group_concat(id || token || hex(vector) || idf) \
+                     FROM token_vectors)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stored,
+            concat!(
+                r#"{} {"decorators":["@x"],"decorator_tags":["new"]} "#,
+                r#"{"decorators":["@y"]}"#,
+                "60100FF",
+                "6cart07001234"
+            )
+        );
     }
 
     #[test]

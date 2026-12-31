@@ -1201,6 +1201,8 @@ int cbm_delta_load_related(cbm_store_t *store, const char *project, cbm_gbuf_t *
     return rc == SQLITE_DONE ? 0 : CBM_NOT_FOUND;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that src/pipeline/delta_derived.rs replaces, for comparison. */
 static bool delta_insert_edges(sqlite3 *db, const char *project, const cbm_gbuf_t *gbuf,
                                const char *const *types) {
     sqlite3_stmt *stmt = NULL;
@@ -1264,8 +1266,6 @@ static bool delta_insert_vectors(sqlite3 *db, const char *project, const cbm_gbu
     return ok;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-/* The C code that src/pipeline/delta_derived.rs replaces, for comparison. */
 /* Store what the route pass made: Routes with a new id, and their edges. */
 int cbm_pipeline_test_delta_write_routes_c(cbm_store_t *store, const char *project,
                                            const cbm_gbuf_t *gbuf, int64_t first_new_id) {
@@ -1310,7 +1310,6 @@ int cbm_pipeline_test_delta_write_routes_c(cbm_store_t *store, const char *proje
     }
     return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
 }
-#endif
 
 /* Replace what the similarity and semantic passes store, as a whole. */
 typedef struct {
@@ -1346,7 +1345,8 @@ static bool delta_write_decorator_tags(sqlite3 *db, const cbm_gbuf_t *gbuf) {
     return tags.ok;
 }
 
-int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf) {
+int cbm_pipeline_test_delta_write_related_c(cbm_store_t *store, const char *project,
+                                            const cbm_gbuf_t *gbuf) {
     static const char *const types[] = {"SIMILAR_TO", "SEMANTICALLY_RELATED", "OVERRIDE", NULL};
     sqlite3 *db = cbm_store_get_db(store);
     if (!db || cbm_store_begin(store) != CBM_STORE_OK) {
@@ -1381,6 +1381,7 @@ int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_g
     }
     return cbm_store_commit(store) == CBM_STORE_OK ? 0 : CBM_NOT_FOUND;
 }
+#endif
 
 int cbm_delta_file_defines(cbm_store_t *store, const char *project, const char *path,
                            bool *stored) {

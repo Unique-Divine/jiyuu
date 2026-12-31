@@ -15439,6 +15439,115 @@ TEST(pipeline_delta_write_routes_matches_c) {
     PASS();
 }
 
+TEST(pipeline_delta_write_related_matches_c) {
+    static const char rows[] =
+        "INSERT INTO projects VALUES ('shop','now','/s');"
+        "INSERT INTO nodes(id,project,label,name,qualified_name,file_path,properties) VALUES"
+        " (1,'shop','Method','a','shop.a','a.py',"
+        "'{\"decorators\":[\"@x\"],\"decorator_tags\":[\"old\"]}'),"
+        " (2,'shop','Method','b','shop.b','b.py',"
+        "'{\"decorators\":[\"@y\"],\"decorator_tags\":[\"old\"]}'),"
+        " (3,'shop','Method','c','shop.c','c.go','{\"x\":1}');"
+        "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
+        " ('shop',1,2,'SIMILAR_TO','{}'),('shop',2,1,'SEMANTICALLY_RELATED','{}'),"
+        " ('shop',1,3,'OVERRIDE','{}'),('shop',3,1,'OVERRIDE','{}'),"
+        " ('shop',1,2,'CALLS','{}');";
+    static const struct {
+        const char *after_load;
+        int rc;
+    } cases[] = {
+        {"", 0},
+        {"CREATE TABLE node_vectors (node_id INTEGER PRIMARY KEY, project TEXT NOT NULL,"
+         " vector BLOB NOT NULL);INSERT INTO node_vectors VALUES (1,'shop',x'00'),(9,'far',x'01');",
+         0},
+        {"CREATE TRIGGER refuse BEFORE UPDATE ON nodes BEGIN SELECT RAISE(ABORT,'no'); END;", -1},
+        {"CREATE TRIGGER refuse BEFORE INSERT ON edges BEGIN SELECT RAISE(ABORT,'no'); END;", -1},
+        {"CREATE TABLE token_vectors (id INTEGER PRIMARY KEY);", -1},
+        {"BEGIN;", -1},
+    };
+    static const char *const sql[] = {
+        "SELECT group_concat(id||'|'||properties, char(10)) FROM (SELECT * FROM nodes ORDER BY id)",
+        "SELECT group_concat(source_id||'|'||type||'|'||target_id||'|'||properties, char(10))"
+        " FROM (SELECT * FROM edges ORDER BY source_id, target_id, type)",
+        "SELECT group_concat(node_id||'|'||project||'|'||hex(vector), char(10))"
+        " FROM (SELECT * FROM node_vectors ORDER BY node_id)",
+        "SELECT group_concat(id||'|'||project||'|'||token||'|'||hex(vector)||'|'||idf, char(10))"
+        " FROM (SELECT * FROM token_vectors ORDER BY id)",
+    };
+    enum { TEXTS = sizeof(sql) / sizeof(sql[0]) };
+    static const uint8_t vector[] = {1, 0, 255, 128};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *before[TEXTS];
+        char *after[2][TEXTS];
+        int rc[2];
+        for (int side = 0; side < 2; side++) {
+            cbm_store_t *store = cbm_store_open_memory();
+            cbm_gbuf_t *gbuf = cbm_gbuf_new("shop", "/s");
+            ASSERT_NOT_NULL(store);
+            ASSERT_NOT_NULL(gbuf);
+            /* The memory store has the vector tables only if a case makes them. */
+            ASSERT_EQ(cbm_store_exec(store, "DROP TABLE IF EXISTS node_vectors;"
+                                            "DROP TABLE IF EXISTS token_vectors;"),
+                      CBM_STORE_OK);
+            ASSERT_EQ(cbm_store_exec(store, rows), CBM_STORE_OK);
+            ASSERT_EQ(cbm_delta_load_related(store, "shop", gbuf), 0);
+            static const char *const props[] = {
+                "{\"decorators\":[\"@x\"],\"decorator_tags\":[\"new\",\"caf\xc3\xa9\"]}",
+                "{\"decorators\":[\"@y\"]}",
+                "{\"decorator_tags\":[\"ignored\"]}",
+            };
+            for (int64_t id = 1; id <= 3; id++) {
+                cbm_gbuf_node_t *node = (cbm_gbuf_node_t *)cbm_gbuf_find_by_id(gbuf, id);
+                ASSERT_NOT_NULL(node);
+                (void)cbm_gbuf_node_set_properties_json(node, props[id - 1]);
+            }
+            (void)cbm_gbuf_insert_edge(gbuf, 2, 3, "SIMILAR_TO", "{\"jaccard\":0.9}");
+            (void)cbm_gbuf_insert_edge(gbuf, 2, 1, "OVERRIDE", "{}");
+            (void)cbm_gbuf_insert_edge(gbuf, 3, 2, "CALLS", "{}"); /* not a kind it writes */
+            ASSERT_EQ(cbm_gbuf_store_vector(gbuf, 1, vector, sizeof(vector)), 0);
+            ASSERT_EQ(cbm_gbuf_store_token_vector(gbuf, "cart", vector, 2, 1.2345F), 0);
+            ASSERT_EQ(cbm_gbuf_store_token_vector(gbuf, "order", vector, 3, 0.0F), 0);
+            ASSERT_EQ(cbm_store_exec(store, cases[c].after_load), CBM_STORE_OK);
+            for (int t = 0; side == 0 && t < TEXTS; t++) {
+                before[t] = delta_query_text(store, sql[t]);
+            }
+            rc[side] = side == 0 ? cbm_delta_write_related(store, "shop", gbuf)
+                                 : cbm_pipeline_test_delta_write_related_c(store, "shop", gbuf);
+            for (int t = 0; t < TEXTS; t++) {
+                after[side][t] = delta_query_text(store, sql[t]);
+            }
+            cbm_gbuf_free(gbuf);
+            cbm_store_close(store);
+        }
+        bool same = true;
+        bool kept = true;
+        for (int t = 0; t < TEXTS; t++) {
+            if (strcmp(after[0][t], after[1][t]) != 0) {
+                same = false;
+                fprintf(stderr, "case %zu\nRust:\n%s\nC:\n%s\n", c, after[0][t], after[1][t]);
+            }
+            kept = kept && strcmp(after[0][t], before[t]) == 0;
+        }
+        bool written =
+            strstr(after[0][0], "\"new\"") && !strstr(after[0][0], "\"old\"") &&
+            !strstr(after[0][0], "ignored") &&
+            strcmp(after[0][1], "1|CALLS|2|{}\n2|OVERRIDE|1|{}\n"
+                                "2|SIMILAR_TO|3|{\"jaccard\":0.9}\n3|OVERRIDE|1|{}") == 0 &&
+            strstr(after[0][2], "1|shop|0100FF80") && strstr(after[0][3], "0100|1234");
+        for (int t = 0; t < TEXTS; t++) {
+            free(before[t]);
+            free(after[0][t]);
+            free(after[1][t]);
+        }
+        ASSERT_TRUE(same);
+        ASSERT_EQ(rc[0], cases[c].rc);
+        ASSERT_EQ(rc[1], cases[c].rc);
+        ASSERT_EQ(kept, cases[c].rc != 0);
+        ASSERT_EQ(written, cases[c].rc == 0);
+    }
+    PASS();
+}
+
 struct cbm_generation_dump {
     char calls[16];
     char fails;
@@ -43133,6 +43242,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_delta_preseed_matches_c);
     RUN_TEST(pipeline_delta_patch_matches_c);
     RUN_TEST(pipeline_delta_write_routes_matches_c);
+    RUN_TEST(pipeline_delta_write_related_matches_c);
     RUN_TEST(pipeline_generation_dump_order_matches_c);
     RUN_TEST(pipeline_live_generation_check_matches_c);
     RUN_TEST(pipeline_staged_generation_open_matches_c);
