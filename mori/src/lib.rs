@@ -1440,6 +1440,9 @@ mod python_namespace_facts;
 #[path = "../internal/cbm/r_imports.rs"]
 mod r_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/require_names.rs"]
+mod require_names;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/ruby_imports.rs"]
 mod ruby_imports;
 #[cfg(any(feature = "native-engine-abi", test))]

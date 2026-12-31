@@ -10351,6 +10351,10 @@ static TSNode destructure_ident(TSNode pat_child) {
     return ts_node_named_child(pat_child, 0);
 }
 
+/* True when `decl` takes `name` out of `require("...")`: `{ a, b: name } = require(...)` or
+ * `name = require(...).a`. extract_imports records such a name as an import of its own. */
+extern bool mori_es_require_takes(TSNode decl, TSNode name, const char *source, size_t source_len);
+
 /* Emit individual Variable nodes for each destructured binding. */
 static void extract_destructured_vars(CBMExtractCtx *ctx, TSNode pattern, TSNode decl,
                                       CBMArena *a) {
@@ -10360,6 +10364,9 @@ static void extract_destructured_vars(CBMExtractCtx *ctx, TSNode pattern, TSNode
         TSNode ident = destructure_ident(pat_child);
         if (ts_node_is_null(ident)) {
             continue;
+        }
+        if (mori_es_require_takes(decl, ident, ctx->source, (size_t)ctx->source_len)) {
+            continue; /* an import, as the names of an ESM import */
         }
         char *id_text = cbm_node_text(a, ident, ctx->source);
         if (id_text && id_text[0]) {
@@ -10546,9 +10553,10 @@ static void extract_js_vars(CBMExtractCtx *ctx, TSNode node, CBMArena *a) {
                  * definition — extract_imports records local_name="foo". A
                  * Variable node here shadows call resolution onto the alias
                  * and orphans the imported callee (#871); ESM `import`
-                 * bindings emit no Variable either. Destructured requires
-                 * keep theirs: the import row only records the module. */
-                if (is_require) {
+                 * bindings emit no Variable either. The same holds for
+                 * `const foo = require('./foo').bar`. */
+                if (is_require ||
+                    mori_es_require_takes(child, vname, ctx->source, (size_t)ctx->source_len)) {
                     continue;
                 }
                 int before = ctx->result->defs.count;

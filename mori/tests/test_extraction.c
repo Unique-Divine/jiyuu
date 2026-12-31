@@ -6836,6 +6836,15 @@ TEST(js_require_names) {
         {"const { inner: { deep }, body } = require('./draft');", {"body"}, {"body"}},
         {"const { inner: { deep } } = require('./draft');", {"draft"}, {NULL}},
         {"const { ...rest } = require('./draft');", {"draft"}, {NULL}},
+        /* One name from two places means nothing for the whole file; the same place twice does. */
+        {"function f() { const { a } = require('./draft'); }\n"
+         "function g() { const { b: a } = require('./draft'); }",
+         {"draft", "draft"},
+         {NULL}},
+        {"function f() { const { a } = require('./draft'); }\n"
+         "function g() { const { a } = require('./draft'); }",
+         {"a", "a"},
+         {"a", "a"}},
         {"require('./draft').body('a');", {"draft"}, {NULL}},
         {"require('./draft');", {"draft"}, {NULL}},
     };
@@ -6855,6 +6864,15 @@ TEST(js_require_names) {
                 ASSERT_STR_EQ(imp->local_name, cases[i].locals[k]);
                 ASSERT_STR_EQ(imp->member ? imp->member : "", member);
                 ASSERT_STR_EQ(imp->module_path, "./draft");
+            }
+            /* A name that is an import is no variable of the file. */
+            for (int d = 0; d < r->defs.count; d++) {
+                const CBMDefinition *def = &r->defs.items[d];
+                for (int k = 0; k < count; k++) {
+                    ASSERT_FALSE(
+                        strcmp(def->label, "Variable") == 0 &&
+                        strncmp(def->name, cases[i].locals[k], strlen(cases[i].locals[k])) == 0);
+                }
             }
             cbm_free_result(r);
         }

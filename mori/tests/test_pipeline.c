@@ -19698,6 +19698,13 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/local.js", "function load() {\n  const { other } = " DRAFT ";\n  other('a');\n}\n"
                          "function outer() {\n  function inner(b) {\n    return b;\n  }\n"
                          "  return inner('c');\n}\n"},
+        /* The same with the name that another function takes. */
+        {"app/same.js", "function load() {\n  const { body } = " DRAFT ";\n  body('a');\n}\n"
+                        "function outer() {\n  function body(b) {\n    return b;\n  }\n"
+                        "  return body('c');\n}\n"},
+        {"app/top.js", "const { body } = " DRAFT ";\n"
+                       "function outer() {\n  function body(b) {\n    return b;\n  }\n"
+                       "  return body('c');\n}\n"},
     };
 #undef DRAFT
 #undef USE
@@ -19712,6 +19719,9 @@ TEST(pipeline_names_taken_out_of_require) {
         {".member.member", ".app.draft.body", 1},     {".typed.typed", ".app.draft.body", 1},
         {".package.package", ".app.draft.body", 0},   {".package.package", ".lib.tool.body", 0},
         {".local.load", ".app.draft.other", 1},       {".local.outer", ".app.local.inner", 1},
+        {".same.outer", ".app.same.body", 1},         {".same.outer", ".app.draft.body", 0},
+        {".top.outer", ".app.top.body", 1},           {".top.outer", ".app.draft.body", 0},
+        {".package.package", ".app.package.body", 0},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
     for (int fillers = 0; fillers <= 52; fillers += 52) {

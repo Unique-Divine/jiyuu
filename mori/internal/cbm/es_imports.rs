@@ -1,5 +1,7 @@
 //! ES module and CommonJS imports from Mori's live Tree-sitter tree.
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void};
 
 use crate::native_imports::{
@@ -9,10 +11,19 @@ use crate::native_tree::{BorrowedNode as Node, RawNode, TreeCursor};
 
 type ExtractStatic = unsafe extern "C" fn(*mut c_void, RawNode, bool) -> bool;
 
+/// A name taken out of `require(…)`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Taken<'source> {
+    path: &'source [u8],
+    member: &'source [u8],
+    local: &'source [u8],
+}
+
 struct Extractor<'source> {
     source: &'source [u8],
     context: *mut c_void,
     emit: Emit,
+    taken: RefCell<Vec<Taken<'source>>>,
 }
 
 impl<'source> Extractor<'source> {
@@ -46,18 +57,29 @@ impl<'source> Extractor<'source> {
             })?;
         let path = self.path(argument)?;
         let parent = call.parent();
-        let names = parent.map_or_else(Vec::new, |node| self.taken_names(node));
+        // `const { a } = require(…)` or, one level up, `const a = require(…).a`.
+        let declarator = parent.and_then(|node| match node.kind().to_bytes() {
+            b"variable_declarator" => Some(node),
+            b"member_expression" => node
+                .parent()
+                .filter(|node| node.kind() == c"variable_declarator"),
+            _ => None,
+        });
+        let names = declarator.map_or_else(Vec::new, |node| {
+            crate::require_names::names(node, self.source)
+        });
         if !names.is_empty() {
-            for (member, local) in names {
-                self.emit(Import {
-                    path,
-                    local: Some(local),
-                    member: Some(member),
-                    is_default: false,
-                    local_name_synthesized: false,
-                    kind: ImportKind::Module,
-                });
-            }
+            let text = |node: Node<'_>| node.text(self.source);
+            self.taken.borrow_mut().extend(names.into_iter().filter_map(
+                |(member, local)| {
+                    let (member, local) = (text(member)?, text(local)?);
+                    Some(Taken {
+                        path,
+                        member,
+                        local,
+                    })
+                },
+            ));
             return Some(());
         }
         let declared = parent
@@ -83,61 +105,6 @@ impl<'source> Extractor<'source> {
         Some(())
     }
 
-    /// The names a declaration takes out of `require(…)`, each as the exported
-    /// and the local one: `const { a, b: c } = require(…)` or
-    /// `const c = require(…).b`.
-    fn taken_names(
-        &self,
-        parent: Node<'_>,
-    ) -> Vec<(&'source [u8], &'source [u8])> {
-        let text = |node: Node<'_>| node.text(self.source);
-        if parent.kind() == c"member_expression" {
-            let member = parent.field(c"property").and_then(text);
-            let local = parent
-                .parent()
-                .filter(|node| node.kind() == c"variable_declarator")
-                .and_then(|node| self.identifier_field(node, c"name"));
-            return member.zip(local).into_iter().collect();
-        }
-        let Some(pattern) = parent
-            .field(c"name")
-            .filter(|_| parent.kind() == c"variable_declarator")
-            .filter(|name| name.kind() == c"object_pattern")
-        else {
-            return Vec::new();
-        };
-        // `{ a = 1 }` and `{ a: b = 1 }` wrap the name together with its default.
-        let bare = |node: Node<'_>| {
-            let name = match node.kind().to_bytes() {
-                b"object_assignment_pattern" | b"assignment_pattern" => {
-                    node.field(c"left").and_then(text)
-                }
-                b"shorthand_property_identifier_pattern" | b"identifier" => {
-                    text(node)
-                }
-                _ => None,
-            };
-            name.filter(|name| {
-                !name.starts_with(b"{") && !name.starts_with(b"[")
-            })
-        };
-        pattern
-            .named_children()
-            .filter_map(|entry| {
-                if entry.kind() == c"pair_pattern" {
-                    let key = entry
-                        .field(c"key")
-                        .filter(|key| key.kind() == c"property_identifier");
-                    return key
-                        .and_then(text)
-                        .zip(entry.field(c"value").and_then(bare));
-                }
-                let name = bare(entry)?;
-                Some((name, name))
-            })
-            .collect()
-    }
-
     fn identifier_field(
         &self,
         node: Node<'_>,
@@ -159,6 +126,35 @@ impl<'source> Extractor<'source> {
                 self.identifier_field(declarator, c"name")
             }
             _ => None,
+        }
+    }
+
+    /// An import counts for the whole file, a `const` only in its block. A name
+    /// that the file takes from several places therefore binds nothing: each
+    /// such row only records its module.
+    fn emit_taken(&self) {
+        let taken = self.taken.borrow();
+        let mut first = HashMap::new();
+        let mut several = HashSet::new();
+        for name in taken.iter() {
+            if *first.entry(name.local).or_insert(name) != name {
+                several.insert(name.local);
+            }
+        }
+        for name in taken.iter() {
+            let one = !several.contains(name.local);
+            self.emit(Import {
+                path: name.path,
+                local: Some(if one {
+                    name.local
+                } else {
+                    path_last(name.path)
+                }),
+                member: one.then_some(name.member),
+                is_default: false,
+                local_name_synthesized: !one,
+                kind: ImportKind::Module,
+            });
         }
     }
 
@@ -227,10 +223,12 @@ unsafe extern "C" fn mori_es_extract_imports(
     // SAFETY: The caller supplies the original buffer, including for embedded trees.
     let source =
         unsafe { std::slice::from_raw_parts(source.cast(), source_len) };
-    Extractor {
+    let extractor = Extractor {
         source,
         context,
         emit,
-    }
-    .walk(&root, extract_static, ts_static);
+        taken: RefCell::default(),
+    };
+    extractor.walk(&root, extract_static, ts_static);
+    extractor.emit_taken();
 }
