@@ -59,7 +59,6 @@ CODES = frozenset(
     {
         "account_busy",
         "account_held",
-        "account_required",
         "account_unavailable",
         "add_spacing",
         "bot_not_visible",
