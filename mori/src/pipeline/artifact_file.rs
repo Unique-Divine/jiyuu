@@ -37,19 +37,33 @@ fn close(file: File) -> io::Result<()> {
     Ok(())
 }
 
-/// Write `data` beside `path` and move it into place.
+/// Write `data` beside `path` and move it into place. The temporary file is
+/// always a new one. A link checked in under its name is removed, not followed.
 fn replace(path: &Path, data: &[u8]) -> Result<(), Failure> {
     let mut temp = OsString::from(path);
     temp.push(".tmp");
     let temp = PathBuf::from(temp);
-    let mut file = File::create(&temp).map_err(at(c"open_temp"))?;
+    let file = match fs::remove_file(&temp) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => File::create_new(&temp),
+    };
+    install(file.map_err(at(c"open_temp"))?, &temp, path, data)
+}
+
+/// Fill `file`, which is open at `temp`, and move it to `path`.
+fn install(
+    mut file: File,
+    temp: &Path,
+    path: &Path,
+    data: &[u8],
+) -> Result<(), Failure> {
     let written = file
         .write_all(data)
         .map_err(at(c"write_temp"))
         .and_then(|()| close(file).map_err(at(c"close_temp")))
-        .and_then(|()| fs::rename(&temp, path).map_err(at(c"rename_temp")));
+        .and_then(|()| fs::rename(temp, path).map_err(at(c"rename_temp")));
     if written.is_err() {
-        let _ = fs::remove_file(&temp);
+        let _ = fs::remove_file(temp);
     }
     written
 }
@@ -140,6 +154,26 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_temporary_file_is_always_new() {
+        let folder = folder("new");
+        let path = folder.join("file");
+        let temp = folder.join("file.tmp");
+        let other = folder.join("other");
+        fs::write(&other, "other").unwrap();
+        std::os::unix::fs::symlink(&other, &temp).unwrap();
+        replace(&path, b"new").unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"other");
+        assert!(path.symlink_metadata().unwrap().is_file());
+
+        fs::write(&temp, "left by a stopped run").unwrap();
+        replace(&path, b"newer").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"newer");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_full_disk_leaves_the_old_file() {
@@ -147,14 +181,15 @@ mod tests {
         let path = folder.join("file");
         fs::write(&path, "old").unwrap();
         let temp = folder.join("file.tmp");
-        std::os::unix::fs::symlink("/dev/full", &temp).unwrap();
+        fs::write(&temp, "").unwrap();
+        let disk = File::options().write(true).open("/dev/full").unwrap();
         let full = Failure {
             step: c"write_temp",
             code: libc::ENOSPC,
         };
-        assert_eq!(replace(&path, b"new"), Err(full));
+        assert_eq!(install(disk, &temp, &path, b"new"), Err(full));
         assert_eq!(fs::read(&path).unwrap(), b"old");
-        assert!(temp.symlink_metadata().is_err());
+        assert!(!temp.exists());
         fs::remove_dir_all(folder).unwrap();
     }
 }
