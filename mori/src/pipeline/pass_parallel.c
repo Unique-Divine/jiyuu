@@ -2684,61 +2684,103 @@ typedef struct {
     const char **imp_keys;
     const char **imp_vals;
     int imp_count;
-    const char *namespace_name;
+    const char *package; /* declared package or namespace, or NULL */
 } fth_file_t;
 
-/* The declared namespace of the C# type that owns `member_qn`, or NULL. */
-static const char *fth_csharp_namespace(const resolve_ctx_t *rc, const char *member_qn) {
-    const CBMTypeRegistry *types = cbm_pxc_registry_for_lang(rc->cross_registries, CBM_LANG_CSHARP);
+/* The type that owns a member, by the name and the package it was declared with.
+ * One such type can have several nodes: the parts of a C# partial class, or a
+ * Kotlin class that each source set of a multiplatform project declares. */
+typedef struct {
+    const char *package; /* NULL when unknown */
+    const char *name;    /* with its outer types; points into the member's QN */
+    size_t name_len;
+} fth_type_t;
+
+static fth_type_t fth_declared_type(const resolve_ctx_t *rc, CBMLanguage lang,
+                                    const char *member_qn) {
+    fth_type_t type = {0};
     const char *end = strrchr(member_qn, '.');
-    char *owner = types && end ? cbm_strndup(member_qn, (size_t)(end - member_qn)) : NULL;
-    const CBMRegisteredType *type = owner ? cbm_registry_lookup_type(types, owner) : NULL;
-    free(owner);
-    return type ? type->namespace_qn : NULL;
+    size_t module_len =
+        lang == CBM_LANG_CSHARP || lang == CBM_LANG_JAVA || lang == CBM_LANG_KOTLIN
+            ? cbm_pxc_declaring_module(rc->module_def_index, rc->all_defs, member_qn, &type.package)
+            : 0;
+    if (!end || module_len == 0) {
+        return type;
+    }
+    type.name = member_qn + module_len + SKIP_ONE;
+    type.name_len = (size_t)(end - type.name);
+    if (lang == CBM_LANG_CSHARP) {
+        /* A C# file can declare several namespaces, so the type itself decides. */
+        const CBMTypeRegistry *types =
+            cbm_pxc_registry_for_lang(rc->cross_registries, CBM_LANG_CSHARP);
+        char *owner = types ? cbm_strndup(member_qn, (size_t)(end - member_qn)) : NULL;
+        const CBMRegisteredType *found = owner ? cbm_registry_lookup_type(types, owner) : NULL;
+        type.package = found ? found->namespace_qn : NULL;
+        free(owner);
+    }
+    if (type.package && !type.package[0]) {
+        type.package = NULL;
+    }
+    return type;
 }
 
-/* Whether an import of the file leads to the type `type_name` that owns
- * `candidate`. */
-static bool fth_imports_owner(const resolve_ctx_t *rc, const fth_file_t *file,
-                              const cbm_gbuf_node_t *candidate, const char *type_name) {
-    const char *qn = candidate->qualified_name;
+/* Whether two members have the same owner. */
+static bool fth_same_owner(const char *a_qn, const fth_type_t *a, const char *b_qn,
+                           const fth_type_t *b) {
+    size_t len = (size_t)(strrchr(a_qn, '.') - a_qn);
+    if (strncmp(a_qn, b_qn, len + SKIP_ONE) == 0 && strrchr(b_qn, '.') == b_qn + len) {
+        return true;
+    }
+    return a->package && b->package && strcmp(a->package, b->package) == 0 &&
+           a->name_len == b->name_len && strncmp(a->name, b->name, a->name_len) == 0;
+}
+
+/* Whether an import of the file names the type that owns `qn`. */
+static bool fth_imports_owner(const fth_file_t *file, const char *qn, const fth_type_t *type,
+                              const char *type_name) {
     if (cbm_pipeline_import_names_owner(qn, type_name, file->imp_keys, file->imp_vals,
                                         file->imp_count)) {
         return true;
     }
+    size_t package_len = type->package ? strlen(type->package) : 0;
     for (int i = 0; i < file->imports->count; i++) {
         const CBMImport *imp = &file->imports->items[i];
-        if (imp->local_name && imp->module_path && strcmp(imp->local_name, type_name) == 0 &&
-            cbm_pipeline_import_path_names_owner(qn, imp->module_path)) {
-            return true;
+        if (!imp->local_name || !imp->module_path || strcmp(imp->local_name, type_name) != 0) {
+            continue;
         }
-    }
-    const char *ns = file->lang == CBM_LANG_CSHARP ? fth_csharp_namespace(rc, qn) : NULL;
-    if (!ns || !ns[0]) {
-        return false;
-    }
-    /* A C# file sees the types of its own namespace, of the ones around it, and of
-     * each `using`. */
-    size_t len = strlen(ns);
-    if (file->namespace_name && strncmp(file->namespace_name, ns, len) == 0 &&
-        (file->namespace_name[len] == '\0' || file->namespace_name[len] == '.')) {
-        return true;
-    }
-    for (int i = 0; i < file->imports->count; i++) {
-        const char *path = file->imports->items[i].module_path;
-        if (path && strcmp(path, ns) == 0) {
+        const char *path = imp->module_path;
+        if (cbm_pipeline_import_path_names_owner(qn, path) ||
+            (package_len > 0 && strncmp(path, type->package, package_len) == 0 &&
+             path[package_len] == '.' &&
+             strncmp(path + package_len + SKIP_ONE, type->name, type->name_len) == 0 &&
+             path[package_len + SKIP_ONE + type->name_len] == '\0')) {
             return true;
         }
     }
     return false;
 }
 
-/* Whether two owners of one name are parts of one C# partial class. */
-static bool fth_same_partial_class(const resolve_ctx_t *rc, CBMLanguage lang, const char *a,
-                                   const char *b) {
-    const char *a_ns = lang == CBM_LANG_CSHARP ? fth_csharp_namespace(rc, a) : NULL;
-    const char *b_ns = a_ns ? fth_csharp_namespace(rc, b) : NULL;
-    return b_ns && strcmp(a_ns, b_ns) == 0;
+/* Whether the file sees the type without naming it in an import: the type is in
+ * the file's own package or in one that the file imports as a whole. */
+static bool fth_sees_type(const fth_file_t *file, const fth_type_t *type, const char *type_name) {
+    if (!type->package || type->name_len != strlen(type_name)) {
+        return false;
+    }
+    size_t len = strlen(type->package);
+    /* C# also sees the namespaces around its own. */
+    if (file->package && strncmp(file->package, type->package, len) == 0 &&
+        (file->package[len] == '\0' ||
+         (file->lang == CBM_LANG_CSHARP && file->package[len] == '.'))) {
+        return true;
+    }
+    for (int i = 0; i < file->imports->count; i++) {
+        const char *path = file->imports->items[i].module_path;
+        if (path && strncmp(path, type->package, len) == 0 &&
+            (path[len] == '\0' || strcmp(path + len, ".*") == 0)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Whether the file imports `type_name` from outside the project, or from a
@@ -2762,41 +2804,50 @@ static bool fth_import_settles(const fth_file_t *file, const char *type_name) {
 
 /* Choose among `cands` the member of the one type `type_name` that the call can
  * mean. An owner in the caller's file comes first, then one that the file
- * imports, then the only owner of that name that the caller's language can call.
- * Returns false when no candidate has such an owner. Sets *out to NULL when
- * several types are left or an import names another one. The candidates are in
- * QN order, and only the parts of a partial class are chosen by it (#1935). */
+ * imports by name, then one that it sees through a package, then the only owner
+ * of that name that the caller's language can call. Returns false when no
+ * candidate has such an owner. Sets *out to NULL when several types are left or
+ * an import names another one. The candidates are in QN order, and only the
+ * nodes of one type are chosen by it (#1935). */
 static bool fth_pick_owner(const resolve_ctx_t *rc, const fth_file_t *file, const char **cands,
                            int cand_count, int64_t source_id, const char *type_name,
                            const char **out) {
-    enum { OWN_FILE, IMPORTED, ANYWHERE, RANKS };
-    const cbm_gbuf_node_t *match[RANKS] = {NULL};
-    int matches[RANKS] = {0};
+    enum { OWN_FILE, IMPORTED, VISIBLE, ANYWHERE, RANKS };
+    const char *match[RANKS] = {NULL};
+    fth_type_t match_type[RANKS] = {{0}};
+    bool several[RANKS] = {false};
     for (int ci = 0; ci < cand_count; ci++) {
-        if (!fth_owner_segment_is(cands[ci], type_name)) {
+        const char *qn = cands[ci];
+        if (!fth_owner_segment_is(qn, type_name)) {
             continue;
         }
-        const cbm_resolution_t hint = {.qualified_name = cands[ci], .strategy = "field_type_hint"};
-        const cbm_gbuf_node_t *node = cbm_gbuf_find_by_qn(rc->main_gbuf, cands[ci]);
+        const cbm_resolution_t hint = {.qualified_name = qn, .strategy = "field_type_hint"};
+        const cbm_gbuf_node_t *node = cbm_gbuf_find_by_qn(rc->main_gbuf, qn);
         if (!node || node->id == source_id ||
             cbm_registry_name_guess_vetoed(rc->registry, file->lang, &hint)) {
             continue;
         }
+        const fth_type_t type = fth_declared_type(rc, file->lang, qn);
         int rank = node->file_path && strcmp(node->file_path, file->rel) == 0 ? OWN_FILE
-                   : fth_imports_owner(rc, file, node, type_name)             ? IMPORTED
+                   : fth_imports_owner(file, qn, &type, type_name)            ? IMPORTED
+                   : fth_sees_type(file, &type, type_name)                    ? VISIBLE
                                                                               : ANYWHERE;
         if (!match[rank]) {
-            match[rank] = node;
-            matches[rank] = 1;
-        } else if (!fth_same_partial_class(rc, file->lang, match[rank]->qualified_name,
-                                           cands[ci])) {
-            matches[rank]++;
+            match[rank] = qn;
+            match_type[rank] = type;
+        } else if (!fth_same_owner(match[rank], &match_type[rank], qn, &type)) {
+            several[rank] = true;
         }
     }
-    int rank = matches[OWN_FILE] ? OWN_FILE : matches[IMPORTED] ? IMPORTED : ANYWHERE;
-    bool settled = rank == ANYWHERE && fth_import_settles(file, type_name);
-    *out = matches[rank] == 1 && !settled ? match[rank]->qualified_name : NULL;
-    return matches[rank] > 0;
+    int rank = OWN_FILE;
+    while (rank < ANYWHERE && !match[rank]) {
+        rank++;
+    }
+    /* A C# `using` names a namespace, which can end in the name of a type. */
+    bool settled = (rank == ANYWHERE || (rank == VISIBLE && file->lang != CBM_LANG_CSHARP)) &&
+                   fth_import_settles(file, type_name);
+    *out = several[rank] || settled ? NULL : match[rank];
+    return match[rank] != NULL;
 }
 
 /* Rebind an ambiguous match through the receiver's name: `_orderRepo.Save()`
@@ -3256,7 +3307,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                 .imp_keys = imp_keys,
                 .imp_vals = imp_vals,
                 .imp_count = imp_count,
-                .namespace_name = result->namespace_name,
+                .package = result->namespace_name,
             };
             try_field_type_hint(rc, &res, call->callee_name, source_node->id, &hint_file);
         }

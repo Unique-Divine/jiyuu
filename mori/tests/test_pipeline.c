@@ -17264,6 +17264,7 @@ typedef struct {
 static void hint_expand(char *out, size_t size, const char *text, const char *type,
                         const char *module) {
     size_t used = 0;
+    out[0] = '\0';
     for (const char *p = text; *p && used + SKIP_ONE < size; p++) {
         char piece[CBM_SZ_64] = {*p, '\0'};
         if (p[0] == '{' && p[1] && p[2] == '}') {
@@ -17416,6 +17417,43 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
                     "    public void callIface() { var radar = Pool.Take(); radar.Sweep(); }\n"
                     "    public void callPart() { var crate = Pool.Take(); crate.Pack(); }\n"
                     "} }\n");
+    /* A multiplatform Kotlin class is one type in each of its source sets. A
+     * second package with the same class makes it two, unless the caller is in
+     * one of the packages or imports it. */
+    static const char *const sets[][2] = {
+        {"mp/common/Tank.kt", "package mill\nexpect class Tank { fun drain(): Int\n"
+                              "    fun drain(n: Int): Int }\n"},
+        {"mp/jvm/Tank.kt", "package mill\nactual class Tank { actual fun drain(): Int = 1\n"
+                           "    actual fun drain(n: Int): Int = n }\n"},
+        {"mp/native/Tank.kt", "package mill\nactual class Tank { actual fun drain(): Int = 2\n"
+                              "    actual fun drain(n: Int): Int = n }\n"},
+        {"mp/farm/Tank.kt", "package farm\nclass Tank { fun drain(): Int = 3 }\n"},
+        {"mp/farm/Pump.kt", "package farm\nclass Pump { fun drain(): Int = 4 }\n"},
+        {"mp/a/Own.kt", "package mill\nfun tankOwn(): Int { val tank = take(); "
+                        "return tank.drain() }\n"},
+        {"mp/a/Named.kt", "package use\nimport mill.Tank\nfun tankNamed(): Int { "
+                          "val tank = take(); return tank.drain() }\n"},
+        {"mp/a/Star.kt", "package use\nimport mill.*\nfun tankStar(): Int { "
+                         "val tank = take(); return tank.drain() }\n"},
+        {"mp/a/Over.kt", "package farm\nimport mill.Tank\nfun tankOver(): Int { "
+                         "val tank = take(); return tank.drain() }\n"},
+        {"mp/a/None.kt", "package use\nfun tankNone(): Int { val tank = take(); "
+                         "return tank.drain() }\n"},
+        {"jv/one/Cask.java", "package cellar;\npublic class Cask { public int tap() { return 1; }\n"
+                             "    public int tap(int n) { return n; } }\n"},
+        {"jv/two/Cask.java",
+         "package attic;\npublic class Cask { public int tap() { return 2; } }\n"},
+        {"jv/three/CaskOwn.java", "package cellar;\npublic class CaskOwn { public int caskOwn() { "
+                                  "var cask = Pool.take(); return cask.tap(); } }\n"},
+        {"jv/three/CaskStar.java", "package use;\nimport cellar.*;\npublic class CaskStar { "
+                                   "public int caskStar() { var cask = Pool.take(); "
+                                   "return cask.tap(); } }\n"},
+        {"jv/three/CaskNone.java", "package use;\npublic class CaskNone { public int caskNone() { "
+                                   "var cask = Pool.take(); return cask.tap(); } }\n"},
+    };
+    for (size_t i = 0; i < sizeof(sets) / sizeof(sets[0]); i++) {
+        write_temp_file(tmp, sets[i][0], sets[i][1]);
+    }
     for (int i = 0; i < 52; i++) {
         char name[64];
         char body[64];
@@ -17458,6 +17496,20 @@ TEST(pipeline_parallel_field_hint_picks_visible_owner) {
     ASSERT_EQ(count_calls_with(s, project, ".callPair", ".Depot.Fetch", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".callIface", ".IRadar.Sweep", "field_type_hint"), 1);
     ASSERT_EQ(count_calls_with(s, project, ".callPart", ".Crate.Pack", "field_type_hint"), 1);
+    static const char *const same_package[][2] = {
+        {".tankOwn", ".mp.common.Tank."},  {".tankNamed", ".mp.common.Tank."},
+        {".tankStar", ".mp.common.Tank."}, {".tankOver", ".mp.common.Tank."},
+        {".caskOwn", ".jv.one.Cask."},     {".caskStar", ".jv.one.Cask."},
+    };
+    for (size_t i = 0; i < sizeof(same_package) / sizeof(same_package[0]); i++) {
+        if (hint_calls_into(s, project, same_package[i][0], "", same_package[i][1]) != 1) {
+            printf("  field hint caller %s: wrong target\n", same_package[i][0]);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    ASSERT_EQ(count_calls_with(s, project, ".tankNone", "", "field_type_hint"), 0);
+    ASSERT_EQ(count_calls_with(s, project, ".caskNone", "", "field_type_hint"), 0);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
