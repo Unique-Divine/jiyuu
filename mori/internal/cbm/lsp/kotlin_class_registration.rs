@@ -1,15 +1,17 @@
 //! Register Kotlin class and object members in declaration order.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::Type;
-use crate::kotlin_ast_signature::{cbm_kotlin_ast_signature, child_kind};
+use crate::kotlin_ast_signature::{
+    argument_range, cbm_kotlin_ast_signature, child_kind,
+};
 use crate::kotlin_class_fields::class_fields;
+use crate::kotlin_constructors::{SECONDARY, register_source_primary};
 use crate::kotlin_declarations::{Declaration, name_child};
 use crate::kotlin_destructuring::cbm_kotlin_bind_destructuring;
 use crate::kotlin_dsl_receiver::cbm_kotlin_method_dsl_receiver;
-use crate::kotlin_expression_nodes::cbm_kotlin_registered_func_qn;
 use crate::kotlin_function_declaration::cbm_kotlin_register_function_declaration;
 use crate::kotlin_inheritance::cbm_kotlin_inheritance;
 use crate::kotlin_member_lookup::kt_join_dot;
@@ -61,6 +63,8 @@ unsafe extern "C" {
         owner: Name,
         signature: Type,
         decorators: *mut Name,
+        min_args: c_int,
+        max_args: c_int,
     );
 }
 
@@ -159,6 +163,9 @@ impl DeclarationView {
                 }
             }
             cbm_kotlin_add_ast_type(ctx, &row);
+            if is_class && !row.interface {
+                register_source_primary(ctx, qualified, node);
+            }
 
             let Some(body) = child_kind(node, c"class_body")
                 .or_else(|| child_kind(node, c"enum_class_body"))
@@ -202,7 +209,7 @@ impl DeclarationView {
                     }
                     (text.cast_const(), true)
                 }
-                b"secondary_constructor" => (c"<init>".as_ptr(), false),
+                b"secondary_constructor" => (SECONDARY.as_ptr(), false),
                 b"class_declaration" => {
                     self.register_type(ctx, node, TypeKind::Class);
                     return;
@@ -236,8 +243,10 @@ impl DeclarationView {
             } else {
                 ptr::null_mut()
             };
+            let (min_args, max_args) = argument_range(ctx, node);
             cbm_kotlin_add_ast_member(
-                ctx, name, qualified, owner, signature, decorators,
+                ctx, name, qualified, owner, signature, decorators, min_args,
+                max_args,
             );
         }
     }
@@ -297,15 +306,8 @@ unsafe extern "C" fn cbm_kotlin_find_materialized_constructor(
         if *name == 0 {
             return ptr::null();
         }
-        let named = cbm_registry_lookup_method(registry, class, name);
-        if !named.is_null() {
-            let target = cbm_kotlin_registered_func_qn(named);
-            if !target.is_null() {
-                return target;
-            }
-        }
         let secondary =
-            cbm_registry_lookup_method(registry, class, c"<init>".as_ptr());
+            cbm_registry_lookup_method(registry, class, SECONDARY.as_ptr());
         if secondary.is_null() {
             return ptr::null();
         }

@@ -3844,8 +3844,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                 jvm_external
                     ? cbm_pipeline_lsp_target_node_strict(rc->main_gbuf, rc->project_name,
                                                           lsp->callee_qn, allow_tail)
-                    : cbm_pipeline_lsp_target_node(rc->main_gbuf, rc->project_name, lsp->callee_qn,
-                                                   allow_tail);
+                    : cbm_pipeline_lsp_call_target_node(rc->main_gbuf, rc->project_name, lsp,
+                                                        allow_tail);
             if (lsp_target) {
                 res.qualified_name = lsp_target->qualified_name;
                 res.strategy = lsp->strategy ? lsp->strategy : "lsp_override";
