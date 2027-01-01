@@ -136,13 +136,18 @@ fn canonical_files() {
     });
 }
 
-fn with_tool(tool: &str, script: &str, run: impl FnOnce(&Path)) {
+/// Write a stand-in for `tool` into `bin`, and return the `PATH` that finds it.
+pub(super) fn stand_in(bin: &TempDir, tool: &str, script: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
-    let bin = TempDir::new();
     let file = bin.0.join(tool);
     fs::write(&file, script).unwrap();
     fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
-    let path = format!("{}:/usr/bin:/bin", bin.0.display());
+    format!("{}:/usr/bin:/bin", bin.0.display())
+}
+
+fn with_tool(tool: &str, script: &str, run: impl FnOnce(&Path)) {
+    let bin = TempDir::new();
+    let path = stand_in(&bin, tool, script);
     isolated_with_env(&[("PATH", &path), ("MORI_FAKE_TOOL", tool)], run);
 }
 

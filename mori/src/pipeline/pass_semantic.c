@@ -11,12 +11,14 @@
  *
  * Depends on: pass_definitions having populated the registry and graph buffer
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 #include "foundation/mem_core.h"
 #include "foundation/str_util.h" // cbm_json_escape
 #include "pipeline/pipeline.h"
 #include <stdint.h>
 #include "pipeline/pipeline_internal.h"
+#include "pipeline/lsp_surface.h"
 #include "graph_buffer/graph_buffer.h"
 #include "foundation/log.h"
 #include "foundation/compat.h"
@@ -66,6 +68,10 @@ static char *read_file(const char *path, int *out_len) {
         nread = (size_t)size;
     }
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
+    buf = cbm_source_text(CBM_MEM_CLASS_SEMANTIC, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }
@@ -708,30 +714,39 @@ static CBMFileResult *sem_get_or_extract(cbm_pipeline_ctx_t *ctx, int file_idx,
     return r;
 }
 
-/* Resolve Rust impl traits for one file's extraction results. */
-static int resolve_impl_traits(cbm_pipeline_ctx_t *ctx, const CBMFileResult *result,
-                               const char *module_qn, const char **imp_keys, const char **imp_vals,
-                               int imp_count) {
+/* The type or trait that an impl block names with `path`, or NULL when it is not clear. */
+static const cbm_gbuf_node_t *rust_impl_type(const cbm_pipeline_ctx_t *ctx, const cbm_gbuf_t *nodes,
+                                             const char *rel, const CBMImplTrait *impl,
+                                             const char *path, bool is_trait) {
+    char file[CBM_SZ_1K];
+    char name[CBM_SZ_1K];
+    if (!mori_rust_modules_written(ctx->rust_modules, rel, impl->module, path, is_trait, file, name,
+                                   sizeof(file))) {
+        return NULL;
+    }
+    const cbm_gbuf_node_t **found = NULL;
     int count = 0;
-    for (int t = 0; t < result->impl_traits.count; t++) {
-        CBMImplTrait *it = &result->impl_traits.items[t];
-        if (!it->trait_name || !it->struct_name) {
-            continue;
+    cbm_gbuf_find_by_name(nodes, name, &found, &count);
+    for (int i = 0; i < count; i++) {
+        if (found[i]->file_path && strcmp(found[i]->file_path, file) == 0 &&
+            cbm_label_is_type_like(found[i]->label)) {
+            return found[i];
         }
-        const char *trait_qn = resolve_as_class(ctx->registry, it->trait_name, module_qn, imp_keys,
-                                                imp_vals, imp_count, CBM_LANG_RUST);
-        if (!trait_qn) {
-            continue;
-        }
-        const char *struct_qn = resolve_as_class(ctx->registry, it->struct_name, module_qn,
-                                                 imp_keys, imp_vals, imp_count, CBM_LANG_RUST);
-        if (!struct_qn) {
-            continue;
-        }
-        const cbm_gbuf_node_t *tn = cbm_gbuf_find_by_qn(ctx->gbuf, trait_qn);
-        const cbm_gbuf_node_t *sn = cbm_gbuf_find_by_qn(ctx->gbuf, struct_qn);
-        if (tn && sn && tn->id != sn->id) {
-            cbm_gbuf_insert_edge(ctx->gbuf, sn->id, tn->id, "IMPLEMENTS", "{}");
+    }
+    return NULL;
+}
+
+int cbm_pipeline_rust_impl_edges(const cbm_pipeline_ctx_t *ctx, const cbm_gbuf_t *nodes,
+                                 cbm_gbuf_t *edges, const CBMFileResult *result, const char *rel) {
+    int count = 0;
+    for (int i = 0; ctx->rust_modules && i < result->impl_traits.count; i++) {
+        const CBMImplTrait *impl = &result->impl_traits.items[i];
+        const cbm_gbuf_node_t *trait =
+            rust_impl_type(ctx, nodes, rel, impl, impl->trait_name, true);
+        const cbm_gbuf_node_t *type =
+            trait ? rust_impl_type(ctx, nodes, rel, impl, impl->struct_name, false) : NULL;
+        if (type && type->id != trait->id) {
+            cbm_gbuf_insert_edge(edges, type->id, trait->id, "IMPLEMENTS", "{}");
             count++;
         }
     }
@@ -790,8 +805,7 @@ int cbm_pipeline_pass_semantic(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *f
         }
 
         /* ── IMPLEMENTS from impl_traits (Rust) ─────────────────── */
-        implements_count +=
-            resolve_impl_traits(ctx, result, module_qn, imp_keys, imp_vals, imp_count);
+        implements_count += cbm_pipeline_rust_impl_edges(ctx, ctx->gbuf, ctx->gbuf, result, rel);
 
         free(module_qn);
         cbm_pipeline_php_vendor_names_free(&php_vendor);

@@ -136,12 +136,7 @@ def test_build_mcp_info_reports_update_and_accounts():
     work = report["accounts"][1]
     assert work["label"] == "work"
     assert work["deviceModel"] == "Jiyuu MCP Work"
-    assert work["sessionEnvVar"] == "TELEGRAM_SESSION_STRING_WORK"
-    assert work["sessionKind"] == "string"
-    assert work["sessionFingerprint"] == server_info.fingerprint(
-        SECRETS["TELEGRAM_SESSION_STRING_WORK"]
-    )
-    assert report["accounts"][0]["sessionEnvVar"] == "TELEGRAM_SESSION_STRING"
+    assert work["sessionKind"] == "encrypted"
     assert report["envVarsSet"] == sorted(SECRETS)
 
 

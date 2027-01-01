@@ -60,7 +60,7 @@ fn resolve_path<'a>(path: &'a [u8], directory: &[u8]) -> Cow<'a, [u8]> {
     )
 }
 
-fn malloc_string(bytes: &[u8]) -> *mut c_char {
+pub(crate) fn malloc_string(bytes: &[u8]) -> *mut c_char {
     unsafe {
         let out = libc::malloc(bytes.len() + 1).cast::<u8>();
         if !out.is_null() {

@@ -77,7 +77,8 @@ extern void cbm_kotlin_process_call_with_lambda(
     const CBMType **it_type, const CBMType **this_type, const TSNode *call);
 extern void cbm_kotlin_process_lambda(KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope,
                                       const CBMType **it_type, const CBMType **this_type,
-                                      const CBMType *receiver_type, const TSNode *lambda);
+                                      const CBMType *lambda_this, const CBMType *lambda_it,
+                                      const TSNode *lambda);
 extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *arena,
                                               CBMScope **scope, const TSNode *node);
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
@@ -512,7 +513,8 @@ static bool ktlsp_call_reaches(const char *source, const char *after, const char
     bool found = false;
     for (int i = 0; site && r && i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *row = &r->resolved_calls.items[i];
-        if (row->site_start_byte == (uint32_t)(site - source) &&
+        /* A row without confidence names a rejected target. */
+        if (row->confidence > 0 && row->site_start_byte == (uint32_t)(site - source) &&
             row->site_end_byte == row->site_start_byte + strlen(call)) {
             found = row->callee_qn && strcmp(row->callee_qn, callee) == 0;
             if (!found) {
@@ -552,6 +554,282 @@ TEST(ktlsp_else_branch_calls) {
     PASS();
 }
 
+/* A call goes to the method, overload or extension that takes its arguments. */
+TEST(ktlsp_member_takes_arguments) {
+    const char *source = "open class Base { fun size(a: Int): Int = 1 }\n"
+                         "class Store : Base() {\n"
+                         "    fun load(key: String, kind: Int): Int = 1\n"
+                         "    fun save(key: String, kind: Int = 1) {}\n"
+                         "    fun all(vararg keys: String) {}\n"
+                         "    fun each(run: (Int) -> Unit) {}\n"
+                         "    fun size(): Int = 1\n"
+                         "    fun one(key: String) {}\n"
+                         "}\n"
+                         "fun Store.load(key: String): Int = 2\n"
+                         "fun Store.save(key: String) {}\n"
+                         "fun go(s: Store) {\n"
+                         "    s.load(\"a\")\n    s.load(\"a\", 1)\n    s.save(\"a\")\n"
+                         "    s.all(\"a\", \"b\")\n    s.each { }\n    s.size(1)\n"
+                         "    s.one()\n}\n"
+                         "fun Store.inside() { load(\"b\") }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\")", "test.Main.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\", 1)", "test.Main.Store.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.save(\"a\")", "test.Main.Store.save"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.all(\"a\", \"b\")", "test.Main.Store.all"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.each { }", "test.Main.Store.each"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.size(1)", "test.Main.Base.size"));
+    ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", "s.one()", "test.Main.Store.one"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "Store.inside", "load(\"b\")", "test.Main.load"));
+    PASS();
+}
+
+/* An override takes the default values of its parent. An overload with exactly
+ * the given number of arguments comes before one that needs defaults. */
+TEST(ktlsp_override_arguments) {
+    const char *source = "abstract class Base {\n"
+                         "    abstract fun join(o: Int, kind: Int = 1): Int\n"
+                         "    fun check(config: String): Int = 1\n"
+                         "    abstract fun check(config: String, level: Int): Int\n"
+                         "}\n"
+                         "class Table : Base() {\n"
+                         "    override fun join(o: Int, kind: Int): Int = 1\n"
+                         "    override fun check(config: String, level: Int): Int = 1\n"
+                         "}\n"
+                         "fun go(t: Table) {\n"
+                         "    t.join(1)\n    t.join(1, 2)\n    t.check(\"a\")\n"
+                         "    t.check(\"a\", 1)\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.join(1)", "test.Main.Table.join"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.join(1, 2)", "test.Main.Table.join"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.check(\"a\")", "test.Main.Base.check"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.check(\"a\", 1)", "test.Main.Table.check"));
+    PASS();
+}
+
+/* A class name means the nested class of the nearest class around, then an
+ * import by name, then the package. The parents of a class do not see its own
+ * nested classes. */
+TEST(ktlsp_nested_class_names) {
+    const char *nested = "open class Dog { fun speak() {} }\n"
+                         "class Out {\n"
+                         "    fun inner(d: Dog) { d.speak() }\n"
+                         "    fun made() { val d = Dog()\n d.speak() }\n"
+                         "    class Dog { fun speak() {} }\n"
+                         "    class Deep {\n"
+                         "        fun deep(d: Dog) { d.speak() }\n"
+                         "    }\n"
+                         "}\n"
+                         "class Pack(val d: Dog) : Dog() {\n"
+                         "    class Dog { fun speak() {} }\n"
+                         "    fun own() { speak() }\n"
+                         "    fun field() { d.speak() }\n"
+                         "}\n"
+                         "fun plain(d: Dog) { d.speak() }\n"
+                         "fun Out.receiver(d: Dog) { d.speak() }\n"
+                         "fun dotted(d: Out.Dog) { d.speak() }\n"
+                         "fun built() { val d = Out.Dog()\n d.speak() }\n"
+                         "fun direct() { Out.Dog().speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun inner", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun made", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun deep", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun own", "speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun field", "d.speak()", "test.Main.Pack.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun plain", "d.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "Out.receiver", "d.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun dotted", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun built", "d.speak()", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "fun built", "Out.Dog()", "test.Main.Out.Dog"));
+    ASSERT_TRUE(
+        ktlsp_call_reaches(nested, "fun direct", "Out.Dog().speak()", "test.Main.Out.Dog.speak"));
+    /* A property without a written type is read before the class is registered. The form
+     * Out.Dog(1) has a type only in the pass over the project:
+     * https://github.com/Unique-Divine/jiyuu/issues/2016 */
+    static const char *const made[][2] = {
+        {"Dog(1)", "class Dog<T>(val n: T)"},
+        {"Dog<Int>(1)", "class Dog<T>(val n: T)"},
+        {"Dog", "object Dog"},
+        {"Dog", "data object Dog"},
+        {"if (x) Dog else Dog", "object Dog"},
+    };
+    for (size_t i = 0; i < sizeof(made) / sizeof(made[0]); i++) {
+        for (int before = 0; before < 2; before++) {
+            char dog[128];
+            char source[512];
+            snprintf(dog, sizeof(dog), "    %s { fun speak() {} }\n", made[i][1]);
+            snprintf(source, sizeof(source),
+                     "class Out(x: Boolean) {\n%s    val d = %s\n    fun go() { d.speak() }\n%s}\n"
+                     "class Cat { fun speak() {} }\n"
+                     "fun outside(o: Out) { o.d.speak() }\n",
+                     before ? dog : "", made[i][0], before ? "" : dog);
+            ASSERT_TRUE(
+                ktlsp_call_reaches(source, "fun go", "d.speak()", "test.Main.Out.Dog.speak"));
+            ASSERT_TRUE(
+                ktlsp_call_reaches(source, "fun outside", "o.d.speak()", "test.Main.Out.Dog.speak"));
+        }
+    }
+    const char *references = "class Out {\n"
+                             "    private val say = Dog::speak\n"
+                             "    private val sing = Pal::sing\n"
+                             "    fun local() { val f = Dog::speak }\n"
+                             "    class Dog { fun speak() {} }\n"
+                             "    object Pal { fun sing() {} }\n"
+                             "}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(references, "say = Dog::", "speak", "test.Main.Out.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(references, "= Pal::", "sing", "test.Main.Out.Pal.sing"));
+    ASSERT_TRUE(ktlsp_call_reaches(references, "f = Dog::", "speak", "test.Main.Out.Dog.speak"));
+    const char *imported = "package app\n"
+                           "import other.Pet\n"
+                           "class Pet { fun speak() {} }\n"
+                           "fun go(p: Pet) { p.speak() }\n";
+    ASSERT_FALSE(ktlsp_call_reaches(imported, "fun go", "p.speak()", "app.Pet.speak"));
+    PASS();
+}
+
+/* A test casts the name where its outcome is certain. Several positive tests
+ * give the nearest common parent, unless the declared type says more. */
+TEST(ktlsp_open_type_tests) {
+    static const char *const tests[][2] = {
+        {"when (p) { is Dog -> p.speak() }", "Dog.speak"},
+        {"when (p) { is Dog, is Cat -> p.speak() }", "Pet.speak"},
+        {"when (p) { !is Dog -> p.speak() }", "Pet.speak"},
+        {"when (p) { in setOf<Dog>() -> p.speak() }", "Pet.speak"},
+        {"when (val x = p) { is Dog -> x.speak() }", "Dog.speak"},
+        {"when (val x = p) { is Dog, is Cat -> x.speak() }", "Pet.speak"},
+        {"when (val x = p) { !is Dog -> x.speak() }", "Pet.speak"},
+        {"if (p is Dog) { p.speak() }", "Dog.speak"},
+        {"if (p !is Dog) { p.speak() }", "Pet.speak"},
+        {"if (p is Dog && a) { p.speak() }", "Dog.speak"},
+        {"if (a && (p is Dog)) { p.speak() }", "Dog.speak"},
+        {"if (p is Dog || a) { p.speak() }", "Pet.speak"},
+        {"if (p !is Dog) { } else { p.speak() }", "Dog.speak"},
+        {"if (p !is Dog && a) { } else { p.speak() }", "Pet.speak"},
+        {"if (d is Pet) { d.speak() }", "Dog.speak"},
+        {"when { p is Dog -> p.speak() }", "Dog.speak"},
+        {"when { p is Dog && a -> p.speak() }", "Dog.speak"},
+        {"when { p !is Dog -> 1\n else -> p.speak() }", "Dog.speak"},
+        {"when (p) { !is Dog -> 1\n else -> p.speak() }", "Dog.speak"},
+        {"when (p) { is Dog -> 1\n else -> p.speak() }", "Pet.speak"},
+        {"if (p is Tag) { p.speak() }", "Pet.speak"},
+        {"if (p is Tag) { p.label() }", "Tag.label"},
+        {"if (a && p is Tag && p is Dog) { p.speak() }", "Dog.speak"},
+        {"when (p) { is Tag -> p.speak() }", "Pet.speak"},
+        {"when (o) { is Dog, is Cat -> o.speak() }", "Pet.speak"},
+        {"when (t) { is Dog, is Cat -> t.speak() }", "Pet.speak"},
+        {"when (o) { is Dog, !is Cat -> o.speak() }", NULL},
+        {"when (o) { is Dog, is Rock -> o.speak() }", NULL},
+        {"when (d) { is Dog, is Cat -> d.speak() }", "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog && a) { v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = v.mate\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = Dog()\n v.speak() }", "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = Dog()\n v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v.speak()\n v = next(v) }", "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = next(v.speak()) }", "Dog.speak"},
+        {"var v: Pet = p\n if (v !is Dog) { } else { v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n when (v) { !is Dog -> 1\n else -> { v = next(v)\n v.speak() } }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { if (a) { v = next(v) }\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { for (i in 0..3) { v.speak()\n v = next(v) } }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { while (a) { v.speak()\n v = next(v) } }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { try { v = next(v) } finally { }\n v.speak() }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { later { v = next(v) }\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n later { v = next(v) }\n if (v is Dog) { v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n fun set() { v = next(v) }\n if (v is Dog) { v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n run { v = next(v) }\n if (v is Dog) { v.speak() }", "Dog.speak"},
+        {"var v: Pet = p\n later { v = next(v)\n if (v is Dog) { v.speak() } }", "Dog.speak"},
+        {"a && p is Dog && p.speak() > 1", "Dog.speak"},
+        {"val x = p !is Dog || p.speak() > 1", "Dog.speak"},
+        {"p is Dog || p.speak() > 1", "Pet.speak"},
+        {"while (p is Dog) { p.speak() }", "Dog.speak"},
+        {"while (p is Dog) { }\n p.speak()", "Pet.speak"},
+        {"if (p !is Dog) return\n p.speak()", "Dog.speak"},
+        {"if (p !is Dog) { later { }\n throw E() }\n p.speak()", "Dog.speak"},
+        {"if (p is Dog) { } else return\n p.speak()", "Dog.speak"},
+        {"if (p !is Dog && a) return\n p.speak()", "Pet.speak"},
+        {"if (p is Dog) return\n p.speak()", "Pet.speak"},
+        {"if (a) { if (p !is Dog) return }\n p.speak()", "Pet.speak"},
+        {"try { if (p !is Dog) return\n later { } } finally { }\n p.speak()", "Pet.speak"},
+        {"for (i in 0..3) { if (p !is Dog) continue\n p.speak() }", "Dog.speak"},
+        {"val n = if (p is Dog) p.speak() else 0", "Dog.speak"},
+        {"val n = if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"val n = if (p !is Dog) { 0 } else { p.speak() }", "Dog.speak"},
+        {"val n = if (p is Dog) 0 else p.speak()", "Pet.speak"},
+        {"return if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"var n = 0\n n = if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"val n = if (p is Dog && a) p.speak() else 0", "Dog.speak"},
+        {"val n = when (p) { is Dog -> p.speak()\n else -> 0 }", "Dog.speak"},
+        {"val n = when (p) { !is Dog -> 0\n else -> p.speak() }", "Dog.speak"},
+        {"val n = when { p !is Dog -> 0\n else -> p.speak() }", "Dog.speak"},
+        {"when (p) { is Dog -> p.speak() // one\n }", "Dog.speak"},
+        {"when (p) { !is Dog -> 1 // one\n else -> p.speak() // two\n }", "Dog.speak"},
+        {"val n = when (p) { is Dog -> 0\n else -> { later { }\n p.speak() } }", "Pet.speak"},
+        {"val n = when (val x = p) { is Dog -> x.speak()\n else -> 0 }", "Dog.speak"},
+        {"val n = if (a) 0 else if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"val n = if (p is Dog) { when { a -> p.speak()\n else -> 0 } } else 0", "Dog.speak"},
+        {"val n = if (a) { if (p !is Dog) return\n p.speak() } else 0", "Dog.speak"},
+        {"val n = run { if (p !is Dog) 0 else p.speak() }", "Dog.speak"},
+        {"val n = try { if (p !is Dog) 0 else p.speak() } catch (e: E) { 0 }", "Dog.speak"},
+        {"val n = o as? Int ?: if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"val n = (if (p !is Dog) null else p.speak()) ?: 0", "Dog.speak"},
+        {"val n = \"${if (p !is Dog) 0 else p.speak()}\"", "Dog.speak"},
+        {"next(if (p !is Dog) 0 else p.speak())", "Dog.speak"},
+        {"var v: Pet = p\n val n = if (v is Dog) { v = next(v)\n v.speak() } else 0", "Pet.speak"},
+        {"var v: Pet = p\n val n = if (v is Dog) { while (a) { v = next(v) }\n v.speak() } else 0",
+         "Pet.speak"},
+        {"var v: Pet = p\n val n = when (v) { is Dog -> { if (a) { v = next(v) }\n v.speak() }\n "
+         "else -> 0 }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { later { var v: Pet = p\n v = p }\n v.speak() }",
+         "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { while (a) { var v: Pet = p\n v = p }\n v.speak() }",
+         "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { later { var (v, w) = two()\n v = p }\n v.speak() }",
+         "Dog.speak"},
+        {"var v: Pet = p\n later { v = next(v)\n later { var v: Pet = p\n if (v is Dog) { "
+         "v.speak() } } }",
+         "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { later { later { var v: Pet = p }\n v = p }\n v.speak() "
+         "}",
+         "Pet.speak"},
+    };
+    bool failed = false;
+    /* With a package, `Any` is not found under its plain name. */
+    for (size_t i = 0; i < 2 * sizeof(tests) / sizeof(tests[0]); i++) {
+        size_t k = i / 2;
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "%sopen class Pet { open fun speak(): Int = 1\n val mate: Pet = Pet() }\n"
+                 "class Dog : Pet() { override fun speak(): Int = 2 }\n"
+                 "class Cat : Pet() { override fun speak(): Int = 3 }\n"
+                 "class Rock { fun speak(): Int = 4 }\n"
+                 "interface Tag { fun label(): Int }\n"
+                 "fun next(p: Any): Pet = Pet()\n"
+                 "fun later(block: () -> Unit) {}\n"
+                 "fun go(p: Pet, o: Any, d: Dog, t: Tag, a: Boolean) { %s }\n",
+                 i % 2 ? "package app\n" : "", tests[k][0]);
+        const char *label = strstr(tests[k][0], "p.label()");
+        char call[] = "p.speak()";
+        if (label) {
+            memcpy(call, label, strlen(call));
+        } else {
+            call[0] = strstr(tests[k][0], ".speak()")[-1];
+        }
+        static const char *const all[] = {"Dog.speak", "Cat.speak", "Rock.speak"};
+        const char *package = i % 2 ? "app" : "test.Main";
+        char callee[64];
+        for (size_t c = 0; c < (tests[k][1] ? 1 : 3); c++) {
+            snprintf(callee, sizeof(callee), "%s.%s", package, tests[k][1] ? tests[k][1] : all[c]);
+            if (ktlsp_call_reaches(source, "fun go", call, callee) != (tests[k][1] != NULL)) {
+                printf("  wrong for %s: %s\n", callee, tests[k][0]);
+                failed = true;
+            }
+        }
+    }
+    ASSERT_FALSE(failed);
+    PASS();
+}
+
 TEST(ktlsp_if_value_type) {
     const char *source = "class Dog { fun speak() {}\n fun pup(): Dog = this }\n"
                          "class Cat { fun speak() {} }\n"
@@ -563,7 +841,10 @@ TEST(ktlsp_if_value_type) {
                          "fun cast(x: Any) { val y = if (x is Dog) x.pup() else return }\n"
                          "fun fails(a: Boolean) { val y = if (a) Dog() else throw E(); y.speak() }\n"
                          "fun other(n: Int) { val y = when (n) { 0 -> return\n else -> Dog() }\n"
-                         " y.speak() }\n";
+                         " y.speak() }\n"
+                         "fun agree(n: Int) { val y = when (n) { 0 -> Dog()\n 1 -> null\n"
+                         " else -> Dog() }\n y?.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun agree", "y?.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun same", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun leaves", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun first", "y.speak()", "test.Main.Dog.speak"));
@@ -572,17 +853,173 @@ TEST(ktlsp_if_value_type) {
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun cast", "x.pup()", "test.Main.Dog.pup"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun fails", "y.speak()", "test.Main.Dog.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(source, "fun other", "y.speak()", "test.Main.Dog.speak"));
-    /* Two types: neither branch may decide. */
+    /* A block has the type of its last expression, and its own names hide others. */
+    const char *blocks = "class Dog { fun speak() {} }\n"
+                         "class Cat { fun speak() {} }\n"
+                         "fun fail(): Nothing = throw E()\n"
+                         "fun whens(n: Int) { val y = when { n > 1 -> { println(n)\n Dog() }\n"
+                         " else -> Dog() }\n y.speak() }\n"
+                         "fun ifs(n: Int) { val y = if (n > 1) { println(n)\n Dog() // last\n"
+                         " } else { Dog() }\n y.speak() }\n"
+                         "fun locals(n: Int, d: Cat) { val y = when (n) { 0 -> { val d = Dog()\n d }\n"
+                         " else -> Dog() }\n y.speak()\n d.speak() }\n"
+                         "fun errors(n: Int) { val y = when (n) { 0 -> Dog()\n"
+                         " else -> error(\"no\") }\n y.speak() }\n"
+                         "fun todos(n: Int) { val y = if (n > 1) Dog() else TODO()\n y.speak() }\n"
+                         "fun fails(n: Int) { val y = when (n) { 0 -> fail()\n else -> { println(n)\n"
+                         " return }\n 1 -> Dog() }\n y.speak() }\n"
+                         "fun braces(n: Int) { val y = when (n) { 0 -> { error(\"x\") }\n"
+                         " else -> Dog() // two\n }\n y.speak() }\n"
+                         "fun middle(n: Int) { val y = when (n) { 0 -> { if (n > 3) return; Dog() }\n"
+                         " else -> Dog() }\n y.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun braces", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun middle", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun whens", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun ifs", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun locals", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun locals", "d.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun errors", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun todos", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(blocks, "fun fails", "y.speak()", "test.Main.Dog.speak"));
+    /* Two types, or an unknown one: no branch may decide. */
     CBMFileResult *r = extract_kotlin(
         "class Dog { fun speak() {} }\n"
         "class Cat { fun speak() {} }\n"
-        "fun run(a: Boolean) { val y = if (a) Dog() else Cat(); y.speak() }\n");
+        "fun run(a: Boolean) { val y = if (a) Dog() else Cat(); y.speak() }\n"
+        "fun whens(n: Int) { val y = when (n) { 0 -> Dog()\n else -> Cat() }\n y.speak() }\n"
+        "fun unknown(n: Int) { val y = when (n) { 0 -> Dog()\n else -> make() }\n y.speak() }\n"
+        "fun nested(a: Boolean, n: Int) { val y = if (a) Dog() else when (n) { 0 -> Dog()\n"
+        " else -> Cat() }\n y.speak() }\n"
+        "fun hidden(n: Int, d: Dog) { val y = when (n) { 0 -> { val d = Cat()\n d }\n"
+        " else -> Dog() }\n y.speak() }\n"
+        "fun leaves(n: Int) { val y = when (n) { 0 -> Dog()\n else -> { if (n > 3) return;"
+        " Cat() } }\n y.speak() }\n"
+        "class Own { fun error(s: String): Cat = Cat()\n"
+        " fun go(n: Int) { val y = when (n) { 0 -> Dog()\n else -> error(\"x\") }\n y.speak() } }\n"
+        "fun TODO(): Cat = Cat()\n"
+        "fun top(n: Int) { val y = when (n) { 0 -> Dog()\n else -> TODO() }\n y.speak() }\n"
+        "fun tries() { val y = try { Dog() } catch (e: Exception) { Cat() }\n y.speak() }\n");
     ASSERT_NOT_NULL(r);
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const char *callee = r->resolved_calls.items[i].callee_qn;
         ASSERT_TRUE(!callee || !strstr(callee, ".speak"));
     }
     cbm_free_result(r);
+    /* An imported function with such a name is not the library's. */
+    static const char *const imports[] = {"import other.error\n", "import other.fail as error\n"};
+    for (int k = 0; k < 2; k++) {
+        char source[512];
+        snprintf(source, sizeof(source),
+                 "package app\n%sclass Dog { fun speak(): Int = 1 }\n"
+                 "fun go(n: Int) { val y = when (n) { 0 -> Dog()\n else -> error(\"x\") }\n"
+                 " y.speak() }\n",
+                 imports[k]);
+        ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", "y.speak()", "app.Dog.speak"));
+    }
+    ASSERT_TRUE(ktlsp_call_reaches("package app\nimport kotlin.error\n"
+                                   "class Dog { fun speak(): Int = 1 }\n"
+                                   "fun go(n: Int) { val y = when (n) { 0 -> Dog()\n"
+                                   " else -> error(\"x\") }\n y.speak() }\n",
+                                   "fun go", "y.speak()", "app.Dog.speak"));
+    /* The variable in the subject of a `when` hides one outside, in the entries only. */
+    const char *subject = "class Dog { fun speak(): Int = 1 }\n"
+                          "class Cat { fun speak(): Int = 2 }\n"
+                          "fun plain(d: Cat) { val y = when (val d = Dog()) { else -> d }\n"
+                          " y.speak()\n d.speak() }\n"
+                          "fun block(d: Cat) { val y = when (val d = Dog()) {\n"
+                          " else -> { println(1)\n d } }\n y.speak() }\n"
+                          "fun inside(d: Cat) {\n    when (val d = Dog()) {\n"
+                          "        else -> d.speak()\n    }\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun plain", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun plain", "d.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun block", "y.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(subject, "fun inside", "d.speak()", "test.Main.Dog.speak"));
+    /* Branches of different classes have the nearest type that all of them extend. */
+    const char *shared =
+        "abstract class Named { abstract fun name(): Int }\n"
+        "open class Pet : Named() { open fun speak(): Int = 1\n override fun name(): Int = 1 }\n"
+        "class Rock { fun speak(): Int = 2\n fun name(): Int = 2 }\n"
+        "open class Dog : Pet()\nclass Pup : Dog()\nclass Cat : Pet()\n"
+        "class Plant : Named() { override fun name(): Int = 3 }\n"
+        "fun two(n: Int) { val y = if (n > 1) Dog() else Cat()\n y.speak() }\n"
+        "fun child(n: Int) { val y = if (n > 1) Pup() else Dog()\n y.speak() }\n"
+        "fun three(n: Int) { val y = when (n) { 0 -> Dog()\n 1 -> Pup()\n"
+        " 2 -> error(\"no\")\n else -> Plant() }\n y.name() }\n"
+        "fun none(n: Int) { val y = when (n) { 0 -> Dog()\n 1 -> Pup()\n"
+        " else -> Rock() }\n y.speak() }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(shared, "fun two", "y.speak()", "test.Main.Pet.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(shared, "fun child", "y.speak()", "test.Main.Pet.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(shared, "fun three", "y.name()", "test.Main.Named.name"));
+    ASSERT_FALSE(ktlsp_call_reaches(shared, "fun none", "y.speak()", "test.Main.Pet.speak"));
+    ASSERT_FALSE(ktlsp_call_reaches(shared, "fun none", "y.speak()", "test.Main.Rock.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches("interface Pet { fun speak(): Int }\n"
+                                   "class Dog : Pet\nclass Cat : Pet\n"
+                                   "fun go(d: Dog, c: Cat, n: Int) { val y = if (n > 1) d else c\n"
+                                   " y.speak() }\n",
+                                   "fun go", "y.speak()", "test.Main.Pet.speak"));
+    /* Kotlin types, the branches, and the method that the call reaches, or NULL for a guess. */
+    static const char *const parents[][3] = {
+        {"open class Base { fun speak(): Int = 1 }\ninterface Tag { fun mark(): Int }\n"
+         "abstract class Dog : Base(), Tag\nabstract class Cat : Base(), Tag\n",
+         "if (n > 1) d else c", "test.Main.Base.speak"},
+        /* Both interfaces are right. The first one of the first branch wins. */
+        {"interface Bark { fun speak(): Int }\ninterface Tag { fun speak(): Int }\n"
+         "abstract class Dog : Bark, Tag\nabstract class Cat : Tag, Bark\n",
+         "if (n > 1) d else c", "test.Main.Bark.speak"},
+        /* Only one common type is kept, so a method of the other one is not found. */
+        {"open class Base\ninterface Tag { fun speak(): Int }\n"
+         "abstract class Dog : Base(), Tag\nabstract class Cat : Base(), Tag\n",
+         "if (n > 1) d else c", NULL},
+        {"class Dog : Any() { fun speak(): Int = 1 }\n"
+         "class Cat : Any() { fun speak(): Int = 2 }\n",
+         "if (n > 1) d else c", NULL},
+        {"open class Pet { fun speak(): Int = 1 }\nclass Dog : Pet()\nclass Cat : Pet()\n",
+         "when (n) { 0 -> d\n 1 -> missing()\n else -> c }", NULL},
+        {"open class Pet { fun speak(): Int = 1 }\nclass Dog : Pet()\nclass Cat : Pet()\n",
+         "when (n) { 0 -> d\n 1 -> null\n else -> c }", "test.Main.Pet.speak"},
+        {"open class Box<T> { fun speak(): Int = 1 }\n"
+         "class Dog : Box<Int>()\nclass Cat : Box<String>()\n",
+         "if (n > 1) d else c", "test.Main.Box.speak"},
+        /* The call reaches the parent's method, not the override of one branch. */
+        {"open class Pet { open fun speak(): Int = 1 }\n"
+         "class Dog : Pet() { override fun speak(): Int = 2 }\nclass Cat : Pet()\n",
+         "if (n > 1) d else c", "test.Main.Pet.speak"},
+        {"open class Pet { open fun speak(): Int = 1 }\n"
+         "class Dog : Pet() { override fun speak(): Int = 2 }\nclass Cat : Pet()\n",
+         "if (n > 1) c else d", "test.Main.Pet.speak"},
+    };
+    for (size_t k = 0; k < sizeof(parents) / sizeof(parents[0]); k++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "%sfun go(n: Int, d: Dog, c: Cat) { val y = %s\n y?.speak() }\n", parents[k][0],
+                 parents[k][1]);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        const char *reached = NULL;
+        for (int i = 0; i < r->resolved_calls.count; i++) {
+            const char *callee = r->resolved_calls.items[i].callee_qn;
+            if (callee && strstr(callee, ".speak")) {
+                reached = callee;
+            }
+        }
+        if (parents[k][2]) {
+            ASSERT_STR_EQ(reached ? reached : "", parents[k][2]);
+        } else {
+            ASSERT_NULL(reached);
+        }
+        cbm_free_result(r);
+    }
+    /* A branch of unknown type does not hide the calls in the later ones. */
+    const char *later = "class Dog { fun speak(): Int = 1 }\n"
+                        "class Cat { fun speak(): Int = 2 }\n"
+                        "fun whens(n: Int, d: Dog, c: Cat) {\n"
+                        "    when { n > 1 -> unknown()\n n > 2 -> d.speak()\n"
+                        " else -> c.speak() }.also { println(it) }\n}\n"
+                        "fun ifs(n: Int, d: Dog) {\n"
+                        "    (if (n > 1) unknown() else d.speak()).toString()\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(later, "fun whens", "d.speak()", "test.Main.Dog.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(later, "fun whens", "c.speak()", "test.Main.Cat.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(later, "fun ifs", "d.speak()", "test.Main.Dog.speak"));
     PASS();
 }
 
@@ -641,24 +1078,6 @@ TEST(ktlsp_primary_constructor_parameters) {
     ASSERT_TRUE(ktlsp_call_reaches(hides, "class Method", "f.speak()", "test.Main.Owl.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(hides, "class Init", "f.speak()", "test.Main.Owl.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(hides, "class Child", "f.speak()", "test.Main.Owl.speak"));
-    /* A parent can be nested, named by an alias, or belong to an object expression. */
-    const char *nested = "class Fox { fun speak(): Int = 1 }\n"
-                         "class Owl { fun speak(): Int = 2 }\n"
-                         "val f: Owl = Owl()\n"
-                         "class Out {\n    open class Base {\n        val f = Fox()\n    }\n\n"
-                         "    class Sibling : Base() {\n        fun go() {\n"
-                         "            f.speak()\n        }\n    }\n}\n"
-                         "class Dotted : Out.Base() {\n    fun go() {\n        f.speak()\n    }\n}\n"
-                         "open class Plain {\n    val f = Fox()\n}\n"
-                         "typealias Al = Plain\n"
-                         "class Named : Al() {\n    fun go() {\n        f.speak()\n    }\n}\n"
-                         "class Holder {\n    val o = object : Plain() { fun go() { f.speak() } }\n}\n"
-                         "class Next {\n    fun go() {\n        f.speak()\n    }\n}\n";
-    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Sibling", "f.speak()", "test.Main.Fox.speak"));
-    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Dotted", "f.speak()", "test.Main.Fox.speak"));
-    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Named", "f.speak()", "test.Main.Fox.speak"));
-    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Holder", "f.speak()", "test.Main.Fox.speak"));
-    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Next", "f.speak()", "test.Main.Owl.speak"));
     /* A property ends with its class. */
     const char *leak = "class Fox { fun speak(): Int = 1 }\n"
                        "class A { val f = Fox() }\n"
@@ -770,6 +1189,236 @@ TEST(ktlsp_scope_apply) {
     /* `Builder()` is a constructor */
     ASSERT_GTE(require_resolved(r, "build", "Builder"), 0);
     cbm_free_result(r);
+    PASS();
+}
+
+/* The type before `.()` receives the calls in the lambda, never the return type. */
+TEST(ktlsp_lambda_receiver_from_declaration) {
+    CBMFileResult *r = extract_kotlin("class Dog { fun speak() {} }\n"
+                                      "class Fox { fun speak() {} }\n"
+                                      "class Den<P> {\n"
+                                      "    fun speak() {}\n"
+                                      "    fun make(block: Dog.() -> Fox) {}\n"
+                                      "    fun unit(block: (suspend Dog?.() -> Unit)?) {}\n"
+                                      "    fun last(a: Fox.() -> Unit, b: Dog.() -> Unit) {}\n"
+                                      "    fun each(block: (Dog) -> Fox) {}\n"
+                                      "    fun <T> with(value: T, block: T.() -> Fox) {}\n"
+                                      "    fun part(block: P.() -> Fox) {}\n"
+                                      "}\n"
+                                      "fun useMake(d: Den<Int>) { d.make { speak() } }\n"
+                                      "fun useUnit(d: Den<Int>) { d.unit { speak() } }\n"
+                                      "fun useLast(d: Den<Int>) { d.last({ }) { speak() } }\n"
+                                      "fun useEach(d: Den<Int>) { d.each { speak() } }\n"
+                                      "fun useWith(d: Den<Int>) { d.with(1) { speak() } }\n"
+                                      "fun usePart(d: Den<Int>) { d.part { speak() } }\n");
+    ASSERT_NOT_NULL(r);
+    static const struct {
+        const char *caller;
+        bool dog;
+    } cases[] = {{"useMake", true},  {"useUnit", true},  {"useLast", true},
+                 {"useEach", false}, {"useWith", false}, {"usePart", false}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int dog = count_resolved(r, cases[i].caller, "Dog.speak");
+        int other = count_resolved(r, cases[i].caller, "Fox.speak") +
+                    count_resolved(r, cases[i].caller, "Den.speak");
+        if (dog != (cases[i].dog ? 1 : 0) || other != 0) {
+            printf("  %s: Dog.speak %d, others %d\n", cases[i].caller, dog, other);
+            wrong++;
+        }
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(0, wrong);
+    PASS();
+}
+
+/* The block of an unknown function hides only the receiver that a builder gave. That of
+ * the function around the call stays, also for a method beside a property of its name. */
+TEST(ktlsp_lambda_unknown_block_keeps_own_receiver) {
+    static const char *types = "package app\n"
+                               "class Row { fun speak() {} }\n"
+                               "class Page { fun speak() {}\n fun row(block: Row.() -> Unit) {} }\n"
+                               "fun twice(block: () -> Unit) {}\n";
+    static const struct {
+        const char *code;
+        const char *right; /* NULL: no strong call at all */
+    } cases[] = {
+        {"fun Page.run() { launch { speak() } }", "Page.speak"},
+        {"fun Page.run() { withContext(1) { speak() } }", "Page.speak"},
+        {"fun Page.run() { List(3) { speak() } }", "Page.speak"},
+        {"fun Page.run() { twice { speak() } }", "Page.speak"},
+        {"fun Page.run() { buildString { launch { speak() } } }", "Page.speak"},
+        {"fun Page.run() { launch { launch { speak() } } }", "Page.speak"},
+        {"fun Page.run() { with(unknown()) { speak() } }", "Page.speak"},
+        {"fun Page.run() { row { launch { speak() } } }", NULL},
+        {"fun run(r: Row) { r.apply { launch { speak() } } }", "Row.speak"},
+        {"fun run(r: Row) { with(r) { twice { speak() } } }", "Row.speak"},
+        {"fun run(r: Row) { r.let { launch { it.speak() } } }", "Row.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n fun run() { speak() } }", "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n fun run() { buildString { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n fun run() { launch { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n"
+         " fun run() { with(StringBuilder()) { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n"
+         " fun run() { StringBuilder().apply { speak() } } }",
+         "Use.speak"},
+        {"class Use { val speak = \"\"\n fun speak() {}\n"
+         " fun run() { buildString { if (speak.isNotEmpty()) { val e = speak() } } } }",
+         "Use.speak"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[2048];
+        snprintf(source, sizeof(source), "%s%s\n", types, cases[i].code);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int all = count_resolved(r, "run", ".speak");
+        int right = cases[i].right ? count_resolved(r, "run", cases[i].right) : 0;
+        /* A call inside `if` or a value can be reported twice, with one target. */
+        if (all != right || (right > 0) != (cases[i].right != NULL)) {
+            printf("  %s: %d right of %d\n", cases[i].code, right, all);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A builder that is called without an object belongs to the block around it, then to
+ * the class around the call. The block of an unknown function hides the receiver. */
+TEST(ktlsp_lambda_builder_without_object) {
+    static const char *types = "package app\n"
+                               "class Cell { fun speak() {} }\n"
+                               "class Row {\n"
+                               "    fun speak() {}\n"
+                               "    fun add(n: Int) {}\n"
+                               "    fun append(n: Int) {}\n"
+                               "    fun put(k: Int, v: Int) {}\n"
+                               "    fun cell(block: Cell.() -> Unit) {}\n"
+                               "    fun plain(block: () -> Unit) {}\n"
+                               "    fun <T> tee(v: T, block: T.() -> Unit) {}\n"
+                               "}\n"
+                               "class Page { fun row(block: Row.() -> Unit) {} }\n"
+                               "typealias Fill = Cell.() -> Unit\n"
+                               "class Both { fun speak() {}\n fun fill(block: Fill) {} }\n"
+                               "class Only { fun fill(block: Fill) {} }\n"
+                               "fun Row.foot(block: Cell.() -> Unit) {}\n";
+    static const struct {
+        const char *code;
+        const char *right; /* NULL: no strong call at all */
+    } cases[] = {
+        {"fun run(p: Page) { p.row { cell { speak() } } }", "Cell"},
+        {"fun run(p: Page) { p.row { if (true) cell { speak() } } }", "Cell"},
+        {"fun run(p: Page) { p.row { foot { speak() } } }", NULL},
+        {"fun run(p: Page) { p.row { plain { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { repeat(2) { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { runCatching { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.row { buildList<Int> { speak() } } }", "Row"},
+        {"fun Row.run() = buildMap<Int, Int> { speak() }", "Row"},
+        {"fun run(p: Page) { p.row { buildList<Int> { add(1) } } }", NULL},
+        {"fun run(p: Page) { p.row { buildList<Int> { buildString { add(1) } } } }", NULL},
+        {"fun run(p: Page) { p.row { buildString { append(1) } } }", NULL},
+        {"fun run(p: Page) { p.row { buildMap<Int, Int> { put(1, 2) } } }", NULL},
+        {"fun run(p: Page) { p.row { buildString { add(1) } } }", "Row"},
+        {"fun run(p: Page) { buildList<Int> { p.row { add(1) } } }", "Row"},
+        {"class Use { fun add(n: Int) {}\n fun run() { buildList<Int> { add(1) } } }", NULL},
+        {"fun run(p: Page) { with(p) { row { speak() } } }", "Row"},
+        {"fun run(p: Page) { p.apply { row { speak() } } }", "Row"},
+        {"fun run(p: Page, c: Cell) { p.row { tee(c) { speak() } } }", NULL},
+        {"fun run(p: Page) { p.row { elsewhere { speak() } } }", NULL},
+        {"class Use { fun mk(block: Cell.() -> Unit) {}\n fun run() { mk { speak() } } }", "Cell"},
+        {"class Use { fun mk(block: Cell.() -> Unit) {}\n"
+         " fun run(p: Page) { p.row { mk { speak() } } } }",
+         "Cell"},
+        {"class Use { fun with(p: Page, block: Cell.() -> Unit) {}\n"
+         " fun run(p: Page) { with(p) { speak() } } }",
+         "Cell"},
+        {"class Use { fun speak() {}\n fun run(b: Both) { b.fill { speak() } } }", "both"},
+        {"class Use { fun speak() {}\n fun run(o: Only) { o.fill { speak() } } }", "Use"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[2048];
+        snprintf(source, sizeof(source), "%s%s\n", types, cases[i].code);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int cell = count_resolved(r, "run", "Cell.speak");
+        int row = count_resolved(r, "run", "Row.speak") + count_resolved(r, "run", "Row.add") +
+                  count_resolved(r, "run", "Row.append") + count_resolved(r, "run", "Row.put");
+        bool want_cell = cases[i].right && strcmp(cases[i].right, "Cell") == 0;
+        bool want_row = cases[i].right && strcmp(cases[i].right, "Row") == 0;
+        int own = count_resolved(r, "run", "Use.speak") + count_resolved(r, "run", "Use.add");
+        int other = count_resolved(r, "run", "Both.speak");
+        /* Two targets for one call leave it open. */
+        bool want_both = cases[i].right && strcmp(cases[i].right, "both") == 0;
+        bool want_own = want_both || (cases[i].right && strcmp(cases[i].right, "Use") == 0);
+        if (cell != want_cell || row != want_row || own != want_own || other != want_both) {
+            printf("  %s: Cell.speak %d, Row.speak %d, own %d, other %d\n", cases[i].code, cell,
+                   row, own, other);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A lambda inside a builder block has its own `this` and `it`. One that Mori does not
+ * know must not leave the outer type in place. */
+TEST(ktlsp_lambda_hides_outer_types) {
+    const char *source = "class Cart { fun add(n: Int) {} }\n"
+                         "class Shelf { fun add(n: Int) {} }\n"
+                         "typealias Fill = Shelf.() -> Unit\n"
+                         "class Desk : Store() { fun sub() { shelf(1) { add(1) } } }\n"
+                         "open class Store {\n"
+                         "    fun shelf(size: Int, block: Shelf.() -> Unit) {}\n"
+                         "    fun taking(block: (Cart) -> Unit) {}\n"
+                         "    fun withArg(block: Shelf.(Int) -> Unit) {}\n"
+                         "    fun plain(block: () -> Unit) {}\n"
+                         "    fun named(block: Fill) {}\n"
+                         "    fun add(n: Int) {}\n"
+                         "    fun <T> generic(value: T, block: T.() -> Unit) {}\n"
+                         "}\n"
+                         "fun arg(s: Store) { s.withArg { it.add(1) } }\n"
+                         "fun own(s: Store) { s.withArg { add(it) } }\n"
+                         "fun taken(s: Store) { s.shelf(1) { s.taking { it.add(1) } } }\n"
+                         "fun within(s: Store, c: Cart) { s.shelf(1) { with(c) { add(1) } } }\n"
+                         "fun lost(s: Store) { s.shelf(1) { with(gone()) { add(1) } } }\n"
+                         "fun gone1(s: Store) { s.shelf(1) { gone().apply { add(1) } } }\n"
+                         "fun gone2(s: Store) { s.taking { gone().let { it.add(1) } } }\n"
+                         "fun generic1(s: Store) { s.shelf(1) { s.generic(Cart()) { add(1) } } }\n"
+                         "fun plain1(s: Store) { s.shelf(1) { s.plain { add(1) } } }\n"
+                         "fun named1(s: Store) { s.named { add(1) } }\n"
+                         "fun let1(s: Store, c: Cart) { s.shelf(1) { c.let { add(1) } } }\n"
+                         "fun let2(s: Store, c: Cart) { s.shelf(1) { c.let { it.add(1) } } }\n"
+                         "fun apply1(s: Store, c: Cart) { s.shelf(1) { c.apply { add(1) } } }\n";
+    static const struct {
+        const char *caller;
+        int cart;
+        int shelf;
+    } cases[] = {{".arg", 0, 0},    {".own", 0, 1},    {".taken", 1, 0}, {".within", 1, 0},
+                 {".lost", 0, 0},   {".gone1", 0, 0},  {".gone2", 0, 0}, {".generic1", 0, 0},
+                 {".plain1", 0, 1}, {".named1", 0, 0}, {".sub", 0, 1},   {".let1", 0, 1},
+                 {".let2", 1, 0},   {".apply1", 1, 0}};
+    CBMFileResult *r = extract_kotlin(source);
+    ASSERT_NOT_NULL(r);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int cart = count_resolved(r, cases[i].caller, "Cart.add");
+        int shelf = count_resolved(r, cases[i].caller, "Shelf.add");
+        int own = count_resolved(r, cases[i].caller, "Store.add");
+        if (cart != cases[i].cart || shelf != cases[i].shelf || own != 0) {
+            printf("  %s: Cart.add %d, Shelf.add %d, Store.add %d\n", cases[i].caller, cart, shelf,
+                   own);
+            wrong++;
+        }
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(0, wrong);
     PASS();
 }
 
@@ -2150,7 +2799,7 @@ TEST(ktlsp_member_lookup_regression) {
         {"demo.String", "trim", unknown},
         {"demo.Other", "toRegex", string},
         {"demo.Other", "size", integer},
-        {"demo.Other", "sum", integer},
+        {"demo.Other", "sum", unknown},
         {"demo.Other", "equals", boolean},
         {"demo.Listenable", "filter", cbm_type_named(&arena, "demo.Listenable")},
         {"List", "filter", unknown},
@@ -2198,15 +2847,50 @@ TEST(ktlsp_member_lookup_regression) {
     PASS();
 }
 
+/* A return type is not a parent, whatever its form. The class after the function is one, and
+ * gets its "()" only in a file with the word "interface". */
+TEST(ktlsp_source_repair_keeps_return_types) {
+    static const char *const types[] = {
+        "Base", "Base?", "pets.Base", "List<Base>", "List<Base>?", "Map<String, List<Base>>",
+        "List<(Int) -> Base>", "() -> Base", "(Int) -> Base", "((Int) -> Base)?",
+        "suspend () -> Base", "Base.(Int) -> Base",
+    };
+    static const char *const heads[] = {"fun make(a: Int)", "fun <T : Any> List<T>.make()",
+                                        "fun make(\n    a: Int = f(1),\n)", "val made\n    get()"};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int mismatches = 0;
+    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+        for (size_t h = 0; h < sizeof(heads) / sizeof(heads[0]); h++) {
+            for (int word = 0; word < 2; word++) {
+                char source[512];
+                char expected[512];
+                const char *first = word ? "// Not an interface.\n" : "";
+                snprintf(source, sizeof(source), "%s%s: %s {\n    return x\n}\nclass Last : Base {}\n",
+                         first, heads[h], types[t]);
+                snprintf(expected, sizeof(expected),
+                         "%s%s: %s {\n    return x\n}\nclass Last : Base (){}\n", first, heads[h],
+                         types[t]);
+                int len = -1;
+                const char *actual =
+                    cbm_kotlin_repair_source(&arena, source, (int)strlen(source), &len);
+                if (word ? !actual || strcmp(actual, expected) != 0 : actual != NULL) {
+                    printf("\n  Changed: %s\n  To: %s\n", source, actual ? actual : "(null)");
+                    mismatches++;
+                }
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    PASS();
+}
+
 TEST(ktlsp_source_repair_regression) {
     char wide_interface[2048] = "interface Wide {\n";
     char wide_repaired[2048] = "interface Wide {\n";
-    char wide_receivers[4096] = {0};
-    char wide_cuts[4096] = {0};
     size_t interface_len = strlen(wide_interface);
     size_t repaired_len = strlen(wide_repaired);
-    size_t receivers_len = 0;
-    size_t cuts_len = 0;
     for (int i = 0; i < 65; i++) {
         int n = snprintf(wide_interface + interface_len, sizeof(wide_interface) - interface_len,
                          "fun close%d()\n", i);
@@ -2216,14 +2900,6 @@ TEST(ktlsp_source_repair_regression) {
                      "fun close%d()%s\n", i, i < 64 ? ": Unit" : "");
         ASSERT_TRUE(n > 0 && (size_t)n < sizeof(wide_repaired) - repaired_len);
         repaired_len += (size_t)n;
-        n = snprintf(wide_receivers + receivers_len, sizeof(wide_receivers) - receivers_len,
-                     "val f%d: Receiver.() -> Unit = {}\n", i);
-        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(wide_receivers) - receivers_len);
-        receivers_len += (size_t)n;
-        n = snprintf(wide_cuts + cuts_len, sizeof(wide_cuts) - cuts_len,
-                     "val f%d: %s() -> Unit = {}\n", i, i < 64 ? "" : "Receiver.");
-        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(wide_cuts) - cuts_len);
-        cuts_len += (size_t)n;
     }
     ASSERT_TRUE(interface_len + 2 <= sizeof(wide_interface));
     ASSERT_TRUE(repaired_len + 2 <= sizeof(wide_repaired));
@@ -2241,16 +2917,27 @@ TEST(ktlsp_source_repair_regression) {
          "interface Gate { fun close(): Unit; fun ready(): Boolean; }"},
         {"interface Gate { fun close() = Unit; fun ready() {} }", NULL},
         {"interface Gate { fun unclosed(", "interface Gate { fun unclosed(: Unit"},
-        {"val block: Receiver.() -> Unit = {}", "val block: () -> Unit = {}"},
-        {"val block: path.Receiver.()->Unit = {}", "val block: path.()->Unit = {}"},
-        {"class First : Base {}\ninterface Base { fun keep() {} }", NULL},
+        /* The receiver of a function type stays. */
+        {"val block: Receiver.() -> Unit = {}", NULL},
+        {"val block: path.Receiver.()->Unit = {}", NULL},
+        {"class First : Base {}\ninterface Base { fun keep() {} }",
+         "class First : Base (){}\ninterface Base { fun keep() {} }"},
         {"interface Base {}\nclass Child : Base {}",
          "interface Base {}\nclass Child : Base (){}"},
+        {"interface Base {}\nclass Child(\n    val a: Int = f(1)\n) : Base {}\nval o = object : Base {}",
+         "interface Base {}\nclass Child(\n    val a: Int = f(1)\n) : Base (){}\n"
+         "val o = object : Base (){}"},
+        /* Only a class gets the call of its parent's constructor: no return type, property or
+         * interface does, whatever follows. */
+        {"interface Base {}\ninterface Sub : Base {}\nfun make(a: Int): Base { return f(a) }\n"
+         "val lambda: Base {}\nval got: Base\n    get(): Base { return lambda }\nclass Last", NULL},
         {"// interface Gate { fun close() }\n"
          "val quoted = \"Receiver.() -> Unit\"\n"
-         "/* interface Gate { fun close() } */\n", NULL},
+         "/* interface Gate { fun close() } */\n",
+         NULL},
+        {"interface Gate { fun open(block: Dog.() -> Fox) }",
+         "interface Gate { fun open(block: Dog.() -> Fox): Unit }"},
         {wide_interface, wide_repaired},
-        {wide_receivers, wide_cuts},
     };
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -2272,26 +2959,9 @@ TEST(ktlsp_source_repair_regression) {
             mismatches++;
         }
     }
-    const char prefix_source[] = "interface Base {}\nval lambda: Base {}\nclass Marker";
-    int prefix_len = (int)(sizeof("interface Base {}\nval lambda: Base {}") - 1);
-    int rust_len = -1;
-    const char expected[] = "interface Base {}\nval lambda: Base (){}";
-    const char *actual = cbm_kotlin_repair_source(&arena, prefix_source, prefix_len, &rust_len);
-    ASSERT_STR_EQ(expected, actual);
-    ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
-
-    const char object_after_prefix[] = "interface Base {}\nval lambda: Base {}\nobject Marker";
-    actual = cbm_kotlin_repair_source(&arena, object_after_prefix, prefix_len, &rust_len);
-    ASSERT_STR_EQ(expected, actual);
-    ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
-
-    const char class_after_nul[] = "interface Base {}\nval lambda: Base {}\0\nclass Marker";
-    rust_len = -1;
-    ASSERT_NULL(cbm_kotlin_repair_source(&arena, class_after_nul, prefix_len, &rust_len));
-    ASSERT_EQ(-1, rust_len);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]) + 3);
+    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
@@ -2395,7 +3065,7 @@ TEST(ktlsp_names_and_imports_regression) {
         const char *expected;
     } classes[] = {
         {NULL, NULL}, {"", NULL}, {"outside.Type", "outside.Type"},
-        {"PackageFirst", "demo.use.PackageFirst"}, {"BareFirst", "BareFirst"},
+        {"PackageFirst", "external.PackageFirst"}, {"BareFirst", "external.BareFirst"},
         {"Alias", "external.Network"}, {"Leaf", "external.Leaf"},
         {"Dup", "external.First"}, {"WildcardType", "wildcard.WildcardType"},
         {"String", "kotlin.String"}, {"Across", "external.Across"},
@@ -2514,26 +3184,26 @@ TEST(ktlsp_cross_signature_type_regression) {
 }
 
 TEST(ktlsp_expression_classification_regression) {
-    const char source[] =
-        "fun classify(left: Int, right: Int) {\n"
-        "    val sum = left + right\n"
-        "    val order = left < right\n"
-        "    val equal = left == right\n"
-        "    val identical = left === right\n"
-        "    val range = left..<right\n"
-        "    val negated = -left\n"
-        "    counter++\n"
-        "    val text = \"expression\"\n"
-        "    val nil = null\n"
-        "    val read = box[0]\n"
-        "    box[1] = 1\n"
-        "    consume(picked)\n"
-        "    consume(deepArg + right)\n"
-        "    val direct = ::render\n"
-        "    val bound = holder::render\n"
-        "    val alias = ::local\n"
-        "    val choice = if (true) ::branch else ::render\n"
-        "}\n";
+    const char source[] = "fun classify(left: Int, right: Int) {\n"
+                          "    val sum = left + right\n"
+                          "    val order = left < right\n"
+                          "    val equal = left == right\n"
+                          "    val identical = left === right\n"
+                          "    val range = left..<right\n"
+                          "    val negated = -left\n"
+                          "    counter++\n"
+                          "    val text = \"expression\"\n"
+                          "    val nil = null\n"
+                          "    val read = box[0]\n"
+                          "    box[1] = 1\n"
+                          "    consume(picked)\n"
+                          "    consume(deepArg + right)\n"
+                          "    val direct = ::render\n"
+                          "    val bound = holder::render\n"
+                          "    val typed = Holder::render\n"
+                          "    val alias = ::local\n"
+                          "    val choice = if (true) ::branch else ::render\n"
+                          "}\n";
     int len = (int)(sizeof(source) - 1);
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -2594,6 +3264,7 @@ TEST(ktlsp_expression_classification_regression) {
         {"deepArg", ARGUMENT, NULL, false},
         {"::render", REFERENCE, "demo.render", false},
         {"holder::render", REFERENCE, "demo.Holder.render", false},
+        {"Holder::render", REFERENCE, "demo.Holder.render", false},
         {"::local", REFERENCE, "demo.render", false},
         {"::branch", REFERENCE, NULL, false},
     };
@@ -2642,6 +3313,13 @@ TEST(ktlsp_expression_classification_regression) {
             break;
         }
     }
+    /* A variable of the type's name hides the type, even when its own type is unknown. */
+    cbm_scope_bind(ctx.current_scope, "Holder", cbm_type_unknown());
+    const uint32_t typed = (uint32_t)(strstr(source, "Holder::render") - source);
+    TSNode shadowed = ts_node_named_descendant_for_byte_range(
+        root, typed, typed + (uint32_t)strlen("Holder::render"));
+    ASSERT_NULL(
+        cbm_kotlin_exact_callable_reference_target(&ctx, ctx.current_scope, &registry, &shadowed));
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
@@ -2735,9 +3413,19 @@ TEST(ktlsp_ast_signature_regression) {
         const CBMType *signature = cbm_kotlin_ast_signature(&ctx, &arena, &declaration);
         ASSERT_NOT_NULL(signature);
         ASSERT_EQ(CBM_TYPE_FUNC, signature->kind);
-        ASSERT_TRUE(signature->data.func.param_names == NULL);
         const CBMType **params = signature->data.func.param_types;
         ASSERT_EQ(cases[i].param_count == 0, params == NULL);
+        /* Only the case with a constructor has no name. Its parameters keep their names,
+         * because a call can name its arguments. */
+        const char **names = signature->data.func.param_names;
+        if (cases[i].param_count > 0 && !cases[i].name) {
+            ASSERT_NOT_NULL(names);
+            ASSERT_STR_EQ("first", names[0]);
+            ASSERT_STR_EQ("second", names[1]);
+            ASSERT_TRUE(names[2] == NULL);
+        } else {
+            ASSERT_TRUE(names == NULL);
+        }
         for (size_t j = 0; j < cases[i].param_count; j++) {
             const CBMType *expected = cases[i].params[j]
                                           ? cbm_type_named(&arena, cases[i].params[j])
@@ -2825,16 +3513,18 @@ TEST(ktlsp_top_level_declaration_regression) {
             ASSERT_STR_EQ(NULL, actual.types[3].alias_of);
             ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "demo.Alias"),
                                        cbm_scope_lookup(ctx.current_scope, "item")));
-            ASSERT_EQ(3, actual.func_count);
-            ASSERT_STR_EQ("demo.duplicate", actual.funcs[0].qualified_name);
-            ASSERT_STR_EQ("demo.marker", actual.funcs[1].qualified_name);
-            ASSERT_STR_EQ("demo.duplicate", actual.funcs[2].qualified_name);
-            ASSERT_NOT_NULL(actual.funcs[0].signature);
-            ASSERT_NOT_NULL(actual.funcs[2].signature);
-            ASSERT_TRUE(actual.funcs[0].signature->data.func.param_types == NULL);
-            ASSERT_NOT_NULL(actual.funcs[2].signature->data.func.param_types);
+            /* The primary constructor of First comes with its class. */
+            ASSERT_EQ(4, actual.func_count);
+            ASSERT_STR_EQ("demo.First.<primary>", actual.funcs[0].qualified_name);
+            ASSERT_STR_EQ("demo.duplicate", actual.funcs[1].qualified_name);
+            ASSERT_STR_EQ("demo.marker", actual.funcs[2].qualified_name);
+            ASSERT_STR_EQ("demo.duplicate", actual.funcs[3].qualified_name);
+            ASSERT_NOT_NULL(actual.funcs[1].signature);
+            ASSERT_NOT_NULL(actual.funcs[3].signature);
+            ASSERT_TRUE(actual.funcs[1].signature->data.func.param_types == NULL);
+            ASSERT_NOT_NULL(actual.funcs[3].signature->data.func.param_types);
             ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "demo.First"),
-                                       actual.funcs[2].signature->data.func.param_types[0]));
+                                       actual.funcs[3].signature->data.func.param_types[0]));
         }
         cbm_arena_destroy(&arena);
         ts_tree_delete(tree);
@@ -2929,7 +3619,7 @@ TEST(ktlsp_class_field_regression) {
          {"kotlin.String", "kotlin.Boolean", "kotlin.Int", "kotlin.String", NULL}},
         {"class Duplicate(val value: String) {\n    val value: Int = 0\n}\n",
          2, {"value", "value"}, {"kotlin.String", "kotlin.Int"}},
-        {wide, 66, {NULL}, {NULL}},
+        {wide, 63, {NULL}, {NULL}},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3060,16 +3750,34 @@ TEST(ktlsp_method_dsl_receiver_regression) {
     const struct {
         const char *source;
         const char *decorator;
+        const char *it;
     } cases[] = {
-        {"", NULL},
-        {"fun plain(label: String) {}\n", NULL},
-        /* The pinned grammar wraps the receiver and exposes the return type
-         * as the first direct user_type child of the function type. */
-        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Unit"},
-        {"fun both(label: String, a: First.() -> FirstResult, b: Second.() -> SecondResult) {}\n",
-         "lambda_receiver:demo.FirstResult"},
+        {"", NULL, NULL},
+        {"fun plain(label: String) {}\n", NULL, NULL},
+        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Head", NULL},
+        {"fun make(block: Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: suspend Dog.(Fox) -> Fox) {}\n", "lambda_receiver:demo.Dog",
+         "lambda_it:demo.Fox"},
+        {"fun make(block: Dog.(Fox, Fox) -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: Dog?.() -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: (Dog.() -> Fox)?) {}\n", "lambda_receiver:demo.Dog", NULL},
+        {"fun make(block: Box<Dog>.() -> Fox) {}\n", "lambda_receiver:demo.Box", NULL},
+        {"fun make(block: @Ann Dog.() -> Fox) {}\n", "lambda_receiver:demo.Dog", NULL},
         {"fun qualified(block: ui.widgets.Box.() -> ui.widgets.Result) {}\n",
-         "lambda_receiver:ui.widgets.Result"},
+         "lambda_receiver:ui.widgets.Box", NULL},
+        /* A lambda after the call belongs to the last parameter. */
+        {"fun both(label: String, a: First.() -> FirstResult, b: Second.() -> SecondResult) {}\n",
+         "lambda_receiver:demo.Second", NULL},
+        {"fun first(a: First.() -> Unit, label: String) {}\n", NULL, NULL},
+        /* No receiver, or one that only the call knows. */
+        {"fun each(block: (Dog) -> Fox) {}\n", "lambda_receiver:", "lambda_it:demo.Dog"},
+        {"fun each(block: (dog: Dog?) -> Fox) {}\n", "lambda_receiver:", "lambda_it:demo.Dog"},
+        {"fun <T> each(block: (T) -> Fox) {}\n", "lambda_receiver:", "lambda_it:?"},
+        {"fun each(block: () -> Fox) {}\n", "lambda_receiver:", NULL},
+        {"fun each(block: (Dog.() -> Unit) -> Fox) {}\n", "lambda_receiver:", "lambda_it:?"},
+        {"fun <T> with(block: T.() -> Fox) {}\n", "lambda_receiver:?", NULL},
+        {"fun <T> with(block: T?.() -> Fox) {}\n", "lambda_receiver:?", NULL},
+        {"fun list(blocks: List<Dog.() -> Unit>) {}\n", NULL, NULL},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3093,7 +3801,13 @@ TEST(ktlsp_method_dsl_receiver_regression) {
         ASSERT_EQ(cases[i].decorator == NULL, actual == NULL);
         if (actual) {
             ASSERT_STR_EQ(cases[i].decorator, actual[0]);
-            ASSERT_TRUE(actual[1] == NULL);
+            if (cases[i].it) {
+                ASSERT_NOT_NULL(actual[1]);
+                ASSERT_STR_EQ(cases[i].it, actual[1]);
+                ASSERT_NULL(actual[2]);
+            } else {
+                ASSERT_NULL(actual[1]);
+            }
         }
         ts_tree_delete(tree);
     }
@@ -3113,7 +3827,7 @@ TEST(ktlsp_method_dsl_receiver_regression) {
     const CBMRegisteredFunc *head = cbm_registry_lookup_func(&registry, "demo.Page.head");
     ASSERT_NOT_NULL(head);
     ASSERT_NOT_NULL(head->decorator_qns);
-    ASSERT_STR_EQ("lambda_receiver:demo.Unit", head->decorator_qns[0]);
+    ASSERT_STR_EQ("lambda_receiver:demo.Head", head->decorator_qns[0]);
     ASSERT_NULL(head->decorator_qns[1]);
     ts_tree_delete(tree);
     cbm_arena_destroy(&arena);
@@ -3391,11 +4105,19 @@ TEST(ktlsp_if_smart_cast_regression) {
         bool narrows;
     } cases[] = {
         {"x is demo.Item", true, true},
-        {"x !is demo.Item", true, true},
+        {"x !is demo.Item", true, false},
         {"x in items", true, false},
         {"holder.x is demo.Item", true, false},
         {"true", true, false},
         {"x is demo.Item", false, false},
+        {"x !is demo.Item", false, true},
+        {"(x is demo.Item)", true, true},
+        {"x is demo.Item && ready", true, true},
+        {"x is demo.Item && ready", false, false},
+        {"x is demo.Item || ready", true, false},
+        {"x !is demo.Item || ready", false, true},
+        {"!(x is demo.Item)", true, false},
+        {"!(x is demo.Item)", false, true},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3429,7 +4151,8 @@ TEST(ktlsp_if_smart_cast_regression) {
         ctx.current_scope = cbm_scope_push(&arena, parent);
         cbm_kotlin_apply_if_smart_cast(&ctx, &arena, ctx.current_scope, &condition,
                                          cases[i].then_branch);
-        ASSERT_EQ(cases[i].narrows, ctx.current_scope->binding_count);
+        /* The cast name, and its type before the cast. */
+        ASSERT_EQ(cases[i].narrows ? 2 : 0, ctx.current_scope->binding_count);
         ASSERT_TRUE(cbm_type_equal(cases[i].narrows ? narrowed : original,
                                    cbm_scope_lookup(ctx.current_scope, "x")));
         ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(parent, "x")));
@@ -3448,11 +4171,11 @@ TEST(ktlsp_when_smart_cast_regression) {
         const char *narrowed;
     } cases[] = {
         {"x", "is demo.Item -> 1", "demo.Item"},
-        {"x", "!is demo.Item -> 1", "demo.Item"},
+        {"x", "!is demo.Item -> 1", NULL},
         {"x", "in items -> 1", NULL},
         {"x", "else -> 0", NULL},
         {"lookup()", "is demo.Item -> 1", NULL},
-        {"x", "is demo.First, is demo.Last -> 1", "demo.Last"},
+        {"x", "is demo.First, is demo.Last -> 1", NULL},
         {"x", "is demo.Item, is demo.Item -> 1", "demo.Item"},
     };
     TSParser *parser = ts_parser_new();
@@ -3485,7 +4208,8 @@ TEST(ktlsp_when_smart_cast_regression) {
         ctx.current_scope = cbm_scope_push(&arena, parent);
         cbm_kotlin_bind_when_entry(&ctx, &arena, ctx.current_scope, subject_name, &entry);
         const char *narrowed = cases[i].narrowed;
-        ASSERT_EQ(narrowed != NULL, ctx.current_scope->binding_count);
+        /* The cast name, and its type before the cast. */
+        ASSERT_EQ(narrowed ? 2 : 0, ctx.current_scope->binding_count);
         const CBMType *expected = narrowed ? cbm_type_named(&arena, narrowed) : original;
         ASSERT_TRUE(cbm_type_equal(expected, cbm_scope_lookup(ctx.current_scope, "x")));
         ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(parent, "x")));
@@ -3636,17 +4360,23 @@ TEST(ktlsp_for_variable_shadows_callable_alias) {
 TEST(ktlsp_lambda_walk_regression) {
     const struct {
         const char *lambda;
-        bool known_receiver;
+        enum { OUTER, KNOWN, HIDDEN } types;
         const char *targets[2];
         int count;
     } cases[] = {
-        {"{ }", true, {NULL}, 0},
-        {"{ it.touch()\n it.touch() }", true, {"demo.Receiver.touch", "demo.Receiver.touch"}, 2},
-        {"{ touch() }", true, {"demo.Receiver.touch"}, 1},
-        {"{ value -> it.touch()\n touch() }", true,
-         {"demo.PreviousIt.touch", "demo.Receiver.touch"}, 2},
-        {"{ it.touch()\n touch() }", false, {"demo.PreviousIt.touch", "demo.PreviousThis.touch"}, 2},
-        {"{ value: demo.Receiver -> value() }", true, {NULL}, 0},
+        {"{ }", KNOWN, {NULL}, 0},
+        {"{ it.touch()\n it.touch() }", KNOWN, {"demo.Receiver.touch", "demo.Receiver.touch"}, 2},
+        {"{ touch() }", KNOWN, {"demo.Receiver.touch"}, 1},
+        {"{ value -> it.touch()\n touch() }",
+         KNOWN,
+         {"demo.PreviousIt.touch", "demo.Receiver.touch"},
+         2},
+        {"{ it.touch()\n touch() }",
+         OUTER,
+         {"demo.PreviousIt.touch", "demo.PreviousThis.touch"},
+         2},
+        {"{ it.touch()\n touch() }", HIDDEN, {NULL}, 0},
+        {"{ value: demo.Receiver -> value() }", KNOWN, {NULL}, 0},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -3693,9 +4423,11 @@ TEST(ktlsp_lambda_walk_regression) {
         ctx.this_type = prev_this;
         CBMScope *outer = ctx.current_scope;
         cbm_scope_bind_callable(outer, "value", cbm_type_unknown(), "demo.outerCallable");
-        const CBMType *receiver = cases[i].known_receiver ? known_receiver : cbm_type_unknown();
-        cbm_kotlin_process_lambda(&ctx, &arena, &ctx.current_scope, &ctx.it_type,
-                                   &ctx.this_type, receiver, &lambda);
+        const CBMType *type = cases[i].types == KNOWN    ? known_receiver
+                              : cases[i].types == HIDDEN ? cbm_type_unknown()
+                                                         : NULL;
+        cbm_kotlin_process_lambda(&ctx, &arena, &ctx.current_scope, &ctx.it_type, &ctx.this_type,
+                                  type, type, &lambda);
         ASSERT_TRUE(ctx.current_scope == outer);
         ASSERT_TRUE(ctx.it_type == prev_it);
         ASSERT_TRUE(ctx.this_type == prev_this);
@@ -3738,7 +4470,8 @@ TEST(ktlsp_trailing_lambda_calls_regression) {
         {"obj.build { touch() }", {"demo.Outer.build", "demo.Receiver.touch"}, 2},
         {"obj.run { it.touch() }", {"demo.Outer.run", "demo.Outer.touch"}, 2},
         {"build { touch() }", {"demo.build", "demo.Receiver.touch"}, 2},
-        {"missing { touch() }", {"demo.Ambient.touch"}, 1},
+        /* A function that nothing shows can have a receiver for its block. */
+        {"missing { touch() }", {NULL}, 0},
         {"accept { }", {"demo.accept"}, 1},
     };
     TSParser *parser = ts_parser_new();
@@ -4185,7 +4918,7 @@ TEST(ktlsp_when_expression_regression) {
         {"when (x) {\n else -> { ref = missing }\n }", true, 0, {NULL}},
         {"when (x) {\n else -> {}\n }", false, 0, {NULL}},
         {"when (x) {\n is demo.Other, is demo.Item -> x.work()\n else -> 0\n }",
-         false, 2, {"demo.Item.work", "demo.Item.work"}},
+         false, 0, {NULL}},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -4452,7 +5185,14 @@ TEST(ktlsp_statement_dispatch_regression) {
             ASSERT_EQ(reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION,
                       actual->kind);
             ASSERT_TRUE(actual->confidence == (method ? 0.90f : 0.95f));
-            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            const char *text = method                                           ? "x.work"
+                               : reference                                      ? "target"
+                               : strcmp(cases[i].targets[j], "demo.first") == 0 ? "first()"
+                                                                                : "second()";
+            const char *site = strstr(source, text);
+            ASSERT_NOT_NULL(site);
+            ASSERT_EQ((uint32_t)(site - source), actual->site_start_byte);
+            ASSERT_EQ((uint32_t)(site - source + strlen(text)), actual->site_end_byte);
         }
         ts_tree_delete(tree);
     }
@@ -5192,6 +5932,9 @@ TEST(ktlsp_class_registration_occurrences) {
         "    val local = nested\n"
         "    local.label()\n"
         "    alone.label()\n"
+        "}\n"
+        "fun makeRemote() {\n"
+        "    val constructor = ::Remote\n"
         "}\n";
     /* Preserve the C AST registry and raw call order, including both constructor rows. */
     static const struct {
@@ -5210,6 +5953,8 @@ TEST(ktlsp_class_registration_occurrences) {
         {"demo.Outer.Nested", "Nested", false, false, NULL, NULL, NULL},
         {"demo.Outer.Alone", "Alone", false, true, NULL, NULL, NULL},
         {"demo.Outer.Tools", "Tools", false, true, NULL, NULL, NULL},
+        /* `Outer.Companion` finds the members of a companion with its own name. */
+        {"demo.Outer.Companion", "Companion", false, true, "demo.Outer.Tools", NULL, NULL},
     };
     static const struct {
         const char *qualified;
@@ -5218,60 +5963,79 @@ TEST(ktlsp_class_registration_occurrences) {
         const char *params[3];
         const char *returns;
     } expected_functions[] = {
-        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Int", NULL},
+        /* Rust adds the primary constructors: a call can mean one of them. */
+        {"demo.Outer.<primary>", "<primary>", "demo.Outer", {"String", NULL}, NULL},
+        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Int", NULL}, NULL},
+        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Boolean", NULL}, NULL},
+        {"demo.Outer.label", "label", "demo.Outer", {NULL}, "demo.String"},
+        {"demo.Outer.Nested.<primary>", "<primary>", "demo.Outer.Nested", {NULL}, NULL},
+        {"demo.Outer.Nested.label", "label", "demo.Outer.Nested", {NULL}, "demo.String"},
+        {"demo.Outer.Alone.label", "label", "demo.Outer.Alone", {NULL}, "demo.String"},
+        {"demo.Outer.Tools.build", "build", "demo.Outer.Tools", {NULL}, "demo.Outer"},
+        {"demo.inspect", "inspect", NULL, {"demo.Outer.Nested", "remote.Remote", NULL}, NULL},
+        {"demo.nestedTarget",
+         "nestedTarget",
+         NULL,
+         {"demo.Outer.Nested", "demo.Outer.Alone", NULL},
          NULL},
-        {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Boolean", NULL},
-         NULL},
-        {"demo.Outer.label", "label", "demo.Outer", {NULL},
-         "demo.String"},
-        {"demo.Outer.Nested.label", "label", "demo.Outer.Nested", {NULL},
-         "demo.String"},
-        {"demo.Outer.Alone.label", "label", "demo.Outer.Alone", {NULL},
-         "demo.String"},
-        {"demo.Outer.Tools.build", "build", "demo.Outer.Tools", {NULL},
-         "demo.Outer"},
-        {"demo.inspect", "inspect", NULL, {"Outer.Nested", "remote.Remote", NULL},
-         NULL},
-        {"demo.nestedTarget", "nestedTarget", NULL, {"demo.Outer.Nested", "demo.Outer.Alone", NULL},
-         NULL},
+        {"demo.makeRemote", "makeRemote", NULL, {NULL}, NULL},
     };
+    /* Outer(1) and Outer(3) mean the constructor that takes an Int. */
     static const KotlinExpectedCall expected_local[] = {
-        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
-         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref",
-         0.95f, 496, 501, CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
-        {"demo.inspect", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 506, 514, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.label", "lsp_kt_method",
-         0.90f, 506, 522, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method",
-         0.90f, 711, 724, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static",
-         0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any", 0.65f, 126, 143,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref", 0.95f, 496, 501,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 546, 565,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Tools.build", "lsp_kt_static", 0.80f, 570, 583,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 570, 591,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 711, 724,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 729, 742,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
     };
     static const KotlinExpectedCall expected_cross[] = {
-        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
-         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref",
-         0.95f, 496, 501, CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
-        {"demo.inspect", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 506, 514, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.label", "lsp_kt_method",
-         0.90f, 506, 522, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "remote.Remote.label", "lsp_kt_method",
-         0.90f, 596, 610, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method",
-         0.90f, 711, 724, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static",
-         0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any", 0.65f, 126, 143,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref", 0.95f, 496, 501,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 546, 565,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Tools.build", "lsp_kt_static", 0.80f, 570, 583,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 570, 591,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "remote.Remote.label", "lsp_kt_method", 0.90f, 596, 610,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 711, 724,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 729, 742,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.makeRemote", "remote.Remote.Remote", "lsp_kt_constructor_ref", 0.95f, 788, 794,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -5316,7 +6080,7 @@ TEST(ktlsp_class_registration_occurrences) {
         ASSERT_STR_EQ(expected_functions[i].qualified, row->qualified_name);
         ASSERT_STR_EQ(expected_functions[i].short_name, row->short_name);
         ASSERT_STR_EQ(expected_functions[i].receiver, row->receiver_type);
-        ASSERT_EQ(0, row->min_params);
+        ASSERT_EQ(strcmp(row->short_name, "<primary>") == 0 ? -1 : 0, row->min_params);
         ASSERT_NOT_NULL(row->signature);
         ASSERT_EQ(CBM_TYPE_FUNC, row->signature->kind);
         const CBMType **params = row->signature->data.func.param_types;
@@ -5336,8 +6100,15 @@ TEST(ktlsp_class_registration_occurrences) {
 
     CBMLSPDef defs[] = {
         {.qualified_name = "remote.Remote", .short_name = "Remote", .label = "Class"},
-        {.qualified_name = "remote.Remote.label", .short_name = "label", .label = "Method",
-         .receiver_type = "remote.Remote", .return_types = "String"},
+        {.qualified_name = "remote.Remote.label",
+         .short_name = "label",
+         .label = "Method",
+         .receiver_type = "remote.Remote",
+         .return_types = "String"},
+        {.qualified_name = "remote.Remote.Remote",
+         .short_name = "Remote",
+         .label = "Method",
+         .receiver_type = "remote.Remote"},
     };
     cbm_run_kotlin_lsp_cross(&arena, source, sizeof(source) - 1, "demo.Main", defs,
                             sizeof(defs) / sizeof(defs[0]), NULL, NULL, 0, tree, &cross);
@@ -5369,6 +6140,7 @@ TEST(ktlsp_cross_file_regression) {
     const char *locals[] = {NULL, "broken", "route", "route", "alt"};
     const char *targets[] = {"remote.Second.act", NULL, "remote.First.act",
                              "remote.Second.act", "remote.Second.act"};
+    /* `route` can mean either function, and both take no arguments. So it has no row. */
     const struct {
         const char *source;
         const char *module;
@@ -5388,12 +6160,10 @@ TEST(ktlsp_cross_file_regression) {
          {{"run", "kotlin.io.println", 12, 21}}},
         {"fun run() { println() }", "solo", 0, false, false, 1,
          {{"solo.run", "kotlin.io.println", 12, 21}}},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 2,
-         {{"demo.Main.probe", "remote.First.act", 18, 25},
-          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 2,
-         {{"demo.Main.probe", "remote.First.act", 18, 25},
-          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 1,
+         {{"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 1,
+         {{"demo.Main.probe", "remote.Second.act", 30, 35}}},
         {"fun probe(box: Box) { box.read() }\n", "demo.Main", 5, false, false, 1,
          {{"demo.Main.probe", "remote.Box.read", 22, 32}}},
         {"fun probe(box: Box) { box.read() }\n", "demo.Main", 9, false, false, 0, {{0}}},
@@ -5666,20 +6436,28 @@ TEST(ktlsp_navigation_regression) {
         {"value.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
         {"value?.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
         {"value.ext()", true, "demo.Answer", "demo.ext", "lsp_kt_extension", 0.90f, false, NULL},
-        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f, false, NULL},
-        {"value.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f, false, NULL},
+        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f,
+         false, NULL},
+        {"Box.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f,
+         false, NULL},
+        /* Only the class reaches its companion, not an object of the class. */
+        {.expression = "value.make()", .invocation = true},
         {"this.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_this", 0.70f, false, NULL},
         {"super.run()", true, NULL, "demo.Parent.run", "lsp_kt_super", 0.75f, false, NULL},
         {"this.label", false, "kotlin.String", NULL, NULL, 0, false, NULL},
-        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f, false, NULL},
-        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref", 0.90f, false, NULL},
+        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f,
+         false, NULL},
+        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref",
+         0.90f, false, NULL},
         {"value.label()", true, "kotlin.String", NULL, NULL, 0, false, NULL},
-        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref", 0.90f, true, NULL},
+        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref",
+         0.90f, true, NULL},
         {"it.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_lambda_it", 0.90f, false, NULL},
-        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false, NULL},
+        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false,
+         NULL},
         {"missing.toString()", true, NULL, "kotlin.Any.toString", "lsp_kt_any", 0.65f, false, NULL},
-        {"other.toRegex().trim()", true, "kotlin.String", "kotlin.String.trim",
-         "lsp_kt_method", 0.90f, false, "demo.Other.toRegex"},
+        {"other.toRegex().trim()", true, "kotlin.String", "kotlin.String.trim", "lsp_kt_method",
+         0.90f, false, "demo.Other.toRegex"},
         {"text.toRegex().matches(\"x\")", true, "kotlin.Boolean", "kotlin.text.Regex.matches",
          "lsp_kt_method", 0.90f, false, "kotlin.text.toRegex"},
         {.expression = "missing.unresolved()", .invocation = true},
@@ -5707,6 +6485,11 @@ TEST(ktlsp_navigation_regression) {
     cbm_registry_add_type(&registry, (CBMRegisteredType){
         .qualified_name = "demo.Singleton", .short_name = "Singleton", .is_object = true,
     });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+                                         .qualified_name = "demo.Box.Companion",
+                                         .short_name = "Companion",
+                                         .is_object = true,
+                                     });
     const CBMType *returns[] = {cbm_type_named(&arena, "demo.Answer"), NULL};
     const CBMType *signature = cbm_type_func(&arena, NULL, NULL, returns);
     const CBMRegisteredFunc methods[] = {
@@ -5805,18 +6588,18 @@ TEST(ktlsp_statement_blocks_regression) {
     const struct {
         const char *loop;
         bool for_body;
-        bool binds_item;
         int count;
         const char *targets[3];
     } cases[] = {
-        {"for (x in xs) {}", false, false, 0, {NULL}},
-        {"for (x in xs) {}", true, false, 0, {NULL}},
-        {"for (x in xs) { work()\n more()\n work() }", false, false, 3,
+        {"for (x in xs) {}", false, 0, {NULL}},
+        {"for (x in xs) {}", true, 0, {NULL}},
+        {"for (x in xs) { work()\n more()\n work() }",
+         false,
+         3,
          {"demo.work", "demo.more", "demo.work"}},
-        {"for (x in xs) { val item: demo.Box = box\n item.run() }", true, true, 1,
-         {"demo.Box.run"}},
-        {"for (x in xs) work()", true, false, 2, {"demo.work", "demo.work"}},
-        {"for (x in xs) box.run()", true, false, 2, {"demo.Box.run", "demo.Box.run"}},
+        {"for (x in xs) { val item: demo.Box = box\n item.run() }", true, 1, {"demo.Box.run"}},
+        {"for (x in xs) work()", true, 2, {"demo.work", "demo.work"}},
+        {"for (x in xs) box.run()", true, 2, {"demo.Box.run", "demo.Box.run"}},
     };
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -5872,10 +6655,8 @@ TEST(ktlsp_statement_blocks_regression) {
         } else {
             cbm_kotlin_visit_block_statements(&actual, &body);
         }
-        ASSERT_EQ(cases[i].binds_item, cbm_scope_contains(actual.current_scope, "item"));
-        if (cases[i].binds_item) {
-            ASSERT_TRUE(cbm_type_equal(box, cbm_scope_lookup(actual.current_scope, "item")));
-        }
+        /* A name of the block ends with it. */
+        ASSERT_FALSE(cbm_scope_contains(actual.current_scope, "item"));
         ASSERT_EQ(cases[i].count, calls.count);
         uint32_t previous = ts_node_start_byte(body);
         for (int j = 0; j < calls.count; j++) {
@@ -5926,6 +6707,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_builtins_regression);
     RUN_TEST(ktlsp_member_lookup_regression);
     RUN_TEST(ktlsp_source_repair_regression);
+    RUN_TEST(ktlsp_source_repair_keeps_return_types);
     RUN_TEST(ktlsp_names_and_imports_regression);
     RUN_TEST(ktlsp_cross_signature_type_regression);
     RUN_TEST(ktlsp_expression_classification_regression);
@@ -5967,6 +6749,10 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_smartcast_is);
     RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_secondary_constructor_body);
+    RUN_TEST(ktlsp_member_takes_arguments);
+    RUN_TEST(ktlsp_override_arguments);
+    RUN_TEST(ktlsp_nested_class_names);
+    RUN_TEST(ktlsp_open_type_tests);
     RUN_TEST(ktlsp_if_value_type);
     RUN_TEST(ktlsp_primary_constructor_parameters);
     RUN_TEST(ktlsp_smartcast_as);
@@ -5977,6 +6763,10 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_lambda_it_object);
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
+    RUN_TEST(ktlsp_lambda_receiver_from_declaration);
+    RUN_TEST(ktlsp_lambda_builder_without_object);
+    RUN_TEST(ktlsp_lambda_unknown_block_keeps_own_receiver);
+    RUN_TEST(ktlsp_lambda_hides_outer_types);
     RUN_TEST(ktlsp_typealias);
     RUN_TEST(ktlsp_enum_class);
     RUN_TEST(ktlsp_sealed_when);

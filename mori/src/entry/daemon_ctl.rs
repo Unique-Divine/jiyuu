@@ -3,6 +3,7 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::io::Write;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use super::ffi::{Stream, c_bytes};
 use super::identity::BuildIdentity;
@@ -578,6 +579,12 @@ unsafe extern "C" {
     fn cbm_entry_free(memory: *mut c_void);
 }
 
+/// What is left of the startup limit, but enough for a daemon that is not slow.
+fn rest_of_startup(limit_ms: u32, spent: Duration) -> u32 {
+    let spent = u32::try_from(spent.as_millis()).unwrap_or(u32::MAX);
+    limit_ms.saturating_sub(spent).max(CONNECT_MS)
+}
+
 pub(crate) unsafe fn local_cli_daemon_execute(
     tool_name: *const c_char,
     args_json: *const c_char,
@@ -605,6 +612,9 @@ pub(crate) unsafe fn local_cli_daemon_execute(
         unsafe { cbm_entry_daemon_endpoint_free(endpoint) };
         return ptr::null_mut();
     }
+    // SAFETY: the settings are initialized before CLI dispatch.
+    let startup_timeout_ms = unsafe { cbm_rust_startup_timeout_ms() };
+    let started = Instant::now();
     // SAFETY: configuration borrows the live native identity and executable path.
     let (bootstrap, status) = unsafe {
         let config = BootstrapConfig {
@@ -613,7 +623,7 @@ pub(crate) unsafe fn local_cli_daemon_execute(
             identity: (&identity as *const BuildIdentity).cast(),
             executable_path: executable.as_ptr().cast(),
             connect_timeout_ms: CONNECT_MS,
-            startup_timeout_ms: cbm_rust_startup_timeout_ms(),
+            startup_timeout_ms,
             spawn_permanent: false,
         };
         let mut bootstrap = std::mem::zeroed();
@@ -658,7 +668,8 @@ pub(crate) unsafe fn local_cli_daemon_execute(
             0,
             ptr::null(),
             ptr::null(),
-            CONNECT_MS,
+            // As for the first answer: hanging up on a slow daemon ends it.
+            rest_of_startup(startup_timeout_ms, started.elapsed()),
         );
         if context_ok
             && cbm_daemon_application_client_tool(
@@ -691,4 +702,23 @@ pub(crate) unsafe fn local_cli_daemon_execute(
         cbm_daemon_runtime_client_close(bootstrap.client, CLOSE_MS);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_waits_share_the_startup_limit() {
+        for (limit, spent, rest) in [
+            (6000, 0, 6000),
+            (6000, 4000, 2000),
+            (6000, 5001, 1000),
+            (6000, 60_000, 1000),
+            (0, 0, 1000),
+        ] {
+            let spent = Duration::from_millis(spent);
+            assert_eq!(rest_of_startup(limit, spent), rest, "{spent:?}");
+        }
+    }
 }

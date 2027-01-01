@@ -1,11 +1,11 @@
 """Folders MCP tools."""
 
+from telegram_mcp.connection import TelegramConnectionError
 from telegram_mcp.runtime import *
 
 
 @mcp.tool(annotations=ToolAnnotations(title="List Folders", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
-async def list_folders(account: str | None = None) -> str:
+async def list_folders(account: Account = None) -> str:
     """
     Get all dialog folders (filters) with their IDs, names, and emoji.
     Returns a list of folders that can be used with other folder tools.
@@ -71,8 +71,7 @@ async def list_folders(account: str | None = None) -> str:
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Get Folder", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
-async def get_folder(folder_id: int, account: str | None = None) -> str:
+async def get_folder(folder_id: int, account: Account = None) -> str:
     """
     Get detailed information about a specific folder including all included chats.
 
@@ -109,6 +108,8 @@ async def get_folder(folder_id: int, account: str | None = None) -> str:
                 if hasattr(entity, "username") and entity.username:
                     chat_info["username"] = entity.username
                 included_chats.append(chat_info)
+            except TelegramConnectionError:
+                raise
             except Exception:
                 included_chats.append({"id": str(peer), "name": "Unknown", "type": "Unknown"})
 
@@ -125,6 +126,8 @@ async def get_folder(folder_id: int, account: str | None = None) -> str:
                     "type": get_entity_type(entity),
                 }
                 excluded_chats.append(chat_info)
+            except TelegramConnectionError:
+                raise
             except Exception:
                 excluded_chats.append({"id": str(peer), "name": "Unknown", "type": "Unknown"})
 
@@ -141,6 +144,8 @@ async def get_folder(folder_id: int, account: str | None = None) -> str:
                     "type": get_entity_type(entity),
                 }
                 pinned_chats.append(chat_info)
+            except TelegramConnectionError:
+                raise
             except Exception:
                 pinned_chats.append({"id": str(peer), "name": "Unknown", "type": "Unknown"})
 
@@ -183,7 +188,6 @@ async def get_folder(folder_id: int, account: str | None = None) -> str:
         title="Create Folder", openWorldHint=True, destructiveHint=True, idempotentHint=False
     )
 )
-@with_account(readonly=False)
 async def create_folder(
     title: str,
     emoticon: Optional[str] = None,
@@ -196,7 +200,7 @@ async def create_folder(
     exclude_muted: bool = False,
     exclude_read: bool = False,
     exclude_archived: bool = True,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Create a new dialog folder.
@@ -242,6 +246,8 @@ async def create_folder(
                 try:
                     peer = await resolve_input_entity(chat_id, cl)
                     include_peers.append(peer)
+                except TelegramConnectionError:
+                    raise
                 except Exception as e:
                     return f"Failed to resolve chat '{chat_id}': {str(e)}"
 
@@ -286,13 +292,12 @@ async def create_folder(
         title="Add Chat to Folder", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def add_chat_to_folder(
     folder_id: int,
     chat_id: Union[int, str],
     pinned: bool = False,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Add a chat to an existing folder.
@@ -321,6 +326,8 @@ async def add_chat_to_folder(
         # Resolve chat to input peer
         try:
             peer = await resolve_input_entity(chat_id, cl)
+        except TelegramConnectionError:
+            raise
         except Exception as e:
             return f"Failed to resolve chat '{chat_id}': {str(e)}"
 
@@ -393,10 +400,9 @@ async def add_chat_to_folder(
         idempotentHint=True,
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def remove_chat_from_folder(
-    folder_id: int, chat_id: Union[int, str], account: str | None = None
+    folder_id: int, chat_id: Union[int, str], account: Account = None
 ) -> str:
     """
     Remove a chat from a folder.
@@ -425,6 +431,8 @@ async def remove_chat_from_folder(
         try:
             peer = await resolve_input_entity(chat_id, cl)
             peer_id = utils.get_peer_id(peer)
+        except TelegramConnectionError:
+            raise
         except Exception as e:
             return f"Failed to resolve chat '{chat_id}': {str(e)}"
 
@@ -502,8 +510,7 @@ async def remove_chat_from_folder(
         title="Delete Folder", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
-async def delete_folder(folder_id: int, account: str | None = None) -> str:
+async def delete_folder(folder_id: int, account: Account = None) -> str:
     """
     Delete a folder. Chats in the folder are preserved, only the folder is removed.
 
@@ -549,8 +556,7 @@ async def delete_folder(folder_id: int, account: str | None = None) -> str:
         title="Reorder Folders", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
-async def reorder_folders(folder_ids: List[int], account: str | None = None) -> str:
+async def reorder_folders(folder_ids: List[int], account: Account = None) -> str:
     """
     Change the order of folders in the folder list.
 

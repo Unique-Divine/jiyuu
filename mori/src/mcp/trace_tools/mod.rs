@@ -470,6 +470,14 @@ fn respond(request: &Request<'_>) -> Result<Reply, Reply> {
             tests,
         )
     });
+    // The first page also has the callers of the traced nodes themselves.
+    let is_first = start.outbound + start.inbound == 0;
+    let possible_callers = (inbound && calls).then(|| {
+        let page = start.inbound..start.inbound + first.inbound;
+        let roots = if is_first { nodes } else { &[] };
+        let rows = callers.rows[page].iter().map(|row| row.node);
+        possibles::callers(graph, roots.iter().chain(rows), tests)
+    });
     let unresolved = if calls {
         unresolved::find(
             graph,
@@ -493,6 +501,7 @@ fn respond(request: &Request<'_>) -> Result<Reply, Reply> {
         callees,
         callers,
         possibles,
+        possible_callers,
         tests,
         risk,
         data_flow,

@@ -69,14 +69,14 @@ unsafe fn arg<'a>(text: *const c_char) -> Option<&'a CStr> {
 }
 
 #[cfg(unix)]
-fn path(text: &CStr) -> Option<&Path> {
+pub(crate) fn path(text: &CStr) -> Option<&Path> {
     use std::os::unix::ffi::OsStrExt;
     Some(Path::new(std::ffi::OsStr::from_bytes(text.to_bytes())))
 }
 
 // The C program passes UTF-8 paths on Windows.
 #[cfg(not(unix))]
-fn path(text: &CStr) -> Option<&Path> {
+pub(crate) fn path(text: &CStr) -> Option<&Path> {
     text.to_str().ok().map(Path::new)
 }
 

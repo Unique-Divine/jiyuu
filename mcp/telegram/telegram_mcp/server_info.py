@@ -1,13 +1,11 @@
 """Build the ``mcp_info`` report: what runs, from where, and whether it's current.
 
 Agents call ``mcp_info`` instead of reading MCP client configs, which hold
-secrets. The report therefore carries names, paths and short fingerprints,
-never secret values.
+secrets. The report therefore carries names and paths, never secret values.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 import platform
 import subprocess
@@ -15,7 +13,7 @@ import sys
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Callable, Collection, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from telegram_mcp.update_check import (
     UpdateNotifier,
@@ -28,7 +26,7 @@ from telegram_mcp.update_check import (
 
 PACKAGE_MODULE = "telegram_mcp"
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
-FINGERPRINT_LENGTH = 12
+service_socket: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -144,42 +142,17 @@ def git_state(root: Path) -> Optional[dict[str, Any]]:
     return {"commit": commit, "dirty": dirty}
 
 
-def fingerprint(secret: str) -> str:
-    """Short, one-way tag that tells two sessions apart without revealing them."""
-    return hashlib.sha256(secret.encode()).hexdigest()[:FINGERPRINT_LENGTH]
-
-
-def _session_env_name(label: str, env: Mapping[str, str]) -> Optional[str]:
-    """Mirror ``runtime._discover_accounts``: suffixed names win."""
-    names = [f"TELEGRAM_SESSION_STRING_{label.upper()}", f"TELEGRAM_SESSION_NAME_{label.upper()}"]
-    if label == "default":
-        names += ["TELEGRAM_SESSION_STRING", "TELEGRAM_SESSION_NAME"]
-    return next((name for name in names if env.get(name)), None)
-
-
-def account_info(
-    label: str, client: Any, env: Mapping[str, str], *, stored: bool = False
-) -> dict[str, Any]:
-    """Describe one account by device identity and session fingerprint."""
+def account_info(label: str, client: Any) -> dict[str, Any]:
+    """Describe one account by its device identity."""
     init = getattr(client, "_init_request", None)
-    env_name = None if stored else _session_env_name(label, env)
-    session_value = env.get(env_name, "") if env_name else ""
+    owner = getattr(client, "owner", None)
     return {
         "label": label,
         "deviceModel": getattr(init, "device_model", None),
         "systemVersion": getattr(init, "system_version", None),
         "appVersion": getattr(init, "app_version", None),
-        "sessionEnvVar": env_name,
-        "sessionKind": (
-            "encrypted"
-            if stored
-            else (
-                "string"
-                if env_name and "SESSION_STRING" in env_name
-                else "file" if env_name else None
-            )
-        ),
-        "sessionFingerprint": fingerprint(session_value) if session_value else None,
+        "sessionKind": "encrypted",
+        "connection": owner.info() if owner is not None else None,
     }
 
 
@@ -213,11 +186,13 @@ def build_mcp_info(
     git: Optional[dict[str, Any]],
     clients: Mapping[str, Any],
     env: Mapping[str, str],
-    stored_accounts: Collection[str] = (),
 ) -> dict[str, Any]:
     """Assemble the ``mcp_info`` report from already-gathered facts."""
     return {
         "server": "telegram",
+        "mode": "service",
+        "socketPath": str(service_socket) if service_socket is not None else None,
+        "servicePid": os.getpid() if service_socket is not None else None,
         "name": identity.name,
         "version": identity.version,
         "provenance": {
@@ -232,10 +207,7 @@ def build_mcp_info(
             "executable": sys.executable,
             "pid": os.getpid(),
         },
-        "accounts": [
-            account_info(label, client, env, stored=label in stored_accounts)
-            for label, client in clients.items()
-        ],
+        "accounts": [account_info(label, client) for label, client in clients.items()],
         "envVarsSet": sorted(
             name for name, value in env.items() if name.startswith("TELEGRAM_") and value
         ),

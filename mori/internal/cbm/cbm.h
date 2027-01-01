@@ -302,6 +302,12 @@ typedef struct {
     bool is_nested; /* not at the top level of the file */
     int16_t min_args;
     int16_t max_args;
+    /* Kotlin only. A class: the parameters of its primary constructor, as
+     * mori_kotlin_primary_constructor writes them. A secondary constructor: the names of
+     * its parameters, separated by "|". Null for anything else. */
+    const char *constructor_parameters;
+    /* Kotlin only. A companion object and its members: the simple name of its class. */
+    const char *companion_of;
     const char *call_selector;
     /* C# only: declared namespace of a TOP-LEVEL type, "" for the global
      * namespace (proven only by a clean parse), NULL for nested types, an
@@ -340,8 +346,21 @@ typedef struct {
     uint8_t type_param_count;
     bool is_partial;
     /* C# types with parents only: the `using` lines that the type sees, separated by
-     * '|'. "Alias=Target" is an alias, and a '+' marks a line inside a namespace. */
+     * '|'. "Alias=Target" is an alias, and a '+' marks a line inside a namespace.
+     * Kotlin: the imports that the types of the definition use, as "Pet=pets.Pet",
+     * and the star imports of the file, as "*=pets". */
     const char *usings;
+    /* Kotlin functions: the receiver of the lambda that the last parameter takes, and
+     * the type of its `it`. "" is a lambda without a receiver, "?" a type that depends
+     * on the call, and NULL a declaration that does not show one. */
+    const char *lambda_receiver;
+    const char *lambda_it;
+    /* Kotlin properties and functions: the declared type. Not `return_type`, which the
+     * node shows. */
+    const char *declared_type;
+    /* Kotlin classes: the parents as written, "C.Inner|Pet". `base_classes`, which the
+     * graph shows, has only the first name of each. */
+    const char *parent_types;
 } CBMDefinition;
 
 /* extra_props key of a generated member, one the compiler writes and the
@@ -423,8 +442,16 @@ typedef struct {
                                      // C++ operator). Never fall back to textual resolution.
     bool callee_is_locally_bound;    // bare call foo() whose callee identifier is bound as a
                                      // parameter of an enclosing function, so it cannot be the
-                                     // module-level foo. Python only today. Read by the
-                                     // weak-local-binding guard. Default false.
+                                     // module-level foo. Python, and Swift for every local
+                                     // name in scope. Read by the weak-local-binding guard and
+                                     // by the Swift target choice. Default false.
+    bool callee_holds_own_member;    // Swift: the local name holds the member of the class with the
+                                     // same name, as in `if let task = self.task { task() }`.
+    bool callee_is_unpacked;         // JS/TS bare call foo() in a file that takes a property foo
+                                     // out of an object, as in `const { foo } = useForm()`.
+                                     // It can be a function inside another one. Default false.
+    bool callee_is_given;            // JS/TS bare call foo() in a file that imports foo or gives
+                                     // it a value, as in `const foo = start()`. Default false.
     bool receiver_is_amd_dependency; // JS/TS member call x.foo() whose receiver root x is a
                                      // parameter the factory of an enclosing AMD
                                      // define([...], fn) / require([...], fn) binds to a
@@ -582,10 +609,12 @@ typedef struct {
     bool may_be_call_reference;      // syntactic candidate; exact LSP proof may upgrade its edge
     bool semantic_reference_blocked; // lexical evidence blocks only unproven textual fallback
     bool semantic_reference_local_shadow; // blocker belongs to a non-module lexical scope
-    bool is_member_access;                // token is the member half of a selector/attribute
+    bool is_member_access : 1;            // token is the member half of a selector/attribute
                                           // (Go x.f — field_identifier). The extractor strips
                                           // the receiver, so this is the only surviving record
                                           // of selector shape (#1962). Default false.
+    bool name_is_unpacked : 1;            // as CBMCall.callee_is_unpacked; shares the byte,
+                                          // so that the record keeps its size
 } CBMUsage;
 
 typedef struct {
@@ -600,6 +629,7 @@ typedef struct {
     bool is_member_access;         // var_name is the field half of a selector/member LHS
                                    // (`t.err = x` → "err"); the receiver is stripped here,
                                    // so this is the only record of selector shape (#1962)
+    bool name_is_unpacked;         // as CBMCall.callee_is_unpacked
 } CBMReadWrite;
 
 typedef struct {
@@ -691,6 +721,7 @@ typedef struct {
      * does not need a later leaf-name guess, and the relation exists even for
      * an empty `impl Trait for Type {}` block. */
     const char *struct_qn;
+    const char *module; // inline modules around the impl, as `outer::inner`, or ""
 } CBMImplTrait;
 
 typedef enum {

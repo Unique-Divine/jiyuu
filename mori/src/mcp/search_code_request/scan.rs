@@ -6,11 +6,13 @@
 //! 32 KiB is binary and has no records. After a later NUL no more lines are
 //! reported, as in GNU grep.
 
+use std::borrow::Cow;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{Read, Write};
 
 use super::native::{self, Regex, Stream};
 use crate::ffi_output;
+use crate::source_text::source_text;
 
 pub(super) const FIELD_SEPARATOR: u8 = if cfg!(windows) { b'\t' } else { b':' };
 /// PowerShell reads the file list by line, and `xargs -0` by NUL.
@@ -194,6 +196,11 @@ fn scan_file(
 ) -> Result<(), Cause> {
     let length = text_length(content);
     content.truncate(length);
+    // The index has the text that this gives, so a search must match it too.
+    if let Cow::Owned(text) = source_text(content) {
+        *content = text;
+    }
+    let length = content.len();
     // The last line may lack a newline, whose place a terminator takes below.
     content.push(b'\n');
     let mut position = 0;

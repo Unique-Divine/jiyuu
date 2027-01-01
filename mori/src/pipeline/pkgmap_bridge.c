@@ -1,5 +1,6 @@
 /* ABI for C layouts and yyjson's inline API used by the Rust package map. */
 #include "discover/discover.h"
+#include "foundation/source_text.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
 #include "foundation/constants.h"
@@ -84,6 +85,10 @@ char *cbm_pkgmap_read_manifest(const char *path, int *out_len) {
     size_t nread = fread(buf, SKIP_ONE, (size_t)size, f);
     (void)fclose(f);
     buf[nread] = '\0';
+    buf = cbm_source_text(CBM_MEM_CLASS_EXTRACT, buf, &nread, SKIP_ONE);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }

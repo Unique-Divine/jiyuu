@@ -109,6 +109,8 @@ typedef struct KotlinLSPContext {
     /* Current `this` and `super` types. */
     const CBMType *this_type;
     const CBMType *super_type;
+    /* The lambdas around whose object is known, innermost first (kotlin_trailing_lambda.rs). */
+    const void *known_blocks;
 
     /* `it` lambda parameter type, when inside a single-arg lambda.
      * Saved/restored across nested lambdas. */
@@ -156,6 +158,9 @@ typedef struct KotlinLSPContext {
      * (typed primary-constructor and body properties), so they are found
      * before the extraction-built entries of the same QN (#1555). */
     CBMArena *overlay_index_arena;
+    /* The nested classes of this file by QN, while kotlin_lsp_process_file runs. A table of
+     * their own, because a class can be used before the registry has it. */
+    const void *nested_types;
 } KotlinLSPContext;
 
 /* Initialize a KotlinLSPContext for processing one file. */

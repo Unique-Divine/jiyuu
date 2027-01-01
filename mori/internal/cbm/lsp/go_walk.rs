@@ -224,20 +224,9 @@ fn invoke_selector(file: &File<'_>, selector_node: Node<'_>, site: Node<'_>) {
     };
 
     if let Some(iface) = iface {
-        if let Some(concrete) = iface.and_then(|iface| {
-            members::concrete_interface_method(file, iface, member)
-        }) {
-            if let Some(target) = concrete.qualified_name {
-                file.emit(
-                    site,
-                    target,
-                    c"lsp_interface_resolve",
-                    0.95,
-                    None,
-                    INVOCATION,
-                );
-            }
-        } else if let Some(target) =
+        // Also when the file has only one type with these methods: others can be in other
+        // files, as the real server beside a generated stub.
+        if let Some(target) =
             qualified(file, iface.unwrap_or(c"interface"), member)
         {
             file.emit(
@@ -422,8 +411,16 @@ fn select(file: &File<'_>, node: Node<'_>) {
 }
 
 pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
-    statement(file, node);
     let kind = node.kind().to_bytes();
+    // A new name counts only after its declaration: the right side of
+    // `time := time.Now()` is a call into the package.
+    let declares = matches!(
+        kind,
+        b"short_var_declaration" | b"var_spec" | b"const_spec" | b"range_clause"
+    );
+    if !declares {
+        statement(file, node);
+    }
     let scoped_statement = matches!(
         kind,
         b"if_statement" | b"for_statement" | b"expression_switch_statement"
@@ -441,7 +438,10 @@ pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
         _ => {}
     }
 
-    let _scope = if scoped_statement || kind == b"block" {
+    // Each case is a block of its own, also after a `fallthrough`.
+    let is_block =
+        matches!(kind, b"block" | b"expression_case" | b"default_case");
+    let _scope = if scoped_statement || is_block {
         let Some(scope) = file.push_scope() else {
             return;
         };
@@ -449,17 +449,10 @@ pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
     } else {
         None
     };
-    if scoped_statement && let Some(initializer) = node.field(c"initializer") {
-        statement(file, initializer);
-    }
-    if kind == b"for_statement"
-        && let Some(range) = node
-            .named_children()
-            .find(|node| node.kind() == c"range_clause")
-    {
-        statement(file, range);
-    }
     for child in node.children() {
         file.walk(child);
+    }
+    if declares {
+        statement(file, node);
     }
 }

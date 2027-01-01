@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::json::{Json, Object};
 use super::native::{self, Gap, Level, PATH_CAPACITY, Pipeline, log};
 use super::{bounded, json_reply};
+use crate::file_access::NO_PERMISSION;
 use crate::index_coverage::{Rows, range_end};
 use crate::project_response::text;
 use crate::request::{Reply, Request, Store};
@@ -43,6 +44,7 @@ impl Report<'_> {
             ABORT_PRESERVE_DB => {
                 out.put("status", "aborted_previous_preserved");
                 out.put("hint", "Indexing aborted before publication; the previous index is intact and still serving. Causes: files changed while the run was in flight, or a discovery/manifest phase failed transiently. Retry; if it repeats, check the run log.");
+                self.put_unreadable(&mut out);
             }
             PERSIST_FAILED => {
                 out.put("status", "persist_failed");
@@ -51,7 +53,10 @@ impl Report<'_> {
             RESOURCE_LIMIT if self.pipeline.violation().resource != 0 => {
                 self.put_limit(&mut out);
             }
-            _ => self.put_failure(&mut out),
+            _ => {
+                self.put_failure(&mut out);
+                self.put_unreadable(&mut out);
+            }
         }
         json_reply(&out, status != DONE)
     }
@@ -149,12 +154,15 @@ impl Report<'_> {
             );
         }
         let (files, total) = self.pipeline.ignored();
+        let unreadable = self.put_unreadable(out);
+        let total = total - unreadable as c_int;
         out.put("not_indexed_files_count", total);
-        if files.is_empty() {
+        if total == 0 {
             return;
         }
         let examples: Vec<_> = files
             .iter()
+            .filter(|file| !is_unreadable(file))
             .take(MAX_EXAMPLES)
             .map(|file| {
                 Object::default()
@@ -171,6 +179,28 @@ impl Report<'_> {
                 .with("truncated", is_truncated)
                 .with("note", "Excluded by design (gitignore/.cbmignore/skip-lists); examples only — full list in 'logfile'."),
         );
+    }
+
+    /// Files and folders that Mori may not read. Returns how many.
+    fn put_unreadable(&self, out: &mut Object<'_>) -> usize {
+        let (files, _) = self.pipeline.ignored();
+        let unreadable = || files.iter().filter(|file| is_unreadable(file));
+        let count = unreadable().count();
+        if count > 0 {
+            let paths: Vec<_> = unreadable()
+                .take(MAX_EXAMPLES)
+                .map(|file| text(file.path()))
+                .collect();
+            out.put(
+                "unreadable_files",
+                Object::default()
+                    .with("files", paths)
+                    .with("count", count)
+                    .with("truncated", count > MAX_EXAMPLES)
+                    .with("note", "No read permission for these files or folders. The index keeps what it has of them, which can be out of date. What it never had is missing. Without a file such as go.mod or tsconfig.json, links between other files are missing. Without an ignore file such as .gitignore, nothing is indexed. Allow reading, or name the file in .cbmignore, then run index_repository again."),
+            );
+        }
+        count
     }
 
     /// The size of the graph. True when the store lacks nodes that this run
@@ -313,6 +343,10 @@ impl Report<'_> {
         ];
         out.put("hint", text(&bounded(hint.concat(), HINT_CAPACITY)));
     }
+}
+
+fn is_unreadable(file: &native::Ignored) -> bool {
+    file.reason().to_bytes() == NO_PERMISSION
 }
 
 fn number(value: c_int) -> CString {

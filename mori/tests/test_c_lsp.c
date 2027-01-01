@@ -16632,8 +16632,8 @@ TEST(seal_cs_shared_registry_readonly) {
     const char *src = "namespace N { class Box { int Unwrap() { return 0; }\n"
                       "  int Caller() { return Unwrap(); } } }\n";
     CBMResolvedCallArray out = {0};
-    cbm_run_cs_lsp_cross_with_registry(&arena, src, (int)strlen(src), "test.mod", reg, NULL, 0,
-                                       NULL, &out);
+    cbm_run_cs_lsp_cross_with_registry(&arena, src, (int)strlen(src), NULL, "test.mod", reg, NULL,
+                                       0, NULL, NULL, &out);
     ASSERT_EQ(reg->func_count, fb);
     ASSERT_EQ(reg->type_count, tb);
     cbm_arena_destroy(&arena);

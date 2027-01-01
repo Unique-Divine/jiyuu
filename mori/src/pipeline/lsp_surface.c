@@ -47,13 +47,21 @@
  * 5, C# files only: types carry their number of type parameters in "tp" and
  * `partial` in "pt" (#1946).
  * 6, C# files only: types with parents carry the `using` lines they see in "us".
+ * 6, Kotlin files only: a class has the parameters of its primary constructor in "fd",
+ * and a secondary constructor has the names of its own in "pn".
+ * 7, Kotlin files only: a type that the file imports by name is a full name with a dot
+ * before it, the star imports for the other types are in "us", and a function has the
+ * receiver and the `it` of its last lambda in "lr" and "li".
+ * 9, Kotlin files only: a companion object and its members have the class in "co".
+ * 10, Kotlin files only: a property that holds a function has what it takes after the `?` of
+ * its type, as in "?(Int,?)".
  * An index without files of these two languages stays valid. */
 static uint32_t surface_codec_version(uint32_t language) {
     switch (language) {
     case CBM_LANG_CSHARP:
         return 6;
     case CBM_LANG_KOTLIN:
-        return 5;
+        return 10;
     default:
         return 4;
     }
@@ -462,6 +470,29 @@ const char *cbm_lsp_surface_package(CBMArena *arena, const char *json) {
     return name;
 }
 
+void cbm_lsp_surface_add_rust_modules(cbm_rust_modules_t *modules,
+                                      const cbm_lsp_surface_row_t *row) {
+    const char *slash = row->rel_path ? strrchr(row->rel_path, '/') : NULL;
+    const char *name = slash ? slash + SKIP_ONE : row->rel_path;
+    const char *end = name ? strrchr(name, '.') : NULL;
+    if (!end || (strcmp(end, ".rs") != 0 && strcmp(name, "Cargo.toml") != 0)) {
+        return;
+    }
+    char *scope = NULL;
+    (void)cbm_doclinks_scope_from_surface_json(row->defs_json, &scope);
+    mori_rust_modules_add(modules, row->rel_path, scope);
+    cbm_free(CBM_MEM_CLASS_OTHER, scope);
+}
+
+cbm_rust_modules_t *cbm_lsp_surface_rust_modules(const cbm_lsp_surface_row_t *rows, int count) {
+    cbm_rust_modules_t *modules = mori_rust_modules_new();
+    for (int i = 0; i < count; i++) {
+        cbm_lsp_surface_add_rust_modules(modules, &rows[i]);
+    }
+    mori_rust_modules_link(modules);
+    return modules;
+}
+
 /* Serialize one file's surface: its slice of all_defs plus the registry-only
  * symbols from its raw extraction defs. Returns a malloc'd JSON string and its
  * length. */
@@ -516,6 +547,11 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
             yyjson_mut_obj_add_bool(doc, o, "in", d->is_nested);
             yyjson_mut_obj_add_int(doc, o, "amin", d->min_args);
             yyjson_mut_obj_add_int(doc, o, "amax", d->max_args);
+            add_str_or_null(doc, o, "us", d->usings);
+            add_str_or_null(doc, o, "lr", d->lambda_receiver);
+            add_str_or_null(doc, o, "li", d->lambda_it);
+            add_str_or_null(doc, o, "pn", d->parameter_names);
+            add_str_or_null(doc, o, "co", d->companion_of);
         }
         yyjson_mut_arr_add_val(lsp, o);
     }
@@ -874,6 +910,10 @@ int cbm_lsp_surface_defs_from_json(CBMArena *arena, const char *defs_json, CBMLS
         d->is_nested = yyjson_get_bool(yyjson_obj_get(o, "in"));
         d->min_args = yyjson_get_int(yyjson_obj_get(o, "amin"));
         d->max_args = yyjson_get_int(yyjson_obj_get(o, "amax"));
+        d->lambda_receiver = arena_str_or_null(arena, yyjson_obj_get(o, "lr"));
+        d->lambda_it = arena_str_or_null(arena, yyjson_obj_get(o, "li"));
+        d->parameter_names = arena_str_or_null(arena, yyjson_obj_get(o, "pn"));
+        d->companion_of = arena_str_or_null(arena, yyjson_obj_get(o, "co"));
         if (!d->qualified_name || !d->short_name || !d->label) {
             /* A def the writer could not have produced: qn/sn/label are
              * unconditionally present in build_lsp_def output. Corrupt row. */

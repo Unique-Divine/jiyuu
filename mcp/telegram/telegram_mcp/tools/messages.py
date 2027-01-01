@@ -4,6 +4,7 @@ from telethon import errors
 
 from telethon.tl.custom import Message
 
+from telegram_mcp.connection import TelegramConnectionError
 from telegram_mcp import call_history
 from telegram_mcp.message_results import message_page, single_message
 from telegram_mcp.runtime import *
@@ -222,10 +223,9 @@ def format_message_line(msg) -> str:
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Get Messages", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def get_messages(
-    chat_id: Union[int, str], page: int = 1, page_size: int = 20, account: str | None = None
+    chat_id: Union[int, str], page: int = 1, page_size: int = 20, account: Account = None
 ) -> str:
     """
     Get paginated messages from a specific chat.
@@ -254,13 +254,12 @@ async def get_messages(
 @mcp.tool(
     annotations=ToolAnnotations(title="Send Message", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def send_message(
     chat_id: Union[int, str],
     message: str,
     parse_mode: Optional[str] = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Send a message to a specific chat.
@@ -304,13 +303,12 @@ async def send_message(
         idempotentHint=False,
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def send_scheduled_message(
     chat_id: Union[int, str],
     message: str,
     schedule_date: Union[str, int],
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Schedule a message to be sent at a future time.
@@ -367,9 +365,8 @@ async def send_scheduled_message(
         title="Get Scheduled Messages", openWorldHint=True, readOnlyHint=True
     )
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
-async def get_scheduled_messages(chat_id: Union[int, str], account: str | None = None) -> str:
+async def get_scheduled_messages(chat_id: Union[int, str], account: Account = None) -> str:
     """
     List all scheduled (pending) messages in a chat.
     Args:
@@ -406,10 +403,9 @@ async def get_scheduled_messages(chat_id: Union[int, str], account: str | None =
         title="Delete Scheduled Message", openWorldHint=True, destructiveHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def delete_scheduled_message(
-    chat_id: Union[int, str], message_ids: List[int], account: str | None = None
+    chat_id: Union[int, str], message_ids: List[int], account: Account = None
 ) -> str:
     """
     Delete one or more scheduled (pending) messages from a chat.
@@ -441,13 +437,12 @@ async def delete_scheduled_message(
 @mcp.tool(
     annotations=ToolAnnotations(title="List Inline Buttons", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def list_inline_buttons(
     chat_id: Union[int, str],
     message_id: Optional[Union[int, str]] = None,
     limit: int = 20,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Inspect inline buttons on a recent message to discover their indices/text/URLs.
@@ -531,14 +526,13 @@ async def list_inline_buttons(
         title="Press Inline Button", openWorldHint=True, destructiveHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def press_inline_button(
     chat_id: Union[int, str],
     message_id: Optional[Union[int, str]] = None,
     button_text: Optional[str] = None,
     button_index: Optional[int] = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Press an inline button (callback) in a chat message.
@@ -676,7 +670,6 @@ async def press_inline_button(
 @mcp.tool(
     annotations=ToolAnnotations(title="List Messages", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def list_messages(
     chat_id: Union[int, str],
@@ -684,7 +677,7 @@ async def list_messages(
     search_query: str | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Retrieve messages with optional filters.
@@ -800,13 +793,12 @@ async def list_messages(
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Message Context", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def get_message_context(
     chat_id: Union[int, str],
     message_id: int,
     context_size: int = 3,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Retrieve context around a specific message.
@@ -866,6 +858,8 @@ async def get_message_context(
                             "sender": sanitize_name(replied_sender),
                             "text": sanitize_user_content(replied_msg.message),
                         }
+                except TelegramConnectionError:
+                    raise
                 except Exception:
                     record["replied_message"] = None
 
@@ -890,13 +884,12 @@ async def get_message_context(
 @mcp.tool(
     annotations=ToolAnnotations(title="Forward Message", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 @validate_id("from_chat_id", "to_chat_id")
 async def forward_message(
     from_chat_id: Union[int, str],
     message_id: Union[int, List[int]],
     to_chat_id: Union[int, str],
-    account: str | None = None,
+    account: Account = None,
     expand_album: bool = True,
 ) -> str:
     """
@@ -920,7 +913,6 @@ async def forward_message(
         message_id: A single message id (int) OR a list of ids. Single ints
             are auto-expanded to the full album when applicable.
         to_chat_id: Destination chat (id or @username).
-        account: Optional account label for multi-account mode.
         expand_album: If True (default) and message_id is a single int, the
             server expands albums automatically. No effect on list inputs.
     """
@@ -975,13 +967,12 @@ async def forward_message(
         title="Forward Messages (batch)", openWorldHint=True, destructiveHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("from_chat_id", "to_chat_id")
 async def forward_messages(
     from_chat_id: Union[int, str],
     message_ids: List[int],
     to_chat_id: Union[int, str],
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Forward a BATCH of messages from a source chat to a destination chat in
@@ -1002,7 +993,6 @@ async def forward_messages(
         message_ids: List of message ids to forward, in any order
             (e.g. [12345, 12346]). Must contain at least one id.
         to_chat_id: Destination chat (id or @username).
-        account: Optional account label for multi-account mode.
     """
     try:
         if not message_ids:
@@ -1027,10 +1017,9 @@ async def forward_messages(
         title="Edit Message", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def edit_message(
-    chat_id: Union[int, str], message_id: int, new_text: str, account: str | None = None
+    chat_id: Union[int, str], message_id: int, new_text: str, account: Account = None
 ) -> str:
     """
     Edit a message you sent.
@@ -1051,10 +1040,9 @@ async def edit_message(
         title="Delete Message", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def delete_message(
-    chat_id: Union[int, str], message_id: int, account: str | None = None
+    chat_id: Union[int, str], message_id: int, account: Account = None
 ) -> str:
     """
     Delete a message by ID.
@@ -1076,10 +1064,9 @@ async def delete_message(
         idempotentHint=False,
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def delete_chat_history(
-    chat_id: Union[int, str], max_id: int = 0, revoke: bool = False, account: str | None = None
+    chat_id: Union[int, str], max_id: int = 0, revoke: bool = False, account: Account = None
 ) -> str:
     """
     Clear the full message history of a chat.
@@ -1123,13 +1110,12 @@ async def delete_chat_history(
         idempotentHint=True,
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def delete_messages_bulk(
     chat_id: Union[int, str],
     message_ids: List[int],
     revoke: bool = True,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Delete multiple messages in a single call.
@@ -1173,11 +1159,8 @@ async def delete_messages_bulk(
         title="Pin Message", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def pin_message(
-    chat_id: Union[int, str], message_id: int, account: str | None = None
-) -> str:
+async def pin_message(chat_id: Union[int, str], message_id: int, account: Account = None) -> str:
     """
     Pin a message in a chat.
     """
@@ -1195,11 +1178,8 @@ async def pin_message(
         title="Unpin Message", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def unpin_message(
-    chat_id: Union[int, str], message_id: int, account: str | None = None
-) -> str:
+async def unpin_message(chat_id: Union[int, str], message_id: int, account: Account = None) -> str:
     """
     Unpin a message in a chat.
     """
@@ -1220,9 +1200,8 @@ async def unpin_message(
         idempotentHint=True,
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def unpin_all_messages(chat_id: Union[int, str], account: str | None = None) -> str:
+async def unpin_all_messages(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Unpin all pinned messages in a chat.
 
@@ -1246,9 +1225,8 @@ async def unpin_all_messages(chat_id: Union[int, str], account: str | None = Non
         title="Mark As Read", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def mark_as_read(chat_id: Union[int, str], account: str | None = None) -> str:
+async def mark_as_read(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Mark all messages as read in a chat.
     """
@@ -1264,14 +1242,13 @@ async def mark_as_read(chat_id: Union[int, str], account: str | None = None) -> 
 @mcp.tool(
     annotations=ToolAnnotations(title="Reply To Message", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def reply_to_message(
     chat_id: Union[int, str],
     message_id: int,
     text: str,
     parse_mode: Optional[str] = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Reply to a specific message in a chat.
@@ -1297,10 +1274,9 @@ async def reply_to_message(
 @mcp.tool(
     annotations=ToolAnnotations(title="Search Messages", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def search_messages(
-    chat_id: Union[int, str], query: str, limit: int = 20, account: str | None = None
+    chat_id: Union[int, str], query: str, limit: int = 20, account: Account = None
 ) -> str:
     """
     Search for messages in a chat by text.
@@ -1337,9 +1313,8 @@ async def search_messages(
         readOnlyHint=True,
     )
 )
-@with_account(readonly=True)
 async def search_global(
-    query: str, page: int = 1, page_size: int = 20, account: str | None = None
+    query: str, page: int = 1, page_size: int = 20, account: Account = None
 ) -> str:
     """
     Search for messages across all public chats and channels by text content.
@@ -1382,11 +1357,8 @@ async def search_global(
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Get History", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
 @validate_id("chat_id")
-async def get_history(
-    chat_id: Union[int, str], limit: int = 100, account: str | None = None
-) -> str:
+async def get_history(chat_id: Union[int, str], limit: int = 100, account: Account = None) -> str:
     """
     Get full chat history (up to limit).
 
@@ -1406,9 +1378,8 @@ async def get_history(
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Pinned Messages", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
-async def get_pinned_messages(chat_id: Union[int, str], account: str | None = None) -> str:
+async def get_pinned_messages(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Get all pinned messages in a chat.
 
@@ -1455,7 +1426,6 @@ async def get_pinned_messages(chat_id: Union[int, str], account: str | None = No
 @mcp.tool(
     annotations=ToolAnnotations(title="Create Poll", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 async def create_poll(
     chat_id: int,
     question: str,
@@ -1464,7 +1434,7 @@ async def create_poll(
     quiz_mode: bool = False,
     public_votes: bool = True,
     close_date: str | None = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Create a poll in a chat using Telegram's native poll feature.
@@ -1536,14 +1506,13 @@ async def create_poll(
         title="Send Reaction", openWorldHint=True, destructiveHint=False, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def send_reaction(
     chat_id: Union[int, str],
     message_id: int,
     emoji: str,
     big: bool = False,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Send a reaction to a message.
@@ -1582,12 +1551,11 @@ async def send_reaction(
         title="Remove Reaction", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def remove_reaction(
     chat_id: Union[int, str],
     message_id: int,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Remove your reaction from a message.
@@ -1617,13 +1585,12 @@ async def remove_reaction(
         title="Get Message Reactions", openWorldHint=True, readOnlyHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def get_message_reactions(
     chat_id: Union[int, str],
     message_id: int,
     limit: int = 50,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Get the list of reactions on a message.
@@ -1691,14 +1658,13 @@ async def get_message_reactions(
         title="Save Draft", openWorldHint=True, destructiveHint=False, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def save_draft(
     chat_id: Union[int, str],
     message: str,
     reply_to_msg_id: Optional[int] = None,
     no_webpage: bool = False,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Save a draft message to a chat or channel. The draft will appear in the Telegram
@@ -1737,8 +1703,7 @@ async def save_draft(
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Get Drafts", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
-async def get_drafts(account: str | None = None) -> str:
+async def get_drafts(account: Account = None) -> str:
     """
     Get all draft messages across all chats.
     Returns a list of drafts with their chat info and message content.
@@ -1803,9 +1768,8 @@ async def get_drafts(account: str | None = None) -> str:
         title="Clear Draft", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def clear_draft(chat_id: Union[int, str], account: str | None = None) -> str:
+async def clear_draft(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Clear/delete a draft from a specific chat.
 

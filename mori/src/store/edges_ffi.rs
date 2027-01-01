@@ -183,7 +183,7 @@ unsafe extern "C" fn cbm_store_find_edges_by_target(
     unsafe { find(s, edges::TARGET, &[Param::Integer(id)], out, count) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_find_edges_by_source_type(
+pub(crate) unsafe extern "C" fn cbm_store_find_edges_by_source_type(
     s: Store,
     id: i64,
     kind: Text,

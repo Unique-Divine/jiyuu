@@ -3,28 +3,33 @@
 import argparse
 import importlib
 import os
-import sys
 import json
 import time
 import asyncio
-import sqlite3
 import logging
 import mimetypes
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Awaitable, Callable, List, Dict, Optional, Union, Any, Protocol
+from typing import (
+    Annotated,
+    Callable,
+    Collection,
+    List,
+    Dict,
+    Optional,
+    Union,
+    Any,
+)
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 # Third-party libraries
 import nest_asyncio
-from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP, Context
 from mcp.types import Annotations, TextContent, ToolAnnotations
 from mcp.shared.exceptions import McpError
 from pythonjsonlogger import jsonlogger
 from telethon import TelegramClient, functions, types, utils
-from telethon.sessions import StringSession
 from telethon.tl.types import (
     User,
     Chat,
@@ -46,6 +51,7 @@ from telethon.tl.types import (
 )
 import re
 from functools import wraps
+from pydantic import Field
 import telethon.errors.rpcerrorlist
 from sanitize import (
     format_tool_result,
@@ -55,15 +61,17 @@ from sanitize import (
     sanitize_user_content,
 )
 from telegram_mcp import call_history
-from telegram_mcp.install_guard import _project_root_declares_distribution_name
+from telegram_mcp.inbox import session_inbox
 from telegram_mcp.session_store import (
+    LoginRequired,
     Profile,
     State,
     StoreError,
+    login_required,
     read_profile,
-    valid_name,
 )
-from telegram_mcp.client_identity import client_identity_kwargs
+from telegram_mcp.client_identity import ACCOUNT_HEADER, client_identity_kwargs
+from telegram_mcp.connection import TelegramConnectionError, format_connection_error
 from telegram_mcp.request_policy import (
     CLIENT_FLOOD_SLEEP_THRESHOLD,
     PolicyTelegramClient,
@@ -129,34 +137,6 @@ def get_entity_filter_type(entity: Any) -> Optional[str]:
     return None
 
 
-# Published wheels always load encrypted profiles. Source checkouts retain the
-# existing environment fixtures and explicit opt-in for migration testing.
-STORED_ONLY = (
-    not _project_root_declares_distribution_name(Path(__file__).resolve().parents[1])
-    or bool(os.environ.get("TELEGRAM_STORED_ACCOUNTS", "").strip())
-    or os.environ.get("TELEGRAM_REQUIRE_STORED_ACCOUNTS") == "1"
-)
-if not STORED_ONLY:
-    load_dotenv()
-
-_stored_names = os.environ.get("TELEGRAM_STORED_ACCOUNTS", "").strip()
-if STORED_ONLY and not _stored_names:
-    _stored_names = "default"
-STORED_STATE: State | None = State.discover() if _stored_names else None
-STORED_PROFILES: dict[str, Profile] = {}
-if STORED_STATE is not None:
-    names = tuple(valid_name(name.strip()) for name in _stored_names.split(","))
-    if len(names) != len(set(names)):
-        raise StoreError("Stored profile names must be distinct")
-    STORED_PROFILES = {name: read_profile(STORED_STATE, name) for name in names}
-
-_api_id = None if STORED_PROFILES else os.getenv("TELEGRAM_API_ID")
-_api_hash = None if STORED_PROFILES else os.getenv("TELEGRAM_API_HASH")
-if not STORED_PROFILES and (not _api_id or not _api_hash):
-    raise ValidationError("TELEGRAM_API_ID and TELEGRAM_API_HASH must be set.")
-TELEGRAM_API_ID = int(_api_id) if _api_id and not STORED_PROFILES else 0
-TELEGRAM_API_HASH: str = _api_hash or ""
-
 mcp = FastMCP(
     "telegram",
     instructions=(
@@ -164,6 +144,7 @@ mcp = FastMCP(
         "runs from, whether an update exists, or which accounts it serves, call "
         "mcp_info. Never read MCP client config files for this; they hold secrets."
     ),
+    lifespan=session_inbox,
 )
 
 # Annotate all tool results with audience=["user"] so MCP clients know
@@ -226,40 +207,6 @@ def _install_annotation_hook(
 
 _install_annotation_hook()
 call_history.install_mcp_hook(mcp)
-
-
-_EXPOSED_TOOLS_MODES = {"all", "read-only"}
-
-
-def _get_exposed_tools_mode(value: Optional[str] = None) -> str:
-    """Return the configured MCP tool exposure mode.
-
-    ``TELEGRAM_EXPOSED_TOOLS=read-only`` keeps only tools annotated with
-    ``readOnlyHint=True``. The default is ``all`` for backward compatibility.
-    """
-    raw_value = os.getenv("TELEGRAM_EXPOSED_TOOLS", "all") if value is None else value
-    mode = raw_value.strip().lower()
-    if mode not in _EXPOSED_TOOLS_MODES:
-        accepted = ", ".join(sorted(_EXPOSED_TOOLS_MODES))
-        raise SystemExit(
-            f"Invalid TELEGRAM_EXPOSED_TOOLS '{raw_value}'. Expected one of: {accepted}."
-        )
-    return mode
-
-
-def _apply_exposed_tools_mode(server: FastMCP = mcp, mode: Optional[str] = None) -> list[str]:
-    """Prune registered MCP tools according to the configured exposure mode."""
-    selected_mode = _get_exposed_tools_mode() if mode is None else _get_exposed_tools_mode(mode)
-    if selected_mode == "all":
-        return []
-
-    removed: list[str] = []
-    for tool in list(server._tool_manager.list_tools()):
-        annotations = getattr(tool, "annotations", None)
-        if not getattr(annotations, "readOnlyHint", False):
-            server._tool_manager.remove_tool(tool.name)
-            removed.append(tool.name)
-    return removed
 
 
 # ---------------------------------------------------------------------------
@@ -358,7 +305,7 @@ def _build_proxy_for_label(label: str) -> tuple[Optional[Any], Optional[Any]]:
     return proxy, None
 
 
-def _build_client(session: Any, label: str, profile: Profile | None = None) -> TelegramClient:
+def _build_client(profile: Profile, label: str) -> PolicyTelegramClient:
     """Construct a ``TelegramClient`` honoring per-label proxy configuration."""
     proxy, connection = _build_proxy_for_label(label)
     kwargs: dict[str, Any] = {}
@@ -370,80 +317,63 @@ def _build_client(session: Any, label: str, profile: Profile | None = None) -> T
     # Absorb short waits in transfers and paginated reads; run_limited lowers
     # this to 0 for bounded requests so a timeout never cancels a wait.
     kwargs["flood_sleep_threshold"] = CLIENT_FLOOD_SLEEP_THRESHOLD
-    api_id = profile.api_id if profile is not None else TELEGRAM_API_ID
-    api_hash = profile.api_hash if profile is not None else TELEGRAM_API_HASH
-    return PolicyTelegramClient(session, api_id, api_hash, **kwargs)
+    return PolicyTelegramClient(profile.session(), profile.api_id, profile.api_hash, **kwargs)
 
 
-def _discover_accounts() -> dict[str, TelegramClient]:
-    """Scan env vars to build account label -> TelegramClient mapping.
-
-    Detection rules:
-    - TELEGRAM_SESSION_STRING_<LABEL> / TELEGRAM_SESSION_NAME_<LABEL> -> multi-mode
-    - Unsuffixed TELEGRAM_SESSION_STRING / TELEGRAM_SESSION_NAME -> label "default"
-    - If both suffixed and unsuffixed exist -> unsuffixed becomes "default"
-
-    Each client is constructed via :func:`_build_client`, which applies any
-    matching ``TELEGRAM_PROXY_*`` configuration (optionally per-label).
-    """
-    if STORED_PROFILES:
-        return {
-            name: _build_client(profile.session(), name, profile)
-            for name, profile in STORED_PROFILES.items()
-        }
-
-    accounts: dict[str, TelegramClient] = {}
-
-    prefix_str = "TELEGRAM_SESSION_STRING_"
-    prefix_name = "TELEGRAM_SESSION_NAME_"
-
-    for key, value in os.environ.items():
-        if key.startswith(prefix_str) and value:
-            label = key[len(prefix_str) :].lower()
-            accounts[label] = _build_client(StringSession(value), label)
-        elif key.startswith(prefix_name) and value:
-            label = key[len(prefix_name) :].lower()
-            accounts[label] = _build_client(value, label)
-
-    # Backward-compatible unsuffixed variables
-    session_string = os.getenv("TELEGRAM_SESSION_STRING")
-    session_name = os.getenv("TELEGRAM_SESSION_NAME")
-
-    if session_string and "default" not in accounts:
-        accounts["default"] = _build_client(StringSession(session_string), "default")
-    elif session_name and "default" not in accounts:
-        accounts["default"] = _build_client(session_name, "default")
-
-    if not accounts:
-        print(
-            "Error: No Telegram session configured. "
-            "Set TELEGRAM_SESSION_STRING or TELEGRAM_SESSION_STRING_<LABEL> in .env",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
-    return accounts
+# Empty until the daemon calls load_accounts. Tool modules hold references to
+# this dict, so fill it in place.
+clients: dict[str, PolicyTelegramClient] = {}
 
 
-clients: dict[str, TelegramClient] = _discover_accounts()
+def load_accounts(state: State, labels: Collection[str]) -> dict[str, Profile]:
+    """Build one Telegram client per encrypted profile and return the profiles."""
+    profiles = {label: read_profile(state, label) for label in labels}
+    if len({profile.user_id for profile in profiles.values()}) != len(profiles):
+        raise StoreError("Telegram MCP profiles must identify distinct accounts")
+    try:
+        built = {label: _build_client(profile, label) for label, profile in profiles.items()}
+    except ValidationError as error:
+        raise StoreError(str(error)) from None
+    clients.clear()
+    clients.update(built)
+    return profiles
+
+
+Account = Annotated[
+    str | None,
+    Field(
+        description="Which logged-in Telegram account to use. Omit it to use this connection's "
+        "account. list_accounts shows the choices."
+    ),
+]
+
+
+class AccountError(ValueError):
+    """The call names an account that is not loaded. The text lists the loaded ones."""
+
+
+def current_account() -> str:
+    """The account of this MCP connection, or the first one if that is not loaded."""
+    try:
+        request = mcp.get_context().request_context.request
+    except ValueError:
+        request = None
+    stated = "" if request is None else request.headers.get(ACCOUNT_HEADER, "")
+    return stated if stated in clients else next(iter(clients), "")
+
+
+def account_label(account: str | None = None) -> str:
+    """The account a call uses. An account that the call names is never replaced by another."""
+    label = current_account() if account is None else account.lower()
+    if label not in clients:
+        call_history.record_failure("denied", "unknown_account")
+        raise AccountError(f"Unknown account '{label}'. Available accounts: {', '.join(clients)}")
+    return label
 
 
 def get_client(account: str | None = None) -> TelegramClient:
     """Resolve account label to TelegramClient."""
-    if account is None:
-        if len(clients) == 1:
-            client = next(iter(clients.values()))
-            call_history.record_account(getattr(client, "_self_id", None))
-            return client
-        call_history.record_failure("denied", "account_required")
-        raise ValueError(f"Account is required. Available accounts: {', '.join(clients.keys())}")
-    label = account.lower()
-    if label not in clients:
-        call_history.record_failure("denied", "unknown_account")
-        raise ValueError(
-            f"Unknown account '{account}'. Available accounts: {', '.join(clients.keys())}"
-        )
-    client = clients[label]
+    client = clients[account_label(account)]
     call_history.record_account(getattr(client, "_self_id", None))
     return client
 
@@ -453,174 +383,25 @@ def is_multi_mode() -> bool:
     return len(clients) > 1
 
 
-def _parse_json_container(text: Any) -> Any:
-    """Return the JSON object or array ``text`` encodes, or None."""
-    if not isinstance(text, str):
-        return None
-    try:
-        value = json.loads(text)
-    except ValueError:
-        return None
-    return value if isinstance(value, (dict, list)) else None
-
-
-def json_account_entry(label: str, result: Any) -> Dict[str, Any]:
-    """Return one account's entry in a JSON fan-out envelope.
-
-    A JSON result goes under ``result``. A plain-text error, or the JSON
-    ``error`` object of a rate limit or timeout, goes under ``error``.
-    """
-    value = _parse_json_container(result)
-    if value is None:
-        return {"account": label, "error": result}
-    if isinstance(value, dict) and set(value) == {"error"}:
-        return {"account": label, "error": value["error"]}
-    return {"account": label, "result": value}
-
-
-def with_account(readonly=False, json_results=False):
-    """Decorator that adds multi-account support to MCP tools.
-
-    - In single-mode: always uses the sole client, no output tagging.
-    - In multi-mode with explicit account: uses that account's client.
-    - In multi-mode without account + readonly: fans out to all accounts
-      concurrently, prefixes each result with [label], concatenates. With
-      ``json_results=True``, returns ``{"accounts": [...]}`` instead, one
-      entry per account from ``json_account_entry``.
-    - In multi-mode without account + NOT readonly: returns an error.
-
-    The wrapped function must accept ``account: str | None = None`` and use
-    ``get_client(account)`` internally to obtain the TelegramClient.
-    """
-
-    def decorator(fn):
-        @wraps(fn)
-        async def wrapper(*args, **kwargs):
-            account = kwargs.get("account")
-
-            # Explicit account OR single-mode -> call once
-            if account is not None or not is_multi_mode():
-                return await fn(*args, **kwargs)
-
-            # account is None AND multi-mode
-            if not readonly:
-                labels = ", ".join(clients.keys())
-                return f"Error: 'account' is required. Available accounts: {labels}"
-
-            # Read-only fan-out to all accounts concurrently
-            async def _call_for(label):
-                kw = dict(kwargs)
-                kw["account"] = label
-                return label, await fn(*args, **kw)
-
-            results = await asyncio.gather(*(_call_for(label) for label in clients))
-            if json_results:
-                return json_result(
-                    {"accounts": [json_account_entry(label, r) for label, r in results]}
-                )
-            return "\n\n".join(f"[{label}]\n{result}" for label, result in results)
-
-        return wrapper
-
-    return decorator
-
-
-_last_conn_verified: dict[int, float] = {}
-_CONN_VERIFY_INTERVAL: float = 30.0  # seconds between live pings
 _PROFILE_READ_TIMEOUT: float = 10.0
 
 
-class ConnectionClient(Protocol):
-    def is_connected(self) -> bool: ...
+async def ensure_connected(cl: TelegramClient) -> None:
+    """Wait until the client's connection owner says Telegram is answering.
 
-    def disconnect(self) -> Awaitable[None]: ...
-
-    async def connect(self) -> None: ...
-
-    async def is_user_authorized(self) -> bool: ...
-
-    def __call__(self, request: functions.help.GetNearestDcRequest, /) -> Awaitable[object]: ...
-
-
-class ProfileClient(ConnectionClient, Protocol):
-    async def get_me(self) -> object: ...
-
-
-async def _force_reconnect(cl: ConnectionClient):
-    """Force disconnect + reconnect regardless of is_connected() state."""
-    reconnect_logger = logging.getLogger("telegram_mcp")
-    reconnect_logger.warning("Forcing reconnect...")
-    try:
-        await asyncio.wait_for(cl.disconnect(), timeout=3.0)
-    except Exception:
-        pass
-    await asyncio.wait_for(cl.connect(), timeout=10.0)
-    if not await asyncio.wait_for(cl.is_user_authorized(), timeout=5.0):
-        raise RuntimeError(
-            "Telegram session is not authorized. Interactive login is disabled for MCP; "
-            "regenerate the session outside the server and reconnect the MCP client."
-        )
-    _last_conn_verified[id(cl)] = time.time()
-    reconnect_logger.warning("Forced reconnect successful")
-
-
-async def ensure_connected(cl: ConnectionClient | None = None):
-    """Verify Telegram connection is alive, reconnect if needed.
-
-    is_connected() can return True when the underlying TCP socket is dead.
-    We periodically send a lightweight request to verify the connection
-    actually works, and force-reconnect on any failure.
-
-    Accepts an explicit client; falls back to the default single-account
-    client when called without one.
+    Every request waits for the same owner, so this only makes a tool fail
+    before it does other work. See ``telegram_mcp.connection``.
     """
-    if cl is None:
-        cl = get_client()
-
-    key = id(cl)
-
-    if not cl.is_connected():
-        await _force_reconnect(cl)
-        return
-
-    # Skip verification if recently confirmed alive
-    now = time.time()
-    if now - _last_conn_verified.get(key, 0.0) < _CONN_VERIFY_INTERVAL:
-        return
-
-    # Verify with a lightweight Telegram API call. Raise waits instead of
-    # sleeping, or a short wait would hit the 5 s bound and force a reconnect.
-    try:
-        with raise_flood_waits():
-            await asyncio.wait_for(
-                cl(functions.help.GetNearestDcRequest()),
-                timeout=5.0,
-            )
-        _last_conn_verified[key] = now
-    except Exception as exc:
-        # A wait reply proves the connection works. Neither reconnect nor
-        # fail the tool that only needed a live connection.
-        if is_wait_error(exc):
-            _last_conn_verified[key] = now
-            return
-        await _force_reconnect(cl)
+    owner = getattr(cl, "owner", None)
+    if owner is not None:
+        await owner.ready()
 
 
-async def read_account_profile(cl: ProfileClient) -> User:
-    """Recover a stale connection once and bound this read-only profile lookup.
-
-    A flood wait raises instead of sleeping inside the timeout, and reaches
-    the caller without a reconnect.
-    """
+async def read_account_profile(cl: TelegramClient) -> User:
+    """Read the logged-in profile within a time limit. A flood wait raises."""
     await ensure_connected(cl)
-    try:
-        with raise_flood_waits():
-            me = await asyncio.wait_for(cl.get_me(), timeout=_PROFILE_READ_TIMEOUT)
-    except (ConnectionError, OSError, asyncio.TimeoutError):
-        await _force_reconnect(cl)
-        with raise_flood_waits():
-            me = await asyncio.wait_for(cl.get_me(), timeout=_PROFILE_READ_TIMEOUT)
-
+    with raise_flood_waits():
+        me = await asyncio.wait_for(cl.get_me(), timeout=_PROFILE_READ_TIMEOUT)
     if not isinstance(me, User):
         raise ValidationError("Telegram returned no authorized user profile.")
     return me
@@ -634,44 +415,29 @@ logger.setLevel(logging.ERROR)  # Set to ERROR for production, INFO for debuggin
 console_handler = logging.StreamHandler()
 console_handler.setLevel(logging.ERROR)  # Set to ERROR for production, INFO for debugging
 
-# Create file handler with absolute path. Keep the legacy location next to
-# top-level main.py, even though runtime code now lives inside telegram_mcp/.
-package_dir = os.path.dirname(os.path.abspath(__file__))
-script_dir = os.path.dirname(package_dir)
-log_file_path = (
-    os.fspath(STORED_STATE.tool / "logs" / "mcp_errors.log")
-    if STORED_STATE
-    else os.path.join(script_dir, "mcp_errors.log")
+console_handler.setFormatter(
+    logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
 )
+logger.addHandler(console_handler)
 
-try:
-    if STORED_STATE:
-        fd = os.open(log_file_path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        os.close(fd)
-    file_handler = logging.FileHandler(log_file_path, mode="a")  # Append mode
-    file_handler.setLevel(logging.ERROR)
 
-    # Create formatters
-    # Console formatter remains in the old format
-    console_formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
-    console_handler.setFormatter(console_formatter)
-
-    # File formatter is now JSON
-    json_formatter = jsonlogger.JsonFormatter(
-        "%(asctime)s %(name)s %(levelname)s %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S%z",
+def log_to_file(state: State) -> None:
+    """Also append errors as JSON to ``mcp_errors.log`` in the state directory."""
+    path = state.tool / "logs" / "mcp_errors.log"
+    try:
+        os.close(os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
+        handler = logging.FileHandler(path, mode="a")
+    except OSError as error:
+        logger.error(f"Failed to set up log file handler: {error}")
+        return
+    handler.setLevel(logging.ERROR)
+    handler.setFormatter(
+        jsonlogger.JsonFormatter(
+            "%(asctime)s %(name)s %(levelname)s %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%S%z",
+        )
     )
-    file_handler.setFormatter(json_formatter)
-
-    # Add handlers to logger
-    logger.addHandler(console_handler)
-    logger.addHandler(file_handler)
-    logger.info(f"Logging initialized to {log_file_path}")
-except Exception as log_error:
-    print(f"WARNING: Error setting up log file: {log_error}", file=sys.stderr)
-    # Fallback to console-only logging
-    logger.addHandler(console_handler)
-    logger.error(f"Failed to set up log file handler: {log_error}")
+    logger.addHandler(handler)
 
 
 # File-path tool security configuration
@@ -714,6 +480,14 @@ class ErrorCategory(str, Enum):
     FOLDER = "FOLDER"
 
 
+# Telegram answers every request this way once a login is revoked.
+LOGIN_ERRORS = (
+    LoginRequired,
+    telethon.errors.UnauthorizedError,
+    telethon.errors.AuthKeyDuplicatedError,
+)
+
+
 def log_and_format_error(
     function_name: str,
     error: Exception,
@@ -740,6 +514,9 @@ def log_and_format_error(
     if isinstance(error, (RequestLimited, RequestTimedOut)):
         logger.warning(f"{function_name}: {error}")
         return format_request_error(error)
+    if isinstance(error, TelegramConnectionError):
+        logger.warning(f"{function_name}: {error}")
+        return format_connection_error(error)
     if is_wait_error(error):
         try:
             limit = limit_from_error(
@@ -754,6 +531,16 @@ def log_and_format_error(
         else:
             logger.warning(f"{function_name}: {limit.message()}")
             return format_request_error(RequestLimited(limit))
+
+    if isinstance(error, AccountError):
+        return str(error)
+
+    if isinstance(error, LOGIN_ERRORS):
+        call_history.record_failure("denied", "unauthorized")
+        logger.error(f"{function_name}: Telegram rejected the login ({type(error).__name__})")
+        if not isinstance(error, LoginRequired):
+            error = login_required(next(iter(clients)) if len(clients) == 1 else None)
+        return str(error)
 
     call_history.record_failure(
         "denied" if isinstance(error, ValidationError) else "error",
@@ -931,8 +718,8 @@ async def _warm_dialogs_for_lookup(client) -> Optional[RequestLimited]:
     return None
 
 
-async def resolve_entity(identifier: Union[int, str], client=None) -> Any:
-    """Resolve entity with automatic cache warming, marked-ID fallback, and reconnect.
+async def resolve_entity(identifier: Union[int, str], client) -> Any:
+    """Resolve entity with automatic cache warming and marked-ID fallback.
 
     StringSession has no persistent entity cache. If get_entity() fails
     because the cache is cold (ValueError on PeerUser lookup for group IDs),
@@ -940,35 +727,19 @@ async def resolve_entity(identifier: Union[int, str], client=None) -> Any:
 
     If the value is a bare positive channel/chat ID, try Telethon's marked
     channel/chat ID variants before raising.
-
-    On ConnectionError, reconnects and retries once.
     """
-    if client is None:
-        client = get_client()
     await ensure_connected(client)
     last_error = None
     limited: Optional[RequestLimited] = None
     try:
+        return await client.get_entity(identifier)
+    except ValueError as error:
+        last_error = error
+        limited = await _warm_dialogs_for_lookup(client)
         try:
             return await client.get_entity(identifier)
         except ValueError as error:
             last_error = error
-            limited = await _warm_dialogs_for_lookup(client) or limited
-            try:
-                return await client.get_entity(identifier)
-            except ValueError as error:
-                last_error = error
-    except ConnectionError:
-        await ensure_connected(client)
-        try:
-            return await client.get_entity(identifier)
-        except ValueError as error:
-            last_error = error
-            limited = await _warm_dialogs_for_lookup(client) or limited
-            try:
-                return await client.get_entity(identifier)
-            except ValueError as error:
-                last_error = error
 
     for candidate in _marked_id_candidates(identifier):
         try:
@@ -986,37 +757,23 @@ async def resolve_entity(identifier: Union[int, str], client=None) -> Any:
     ) from last_error
 
 
-async def resolve_input_entity(identifier: Union[int, str], client=None) -> Any:
+async def resolve_input_entity(identifier: Union[int, str], client) -> Any:
     """Like resolve_entity() but returns an InputPeer.
 
-    Uses the same cache warming, marked-ID fallback, and reconnect behavior.
+    Uses the same cache warming and marked-ID fallback.
     """
-    if client is None:
-        client = get_client()
     await ensure_connected(client)
     last_error = None
     limited: Optional[RequestLimited] = None
     try:
+        return await client.get_input_entity(identifier)
+    except ValueError as error:
+        last_error = error
+        limited = await _warm_dialogs_for_lookup(client)
         try:
             return await client.get_input_entity(identifier)
         except ValueError as error:
             last_error = error
-            limited = await _warm_dialogs_for_lookup(client) or limited
-            try:
-                return await client.get_input_entity(identifier)
-            except ValueError as error:
-                last_error = error
-    except ConnectionError:
-        await ensure_connected(client)
-        try:
-            return await client.get_input_entity(identifier)
-        except ValueError as error:
-            last_error = error
-            limited = await _warm_dialogs_for_lookup(client) or limited
-            try:
-                return await client.get_input_entity(identifier)
-            except ValueError as error:
-                last_error = error
 
     for candidate in _marked_id_candidates(identifier):
         try:
@@ -1216,6 +973,9 @@ def _server_roots_fallback_enabled(value: Optional[str] = None) -> bool:
     return _parse_bool_env(raw_value, False)
 
 
+ROOTS_TIMEOUT = 10.0
+
+
 async def _get_effective_allowed_roots_with_status(
     ctx: Optional[Context],
 ) -> tuple[List[Path], str]:
@@ -1226,7 +986,8 @@ async def _get_effective_allowed_roots_with_status(
         return [], ROOTS_STATUS_NOT_CONFIGURED
 
     try:
-        list_roots_result = await ctx.session.list_roots()
+        # A client that was killed never answers.
+        list_roots_result = await asyncio.wait_for(ctx.session.list_roots(), ROOTS_TIMEOUT)
     except Exception as error:
         if _is_roots_unsupported_error(error):
             if fallback_roots:

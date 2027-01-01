@@ -1,5 +1,6 @@
 import json
-import os
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
@@ -32,11 +33,6 @@ def create_request(*, reconcile=False):
     }
 
 
-def fixture_state(monkeypatch, tmp_path):
-    monkeypatch.setenv("BOKU_HOME", os.fspath(tmp_path / "boku"))
-    return State.discover()
-
-
 def trial_config(now):
     return {
         "id": "2d0a9c4b-32a4-42c3-9568-cc934bbc77d0",
@@ -49,8 +45,8 @@ def trial_config(now):
     }
 
 
-def test_journal_scopes_cap_and_dispatch_identity_to_the_owner(monkeypatch, tmp_path):
-    state = fixture_state(monkeypatch, tmp_path)
+def test_journal_scopes_cap_and_dispatch_identity_to_the_owner():
+    state = State.discover()
     journal = Journal(state, "42")
     other = Journal(state, "55")
     action = replace(Action.parse(create_request()), step="add_bot", chat="-1001234567890")
@@ -63,10 +59,50 @@ def test_journal_scopes_cap_and_dispatch_identity_to_the_owner(monkeypatch, tmp_
     assert other.snapshot(now_ms())["addsToday"] == 1
 
 
-def test_trial_records_a_short_premium_wait_and_resumes_at_deadline(monkeypatch, tmp_path):
+def journal_mode(db):
+    return db.execute("PRAGMA journal_mode").fetchone()[0]
+
+
+def test_journal_is_in_wal_and_syncs_every_commit():
+    journal = Journal(State.discover(), "42")
+    with closing(sqlite3.connect(journal.path)) as db:
+        assert journal_mode(db) == "wal"
+    with journal.connect() as db:
+        assert db.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
+
+
+def test_old_journal_converts_to_wal_with_its_rows():
+    state = State.discover()
+    journal = Journal(state, "42")
+    action = Action.parse(create_request())
+    assert journal.guard(action, now_ms(), reserve=True) is None
+    with closing(sqlite3.connect(journal.path)) as old:
+        assert old.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        # A reader blocks the conversion. Starting still works.
+        old.execute("BEGIN")
+        rows = old.execute("SELECT * FROM dispatch_v1").fetchall()
+        assert len(rows) == 1
+        Journal(state, "42")
+        assert journal_mode(old) == "delete"
+    restarted = Journal(state, "42")
+    with restarted.connect() as db:
+        assert journal_mode(db) == "wal"
+        assert db.execute("SELECT * FROM dispatch_v1").fetchall() == rows
+
+
+def test_journal_can_be_read_during_a_write():
+    state = State.discover()
+    journal = Journal(state, "42")
+    with journal.connect() as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        writer.execute("INSERT INTO dispatch_v1 VALUES ('42','1','1','add_bot',?)", (now_ms(),))
+        assert Journal(state, "42").snapshot(now_ms())["addsToday"] == 0
+
+
+def test_trial_records_a_short_premium_wait_and_resumes_at_deadline(monkeypatch):
     now = 1_800_000_000_000
     monkeypatch.setattr(fill_module, "now_ms", lambda: now)
-    state = fixture_state(monkeypatch, tmp_path)
+    state = State.discover()
     journal = Journal(state, "42")
     trial = trial_config(now)
     journal.configure_trial(trial)
@@ -109,12 +145,10 @@ def test_trial_records_a_short_premium_wait_and_resumes_at_deadline(monkeypatch,
     )
 
 
-def test_upgrade_ignores_legacy_day_stop_but_keeps_scoped_holds_and_manual_pause(
-    monkeypatch, tmp_path
-):
+def test_upgrade_ignores_legacy_day_stop_but_keeps_scoped_holds_and_manual_pause(monkeypatch):
     now = 1_800_000_000_000
     monkeypatch.setattr(fill_module, "now_ms", lambda: now)
-    state = fixture_state(monkeypatch, tmp_path)
+    state = State.discover()
     journal = Journal(state, "42")
     trial = trial_config(now)
     journal.configure_trial(trial)
@@ -147,10 +181,10 @@ def test_upgrade_ignores_legacy_day_stop_but_keeps_scoped_holds_and_manual_pause
     assert not restarted.manual_trial_blocked()
 
 
-def test_peer_flood_uses_a_scoped_synthetic_deadline(monkeypatch, tmp_path):
+def test_peer_flood_uses_a_scoped_synthetic_deadline(monkeypatch):
     now = 1_800_000_000_000
     monkeypatch.setattr(fill_module, "now_ms", lambda: now)
-    journal = Journal(fixture_state(monkeypatch, tmp_path), "42")
+    journal = Journal(State.discover(), "42")
     trial = trial_config(now)
     journal.configure_trial(trial)
     action = Action.parse(create_request())
@@ -164,7 +198,7 @@ def test_peer_flood_uses_a_scoped_synthetic_deadline(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_trial_socket_replays_flood_and_correlates_dispatch_history(monkeypatch, tmp_path):
+async def test_trial_socket_replays_flood_and_correlates_dispatch_history(monkeypatch):
     from uuid import uuid4
 
     from telegram_mcp import call_history
@@ -181,7 +215,7 @@ async def test_trial_socket_replays_flood_and_correlates_dispatch_history(monkey
             assert isinstance(request, functions.channels.CreateChannelRequest)
             raise errors.FloodWaitError(request=request, capture=5)
 
-    state = fixture_state(monkeypatch, tmp_path)
+    state = State.discover()
     history = call_history.History(state.tool / "logs")
     monkeypatch.setattr(call_history, "_history", history)
     owner = PoolTransport(cast(TelegramClient, FakeClient()), state, "42", b"")
@@ -232,7 +266,7 @@ async def test_trial_socket_replays_flood_and_correlates_dispatch_history(monkey
 
 
 @pytest.mark.asyncio
-async def test_required_snapshot_wait_is_replayable(monkeypatch, tmp_path):
+async def test_required_snapshot_wait_is_replayable(monkeypatch):
     now = 1_800_000_000_000
     monkeypatch.setattr(fill_module, "now_ms", lambda: now)
 
@@ -252,9 +286,7 @@ async def test_required_snapshot_wait_is_replayable(monkeypatch, tmp_path):
                 yield
 
     client = Client()
-    owner = PoolTransport(
-        cast(TelegramClient, client), fixture_state(monkeypatch, tmp_path), "42", b""
-    )
+    owner = PoolTransport(cast(TelegramClient, client), State.discover(), "42", b"")
     trial = trial_config(now)
     owner.journal.configure_trial(trial)
     await owner.read_inventory()
@@ -275,7 +307,7 @@ async def test_required_snapshot_wait_is_replayable(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_participant_wait_only_defers_steps_that_read_it(monkeypatch, tmp_path):
+async def test_participant_wait_only_defers_steps_that_read_it(monkeypatch):
     now = 1_800_000_000_000
     monkeypatch.setattr(fill_module, "now_ms", lambda: now)
 
@@ -287,9 +319,7 @@ async def test_participant_wait_only_defers_steps_that_read_it(monkeypatch, tmp_
             if False:
                 yield
 
-    owner = PoolTransport(
-        cast(TelegramClient, Client()), fixture_state(monkeypatch, tmp_path), "42", b""
-    )
+    owner = PoolTransport(cast(TelegramClient, Client()), State.discover(), "42", b"")
     owner.journal.configure_trial(trial_config(now))
     hold = owner.journal.wait(
         "channels.getParticipant", "method:channels.getParticipant", errors.FloodWaitError(None, 2)
@@ -302,7 +332,7 @@ async def test_participant_wait_only_defers_steps_that_read_it(monkeypatch, tmp_
 
 
 @pytest.mark.asyncio
-async def test_interrupted_inventory_hold_is_not_an_observation_failure(monkeypatch, tmp_path):
+async def test_interrupted_inventory_hold_is_not_an_observation_failure(monkeypatch):
     now = 1_800_000_000_000
     monkeypatch.setattr(fill_module, "now_ms", lambda: now)
     monkeypatch.setattr(fill_module, "CAPACITY_MAX_WAIT_SECONDS", 0)
@@ -320,9 +350,7 @@ async def test_interrupted_inventory_hold_is_not_an_observation_failure(monkeypa
             if False:
                 yield
 
-    owner = PoolTransport(
-        cast(TelegramClient, Client()), fixture_state(monkeypatch, tmp_path), "42", b""
-    )
+    owner = PoolTransport(cast(TelegramClient, Client()), State.discover(), "42", b"")
     owner.journal.configure_trial(trial_config(now))
     with pytest.raises(BrokerError, match="account_held"):
         await owner.read_inventory()
@@ -335,9 +363,7 @@ async def test_interrupted_inventory_hold_is_not_an_observation_failure(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_capacity_snapshot_counts_groups_after_two_thousand_direct_dialogs(
-    monkeypatch, tmp_path
-):
+async def test_capacity_snapshot_counts_groups_after_two_thousand_direct_dialogs():
     scans = 0
 
     class FakeClient:
@@ -390,7 +416,7 @@ async def test_capacity_snapshot_counts_groups_after_two_thousand_direct_dialogs
                 full_chat=SimpleNamespace(about="Chat with the Sai team. Ref: abcdef01"),
             )
 
-    state = fixture_state(monkeypatch, tmp_path)
+    state = State.discover()
     transport = PoolTransport(cast(TelegramClient, FakeClient()), state, "42", b"")
     result = await transport.snapshot()
     assert result["groupCount"] == 1
@@ -403,7 +429,7 @@ async def test_capacity_snapshot_counts_groups_after_two_thousand_direct_dialogs
 
 
 @pytest.mark.asyncio
-async def test_capacity_scan_resumes_after_the_recorded_wait(monkeypatch, tmp_path):
+async def test_capacity_scan_resumes_after_the_recorded_wait(monkeypatch):
     now = 1_800_000_000_000
     slept = []
 
@@ -438,16 +464,14 @@ async def test_capacity_scan_resumes_after_the_recorded_wait(monkeypatch, tmp_pa
         def iter_dialogs(self, *, limit):
             return Dialogs()
 
-    transport = PoolTransport(
-        cast(TelegramClient, FakeClient()), fixture_state(monkeypatch, tmp_path), "42", b""
-    )
+    transport = PoolTransport(cast(TelegramClient, FakeClient()), State.discover(), "42", b"")
     assert (await transport.snapshot())["groupCount"] == 2
     assert slept == [32.0]
 
 
 @pytest.mark.asyncio
-async def test_lost_create_stays_uncertain_and_never_sends_twice(monkeypatch, tmp_path):
-    state = fixture_state(monkeypatch, tmp_path)
+async def test_lost_create_stays_uncertain_and_never_sends_twice():
+    state = State.discover()
     sends = []
     dialog_scans = 0
 
@@ -510,7 +534,7 @@ def test_rejects_unbound_actions_and_secrets():
 
 
 @pytest.mark.asyncio
-async def test_flood_on_readback_after_a_create_always_remains_uncertain(monkeypatch, tmp_path):
+async def test_flood_on_readback_after_a_create_always_remains_uncertain():
     class ResultClient:
         async def get_me(self):
             return SimpleNamespace(id=42, bot=False)
@@ -530,7 +554,7 @@ async def test_flood_on_readback_after_a_create_always_remains_uncertain(monkeyp
         async def get_input_entity(self, peer):
             raise errors.FloodWaitError(request=None, capture=17)
 
-    state = fixture_state(monkeypatch, tmp_path)
+    state = State.discover()
     account = PoolTransport(cast(TelegramClient, ResultClient()), state, "42", b"")
     await account.snapshot()
     result = await account.dispatch(create_request())
@@ -540,9 +564,7 @@ async def test_flood_on_readback_after_a_create_always_remains_uncertain(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_cold_create_defers_before_dispatch_and_misses_use_distinct_scans(
-    monkeypatch, tmp_path
-):
+async def test_cold_create_defers_before_dispatch_and_misses_use_distinct_scans():
     import asyncio
 
     release = asyncio.Event()
@@ -559,9 +581,7 @@ async def test_cold_create_defers_before_dispatch_and_misses_use_distinct_scans(
             if False:
                 yield
 
-    owner = PoolTransport(
-        cast(TelegramClient, FakeClient()), fixture_state(monkeypatch, tmp_path), "42", b""
-    )
+    owner = PoolTransport(cast(TelegramClient, FakeClient()), State.discover(), "42", b"")
     result = await asyncio.wait_for(owner.dispatch(create_request()), 1)
     assert result["outcome"] == "retry"
     assert result["errorCode"] == "inventory_refresh_pending"
@@ -578,7 +598,7 @@ async def test_cold_create_defers_before_dispatch_and_misses_use_distinct_scans(
 
 
 @pytest.mark.asyncio
-async def test_disconnected_peer_is_fenced_after_delayed_preflight(monkeypatch, tmp_path):
+async def test_disconnected_peer_is_fenced_after_delayed_preflight():
     import asyncio
 
     entered = asyncio.Event()
@@ -599,7 +619,7 @@ async def test_disconnected_peer_is_fenced_after_delayed_preflight(monkeypatch, 
             seen.append(request)
             return SimpleNamespace(chats=[])
 
-    state = fixture_state(monkeypatch, tmp_path)
+    state = State.discover()
     owner = PoolTransport(cast(TelegramClient, DelayedClient()), state, "42", b"")
     broker = Broker({"42": owner.snapshot}, {"42": owner.dispatch})
     async with listen(state, broker):
@@ -616,7 +636,7 @@ async def test_disconnected_peer_is_fenced_after_delayed_preflight(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_configuration_writes_use_verified_room_and_read_back(monkeypatch, tmp_path):
+async def test_configuration_writes_use_verified_room_and_read_back():
     from telegram_mcp.bot_identity import BotIdentity
     from telegram_mcp.fill import RIGHTS, TITLE
 
@@ -686,7 +706,7 @@ async def test_configuration_writes_use_verified_room_and_read_back(monkeypatch,
                 raise AssertionError("unexpected request")
             return object()
 
-    state = fixture_state(monkeypatch, tmp_path)
+    state = State.discover()
     client = RoomClient()
     owner = PoolTransport(
         cast(TelegramClient, client), state, "42", b"fixture-photo", BotIdentity(55, "FixtureBot")

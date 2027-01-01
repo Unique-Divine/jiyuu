@@ -179,7 +179,7 @@ struct DestinationOps {
     probe_sidecars: CommitStatus,
     report_sidecars_preserved: CommitAction,
     prepare_uncopied: CommitStatus,
-    prepare_store: DestinationCheck,
+    prepare_store: CommitStatus,
 }
 
 #[unsafe(no_mangle)]
@@ -212,7 +212,10 @@ unsafe extern "C" fn cbm_rust_prepare_publish_destination(
             }
             return (ops.prepare_uncopied)(run);
         }
-        if (ops.prepare_store)(run) && (ops.remove_sidecars)(run) {
+        let rc = (ops.prepare_store)(run);
+        if rc != 0 {
+            rc
+        } else if (ops.remove_sidecars)(run) {
             0
         } else {
             ops.persist_failed

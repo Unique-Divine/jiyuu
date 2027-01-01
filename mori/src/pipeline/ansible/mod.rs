@@ -4,7 +4,9 @@ mod deploy;
 mod yaml;
 
 use crate::native_graph_buffer::{Node as GraphNode, cbm_gbuf_find_by_label};
+use crate::source_text::source_text;
 use deploy::Deployments;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_void};
 use std::fs::File;
@@ -156,6 +158,10 @@ fn read_source(file: impl Read, size: u64) -> Option<Vec<u8>> {
     let mut source = Vec::new();
     source.try_reserve_exact(capacity).ok()?;
     file.take(size).read_to_end(&mut source).ok()?;
+    if let Cow::Owned(text) = source_text(&source) {
+        source = text;
+        source.try_reserve_exact(SCANNER_PADDING).ok()?;
+    }
     Some(source)
 }
 
