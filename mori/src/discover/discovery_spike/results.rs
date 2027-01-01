@@ -1,6 +1,7 @@
 //! Collect full discovery results in the order the walker visits entries.
 
 use crate::abi_rows::{OwnedString, Rows, write_optional};
+use crate::file_access::NO_PERMISSION;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
@@ -166,13 +167,17 @@ unsafe extern "C" fn mori_discover_push_ignored(
         return false;
     };
     results.ignored_total = total;
-    if rows.len() == IGNORED_CAP {
+    // SAFETY: The reason is a live, terminated byte string.
+    let reason = unsafe { CStr::from_ptr(reason) };
+    // The reply names the files that Mori may not read, and a run that finds
+    // nothing else fails, so none of them may get lost here.
+    if rows.len() >= IGNORED_CAP && reason.to_bytes() != NO_PERMISSION {
         return true;
     }
     rows.push(64, || {
-        // SAFETY: The relative path and reason are live, terminated byte strings.
+        // SAFETY: The relative path is a live, terminated byte string.
         let path = OwnedString::copy(unsafe { CStr::from_ptr(path) })?;
-        let reason = OwnedString::copy(unsafe { CStr::from_ptr(reason) })?;
+        let reason = OwnedString::copy(reason)?;
         Ok(IgnoredFile {
             path: path.into_raw(),
             reason: reason.into_raw(),

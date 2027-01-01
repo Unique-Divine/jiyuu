@@ -1,5 +1,7 @@
 //! Assemble full-build coverage before the native publisher writes it.
 
+use crate::delta_rows_ffi::bytes;
+use crate::file_access::coverage_kind;
 use std::ffi::{c_char, c_int};
 use std::mem::{MaybeUninit, size_of};
 use std::slice;
@@ -97,7 +99,8 @@ unsafe fn fill(input: &Input, rows: &mut [MaybeUninit<Row>]) -> Option<c_int> {
         }))
         .chain(ignored.iter().map(|file| Row {
             path: file.path,
-            kind: c"not_indexed_file".as_ptr(),
+            // SAFETY: C lends the reason, which can be null.
+            kind: coverage_kind(unsafe { bytes(file.reason) }).as_ptr(),
             detail: file.reason,
         }));
     for (slot, row) in rows.iter_mut().zip(ordered) {
