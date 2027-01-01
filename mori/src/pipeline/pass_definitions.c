@@ -99,14 +99,22 @@ static char *read_file(const char *path, int *out_len, long *out_size,
         nread = (size_t)size;
     }
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
-    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    size_t text_len = nread;
+    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &text_len, CBM_TS_LOOKAHEAD_PAD);
     if (!buf) {
         if (out_status) {
             *out_status = CBM_READ_OOM;
         }
         return NULL;
     }
-    *out_len = (int)nread;
+    if (nread > 0 && text_len == 0) {
+        free(buf);
+        if (out_status) {
+            *out_status = CBM_READ_BINARY;
+        }
+        return NULL;
+    }
+    *out_len = (int)text_len;
     return buf;
 }
 
@@ -740,10 +748,13 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
                              itoa_log((int)(cap / (CBM_SZ_1K * CBM_SZ_1K))));
             } else if (rst == CBM_READ_OPEN_FAIL || rst == CBM_READ_OOM) {
                 cbm_pipeline_add_file_error(ctx->pipeline, rel, "read failed", "read");
+            } else if (rst == CBM_READ_BINARY) {
+                cbm_pipeline_add_file_error(ctx->pipeline, rel, "binary content", "binary");
             }
-            /* Proven empty files contain no invocation; other missing source
+            /* Empty and binary files contain no invocation; other missing source
              * cannot certify an active configured-definition mapping. */
-            if (rst != CBM_READ_EMPTY && !cbm_pipeline_test_extraction_ok(ctx, lang, NULL)) {
+            if (rst != CBM_READ_EMPTY && rst != CBM_READ_BINARY &&
+                !cbm_pipeline_test_extraction_ok(ctx, lang, NULL)) {
                 goto configured_failure;
             }
             continue;

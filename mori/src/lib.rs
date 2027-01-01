@@ -532,6 +532,10 @@ mod nextjs;
 mod type_assigns;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/swift_names.rs"]
+mod swift_names;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/url_fold.rs"]
 mod url_fold;
 
@@ -1860,6 +1864,9 @@ mod resolver_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/settings_walk.rs"]
+mod settings_walk;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/settled_manifest.rs"]
 mod settled_manifest;

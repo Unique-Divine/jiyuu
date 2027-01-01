@@ -951,8 +951,8 @@ TEST(resolve_import_map_suffix) {
 }
 
 /* `import { x }` gives one value: `x.m()` reaches `m` only in a file or class called
- * `x`, or in the only class of the imported file that has it. `import * as x` gives
- * all that the file passes on. Other languages are as before. */
+ * `x`, in a file that declares `x`, or in the only class of the imported file that has it. `import
+ * * as x` gives all that the file passes on. Other languages are as before. */
 TEST(resolve_import_map_suffix_of_one_value) {
     static const struct {
         const char *name, *qn, *label;
@@ -968,7 +968,25 @@ TEST(resolve_import_map_suffix_of_one_value) {
                 {"sign", "p.server.jwt.sign", "Function", false},
                 {"pick", "p.server.web.pick", "Function", false},
                 {"grab", "p.server.index.ios.Media.grab", "Method", false},
-                {"stop", "p.server.deep.Worker.stop", "Method", false}};
+                {"stop", "p.server.deep.Worker.stop", "Method", false},
+                {"near", "p.server.in.one.near", "Function", false},
+                {"pick", "p.server.in.one.pick", "Variable", false},
+                {"turn", "p.server.in.two.Act.turn", "Method", false},
+                {"lever", "p.server.in.two.lever", "Variable", false},
+                {"bend", "p.server.in.two.Lid.bend", "Method", false},
+                {"lid", "p.server.in.two.lid", "Variable", false},
+                {"reply", "p.server.mocks.model.Model.reply", "Method", true},
+                {"model", "p.server.mocks.model.model", "Variable", true},
+                {"greet", "p.server.mocks.model.greet", "Function", true},
+                {"roll", "p.server.Drum.roll", "Method", true},
+                {"band", "p.server.band", "Variable", true},
+                {"Fake", "p.server.mocks.Fake", "Class", true},
+                {"greet", "p.server.mocks.Fake.greet", "Method", true},
+                {"bend", "p.server.in.two.Act.bend", "Method", false},
+                {"bend", "p.server.in.two.Arm.bend", "Method", false},
+                {"Arm", "p.server.in.two.Arm", "Class", false},
+                {"read", "p.server.in.Act.read", "Function", false},
+                {"book", "p.server.in.book", "Variable", false}};
     cbm_registry_t *r = cbm_registry_new();
     for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
         cbm_registry_add(r, defs[i].name, defs[i].qn, defs[i].label, defs[i].is_test);
@@ -984,7 +1002,22 @@ TEST(resolve_import_map_suffix_of_one_value) {
                 {"Jwt", "Jwt.sign", "p.server.jwt.sign"},
                 {"Asset", "Asset.pick", "p.server.web.pick"},
                 {"Asset", "Asset.grab", "p.server.index.ios.Media.grab"},
-                {"server", "server.stop", "p.server.deep.Worker.stop"}};
+                {"server", "server.stop", "p.server.deep.Worker.stop"},
+                {"pick", "pick.near", "p.server.in.one.near"},
+                {"grip", "grip.near", NULL},
+                {"lever", "lever.turn", "p.server.in.two.Act.turn"},
+                {"grip", "grip.turn", NULL},
+                {"lever", "lever.bend", NULL},
+                {"lid", "lid.bend", "p.server.in.two.Lid.bend"},
+                {"model", "model.reply", "p.server.mocks.model.Model.reply"},
+                {"model", "model.greet", "p.server.mocks.model.greet"},
+                {"band", "band.roll", "p.server.Drum.roll"},
+                {"grip", "grip.roll", NULL},
+                {"grip", "grip.reply", NULL},
+                {"Fake", "Fake.greet", NULL},
+                {"Arm", "Arm.bend", "p.server.in.two.Arm.bend"},
+                {"Arm", "Arm.turn", NULL},
+                {"book", "book.read", NULL}};
     const char *vals[] = {"p.server"};
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
         const char *keys[] = {rows[i].local};
@@ -1003,10 +1036,18 @@ TEST(resolve_import_map_suffix_of_one_value) {
             }
         }
         import.member = rows[i].local;
+        import.is_default = false;
         cbm_resolution_t res = cbm_registry_resolve_call_scoped(
             r, rows[i].callee, "p.app.use", keys, vals, 1, CBM_LANG_PYTHON, NULL, false, &imports);
         ASSERT_STR_EQ(res.strategy, "import_map_suffix");
     }
+    /* `import { pick as hold }`: the file declares `pick`. */
+    const char *keys[] = {"hold"};
+    CBMImport import = {.local_name = "hold", .module_path = "./server", .member = "pick"};
+    CBMImportArray imports = {.items = &import, .count = 1, .cap = 1};
+    cbm_resolution_t res = cbm_registry_resolve_call_scoped(
+        r, "hold.near", "p.app.use", keys, vals, 1, CBM_LANG_TYPESCRIPT, NULL, false, &imports);
+    ASSERT_STR_EQ(res.qualified_name, "p.server.in.one.near");
     cbm_registry_free(r);
     PASS();
 }
