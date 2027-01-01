@@ -1,6 +1,6 @@
 //! Scoped adapter for Go's cross-file registry and staged result sink.
 
-use crate::go_eval::native::UNKNOWN_LOCAL_TYPE;
+use super::UNKNOWN_LOCAL_TYPE;
 use crate::native_calls::NativeCall;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;

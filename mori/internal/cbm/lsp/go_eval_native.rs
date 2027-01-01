@@ -151,10 +151,6 @@ pub(crate) struct Template {
     pub(crate) count: c_int,
 }
 
-/// Why a call on a local variable has no target yet. Read by `go_cross_native`
-/// and `cbm_pipeline_go_receiver_is_local`.
-pub(crate) const UNKNOWN_LOCAL_TYPE: &CStr = c"unknown_local_type";
-
 /// The caller keeps the native type and its template arguments live.
 pub(crate) unsafe fn view_template(ty: Type) -> Option<Template> {
     // SAFETY: Only the template tag permits reading the template union field.

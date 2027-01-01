@@ -7760,16 +7760,20 @@ TEST(pipeline_go_local_hides_the_package_of_its_name) {
     static const struct {
         const char *body;
         bool package;
+        int links;
     } cases[] = {
-        {"box := other.Get(); return box.Open()", false},
-        {"box, _ := other.Two(); return func() int { return box.Open() }()", false},
-        {"for _, box := range other.All() { return box.Open() }; return 0", false},
-        {"n := box.Open(); box := other.Get(); _ = box; return n", true},
+        {"box := other.Get(); return box.Open()", false, 1},
+        {"box, _ := other.Two(); return func() int { return box.Open() }()", false, 1},
+        {"for _, box := range other.All() { return box.Open() }; return 0", false, 1},
+        {"n := box.Open(); box := other.Get(); _ = box; return n", true, 1},
+        /* No file tells this type. Two packages have an Open, so the name is no help. */
+        {"box := outside.New(); return box.Open()", false, 0},
     };
     static const char *const folders[] = {"go-box", "box"};
     for (size_t i = 0; i < 2 * sizeof(cases) / sizeof(cases[0]); i++) {
         const char *folder = folders[i % 2];
         bool package = cases[i / 2].package;
+        int links = cases[i / 2].links;
         char tmp[256];
         snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_hidden_XXXXXX");
         ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -7785,8 +7789,9 @@ TEST(pipeline_go_local_hides_the_package_of_its_name) {
                         "func All() []Ctx { return nil }\n");
         char caller[512];
         snprintf(caller, sizeof(caller),
-                 "package use\n\nimport (\n\t\"example.com/m/%s\"\n\t\"example.com/m/other\"\n)\n\n"
-                 "var _ = box.Open\n\nfunc Run() int { %s }\n",
+                 "package use\n\nimport (\n\t\"example.com/m/%s\"\n\t\"example.com/m/other\"\n"
+                 "\t\"example.com/outside\"\n)\n\n"
+                 "var _, _, _ = box.Open, other.Get, outside.New\n\nfunc Run() int { %s }\n",
                  folder, cases[i / 2].body);
         write_temp_file(tmp, "use/run.go", caller);
         const char *right = package ? box_file : "other/open.go";
@@ -7797,14 +7802,14 @@ TEST(pipeline_go_local_hides_the_package_of_its_name) {
         int other = -1;
         rank_probe_parallel(tmp, "Run", "Open", right, wrong, &want, &other);
         th_rmtree(tmp);
-        if (r.want[0] != 1 || r.other[0] != 0 || want != 1 || other != 0) {
+        if (r.want[0] != links || r.other[0] != 0 || want != links || other != 0) {
             printf("  %s, %s: right %d, wrong %d, parallel %d %d\n", folder, cases[i / 2].body,
                    r.want[0], r.other[0], want, other);
         }
-        ASSERT_EQ(r.want[0], 1);
-        ASSERT_EQ(r.want[1], 1);
-        ASSERT_EQ(r.want[2], 1);
-        ASSERT_EQ(want, 1);
+        ASSERT_EQ(r.want[0], links);
+        ASSERT_EQ(r.want[1], links);
+        ASSERT_EQ(r.want[2], links);
+        ASSERT_EQ(want, links);
         ASSERT_EQ(r.other[0] + r.other[1] + r.other[2] + other, 0);
     }
     PASS();

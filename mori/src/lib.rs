@@ -571,9 +571,11 @@ mod type_compare;
 #[path = "../internal/cbm/lsp/go_identity.rs"]
 mod go_identity;
 
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/go_build_constraint.rs"]
 mod go_build_constraint;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/go_imports.rs"]
 mod go_imports;
 

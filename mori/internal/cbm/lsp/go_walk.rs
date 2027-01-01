@@ -4,8 +4,9 @@ use std::ffi::CStr;
 
 use super::bindings::{binding_name, body, statement, values};
 use super::members;
-use super::native::{File, TypeView, UNKNOWN_LOCAL_TYPE};
+use super::native::{File, TypeView};
 use super::{Node, builtin_call, evaluate, name, parse, qualified, spelling};
+use crate::go_cross::UNKNOWN_LOCAL_TYPE;
 
 const INVOCATION: u32 = 0;
 const REFERENCE: u32 = 1;
