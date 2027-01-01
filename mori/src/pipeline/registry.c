@@ -2679,7 +2679,7 @@ int cbm_registry_size(const cbm_registry_t *r) {
  * `local` comes from. Such a call says nothing about a class that is not named:
  * `logger.error()` is no proof for `ClickHouseLogger.error` in some file of the
  * same folder, and `schema.parse()` none for `parse` in `schema.test.ts`. */
-typedef enum { BELOW_NO, BELOW_ONE_CLASS, BELOW_NAMED } below_fit_t;
+typedef enum { BELOW_NO, BELOW_ONE_CLASS, BELOW_BESIDE, BELOW_NAMED } below_fit_t;
 
 /* The length of the segment that starts at `part`, without its dot. */
 static size_t segment_len(const char *part, const char *end) {
@@ -2734,7 +2734,7 @@ static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, bool i
     const char *below = qn + base_len;
     /* An index file passes `pick` on from the file of `export const pick = { near }`. */
     if (variable_beside(r, qn, end, value)) {
-        return BELOW_NAMED;
+        return BELOW_BESIDE;
     }
     const char *in_file = skip_platform(below, end);
     /* In a test only what the import names itself counts. */
@@ -2767,8 +2767,8 @@ static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, bool i
  * over the WHOLE exact table — that scan ran per unresolved call and dominated
  * elasticsearch's resolve phase (94% of samples: 700k-entry foreach + strlen per
  * entry). `value`: see imported_value. Then a file or class with this name decides, or
- * a function beside a variable with this name, or else the only class with the method in
- * the imported file or beside such a variable. */
+ * the only function beside a variable with this name, or else the only class with the
+ * method in the imported file or beside such a variable. */
 static cbm_resolution_t resolve_below_import(const cbm_registry_t *r, const char *resolved,
                                              const char *suffix, const char *value) {
     char base[CBM_SZ_512];
@@ -2780,8 +2780,9 @@ static cbm_resolution_t resolve_below_import(const cbm_registry_t *r, const char
     const qn_array_t *arr = cbm_ht_get(r->by_name, simple_name(suffix));
     const uint8_t *is_test = arr ? qn_test_flags(arr) : NULL;
     const char *only = NULL;
-    int classes = 0;
-    for (int i = 0; arr && i < arr->count; i++) {
+    below_fit_t best = BELOW_NO;
+    int count = 0;
+    for (int i = 0; arr && i < arr->count && best != BELOW_NAMED; i++) {
         const char *qn = arr->items[i];
         size_t len = strlen(qn);
         if (len < base_len + tail_len || strncmp(qn, base, base_len) != 0 ||
@@ -2792,17 +2793,14 @@ static cbm_resolution_t resolve_below_import(const cbm_registry_t *r, const char
         if (value) {
             fit = one_value_fit(r, qn, is_test[i], base_len, value, tail_len);
         }
-        if (fit == BELOW_NAMED) {
+        if (fit > best) {
+            best = fit;
             only = qn;
-            classes = SKIP_ONE;
-            break;
+            count = 0;
         }
-        if (fit == BELOW_ONE_CLASS) {
-            only = qn;
-            classes++;
-        }
+        count += fit == best;
     }
-    return classes == SKIP_ONE
+    return only && count == SKIP_ONE
                ? (cbm_resolution_t){only, "import_map_suffix", CONF_IMPORT_MAP_SUFFIX, REG_RESOLVED}
                : empty_result();
 }
