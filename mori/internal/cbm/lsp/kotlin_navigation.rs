@@ -6,12 +6,12 @@ use std::ptr;
 use crate::ffi_output::c_str;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_bare_call::{
-    cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
-    has_callable_property,
+    PropertyCall, cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
+    property_call,
 };
 use crate::kotlin_call_dispatch::navigation_member;
 use crate::kotlin_companion::companion;
-use crate::kotlin_constructors::constructor_target;
+use crate::kotlin_constructors::{KnownArguments, constructor_target};
 use crate::kotlin_cross_def::cross_field_qn;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
@@ -356,8 +356,30 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 node,
                 selector.as_raw(),
             );
-            if called && has_callable_property(ctx, view.registry, owner, member)
+            let call = if called {
+                property_call(ctx, view.registry, owner, member, site)
+            } else {
+                PropertyCall::No
+            };
+            // An extension, such as `fun Int.mark()`. A property that takes the call comes
+            // before one that does not.
+            let own = arguments.map_or(ptr::null(), |arguments| {
+                own_extension(
+                    ctx,
+                    CStr::from_ptr(owner),
+                    CStr::from_ptr(member),
+                    arguments,
+                )
+            });
+            if !own.is_null()
+                && (call != PropertyCall::Yes
+                    || KnownArguments::new(ctx, BorrowedNode::from_root(site))
+                        .fit(own))
             {
+                emit(ctx, site, qualified(own), c"lsp_kt_extension", 0.90);
+                return signature_return(own);
+            }
+            if call == PropertyCall::Yes {
                 let property = kt_join_dot(view.arena.cast(), owner, member);
                 reject_methods(ctx, site, property);
             }
@@ -380,19 +402,6 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 return property;
             }
 
-            // An extension of a library class, such as `fun Int.mark()`.
-            if let Some(arguments) = arguments {
-                let own = own_extension(
-                    ctx,
-                    CStr::from_ptr(owner),
-                    CStr::from_ptr(member),
-                    arguments,
-                );
-                if !own.is_null() {
-                    emit(ctx, site, qualified(own), c"lsp_kt_extension", 0.90);
-                    return signature_return(own);
-                }
-            }
             let target = qualified(cbm_registry_lookup_method(
                 view.registry,
                 owner,

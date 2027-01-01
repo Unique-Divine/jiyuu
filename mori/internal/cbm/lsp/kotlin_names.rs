@@ -1424,8 +1424,8 @@ pub(crate) unsafe fn callee(
 }
 
 /// Record that a call means this property, so that the lookup by name does not bring up a
-/// method of any class. A top-level function stays possible, since the type of the property
-/// may not take the arguments.
+/// method or an extension of any class. A function without a receiver stays possible, since
+/// the type of the property may not take the arguments.
 pub(crate) unsafe fn reject_methods(
     ctx: *mut KotlinContext,
     site: &RawNode,
