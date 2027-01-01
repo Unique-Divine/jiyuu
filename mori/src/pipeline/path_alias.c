@@ -18,6 +18,8 @@
  *     pathological monorepos shows up in the index log.
  */
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that path_alias.rs replaces, for comparison. */
 #include "pipeline/path_alias.h"
 
 #include "pipeline/pipeline_internal.h"
@@ -319,7 +321,7 @@ static void free_alias_map(cbm_path_alias_map_t *map) {
     cbm_free(ALIAS_MEM, map);
 }
 
-void cbm_path_alias_collection_free(cbm_path_alias_collection_t *coll) {
+void cbm_path_alias_collection_free_c(cbm_path_alias_collection_t *coll) {
     if (!coll) {
         return;
     }
@@ -332,8 +334,8 @@ void cbm_path_alias_collection_free(cbm_path_alias_collection_t *coll) {
     cbm_free(ALIAS_MEM, coll);
 }
 
-bool cbm_path_alias_resolve_into(const cbm_path_alias_map_t *map, const char *module_path,
-                                 char *out, size_t cap) {
+bool cbm_path_alias_resolve_into_c(const cbm_path_alias_map_t *map, const char *module_path,
+                                   char *out, size_t cap) {
     if (!map || !module_path || !out || cap == 0) {
         return false;
     }
@@ -382,14 +384,14 @@ bool cbm_path_alias_resolve_into(const cbm_path_alias_map_t *map, const char *mo
     return true;
 }
 
-const char *cbm_path_alias_base_url(const cbm_path_alias_map_t *map) {
+const char *cbm_path_alias_base_url_c(const cbm_path_alias_map_t *map) {
     return map ? map->base_url : NULL;
 }
 
 /* The result stays on the C allocator: its callers release it with free(). */
-char *cbm_path_alias_resolve(const cbm_path_alias_map_t *map, const char *module_path) {
+char *cbm_path_alias_resolve_c(const cbm_path_alias_map_t *map, const char *module_path) {
     char buf[CBM_PATH_ALIAS_RESULT_MAX];
-    return cbm_path_alias_resolve_into(map, module_path, buf, sizeof(buf)) ? strdup(buf) : NULL;
+    return cbm_path_alias_resolve_into_c(map, module_path, buf, sizeof(buf)) ? strdup(buf) : NULL;
 }
 
 /* ── Repo walk ─────────────────────────────────────────────────── */
@@ -464,9 +466,9 @@ static void find_alias_files(const char *abs_dir, const char *rel_dir, alias_con
     cbm_closedir(d);
 }
 
-cbm_path_alias_collection_t *cbm_load_path_aliases_excluded(const char *repo_path,
-                                                            char **excluded_dirs,
-                                                            int excluded_count) {
+cbm_path_alias_collection_t *cbm_load_path_aliases_excluded_c(const char *repo_path,
+                                                              char **excluded_dirs,
+                                                              int excluded_count) {
     if (!repo_path) {
         return NULL;
     }
@@ -536,12 +538,12 @@ cbm_path_alias_collection_t *cbm_load_path_aliases_excluded(const char *repo_pat
     return coll;
 }
 
-cbm_path_alias_collection_t *cbm_load_path_aliases(const char *repo_path) {
-    return cbm_load_path_aliases_excluded(repo_path, NULL, 0);
+cbm_path_alias_collection_t *cbm_load_path_aliases_c(const char *repo_path) {
+    return cbm_load_path_aliases_excluded_c(repo_path, NULL, 0);
 }
 
-const cbm_path_alias_map_t *cbm_path_alias_find_for_file(const cbm_path_alias_collection_t *coll,
-                                                         const char *rel_path) {
+const cbm_path_alias_map_t *cbm_path_alias_find_for_file_c(const cbm_path_alias_collection_t *coll,
+                                                           const char *rel_path) {
     if (!coll || !rel_path) {
         return NULL;
     }
@@ -558,3 +560,4 @@ const cbm_path_alias_map_t *cbm_path_alias_find_for_file(const cbm_path_alias_co
     }
     return NULL;
 }
+#endif
