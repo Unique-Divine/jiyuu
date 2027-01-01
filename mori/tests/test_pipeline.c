@@ -35224,7 +35224,7 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "class Door { fun open(a: Int) {} }\ninterface Cache { fun reader(): Int }\n"
         "class MemCache : Cache { override fun reader(): Int = 1 }\n",
         "package app.use\nimport app.plug.*\nimport app.plug.build.host\n"
-        "fun memberFirst() { host { install(1) } }\nfun otherCount() { host { start(1) } }\n"
+        "fun memberFirst() { host { install(1) } }\nfun otherCount() { unknown { start(1) } }\n"
         "fun Host.noBlock() { install(1) }\n"
         "fun Host.inBlock() { host { install(1) } }\nfun noObject() { start(1) }\n",
         "package app.use\nimport app.plug.install\nimport app.plug.build.host\n"
@@ -35338,6 +35338,97 @@ TEST(pipeline_kotlin_several_functions_fit) {
         /* `() -> T` is as unknown as `T`, so both constructors take it. */
         ASSERT_TRUE(
             cross_file_call_has_strategy(s, project, "undecided", "Later", "\"confidence\":0.65"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* The signature of a function names the object of its block, `Client.() -> Unit`. Then an
+ * extension of that class is certain, although another class has a method of the name. A
+ * method of the object comes first, then one of a block further out. A block of an unknown
+ * function leaves the call open. A property with a function type in a nearer object ends the
+ * search, and a private method further out is out of reach. The padding files make the second run a
+ * parallel one. */
+TEST(pipeline_kotlin_known_block_objects) {
+    enum { FILES = 4, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/net/Client.kt", "app/build/Builder.kt",
+                                          "app/build/Sub.kt", "app/use/Blocks.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.net\nclass Client\nclass Http {\n    fun config(a: Int) {}\n}\n"
+        "fun Client.config(a: Int) {}\nfun Client.install(a: Int) {}\n"
+        "fun Client.tune(a: Int) {}\nfun engine(block: Client.() -> Unit) {}\n",
+        "package app.build\nopen class Builder {\n    fun install(a: Int) {}\n"
+        "    fun own(a: Int) {}\n    private fun hide(a: Int) {}\n}\n"
+        "fun build(block: Builder.() -> Unit) {}\n",
+        "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n"
+        "class Far {\n    val own: (Int) -> Unit = {}\n}\nfun far(block: Far.() -> Unit) {}\n"
+        "class Given(val own: (Int) -> Unit)\nfun given(block: Given.() -> Unit) {}\n"
+        "fun near(block: app.use.Near.() -> Unit) {}\n",
+        "package app.use\nimport app.net.*\nimport app.build.*\n"
+        "fun known() { engine { config(1) } }\n"
+        "fun nested() { engine { build { config(1) } } }\n"
+        "fun nearest() { build { engine { install(1) } } }\n"
+        "fun further() { build { engine { own(1) } } }\n"
+        "fun member() { build { install(1) } }\n"
+        "fun inherited() { sub { install(1) } }\n"
+        "fun Sub.receiver() { install(1) }\n"
+        "fun open() { engine { unknown { config(1) } } }\n"
+        "val local = build { fun Client.mine() { tune(1) } }\n"
+        "class Near {\n    val own: (Int) -> Unit = {}\n    val install: Int = 1\n}\n"
+        "fun property() { build { near { own(1) } } }\n"
+        "fun farProperty() { build { far { own(1) } } }\n"
+        "fun givenProperty() { build { given { own(1) } } }\n"
+        "fun number() { build { near { install(1) } } }\n"
+        "fun hidden() { build { engine { hide(1) } } }\n"
+        "class Owner {\n    private fun keep(a: Int) {}\n"
+        "    fun inside() { engine { keep(1) } }\n}\n"};
+    static const struct {
+        const char *caller, *callee;
+        int count;
+    } calls[] = {{".known", ".Client.config", 1},      {".nested", ".Client.config", 1},
+                 {".nearest", ".Client.install", 1},   {".nearest", ".Builder.install", 0},
+                 {".further", ".Builder.own", 1},      {".member", ".Builder.install", 1},
+                 {".member", ".Client.install", 0},    {".inherited", ".Builder.install", 1},
+                 {".inherited", ".Client.install", 0}, {".receiver", ".Builder.install", 1},
+                 {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0},
+                 {".mine", ".Client.tune", 1},         {".property", ".Builder.own", 0},
+                 {".farProperty", ".Builder.own", 0},  {".givenProperty", ".Builder.own", 0},
+                 {".number", ".Builder.install", 1},   {".hidden", ".Builder.hide", 0},
+                 {".inside", ".Owner.keep", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].count) {
+                printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
+                       calls[i].callee);
+                wrong++;
+            }
+        }
+        /* The property itself is the target where the file shows it. */
+        if (count_calls_with(s, project, ".property", ".Blocks.own", "") != 1) {
+            printf("  .property with %d files does not reach the property\n", counts[c]);
+            wrong++;
+        }
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
@@ -47740,6 +47831,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_function_imports);
     RUN_TEST(pipeline_kotlin_several_functions_fit);
     RUN_TEST(pipeline_kotlin_library_lambda_keeps_receiver);
+    RUN_TEST(pipeline_kotlin_known_block_objects);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);

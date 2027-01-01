@@ -869,7 +869,7 @@ const KOTLIN_TEST: [&CStr; 16] = [
 
 /// The objects around a call that can be its receiver without being written.
 pub(crate) struct Around<'a> {
-    pub(crate) known: [*const c_char; 2],
+    pub(crate) known: &'a [*const c_char],
     /// Whether there can be another one, as in a lambda.
     pub(crate) other: &'a dyn Fn() -> bool,
 }
@@ -929,7 +929,7 @@ pub(crate) unsafe fn called_function(
                     && if row.extension_of.is_null() {
                         !library
                     } else {
-                        extends_any(&scope, row, &around.known)
+                        extends_any(&scope, row, around.known)
                             || (around.other)()
                     }
             })
@@ -985,6 +985,30 @@ unsafe fn fits_every_object(row: &FunctionName) -> bool {
     // SAFETY: The caller lends the row.
     let written = unsafe { CStr::from_ptr(row.extension_of) }.to_bytes();
     written == b"?" || receiver_leaf(written) == b"Any"
+}
+
+/// Whether the function is an extension of this class or of a parent of it.
+///
+/// # Safety
+///
+/// The context is live, and the names are C strings or null.
+pub(crate) unsafe fn is_extension_of(
+    ctx: *mut KotlinContext,
+    name: &CStr,
+    function: *const c_char,
+    class: *const c_char,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let scope = cbm_kotlin_name_context(ctx);
+        !function.is_null()
+            && scope
+                .named(name, function, |row| {
+                    !row.extension_of.is_null()
+                        && extends_any(&scope, row, &[class])
+                })
+                .is_some()
+    }
 }
 
 /// Whether one of these classes, or a parent of it, is the one that the row extends.
@@ -1065,7 +1089,7 @@ pub(crate) unsafe fn needs_no_other_receiver(
             return false;
         }
         let fits = |row: &FunctionName| {
-            row.extension_of.is_null() || extends_any(&scope, row, &around.known)
+            row.extension_of.is_null() || extends_any(&scope, row, around.known)
         };
         // Without an unknown object, nothing here has the type of the extension. The name
         // of a method is enough then to leave the call open.

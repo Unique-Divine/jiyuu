@@ -4123,23 +4123,27 @@ static int find_jvm_modifiers(TSNode node, CBMLanguage lang, TSNode *out, int ma
     return cbm_find_children_by_kind(node, wrapper, out, max);
 }
 
+static bool kotlin_is_private(TSNode node, const char *source) {
+    TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
+    if (ts_node_is_null(modifiers)) {
+        return false;
+    }
+    TSNode visibility = cbm_find_child_by_kind(modifiers, "visibility_modifier");
+    if (ts_node_is_null(visibility)) {
+        return false;
+    }
+    uint32_t start = ts_node_start_byte(visibility);
+    size_t len = ts_node_end_byte(visibility) - start;
+    return len == strlen("private") && strncmp(source + start, "private", len) == 0;
+}
+
 static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition *def) {
     TSNode parent = ts_node_parent(node);
     const char *kind = ts_node_is_null(parent) ? "" : ts_node_type(parent);
     /* An object with functions can parse as an expression with a lambda, so
      * this asks for the top level and not for a class body. */
     def->is_nested = strcmp(kind, "source_file") != 0 && strcmp(kind, "ERROR") != 0;
-    TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
-    if (ts_node_is_null(modifiers)) {
-        return;
-    }
-    TSNode visibility = cbm_find_child_by_kind(modifiers, "visibility_modifier");
-    if (ts_node_is_null(visibility)) {
-        return;
-    }
-    uint32_t start = ts_node_start_byte(visibility);
-    size_t len = ts_node_end_byte(visibility) - start;
-    def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
+    def->is_private = kotlin_is_private(node, source);
 }
 
 extern const char *mori_kotlin_secondary_constructor(CBMArena *arena, TSNode node,
@@ -8981,6 +8985,7 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
         if (ctx->language == CBM_LANG_KOTLIN) {
             kotlin_set_arg_range(a, params, ctx->source, &def);
             kotlin_set_types(ctx, child, &def);
+            def.is_private = kotlin_is_private(child, ctx->source);
         }
     }
 
