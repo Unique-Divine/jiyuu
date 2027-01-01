@@ -70,11 +70,16 @@ second applies them. When the user requests flattening, run the preview,
 inspect the plan, and apply it within that authorization. A request to inspect
 or preview the layout authorizes only the first command.
 
+Add `--tabs 0-5,8` to either command to split only the tabs whose labels start
+with those numbers. The command stops if a number matches no tab.
+
 The command keeps one recognized agent per existing tab, preferring the
 focused agent, and moves each extra agent directly into a new tab with
-`pane move --new-tab --no-focus`. These moves preserve running processes and
-avoid creating placeholder shells. Repeating the command after flattening
-plans no further moves.
+`pane move --new-tab --no-focus`. It places the new tab right after the
+original with the same label. With `--run`, it also corrects any tab number
+in the workspace that no longer matches its position. These moves preserve
+running processes and avoid creating placeholder shells. Repeating the
+command after flattening plans no further moves.
 
 Non-agent panes stay where they are and appear in the report. Tabs containing
 shells may therefore still have multiple panes. Do not close those panes as

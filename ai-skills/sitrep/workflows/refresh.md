@@ -34,6 +34,8 @@
 6. On lease failure, inspect the new work. Never retry with a blind force
    push. Verify the resulting PR head and report CI and reviews for that
    commit. Flag any local checkout left behind by an isolated refresh.
+7. Merge when the repository's merge guidelines allow it, then check
+   whether the work is done.
 
 With no PR, refresh a clean, owned local task branch against its fetched
 base and keep it local. Leave dirty edits, protected branches and unrelated

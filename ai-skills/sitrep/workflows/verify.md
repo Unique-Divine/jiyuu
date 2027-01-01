@@ -9,8 +9,7 @@ review only or replacement). Use explicit links, creation records and
 branch history. A mention, shared checkout or watch alone proves no
 ownership. Check every member of a stack and its final destination.
 
-From the task checkout, inspect local edits and current evidence. Skip the
-fetch in read-only mode and inspect the current target through GitHub.
+From the task checkout, inspect local edits and current evidence.
 
 ```sh
 git status --short --branch

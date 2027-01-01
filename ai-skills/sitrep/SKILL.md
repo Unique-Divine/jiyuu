@@ -1,6 +1,6 @@
 ---
 name: sitrep
-description: Catch up on an existing task, thread, branch or PR. A sitrep or catch-up request automatically refreshes ongoing work or retires finished or obsolete work. Use report-only mode for status questions and read-only requests.
+description: Catch up on an existing task, thread, branch or PR. A sitrep or catch-up request automatically refreshes ongoing work or retires finished or obsolete work. Closes the chat when the work is done. Otherwise leaves a short summary of how to continue or what to decide.
 license: MIT
 ---
 
@@ -13,15 +13,19 @@ should know whether this work still matters, what changed and what comes next.
 work. That includes refreshing and pushing its branch, closing obsolete PRs
 and issues, posting a handoff, cleaning up resources and settling the thread
 where supported. Follow repository rules and narrower user instructions.
-Never merge a PR, close a teammate's PR or publish private context.
+
+When appropriate and in line with merge guidelines, refreshing could mean
+merging a PR, seeking out a review, or auditing the correctness or thoroughness
+of work.
 
 Read the whole request first. Honor instructions such as “keep this open”
 or “finish this other task first.” DONE and DROP normally close the chat
-and discard any text still in the input box. A submitted follow-up counts
-as work to evaluate.
+and discard any text still in the input box. This is okay and preferred. If work
+is done and the chat should be over, then [retire](workflows/retire.md) and
+[close it](workflows/close-chat.md). A submitted follow-up counts as work to
+evaluate.
 
-“Sitrep, report only”, “where were we?” and ordinary status questions
-request a read-only assessment. Discussing the skill doesn't invoke it.
+Discussing the skill doesn't invoke it.
 
 ## Choose the Workflow
 
@@ -29,12 +33,13 @@ request a read-only assessment. Discussing the skill doesn't invoke it.
    relevant PR and give one verdict for the requested goal.
 2. For **CONTINUE**, [refresh the work](workflows/refresh.md) automatically.
    In local Herdr, [save a progress handoff](workflows/close-chat.md).
-   Keep the thread open.
+   Keep the thread open. End with what's left and the next step, or the
+   exact decision needed. Make it clear to someone who has forgotten this
+   chat.
 3. For **DONE** or **DROP**, [retire the work](workflows/retire.md)
    automatically. Finish with [chat closure](workflows/close-chat.md). In
    Herdr, use the bundled helper to save the handoff, close the verified
    Codex, Claude or AGY pane and confirm removal.
-4. In report-only mode skip all changes, including chat closure.
 
 ## Give a Short Report
 
