@@ -1,4 +1,5 @@
 mod abi;
+pub(crate) use abi::each_node;
 mod dump;
 mod edges;
 mod graph_buffer_merge;

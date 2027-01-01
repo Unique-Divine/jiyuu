@@ -3355,6 +3355,7 @@ static char *closure_gql_read(const char *repo_path, const char *rel, size_t *le
     return buf;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* One integer from a store query binding (project, rel); -1 on error. */
 static int closure_gql_store_count(cbm_store_t *store, const char *sql, const char *project,
                                    const char *rel) {
@@ -3371,7 +3372,6 @@ static int closure_gql_store_count(cbm_store_t *store, const char *sql, const ch
     return count;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* What a closure plan must know about GraphQL in the project: the gqlgen
  * resolver packages (directories holding `*.resolvers.go` or `resolver.go`,
  * plus every gqlgen config's resolver package). Directories keep their
@@ -4277,20 +4277,11 @@ static const char *closure_plan_check_stem_marks(closure_plan_run_t *run) {
                              run->changed_paths, run->n_changed, run->stored_paths);
 }
 
-/* A full build makes these Routes from the URLs of all configuration files. */
-static bool closure_infra_routes(closure_plan_run_t *run, char **paths, int n_present, int n) {
-    for (int i = 0; i < n; i++) {
-        if ((i < n_present &&
-             cbm_pipeline_may_declare_route(cbm_pipeline_repo_path(run->pipeline), paths[i])) ||
-            closure_gql_store_count(run->store,
-                                    "SELECT EXISTS(SELECT 1 FROM nodes WHERE project = ?1 AND"
-                                    " file_path = ?2 AND label = 'Route' AND"
-                                    " json_extract(properties, '$.source') = 'infra')",
-                                    run->project, paths[i]) != 0) {
-            return true;
-        }
-    }
-    return false;
+static bool closure_touches_infra_routes(closure_plan_run_t *run, char **paths, int present,
+                                         int count) {
+    return cbm_rust_touches_infra_routes(run->store, run->project,
+                                         cbm_pipeline_repo_path(run->pipeline),
+                                         (const char *const *)paths, present, count);
 }
 
 /* Files whose URLs decide the infra Routes, first those that name an endpoint. */
@@ -4371,6 +4362,24 @@ static bool closure_make_infra_routes(closure_plan_run_t *run, closure_route_fil
     return true;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that infra_routes.rs replaces, for comparison. */
+/* A full build makes these Routes from the URLs of all configuration files. */
+static bool closure_infra_routes(cbm_store_t *store, const char *project, const char *repo,
+                                 const char *const *paths, int n_present, int n) {
+    for (int i = 0; i < n; i++) {
+        if ((i < n_present && cbm_pipeline_may_declare_route(repo, paths[i])) ||
+            closure_gql_store_count(store,
+                                    "SELECT EXISTS(SELECT 1 FROM nodes WHERE project = ?1 AND"
+                                    " file_path = ?2 AND label = 'Route' AND"
+                                    " json_extract(properties, '$.source') = 'infra')",
+                                    project, paths[i]) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 typedef struct {
     sqlite3_stmt *same;
     const char *project;
@@ -4400,9 +4409,10 @@ static void closure_compare_fresh_route(const cbm_gbuf_node_t *node, void *data)
 
 /* Whether the store has other infra Routes than these. A stored Route without a
  * key comes from a subscription, whose file may not be among those read. */
-static bool closure_infra_routes_differ(closure_plan_run_t *run, const cbm_gbuf_t *fresh) {
-    sqlite3 *db = cbm_store_get_db(run->store);
-    closure_route_compare_t compare = {.project = run->project};
+static bool closure_infra_routes_differ(cbm_store_t *store, const char *project,
+                                        const cbm_gbuf_t *fresh) {
+    sqlite3 *db = cbm_store_get_db(store);
+    closure_route_compare_t compare = {.project = project};
     if (sqlite3_prepare_v2(db,
                            "SELECT 1 FROM nodes WHERE project = ?1 AND qualified_name = ?2 AND"
                            " file_path = ?3 AND (instr(properties, '\"key_path\"') > 0) = ?4",
@@ -4418,7 +4428,7 @@ static bool closure_infra_routes_differ(closure_plan_run_t *run, const cbm_gbuf_
                                 " instr(properties, '\"key_path\"') > 0",
                                 CBM_NOT_FOUND, &stmt, NULL);
     if (rc == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, run->project, CBM_NOT_FOUND, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 1, project, CBM_NOT_FOUND, SQLITE_STATIC);
         while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
             compare.differ |=
                 !cbm_gbuf_find_by_qn(fresh, (const char *)sqlite3_column_text(stmt, 0));
@@ -4427,6 +4437,20 @@ static bool closure_infra_routes_differ(closure_plan_run_t *run, const cbm_gbuf_
     sqlite3_finalize(stmt);
     return compare.differ || rc != SQLITE_DONE;
 }
+
+bool cbm_pipeline_test_touches_infra_routes(bool rust, cbm_store_t *store, const char *project,
+                                            const char *repo, const char *const *paths, int present,
+                                            int count) {
+    return (rust ? cbm_rust_touches_infra_routes : closure_infra_routes)(store, project, repo,
+                                                                         paths, present, count);
+}
+
+bool cbm_pipeline_test_infra_routes_differ(bool rust, cbm_store_t *store, const char *project,
+                                           const cbm_gbuf_t *fresh) {
+    return (rust ? cbm_rust_infra_routes_differ : closure_infra_routes_differ)(store, project,
+                                                                               fresh);
+}
+#endif
 
 /* A URL is no Route if any configuration file has it under another key. The
  * index does not hold what a file ruled out, so make the Routes again. */
@@ -4445,7 +4469,7 @@ static bool closure_infra_routes_stale(closure_plan_run_t *run) {
         .gbuf = cbm_gbuf_new(run->project, cbm_pipeline_repo_path(run->pipeline)),
     };
     bool stale = !set.files || !set.cache || !set.gbuf || !closure_make_infra_routes(run, &set) ||
-                 closure_infra_routes_differ(run, set.gbuf);
+                 cbm_rust_infra_routes_differ(run->store, run->project, set.gbuf);
     if (set.cache) {
         free_incremental_result_cache(set.cache, set.count);
     }
@@ -4455,8 +4479,8 @@ static bool closure_infra_routes_stale(closure_plan_run_t *run) {
 }
 
 static const char *closure_plan_check_env_join(closure_plan_run_t *run) {
-    if (closure_infra_routes(run, run->changed_paths, run->n_changed,
-                             run->n_changed + run->n_deleted) ||
+    if (closure_touches_infra_routes(run, run->changed_paths, run->n_changed,
+                                     run->n_changed + run->n_deleted) ||
         closure_infra_routes_stale(run)) {
         return "infra_route_changed";
     }
@@ -5597,7 +5621,8 @@ static const char *closure_plan_check_infra_dependents(closure_plan_run_t *run) 
     if (cbm_rust_refuse_terraform((const char *const *)run->dependents, run->dependent_count)) {
         return "terraform_dependent";
     }
-    if (closure_infra_routes(run, run->dependents, run->dependent_count, run->dependent_count)) {
+    if (closure_touches_infra_routes(run, run->dependents, run->dependent_count,
+                                     run->dependent_count)) {
         return "infra_route_dependent";
     }
     return cbm_rust_refuse_ansible_dependent(

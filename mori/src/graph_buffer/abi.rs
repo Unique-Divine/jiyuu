@@ -189,6 +189,42 @@ unsafe extern "C" fn cbm_gbuf_edge_count_by_type(
             .map_or(0, |s| s.kinds.find(kind).len() as i32)
     }
 }
+/// Calls `visit` with the qualified name, the file and the properties of each
+/// node. A text that is missing is null.
+///
+/// # Safety
+/// `graph` is null or live, and `visit` does not change it.
+pub(crate) unsafe fn each_node(
+    graph: *const c_void,
+    mut visit: impl FnMut(*const c_char, *const c_char, *const c_char),
+) {
+    unsafe extern "C" fn call<F>(node: *const Node, visit: *mut c_void)
+    where
+        F: FnMut(*const c_char, *const c_char, *const c_char),
+    {
+        // SAFETY: `cbm_gbuf_foreach_node` passes a live node and the closure.
+        unsafe {
+            let node = &*node;
+            (*visit.cast::<F>())(
+                node.qualified_name,
+                node.file_path,
+                node.properties_json,
+            );
+        }
+    }
+    fn caller<F>(_: &F) -> unsafe extern "C" fn(*const Node, *mut c_void)
+    where
+        F: FnMut(*const c_char, *const c_char, *const c_char),
+    {
+        call::<F>
+    }
+    let call = caller(&visit);
+    // SAFETY: the caller upholds it, and `visit` outlives the call.
+    unsafe {
+        cbm_gbuf_foreach_node(graph.cast(), Some(call), (&raw mut visit).cast())
+    }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_gbuf_foreach_node(
     g: *const Buffer,

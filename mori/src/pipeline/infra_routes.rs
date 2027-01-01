@@ -2,6 +2,11 @@
 //! such as the endpoint of a push subscription. All other URLs there refer to
 //! something else, and some files hold secrets.
 
+use crate::delta_rows::Text;
+use crate::repair_refusals::holds;
+use rusqlite::{Connection, Result};
+use std::collections::HashSet;
+
 /// The keys that name such an endpoint, without case, `_` and `-`.
 const ENDPOINT_KEYS: [&[u8]; 6] = [
     b"pushendpoint",
@@ -104,11 +109,76 @@ fn may_declare_route(text: &[u8]) -> bool {
     contains(text, b"://") && words()
 }
 
+/// Whether a changed or deleted file made a route or may make one now. A full
+/// build makes these routes from the URLs of all configuration files. Only the
+/// first `present` paths are on disk.
+fn touches_routes(
+    db: Option<&Connection>,
+    project: &[u8],
+    may_declare: &dyn Fn(&[u8]) -> bool,
+    paths: &[&[u8]],
+    present: usize,
+) -> bool {
+    let made = "SELECT EXISTS(SELECT 1 FROM nodes WHERE project = ?1 \
+         AND file_path = ?2 AND label = 'Route' \
+         AND json_extract(properties, '$.source') = 'infra')";
+    paths.iter().enumerate().any(|(at, path)| {
+        at < present && may_declare(path)
+            || holds(db, made, project, path) != Some(false)
+    })
+}
+
+const PREFIX: &[u8] = b"__route__infra__";
+
+/// A route that the files on disk give now.
+struct FreshRoute<'a> {
+    name: &'a [u8],
+    file: Option<&'a [u8]>,
+    has_key: bool,
+}
+
+/// Whether the index has other routes than `fresh`. A webhook key and a
+/// subscription can name the same URL. The file of the stored route tells whose
+/// it is, and within one file the key. A stored route without a key comes from
+/// a subscription, whose file may not be among those read.
+fn routes_differ(
+    db: &Connection,
+    project: &[u8],
+    fresh: &[FreshRoute],
+) -> Result<bool> {
+    let mut same = db.prepare(
+        "SELECT 1 FROM nodes WHERE project = ?1 AND qualified_name = ?2 \
+         AND file_path = ?3 AND (instr(properties, '\"key_path\"') > 0) = ?4",
+    )?;
+    for route in fresh {
+        let file = route.file.map(Text);
+        let row = (Text(project), Text(route.name), file, route.has_key);
+        if !same.exists(row)? {
+            return Ok(true);
+        }
+    }
+    let names: HashSet<_> = fresh.iter().map(|route| route.name).collect();
+    let mut stored = db.prepare(
+        "SELECT qualified_name FROM nodes WHERE project = ?1 \
+         AND label = 'Route' AND qualified_name GLOB '__route__infra__*' \
+         AND instr(properties, '\"key_path\"') > 0",
+    )?;
+    let mut rows = stored.query([Text(project)])?;
+    while let Some(row) = rows.next()? {
+        if !names.contains(row.get_ref(0)?.as_bytes()?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(feature = "native-engine-abi")]
 mod ffi {
-    use crate::delta_rows_ffi::bytes;
+    use super::contains;
+    use crate::delta_rows_ffi::{Store, bytes, connection, list};
+    use crate::graph_buffer::each_node;
     use crate::settings::ffi::path;
-    use std::ffi::{CString, c_char};
+    use std::ffi::{CString, c_char, c_int, c_void};
     use std::fs::File;
     use std::io::Read;
 
@@ -161,6 +231,10 @@ mod ffi {
     ) -> bool {
         // SAFETY: C lends both texts for this call.
         let (repo, rel) = unsafe { (bytes(repo), bytes(rel)) };
+        may_declare(repo, rel)
+    }
+
+    fn may_declare(repo: &[u8], rel: &[u8]) -> bool {
         if !super::is_route_file(rel) {
             return false;
         }
@@ -173,6 +247,59 @@ mod ffi {
         // The part before a read error counts.
         let _ = file.read_to_end(&mut text);
         super::may_declare_route(&text)
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_rust_touches_infra_routes(
+        store: Store,
+        project: *const c_char,
+        repo: *const c_char,
+        paths: *const *const c_char,
+        present: c_int,
+        count: c_int,
+    ) -> bool {
+        // SAFETY: C lends the store and the texts for this call.
+        unsafe {
+            let db = connection(store);
+            let repo = bytes(repo);
+            super::touches_routes(
+                db.as_ref(),
+                bytes(project),
+                &|path| may_declare(repo, path),
+                &list(paths, count.max(0) as usize),
+                present.max(0) as usize,
+            )
+        }
+    }
+
+    /// `graph` has the routes that the files on disk give now. An index that
+    /// cannot be read may have others.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_rust_infra_routes_differ(
+        store: Store,
+        project: *const c_char,
+        graph: *const c_void,
+    ) -> bool {
+        // SAFETY: C lends the store, the project and the graph for this call,
+        // and nothing changes the graph.
+        unsafe {
+            let mut fresh = Vec::new();
+            each_node(graph, |name, file, properties| {
+                let name = bytes(name);
+                if name.starts_with(super::PREFIX) {
+                    fresh.push(super::FreshRoute {
+                        name,
+                        file: (!file.is_null()).then(|| bytes(file)),
+                        has_key: contains(bytes(properties), b"\"key_path\""),
+                    });
+                }
+            });
+            connection(store)
+                .and_then(|db| {
+                    super::routes_differ(&db, bytes(project), &fresh).ok()
+                })
+                .unwrap_or(true)
+        }
     }
 }
 

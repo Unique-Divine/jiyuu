@@ -47961,6 +47961,85 @@ TEST(pipeline_file_kinds_match_c) {
     PASS();
 }
 
+/* Random routes in the index and on disk, mostly with few differences. */
+TEST(pipeline_infra_route_rules_match_c) {
+    static const char *const names[] = {"__route__infra__https://a/x",
+                                        "__route__infra__https://b/y", "__route__infra__",
+                                        "__route__http__/x", "shop.f"};
+    static const char *const files[] = {"conf/a.yaml", "conf/b.yaml", "main.tf"};
+    static const char *const props[] = {"{\"source\":\"infra\",\"key_path\":\"k\"}",
+                                        "{\"source\":\"infra\"}", "{\"source\":\"code\"}", "{}"};
+    enum { ROUNDS = 4000, NAMES = 5, FILES = 3, PROPS = 4, PATHS = 5 };
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s/mori-routes-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    ASSERT_EQ(th_write_file(TH_PATH(repo, files[0]), "webhook: https://a/x\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, files[1]), "a: 1\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, files[2]), "a = 1\n"), 0);
+    const char *const paths[PATHS] = {files[0], files[1], files[2], "gone.yaml", "app.py"};
+    unsigned seed = 3;
+#define NEXT(n) ((int)((seed = seed * 1103515245u + 12345u) >> 16) % (n))
+    int differ[2] = {0}, touched[2] = {0};
+    for (int round = 0; round < ROUNDS; round++) {
+        cbm_store_t *store = cbm_store_open_memory();
+        ASSERT_NOT_NULL(store);
+        ASSERT_EQ(cbm_store_exec(store, "INSERT INTO projects VALUES ('shop','now','/s'),"
+                                        "('far','now','/f');"),
+                  CBM_STORE_OK);
+        cbm_gbuf_t *fresh = cbm_gbuf_new("shop", repo);
+        ASSERT_NOT_NULL(fresh);
+        for (int name = 0; name < NAMES; name++) {
+            int file = NEXT(FILES), prop = NEXT(PROPS);
+            if (NEXT(3) > 0) {
+                cbm_gbuf_upsert_node(fresh, "Route", "r", names[name], files[file], 0, 0,
+                                     props[prop]);
+            }
+            if (NEXT(8) == 0) {
+                file = NEXT(FILES);
+            }
+            if (NEXT(8) == 0) {
+                prop = NEXT(PROPS);
+            }
+            if (NEXT(3) > 0) {
+                const char *project = NEXT(8) ? "shop" : "far";
+                const char *label = NEXT(8) ? "Route" : "Function";
+                const char *text = NEXT(20) ? props[prop] : "{broken";
+                char sql[CBM_SZ_512];
+                snprintf(sql, sizeof(sql),
+                         "INSERT INTO nodes(project,label,name,qualified_name,file_path,properties)"
+                         " VALUES ('%s','%s','r','%s','%s','%s');",
+                         project, label, names[name], files[file], text);
+                ASSERT_EQ(cbm_store_exec(store, sql), CBM_STORE_OK);
+            }
+        }
+        if (round % 50 == 0) {
+            ASSERT_EQ(cbm_store_exec(store, "DROP TABLE nodes;"), CBM_STORE_OK);
+        }
+        bool c = cbm_pipeline_test_infra_routes_differ(false, store, "shop", fresh);
+        ASSERT_EQ(c, cbm_pipeline_test_infra_routes_differ(true, store, "shop", fresh));
+        differ[c]++;
+        int one = NEXT(PATHS), other = NEXT(PATHS);
+        const char *some[2] = {paths[one], paths[other]};
+        int count = NEXT(3), present = NEXT(count + 1);
+        c = cbm_pipeline_test_touches_infra_routes(false, store, "shop", repo, some, present,
+                                                   count);
+        ASSERT_EQ(c, cbm_pipeline_test_touches_infra_routes(true, store, "shop", repo, some,
+                                                            present, count));
+        touched[c]++;
+        cbm_gbuf_free(fresh);
+        cbm_store_close(store);
+    }
+#undef NEXT
+    th_rmtree(repo);
+    printf("  differ %d, same %d, touched %d, not %d\n", differ[1], differ[0], touched[1],
+           touched[0]);
+    ASSERT_GT(differ[0], ROUNDS / 20);
+    ASSERT_GT(differ[1], ROUNDS / 20);
+    ASSERT_GT(touched[0], ROUNDS / 20);
+    ASSERT_GT(touched[1], ROUNDS / 20);
+    PASS();
+}
+
 /* As cbm_gqlgen_config_in_c writes it. */
 static bool gqlgen_config_text(const char *repo, const char *path, char *out, size_t size) {
     cbm_gqlgen_config_t config;
@@ -51119,6 +51198,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_file_kinds_match_c);
     RUN_TEST(pipeline_refusal_questions_match_c);
     RUN_TEST(pipeline_gqlgen_config_matches_c);
+    RUN_TEST(pipeline_infra_route_rules_match_c);
     RUN_TEST(pipeline_changed_definitions_match_c);
     RUN_TEST(pipeline_new_files_repair);
     RUN_TEST(pipeline_commit_keeps_override_links);

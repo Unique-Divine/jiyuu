@@ -299,7 +299,7 @@ const RESOLVER_METHOD: &str = "SELECT EXISTS(SELECT 1 FROM nodes \
      AND instr(qualified_name, 'Resolver.'))";
 
 /// `None` after an error of the index.
-fn holds(
+pub(crate) fn holds(
     db: Option<&Connection>,
     sql: &str,
     project: &[u8],

@@ -2748,6 +2748,20 @@ bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel);
 /* Whether this text of a configuration file names an endpoint. Another file can
  * still rule its URL out. */
 bool cbm_pipeline_names_infra_route(const CBMStringRef *sr);
+/* Whether one of the paths made an infra Route or may make one now. The first
+ * `present` of them are on disk. */
+bool cbm_rust_touches_infra_routes(cbm_store_t *store, const char *project, const char *repo,
+                                   const char *const *paths, int present, int count);
+/* Whether the store has other infra Routes than `fresh`. */
+bool cbm_rust_infra_routes_differ(cbm_store_t *store, const char *project, const cbm_gbuf_t *fresh);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The same in Rust or in C, for comparison. */
+bool cbm_pipeline_test_touches_infra_routes(bool rust, cbm_store_t *store, const char *project,
+                                            const char *repo, const char *const *paths, int present,
+                                            int count);
+bool cbm_pipeline_test_infra_routes_differ(bool rust, cbm_store_t *store, const char *project,
+                                           const cbm_gbuf_t *fresh);
+#endif
 /* Create the Routes that the results of `files` give together. */
 void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
                                        const cbm_file_info_t *files, CBMFileResult **result_cache,
