@@ -112,6 +112,7 @@ _SAFE_PREFIXES = (
     "SaveFilePart",
     "SaveBigFilePart",
     "UploadMedia",
+    "ExportMessageLink",
 )
 # Sends a button press to a bot.
 _UNSAFE = frozenset({"GetBotCallbackAnswerRequest"})

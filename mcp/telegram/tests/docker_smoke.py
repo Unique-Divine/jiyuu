@@ -180,7 +180,7 @@ def test_container(project):
     project.compose("restart")
     project.compose("up", "--detach", "--wait", "--wait-timeout", "60")
     for _ in range(2):
-        assert "A wait of 600 seconds" in asyncio.run(get_me(project))
+        assert "a wait of 600 seconds" in asyncio.run(get_me(project))
     assert project.exec("cat", "/tmp/floods") == "x"
     assert project.inspect("RestartCount") == "0"
     project.exec("sh", "-c", "rm /tmp/flood; touch /tmp/revoked")

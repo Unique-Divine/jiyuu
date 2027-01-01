@@ -832,9 +832,7 @@ async def get_message_context(
             cl.get_messages(chat, limit=context_size, min_id=message_id, reverse=True)
         )
         if not central_message:
-            return failed(
-                f"Message with ID {message_id} not found in chat {chat_id}.", "not_found"
-            )
+            return failed(f"Message with ID {message_id} not found in this chat.", "not_found")
         # Combine messages in chronological order
         all_messages = list(messages_before) + central_messages + list(messages_after)
         all_messages.sort(key=lambda m: m.id)

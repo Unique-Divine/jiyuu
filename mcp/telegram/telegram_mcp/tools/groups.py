@@ -430,7 +430,7 @@ async def leave_chat(chat_id: Union[int, str], account: Account = None) -> str:
             # Cannot leave a user chat this way
             entity_type = type(entity).__name__
             return failed(
-                f"Cannot leave chat ID {chat_id} of type {entity_type}. This function is for groups and channels only.",
+                f"Cannot leave a chat of type {entity_type}. This function is for groups and channels only.",
                 "operation_unavailable",
             )
 

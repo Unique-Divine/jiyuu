@@ -4,7 +4,9 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import os
+import sys
 
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
@@ -220,6 +222,7 @@ async def test_only_a_complete_failure_is_an_mcp_error(history, show):
 
 EXHAUSTED = ValueError("Request was unsuccessful 5 time(s)")
 READ = functions.users.GetFullUserRequest(types.InputUserSelf())
+LINK = functions.channels.ExportMessageLinkRequest(types.InputChannelEmpty(), 1)
 WRITE = functions.messages.ExportChatInviteRequest(types.InputPeerSelf())
 
 
@@ -230,6 +233,7 @@ WRITE = functions.messages.ExportChatInviteRequest(types.InputPeerSelf())
         # The lookup before a change fails, so nothing changed.
         ([(READ, asyncio.TimeoutError())], True),
         ([(READ, EXHAUSTED)], True),
+        ([(LINK, asyncio.TimeoutError())], True),
         # Telegram refuses the change, or it was never sent.
         ([(WRITE, errors.ChatAdminRequiredError(None))], True),
         ([(WRITE, errors.FloodWaitError(None, 60))], True),
@@ -270,6 +274,38 @@ async def test_only_a_failure_that_changed_nothing_is_an_mcp_error(
     (result,) = await results(history, change)
     assert result.isError is marked
     assert json.loads(result.content[0].text)["error"]["requestId"]
+
+
+@pytest.mark.asyncio
+async def test_contacts_that_telegram_did_not_accept_are_a_failure(history, monkeypatch):
+    async def reply(self, request, ordered=False, flood_sleep_threshold=None):
+        return types.contacts.ImportedContacts([], [], [0], [])
+
+    monkeypatch.setattr(TelegramClient, "__call__", reply)
+    client = object.__new__(PolicyTelegramClient)
+
+    async def add_contact() -> str:
+        await client(functions.contacts.ImportContactsRequest([]))
+        return failed("Contact not added.", "tool_error")
+
+    (result,) = await results(history, add_contact)
+    assert result.isError
+
+
+def test_the_log_leaves_out_what_other_packages_quote():
+    def line(name, text, *args):
+        try:
+            raise ValueError(MARKER)
+        except ValueError:
+            error = sys.exc_info()
+        record = logging.LogRecord(name, logging.WARNING, "users.py", 7, text, args, error)
+        return runtime.LogFormatter().format(record)
+
+    told = line("telethon.client.users", "Telegram has issues %s: %s", "ServerError", MARKER)
+    assert told.endswith("Telegram has issues %s: %s (users:7, ValueError)")
+    assert line("root", f"Failed to validate request: {MARKER}").endswith("(users:7, ValueError)")
+    ours = logging.LogRecord("telegram_mcp", logging.ERROR, "x.py", 1, "get_me: %s", ("a",), None)
+    assert runtime.LogFormatter().format(ours).endswith("telegram_mcp - get_me: a")
 
 
 @pytest.mark.asyncio

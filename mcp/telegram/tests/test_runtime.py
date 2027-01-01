@@ -556,7 +556,7 @@ async def test_more_file_resolution_edges(tmp_path, monkeypatch):
         raw_path="missing.txt", ctx=None, tool_name="send_file"
     )
     assert resolved is None
-    assert error == "File not found: missing.txt"
+    assert error == "File not found."
 
     resolved, error = await runtime._resolve_readable_file_path(
         raw_path="nested", ctx=None, tool_name="send_file"

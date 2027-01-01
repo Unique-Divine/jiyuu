@@ -244,13 +244,13 @@ async def create_folder(
         # Resolve chat_ids to input peers
         include_peers = []
         if chat_ids:
-            for chat_id in chat_ids:
+            for position, chat_id in enumerate(chat_ids, 1):
                 try:
                     peer = await resolve_input_entity(chat_id, cl)
                     include_peers.append(peer)
                 except EntityNotFound as e:
                     return failed(
-                        f"Failed to resolve chat '{chat_id}'. {NOT_FOUND}",
+                        f"Failed to resolve chat {position} of chat_ids. {NOT_FOUND}",
                         "chat_not_found",
                         error=e,
                     )
@@ -331,9 +331,7 @@ async def add_chat_to_folder(
         try:
             peer = await resolve_input_entity(chat_id, cl)
         except EntityNotFound as e:
-            return failed(
-                f"Failed to resolve chat '{chat_id}'. {NOT_FOUND}", "chat_not_found", error=e
-            )
+            return failed(f"Failed to resolve the chat. {NOT_FOUND}", "chat_not_found", error=e)
 
         # Check if already included (idempotent)
         include_peers = list(getattr(target_folder, "include_peers", []))
@@ -434,9 +432,7 @@ async def remove_chat_from_folder(
             peer = await resolve_input_entity(chat_id, cl)
             peer_id = utils.get_peer_id(peer)
         except EntityNotFound as e:
-            return failed(
-                f"Failed to resolve chat '{chat_id}'. {NOT_FOUND}", "chat_not_found", error=e
-            )
+            return failed(f"Failed to resolve the chat. {NOT_FOUND}", "chat_not_found", error=e)
 
         # Filter out the peer from both include and pinned lists
         include_peers = [

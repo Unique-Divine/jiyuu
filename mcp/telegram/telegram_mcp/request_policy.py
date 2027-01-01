@@ -47,7 +47,7 @@ from typing import (
     Union,
 )
 
-from telethon import TelegramClient, errors, functions
+from telethon import TelegramClient, errors, functions, types
 
 from telegram_mcp import call_history
 from telegram_mcp.connection import (
@@ -144,7 +144,9 @@ class PolicyTelegramClient(TelegramClient):
             if not is_safe_to_repeat(request) and not _was_refused(error):
                 call_history.record_change()
             raise
-        if not is_safe_to_repeat(request):
+        # Telegram answers normally when it accepts none of the contacts.
+        nothing = isinstance(result, types.contacts.ImportedContacts) and not result.imported
+        if not is_safe_to_repeat(request) and not nothing:
             call_history.record_change()
         return result
 

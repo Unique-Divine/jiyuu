@@ -989,19 +989,19 @@ async def get_message_read_by(
             )
         except MsgTooOldError:
             return failed(
-                f"Read receipts unavailable for message {message_id} in chat "
-                f"{chat_id}: message is too old or read receipts are disabled.",
+                f"Read receipts unavailable for message {message_id} in this "
+                f"chat: message is too old or read receipts are disabled.",
                 "operation_unavailable",
             )
         except ChatAdminRequiredError:
             return failed(
-                f"Cannot read receipts for message {message_id} in chat {chat_id}: "
+                f"Cannot read receipts for message {message_id} in this chat: "
                 f"admin rights are required.",
                 "telegram_admin_required",
             )
         except UserNotParticipantError:
             return failed(
-                f"Cannot read receipts for message {message_id} in chat {chat_id}: "
+                f"Cannot read receipts for message {message_id} in this chat: "
                 f"you are not a participant of this chat.",
                 "chat_private",
             )
@@ -1084,7 +1084,7 @@ async def get_message_link(
         html = getattr(result, "html", None)
         if not link:
             return failed(
-                f"Could not export link for message {message_id} in chat {chat_id}.",
+                f"Could not export link for message {message_id} in this chat.",
                 "operation_unavailable",
             )
 

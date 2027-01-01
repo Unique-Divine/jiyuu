@@ -138,11 +138,36 @@ def get_entity_filter_type(entity: Any) -> Optional[str]:
     return None
 
 
+class LogFormatter(logging.Formatter):
+    """Keep other packages' texts out of the log, because they can quote a call or a chat."""
+
+    def __init__(self) -> None:
+        super().__init__("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
+
+    def format(self, record: logging.LogRecord) -> str:
+        if record.name.partition(".")[0] != "telegram_mcp":
+            # With arguments, the message is still the template that they go into.
+            text = f"{record.msg} " if record.args else ""
+            error = record.exc_info[0] if record.exc_info else None
+            name = f", {error.__name__}" if error else ""
+            record = logging.makeLogRecord(
+                {
+                    **record.__dict__,
+                    "msg": f"{text}({record.module}:{record.lineno}{name})",
+                    "args": None,
+                    "exc_info": None,
+                    "exc_text": None,
+                    "stack_info": None,
+                }
+            )
+        return super().format(record)
+
+
 # FastMCP would otherwise log every request, wrapped at 80 columns. The call
 # history already has the requests.
-logging.basicConfig(
-    level=logging.WARNING, format="%(asctime)s [%(levelname)s] %(name)s - %(message)s"
-)
+_log_handler = logging.StreamHandler()
+_log_handler.setFormatter(LogFormatter())
+logging.basicConfig(level=logging.WARNING, handlers=[_log_handler])
 
 mcp = FastMCP(
     "telegram",
@@ -1098,14 +1123,14 @@ async def _resolve_readable_file_path(
     try:
         candidate = candidate.resolve(strict=True)
     except FileNotFoundError:
-        return None, f"File not found: {raw_path}"
+        return None, "File not found."
 
     if not _path_is_within_any_root(candidate, roots):
         return None, "Path is outside allowed roots."
     if not candidate.is_file():
-        return None, f"Path is not a file: {candidate}"
+        return None, "Path is not a file."
     if not os.access(candidate, os.R_OK):
-        return None, f"File is not readable: {candidate}"
+        return None, "File is not readable."
 
     extension_error = _ensure_extension_allowed(tool_name, candidate)
     if extension_error:
@@ -1153,7 +1178,7 @@ async def _resolve_writable_file_path(
 
     parent.mkdir(parents=True, exist_ok=True)
     if not os.access(parent, os.W_OK):
-        return None, f"Directory not writable: {parent}"
+        return None, "Directory not writable."
 
     return candidate, None
 
