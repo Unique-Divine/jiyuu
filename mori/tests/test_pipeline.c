@@ -5129,6 +5129,238 @@ TEST(incremental_file_without_permission_does_not_stop_the_run) {
     th_rmtree(tmp);
     PASS();
 }
+
+/* A file that loses its permission is no deleted file. Here, a deleted Go file
+ * would mean a full build, because go.mod gives its package a path. */
+TEST(incremental_file_that_loses_its_permission_is_not_deleted) {
+    static const char of_file[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'pay/pay.go'";
+    static const char calls[] = "SELECT COUNT(*) FROM edges e JOIN nodes n ON n.id = e.target_id "
+                                "WHERE e.type = 'CALLS' AND n.file_path = 'pay/pay.go'";
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'pay/pay.go' AND detail = 'no-permission'";
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_closed_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "go.mod", "module shop\n\ngo 1.22\n");
+    write_temp_file(tmp, "pay/pay.go", "package pay\n\nfunc Pay() int { return 1 }\n");
+    write_temp_file(tmp, "main.go",
+                    "package main\n\nimport \"shop/pay\"\n\nfunc main() { pay.Pay() }\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/closed.db", tmp);
+    snprintf(path, sizeof(path), "%s/pay/pay.go", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int nodes = k8s_inc_count(db, of_file);
+    int edges = k8s_inc_count(db, calls);
+    ASSERT_GT(nodes, 0);
+    ASSERT_EQ(edges, 1);
+
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    for (int run = 0; run < 2; run++) {
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+        ASSERT_EQ(k8s_inc_count(db, calls), edges);
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, calls), edges);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* A deleted file goes, as before. */
+    ASSERT_EQ(remove(path), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* A full build that starts for another reason takes over what the index has of a
+ * file that Mori may not read. Each new Python function starts one. */
+TEST(full_build_keeps_a_file_that_may_not_be_read) {
+    static const char of_file[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'lib/x.py'";
+    static const char links[] = "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+                                "JOIN nodes t ON t.id = e.target_id "
+                                "WHERE s.file_path = 'lib/x.py' OR t.file_path = 'lib/x.py'";
+    static const char calls[] = "SELECT COUNT(*) FROM edges e JOIN nodes t ON t.id = e.target_id "
+                                "WHERE e.type = 'CALLS' AND t.file_path = 'lib/x.py'";
+    static const char folder[] = "SELECT COUNT(*) FROM nodes WHERE label = 'Folder'";
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'lib/x.py' AND detail = 'no-permission'";
+    static const char *const sources[] = {
+        "def z():\n    return 3\n\n\ndef z1():\n    return 4\n",
+        "def z():\n    return 3\n\n\ndef z2():\n    return 5\n\n\ndef z3():\n    return 6\n",
+        "def z():\n    return 3\n\n\ndef z4():\n    return 7\n",
+        "def z():\n    return 3\n\n\ndef z5():\n    return 8\n",
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_full_keep_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "lib/x.py", "def x():\n    return 1\n\n\ndef x2():\n    return x()\n");
+    write_temp_file(tmp, "y.py", "from lib.x import x\n\n\ndef y():\n    return x()\n");
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/keep.db", tmp);
+    snprintf(path, sizeof(path), "%s/lib/x.py", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int nodes = k8s_inc_count(db, of_file);
+    int edges = k8s_inc_count(db, links);
+    int called = k8s_inc_count(db, calls);
+    int folders = k8s_inc_count(db, folder);
+    ASSERT_GT(nodes, 2);
+    ASSERT_EQ(called, 2);
+    ASSERT_GT(folders, 0);
+
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    /* The second one has to take over what the first one took over. */
+    for (int run = 0; run < 2; run++) {
+        write_temp_file(tmp, "z.py", sources[run]);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+        ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+        ASSERT_EQ(k8s_inc_count(db, links), edges);
+        ASSERT_EQ(k8s_inc_count(db, calls), called);
+        ASSERT_EQ(k8s_inc_count(db, folder), folders);
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    /* A partial update must not forget that the other files were linked without
+     * this one. The run that can read it again links them anew. */
+    write_temp_file(tmp, "y.py", "from lib.x import x\n\n\ndef y():\n    a = x()\n    return a\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, calls), called);
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, links), edges);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* Somebody keeps the file out: then its permission does not matter. */
+    take_permission(path);
+    write_temp_file(tmp, ".cbmignore", "lib/x.py\n");
+    write_temp_file(tmp, "z.py", sources[2]);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    write_temp_file(tmp, ".cbmignore", "\n");
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+
+    ASSERT_EQ(remove(path), 0);
+    write_temp_file(tmp, "z.py", sources[3]);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* The same for a whole folder, with a file in it that has a syntax error. */
+TEST(full_build_keeps_a_folder_that_may_not_be_read) {
+    static const char *const counts[] = {
+        "SELECT COUNT(*) FROM nodes WHERE file_path LIKE 'web%'",
+        "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+        "JOIN nodes t ON t.id = e.target_id "
+        "WHERE s.file_path LIKE 'web%' OR t.file_path LIKE 'web%'",
+        "SELECT COUNT(*) FROM index_coverage WHERE rel_path = 'web/deep/b.py' "
+        "AND kind LIKE 'parse_%'",
+        "SELECT COUNT(*) FROM nodes WHERE project LIKE '%::missed'",
+    };
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'web' AND detail = 'no-permission'";
+    enum { COUNTS = sizeof(counts) / sizeof(counts[0]) };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_full_keep_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "web/a.py", "def a():\n    return 1\n\n\ndef a2():\n    return a()\n");
+    write_temp_file(tmp, "web/deep/b.py", "def b():\n    return 1\n\n\ndef bad(:\n");
+    write_temp_file(tmp, "y.py", "from web.a import a\n\n\ndef y():\n    return a()\n");
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/keep.db", tmp);
+    snprintf(path, sizeof(path), "%s/web", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int before[COUNTS];
+    for (int i = 0; i < COUNTS; i++) {
+        before[i] = k8s_inc_count(db, counts[i]);
+        ASSERT_GT(before[i], 0);
+    }
+
+    take_permission(path);
+    if (access(path, R_OK) == 0) { /* such as root */
+        ASSERT_EQ(chmod(path, 0700), 0);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every folder");
+    }
+    /* No edit, then a full build, then no edit. */
+    for (int run = 0; run < 3; run++) {
+        if (run == 1) {
+            write_temp_file(tmp, "z.py", "def z():\n    return 3\n\n\ndef z1():\n    return 4\n");
+        }
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        if (run == 1) {
+            ASSERT_EQ(cbm_pipeline_incremental_test_last_route(),
+                      CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+        }
+        for (int i = 0; i < COUNTS; i++) {
+            ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+        }
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    ASSERT_EQ(chmod(path, 0700), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    for (int i = 0; i < COUNTS; i++) {
+        ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+    }
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* Mori may list this folder but not enter it or the one in it. */
+    ASSERT_EQ(chmod(path, 0400), 0);
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n\n\ndef listed():\n    return 4\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    for (int i = 0; i < COUNTS; i++) {
+        ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+    }
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+    ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM nodes WHERE name = 'listed'"), 1);
+
+    /* The closed folder is all that is left. */
+    take_permission(path);
+    char gone[512];
+    snprintf(gone, sizeof(gone), "%s/y.py", tmp);
+    ASSERT_EQ(remove(gone), 0);
+    snprintf(gone, sizeof(gone), "%s/z.py", tmp);
+    ASSERT_EQ(remove(gone), 0);
+    int of_folder = k8s_inc_count(db, counts[0]);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, counts[0]), of_folder);
+    ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM nodes WHERE file_path = 'z.py'"), 0);
+    ASSERT_EQ(chmod(path, 0700), 0);
+    th_rmtree(tmp);
+    PASS();
+}
 #endif
 
 /* Deleting the only file that starts a program leaves no Process node
@@ -35904,7 +36136,23 @@ TEST(pipeline_kotlin_known_block_objects) {
         "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n"
         "class Far {\n    val own: (Int) -> Unit = {}\n}\nfun far(block: Far.() -> Unit) {}\n"
         "class Given(val own: (Int) -> Unit)\nfun given(block: Given.() -> Unit) {}\n"
-        "fun near(block: app.use.Near.() -> Unit) {}\n",
+        "fun near(block: app.use.Near.() -> Unit) {}\n"
+        "interface Link {\n    val send: (Int) -> Unit\n}\nfun Link.send() {}\n"
+        "interface Flow<T> {\n    val pass: (T) -> Unit\n}\nfun <T> Flow<T>.pass() {}\n"
+        "class Plug(val fix: () -> Unit, val tie: (String) -> Unit)\n"
+        "fun plug(block: Plug.() -> Unit) {}\nfun Builder.fix(a: Int) {}\n"
+        "class Rock\nfun Rock.sole(a: Int) {}\n"
+        "class Text(val own: (String) -> Unit)\nfun text(block: Text.() -> Unit) {}\n"
+        "class Two {\n    val own: (Int, x: Int) -> Unit = { _, _ -> }\n}\n"
+        "fun two(block: Two.() -> Unit) {}\n"
+        "class Wide(val own: (Long) -> Unit, val sole: (Long) -> Unit)\nfun wide(block: Wide.() -> "
+        "Unit) {}\n"
+        "class Free(val own: suspend (Any) -> Unit)\nfun free(block: Free.() -> Unit) {}\n"
+        "class Self(val own: Self.(Int) -> Unit)\nfun self(block: Self.() -> Unit) {}\n"
+        "class Lazy {\n    val own = { a: Int -> a }\n}\nfun lambda(block: Lazy.() -> Unit) {}\n"
+        "class Title {\n    var own = \"\"\n}\nfun title(block: Title.() -> Unit) {}\n"
+        "class Act {\n    operator fun invoke(a: String) {}\n}\n"
+        "class Acts(val own: Act)\nfun act(block: Acts.() -> Unit) {}\n",
         "package app.use\nimport app.net.*\nimport app.build.*\n"
         "fun known() { engine { config(1) } }\n"
         "fun nested() { engine { build { config(1) } } }\n"
@@ -35921,21 +36169,57 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun givenProperty() { build { given { own(1) } } }\n"
         "fun number() { build { near { install(1) } } }\n"
         "fun hidden() { build { engine { hide(1) } } }\n"
+        "fun written(far: Far, given: Given) {\n    far.own(1)\n    given.own(1)\n}\n"
         "class Owner {\n    private fun keep(a: Int) {}\n"
-        "    fun inside() { engine { keep(1) } }\n}\n"};
+        "    fun inside() { engine { keep(1) } }\n}\n"
+        "fun extended(link: Link, flow: Flow<Int>) {\n    link.send()\n    flow.pass()\n}\n"
+        "fun aroundBlock() { build { plug { fix(1) } } }\n"
+        "fun unrelated(wide: Wide) { wide.sole(1) }\n"
+        "fun textProperty() { build { text { own(1) } } }\n"
+        "fun twoProperty() { build { two { own(1) } } }\n"
+        "fun wideProperty() { build { wide { own(1) } } }\n"
+        "fun freeProperty() { build { free { own(1) } } }\n"
+        "fun selfProperty() { build { self { own(1) } } }\n"
+        "fun lambdaProperty() { build { lambda { own(1) } } }\n"
+        "fun titleProperty() { build { title { own(1) } } }\n"
+        "fun actProperty() { build { act { own(1) } } }\n"
+        "fun actText() { build { act { own(\"x\") } } }\n"
+        "class Scope {\n    fun Plug.tie(a: Int) {}\n"
+        "    fun ownExtension(plug: Plug) { plug.tie(1) }\n}\n"};
     static const struct {
         const char *caller, *callee;
         int count;
-    } calls[] = {{".known", ".Client.config", 1},      {".nested", ".Client.config", 1},
-                 {".nearest", ".Client.install", 1},   {".nearest", ".Builder.install", 0},
-                 {".further", ".Builder.own", 1},      {".member", ".Builder.install", 1},
-                 {".member", ".Client.install", 0},    {".inherited", ".Builder.install", 1},
-                 {".inherited", ".Client.install", 0}, {".receiver", ".Builder.install", 1},
-                 {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0},
-                 {".mine", ".Client.tune", 1},         {".property", ".Builder.own", 0},
-                 {".farProperty", ".Builder.own", 0},  {".givenProperty", ".Builder.own", 0},
-                 {".number", ".Builder.install", 1},   {".hidden", ".Builder.hide", 0},
-                 {".inside", ".Owner.keep", 1}};
+    } calls[] = {{".known", ".Client.config", 1},
+                 {".nested", ".Client.config", 1},
+                 {".nearest", ".Client.install", 1},
+                 {".nearest", ".Builder.install", 0},
+                 {".further", ".Builder.own", 1},
+                 {".member", ".Builder.install", 1},
+                 {".member", ".Client.install", 0},
+                 {".inherited", ".Builder.install", 1},
+                 {".inherited", ".Client.install", 0},
+                 {".receiver", ".Builder.install", 1},
+                 {".receiver", ".Client.install", 0},
+                 {".open", ".Client.config", 0},
+                 {".mine", ".Client.tune", 1},
+                 {".property", ".Builder.own", 0},
+                 {".farProperty", ".Builder.own", 0},
+                 {".givenProperty", ".Builder.own", 0},
+                 {".number", ".Builder.install", 1},
+                 {".hidden", ".Builder.hide", 0},
+                 {".written", ".Builder.own", 0},
+                 {".inside", ".Owner.keep", 1},
+                 {".extended", ".send", 1},
+                 {".extended", ".pass", 1},
+                 {".unrelated", ".sole", 0},
+                 {".textProperty", ".Builder.own", 1},
+                 {".actProperty", ".Builder.own", 1},
+                 {".actText", ".Builder.own", 0},
+                 {".twoProperty", ".Builder.own", 1},
+                 {".wideProperty", ".Builder.own", 0},
+                 {".freeProperty", ".Builder.own", 0},
+                 {".selfProperty", ".Builder.own", 0},
+                 {".lambdaProperty", ".Builder.own", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -35955,10 +36239,23 @@ TEST(pipeline_kotlin_known_block_objects) {
         ASSERT_NOT_NULL(s);
         const char *project = cbm_pipeline_project_name(p);
         for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
-            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            /* A target that is ruled out gets no guess by name either. */
+            int found = calls[i].count
+                            ? count_lsp_calls(s, project, calls[i].caller, calls[i].callee)
+                            : count_calls_with(s, project, calls[i].caller, calls[i].callee, "");
             if (found != calls[i].count) {
                 printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
                        calls[i].callee);
+                wrong++;
+            }
+        }
+        /* The resolver leaves these to the lookup by name. */
+        static const char *guessed[][2] = {
+            {".aroundBlock", ".fix"}, {".ownExtension", ".Scope.tie"}, {".titleProperty", ".own"}};
+        for (size_t i = 0; i < sizeof(guessed) / sizeof(guessed[0]); i++) {
+            if (count_calls_with(s, project, guessed[i][0], guessed[i][1], "") != 1) {
+                printf("  %s with %d files has no edge to %s\n", guessed[i][0], counts[c],
+                       guessed[i][1]);
                 wrong++;
             }
         }
@@ -37537,7 +37834,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":9', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":10', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -37886,12 +38183,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 9}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 10}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 9; version++) {
+        for (int version = 3; version <= 10; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -37967,10 +38264,16 @@ TEST(pipeline_kotlin_stores_constructor_parameters) {
         "class Second {\n"
         "    constructor(n: Int)\n"
         "}\n"
+        "class Held(val a: (Int, d: Dog) -> Unit, val b: (suspend () -> Unit),\n"
+        "           val c: Dog.() -> Unit, private val d: () -> Unit, val e: (() -> Unit)?) {\n"
+        "    val kept: (String) -> Unit = {}\n"
+        "}\n"
         "interface Face\n"};
     static const struct {
         const char *name, *label, *key, *value;
     } rows[] = {{"All", "Class", "$.fd", "d:Dog|-=n:Int|~t:?|~f:?|~*xs:List"},
+                {"Held", "Class", "$.fd", "a:?(Int,?)|b:?()|c:?(*)|-d:?|e:?"},
+                {"kept", "Variable", "$.ret", "?(String)"},
                 {"All", "Method", "$.pn", "one|two"},
                 {"Empty", "Class", "$.fd", ""},
                 {"Bare", "Class", "$.fd", ""},
@@ -48720,6 +49023,9 @@ SUITE(pipeline_semantic_manifest_repro) {
 #ifndef _WIN32
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
     RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
+    RUN_TEST(incremental_file_that_loses_its_permission_is_not_deleted);
+    RUN_TEST(full_build_keeps_a_file_that_may_not_be_read);
+    RUN_TEST(full_build_keeps_a_folder_that_may_not_be_read);
 #endif
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);
