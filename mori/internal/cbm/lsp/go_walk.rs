@@ -6,6 +6,7 @@ use super::bindings::{binding_name, body, statement, values};
 use super::members;
 use super::native::{File, TypeView};
 use super::{Node, builtin_call, evaluate, name, parse, qualified, spelling};
+use crate::go_cross::UNKNOWN_LOCAL_TYPE;
 
 const INVOCATION: u32 = 0;
 const REFERENCE: u32 = 1;
@@ -211,12 +212,21 @@ fn invoke_selector(file: &File<'_>, selector_node: Node<'_>, site: Node<'_>) {
         TypeView::Interface => Some(None),
         _ => {
             if matches!(file.view(recv), TypeView::Unknown) {
+                // A local variable is never the package of its name, also when
+                // only another file tells its type.
+                let local = operand.kind() == c"identifier"
+                    && name(file, operand)
+                        .is_some_and(|name| file.scope_lookup(name).is_some());
                 let operand = name(file, operand).unwrap_or(c"?");
                 unresolved(
                     file,
                     site,
                     qualified(file, operand, member),
-                    c"unknown_receiver_type",
+                    if local {
+                        UNKNOWN_LOCAL_TYPE
+                    } else {
+                        c"unknown_receiver_type"
+                    },
                 );
             }
             None

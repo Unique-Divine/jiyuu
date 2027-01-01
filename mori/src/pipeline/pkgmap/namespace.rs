@@ -25,6 +25,10 @@ fn add(
     if rel.is_null() {
         return false;
     }
+    // Go imports a folder by its path. Its package names are in `go_names`.
+    if unsafe { c_bytes(rel) }.is_some_and(|rel| rel.ends_with(b".go")) {
+        return true;
+    }
     let Some(qn) = Text::new(unsafe {
         cbm_pipeline_fqn_compute(project, rel, c"__file__".as_ptr())
     }) else {
