@@ -4049,6 +4049,7 @@ typedef struct {
     bool graphql;
     bool sql;
     bool swift;
+    bool kotlin;
 } CBMRawParseRequest;
 
 void cbm_parse_raw_file(const CBMRawParseRequest *request, CBMRawParse *out);
@@ -4099,6 +4100,7 @@ static CBMRawParseRequest cbm_raw_parse_request(CBMArena *arena, const TSLanguag
         .graphql = language == CBM_LANG_GRAPHQL,
         .sql = language == CBM_LANG_SQL,
         .swift = language == CBM_LANG_SWIFT,
+        .kotlin = language == CBM_LANG_KOTLIN,
     };
 }
 

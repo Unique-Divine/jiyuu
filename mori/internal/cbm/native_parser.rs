@@ -1,6 +1,7 @@
 //! Parser entry points from the vendored Tree-sitter runtime.
 
 use crate::ffi_output;
+use crate::native_tree::{BorrowedNode, RawNode};
 use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
@@ -47,6 +48,7 @@ pub(crate) struct RawFileRequest {
     graphql: bool,
     sql: bool,
     swift: bool,
+    kotlin: bool,
 }
 
 #[repr(C)]
@@ -125,6 +127,7 @@ unsafe extern "C" {
         len: u32,
     ) -> *mut RawTree;
     pub(crate) fn ts_tree_delete(tree: *mut RawTree);
+    fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
     fn ts_parser_parse_with_options(
         parser: *mut RawParser,
         old_tree: *const RawTree,
@@ -439,6 +442,15 @@ pub(crate) unsafe extern "C" fn cbm_parse_raw_file(
                 options,
             );
         }
+        if request.kotlin {
+            tree = repair_kotlin_classes(
+                parser,
+                tree,
+                source,
+                request.len as u32,
+                options,
+            );
+        }
         let finished_ns = cbm_raw_parse_finish_ns();
         let error = if !tree.is_null() {
             ptr::null()
@@ -651,4 +663,175 @@ pub(crate) unsafe extern "C" fn cbm_parse_source(
         }
     }
     tree
+}
+
+/// The words of an expression and its lambdas in source order, without comments.
+/// A chain of infix calls has one level per call, so this keeps its own stack.
+fn kotlin_words(expression: BorrowedNode<'_>) -> Vec<BorrowedNode<'_>> {
+    let mut words = Vec::new();
+    let mut pending = vec![expression];
+    while let Some(node) = pending.pop() {
+        match node.kind().to_bytes() {
+            b"line_comment" | b"multiline_comment" => {}
+            b"lambda_literal" => words.push(node),
+            _ if node.child_count() == 0 => words.push(node),
+            _ => {
+                let first = pending.len();
+                pending.extend(node.children());
+                pending[first..].reverse();
+            }
+        }
+    }
+    words
+}
+
+/// Whether the last statement of a body ends on the line of the `}`, as in `{ fun speak() {} }`.
+fn ends_with_statement(body: BorrowedNode<'_>, source: &[u8]) -> bool {
+    body.text(source)
+        .and_then(|text| text.strip_prefix(b"{")?.strip_suffix(b"}"))
+        .is_some_and(|inside| {
+            let statements = inside.trim_ascii_end();
+            !statements.is_empty()
+                && !inside[statements.len()..].contains(&b'\n')
+        })
+}
+
+/// What to insert so that the grammar reads `internal abstract class Pet { }` as a class, in
+/// source order. It takes such a class for an infix call, mostly if another declaration
+/// follows. `()` after the name and `;` after the end rule that out. The `;` is an error after
+/// another one, and after a body that [`ends_with_statement`]. No real name is `class`,
+/// `interface` or `object`, since Kotlin reserves these words.
+fn kotlin_class_repairs(
+    root: BorrowedNode<'_>,
+    source: &[u8],
+) -> Vec<(usize, &'static str)> {
+    let mut repairs = Vec::new();
+    for expression in root
+        .children()
+        .filter(|child| child.kind() == c"infix_expression")
+    {
+        let words = kotlin_words(expression);
+        for (index, word) in words.iter().enumerate() {
+            let constructor = match word.text(source) {
+                // In `String::class` the word is a keyword of the tree, not a name.
+                Some(b"class" | b"interface")
+                    if word.kind() == c"simple_identifier" =>
+                {
+                    "()"
+                }
+                Some(b"object") => "",
+                _ => continue,
+            };
+            let Some(name) = words
+                .get(index + 1)
+                .filter(|name| name.kind() == c"simple_identifier")
+            else {
+                continue;
+            };
+            let body = words
+                .get(index + 2)
+                .filter(|body| body.kind() == c"lambda_literal");
+            if !constructor.is_empty() {
+                repairs.push((name.range().end, constructor));
+            }
+            let end = body.unwrap_or(name).range().end;
+            let open =
+                body.is_some_and(|body| ends_with_statement(*body, source));
+            if !open && !source[end..].trim_ascii_start().starts_with(b";") {
+                repairs.push((end, ";"));
+            }
+        }
+    }
+    repairs
+}
+
+/// Parse again with the repairs of [`kotlin_class_repairs`], then remove them from the tree,
+/// so every range still fits the source. The `()` stays as a constructor without text.
+///
+/// # Safety
+///
+/// The caller passes its owned tree (or null), an idle parser with the Kotlin
+/// grammar, and `len` readable bytes. The caller owns the returned tree.
+unsafe fn repair_kotlin_classes(
+    parser: *mut RawParser,
+    original: *mut RawTree,
+    source: *const c_char,
+    len: u32,
+    options: ParseOptions,
+) -> *mut RawTree {
+    if original.is_null() || len == 0 {
+        return original;
+    }
+    // SAFETY: The caller supplies the live tree and the bytes it was parsed from.
+    let (bytes, repairs) = unsafe {
+        let bytes =
+            std::slice::from_raw_parts(source.cast::<u8>(), len as usize);
+        let root = ts_tree_root_node(original);
+        let repairs =
+            kotlin_class_repairs(BorrowedNode::from_root(&root), bytes);
+        (bytes, repairs)
+    };
+    if repairs.is_empty() {
+        return original;
+    }
+    let mut repaired = Vec::with_capacity(bytes.len() + 2 * repairs.len());
+    let mut copied = 0;
+    for &(at, text) in &repairs {
+        repaired.extend_from_slice(&bytes[copied..at]);
+        repaired.extend_from_slice(text.as_bytes());
+        copied = at;
+    }
+    repaired.extend_from_slice(&bytes[copied..]);
+    // SAFETY: The parser is idle, and the buffer lives through the parse.
+    unsafe {
+        ts_parser_reset(parser);
+        let tree = cbm_parse_source(
+            parser,
+            repaired.as_ptr().cast(),
+            repaired.len() as u32,
+            options,
+        );
+        if tree.is_null() {
+            return original;
+        }
+        // The edits before this one are gone already, so each starts at its place in the source.
+        for (at, text) in repairs {
+            let start_point = source_end(&bytes[..at]);
+            let edit = InputEdit {
+                start_byte: at as u32,
+                old_end_byte: (at + text.len()) as u32,
+                new_end_byte: at as u32,
+                start_point,
+                old_end_point: Point {
+                    column: start_point.column + text.len() as u32,
+                    ..start_point
+                },
+                new_end_point: start_point,
+            };
+            ffi_output::written(&edit, 1);
+            ts_tree_edit(tree, &edit);
+        }
+        ts_tree_delete(original);
+        tree
+    }
+}
+
+/// Parse a Kotlin file for a resolver, with the same repair as the extraction.
+///
+/// # Safety
+///
+/// The parser has the Kotlin grammar, and `source` is readable for `len` bytes.
+/// The caller owns the returned tree.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_kotlin_source(
+    parser: *mut RawParser,
+    source: *const c_char,
+    len: u32,
+) -> *mut RawTree {
+    // SAFETY: The caller's contract covers both calls.
+    unsafe {
+        let options = ParseOptions::default();
+        let tree = cbm_parse_source(parser, source, len, options);
+        repair_kotlin_classes(parser, tree, source, len, options)
+    }
 }

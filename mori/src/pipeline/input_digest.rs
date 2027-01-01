@@ -2,9 +2,9 @@
 
 /// The size of a file and the time of its last change, in nanoseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Stamp {
-    size: i64,
-    mtime_ns: i64,
+pub(crate) struct Stamp {
+    pub(crate) size: i64,
+    pub(crate) mtime_ns: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -49,7 +49,7 @@ fn git_text(flags: [bool; 4], texts: [&[u8]; 4]) -> Vec<u8> {
 }
 
 #[cfg(feature = "native-engine-abi")]
-mod ffi {
+pub(crate) mod ffi {
     use super::{Fault, Stamp};
     use crate::delta_rows_ffi::bytes;
     use crate::ffi_output;
@@ -73,6 +73,7 @@ mod ffi {
     unsafe extern "C" {
         fn cbm_path_info_utf8(path: *const c_char, out: *mut PathInfo) -> c_int;
         fn cbm_pipeline_frozen_checkpoint(pipeline: *mut c_void) -> c_int;
+        fn cbm_log(level: c_int, message: *const c_char, ...);
     }
 
     /// The stamp of a file that is not a link. Other rows have stamps from the
@@ -113,37 +114,57 @@ mod ffi {
         }
     }
 
-    /// Returns 0, -1 if the file cannot be read, or -2 if it kept changing.
-    /// `frozen` is null or the build that can be cancelled.
+    /// The digest of a file, or nothing if it cannot be read or kept changing.
+    ///
+    /// # Safety
+    /// `frozen` is null or a live build that can be cancelled.
+    pub(crate) unsafe fn hash_input(
+        file: &CStr,
+        frozen: *mut c_void,
+    ) -> Option<(String, Stamp)> {
+        const WARN: c_int = 2;
+        // SAFETY: the caller keeps the build, and null is allowed.
+        let cancelled =
+            || unsafe { cbm_pipeline_frozen_checkpoint(frozen) != 0 };
+        match super::read_stable(|| stamp(file), || digest(file, cancelled)) {
+            Ok(found) => Some(found),
+            Err(Fault::Unreadable) => None,
+            Err(Fault::Raced) => {
+                // SAFETY: the texts are terminated, and null ends the list.
+                unsafe {
+                    cbm_log(
+                        WARN,
+                        c"semantic_manifest.raced".as_ptr(),
+                        c"path".as_ptr(),
+                        file.as_ptr(),
+                        std::ptr::null::<c_char>(),
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    /// Returns 0, or -1 without a digest. Only the comparison with C calls it.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn cbm_rust_hash_input(
         file: *const c_char,
         out: *mut c_char,
         mtime_ns: *mut i64,
         size: *mut i64,
-        frozen: *mut c_void,
     ) -> c_int {
-        if file.is_null() {
-            return -1;
+        // SAFETY: C lends the path and the three slots, and `out` has 65 bytes.
+        unsafe {
+            let Some((hex, stamp)) =
+                hash_input(CStr::from_ptr(file), std::ptr::null_mut())
+            else {
+                return -1;
+            };
+            put(out, &hex);
+            ffi_output::write(mtime_ns, stamp.mtime_ns);
+            ffi_output::write(size, stamp.size);
         }
-        // SAFETY: C lends the path for this call.
-        let file = unsafe { CStr::from_ptr(file) };
-        // SAFETY: C keeps the pipeline during this call, and null is allowed.
-        let cancelled =
-            || unsafe { cbm_pipeline_frozen_checkpoint(frozen) != 0 };
-        match super::read_stable(|| stamp(file), || digest(file, cancelled)) {
-            Ok((hex, stamp)) => {
-                // SAFETY: C lends the three slots, and `out` has 65 bytes.
-                unsafe {
-                    put(out, &hex);
-                    ffi_output::write(mtime_ns, stamp.mtime_ns);
-                    ffi_output::write(size, stamp.size);
-                }
-                0
-            }
-            Err(Fault::Unreadable) => -1,
-            Err(Fault::Raced) => -2,
-        }
+        0
     }
 
     /// Texts can be null.
