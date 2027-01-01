@@ -129,6 +129,9 @@ mod git_history;
 #[path = "graph_buffer/mod.rs"]
 mod graph_buffer;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/import_path.rs"]
+mod import_path;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/importance.rs"]
 mod importance;
 #[cfg(feature = "native-engine-abi")]
