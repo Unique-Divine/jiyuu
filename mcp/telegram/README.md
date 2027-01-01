@@ -325,6 +325,21 @@ The next successful write reports known gaps. A process crash can leave a
 call without an end record or drop queued records. A missing record cannot
 establish whether Telegram performed an operation.
 
+## Page Through Chats and History
+
+Call `list_chats(chat_type="user", limit=50, cursor="start")`. Save the
+`results` and `next_cursor` together. Pass that cursor unchanged with the
+same account and filters until it is null. The limit of 1 to 100 counts
+dialogs before filtering, so even an empty page can have a next cursor.
+Pinned dialogs can precede newer chats. The cursor tracks that prefix
+until a dated, unpinned dialog supplies a chronological offset.
+
+For each chat, call `get_history(chat_id=..., limit=100)`, then pass the
+smallest returned message ID as `before_id` for the next page. The boundary
+message is excluded. Stop at an empty page. Save progress only on success
+and honor Telegram's wait time before retrying. A chat can move toward the
+front during a scan, so refresh from the beginning on the next pass.
+
 ## Develop and Troubleshoot
 
 ```sh

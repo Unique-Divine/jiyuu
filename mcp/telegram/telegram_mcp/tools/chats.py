@@ -482,6 +482,52 @@ def _extract_created_topic_id(result) -> Optional[int]:
     return None
 
 
+async def _dialog_page(cl, limit: int, archived: bool | None, cursor: str):
+    """Page before filtering. Look ahead one row to distinguish an exact last page."""
+    if not 1 <= limit <= 100:
+        raise ValueError("Paged limit must be between 1 and 100")
+    anchor, _, prefix = cursor.partition("@")
+    skip = int(prefix or 0)
+    if not 0 <= skip <= 100:
+        raise ValueError("Invalid dialog prefix")
+    offsets = {}
+    if anchor != "start":
+        timestamp, message, peer = map(int, anchor.split(":"))
+        if timestamp <= 0 or message <= 0 or not peer:
+            raise ValueError("Invalid dialog cursor")
+        offsets = dict(
+            offset_date=datetime.fromtimestamp(timestamp, timezone.utc),
+            offset_id=message,
+            offset_peer=peer,
+            ignore_pinned=True,
+        )
+    dialogs = await cl.get_dialogs(limit=skip + limit + 1, archived=archived, **offsets)
+    page = dialogs[skip : skip + limit]
+    if len(dialogs) <= skip + limit:
+        return page, None
+
+    # Pinned chats need not be in date order. Until we have a dated, unpinned
+    # anchor, resume within this short prefix instead of jumping past newer chats.
+    for index in reversed(range(len(page))):
+        dialog = page[index]
+        message = getattr(dialog, "message", None)
+        if (
+            message is None
+            or getattr(dialog, "pinned", False)
+            or not getattr(message, "date", None)
+        ):
+            continue
+        anchor = f"{int(message.date.timestamp())}:{message.id}:{get_marked_id(dialog.entity)}"
+        skip = len(page) - index - 1
+        break
+    else:
+        skip += len(page)
+    following = f"{anchor}@{skip}" if skip else anchor
+    if following == cursor or skip > 100:
+        raise ValueError("Cannot advance dialog cursor")
+    return page, following
+
+
 @mcp.tool(annotations=ToolAnnotations(title="List Chats", openWorldHint=True, readOnlyHint=True))
 async def list_chats(
     chat_type: str | None = None,
@@ -491,11 +537,15 @@ async def list_chats(
     archived: bool | None = None,
     with_about: bool = False,
     account: Account = None,
+    cursor: str | None = None,
 ) -> str:
     """
     List available chats with metadata.
 
     Args:
+        cursor: Pass "start" for a page of 1 to 100 dialogs, then pass next_cursor
+            unchanged with the same filters. Stop only at null, even if results is empty.
+            Omit cursor for the original single-list response.
         chat_type: Filter by chat type ('user', 'group', 'channel', or None for all)
         limit: Maximum number of chats to retrieve from Telegram API (applied before filtering, so fewer results may be returned when filters are active).
         unread_only: If True, only return chats with unread messages.
@@ -519,7 +569,10 @@ async def list_chats(
     try:
         cl = get_client(account)
         await ensure_connected(cl)
-        dialogs = await cl.get_dialogs(limit=limit, archived=archived)
+        if cursor is None:
+            dialogs = await cl.get_dialogs(limit=limit, archived=archived)
+        else:
+            dialogs, next_cursor = await _dialog_page(cl, limit, archived, cursor)
 
         records = []
         for dialog in dialogs:
@@ -616,6 +669,8 @@ async def list_chats(
 
             records.append(record)
 
+        if cursor is not None:
+            return format_tool_result(records, {"next_cursor": next_cursor})
         if not records:
             return "No chats found matching the criteria."
 
