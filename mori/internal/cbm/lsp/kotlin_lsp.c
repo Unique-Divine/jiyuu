@@ -87,7 +87,6 @@ static void kt_resolve_calls_in_node(KotlinLSPContext *ctx, TSNode node) {
                            cbm_lsp_max_walk_depth(), ctx->resolved_calls, &node);
 }
 
-static const CBMType *kt_eval_call_expression_type(KotlinLSPContext *ctx, TSNode node);
 static const CBMType *kt_eval_navigation_expression_type(KotlinLSPContext *ctx, TSNode node);
 static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ctx, TSNode node,
                                                             TSNode site);
@@ -896,16 +895,19 @@ const CBMType *cbm_kotlin_eval_expression_type(KotlinLSPContext *ctx, const TSNo
 
 void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
                                       const char *qualified_name, const char *receiver,
-                                      const CBMType *signature, int min_args, int max_args);
+                                      const CBMType *signature, int min_args, int max_args,
+                                      const char **decorators);
 
 void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
                                       const char *qualified_name, const char *receiver,
-                                      const CBMType *signature, int min_args, int max_args) {
+                                      const CBMType *signature, int min_args, int max_args,
+                                      const char **decorators) {
     CBMRegisteredFunc function = {
         .short_name = short_name,
         .qualified_name = qualified_name,
         .receiver_type = receiver,
         .signature = signature,
+        .decorator_qns = decorators,
         .min_args = min_args,
         .max_args = max_args,
         .flags = min_args < 0 ? 0 : CBM_FUNC_FLAG_KOTLIN_ARGS,
@@ -993,6 +995,27 @@ const void *cbm_kotlin_swap_known_blocks(KotlinLSPContext *ctx, const void *bloc
     return previous;
 }
 
+const void *cbm_kotlin_typed_call(const KotlinLSPContext *ctx);
+const void *cbm_kotlin_swap_typed_call(KotlinLSPContext *ctx, const void *call);
+
+const void *cbm_kotlin_typed_call(const KotlinLSPContext *ctx) {
+    return ctx->typed_call;
+}
+
+const void *cbm_kotlin_swap_typed_call(KotlinLSPContext *ctx, const void *call) {
+    const void *previous = ctx->typed_call;
+    ctx->typed_call = call;
+    return previous;
+}
+
+bool cbm_kotlin_swap_in_callee(KotlinLSPContext *ctx, bool in_callee);
+
+bool cbm_kotlin_swap_in_callee(KotlinLSPContext *ctx, bool in_callee) {
+    bool previous = ctx->in_callee;
+    ctx->in_callee = in_callee;
+    return previous;
+}
+
 typedef struct {
     const CBMType *returns;
     bool callable;
@@ -1059,10 +1082,6 @@ const CBMType *cbm_kotlin_eval_navigation_call(KotlinLSPContext *ctx, const TSNo
     return kt_eval_navigation_expression_type_at(ctx, *callee, *call);
 }
 
-static const CBMType *kt_eval_call_expression_type(KotlinLSPContext *ctx, TSNode node) {
-    return cbm_kotlin_eval_call_expression(ctx, &node);
-}
-
 extern void cbm_kotlin_select_navigation_member(const TSNode *nav, TSNode *out);
 
 /* Keep the trailing named child and unwrap a navigation suffix when present. */
@@ -1084,6 +1103,7 @@ typedef struct {
     const char *super_qn;
     const CBMType *const *it_type;
     const CBMScope *scope;
+    bool in_callee;
 } KotlinNavigationView;
 
 extern const CBMType *cbm_kotlin_evaluate_navigation(KotlinLSPContext *ctx,
@@ -1130,6 +1150,7 @@ static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ct
         ctx->enclosing_super_qn,
         &ctx->it_type,
         ctx->current_scope,
+        ctx->in_callee,
     };
     return cbm_kotlin_evaluate_navigation(ctx, &view, &node, &site);
 }
@@ -1182,15 +1203,9 @@ void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *stat
     kt_process_statement(ctx, *statement);
 }
 
-void cbm_kotlin_resolve_outer_call(KotlinLSPContext *ctx, const TSNode *call);
 void cbm_kotlin_resolve_call_child(KotlinLSPContext *ctx, const TSNode *child);
 char *cbm_kotlin_navigation_member_text(KotlinLSPContext *ctx, const TSNode *navigation);
 const char *const *cbm_kotlin_registered_func_decorators(const CBMRegisteredFunc *fn);
-
-void cbm_kotlin_resolve_outer_call(KotlinLSPContext *ctx, const TSNode *call) {
-    cbm_ffi_ts_node_written(call);
-    (void)kt_eval_call_expression_type(ctx, *call);
-}
 
 void cbm_kotlin_resolve_call_child(KotlinLSPContext *ctx, const TSNode *child) {
     cbm_ffi_ts_node_written(child);
