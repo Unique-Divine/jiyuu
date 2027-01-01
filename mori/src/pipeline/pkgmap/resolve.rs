@@ -590,6 +590,11 @@ fn generic<'a>(
     lang: Language,
     php: bool,
 ) -> Option<&'a Node> {
+    if is_script(source)
+        && let Some(target) = super::package_file::below_base(res, source, path)
+    {
+        return Some(target);
+    }
     // An alias can have the name of a package, and comes before it.
     if is_script(source)
         && outside(source, path)

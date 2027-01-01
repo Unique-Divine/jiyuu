@@ -108,6 +108,7 @@ pub(crate) mod ffi {
         pub(crate) entries: *const NativeAlias,
         pub(crate) count: c_int,
         base_url: *const c_char,
+        base_is_root: bool,
     }
 
     /// `cbm_path_alias_scope_t`.
@@ -303,6 +304,7 @@ pub(crate) mod ffi {
             return None;
         }
         let folder = &config.folder[..];
+        let base_is_root = base == Some(b".") && folder.is_empty();
         let base = match base {
             None | Some(b"") => None,
             Some(b".") => (!folder.is_empty()).then(|| folder.to_vec()),
@@ -337,6 +339,7 @@ pub(crate) mod ffi {
             count: entries.len() as c_int,
             entries: give(entries),
             base_url: base.map_or(null(), |base| give_text(&base)),
+            base_is_root,
         })
     }
 
@@ -458,6 +461,19 @@ pub(crate) mod ffi {
     ) -> *const c_char {
         // SAFETY: the map is null or alive.
         unsafe { map.as_ref() }.map_or(null(), |map| map.base_url)
+    }
+
+    /// The folder of `baseUrl`, which is empty for the project folder. Null
+    /// without a `baseUrl`.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_path_alias_base_folder(
+        map: *const Map,
+    ) -> *const c_char {
+        // SAFETY: the map is null or alive.
+        match unsafe { map.as_ref() } {
+            Some(map) if map.base_is_root => c"".as_ptr(),
+            map => map.map_or(null(), |map| map.base_url),
+        }
     }
 
     /// `None` also if the path has no room, with its extension and its end, in
