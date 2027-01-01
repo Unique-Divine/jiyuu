@@ -702,7 +702,12 @@ fn kotlin_class_repairs(
         kotlin_words(expression, &mut words);
         for (index, word) in words.iter().enumerate() {
             let constructor = match word.text(source) {
-                Some(b"class" | b"interface") => "()",
+                // In `String::class` the word is a keyword of the tree, not a name.
+                Some(b"class" | b"interface")
+                    if word.kind() == c"simple_identifier" =>
+                {
+                    "()"
+                }
                 Some(b"object") => "",
                 _ => continue,
             };
