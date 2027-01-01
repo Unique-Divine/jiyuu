@@ -5,7 +5,7 @@
 //! be written down, though, so a file whose text holds none of the names keeps
 //! its edges.
 
-use crate::source_text::source_text;
+use crate::source_text::{is_pdf, source_text};
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int};
 use std::slice;
@@ -333,7 +333,7 @@ unsafe extern "C" fn mori_closure_find_names(
                     };
                     let text = source_text(&text);
                     // The words of a binary document cannot be read here.
-                    let hit = text.starts_with(b"%PDF")
+                    let hit = is_pdf(&text)
                         || text.iter().take(8192).any(|&b| b == 0)
                         || wanted.pairs_with(rel_path)
                         || wanted.in_text(&text, rel_path, *markdown);
