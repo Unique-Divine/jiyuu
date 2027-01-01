@@ -1847,6 +1847,9 @@ mod infra_routes;
 #[path = "pipeline/input_digest.rs"]
 mod input_digest;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/name_users.rs"]
+mod name_users;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
