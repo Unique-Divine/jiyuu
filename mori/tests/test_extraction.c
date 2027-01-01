@@ -15732,7 +15732,7 @@ TEST(extract_spill_keeps_a_given_import_name) {
         cbm_free_result(back);
     }
     cbm_result_spill_close(sp);
-    th_rmtree(dir);
+    cbm_rmdir(dir);
     PASS();
 }
 

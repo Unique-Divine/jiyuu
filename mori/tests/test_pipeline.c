@@ -7637,11 +7637,16 @@ TEST(pipeline_go_import_has_the_name_of_its_package) {
         const char *package;
         const char *import;
         const char *beside; /* a file whose package line must not count */
+        const char *other;  /* the folder of the other package */
     } cases[] = {
-        {"example.com/shop/v2", "open.go", "shop", "example.com/shop/v2", NULL},
-        {"gopkg.in/shop.v2", "open.go", "shop", "gopkg.in/shop.v2", NULL},
-        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box", "package box_test\n"},
-        {"example.com/m", "api/v1/open.go", "v1", "example.com/m/api/v1", NULL},
+        {"example.com/shop/v2", "open.go", "shop", "example.com/shop/v2", NULL, "other"},
+        {"gopkg.in/shop.v2", "open.go", "shop", "gopkg.in/shop.v2", NULL, "other"},
+        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box", "package box_test\n",
+         "other"},
+        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box", "package main\n",
+         "other"},
+        {"example.com/m", "api/v1/open.go", "v1", "example.com/m/api/v1", NULL, "other"},
+        {"example.com/m", "a/box/open.go", "red", "example.com/m/a/box", NULL, "b/box"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char tmp[256];
@@ -7653,9 +7658,12 @@ TEST(pipeline_go_import_has_the_name_of_its_package) {
         snprintf(text, sizeof(text), "package %s\n\nfunc Open() int { return 1 }\n",
                  cases[i].package);
         write_temp_file(tmp, cases[i].file, text);
-        write_temp_file(tmp, "other/open.go", "package other\n\nfunc Open() int { return 2 }\n");
+        char other_file[64];
+        snprintf(other_file, sizeof(other_file), "%s/open.go", cases[i].other);
+        write_temp_file(tmp, other_file, "package other\n\nfunc Open() int { return 2 }\n");
         if (cases[i].beside) {
-            write_temp_file(tmp, "go-box/a_test.go", cases[i].beside);
+            bool is_test = strstr(cases[i].beside, "_test") != NULL;
+            write_temp_file(tmp, is_test ? "go-box/a_test.go" : "go-box/a.go", cases[i].beside);
         }
         char caller[256];
         snprintf(caller, sizeof(caller),
@@ -7663,10 +7671,10 @@ TEST(pipeline_go_import_has_the_name_of_its_package) {
                  cases[i].import, cases[i].package);
         write_temp_file(tmp, "use/run.go", caller);
         rank_probe_t r;
-        rank_probe(tmp, "use/run.go", caller, "Run", "Open", cases[i].file, "other/open.go", &r);
+        rank_probe(tmp, "use/run.go", caller, "Run", "Open", cases[i].file, other_file, &r);
         int want = -1;
         int other = -1;
-        rank_probe_parallel(tmp, "Run", "Open", cases[i].file, "other/open.go", &want, &other);
+        rank_probe_parallel(tmp, "Run", "Open", cases[i].file, other_file, &want, &other);
         th_rmtree(tmp);
         if (r.want[0] != 1 || r.want[1] != 1 || r.want[2] != 1 || want != 1) {
             printf("  %s: full %d, updates %d %d, parallel %d\n", cases[i].import, r.want[0],
