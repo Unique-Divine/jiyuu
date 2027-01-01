@@ -1793,9 +1793,6 @@ mod delta_rows_ffi;
 #[path = "pipeline/edge_writers.rs"]
 mod edge_writers;
 #[cfg(any(feature = "native-engine-abi", test))]
-#[path = "pipeline/go_value_files.rs"]
-mod go_value_files;
-#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/existing_generation.rs"]
 mod existing_generation;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -1825,6 +1822,9 @@ mod generation_dump;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/githistory_driver.rs"]
 mod githistory_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/go_value_files.rs"]
+mod go_value_files;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/incremental_absence.rs"]
 mod incremental_absence;
