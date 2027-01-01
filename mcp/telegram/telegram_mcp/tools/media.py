@@ -170,12 +170,12 @@ async def download_media(
             raise ValidationError("Telegram returned media bytes instead of a file path.")
         final_path = Path(downloaded).resolve(strict=True)
         roots, roots_error = await _ensure_allowed_roots(ctx, "download_media")
-        if roots_error:
-            return failed(roots_error, "validation_error")
-        if not _path_is_within_any_root(final_path, roots):
-            return failed(
-                "Download failed: resulting path is outside allowed roots.",
-                "operation_unavailable",
+        if roots_error or not _path_is_within_any_root(final_path, roots):
+            # Not marked as a failure, because the file is there.
+            call_history.record_failure("error", "operation_unavailable")
+            return (
+                "The media was downloaded, but the allowed roots changed meanwhile and no longer "
+                "include it, so its path is not shown. Don't download it again."
             )
 
         return f"Media downloaded to {final_path}."
@@ -399,7 +399,7 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
             )
         document = _gif_documents.get(cl, gif_id)
         if document is None:
-            return _GIF_SEARCH_AGAIN
+            return failed(_GIF_SEARCH_AGAIN, "not_found")
         entity = await resolve_entity(chat_id, cl)
         await cl.send_file(entity, document)
         return f"GIF sent to chat {chat_id}."
@@ -409,7 +409,7 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
         errors.FileReferenceEmptyError,
     ):
         _gif_documents.forget(cl, gif_id)
-        return _GIF_SEARCH_AGAIN
+        return failed(_GIF_SEARCH_AGAIN, "not_found")
     except Exception as e:
         return log_and_format_error("send_gif", e, chat_id=chat_id, gif_id=gif_id)
 

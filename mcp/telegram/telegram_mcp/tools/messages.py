@@ -632,18 +632,18 @@ async def press_inline_button(
             target_button = buttons[button_index]
 
         if not target_button:
-            available = ", ".join(
-                f"[{idx}] {sanitize_user_content(getattr(btn, 'text', '') or '<no text>', max_length=64)}"
-                for idx, btn in enumerate(buttons)
+            return failed(
+                "Button not found. list_inline_buttons shows the available ones.",
+                "validation_error",
             )
-            return failed(f"Button not found. Available buttons: {available}", "validation_error")
 
         btn_data = getattr(target_button, "data", None)
         if not btn_data:
             url = getattr(target_button, "url", None)
             if url:
                 return failed(
-                    f"Selected button opens a URL instead of sending a callback: {url}",
+                    "This button opens a URL, so it can't be pressed. "
+                    "list_inline_buttons shows the URL.",
                     "operation_unavailable",
                 )
             return failed(

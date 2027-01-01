@@ -680,7 +680,7 @@ async def test_an_owner_that_ends_by_mistake_says_so_at_once(telegram, monkeypat
         monkeypatch.setattr(client.owner, "_pause", broken)
         await telegram.stop()
         await until(client.owner._task.done)
-        with pytest.raises(TelegramOffline, match="RuntimeError: bug.* restart$"):
+        with pytest.raises(TelegramOffline, match="RuntimeError\).* restart$"):
             await asyncio.wait_for(client(READ()), 0.2)
 
 

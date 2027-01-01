@@ -574,6 +574,7 @@ async def show(state: State) -> int:
     if running is None:
         starts = "" if container_command() else " It starts when an MCP client connects."
         print(f"The Telegram MCP daemon is not running.{starts}")
+        print(f"Log: {_log_hint(state, find_unit(state)).removeprefix('See ')}")
         _show_history(state)
         if state.start_error.exists():
             print(f"Its last start failed: {state.start_error.read_text()}")

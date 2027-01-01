@@ -385,7 +385,8 @@ A failed call explains itself:
 ```
 
 Its result is marked `isError: true`. Work that finished only in part, such as
-inviting some of the people, is not, so an agent doesn't repeat all of it.
+inviting some of the people, is not, so an agent doesn't repeat all of it. Nor is
+a change that Telegram may have made although its answer got lost.
 
 To look back, run command `telegram-mcp logs`, or
 `uvx uniquedivine-telegram-mcp@latest logs`. It prints one JSON object per line,
@@ -408,8 +409,10 @@ telegram-mcp logs --tool get_chat --since 7d |
 - `--self` works in Claude Code and Codex, which give each chat an ID that its
   shell can read. `--agent` takes that ID: a Claude Code session ID or a Codex
   thread ID.
-- `agentId` in the output is that ID. Other MCP clients get a random one each
-  time they start, so use `--since` or `--agent` there.
+- After `/clear`, Claude Code's shell has a new ID but its Telegram client keeps
+  the old one, so `--self` finds nothing. Tool `mcp_info` returns the client's ID
+  as `callHistory.agentId`, for use with `--agent`.
+- Other MCP clients get a random ID each time they start. `mcp_info` shows it.
 - A call that failed also has `code`, the library's `errorClass`, the places in
   the code (`where`), and its requests to Telegram (`telegram`).
 - Lines with `"event": "connection"` show when an account lost or regained its
@@ -424,8 +427,8 @@ The daemon's own log is separate. It has warnings and start problems. Command
 The files are in `$BOKU_HOME/telegram-mcp/logs`, or `~/.boku/telegram-mcp/logs`
 if `BOKU_HOME` is unset. They are named by UTC day, such as
 `mcp-2027-01-31.jsonl`. The daemon keeps up to 30 days and 100 MiB. Messages,
-search text, tool inputs and error text are never recorded, here or in the
-daemon's log.
+search text, tool inputs and error text are never recorded. The daemon's log
+leaves them out too, apart from the text of network errors.
 
 Versions before 3.1.1 also wrote `mcp_errors.log` in that directory, which did
 hold tool inputs. The daemon deletes it 30 days after its last entry. You can

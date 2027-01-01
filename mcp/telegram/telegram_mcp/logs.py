@@ -21,7 +21,7 @@ from .call_history import default_root, read_rows
 Row = dict[str, Any]
 DEFAULT_COUNT = 20
 AGENT_VARIABLES = ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
-"""Each names the chat that a shell belongs to. An agent started by another has both."""
+"""Each names the chat that a shell belongs to."""
 CALL_FIELDS = (
     "requestId",
     "tool",
@@ -144,19 +144,27 @@ def _telegram_requests(root: Path, calls: deque[Row]) -> dict[str, list[Row]]:
 def show(argv: list[str]) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    agents = {args.agent} if args.agent else None
+    own = None
     if args.own:
-        agents = {os.environ[name] for name in AGENT_VARIABLES if os.environ.get(name)}
-        if not agents:
+        chats = {name: os.environ[name] for name in AGENT_VARIABLES if os.environ.get(name)}
+        if not chats:
             parser.error(
                 "--self works only in a Claude Code or Codex chat. Use --since 15m, or --agent ID."
             )
+        if len(chats) > 1:
+            # One agent started the other, and nothing says which of them is asking.
+            parser.error(
+                "--self can't tell which chat is asking, because this shell belongs to two. "
+                'Use --agent "$CODEX_THREAD_ID" or --agent "$CLAUDE_CODE_SESSION_ID".'
+            )
+        (own,) = chats.values()
     root = default_root()
 
     def matches(call: Row) -> bool:
         agent_id = call.get("agentId", "")
         return (
-            (agents is None or any(agent_id.startswith(agent) for agent in agents))
+            (own is None or agent_id == own)
+            and (args.agent is None or agent_id.startswith(args.agent))
             and (args.tool is None or call["tool"] == args.tool)
             and (args.id is None or call["requestId"].startswith(args.id))
         )
@@ -188,6 +196,11 @@ def show(argv: list[str]) -> int:
                 entry["telegram"] = requests[request_id]
         print(json.dumps(entry, separators=(",", ":")))
     if not calls:
-        hint = " To see every agent's calls, use --since 15m." if args.own else ""
+        hint = (
+            " After /clear, Claude Code has a new ID but its Telegram client keeps the old one: "
+            "see agentId in mcp_info, and use --agent. To see every agent's calls, use --since 15m."
+            if args.own
+            else ""
+        )
         print(f"No matching calls in {root}.{hint}", file=sys.stderr)
     return 1 if args.id and not calls else 0

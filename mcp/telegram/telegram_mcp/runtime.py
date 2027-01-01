@@ -732,6 +732,12 @@ async def _warm_dialogs_for_lookup(client) -> Optional[RequestLimited]:
     return None
 
 
+def _raise_if_unavailable(error: ValueError) -> None:
+    """A lookup that Telegram could not answer does not mean that the ID is wrong."""
+    if str(error).startswith(RETRIES_EXHAUSTED_PREFIX):
+        raise error
+
+
 async def resolve_entity(identifier: Union[int, str], client) -> Any:
     """Resolve entity with automatic cache warming and marked-ID fallback.
 
@@ -748,17 +754,20 @@ async def resolve_entity(identifier: Union[int, str], client) -> Any:
     try:
         return await client.get_entity(identifier)
     except ValueError as error:
+        _raise_if_unavailable(error)
         last_error = error
         limited = await _warm_dialogs_for_lookup(client)
         try:
             return await client.get_entity(identifier)
         except ValueError as error:
+            _raise_if_unavailable(error)
             last_error = error
 
     for candidate in _marked_id_candidates(identifier):
         try:
             return await client.get_entity(candidate)
         except ValueError as error:
+            _raise_if_unavailable(error)
             last_error = error
 
     if limited is not None:
@@ -782,17 +791,20 @@ async def resolve_input_entity(identifier: Union[int, str], client) -> Any:
     try:
         return await client.get_input_entity(identifier)
     except ValueError as error:
+        _raise_if_unavailable(error)
         last_error = error
         limited = await _warm_dialogs_for_lookup(client)
         try:
             return await client.get_input_entity(identifier)
         except ValueError as error:
+            _raise_if_unavailable(error)
             last_error = error
 
     for candidate in _marked_id_candidates(identifier):
         try:
             return await client.get_input_entity(candidate)
         except ValueError as error:
+            _raise_if_unavailable(error)
             last_error = error
 
     if limited is not None:
@@ -1008,7 +1020,8 @@ async def _get_effective_allowed_roots_with_status(
                 return fallback_roots, ROOTS_STATUS_UNSUPPORTED_FALLBACK
             return [], ROOTS_STATUS_NOT_CONFIGURED
         logger.error(
-            "MCP roots request failed; disabling file-path tools for safety.", exc_info=True
+            "MCP roots request failed; disabling file-path tools for safety "
+            f"({type(error).__name__})."
         )
         return [], ROOTS_STATUS_ERROR
 

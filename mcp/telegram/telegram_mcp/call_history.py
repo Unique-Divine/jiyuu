@@ -125,6 +125,7 @@ DENIED = frozenset(
         "validation_error",
     }
 )
+UNCONFIRMED = frozenset({"outcome_unknown", "telegram_unavailable", "timeout"})
 _NAME = re.compile(r"(mcp|worker|broker|rpc)-(\d{4}-\d{2}-\d{2})(?:\.(\d{5}))?\.jsonl")
 _AGENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
 AGENT_HEADER = "x-telegram-agent"
@@ -345,10 +346,16 @@ class History:
         error_class: str | None = None,
     ) -> None:
         """Record that an account's connection changed."""
-        row = self._row(
+        self._record(
             "connection.state", "mcp", account=account, outcome=state, errorClass=error_class
         )
-        self._enqueue(row)
+
+    def _record(self, event: str, surface: str, **fields: Any) -> None:
+        """Queue a row. A problem here must not change what the caller does."""
+        try:
+            self._enqueue(self._row(event, surface, **fields))
+        except Exception:
+            self._dropped += 1
 
     def _row(self, event: str, surface: str, **fields: Any) -> dict[str, Any]:
         return {
@@ -537,10 +544,11 @@ class Call:
         self._failure: tuple[str, str | None, int | None] | None = None
         self._error: BaseException | None = None
         self._answer: str | None = None
+        self._uncaught = False
         self._finished = False
 
     def _event(self, event: str, **extra: Any) -> None:
-        self.history._enqueue(self.history._row(event, self.surface, **self._fields, **extra))
+        self.history._record(event, self.surface, **self._fields, **extra)
 
     def dispatch(self) -> None:
         self._event("call.dispatch", outcome="dispatched")
@@ -565,7 +573,7 @@ class Call:
             outcome=outcome if outcome in OUTCOMES else "error",
             protocolOutcome=protocol_outcome if protocol_outcome in OUTCOMES else None,
             code=(code if code in CODES else "other") if code is not None else None,
-            errorClass=type(self._error).__name__ if self._error is not None else None,
+            errorClass=type(self._error).__name__[:80] if self._error is not None else None,
             where=_where(self._error) if self._error is not None else None,
             waitSeconds=wait_s if type(wait_s) is int and 0 <= wait_s < 2**32 else None,
             durationMs=round((monotonic() - self._start) * 1000),
@@ -602,6 +610,11 @@ def tool_call(call: Call) -> Generator[None, None, None]:
         _active_call.reset(token)
 
 
+def current_agent_id() -> str | None:
+    call = _active_call.get()
+    return None if call is None else call._fields["agentId"]
+
+
 def record_account(account: int | None) -> None:
     call = _active_call.get()
     normalized = _positive_id(account)
@@ -634,7 +647,8 @@ def failed(
 
     The result is marked ``isError`` only if the tool returns this exact text. A
     tool that puts it in a larger report did part of its work, so an agent should
-    not take that as a reason to repeat the whole call.
+    not take that as a reason to repeat the whole call. For the same reason, a
+    change that Telegram may have made is not marked.
     """
     call = _active_call.get()
     if call is not None:
@@ -704,7 +718,7 @@ def install_mcp_hook(server: FastMCP) -> None:
     """Wrap tools/call at the server so all its transports record the call once."""
     import asyncio
 
-    from mcp.types import CallToolRequest, CallToolResult, ServerResult
+    from mcp.types import CallToolRequest, CallToolResult, ServerResult, TextContent
 
     original_handler = server._mcp_server.request_handlers[CallToolRequest]
 
@@ -713,6 +727,8 @@ def install_mcp_hook(server: FastMCP) -> None:
             return await result
         except Exception as error:  # The MCP library turns it into text.
             record_error(error)
+            if (call := _active_call.get()) is not None:
+                call._uncaught = True
             raise
 
     def instrument_tool(tool: Any) -> None:
@@ -758,12 +774,25 @@ def install_mcp_hook(server: FastMCP) -> None:
         protocol = "ok"
         if isinstance(response.root, CallToolResult):
             content = response.root.content
-            if (
+            if call._uncaught:
+                # The MCP library puts the exception's own text here.
+                with tool_call(call):
+                    text = error_json(
+                        "tool_error",
+                        "Telegram MCP could not finish this call.",
+                        detail=type(call._error).__name__,
+                    )
+                response.root.content = [TextContent(type="text", text=text)]
+                response.root.structuredContent = None
+            elif (
                 call._answer is not None
                 and len(content) == 1
                 and getattr(content[0], "text", None) == call._answer
             ):
-                response.root.isError = True
+                code = call._failure[1] if call._failure is not None else None
+                read_only = tool is not None and tool.annotations and tool.annotations.readOnlyHint
+                # Telegram may have made this change, so it is not a plain failure.
+                response.root.isError = code not in UNCONFIRMED or bool(read_only)
             if response.root.isError:
                 protocol = "error"
         if tool is None:

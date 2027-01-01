@@ -9,11 +9,11 @@ import os
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolRequest, CallToolRequestParams, Implementation
+from mcp.types import CallToolRequest, CallToolRequestParams, Implementation, ToolAnnotations
 import pytest
 from telethon import errors
 
-from telegram_mcp import call_history, logs, runtime
+from telegram_mcp import call_history, connection, logs, runtime
 from telegram_mcp.call_history import History, failed, tool_call
 
 CLAUDE = "aaaaaaaa-1111-4111-8111-111111111111"
@@ -79,6 +79,18 @@ def test_filters_choose_calls_and_keep_outages(history, show, monkeypatch):
     assert row["errorClass"] == "ChatIdInvalidError"
     assert row["where"][0].endswith("raised")
     assert "method" not in row and "seq" not in row
+
+
+def test_self_is_one_exact_chat(history, show, monkeypatch, capsys):
+    add(history, "get_me", CLAUDE)
+    add(history, "get_me", CODEX)
+    monkeypatch.setenv("CODEX_THREAD_ID", CODEX[:8])
+    assert show("--self") == []
+    monkeypatch.setenv("CODEX_THREAD_ID", CODEX)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", CLAUDE)
+    with pytest.raises(SystemExit):
+        logs.show(["--self"])
+    assert "belongs to two" in capsys.readouterr().err
 
 
 def test_since_prints_everything_in_that_time(history, show, monkeypatch):
@@ -168,7 +180,9 @@ def test_each_error_has_a_reason_and_an_id(history, show, error, code):
 async def results(history, *tools):
     server = FastMCP("fixture")
     for tool in tools:
-        server.tool()(tool)
+        server.tool(annotations=ToolAnnotations(readOnlyHint=tool.__name__.startswith("get")))(
+            tool
+        )
     call_history.install_mcp_hook(server)
     handler = server._mcp_server.request_handlers[CallToolRequest]
     return [
@@ -197,6 +211,77 @@ async def test_only_a_complete_failure_is_an_mcp_error(history, show):
     found = await results(history, refused, partial, fine)
     assert [result.isError for result in found] == [True, False, False]
     assert [row["outcome"] for row in show()] == ["denied", "error", "completed"]
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_may_have_happened_is_not_an_mcp_error(history, show):
+    lost = connection.OutcomeUnknown("It may have gone through. Check first.")
+    slow = asyncio.TimeoutError()
+
+    async def send_message() -> str:
+        return runtime.log_and_format_error("send_message", lost)
+
+    async def send_file() -> str:
+        return runtime.log_and_format_error("send_file", slow)
+
+    async def get_chat() -> str:
+        return runtime.log_and_format_error("get_chat", slow)
+
+    found = await results(history, send_message, send_file, get_chat)
+    assert [result.isError for result in found] == [False, False, True]
+    assert json.loads(found[0].content[0].text)["error"]["sent"] == "unknown"
+    assert [row["code"] for row in show()] == ["outcome_unknown", "timeout", "timeout"]
+
+
+@pytest.mark.asyncio
+async def test_an_uncaught_error_does_not_reach_the_answer(history, show):
+    async def broken() -> str:
+        raise RuntimeError(MARKER)
+
+    (result,) = await results(history, broken)
+    (row,) = show()
+    assert result.isError and MARKER not in result.model_dump_json()
+    assert json.loads(result.content[0].text)["error"]["requestId"] == row["requestId"]
+    assert row["errorClass"] == "RuntimeError"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identifier", [-5, 5, "@someone"])
+async def test_a_lookup_that_telegram_could_not_answer_is_not_a_wrong_id(monkeypatch, identifier):
+    class Client:
+        async def get_entity(self, entity):
+            raise ValueError("Request was unsuccessful 5 time(s)")
+
+        get_input_entity = get_entity
+
+        async def get_dialogs(self):
+            return []
+
+    for resolve in (runtime.resolve_entity, runtime.resolve_input_entity):
+        with pytest.raises(ValueError) as caught:
+            await resolve(identifier, Client())
+        answer = json.loads(runtime.log_and_format_error("get_chat", caught.value))["error"]
+        assert answer["type"] == "telegram_unavailable"
+
+
+def test_connection_errors_keep_only_safe_text():
+    assert connection._describe(RuntimeError(MARKER)) == "RuntimeError"
+    assert connection._describe(OSError(101, "Network is unreachable")).endswith("unreachable")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["_row", "_enqueue"])
+async def test_a_broken_history_changes_nothing(history, monkeypatch, broken):
+    def fail(*args, **kwargs):
+        raise OSError("no history")
+
+    async def refused() -> str:
+        return failed("Error: pick a chat.", "validation_error")
+
+    monkeypatch.setattr(history, broken, fail)
+    history.connection("default", "ready")
+    (result,) = await results(history, refused)
+    assert result.isError and result.content[0].text == "Error: pick a chat."
 
 
 @pytest.mark.asyncio

@@ -179,7 +179,10 @@ def _describe(error: BaseException) -> str:
     if str(error).startswith("Connection to Telegram failed"):
         # Telethon adds its own retry count, which is always 0 here.
         return "couldn't connect"
-    return f"{type(error).__name__}: {error}".splitlines()[0].rstrip(": ")
+    if isinstance(error, (OSError, errors.FloodWaitError, StoreError)):
+        return f"{type(error).__name__}: {error}".splitlines()[0].rstrip(": ")
+    # Other texts can quote what Telegram sent, such as an answer that can't be parsed.
+    return type(error).__name__
 
 
 def _log(text: str) -> None:

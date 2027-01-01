@@ -173,9 +173,7 @@ async def create_group(
             try:
                 user = await resolve_entity(user_id, cl)
                 users.append(user)
-            except TelegramConnectionError:
-                raise
-            except Exception as e:
+            except EntityNotFound as e:
                 return failed(
                     f"Error: Could not find user with ID {user_id}", "chat_not_found", error=e
                 )
@@ -255,7 +253,7 @@ async def invite_to_group(
             try:
                 user = await resolve_entity(user_id, cl)
                 users_to_add.append(user)
-            except ValueError as e:
+            except EntityNotFound as e:
                 return failed(
                     f"Error: User with ID {user_id} could not be found.", "chat_not_found", error=e
                 )
