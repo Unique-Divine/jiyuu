@@ -547,8 +547,11 @@ fn symbol_fallback<'a>(
         // `useState` of `react` is no method `react` of the project. A symbol
         // with another name can only show the file that the path names.
         // The name of a default import is free, so only the path counts.
+        // A relative path names one place, whatever the name.
         let other_name = other_member(imp, name);
-        let check_place = other_name || (script && imp.member() != Some(name));
+        let check_place = other_name
+            || (script
+                && (imp.member() != Some(name) || path.starts_with(b".")));
         let mut best: Option<(u8, &Node, &Node)> = None;
         for node in nodes(res.graph.name(name)) {
             if (php && !node.php())
@@ -688,6 +691,9 @@ fn generic<'a>(
         return Some(target);
     }
 
+    if lang == Language::Python && super::python::misses_module(res, path) {
+        return None;
+    }
     if lang != Language::Go
         && let Some(target) = symbol_fallback(res, imp, path, lang, php)
     {

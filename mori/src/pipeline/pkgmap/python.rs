@@ -160,6 +160,22 @@ pub(super) fn module_in_project(res: &Resolution<'_>, path: &[u8]) -> bool {
             .is_some_and(|(module, _)| res.module(module).is_some())
 }
 
+/// Whether a relative import such as `from .kit import run`, with the path
+/// `.kit.run`, names a module that the project does not have. Then no other
+/// `run` can be meant.
+pub(super) fn misses_module(res: &Resolution<'_>, path: &[u8]) -> bool {
+    relative_module(before(path, b" as "))
+        .is_some_and(|module| res.module(module).is_none())
+}
+
+/// `.kit` of `.kit.run`. None for `from . import run`, whose module is the
+/// folder of the file.
+fn relative_module(path: &[u8]) -> Option<&[u8]> {
+    let dots = path.iter().take_while(|&&byte| byte == b'.').count();
+    let end = path.iter().rposition(|&byte| byte == b'.')?;
+    (dots > 0 && end >= dots).then(|| &path[..end])
+}
+
 fn plain_import(path: &[u8], local: Option<&[u8]>) -> bool {
     if path.starts_with(b".") || find(path, b" as ").is_some() {
         return false;

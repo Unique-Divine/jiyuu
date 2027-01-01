@@ -21133,6 +21133,144 @@ TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
     PASS();
 }
 
+/* `./kit` names one place. A file of that name in another folder is not meant, also if the
+ * place is empty. */
+TEST(pipeline_relative_import_of_a_missing_file) {
+#define ONE(name) "export function " name "(a) {\n  return a;\n}\n"
+#define USE(import, path, call) \
+    "import " import " from '" path "';\nexport function run() {\n  return " call "(1);\n}\n"
+#define DEF(name) "def " name "(a):\n    return a\n"
+#define PY(import, call) import "\n\n\ndef run():\n    return " call "(1)\n"
+    static const char *const files[][2] = {
+        {"other/act.ts", ONE("act")},
+        {"other/lib/act.ts", ONE("act")},
+        {"other/old.js", ONE("old")},
+        {"other/task.py", DEF("task")},
+        {"ts/plain.ts", USE("{ act }", "./act", "act")},
+        {"ts/ending.ts", USE("{ act }", "./act.js", "act")},
+        {"ts/above.ts", USE("{ act }", "../lib/act", "act")},
+        {"ts/below.ts", USE("{ act }", "./lib/act", "act")},
+        {"ts/whole.ts", USE("* as all", "./act", "all.act")},
+        {"ts/given.ts", USE("act", "./act", "act")},
+        {"js/plain.js", USE("{ old }", "./old", "old")},
+        {"js/taken.js",
+         "const { old } = require('./old');\nfunction run() {\n  return old(1);\n}\n"},
+        {"py/plain.py", PY("from .task import task", "task")},
+        {"py/above.py", PY("from ..lib.task import task", "task")},
+        {"py/renamed.py", PY("from .task import task as job", "job")},
+        /* Here the place has a file, and the name can come from elsewhere. */
+        {"py/pack/__init__.py", "from ..far import far\n"},
+        {"py/far.py", DEF("far")},
+        {"py/through.py", PY("from .pack import far", "far")},
+        {"py/folder.py", PY("from . import far", "far.far")},
+        {"ts/hub/index.ts", "export { act } from '../../other/act';\n"},
+        {"ts/hubbed.ts", USE("{ act }", "./hub", "act")},
+    };
+    /* The files appear, and go again. */
+    static const char *const back[][2] = {
+        {"ts/act.ts", ONE("act")},
+        {"js/old.js", ONE("old")},
+        {"py/task.py", DEF("task")},
+    };
+    /* The call that there is while they exist. */
+    static const struct {
+        const char *from;
+        const char *ending;
+        const char *right;
+    } want[] = {
+        {".ts.plain", "ts", ".ts.act.act"},
+        {".ts.ending", "ts", ".ts.act.act"},
+        {".ts.above", "ts", NULL},
+        {".ts.below", "ts", NULL},
+        {".ts.whole", "ts", ".ts.act.act"},
+        {".ts.given", "ts", ".ts.act.act"},
+        {".js.plain", "js", ".js.old.old"},
+        {".js.taken", "js", ".js.old.old"},
+        {".py.plain", "py", ".py.task.task"},
+        {".py.above", "py", NULL},
+        {".py.renamed", "py", ".py.task.task"},
+    };
+    static const char *const others[] = {".other.act",         ".other.act.act",  ".other.lib.act",
+                                         ".other.lib.act.act", ".other.old",      ".other.old.old",
+                                         ".other.task",        ".other.task.task"};
+    static const char *const kept[][2] = {{".py.through.run", ".py.far.far"},
+                                          {".py.folder.run", ".py.far.far"},
+                                          {".ts.hubbed.run", ".other.act.act"}};
+    static const char *const strong[] = {"\"confidence\":0.9", "\"confidence\":0.8",
+                                         "\"confidence\":0.7", "\"confidence\":0.6"};
+    enum { FILES = sizeof(files) / sizeof(files[0]), BACK = sizeof(back) / sizeof(back[0]) };
+    int wrong = 0;
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_missing_place_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (int i = 0; i < FILES; i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            write_temp_file(tmp, name, "function pad() {}\n");
+        }
+        for (int run = 0; run < 3; run++) {
+            for (int i = 0; i < BACK && run > 0; i++) {
+                char path[512];
+                snprintf(path, sizeof(path), "%s/%s", tmp, back[i][0]);
+                if (run == 1) {
+                    write_temp_file(tmp, back[i][0], back[i][1]);
+                } else {
+                    ASSERT_EQ(remove(path), 0);
+                }
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/updated.db", tmp);
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                char file[64];
+                char caller[64];
+                snprintf(file, sizeof(file), "%s.%s.__file__", want[i].from, want[i].ending);
+                snprintf(caller, sizeof(caller), "%s.run", want[i].from);
+                int found = 0;
+                for (size_t k = 0; k < sizeof(others) / sizeof(others[0]); k++) {
+                    found += count_edges_with(s, project, "IMPORTS", file, others[k], NULL);
+                    for (size_t c = 0; c < sizeof(strong) / sizeof(strong[0]); c++) {
+                        found +=
+                            count_edges_with(s, project, "CALLS", caller, others[k], strong[c]);
+                    }
+                }
+                int right = want[i].right ? count_edges_with(s, project, "CALLS", caller,
+                                                             want[i].right, strong[0])
+                                          : 0;
+                if (found != 0 || right != (want[i].right && run == 1)) {
+                    printf("  %d fillers, run %d: %s: %d wrong, %d right\n", fillers, run,
+                           want[i].from, found, right);
+                    wrong++;
+                }
+            }
+            for (size_t i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) {
+                if (count_edges_with(s, project, "CALLS", kept[i][0], kept[i][1], NULL) != 1) {
+                    printf("  %d fillers, run %d: %s lost\n", fillers, run, kept[i][0]);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+#undef ONE
+#undef USE
+#undef DEF
+#undef PY
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* `kit` is a package, but TypeScript first looks for `kit.ts` or `kit/index.ts` at the
  * `baseUrl` of the settings in force. */
 TEST(pipeline_import_of_a_single_name_below_base_url) {
@@ -50929,6 +51067,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_update_of_an_extended_config);
     RUN_TEST(pipeline_alias_past_a_nearer_config);
     RUN_TEST(pipeline_import_by_an_alias_that_no_setting_knows);
+    RUN_TEST(pipeline_relative_import_of_a_missing_file);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
