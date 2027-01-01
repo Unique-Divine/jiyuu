@@ -2132,9 +2132,9 @@ TEST(contract_grpc_server_handler_never_calls_the_client) {
         "s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id WHERE s.name LIKE "
         "'%Handler' AND e.type LIKE '%CALLS' ORDER BY line);",
         got, sizeof(got)));
-    ASSERT_STR_EQ(got, "CALLS:billHandler>pb.Desk.Bill "
+    ASSERT_STR_EQ(got, "CALLS:billHandler>pb.BillServiceServer.Bill "
                        "CALLS:directHandler>pb.UnimplementedPackServiceServer.Pack "
-                       "CALLS:mailHandler>desk.UnimplementedMailServer.Mail "
+                       "CALLS:mailHandler>desk.MailServer.Mail "
                        "CALLS:packHandler>pb.PackServiceServer.Pack "
                        "CALLS:shipHandler>pb.ShipServiceServer.Ship");
     PASS();
