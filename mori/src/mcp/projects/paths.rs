@@ -405,6 +405,6 @@ unsafe extern "C" fn cbm_mcp_read_file_lines(
     if matches!(selected.first(), None | Some(0)) {
         null_mut()
     } else {
-        owned(&selected)
+        owned(&crate::source_text::source_text(&selected))
     }
 }

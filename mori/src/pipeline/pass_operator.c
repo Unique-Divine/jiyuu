@@ -20,6 +20,7 @@
  * Runs after USAGE resolution; reads each Go file once, and the files that
  * mention a chart again.
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
@@ -63,6 +64,7 @@ static char *op_read_file(const char *path) {
     if (buf) {
         size_t n = fread(buf, SKIP_ONE, (size_t)size, f);
         buf[n] = '\0';
+        buf = cbm_source_text(CBM_MEM_CLASS_OTHER, buf, &n, SKIP_ONE);
     }
     (void)fclose(f);
     return buf;

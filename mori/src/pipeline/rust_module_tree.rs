@@ -71,6 +71,8 @@ struct Scope {
     modules: HashMap<String, Declared>,
     /// The types, by the path inside the file. A type alias is one too.
     types: HashSet<String>,
+    /// The ones of `types` that are traits.
+    traits: HashSet<String>,
     /// The visibility of each type in `types` that is not `pub`: `-` when only its module
     /// and the modules in it can name it, and `c`, `s` or `i` for `pub(crate)` and the like.
     hidden: HashMap<String, char>,
@@ -186,6 +188,9 @@ impl Scope {
                             flags.chars().next().filter(|flag| *flag != 'p')
                         {
                             scope.hidden.insert(at.clone(), flag);
+                        }
+                        if kind == "R" {
+                            scope.traits.insert(at.clone());
                         }
                         scope.types.insert(at);
                     }
@@ -605,8 +610,14 @@ impl ModuleTree {
         })
     }
 
-    /// The type that `path` means when it is written in `module`.
-    fn written(&self, module: &Module, path: &str) -> Option<Home> {
+    /// The type that `path` means when it is written in `module`, or the trait when the
+    /// code can only mean a trait there.
+    fn written(
+        &self,
+        module: &Module,
+        path: &str,
+        is_trait: bool,
+    ) -> Option<Home> {
         let path = path.trim_start_matches("::");
         let (modules, name) = path.rsplit_once("::").unwrap_or(("", path));
         let modules: Vec<&str> = modules
@@ -615,7 +626,7 @@ impl ModuleTree {
             .collect();
         self.walk(module, &modules, MAX_LINKS)
             .and_then(|module| self.home(module, name))
-            .or_else(|| self.only_fit(module, path, MAX_LINKS))
+            .or_else(|| self.only_fit(module, path, is_trait, MAX_LINKS))
     }
 
     /// The only type of the crate that fits `path`, for a path that cannot be followed.
@@ -625,6 +636,7 @@ impl ModuleTree {
         &self,
         module: &Module,
         path: &str,
+        is_trait: bool,
         links: usize,
     ) -> Option<Home> {
         let links = links.checked_sub(1)?;
@@ -636,9 +648,14 @@ impl ModuleTree {
             let targets = targets.iter().filter(|link| *link != path);
             return only(targets.filter_map(|link| {
                 if rest.is_empty() {
-                    self.only_fit(module, link, links)
+                    self.only_fit(module, link, is_trait, links)
                 } else {
-                    self.only_fit(module, &format!("{link}::{rest}"), links)
+                    self.only_fit(
+                        module,
+                        &format!("{link}::{rest}"),
+                        is_trait,
+                        links,
+                    )
                 }
             }));
         }
@@ -653,7 +670,7 @@ impl ModuleTree {
                 .contains_key(&from.path_of(first))
                 .then_some(from)
         }) {
-            return self.only_fit(&from, path, links);
+            return self.only_fit(&from, path, is_trait, links);
         }
         let (modules, name) = rest.rsplit_once("::").unwrap_or(("", rest));
         let modules: Vec<&str> = modules
@@ -674,8 +691,14 @@ impl ModuleTree {
         {
             return None;
         }
+        // A struct can have the name of the trait it implements, as in serde:
+        // `impl ser::SerializeMap for SerializeMap` in `private/ser.rs`.
+        let is_kind = |file: &str, inner: &str| {
+            let scope = self.scopes.get(file);
+            !is_trait || scope.is_some_and(|scope| scope.traits.contains(inner))
+        };
         let own = self.fits(&root, &modules, name, |file, inner| {
-            self.can_name(&module.file, file, inner)
+            is_kind(file, inner) && self.can_name(&module.file, file, inner)
         });
         let declared =
             |name: &&str| self.member(&root, name, MAX_LINKS).is_some();
@@ -690,7 +713,10 @@ impl ModuleTree {
             .flat_map(|root| {
                 self.fits(&root, &modules, name, |file, inner| {
                     let scope = self.scopes.get(file);
-                    scope.is_none_or(|scope| !scope.hidden.contains_key(inner))
+                    is_kind(file, inner)
+                        && scope.is_none_or(|scope| {
+                            !scope.hidden.contains_key(inner)
+                        })
                 })
             })
             .collect();
@@ -743,7 +769,8 @@ impl ModuleTree {
     fn implements(&self, file: &str, home: &Home) -> bool {
         self.scopes.get(file).is_some_and(|scope| {
             scope.impls.iter().any(|(inline, path)| {
-                self.written(&Module::new(file, inline), path).as_ref()
+                self.written(&Module::new(file, inline), path, false)
+                    .as_ref()
                     == Some(home)
             })
         })
@@ -985,7 +1012,8 @@ unsafe extern "C" fn mori_rust_modules_find(
 }
 
 /// Write the file and the own name of the type that `path` means when it is written in the
-/// inline module `module` of `file`, such as `b::Card`. False when it is not clear.
+/// inline module `module` of `file`, such as `b::Card`. With `is_trait`, the path stands
+/// where only a trait can. False when it is not clear.
 ///
 /// # Safety
 /// The strings are live, and each buffer has room for `out_len` bytes.
@@ -995,6 +1023,7 @@ unsafe extern "C" fn mori_rust_modules_written(
     file: *const c_char,
     module: *const c_char,
     path: *const c_char,
+    is_trait: bool,
     out_file: *mut c_char,
     out_name: *mut c_char,
     out_len: usize,
@@ -1004,7 +1033,7 @@ unsafe extern "C" fn mori_rust_modules_written(
     let (Some(file), Some(module), Some(path)) = (file, module, path) else {
         return false;
     };
-    tree.written(&Module::new(file, module), path)
+    tree.written(&Module::new(file, module), path, is_trait)
         .is_some_and(|(home, name)| {
             // SAFETY: The caller lends the buffers for this call.
             unsafe {
@@ -1077,6 +1106,11 @@ mod tests {
                 let (module, name) = split(name);
                 text +=
                     &format!("T\t{module}\t0\t0\t{flag}\tS\t{name}\tS=\t-\n");
+                continue;
+            }
+            if let Some(name) = row.strip_prefix("trait ") {
+                let (module, name) = split(name);
+                text += &format!("T\t{module}\t0\t0\tp\tR\t{name}\tI=\t-\n");
                 continue;
             }
             if let Some((name, path)) = row
@@ -1523,7 +1557,7 @@ mod tests {
             (&[], "kit::Card", None),
             (&[], "String", None),
         ] {
-            let home = tree.written(&at("app/src/ib.rs", inline), path);
+            let home = tree.written(&at("app/src/ib.rs", inline), path, false);
             assert_eq!(
                 home.as_ref().map(|(file, _)| file.as_str()),
                 want,
@@ -1587,7 +1621,7 @@ mod tests {
             // An import of the private type that can be followed.
             ("face/src/sync/b/part.rs", &[], "super::again::Alone", b),
         ] {
-            let home = tree.written(&at(from, inline), path);
+            let home = tree.written(&at(from, inline), path, false);
             assert_eq!(
                 home.as_ref().map(|(file, _)| file.as_str()),
                 want,
@@ -1636,7 +1670,7 @@ mod tests {
             ("kit::Card", Some("kit/src/lib.rs")),
             ("std::Card", None),
         ] {
-            let home = tree.written(&at("app/src/ib.rs", &[]), path);
+            let home = tree.written(&at("app/src/ib.rs", &[]), path, false);
             assert_eq!(
                 home.as_ref().map(|(file, _)| file.as_str()),
                 want,
@@ -1736,11 +1770,53 @@ mod tests {
                 Some("kit/src/box.rs"),
             ),
         ] {
-            let home = tree.written(&at(from, &[]), path);
+            let home = tree.written(&at(from, &[]), path, false);
             assert_eq!(
                 home.as_ref().map(|(file, _)| file.as_str()),
                 want,
                 "{from} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn takes_only_a_trait_where_the_code_means_one() {
+        let mut tree = ModuleTree::default();
+        for (file, rows) in [
+            // `macro! { pub use kit_core::ser; pub use own::Seal; }`
+            ("kit/src/lib.rs", "private|own"),
+            ("kit/src/private.rs", "ser"),
+            (
+                "kit/src/private/ser.rs",
+                "content{}|struct content::Map|struct Seq",
+            ),
+            ("kit/src/own/mark.rs", "trait Seal"),
+            ("kit/src/own/wax.rs", "struct Seal"),
+            ("kit_core/src/lib.rs", "ser"),
+            ("kit_core/src/ser.rs", "trait Map|struct Seq"),
+        ] {
+            tree.add(file, Some(&scope(rows)));
+        }
+        for (name, needs) in [("kit", "X\td\tkit_core\t-\n"), ("kit_core", "")] {
+            let rows = format!("rs1\nC\nK\tpackage\tname\t{name}\n{needs}");
+            tree.add(&format!("{name}/Cargo.toml"), Some(&rows));
+        }
+        tree.link();
+        let (own, core) = ("kit/src/private/ser.rs", "kit_core/src/ser.rs");
+        for (path, is_trait, want) in [
+            ("crate::ser::Map", true, Some(core)),
+            ("crate::ser::Map", false, Some(own)),
+            // Both crates have only a struct of that name.
+            ("crate::ser::Seq", true, None),
+            // A struct beside the trait does not make it unclear.
+            ("crate::own::Seal", true, Some("kit/src/own/mark.rs")),
+            ("crate::own::Seal", false, None),
+        ] {
+            let home = tree.written(&at(own, &["content"]), path, is_trait);
+            assert_eq!(
+                home.as_ref().map(|(file, _)| file.as_str()),
+                want,
+                "{path} {is_trait}"
             );
         }
     }

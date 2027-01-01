@@ -18,6 +18,7 @@ use serde::Serialize;
 use crate::ffi_output;
 use crate::lang_specs::lang;
 use crate::native_tree::{BorrowedNode, RawNode};
+use crate::source_text::source_text;
 use crate::ui_atlas::{
     Store, Text, c_bytes, column, int, json, json_int, reply_to_c, sql_text,
 };
@@ -72,7 +73,7 @@ impl ParsedFile {
         if !(1..=MAX_SOURCE).contains(&fs::metadata(full).ok()?.len()) {
             return None;
         }
-        let mut source = fs::read(full).ok()?;
+        let mut source = source_text(&fs::read(full).ok()?).into_owned();
         let len = c_int::try_from(source.len()).ok()?;
         source.push(0);
         ffi_output::bytes(&source);
