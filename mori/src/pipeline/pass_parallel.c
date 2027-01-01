@@ -10,6 +10,7 @@
  *
  * Depends on: worker_pool, graph_buffer (shared IDs + merge), extraction (cbm.h)
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 
 enum {
@@ -275,6 +276,13 @@ static char *read_file(const char *path, int *out_len, long *out_size,
     size_t nread = fread(buf, SKIP_ONE, (size_t)size, f);
     (void)fclose(f);
     buf[nread] = '\0';
+    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &nread, SKIP_ONE);
+    if (!buf) {
+        if (out_status) {
+            *out_status = CBM_READ_OOM;
+        }
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }

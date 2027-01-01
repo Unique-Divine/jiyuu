@@ -10,6 +10,7 @@
  *   6. Post-passes: tests, communities, HTTP links, git history
  *   7. Dump graph buffer to SQLite
  */
+#include "foundation/source_text.h"
 #include "foundation/arena.h" // FIRST: internal/cbm/arena.h shares the CBM_ARENA_H guard and lacks cbm_arena_total
 
 #include "foundation/constants.h"
@@ -3067,6 +3068,9 @@ CBMMacroTable *cbm_build_macro_table_from_files(const cbm_file_info_t *files, in
             if (src) {
                 size_t nread = fread(src, 1, (size_t)fsize, f);
                 src[nread] = '\0';
+                src = cbm_source_text(CBM_SOURCE_MALLOC, src, &nread, 1);
+            }
+            if (src) {
                 cbm_parse_inc_file(mt, &mt->arena, src);
                 free(src);
             }
@@ -4375,8 +4379,9 @@ static int final_manifest_build(cbm_final_manifest_gate_t *run) {
 
 static bool final_manifest_equal_ordinary(cbm_final_manifest_gate_t *run) {
     final_manifest_observe(run, 'O');
-    return cbm_pipeline_settle_manifest(run->baseline, run->baseline_count, &run->manifest,
-                                        &run->manifest_count, NULL, 0);
+    return cbm_pipeline_settle_manifest(run->pipeline->repo_path, run->baseline,
+                                        run->baseline_count, &run->manifest, &run->manifest_count,
+                                        NULL, 0);
 }
 
 static bool final_manifest_equal_frozen(cbm_final_manifest_gate_t *run) {
@@ -4917,9 +4922,22 @@ static int pipeline_discover(cbm_pipeline_t *p, const cbm_discover_opts_t *opts,
     if (listed) {
         return cbm_pipeline_frozen_listed_files(p, files, file_count);
     }
-    return cbm_discover_ex2(p->repo_path, opts, files, file_count, &p->excluded_dirs,
-                            &p->excluded_count, &p->ignored_files, &p->ignored_count,
-                            &p->ignored_total);
+    int rc = cbm_discover_ex2(p->repo_path, opts, files, file_count, &p->excluded_dirs,
+                              &p->excluded_count, &p->ignored_files, &p->ignored_count,
+                              &p->ignored_total);
+    if (rc != 0 || (*file_count > 0 && !p->frozen)) {
+        return rc;
+    }
+    /* An empty index must not replace a good one, and a frozen index must have
+     * every file. */
+    for (int i = 0; i < p->ignored_count; i++) {
+        if (strcmp(p->ignored_files[i].reason, "no-permission") == 0) {
+            cbm_log_error("pipeline.err", "reason", "no_permission", "path",
+                          p->ignored_files[i].rel_path);
+            return CBM_DISCOVER_ERROR;
+        }
+    }
+    return 0;
 }
 
 struct cbm_staged_run {

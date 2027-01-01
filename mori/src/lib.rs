@@ -236,6 +236,9 @@ mod similarity;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/snippet_window/mod.rs"]
 mod snippet_window;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "foundation/source_text.rs"]
+mod source_text;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/spawn_patterns.rs"]
 mod spawn_patterns;
@@ -1777,6 +1780,9 @@ mod edge_writers;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/existing_generation.rs"]
 mod existing_generation;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/file_access.rs"]
+mod file_access;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/file_structure.rs"]
 mod file_structure;
