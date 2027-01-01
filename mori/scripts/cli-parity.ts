@@ -173,7 +173,8 @@ function escapeRegExp(text: string): string {
 
 // The frozen registry still offers test impact and omits two values its
 // handlers accept: detect_changes scope "symbols" and manage_adr mode "store".
-export function withCurrentEnums(toolList: string): string {
+// It also predates the list `possible_callers` of trace_path.
+export function withCurrentRegistry(toolList: string): string {
   return toolList
     .replace(
       '"enum":["files","impact","tests"]',
@@ -182,6 +183,17 @@ export function withCurrentEnums(toolList: string): string {
     .replace(
       '"enum":["outline","get","update","set_sections","sections"]',
       '"enum":["outline","get","update","store","set_sections","sections"]',
+    )
+    .replace(
+      "Rows keep qn/hop with explicit totals, relations, and continuations.",
+      "Rows keep qn/hop with totals, relations, and continuations. " +
+        "possible_callers, not in callers_total, come through an interface " +
+        "or base method.",
+    )
+    .replace(
+      "For outbound calls, list OVERRIDE implementations separately as " +
+        "possible callees. Declared CALLS edges remain unchanged.",
+      "Outbound: also list OVERRIDE implementations.",
     )
 }
 
@@ -1708,7 +1720,7 @@ async function runMcp(
         }
         if (!line.trim()) continue
         const reply = req.method === "tools/list" && side.label === "c"
-          ? withCurrentEnums(line)
+          ? withCurrentRegistry(line)
           : line
         const parsed = JSON.parse(reply) as {
           id?: number
