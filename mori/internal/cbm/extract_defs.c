@@ -5290,14 +5290,25 @@ static void extract_go_multi_return(CBMArena *a, TSNode rt_node, const char *sou
     uint32_t nc = ts_node_child_count(rt_node);
     for (uint32_t i = 0; i < nc && *count < MAX_RETURN_TYPES_MINUS_1; i++) {
         TSNode child = ts_node_child(rt_node, i);
-        if (ts_node_is_null(child) || !ts_node_is_named(child)) {
+        if (ts_node_is_null(child) || !ts_node_is_named(child) ||
+            strcmp(ts_node_type(child), "comment") == 0) {
             continue;
         }
         if (strcmp(ts_node_type(child), "parameter_declaration") == 0) {
             TSNode tn = ts_node_child_by_field_name(child, TS_FIELD("type"));
-            if (!ts_node_is_null(tn)) {
-                add_cleaned_type(a, types, count, cbm_node_text(a, tn, source));
+            if (ts_node_is_null(tn)) {
+                continue;
             }
+            /* `(c, d *Cart)` has a result for each name. In `(c, d *, s *Shelf)`, `*Shelf` is
+             * not the type of all three. */
+            uint32_t parts = ts_node_has_error(child) ? 0 : ts_node_named_child_count(child);
+            int names = 0;
+            for (uint32_t part = 0; part < parts; part++) {
+                names += strcmp(ts_node_type(ts_node_named_child(child, part)), "identifier") == 0;
+            }
+            do {
+                add_cleaned_type(a, types, count, cbm_node_text(a, tn, source));
+            } while (--names > 0 && *count < MAX_RETURN_TYPES_MINUS_1);
         } else {
             add_cleaned_type(a, types, count, cbm_node_text(a, child, source));
         }

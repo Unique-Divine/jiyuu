@@ -21730,6 +21730,12 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"app/bare.ts", USE("import { ofcog } from 'cog';", "bare", "ofcog(1)")},
         {"app/bare_taken.js", USE("const { ofcog } = require('cog');", "bare_taken", "ofcog(1)")},
         {"app/near_taken.js", USE("const { ofcog } = require('./cog');", "near_taken", "ofcog(1)")},
+        {"app/bare_awaited.js",
+         USE("const { ofcog } = await import('cog');", "bare_awaited", "ofcog(1)")},
+        {"app/whole_awaited.js",
+         USE("const cog = await import('cog');", "whole_awaited", "cog.ofcog(1)")},
+        {"app/near_awaited.js",
+         USE("const { ofcog } = await import('./cog');", "near_awaited", "ofcog(1)")},
         /* A file with the name of the path is not its own import, nor is its neighbor. */
         {"app/dial.ts", USE("import { ofdial } from '@acme/dial';", "own_name", "ofdial(1)")},
         {"run.config.ts", USE("import { start } from 'run/config';", "own_config", "start(0)")},
@@ -21832,6 +21838,9 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"CALLS", ".dial.own_name", ".dial.src.ofdial", 1},
         {"IMPORTS", ".bare.ts.__file__", ".app.cog", 0},
         {"IMPORTS", ".bare_taken.js.__file__", ".app.cog", 0},
+        {"IMPORTS", ".bare_awaited.js.__file__", "", 0},
+        {"IMPORTS", ".whole_awaited.js.__file__", "", 0},
+        {"IMPORTS", ".near_awaited.js.__file__", ".app.cog", 1},
         {"IMPORTS", ".near_taken.js.__file__", ".app.cog", 2},
         {"CALLS", ".near_taken.near_taken", ".app.cog.ofcog", 1},
         {"IMPORTS", ".run.config.ts.__file__", ".run.config", 0},
@@ -22016,6 +22025,63 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/second.js", USE("const { body, other } = " DRAFT ";", "second", "other")},
         {"app/member.js", USE("const body = " DRAFT ".body;", "member", "body")},
         {"app/typed.ts", USE("const { body } = " DRAFT ";", "typed", "body")},
+        /* The same from `await import()` (jiyuu#2203). */
+        {"app/awaited.ts", "export async function awaited() {\n"
+                           "  const { body } = await import('./draft');\n  body('a');\n}\n"},
+        {"app/awaited_as.js", "export async function awaited_as() {\n"
+                              "  const { body: text } = await import('./draft');\n"
+                              "  text('a');\n}\n"},
+        {"app/awaited_member.js", "export async function awaited_member() {\n"
+                                  "  const text = (await import('./draft')).body;\n"
+                                  "  text('a');\n}\n"},
+        /* A variable with the name of the folder is not the folder. */
+        {"app/room/index.js", "export function enter(a) {\n  return a;\n}\n"},
+        {"app/room/deep.js", "export function listen(a) {\n  return a;\n}\n"},
+        {"app/other_name.js", "export async function other_name(make) {\n"
+                              "  const { enter } = await import('./room');\n  enter('a');\n"
+                              "  const room = make();\n  room.listen('a');\n}\n"},
+        /* The import stands in a helper, and its file passes the function on. */
+        {"app/lone.js", "export function lone(a) {\n  return a;\n}\n"},
+        {"app/barrel.js", "export { lone } from './lone';\n"},
+        {"app/helper.js", "const load = () => import('./barrel');\n"
+                          "export async function helper() {\n"
+                          "  const { lone } = await load();\n  lone('a');\n}\n"},
+        /* The name of an import statement in one function, and two modules in one variable. */
+        {"app/twice.js", "import { body } from '../lib/tool';\n"
+                         "export async function twice_awaited() {\n"
+                         "  const { body } = await import('./draft');\n  return body;\n}\n"
+                         "export function twice() {\n  body('a');\n}\n"},
+        /* The statement gives the name another function of the same file. */
+        {"app/swapped.js", "import { other as body } from './draft';\n"
+                           "export async function swapped_awaited() {\n"
+                           "  const { body } = await import('./draft');\n  body('a');\n}\n"
+                           "export function swapped() {\n  body('a');\n}\n"},
+        {"app/both.js", "export async function both_awaited() {\n"
+                        "  const { body } = await import('./draft');\n  return body;\n}\n"
+                        "export function both() {\n"
+                        "  const { body } = require('../lib/tool');\n  body('a');\n}\n"},
+        {"app/modules.js", "export async function modules_one() {\n"
+                           "  const m = await import('./room');\n  m.enter('a');\n}\n"
+                           "export async function modules_two() {\n"
+                           "  const m = await import('./draft');\n  m.other('a');\n}\n"},
+        /* Such an import beside a name from another file, and beside an outside package. */
+        {"app/beside.js", "const load = () => import('./lone');\n"
+                          "export async function beside() {\n"
+                          "  const { body } = await import('./draft');\n  body('a');\n"
+                          "  const { lone } = await load();\n  lone('a');\n}\n"},
+        {"app/outside.js", "import { it } from 'some-package';\n"
+                           "const load = () => import('./barrel');\n"
+                           "export async function outside() {\n"
+                           "  const { lone } = await load();\n  lone('a');\n}\n"},
+        {"lib/stray.js", "export function stray(a) {\n  return a;\n}\n"},
+        {"app/unrelated.js", "import { body } from './draft';\n"
+                             "const load = () => import('./barrel');\n"
+                             "export function unrelated() {\n  body('a');\n  stray('a');\n}\n"},
+        {"app/promise.js", "export function promise() {\n"
+                           "  const { body: text } = import('./draft');\n  text('a');\n}\n"},
+        {"app/run_time.js", "export async function run_time(name) {\n"
+                            "  const { body: text } = await import(`./${name}`);\n"
+                            "  text('a');\n}\n"},
         /* The file that passes a name on keeps its constant. */
         {"app/hub.js", "const { body } = " DRAFT ";\nmodule.exports = { body };\n"},
         {"app/client.js", "import { body } from './hub';\nfunction client() {\n  body('a');\n}\n"},
@@ -22088,6 +22154,24 @@ TEST(pipeline_names_taken_out_of_require) {
         {".second.second", ".app.draft.other", 1},
         {".member.member", ".app.draft.body", 1},
         {".typed.typed", ".app.draft.body", 1},
+        {".awaited.awaited", ".app.draft.body", 1},
+        {".swapped.swapped_awaited", ".app.draft.body", 1},
+        {".swapped.swapped_awaited", ".app.draft.other", 0},
+        {".swapped.swapped", ".app.draft.other", 1},
+        {".swapped.swapped", ".app.draft.body", 0},
+        {".both.both", ".lib.tool.body", 1},
+        {".both.both", ".app.draft.body", 0},
+        {".awaited_as.awaited_as", ".app.draft.body", 1},
+        {".awaited_member.awaited_member", ".app.draft.body", 1},
+        {".other_name.other_name", ".app.room.enter", 1},
+        {".beside.beside", ".app.draft.body", 1},
+        {".twice.twice", ".lib.tool.body", 1},
+        {".twice.twice", ".app.draft.body", 0},
+        {".modules.modules_one", ".app.draft", 0},
+        {".modules.modules_two", ".app.room", 0},
+        {".unrelated.unrelated", ".app.draft.body", 1},
+        {".promise.promise", ".app.draft.body", 0},
+        {".run_time.run_time", ".app.draft.body", 0},
         {".package.package", ".app.draft.body", 0},
         {".package.package", ".lib.tool.body", 0},
         {".local.load", ".app.draft.other", 1},
@@ -22147,6 +22231,26 @@ TEST(pipeline_names_taken_out_of_require) {
                 wrong++;
             }
         }
+        ASSERT_EQ(
+            count_calls_with(s, project, ".other_name.other_name", ".deep.listen", "import_map"),
+            0);
+        /* An import that binds no name lowers no guess alone, and supports one beside others. A
+         * guess into a file that is not imported stays weak. */
+        static const char *const guesses[][3] = {
+            {".helper.helper", ".app.lone.lone", "\"confidence\":0.75"},
+            {".outside.outside", ".app.lone.lone", "\"confidence\":0.75"},
+            {".beside.beside", ".app.lone.lone", "\"confidence\":0.75"},
+            {".unrelated.unrelated", ".lib.stray.stray", "\"confidence\":0.38"},
+        };
+        for (size_t i = 0; i < sizeof(guesses) / sizeof(guesses[0]); i++) {
+            if (count_calls_with(s, project, guesses[i][0], guesses[i][1], guesses[i][2]) != 1) {
+                printf("  %d fillers: %s is not at %s\n", fillers, guesses[i][0], guesses[i][2]);
+                wrong++;
+            }
+        }
+        /* Without `await`, the file is still imported. */
+        ASSERT_EQ(
+            count_edges_with(s, project, "IMPORTS", ".promise.js.__file__", ".app.draft", NULL), 1);
         ASSERT_EQ(wrong, 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);
@@ -48846,6 +48950,14 @@ TEST(pipeline_changed_definitions_match_c) {
         {"zsh/.zshrc", "zone() {\n  echo 1\n}\nztwo() {\n  echo 2\n}\n"},
         {"sh/cpp_base_test.sh", "PAIRED=3\n", "cpp/cpp_base.cpp"},
         {"sh/cpp_base_test.sh", NULL, "cpp/cpp_base.cpp"},
+        /* A name with another type, and one that only an import makes. The files that write
+         * them have no stored link. */
+        {"kt/kview.kt", "package shop\n\nfun kview() = 2 // typedkt\n"},
+        {"kt/typed.kt", "package shop\n\nval typedkt: Int = 1\n"},
+        {"kt/typed.kt", "package shop\n\nval typedkt: Long = 1\n"},
+        {"py/pview.py", "def pview():\n    return boundpy.dumps(1)\n"},
+        {"py/binds.py", "import json as boundpy\n"},
+        {"py/binds.py", NULL},
     };
     /* What the sorting of the files can decline, apart from damaged rows. */
     static const char *const reasons[] = {"python_namespace_changed", "package_changed",
@@ -48884,7 +48996,7 @@ TEST(pipeline_changed_definitions_match_c) {
     ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
     char old_db[CBM_SZ_1K];
     snprintf(old_db, sizeof(old_db), "%s.c", f.db);
-    int different = 0, strays = 0, repaired = 0, users = 0, paired = 0;
+    int different = 0, strays = 0, repaired = 0, users = 0, paired = 0, typed = 0, bound = 0;
     for (int i = 0; i < LANGUAGES * STEPS + MORE; i++) {
         int language = i < LANGUAGES * STEPS ? i / STEPS : LANGUAGES;
         int step = i % STEPS;
@@ -48962,6 +49074,8 @@ TEST(pipeline_changed_definitions_match_c) {
             printf("  C: %s\n%s  Rust: %s\n%s", plan[0], c_facts ? c_facts : "", plan[1],
                    facts ? facts : "");
         }
+        typed += repair && facts && strstr(facts, "= named kt/kview.kt\n=   by typedkt 1\n");
+        bound += repair && facts && strstr(facts, "= named py/pview.py\n=   by boundpy 1\n");
         for (int reason = 0; reason < REASONS; reason++) {
             declined[reason] += !repair && strstr(plan[1], reasons[reason]) != NULL;
         }
@@ -48971,6 +49085,7 @@ TEST(pipeline_changed_definitions_match_c) {
         users += user;
     }
     printf("  repaired %d, with the user %d\n", repaired, users);
+    printf("  typed %d, bound %d\n", typed, bound);
     int missing = 0;
     for (int reason = 0; reason < REASONS; reason++) {
         printf("  %s: %d\n", reasons[reason], declined[reason]);
@@ -48980,6 +49095,8 @@ TEST(pipeline_changed_definitions_match_c) {
     ASSERT_EQ(strays, 0);
     ASSERT_EQ(missing, 0);
     ASSERT_EQ(paired, 2);
+    ASSERT_EQ(typed, 1);
+    ASSERT_EQ(bound, 2);
     ASSERT_GT(repaired, 40);
     ASSERT_GT(users, 20);
     th_rmtree(f.root);
