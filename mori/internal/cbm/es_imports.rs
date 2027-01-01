@@ -1,29 +1,27 @@
 //! ES module and CommonJS imports from Mori's live Tree-sitter tree.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 
 use crate::native_imports::{
     Emit, Import, ImportKind, c_string_bytes, path_last, strip_quotes,
 };
 use crate::native_tree::{BorrowedNode as Node, RawNode, TreeCursor};
+use crate::require_names;
 
 type ExtractStatic = unsafe extern "C" fn(*mut c_void, RawNode, bool) -> bool;
 
-/// A name taken out of `require(…)`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Taken<'source> {
-    path: &'source [u8],
-    member: &'source [u8],
-    local: &'source [u8],
-}
+/// What each name taken out of `require(…)` means: the whole value of its
+/// declaration and the exported name. `None` if the file takes the name from
+/// several places. An import counts for the whole file, a `const` only in its
+/// block, so such a name is no import.
+type Taken<'source> = HashMap<&'source [u8], Option<[&'source [u8]; 2]>>;
 
 struct Extractor<'source> {
     source: &'source [u8],
     context: *mut c_void,
     emit: Emit,
-    taken: RefCell<Vec<Taken<'source>>>,
+    taken: Taken<'source>,
 }
 
 impl<'source> Extractor<'source> {
@@ -66,20 +64,36 @@ impl<'source> Extractor<'source> {
             _ => None,
         });
         let names = declarator.map_or_else(Vec::new, |node| {
-            crate::require_names::names(node, self.source)
+            require_names::names(node, self.source)
         });
         if !names.is_empty() {
-            let text = |node: Node<'_>| node.text(self.source);
-            self.taken.borrow_mut().extend(names.into_iter().filter_map(
-                |(member, local)| {
-                    let (member, local) = (text(member)?, text(local)?);
-                    Some(Taken {
-                        path,
-                        member,
-                        local,
-                    })
-                },
-            ));
+            let module = path_last(path);
+            // A receiver often has the name of the module: after
+            // `const { Linter } = require('./linter')`, `linter.verify()`.
+            if !matches!(self.taken.get(module), Some(Some(_))) {
+                self.emit(Import {
+                    local: Some(module),
+                    local_name_synthesized: true,
+                    ..Import::module(path)
+                });
+            }
+            for (member, local) in names {
+                let (member, local) =
+                    (member.text(self.source), local.text(self.source));
+                if !matches!(
+                    local.map(|name| self.taken.get(name)),
+                    Some(Some(Some(_)))
+                ) {
+                    continue;
+                }
+                let is_default = member == Some(b"default");
+                self.emit(Import {
+                    local,
+                    member: member.filter(|_| !is_default),
+                    is_default,
+                    ..Import::module(path)
+                });
+            }
             return Some(());
         }
         let declared = parent
@@ -126,35 +140,6 @@ impl<'source> Extractor<'source> {
                 self.identifier_field(declarator, c"name")
             }
             _ => None,
-        }
-    }
-
-    /// An import counts for the whole file, a `const` only in its block. A name
-    /// that the file takes from several places therefore binds nothing: each
-    /// such row only records its module.
-    fn emit_taken(&self) {
-        let taken = self.taken.borrow();
-        let mut first = HashMap::new();
-        let mut several = HashSet::new();
-        for name in taken.iter() {
-            if *first.entry(name.local).or_insert(name) != name {
-                several.insert(name.local);
-            }
-        }
-        for name in taken.iter() {
-            let one = !several.contains(name.local);
-            self.emit(Import {
-                path: name.path,
-                local: Some(if one {
-                    name.local
-                } else {
-                    path_last(name.path)
-                }),
-                member: one.then_some(name.member),
-                is_default: false,
-                local_name_synthesized: !one,
-                kind: ImportKind::Module,
-            });
         }
     }
 
@@ -223,12 +208,27 @@ unsafe extern "C" fn mori_es_extract_imports(
     // SAFETY: The caller supplies the original buffer, including for embedded trees.
     let source =
         unsafe { std::slice::from_raw_parts(source.cast(), source_len) };
-    let extractor = Extractor {
+    // SAFETY: The caller keeps the root's tree live until this returns.
+    let tree = unsafe { Node::from_root(&root) };
+    let mut taken = Taken::new();
+    require_names::each(tree, source, |declaration, member, local| {
+        let value = declaration.field(c"value").and_then(|v| v.text(source));
+        let (Some(value), Some(member), Some(local)) =
+            (value, member.text(source), local.text(source))
+        else {
+            return;
+        };
+        let meaning = [value, member];
+        taken
+            .entry(local)
+            .and_modify(|first| *first = first.filter(|&f| f == meaning))
+            .or_insert(Some(meaning));
+    });
+    Extractor {
         source,
         context,
         emit,
-        taken: RefCell::default(),
-    };
-    extractor.walk(&root, extract_static, ts_static);
-    extractor.emit_taken();
+        taken,
+    }
+    .walk(&root, extract_static, ts_static);
 }

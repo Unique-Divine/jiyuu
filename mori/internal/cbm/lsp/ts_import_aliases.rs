@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char, c_void};
 
 use crate::{
-    native_tree::{BorrowedNode, RawNode, TreeCursor},
+    native_tree::{BorrowedNode, RawNode},
     node_helpers::cbm_node_text,
     require_names,
 };
@@ -79,28 +79,5 @@ unsafe extern "C" fn cbm_rust_ts_collect_import_aliases(
     let text = unsafe {
         std::slice::from_raw_parts(source.cast::<u8>(), root.range().end)
     };
-    // Unlike `import`, `require(…)` can stand at any depth.
-    if !text.windows(8).any(|bytes| bytes == b"require(") {
-        return;
-    }
-    // SAFETY: The caller keeps the root's tree live through this walk.
-    let mut cursor = unsafe { TreeCursor::new(*root.as_raw()) };
-    loop {
-        let raw = cursor.node();
-        // SAFETY: The cursor and its nodes borrow the live tree.
-        let node = unsafe { BorrowedNode::from_root(&raw) };
-        if node.kind() == c"variable_declarator" {
-            for (name, alias) in require_names::names(node, text) {
-                record(name, alias);
-            }
-        }
-        if cursor.first_child() {
-            continue;
-        }
-        while !cursor.next_sibling() {
-            if !cursor.parent() {
-                return;
-            }
-        }
-    }
+    require_names::each(root, text, |_, name, alias| record(name, alias));
 }

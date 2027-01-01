@@ -6818,22 +6818,28 @@ TEST(js_imports) {
     PASS();
 }
 
-/* Names taken out of `require()` are imports of these names (jiyuu#2147). */
+/* Names taken out of `require()` are imports of these names (jiyuu#2147). The module keeps its own
+ * row: a receiver often has its name. */
 TEST(js_require_names) {
     static const struct {
         const char *source;
-        const char *locals[3];
-        const char *members[3];
+        const char *locals[4];
+        const char *members[4];
     } cases[] = {
-        {"const { body } = require('./draft');", {"body"}, {"body"}},
-        {"let { body: text } = require('./draft');", {"text"}, {"body"}},
+        {"const { body } = require('./draft');", {"draft", "body"}, {NULL, "body"}},
+        {"let { body: text } = require('./draft');", {"draft", "text"}, {NULL, "body"}},
         {"var { body = noop, other: o = noop } = require('./draft');",
-         {"body", "o"},
-         {"body", "other"}},
-        {"const body = require('./draft').body;", {"body"}, {"body"}},
+         {"draft", "body", "o"},
+         {NULL, "body", "other"}},
+        {"const body = require('./draft').body;", {"draft", "body"}, {NULL, "body"}},
+        {"const body = require('./draft').default;", {"draft", "body"}, {NULL, "(default)"}},
         {"const draft = require('./draft');", {"draft"}, {NULL}},
+        /* The name of the module itself. */
+        {"const { draft, body } = require('./draft');", {"draft", "body"}, {"draft", "body"}},
         /* Only the names of the first level are exports. */
-        {"const { inner: { deep }, body } = require('./draft');", {"body"}, {"body"}},
+        {"const { inner: { deep }, body } = require('./draft');",
+         {"draft", "body"},
+         {NULL, "body"}},
         {"const { inner: { deep } } = require('./draft');", {"draft"}, {NULL}},
         {"const { ...rest } = require('./draft');", {"draft"}, {NULL}},
         /* One name from two places means nothing for the whole file; the same place twice does. */
@@ -6843,8 +6849,8 @@ TEST(js_require_names) {
          {NULL}},
         {"function f() { const { a } = require('./draft'); }\n"
          "function g() { const { a } = require('./draft'); }",
-         {"a", "a"},
-         {"a", "a"}},
+         {"draft", "a", "draft", "a"},
+         {NULL, "a", NULL, "a"}},
         {"require('./draft').body('a');", {"draft"}, {NULL}},
         {"require('./draft');", {"draft"}, {NULL}},
     };
@@ -6854,15 +6860,15 @@ TEST(js_require_names) {
             CBMFileResult *r = extract(cases[i].source, langs[l], "t", l ? "use.ts" : "use.js");
             ASSERT_NOT_NULL(r);
             int count = 0;
-            while (count < 3 && cases[i].locals[count]) {
+            while (count < 4 && cases[i].locals[count]) {
                 count++;
             }
             ASSERT_EQ(r->imports.count, count);
             for (int k = 0; k < count; k++) {
                 const CBMImport *imp = &r->imports.items[k];
-                const char *member = cases[i].members[k] ? cases[i].members[k] : "";
+                const char *member = imp->is_default ? "(default)" : imp->member;
                 ASSERT_STR_EQ(imp->local_name, cases[i].locals[k]);
-                ASSERT_STR_EQ(imp->member ? imp->member : "", member);
+                ASSERT_STR_EQ(member ? member : "", cases[i].members[k] ? cases[i].members[k] : "");
                 ASSERT_STR_EQ(imp->module_path, "./draft");
             }
             cbm_free_result(r);

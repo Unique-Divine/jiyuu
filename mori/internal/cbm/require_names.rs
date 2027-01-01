@@ -1,6 +1,6 @@
 //! The names that a CommonJS declaration takes out of `require(…)`.
 
-use crate::native_tree::BorrowedNode as Node;
+use crate::native_tree::{BorrowedNode as Node, TreeCursor};
 
 /// Whether `node` is a call of `require`. The path is not read here.
 fn is_require(node: Node<'_>, source: &[u8]) -> bool {
@@ -62,4 +62,36 @@ pub(crate) fn names<'tree>(
         .filter(|object| is_require(*object, source))
         .and_then(|_| value.field(c"property"));
     member.map(|member| (member, name)).into_iter().collect()
+}
+
+/// Visit every declaration below `root` that takes names out of `require(…)`.
+/// Unlike `import`, `require(…)` can stand at any depth.
+pub(crate) fn each(
+    root: Node<'_>,
+    source: &[u8],
+    mut visit: impl FnMut(Node<'_>, Node<'_>, Node<'_>),
+) {
+    if !source.windows(8).any(|bytes| bytes == b"require(") {
+        return;
+    }
+    // SAFETY: The borrow of `root` keeps its tree live through this walk.
+    let mut cursor = unsafe { TreeCursor::new(*root.as_raw()) };
+    loop {
+        let raw = cursor.node();
+        // SAFETY: The cursor and its nodes borrow the live tree.
+        let node = unsafe { Node::from_root(&raw) };
+        if node.kind() == c"variable_declarator" {
+            for (member, local) in names(node, source) {
+                visit(node, member, local);
+            }
+        }
+        if cursor.first_child() {
+            continue;
+        }
+        while !cursor.next_sibling() {
+            if !cursor.parent() {
+                return;
+            }
+        }
+    }
 }

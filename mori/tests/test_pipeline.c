@@ -19696,6 +19696,17 @@ TEST(pipeline_names_taken_out_of_require) {
         /* The file that passes a name on keeps its constant. */
         {"app/hub.js", "const { body } = " DRAFT ";\nmodule.exports = { body };\n"},
         {"app/client.js", "import { body } from './hub';\nfunction client() {\n  body('a');\n}\n"},
+        /* A receiver with the name of the module. */
+        {"app/checker.js", "class Checker {\n  verify(a) {\n    return a;\n  }\n}\n"
+                           "module.exports = { Checker };\n"},
+        {"app/receiver.js", "const { Checker } = require('./checker');\n"
+                            "function receiver(checker) {\n  checker.verify('a');\n}\n"},
+        /* A file and a function in it with one name, and a package with the name of a function. */
+        {".tool/release.js", "function release() {}\nfunction notes(a) {\n  return a;\n}\n"
+                             "module.exports = { release, notes };\n"},
+        {".tool/test/hidden.js",
+         USE("const { notes } = require('../release');", "hidden", "notes")},
+        {"app/builtin.js", USE("const join = require('node:release').join;", "builtin", "join")},
         {"app/package.js", USE("const { body } = require('some-package');", "package", "body")},
         /* A function of the file itself, in another scope. */
         {"app/local.js", "function load() {\n  const { other } = " DRAFT ";\n  other('a');\n}\n"
@@ -19716,15 +19727,27 @@ TEST(pipeline_names_taken_out_of_require) {
         const char *callee;
         int calls;
     } want[] = {
-        {".plain.plain", ".app.draft.body", 1},       {".plain.plain", ".app.plain.body", 0},
-        {".renamed.renamed", ".app.draft.body", 1},   {".renamed.renamed", ".app.renamed.text", 0},
-        {".fallback.fallback", ".app.draft.body", 1}, {".second.second", ".app.draft.other", 1},
-        {".member.member", ".app.draft.body", 1},     {".typed.typed", ".app.draft.body", 1},
-        {".package.package", ".app.draft.body", 0},   {".package.package", ".lib.tool.body", 0},
-        {".local.load", ".app.draft.other", 1},       {".local.outer", ".app.local.inner", 1},
-        {".same.outer", ".app.same.body", 1},         {".same.outer", ".app.draft.body", 0},
-        {".top.outer", ".app.top.body", 1},           {".top.outer", ".app.draft.body", 0},
+        {".plain.plain", ".app.draft.body", 1},
+        {".plain.plain", ".app.plain.body", 0},
+        {".renamed.renamed", ".app.draft.body", 1},
+        {".renamed.renamed", ".app.renamed.text", 0},
+        {".fallback.fallback", ".app.draft.body", 1},
+        {".second.second", ".app.draft.other", 1},
+        {".member.member", ".app.draft.body", 1},
+        {".typed.typed", ".app.draft.body", 1},
+        {".package.package", ".app.draft.body", 0},
+        {".package.package", ".lib.tool.body", 0},
+        {".local.load", ".app.draft.other", 1},
+        {".local.outer", ".app.local.inner", 1},
+        {".same.outer", ".app.same.body", 1},
+        {".same.outer", ".app.draft.body", 0},
+        {".top.outer", ".app.top.body", 1},
+        {".top.outer", ".app.draft.body", 0},
         {".client.client", ".app.hub.body", 1},
+        {".receiver.receiver", ".app.checker.Checker.verify", 1},
+        {".hidden.hidden", "release.notes", 1},
+        {".hidden.hidden", ".release.release", 0},
+        {".builtin.builtin", ".release.release", 0},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
     for (int fillers = 0; fillers <= 52; fillers += 52) {
