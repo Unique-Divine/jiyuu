@@ -276,8 +276,15 @@ pub(super) fn file(file: &File<'_>, root: Node<'_>) {
         if !file.keep_working() {
             return;
         }
-        for spec in declaration.named_children() {
-            statement(file, spec);
+        for child in declaration.named_children() {
+            // `var ( ... )` holds its variables in a list.
+            let list = child.kind() == c"var_spec_list";
+            for spec in
+                list.then(|| child.named_children()).into_iter().flatten()
+            {
+                statement(file, spec);
+            }
+            statement(file, child);
         }
     }
     // A call outside a function belongs to the package, as in the extractor.

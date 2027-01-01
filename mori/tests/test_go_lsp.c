@@ -330,6 +330,9 @@ TEST(golsp_package_level_literals) {
         "var F = func() { s := Make(); s.Add(\"a\") }",
         "var (\n\tG = 1\n\tF = func() { late.Add(\"a\") }\n)\n\nvar late = Make()",
         "var s *Cart\n\nvar F = func(s *Shelf) { s.Add(\"a\") }",
+        "var (\n\tF = func() { late.Add(\"a\") }\n\tlate = Make()\n)",
+        "var (\n\tG = 1\n\tshelf = Make()\n)\n\nfunc Run() { shelf.Add(\"a\") }",
+        "var first = late\n\nvar late = Make()\n\nfunc Run() { first.Add(\"a\") }",
     };
     for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
         char source[1024];
