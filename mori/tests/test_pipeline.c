@@ -21837,10 +21837,12 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/awaited_member.js", "export async function awaited_member() {\n"
                                   "  const text = (await import('./draft')).body;\n"
                                   "  text('a');\n}\n"},
-        /* A variable with the name of the file is not the file. */
+        /* A variable with the name of the folder is not the folder. */
+        {"app/room/index.js", "export function enter(a) {\n  return a;\n}\n"},
+        {"app/room/deep.js", "export function listen(a) {\n  return a;\n}\n"},
         {"app/other_name.js", "export async function other_name(make) {\n"
-                              "  const { other } = await import('./draft');\n  other('a');\n"
-                              "  const draft = make();\n  draft.body('a');\n}\n"},
+                              "  const { enter } = await import('./room');\n  enter('a');\n"
+                              "  const room = make();\n  room.listen('a');\n}\n"},
         {"app/promise.js", "export function promise() {\n"
                            "  const { body: text } = import('./draft');\n  text('a');\n}\n"},
         {"app/run_time.js", "export async function run_time(name) {\n"
@@ -21921,8 +21923,7 @@ TEST(pipeline_names_taken_out_of_require) {
         {".awaited.awaited", ".app.draft.body", 1},
         {".awaited_as.awaited_as", ".app.draft.body", 1},
         {".awaited_member.awaited_member", ".app.draft.body", 1},
-        {".other_name.other_name", ".app.draft.other", 1},
-        {".other_name.other_name", ".app.draft.body", 0},
+        {".other_name.other_name", ".app.room.enter", 1},
         {".promise.promise", ".app.draft.body", 0},
         {".run_time.run_time", ".app.draft.body", 0},
         {".package.package", ".app.draft.body", 0},
@@ -21984,6 +21985,9 @@ TEST(pipeline_names_taken_out_of_require) {
                 wrong++;
             }
         }
+        ASSERT_EQ(
+            count_calls_with(s, project, ".other_name.other_name", ".deep.listen", "import_map"),
+            0);
         /* Without `await`, the file is still imported. */
         ASSERT_EQ(
             count_edges_with(s, project, "IMPORTS", ".promise.js.__file__", ".app.draft", NULL), 1);

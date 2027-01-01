@@ -18,15 +18,22 @@ type ExtractStatic = unsafe extern "C" fn(*mut c_void, RawNode, bool) -> bool;
 /// name is no import.
 type Taken<'source> = HashMap<&'source [u8], Option<[&'source [u8]; 2]>>;
 
-/// Whether `import(…)` stands in `typeof import(…)`, also with a member.
-fn is_type(call: Node<'_>) -> bool {
+/// Whether `import(…)` stands in `typeof import(…)`, also with a member. The
+/// grammar reads `f<typeof import(…)>()` as an ordinary `typeof`.
+fn is_type(call: Node<'_>, source: &[u8]) -> bool {
     let mut parent = call.parent();
     while let Some(node) =
         parent.filter(|node| node.kind() == c"member_expression")
     {
         parent = node.parent();
     }
-    parent.is_some_and(|node| node.kind() == c"type_query")
+    parent.is_some_and(|node| {
+        node.kind() == c"type_query"
+            || node.kind() == c"unary_expression"
+                && node
+                    .text(source)
+                    .is_some_and(|text| text.starts_with(b"typeof"))
+    })
 }
 
 struct Extractor<'source> {
@@ -72,7 +79,8 @@ impl<'source> Extractor<'source> {
         // The names of a template are known only when it runs, and
         // `typeof import(…)` is a type.
         if is_import
-            && (path.windows(2).any(|pair| pair == b"${") || is_type(call))
+            && (path.windows(2).any(|pair| pair == b"${")
+                || is_type(call, self.source))
         {
             return None;
         }
