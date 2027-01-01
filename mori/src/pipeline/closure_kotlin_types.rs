@@ -89,7 +89,7 @@ fn type_scope_changed(stored: &str, fresh: &str) -> Option<bool> {
 /// # Safety
 /// The caller lends two C strings.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_closure_kotlin_type_scope_changed(
+pub(crate) unsafe extern "C" fn mori_closure_kotlin_type_scope_changed(
     stored: *const c_char,
     fresh: *const c_char,
 ) -> bool {
