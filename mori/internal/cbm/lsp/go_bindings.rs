@@ -20,20 +20,14 @@ pub(super) fn binding_name<'file>(
         .filter(|name| *name != c"_")
 }
 
-fn first_value(node: Node<'_>) -> Node<'_> {
-    if node.kind() == c"expression_list" {
-        node.named_children().next().unwrap_or(node)
-    } else {
-        node
-    }
-}
-
+/// The expressions of a list, or the one expression. A comment between them is none.
 pub(super) fn values(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     let list = node.kind() == c"expression_list";
     (!list)
         .then_some(node)
         .into_iter()
         .chain(list.then(|| node.named_children()).into_iter().flatten())
+        .filter(|node| node.kind() != c"comment")
 }
 
 fn only_value(node: Node<'_>) -> Option<Node<'_>> {
@@ -47,7 +41,7 @@ fn short_declaration(file: &File<'_>, left: Node<'_>, right: Node<'_>) {
     let ty = single.map(|node| evaluate(file, Some(node), 0));
     let callable = single.and_then(|node| exact_callable(file, node));
     if left.kind() == c"expression_list" {
-        for (index, target) in left.named_children().enumerate() {
+        for (index, target) in values(left).enumerate() {
             let Some(name) = binding_name(file, target) else {
                 continue;
             };
@@ -70,6 +64,8 @@ fn short_declaration(file: &File<'_>, left: Node<'_>, right: Node<'_>) {
 fn assignment(file: &File<'_>, left: Node<'_>, right: Node<'_>) {
     let paired = values(left).count() == values(right).count();
     let mut right = values(right);
+    // Go evaluates all values before it assigns the first.
+    let mut bindings = Vec::new();
     for target in values(left) {
         // Position matters even for blank identifiers and non-binding targets.
         let value = paired.then(|| right.next()).flatten();
@@ -78,6 +74,9 @@ fn assignment(file: &File<'_>, left: Node<'_>, right: Node<'_>) {
         };
         let ty = evaluate(file, value, 0);
         let callable = value.and_then(|node| exact_callable(file, node));
+        bindings.push((name, ty, callable));
+    }
+    for (name, ty, callable) in bindings {
         // Unknown RHS calls clear a previous exact callable on this name.
         file.bind_value(name, ty, callable);
     }
@@ -95,8 +94,9 @@ fn declaration(file: &File<'_>, node: Node<'_>) {
             .field(c"name")
             .and_then(|name| binding_name(file, name))
         {
-            let ty = given
-                .unwrap_or_else(|| evaluate(file, value.map(first_value), 0));
+            let ty = given.unwrap_or_else(|| {
+                evaluate(file, value.and_then(|node| values(node).next()), 0)
+            });
             let callable = value
                 .and_then(only_value)
                 .and_then(|node| exact_callable(file, node));
@@ -115,6 +115,8 @@ fn declaration(file: &File<'_>, node: Node<'_>) {
         .filter(|_| given.is_none() && names().nth(1).is_some())
         .map(|call| evaluate(file, Some(call), 0));
     let mut values = value.into_iter().flat_map(values);
+    // The values do not see the new names.
+    let mut bindings = Vec::new();
     for (index, name) in names().enumerate() {
         let value = values.next().filter(|_| results.is_none());
         let Some(name) = binding_name(file, name) else {
@@ -130,6 +132,9 @@ fn declaration(file: &File<'_>, node: Node<'_>) {
             (None, None) => evaluate(file, value, 0),
         };
         let callable = value.and_then(|node| exact_callable(file, node));
+        bindings.push((name, ty, callable));
+    }
+    for (name, ty, callable) in bindings {
         file.bind_value(name, ty, callable);
     }
 }
@@ -153,7 +158,7 @@ fn range(file: &File<'_>, node: Node<'_>) {
         .field(c"left")
         .filter(|node| node.kind() == c"expression_list")
     {
-        for (position, node) in left.named_children().enumerate() {
+        for (position, node) in values(left).enumerate() {
             if let Some(name) = binding_name(file, node) {
                 file.bind(name, if position == 0 { key } else { value });
             }

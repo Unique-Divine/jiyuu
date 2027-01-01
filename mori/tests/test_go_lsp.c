@@ -332,6 +332,25 @@ TEST(golsp_package_variable_types) {
         {"var (\n\ta, b = MakeCart(), Make()\n)\n\nfunc Run() { b.Add() }", "Shelf.Add",
          "Cart.Add"},
         {"var a, b = MakeCart(), Make()\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var a, b, c = Make(), /* x */ MakeCart(), Make()\n\nfunc Run() { c.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var a, b = Make(), // first\n\tMake()\n\nfunc Run() { b.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var a, /* x */ b = MakeCart(), Make()\n\nfunc Run() { b.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"func Run() { var a *Cart; var b *Shelf; a, b = /* x */ MakeCart(), Make(); b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Run() { var a *Cart; var b *Shelf; a, /* x */ b = MakeCart(), Make(); b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Run() { a, /* x */ b := Both(); b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"func Run() { a, b := /* x */ Both(); b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"func Run(m map[string]*Shelf) { for _, /* x */ s := range m { s.Add() } }", "Shelf.Add",
+         "Cart.Add"},
+        {"func Run(a *Shelf) { { var a, b = MakeCart(), a.Self(); b.Add() } }", "Shelf.Add",
+         "Cart.Add"},
+        {"func Run(a *Shelf, b *Cart) { { var a, b = b, a; b.Add() } }", "Shelf.Add", "Cart.Add"},
+        {"func Run(x Adder, y Adder) { x, y = Make(), MakeCart(); x, y = y, x; y.Add() }",
+         "Shelf.Add", "Cart.Add"},
         {"var v, ok = map[int]*Shelf{}[1]\n\nfunc Run() { v.Add() }", "Shelf.Add", "Cart.Add"},
         {"func Run() { var a, b = MakeCart(), Make(); b.Add() }", "Shelf.Add", "Cart.Add"},
         {"var (\n\ta, b *Shelf\n)\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
@@ -351,7 +370,10 @@ TEST(golsp_package_variable_types) {
         snprintf(source, sizeof(source),
                  "package main\n\n"
                  "type Shelf struct{}\n\nfunc (s *Shelf) Add() {}\n\n"
+                 "func (s *Shelf) Self() *Shelf { return s }\n\n"
+                 "type Adder interface{ Add() }\n\n"
                  "type Cart int\n\nfunc (c Cart) Add() {}\n\n"
+                 "func (c Cart) Self() Cart { return c }\n\n"
                  "func Make() *Shelf { return nil }\n\nfunc MakeCart() *Cart { return nil }\n\n"
                  "func Both() (*Cart, *Shelf) { return nil, nil }\n\n%s\n",
                  cases[i].code);
