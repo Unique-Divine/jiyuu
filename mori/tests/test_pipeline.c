@@ -37972,7 +37972,12 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                                           "internal /* a */ abstract class Pet /* b */",
                                           "internal data object Pet",
                                           "class Pet"};
-    enum { HEADERS = sizeof(headers) / sizeof(headers[0]), FILES = HEADERS + 3, PADDING = 60 };
+    enum {
+        HEADERS = sizeof(headers) / sizeof(headers[0]),
+        FILES = HEADERS + 5,
+        LINKS = 16000,
+        PADDING = 60
+    };
     char names[FILES + PADDING][32];
     char texts[HEADERS][512];
     const char *files[FILES + PADDING];
@@ -38015,6 +38020,25 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                             "    fun länge() {}\n"
                             "}\n"
                             "fun ende(a: Erste, z: Zweite) { a.größe(); z.länge() }\n";
+    snprintf(names[HEADERS + 3], sizeof(names[HEADERS + 3]), "Semicolon.kt");
+    contents[HEADERS + 3] = "package semicolon\n"
+                            "internal abstract class Line { fun speak() {} };\n"
+                            "private open class Lines {\n"
+                            "    fun speak() {}\n"
+                            "} ;\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
+    /* The tree of such a chain has one level per call. */
+    static char chain[LINKS * 5 + 32];
+    size_t used = (size_t)snprintf(chain, sizeof(chain), "1");
+    for (int i = 0; i < LINKS; i++) {
+        memcpy(chain + used, " to 2", 5);
+        used += 5;
+    }
+    snprintf(chain + used, sizeof(chain) - used, "\nclass After\n");
+    snprintf(names[HEADERS + 4], sizeof(names[HEADERS + 4]), "Chain.kts");
+    contents[HEADERS + 4] = chain;
     snprintf(names[HEADERS + 1], sizeof(names[HEADERS + 1]), "Infix.kts");
     contents[HEADERS + 1] = "infix fun Any.shouldBe(check: () -> Unit) {}\n"
                             "fun both() {}\n"
@@ -38031,16 +38055,32 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
     static const struct {
         const char *name;
         int start, end;
-    } bare[] = {{"Bare.One", 2, 2},          {"Bare.Two", 3, 3},
-                {"Bare.Three", 4, 6},        {"Bare.Three.run", 5, 5},
-                {"Bare.Four", 7, 9},         {"Bare.between", 10, 10},
-                {"Bare.Five", 11, 15},       {"Bare.Five.Companion", 12, 14},
-                {"Bare.last", 16, 16},       {"Text.sign", 3, 3},
-                {"Text.Erste", 4, 6},        {"Text.Erste.größe", 5, 5},
-                {"Text.zwei", 7, 7},         {"Text.Zweite", 8, 10},
-                {"Text.Zweite.länge", 9, 9}, {"Text.ende", 11, 11},
-                {"Infix.shouldBe", 1, 1},    {"Infix.both", 2, 2},
-                {"Infix.After", 5, 5}};
+    } bare[] = {{"Bare.One", 2, 2},
+                {"Bare.Two", 3, 3},
+                {"Bare.Three", 4, 6},
+                {"Bare.Three.run", 5, 5},
+                {"Bare.Four", 7, 9},
+                {"Bare.between", 10, 10},
+                {"Bare.Five", 11, 15},
+                {"Bare.Five.Companion", 12, 14},
+                {"Bare.last", 16, 16},
+                {"Text.sign", 3, 3},
+                {"Text.Erste", 4, 6},
+                {"Text.Erste.größe", 5, 5},
+                {"Text.zwei", 7, 7},
+                {"Text.Zweite", 8, 10},
+                {"Text.Zweite.länge", 9, 9},
+                {"Text.ende", 11, 11},
+                {"Infix.shouldBe", 1, 1},
+                {"Infix.both", 2, 2},
+                {"Infix.After", 5, 5},
+                {"Semicolon.Line", 2, 2},
+                {"Semicolon.Line.speak", 2, 2},
+                {"Semicolon.Lines", 3, 5},
+                {"Semicolon.Lines.speak", 4, 4},
+                {"Semicolon.After", 6, 8},
+                {"Semicolon.After.speak", 7, 7},
+                {"Chain.After", 2, 2}};
     static const int counts[] = {FILES, FILES + PADDING};
     int wrong = 0;
     for (int c = 0; c < 2; c++) {

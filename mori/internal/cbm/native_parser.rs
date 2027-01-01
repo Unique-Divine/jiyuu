@@ -666,29 +666,29 @@ pub(crate) unsafe extern "C" fn cbm_parse_source(
 }
 
 /// The words of an expression and its lambdas in source order, without comments.
-fn kotlin_words<'tree>(
-    node: BorrowedNode<'tree>,
-    words: &mut Vec<BorrowedNode<'tree>>,
-) {
-    let kind = node.kind().to_bytes();
-    if kind == b"lambda_literal" || node.child_count() == 0 {
-        words.push(node);
-    } else {
-        for child in node.children().filter(|child| {
-            !matches!(
-                child.kind().to_bytes(),
-                b"line_comment" | b"multiline_comment"
-            )
-        }) {
-            kotlin_words(child, words);
+/// A chain of infix calls has one level per call, so this keeps its own stack.
+fn kotlin_words(expression: BorrowedNode<'_>) -> Vec<BorrowedNode<'_>> {
+    let mut words = Vec::new();
+    let mut pending = vec![expression];
+    while let Some(node) = pending.pop() {
+        match node.kind().to_bytes() {
+            b"line_comment" | b"multiline_comment" => {}
+            b"lambda_literal" => words.push(node),
+            _ if node.child_count() == 0 => words.push(node),
+            _ => {
+                let first = pending.len();
+                pending.extend(node.children());
+                pending[first..].reverse();
+            }
         }
     }
+    words
 }
 
 /// What to insert so that the grammar reads `internal abstract class Pet { }` as a class, in
 /// source order. It takes such a class for an infix call, mostly if another declaration
-/// follows. `()` after the name and `;` after the end rule that out. No real name is `class`,
-/// `interface` or `object`, since Kotlin reserves these words.
+/// follows. `()` after the name and `;` after the end rule that out, but a second `;` is an
+/// error. No real name is `class`, `interface` or `object`, since Kotlin reserves these words.
 fn kotlin_class_repairs(
     root: BorrowedNode<'_>,
     source: &[u8],
@@ -698,8 +698,7 @@ fn kotlin_class_repairs(
         .children()
         .filter(|child| child.kind() == c"infix_expression")
     {
-        let mut words = Vec::new();
-        kotlin_words(expression, &mut words);
+        let words = kotlin_words(expression);
         for (index, word) in words.iter().enumerate() {
             let constructor = match word.text(source) {
                 // In `String::class` the word is a keyword of the tree, not a name.
@@ -723,7 +722,10 @@ fn kotlin_class_repairs(
             if !constructor.is_empty() {
                 repairs.push((name.range().end, constructor));
             }
-            repairs.push((body.unwrap_or(name).range().end, ";"));
+            let end = body.unwrap_or(name).range().end;
+            if !source[end..].trim_ascii_start().starts_with(b";") {
+                repairs.push((end, ";"));
+            }
         }
     }
     repairs
