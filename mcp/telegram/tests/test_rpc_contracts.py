@@ -819,6 +819,9 @@ async def test_global_search_across_channels(monkeypatch):
         assert server.search_offsets == [(100, 0, 0, 0), (2, 8, 502, 12)]
         server.stall_search = True
         assert "Incomplete" in await messages.search_global(
+            query="sample", page=51, page_size=2, account="local"
+        )
+        assert "Incomplete" in await messages.search_global(
             query="sample", page=2, page_size=100, account="local"
         )
     finally:

@@ -1488,6 +1488,7 @@ async def _global_page(cl, query: str, skip: int, size: int) -> list[Message] | 
         limit=1,
     )
     seen = set()
+    starts = set()
     page = []
     while len(page) < size:
         request.limit = min(100, skip + size - len(page))
@@ -1502,8 +1503,10 @@ async def _global_page(cl, query: str, skip: int, size: int) -> list[Message] | 
         last._finish_init(cl, entities, None)
         rate = getattr(reply, "next_rate", None) or 0
         cursor = (last.chat_id, last.id, rate)
-        if cursor in seen:
+        start = (batch[0].chat_id, batch[0].id)
+        if start in starts or cursor in seen:
             return None
+        starts.add(start)
         seen.add(cursor)
         for msg in batch:
             if skip:
