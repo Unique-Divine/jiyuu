@@ -257,6 +257,51 @@ TEST(golsp_closure) {
     PASS();
 }
 
+/* A parameter of a function literal has its type wherever the literal stands. */
+TEST(golsp_function_literal_parameters) {
+    CBMFileResult *r = extract_go(
+        "package main\n\nimport \"net/http\"\n\n"
+        "type Shelf struct{}\n\nfunc (s *Shelf) Add(n string) {}\n\n"
+        "type Cart struct{}\n\nfunc (c *Cart) Add(n string) {}\n\n"
+        "type Adder interface{ Add(n string) }\n\n"
+        "func Each(f func(*Shelf)) {}\n\n"
+        "func asArgument() { Each(func(s *Shelf) { s.Add(\"a\") }) }\n\n"
+        "func asValue() { g := func(s *Shelf) { s.Add(\"a\") }; g(nil) }\n\n"
+        "func asAssigned() { var g func(*Shelf); g = func(s *Shelf) { s.Add(\"a\") }; g(nil) }\n\n"
+        "func inGo(x *Shelf) { go func(s *Shelf) { s.Add(\"a\") }(x) }\n\n"
+        "func inDefer(x *Shelf) { defer func(s *Shelf) { s.Add(\"a\") }(x) }\n\n"
+        "func inReturn() func(*Shelf) { return func(s *Shelf) { s.Add(\"a\") } }\n\n"
+        "func inField() any { return struct{ F func(*Shelf) }{F: func(s *Shelf) { s.Add(\"a\") }} "
+        "}\n\n"
+        "func grouped() any { return func(r, s *Shelf) { s.Add(\"a\") } }\n\n"
+        "func variadic() any { return func(s ...*Shelf) { s[0].Add(\"a\") } }\n\n"
+        "func namedResult() any { return func() (s *Shelf) { s.Add(\"a\"); return } }\n\n"
+        "func nested() { Each(func(s *Shelf) { Each(func(t *Shelf) { s.Add(\"a\") }) }) }\n\n"
+        "func overOuter(s *Cart) { Each(func(s *Shelf) { s.Add(\"a\") }) }\n\n"
+        "func afterLiteral(s *Shelf) { _ = func(s *Cart) {}; s.Add(\"a\") }\n\n"
+        "func fromLibrary(s *Cart) { _ = func(s http.Header) { s.Add(\"a\") } }\n\n"
+        "func byInterface() any { return func(s Adder) { s.Add(\"a\") } }\n");
+    ASSERT_NOT_NULL(r);
+    static const char *const callers[] = {
+        "asArgument", "asValue",  "asAssigned",  "inGo",   "inDefer",   "inReturn",    "inField",
+        "grouped",    "variadic", "namedResult", "nested", "overOuter", "afterLiteral"};
+    for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
+        int right = count_resolved(r, callers[i], "Shelf.Add");
+        int wrong = count_resolved(r, callers[i], "Cart.Add");
+        int open = count_resolved(r, callers[i], "s.Add");
+        if (right != 1 || wrong != 0 || open != 0) {
+            printf("  %s: Shelf.Add %d, Cart.Add %d, s.Add %d\n", callers[i], right, wrong, open);
+        }
+        ASSERT_EQ(right, 1);
+        ASSERT_EQ(wrong, 0);
+        ASSERT_EQ(open, 0);
+    }
+    ASSERT_EQ(count_resolved(r, "fromLibrary", "Cart.Add"), 0);
+    ASSERT_EQ(count_resolved(r, "byInterface", "Adder.Add"), 1);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* ── Category 9: Composite literals ────────────────────────────── */
 
 TEST(golsp_composite_literal) {
@@ -2368,6 +2413,7 @@ SUITE(go_lsp) {
 
     /* Closures */
     RUN_TEST(golsp_closure);
+    RUN_TEST(golsp_function_literal_parameters);
 
     /* Composite literals */
     RUN_TEST(golsp_composite_literal);

@@ -2,7 +2,7 @@
 
 use std::ffi::CStr;
 
-use super::bindings::{binding_name, statement, values};
+use super::bindings::{binding_name, body, statement, values};
 use super::members;
 use super::native::{File, TypeView};
 use super::{Node, builtin_call, evaluate, name, parse, qualified, spelling};
@@ -435,6 +435,7 @@ pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
         b"call_expression" => invocation(file, node),
         b"type_switch_statement" => return type_switch(file, node),
         b"select_statement" => return select(file, node),
+        b"func_literal" => return body(file, node),
         _ => {}
     }
 
