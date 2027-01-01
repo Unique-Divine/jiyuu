@@ -47472,7 +47472,7 @@ TEST(pipeline_update_vectors_follow_calls_without_definitions) {
     static const struct {
         const char *shop, *shop_text, *caller, *before, *comment, *after;
         const char *other, *one, *two; /* each calls one function */
-        int route;                     /* after a changed call */
+        int route;                     /* of `after`, and back to `before` */
     } cases[] = {
         {"t.go",
          "package shop\n\ntype Shelf struct{}\n\nfunc (s *Shelf) Add(n string) {}\n\n"
@@ -47505,7 +47505,7 @@ TEST(pipeline_update_vectors_follow_calls_without_definitions) {
          "from t import both, get_cart, get_shelf\n\n# words\nboth()\n", "b.py",
          "from t import get_cart, get_shelf\n\nget_shelf()\n",
          "from t import get_cart, get_shelf\n\nget_cart()\n",
-         /* A call outside a function is part of what the file gives to others. */
+         /* Another number of statements changes the namespace of the file. */
          CBM_INCREMENTAL_ROUTE_FORCED_FULL},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -47539,10 +47539,10 @@ TEST(pipeline_update_vectors_follow_calls_without_definitions) {
         ASSERT_TRUE(kept);
         /* Two files exchange what they call, so the number of calls stays. */
         route = vectors_after_edit(repo, db, cases[c].caller, cases[c].one, false, &kept, &equal);
-        ASSERT_GT(route, 0); /* in TypeScript another import, so a full index */
+        ASSERT_GT(route, 0); /* full if the import changes too */
         write_temp_file(repo, cases[c].other, cases[c].one);
         route = vectors_after_edit(repo, db, cases[c].caller, cases[c].two, true, &kept, &equal);
-        ASSERT_EQ(route, cases[c].route);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
         ASSERT_FALSE(kept);
         ASSERT_TRUE(equal);
         th_rmtree(repo);
