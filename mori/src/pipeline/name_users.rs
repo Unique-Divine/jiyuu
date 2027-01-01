@@ -33,9 +33,9 @@ struct NameList {
 
 /// `cbm_file_info_t`.
 #[repr(C)]
-struct FileInfo {
+pub(crate) struct FileInfo {
     path: *const c_char,
-    rel_path: *const c_char,
+    pub(crate) rel_path: *const c_char,
     language: c_int,
     size: i64,
     mtime_ns: i64,
@@ -286,7 +286,7 @@ unsafe fn surfaces<'a>(
 
 /// # Safety
 /// `items` has `count` items that outlive the use, or `count` is 0.
-unsafe fn list<'a, T>(items: *const T, count: c_int) -> &'a [T] {
+pub(crate) unsafe fn list<'a, T>(items: *const T, count: c_int) -> &'a [T] {
     if count <= 0 {
         return &[];
     }

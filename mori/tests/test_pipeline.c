@@ -48854,6 +48854,47 @@ static const char *own_names(char *out, size_t size, const char *text, const cha
 /* In each language with a surface, one file defines functions, one uses them and
  * one has nothing to do with them. Rust and C must take the same route and read
  * the same files again, and not the third one. */
+TEST(pipeline_definition_order_matches_c) {
+    enum { PATHS = 12, FILES = 10, PARTS = 14, ROUNDS = 5000 };
+    char names[PATHS][8];
+    for (int i = 0; i < PATHS; i++) {
+        snprintf(names[i], sizeof(names[i]), "f%d.kt", i);
+    }
+    unsigned seed = 7;
+    int twice = 0, unlisted = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+        cbm_file_info_t files[FILES] = {0};
+        const char *paths[PARTS];
+        int counts[PARTS], order[2][PARTS] = {{0}}, used[2], seen[PATHS] = {0}, listed[PATHS] = {0};
+#define NEXT(n) ((int)((seed = seed * 1103515245u + 12345u) >> 16) % (n))
+        int file_count = NEXT(FILES + 1);
+        int part_count = NEXT(PARTS + 1);
+        for (int i = 0; i < file_count; i++) {
+            int path = NEXT(PATHS);
+            files[i].rel_path = names[path];
+            listed[path] = 1;
+        }
+        for (int i = 0; i < part_count; i++) {
+            int path = NEXT(PATHS);
+            paths[i] = names[path];
+            counts[i] = NEXT(3);
+            twice += seen[path]++ == 1;
+            unlisted += !listed[path];
+        }
+#undef NEXT
+        for (int rust = 0; rust < 2; rust++) {
+            used[rust] = cbm_pipeline_test_definition_order(rust, files, file_count, paths, counts,
+                                                            part_count, order[rust]);
+        }
+        ASSERT_EQ(used[0], used[1]);
+        ASSERT_TRUE(used[0] >= 0);
+        ASSERT_EQ(memcmp(order[0], order[1], sizeof(order[0])), 0);
+    }
+    ASSERT_GT(twice, ROUNDS);
+    ASSERT_GT(unlisted, ROUNDS);
+    PASS();
+}
+
 TEST(pipeline_changed_definitions_match_c) {
     if (!git_available()) {
         FAIL("git unavailable");
@@ -51722,6 +51763,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_keeps_decorator_tags);
     RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
     RUN_TEST(pipeline_go_method_values_repair);
+    RUN_TEST(pipeline_definition_order_matches_c);
     RUN_TEST(pipeline_changed_definitions_match_c);
     RUN_TEST(pipeline_new_files_repair);
     RUN_TEST(pipeline_commit_keeps_override_links);
