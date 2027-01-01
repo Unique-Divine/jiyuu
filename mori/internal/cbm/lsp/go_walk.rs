@@ -327,6 +327,14 @@ fn case_type(node: Node<'_>) -> bool {
 }
 
 fn type_switch(file: &File<'_>, node: Node<'_>) {
+    let Some(_scope) = file.push_scope() else {
+        return;
+    };
+    for field in [c"initializer", c"value"] {
+        if let Some(child) = node.field(field) {
+            file.walk(child);
+        }
+    }
     let mut switch_name = None;
     let mut assigned = false;
     for child in node.children() {

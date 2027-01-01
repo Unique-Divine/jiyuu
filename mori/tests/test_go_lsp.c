@@ -257,6 +257,38 @@ TEST(golsp_closure) {
     PASS();
 }
 
+/* The head of a type switch is code like any other. */
+TEST(golsp_type_switch_head) {
+    CBMFileResult *r = extract_go(
+        "package main\n\n"
+        "type Shelf struct{}\n\nfunc (s *Shelf) Get() any { return nil }\n\n"
+        "type Cart struct{}\n\nfunc (c *Cart) Get() any { return nil }\n\n"
+        "func Make() *Shelf { return nil }\n\n"
+        "func value(s *Shelf) { switch s.Get().(type) { case int: } }\n\n"
+        "func named(s *Shelf) { switch v := s.Get().(type) { case int: _ = v } }\n\n"
+        "func start(s *Shelf) { switch x := s.Get(); v := x.(type) { case int: _ = v } }\n\n"
+        "func bound() { switch x := Make(); v := x.Get().(type) { case int: _ = v } }\n\n"
+        "func literal(c *Cart) {\n"
+        "\tswitch v := func(s *Shelf) any { return s.Get() }(nil).(type) { case int: _ = v }\n"
+        "}\n\n"
+        "func after(s *Shelf) { switch s := Make(); s.Get().(type) { case int: } }\n\n"
+        "func outer(x *Cart) { switch x := Make(); any(x).(type) { case int: }; x.Get() }\n");
+    ASSERT_NOT_NULL(r);
+    static const char *const callers[] = {"value", "named", "start", "bound", "literal", "after"};
+    for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
+        int right = count_resolved(r, callers[i], "Shelf.Get");
+        if (right != 1) {
+            printf("  %s: Shelf.Get %d\n", callers[i], right);
+        }
+        ASSERT_EQ(right, 1);
+        ASSERT_EQ(count_resolved(r, callers[i], "Cart.Get"), 0);
+    }
+    ASSERT_EQ(count_resolved(r, "outer", "Cart.Get"), 1);
+    ASSERT_EQ(count_resolved(r, "outer", "Shelf.Get"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* A parameter of a function literal has its type wherever the literal stands. */
 TEST(golsp_function_literal_parameters) {
     CBMFileResult *r = extract_go(
@@ -2426,6 +2458,7 @@ SUITE(go_lsp) {
 
     /* Closures */
     RUN_TEST(golsp_closure);
+    RUN_TEST(golsp_type_switch_head);
     RUN_TEST(golsp_function_literal_parameters);
 
     /* Composite literals */
