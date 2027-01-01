@@ -32,7 +32,7 @@ pub(crate) fn is_denied(path: &Path) -> bool {
 
 /// Whether Mori may not list the folder, or not open what is in it.
 #[cfg(feature = "native-engine-abi")]
-fn is_folder_denied(path: &Path) -> bool {
+pub(crate) fn is_folder_denied(path: &Path) -> bool {
     let denied =
         |error: std::io::Error| error.kind() == ErrorKind::PermissionDenied;
     path.read_dir().is_err_and(denied)
