@@ -40,6 +40,7 @@ unsafe extern "C" fn mori_closure_classify_manifest(
     context: *mut c_void,
     discovered: PathFn,
     try_seed_alias: PathFn,
+    closed: PathFn,
 ) -> *const c_char {
     // SAFETY: the caller lends an exclusive request for this call.
     let delta = unsafe { &mut *delta };
@@ -114,10 +115,18 @@ unsafe extern "C" fn mori_closure_classify_manifest(
     }
 
     let mut end = changed;
+    let mut closed_found = false;
     for row in stored {
         // SAFETY: this string belongs to a validated, live manifest row.
         let path = unsafe { CStr::from_ptr(row.path).to_bytes() };
         if fresh_paths.contains(path) {
+            continue;
+        }
+        // A file that Mori may not read any more is still there. It changes no
+        // other file, and its rows stay.
+        // SAFETY: the context and path stay live through the callback.
+        if unsafe { closed(context, row.path) } {
+            closed_found = true;
             continue;
         }
         // Preserve the C treatment of absent rows, including virtual rows.
@@ -132,12 +141,12 @@ unsafe extern "C" fn mori_closure_classify_manifest(
         }
     }
 
-    if end == 0 && !governed_seeded && !git_moved {
+    if end == 0 && !governed_seeded && !git_moved && !closed_found {
         return c"no_file_delta".as_ptr();
     }
     delta.changed_count = changed as c_int;
     delta.deleted_count = (end - changed) as c_int;
-    delta.git_only = end == 0 && !governed_seeded;
+    delta.git_only = end == 0 && !governed_seeded && !closed_found;
     std::ptr::null()
 }
 

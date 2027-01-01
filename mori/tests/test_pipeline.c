@@ -5129,6 +5129,60 @@ TEST(incremental_file_without_permission_does_not_stop_the_run) {
     th_rmtree(tmp);
     PASS();
 }
+
+/* A file that loses its permission is no deleted file. Here, a deleted Go file
+ * would mean a full build, because go.mod gives its package a path. */
+TEST(incremental_file_that_loses_its_permission_is_not_deleted) {
+    static const char of_file[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'pay/pay.go'";
+    static const char calls[] = "SELECT COUNT(*) FROM edges e JOIN nodes n ON n.id = e.target_id "
+                                "WHERE e.type = 'CALLS' AND n.file_path = 'pay/pay.go'";
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'pay/pay.go' AND detail = 'no-permission'";
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_closed_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "go.mod", "module shop\n\ngo 1.22\n");
+    write_temp_file(tmp, "pay/pay.go", "package pay\n\nfunc Pay() int { return 1 }\n");
+    write_temp_file(tmp, "main.go",
+                    "package main\n\nimport \"shop/pay\"\n\nfunc main() { pay.Pay() }\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/closed.db", tmp);
+    snprintf(path, sizeof(path), "%s/pay/pay.go", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int nodes = k8s_inc_count(db, of_file);
+    int edges = k8s_inc_count(db, calls);
+    ASSERT_GT(nodes, 0);
+    ASSERT_EQ(edges, 1);
+
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    for (int run = 0; run < 2; run++) {
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+        ASSERT_EQ(k8s_inc_count(db, calls), edges);
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, calls), edges);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* A deleted file goes, as before. */
+    ASSERT_EQ(remove(path), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    th_rmtree(tmp);
+    PASS();
+}
 #endif
 
 /* Deleting the only file that starts a program leaves no Process node
@@ -48452,6 +48506,7 @@ SUITE(pipeline_semantic_manifest_repro) {
 #ifndef _WIN32
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
     RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
+    RUN_TEST(incremental_file_that_loses_its_permission_is_not_deleted);
 #endif
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);

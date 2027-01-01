@@ -3751,8 +3751,9 @@ typedef struct {
 
 typedef bool (*closure_path_fn)(void *context, const char *path);
 extern const char *mori_closure_classify_manifest(closure_manifest_delta_t *delta, void *context,
-                                                 closure_path_fn discovered,
-                                                 closure_path_fn try_seed_alias);
+                                                  closure_path_fn discovered,
+                                                  closure_path_fn try_seed_alias,
+                                                  closure_path_fn closed);
 
 typedef struct {
     CBMHashTable *files_by_path;
@@ -3760,11 +3761,26 @@ typedef struct {
     const cbm_file_info_t *files;
     int file_count;
     const cbm_path_alias_collection_t *aliases;
+    const cbm_pipeline_t *pipeline;
 } closure_manifest_context_t;
 
 static bool closure_manifest_discovered(void *data, const char *path) {
     const closure_manifest_context_t *context = data;
     return cbm_ht_get(context->files_by_path, path) != NULL;
+}
+
+/* Did the scan leave the file out only because Mori may not read it? */
+static bool closure_manifest_closed(void *data, const char *path) {
+    const closure_manifest_context_t *context = data;
+    cbm_ignored_file_t *left_out = NULL;
+    int count = 0;
+    cbm_pipeline_get_ignored(context->pipeline, &left_out, &count, NULL);
+    for (int i = 0; i < count; i++) {
+        if (strcmp(left_out[i].rel_path, path) == 0) {
+            return strcmp(left_out[i].reason, "no-permission") == 0;
+        }
+    }
+    return false;
 }
 
 static bool closure_manifest_seed_alias(void *data, const char *path) {
@@ -3876,6 +3892,7 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
         .files = run->files,
         .file_count = run->file_count,
         .aliases = run->plan_aliases,
+        .pipeline = run->pipeline,
     };
     closure_manifest_delta_t delta = {
         .stored = run->stored,
@@ -3886,8 +3903,9 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
         .stored_count = run->stored_count,
         .fresh_count = run->fresh_count,
     };
-    const char *decline = mori_closure_classify_manifest(
-        &delta, &manifest_context, closure_manifest_discovered, closure_manifest_seed_alias);
+    const char *decline =
+        mori_closure_classify_manifest(&delta, &manifest_context, closure_manifest_discovered,
+                                       closure_manifest_seed_alias, closure_manifest_closed);
     cbm_log_info("incremental.closure_manifest", "implementation", "rust", "outcome",
                  decline ? decline : "classified");
     if (decline) {
