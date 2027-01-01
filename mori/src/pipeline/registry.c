@@ -98,7 +98,34 @@ typedef struct {
      * = unknown, compatible with every caller), one byte per entry. Grown in
      * lockstep with is_test, so is_test_cap bounds it too. */
     uint8_t *lang;
+    int companions; /* how many of items[] belong to an unnamed Kotlin companion */
 } qn_array_t;
+
+/* The part `Plain.Companion.make` or `Plain.Companion` of the QN of an unnamed Kotlin companion
+ * or of its member, or NULL for every other QN. */
+static const char *companion_tail(const char *qn) {
+    static const char word[] = "Companion";
+    const size_t len = sizeof(word) - SKIP_ONE;
+    const char *last = strrchr(qn, '.');
+    if (!last) {
+        return NULL;
+    }
+    const char *at = last + SKIP_ONE;
+    if (strcmp(at, word) != 0) {
+        if ((size_t)(last - qn) < len + PAIR_LEN) {
+            return NULL;
+        }
+        at = last - len;
+        if (strncmp(at, word, len) != 0 || at[-1] != '.') {
+            return NULL;
+        }
+    }
+    const char *class_name = at - SKIP_ONE;
+    while (class_name > qn && class_name[-1] != '.') {
+        class_name--;
+    }
+    return class_name;
+}
 
 typedef struct {
     uint64_t defaults;
@@ -178,6 +205,12 @@ struct cbm_registry {
     CBMHashTable *by_name;
     cbm_rust_swift_signature_index_t *swift_signatures;
     swift_owners_t *swift_owners;
+    /* Script functions inside another function (cbm_registry_mark_script_locals):
+     * a set of exact's keys, NULL when there are none. */
+    CBMHashTable *script_locals;
+    /* The languages of a name that files of several languages define
+     * (cbm_registry_note_language): one of exact's keys -> shared_langs_t. */
+    CBMHashTable *shared_langs;
 };
 
 /* ── Helpers ─────────────────────────────────────────────────────── */
@@ -1046,6 +1079,90 @@ bool cbm_suppress_external_import_shadow(const char *callee_name, const char *st
     return external_binding;
 }
 
+const char *cbm_import_bound_name(bool is_go, const char *callee_name, char *buf, size_t buf_len) {
+    const char *dot = is_go && callee_name ? strchr(callee_name, '.') : NULL;
+    /* A package gives access to exported names only. In `fs.decorate(...)` a
+     * variable has the name of the import. */
+    if (!dot || (dot[SKIP_ONE] >= 'a' && dot[SKIP_ONE] <= 'z') || dot[SKIP_ONE] == '_' ||
+        (size_t)(dot - callee_name) >= buf_len) {
+        return callee_name;
+    }
+    memcpy(buf, callee_name, (size_t)(dot - callee_name));
+    buf[dot - callee_name] = '\0';
+    return buf;
+}
+
+static bool is_path_part(const char *part, size_t len, const char *dir, size_t dir_len) {
+    return len == dir_len && memcmp(part, dir, len) == 0;
+}
+
+bool cbm_go_import_can_hold(const char *import_path, const char *file_path) {
+    const char *file = file_path ? strrchr(file_path, '/') : NULL;
+    size_t len = import_path ? strlen(import_path) : 0;
+    if (!import_path || !file_path) {
+        return false;
+    }
+    if (cbm_go_is_std_path(import_path)) {
+        /* The library's own repository has `strings` in `src/strings`. */
+        static const char src[] = "src/";
+        return file && strncmp(file_path, src, strlen(src)) == 0 &&
+               is_path_part(import_path, len, file_path + strlen(src),
+                            (size_t)(file - file_path) - strlen(src));
+    }
+    if (!file) {
+        return true; /* the folder of the project itself: its name is not known here */
+    }
+    const char *dir = file;
+    while (dir > file_path && dir[-SKIP_ONE] != '/') {
+        dir--;
+    }
+    size_t dir_len = (size_t)(file - dir);
+    const char *part = import_path + len;
+    while (part > import_path && part[-SKIP_ONE] != '/') {
+        part--;
+    }
+    size_t part_len = (size_t)(import_path + len - part);
+    if (is_path_part(part, part_len, dir, dir_len)) {
+        return true;
+    }
+    /* `example.com/clock/v2` can lie in `clock`. */
+    if (part == import_path || part_len < PAIR_LEN || part[0] != 'v' ||
+        strspn(part + SKIP_ONE, "0123456789") != part_len - SKIP_ONE) {
+        return false;
+    }
+    const char *end = part - SKIP_ONE;
+    part = end;
+    while (part > import_path && part[-SKIP_ONE] != '/') {
+        part--;
+    }
+    return is_path_part(part, (size_t)(end - part), dir, dir_len);
+}
+
+bool cbm_suppress_external_import_call(bool is_go, const char *callee_name,
+                                       const cbm_resolution_t *res, const CBMImportArray *imports,
+                                       const char **import_map_keys, int import_map_count,
+                                       const cbm_gbuf_t *gbuf) {
+    char buf[CBM_SZ_256];
+    const char *name = cbm_import_bound_name(is_go, callee_name, buf, sizeof(buf));
+    if (!cbm_suppress_external_import_shadow(name, res->strategy, imports, import_map_keys,
+                                             import_map_count, cbm_pipeline_get_pkgmap(),
+                                             cbm_pipeline_get_nsmap())) {
+        return false;
+    }
+    if (name == callee_name) {
+        return true;
+    }
+    const cbm_gbuf_node_t *target = cbm_gbuf_find_by_qn(gbuf, res->qualified_name);
+    for (int i = 0; target && i < imports->count; i++) {
+        const CBMImport *imp = &imports->items[i];
+        if (imp->local_name && strcmp(imp->local_name, name) == 0 &&
+            cbm_go_import_can_hold(imp->module_path, target->file_path)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool cbm_go_suppress_weak_method_match(bool is_go, bool is_method, const char *strategy,
                                        double confidence) {
     /* Go analog of the TS/JS guard above, same failure class: a selector call
@@ -1075,8 +1192,8 @@ bool cbm_go_suppress_weak_method_match(bool is_go, bool is_method, const char *s
     return confidence < CONF_UNIQUE_NAME;
 }
 
-bool cbm_go_suppress_bare_init_bind(bool is_go, bool is_member, const char *name,
-                                    const char *strategy, const char *target_label) {
+bool cbm_go_suppress_bare_bind(bool is_go, bool is_member, const char *name, const char *strategy,
+                               const char *target_label) {
     /* The Go spec gives `init` no binding in the package block: the
      * identifier declares init functions and nothing else, and "init
      * functions cannot be referred to from anywhere in a program". A method
@@ -1097,17 +1214,22 @@ bool cbm_go_suppress_bare_init_bind(bool is_go, bool is_member, const char *name
      * untouched: the sequential resolver emits them before its registry
      * guards run, so refusing one here would split the two resolvers.
      *
+     * The same holds for every other bare name: Go reaches a method or a field
+     * only through a selector. `int64(n)` and `string(b)` are conversions, and
+     * `check(err)` calls a local or a package function, never a method that
+     * has the same name.
+     *
      * Go-gated: elsewhere `init` is an ordinary name. A bare `init()` in a
      * Java, C#, C++, Kotlin or Ruby method calls the class's own method, and
      * a C, Python or JS `init` function is called by its bare name. */
-    if (!is_go || is_member || !name || strcmp(name, "init") != 0 || !target_label) {
+    if (!is_go || is_member || !name || !target_label) {
         return false;
     }
     if (strategy && strncmp(strategy, "lsp_", strlen("lsp_")) == 0) {
         return false;
     }
     if (strcmp(target_label, "Function") == 0) {
-        return true;
+        return strcmp(name, "init") == 0;
     }
     if (strcmp(target_label, "Method") == 0 || strcmp(target_label, "Field") == 0) {
         return weak_short_name_strategy(strategy);
@@ -1695,7 +1817,9 @@ void cbm_registry_free(cbm_registry_t *r) {
     if (!r) {
         return;
     }
-    /* by_name first: its items borrow exact's keys. */
+    /* by_name, script_locals and shared_langs first: they borrow exact's keys. */
+    cbm_ht_free(r->script_locals);
+    cbm_ht_free(r->shared_langs);
     cbm_ht_foreach(r->by_name, free_qn_array, NULL);
     cbm_ht_free(r->by_name);
     swift_owners_free(r->swift_owners);
@@ -1709,6 +1833,32 @@ void cbm_registry_free(cbm_registry_t *r) {
 }
 
 /* ── Registration ────────────────────────────────────────────────── */
+
+/* Up to eight languages, each as one byte that is the language plus one. */
+typedef uint64_t shared_langs_t;
+_Static_assert(sizeof(shared_langs_t) <= sizeof(void *), "the value of a hash table holds it");
+
+void cbm_registry_note_language(cbm_registry_t *r, const char *qualified_name, CBMLanguage lang) {
+    const char *owned = r ? cbm_ht_get_key(r->exact, qualified_name) : NULL;
+    if (!owned || lang < 0 || lang >= CBM_LANG_COUNT) {
+        return; /* an unknown language would fit every caller */
+    }
+    if (!r->shared_langs && !(r->shared_langs = cbm_ht_create(CBM_SZ_16))) {
+        return;
+    }
+    shared_langs_t langs = (shared_langs_t)(uintptr_t)cbm_ht_get(r->shared_langs, owned);
+    int shift = 0;
+    while (shift < 64 && (uint8_t)(langs >> shift) != 0) {
+        if ((uint8_t)(langs >> shift) == (uint8_t)(lang + SKIP_ONE)) {
+            return;
+        }
+        shift += 8;
+    }
+    if (shift < 64) {
+        langs |= (shared_langs_t)(uint8_t)(lang + SKIP_ONE) << shift;
+        cbm_ht_set(r->shared_langs, owned, (void *)(uintptr_t)langs);
+    }
+}
 
 /* Record `owned_qn` in the by-name bucket for `key`, keeping the bucket's
  * is_test and lang side arrays in step with its entries.
@@ -1752,6 +1902,7 @@ static void index_under_name(cbm_registry_t *r, const char *key, const char *own
         cbm_log_warn("registry.verdict_alloc_failed", "key", key);
         return;
     }
+    arr->companions += lang == CBM_LANG_KOTLIN && companion_tail(owned_qn);
     arr->is_test[arr->count - SKIP_ONE] = is_test ? 1 : 0;
     arr->lang[arr->count - SKIP_ONE] =
         (uint8_t)(lang >= 0 && lang < CBM_LANG_COUNT ? lang : CBM_LANG_COUNT);
@@ -1882,6 +2033,7 @@ void cbm_registry_add_lang_in_module(cbm_registry_t *r, const char *name,
     }
     const char *owned_qn = registry_add_exact(r, qualified_name, label);
     if (!owned_qn) {
+        cbm_registry_note_language(r, qualified_name, lang);
         return;
     }
 
@@ -1970,6 +2122,8 @@ void cbm_registry_follow_node(cbm_registry_t *r, const cbm_gbuf_node_t *node, CB
         if (arr->items[i] == owned_qn) {
             arr->is_test[i] = cbm_node_is_test(node) || cbm_is_test_file(node->file_path, lang) ||
                               cbm_registry_test_double_path(node->file_path);
+            cbm_registry_note_language(r, owned_qn, (CBMLanguage)arr->lang[i]);
+            arr->lang[i] = (uint8_t)(lang >= 0 && lang < CBM_LANG_COUNT ? lang : CBM_LANG_COUNT);
             break;
         }
     }
@@ -2105,6 +2259,225 @@ static void sort_name(const char *key, void *value, void *userdata) {
         arr->lang[i] = entries[i].lang;
     }
     free(entries);
+}
+
+struct cbm_script_span {
+    const char *file; /* where it is written, which can be another file than the node's */
+    char *own_file;   /* a copy, if it is another one */
+    const char *qn;
+    int start;
+    int end;
+    bool is_function;
+    bool is_script;
+    bool is_local; /* inside another one; set by script_spans_sort */
+};
+
+static bool lang_is_script(CBMLanguage lang) {
+    return lang == CBM_LANG_JAVASCRIPT || lang == CBM_LANG_TYPESCRIPT || lang == CBM_LANG_TSX ||
+           lang == CBM_LANG_VUE || lang == CBM_LANG_SVELTE;
+}
+
+CBMLanguage cbm_path_language(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return cbm_language_for_filename(slash ? slash + SKIP_ONE : path);
+}
+
+bool cbm_path_is_script(const char *path) {
+    return lang_is_script(cbm_path_language(path));
+}
+
+static void script_span_push(const char *file, int start, int end, void *userdata) {
+    cbm_script_spans_t *spans = userdata;
+    if (spans->count == spans->cap) {
+        int cap = spans->cap ? spans->cap * PAIR_LEN : CBM_SZ_256;
+        struct cbm_script_span *grown = realloc(spans->items, (size_t)cap * sizeof(*grown));
+        if (!grown) {
+            spans->failed = true;
+            return;
+        }
+        spans->items = grown;
+        spans->cap = cap;
+    }
+    const cbm_gbuf_node_t *node = spans->node;
+    /* `a.js` beside `a.ts` shares its nodes. The path lives only for this call. */
+    char *own_file = NULL;
+    if (strcmp(file, node->file_path) != 0) {
+        own_file = strdup(file);
+        spans->failed |= !own_file;
+    }
+    spans->items[spans->count++] =
+        (struct cbm_script_span){.file = own_file ? own_file : node->file_path,
+                                 .own_file = own_file,
+                                 .qn = node->qualified_name,
+                                 .start = start,
+                                 .end = end,
+                                 .is_function = strcmp(node->label, "Function") == 0,
+                                 .is_script = cbm_path_is_script(file)};
+}
+
+void cbm_script_spans_add(cbm_script_spans_t *spans, const cbm_gbuf_t *gbuf,
+                          const cbm_gbuf_node_t *node) {
+    if (!node->label || !node->file_path || !node->qualified_name || spans->failed ||
+        (strcmp(node->label, "Function") != 0 && strcmp(node->label, "Method") != 0)) {
+        return;
+    }
+    int first = spans->count;
+    spans->node = node;
+    cbm_gbuf_foreach_span(gbuf, node, script_span_push, spans);
+    for (int i = first; i < spans->count; i++) {
+        if (spans->items[i].is_script) {
+            return;
+        }
+    }
+    while (spans->count > first) {
+        free(spans->items[--spans->count].own_file);
+    }
+}
+
+/* By file, then the outer one first. */
+static int script_span_cmp(const void *a, const void *b) {
+    const struct cbm_script_span *x = a;
+    const struct cbm_script_span *y = b;
+    int c = strcmp(x->file, y->file);
+    if (c == 0) {
+        c = (x->start > y->start) - (x->start < y->start);
+    }
+    return c != 0 ? c : (y->end > x->end) - (y->end < x->end);
+}
+
+/* Sort the spans and find the functions inside another one. A function on the
+ * first or the last line of another one could stand beside it: not counted. */
+static void script_spans_sort(cbm_script_spans_t *spans) {
+    if (spans->count == 0) {
+        return;
+    }
+    qsort(spans->items, (size_t)spans->count, sizeof(*spans->items), script_span_cmp);
+    const struct cbm_script_span *outer = &spans->items[0];
+    for (int i = SKIP_ONE; i < spans->count; i++) {
+        struct cbm_script_span *s = &spans->items[i];
+        if (strcmp(s->file, outer->file) != 0 || s->end > outer->end) {
+            outer = s;
+        } else {
+            s->is_local =
+                s->is_script && s->is_function && s->start > outer->start && s->start < outer->end;
+        }
+    }
+}
+
+CBMHashTable *cbm_script_locals_finish(cbm_script_spans_t *spans) {
+    CBMHashTable *locals = spans->failed ? NULL : cbm_ht_create(CBM_SZ_256);
+    if (locals) {
+        script_spans_sort(spans);
+        for (int i = 0; i < spans->count; i++) {
+            if (spans->items[i].is_local) {
+                cbm_ht_set(locals, spans->items[i].qn, (void *)spans->items[i].qn);
+            }
+        }
+        /* Two functions of a file with one name share a node, and other files can name
+         * the one at the top level. */
+        for (int i = 0; i < spans->count; i++) {
+            if (!spans->items[i].is_local) {
+                cbm_ht_delete(locals, spans->items[i].qn);
+            }
+        }
+    }
+    for (int i = 0; i < spans->count; i++) {
+        free(spans->items[i].own_file);
+    }
+    free(spans->items);
+    *spans = (cbm_script_spans_t){0};
+    return locals;
+}
+
+typedef struct {
+    cbm_script_spans_t spans;
+    const cbm_gbuf_t *gbuf;
+} script_span_walk_t;
+
+static void script_span_visit(const cbm_gbuf_node_t *node, void *userdata) {
+    script_span_walk_t *walk = userdata;
+    cbm_script_spans_add(&walk->spans, walk->gbuf, node);
+}
+
+CBMHashTable *cbm_script_locals_of_gbuf(const cbm_gbuf_t *gbuf) {
+    script_span_walk_t walk = {.gbuf = gbuf};
+    if (gbuf) {
+        cbm_gbuf_foreach_node(gbuf, script_span_visit, &walk);
+    }
+    return cbm_script_locals_finish(&walk.spans);
+}
+
+static void mark_script_local(const char *key, void *value, void *userdata) {
+    (void)value;
+    cbm_registry_t *r = userdata;
+    const char *owned = cbm_ht_get_key(r->exact, key);
+    if (owned) {
+        cbm_ht_set(r->script_locals, owned, (void *)owned);
+    }
+}
+
+void cbm_registry_mark_script_locals(cbm_registry_t *r, const cbm_gbuf_t *gbuf) {
+    if (!r) {
+        return;
+    }
+    cbm_ht_free(r->script_locals);
+    r->script_locals = NULL;
+    CBMHashTable *locals = cbm_script_locals_of_gbuf(gbuf);
+    if (locals && cbm_ht_count(locals) > 0) {
+        r->script_locals = cbm_ht_create(CBM_SZ_256);
+        if (r->script_locals) {
+            cbm_ht_foreach(locals, mark_script_local, r);
+        }
+    }
+    cbm_ht_free(locals);
+}
+
+/* What follows the first `len` bytes of `scope` in `module_qn`, or NULL if it starts with
+ * something else. A hidden folder leaves a second dot in the module of the calling file
+ * (`p..site.menu` for `.site/menu.ts`), and none in the names of its functions. */
+static const char *after_scope(const char *module_qn, const char *scope, size_t len) {
+    for (size_t i = 0; i < len; i++, module_qn++) {
+        if (i > 0 && scope[i - 1] == '.' && module_qn[0] == '.') {
+            module_qn++;
+        }
+        if (*module_qn != scope[i]) {
+            return NULL;
+        }
+    }
+    return module_qn;
+}
+
+/* Does `qn` name a script function that lies inside another function of a file
+ * other than the caller's? The function's name follows the module of its file
+ * directly. The module of `dir/index.ts` ends in `.index`, the names in it do
+ * not (strip_init_or_index in fqn.c). */
+static bool script_local_elsewhere(const cbm_registry_t *r, const char *qn, const char *module_qn) {
+    if (!r->script_locals || !qn || !cbm_ht_has(r->script_locals, qn)) {
+        return false;
+    }
+    const char *dot = strrchr(qn, '.');
+    size_t len = dot ? (size_t)(dot - qn) : 0;
+    const char *rest = module_qn ? after_scope(module_qn, qn, len) : NULL;
+    return !rest || (rest[0] != '\0' && strcmp(rest, ".index") != 0);
+}
+
+bool cbm_registry_script_local_vetoed(const cbm_registry_t *r, const char *module_qn,
+                                      const cbm_resolution_t *res) {
+    return res->confidence < CONF_SUFFIX_MATCH && weak_short_name_strategy(res->strategy) &&
+           script_local_elsewhere(r, res->qualified_name, module_qn);
+}
+
+bool cbm_registry_script_local_call_vetoed(const cbm_registry_t *r, const CBMCall *call,
+                                           const char *module_qn, const cbm_resolution_t *res) {
+    if (call->callee_is_unpacked) {
+        return false;
+    }
+    if (cbm_registry_script_local_vetoed(r, module_qn, res)) {
+        return true;
+    }
+    return !call->callee_is_given && !strchr(call->callee_name, '.') &&
+           weak_short_name_strategy(res->strategy) &&
+           script_local_elsewhere(r, res->qualified_name, module_qn);
 }
 
 /* Several strategies take the first candidate that fits, or look at the first
@@ -3019,19 +3392,70 @@ static bool type_receiver_blind(const qn_array_t *arr, const char *callee_name, 
     return true;
 }
 
-/* The same-name candidates without the members -- Field and Method nodes --
- * in `view` (backed by the caller's buffers, at most REG_MAX_CANDIDATES
+/* A reference as its file writes it, and what the file imports. */
+typedef struct {
+    const char *written;
+    const char *module_qn;
+    const char **import_vals;
+    int import_count;
+} name_scope_t;
+
+/* Whether `written` is `<class><rest>`, or ends with it behind something else than a name. */
+static bool ends_with_member(const char *written, const char *class_name, size_t class_len,
+                             const char *rest) {
+    size_t len = strlen(written);
+    size_t rest_len = strlen(rest);
+    if (len < class_len + rest_len) {
+        return false;
+    }
+    const char *at = written + len - class_len - rest_len;
+    return strncmp(at, class_name, class_len) == 0 && strcmp(at + class_len, rest) == 0 &&
+           (at == written || (!isalnum((unsigned char)at[-1]) && at[-1] != '_'));
+}
+
+/* An unnamed companion, or a member of it, has no name that a file sees by itself. A reference
+ * means it only in the file of the class, through the class (`Plain.make`,
+ * `Plain.Companion.make`), or through an import of exactly this definition. */
+static bool companion_in_reach(const char *qn, const name_scope_t *scope) {
+    const char *tail = companion_tail(qn);
+    if (!tail) {
+        return true;
+    }
+    size_t module_len = scope->module_qn ? strlen(scope->module_qn) : 0;
+    if (module_len > 0 && strncmp(qn, scope->module_qn, module_len) == 0 && qn[module_len] == '.') {
+        return true;
+    }
+    size_t class_len = strcspn(tail, ".");
+    const char *rest = tail + class_len;
+    const char *member = strchr(rest + SKIP_ONE, '.');
+    if (ends_with_member(scope->written, tail, class_len, rest) ||
+        (member && ends_with_member(scope->written, tail, class_len, member))) {
+        return true;
+    }
+    for (int i = 0; scope->import_vals && i < scope->import_count; i++) {
+        /* The QN of the target, or in a parallel run the path as Kotlin writes it. */
+        if (scope->import_vals[i] &&
+            ends_with_member(scope->import_vals[i], tail, class_len, rest)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The same-name candidates in reach, on request without the members -- Field and
+ * Method nodes -- in `view` (backed by the caller's buffers, at most REG_MAX_CANDIDATES
  * entries). Every entry of a non-empty bucket has its stored verdict and
  * language (index_under_name), and the view carries them over. */
-static void candidates_without_members(const cbm_registry_t *r, const qn_array_t *arr,
-                                       qn_array_t *view, char **items, uint8_t *is_test,
-                                       uint8_t *lang) {
+static void candidates_in_reach(const cbm_registry_t *r, const qn_array_t *arr, bool skip_members,
+                                const name_scope_t *scope, qn_array_t *view, char **items,
+                                uint8_t *is_test, uint8_t *lang) {
     const uint8_t *flags = qn_test_flags(arr);
     const uint8_t *langs = qn_lang_flags(arr);
     int n = 0;
     for (int i = 0; i < arr->count; i++) {
-        const char *label = cbm_registry_label_of(r, arr->items[i]);
-        if (label && (strcmp(label, "Field") == 0 || strcmp(label, "Method") == 0)) {
+        const char *label = skip_members ? cbm_registry_label_of(r, arr->items[i]) : NULL;
+        if ((label && (strcmp(label, "Field") == 0 || strcmp(label, "Method") == 0)) ||
+            (arr->companions > 0 && !companion_in_reach(arr->items[i], scope))) {
             continue;
         }
         items[n] = arr->items[i];
@@ -3126,15 +3550,20 @@ static cbm_resolution_t resolve_name_lookup(const cbm_registry_t *r, const char 
     if (!arr || arr->count == 0) {
         return empty_result();
     }
-    if (arr->count > REG_MAX_CANDIDATES) {
+    const name_scope_t scope = {callee_name, module_qn, import_vals, import_count};
+    int count = arr->count;
+    for (int i = 0; arr->companions > 0 && i < arr->count; i++) {
+        count -= !companion_in_reach(arr->items[i], &scope);
+    }
+    if (count > REG_MAX_CANDIDATES) {
         return empty_result(); /* unresolvably ambiguous — see REG_MAX_CANDIDATES */
     }
-    if (skip_members) {
+    if (skip_members || count < arr->count) {
         qn_array_t view;
         char *view_items[REG_MAX_CANDIDATES];
         uint8_t view_test[REG_MAX_CANDIDATES];
         uint8_t view_lang[REG_MAX_CANDIDATES];
-        candidates_without_members(r, arr, &view, view_items, view_test, view_lang);
+        candidates_in_reach(r, arr, skip_members, &scope, &view, view_items, view_test, view_lang);
         if (view.count == 0) {
             return empty_result();
         }
@@ -3211,6 +3640,22 @@ static CBMLanguage registry_entry_language(const cbm_registry_t *r, const char *
     return CBM_LANG_COUNT;
 }
 
+/* Can a caller in this language mean the entry `qn`? `price` of `shop.py` and of
+ * `shop.ts` is one entry, so one language that fits is enough. */
+static bool registry_entry_fits(const cbm_registry_t *r, CBMLanguage caller_lang, const char *qn) {
+    if (cbm_lang_resolution_compatible(caller_lang, registry_entry_language(r, qn))) {
+        return true;
+    }
+    shared_langs_t langs =
+        r->shared_langs ? (shared_langs_t)(uintptr_t)cbm_ht_get(r->shared_langs, qn) : 0;
+    for (; langs != 0; langs >>= 8) {
+        if (cbm_lang_resolution_compatible(caller_lang, (CBMLanguage)((uint8_t)langs - SKIP_ONE))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* The cross-language veto (see cbm_lang_resolution_compatible). A name-only
  * answer carries no import or module evidence, so it only stands when the
  * caller's language can call the target: a JS `app.get` must not bind
@@ -3234,8 +3679,7 @@ bool cbm_registry_name_guess_vetoed(const cbm_registry_t *r, CBMLanguage caller_
         strcmp(res->strategy, "same_module") != 0) {
         return false;
     }
-    return !cbm_lang_resolution_compatible(caller_lang,
-                                           registry_entry_language(r, res->qualified_name));
+    return !registry_entry_fits(r, caller_lang, res->qualified_name);
 }
 
 /* call_lang: the calling file's language for a CALLS resolve, CBM_LANG_COUNT
@@ -4934,12 +5378,20 @@ int cbm_registry_swift_candidates_in_file(const cbm_registry_t *r, const CBMCall
     return SWIFT_INCOMPATIBLE;
 }
 
+/* For every name but that of a call: the resolvers of calls ask
+ * cbm_registry_script_local_call_vetoed themselves, after the hint from the receiver's name. */
+static cbm_resolution_t refuse_script_local(const cbm_registry_t *r, const char *module_qn,
+                                            cbm_resolution_t res) {
+    return cbm_registry_script_local_vetoed(r, module_qn, &res) ? empty_result() : res;
+}
+
 cbm_resolution_t cbm_registry_resolve(const cbm_registry_t *r, const char *callee_name,
                                       const char *module_qn, const char **import_map_keys,
                                       const char **import_map_vals, int import_map_count) {
-    return registry_resolve_scoped(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                                   import_map_count, module_qn ? strlen(module_qn) : 0, false,
-                                   CBM_LANG_COUNT, false);
+    cbm_resolution_t res = registry_resolve_scoped(
+        r, callee_name, module_qn, import_map_keys, import_map_vals, import_map_count,
+        module_qn ? strlen(module_qn) : 0, false, CBM_LANG_COUNT, false);
+    return refuse_script_local(r, module_qn, res);
 }
 
 static size_t lang_scope_len(const char *module_qn, CBMLanguage lang) {
@@ -4951,18 +5403,20 @@ cbm_resolution_t cbm_registry_resolve_lang(const cbm_registry_t *r, const char *
                                            const char *module_qn, const char **import_map_keys,
                                            const char **import_map_vals, int import_map_count,
                                            CBMLanguage lang) {
-    return registry_resolve_scoped(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                                   import_map_count, lang_scope_len(module_qn, lang), false,
-                                   CBM_LANG_COUNT, false);
+    cbm_resolution_t res = registry_resolve_scoped(
+        r, callee_name, module_qn, import_map_keys, import_map_vals, import_map_count,
+        lang_scope_len(module_qn, lang), false, CBM_LANG_COUNT, false);
+    return refuse_script_local(r, module_qn, res);
 }
 
 cbm_resolution_t cbm_registry_resolve_ref(const cbm_registry_t *r, const char *ref_name,
                                           const char *module_qn, const char **import_map_keys,
                                           const char **import_map_vals, int import_map_count,
-                                          CBMLanguage lang, bool caller_test) {
-    return registry_resolve_scoped(r, ref_name, module_qn, import_map_keys, import_map_vals,
-                                   import_map_count, lang_scope_len(module_qn, lang), false,
-                                   CBM_LANG_COUNT, caller_test);
+                                          CBMLanguage lang, bool caller_test, bool unpacked) {
+    cbm_resolution_t res = registry_resolve_scoped(
+        r, ref_name, module_qn, import_map_keys, import_map_vals, import_map_count,
+        lang_scope_len(module_qn, lang), false, CBM_LANG_COUNT, caller_test);
+    return unpacked ? res : refuse_script_local(r, module_qn, res);
 }
 
 static cbm_resolution_t resolve_call_lang(const cbm_registry_t *r, const char *callee_name,
@@ -5152,9 +5606,10 @@ cbm_resolution_t cbm_registry_resolve_lineage(const cbm_registry_t *r, const cha
      * and stores the relation-vetoed answer of the default variant — sharing
      * it would poison one variant with the other's semantics. SQL files hold
      * few distinct relation refs, so the chain walk stays cheap. */
-    return registry_resolve_chain(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                                  import_map_count, module_qn ? strlen(module_qn) : 0, false,
-                                  CBM_LANG_COUNT, false);
+    cbm_resolution_t res = registry_resolve_chain(
+        r, callee_name, module_qn, import_map_keys, import_map_vals, import_map_count,
+        module_qn ? strlen(module_qn) : 0, false, CBM_LANG_COUNT, false);
+    return refuse_script_local(r, module_qn, res);
 }
 
 /* Python looks a bare name up in the calling def's own scope, then in each

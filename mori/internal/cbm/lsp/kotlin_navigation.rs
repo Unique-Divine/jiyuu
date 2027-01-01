@@ -1,6 +1,6 @@
 //! Resolve Kotlin methods and properties reached through a receiver.
 
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
 use crate::ffi_output::c_str;
@@ -9,6 +9,8 @@ use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
 use crate::kotlin_call_dispatch::navigation_member;
+use crate::kotlin_companion::companion;
+use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_cross_def::cross_field_qn;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
@@ -17,12 +19,17 @@ use crate::kotlin_member_lookup::{
     cbm_kotlin_lookup_property_type, kt_join_dot,
 };
 use crate::kotlin_method_returns::cbm_kotlin_stdlib_method_return_type;
-use crate::kotlin_names::{is_class, own_extension};
+use crate::kotlin_names::{
+    call_return, callee, cbm_kotlin_function_name, is_class, member_for,
+    own_extension, reject,
+};
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
+    kotlin_resolve_class_name,
 };
 use crate::native_hash_table::HashTable;
+use crate::native_scope::cbm_scope_contains;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_method,
@@ -38,6 +45,7 @@ struct Navigation {
     class: Name,
     super_class: Name,
     it_type: *const Type,
+    scope: *const c_void,
 }
 
 unsafe extern "C" {
@@ -67,6 +75,57 @@ unsafe fn qualified(function: *const RegisteredFunc) -> Name {
     }
     // SAFETY: The resolver borrows this row from the native registry.
     unsafe { cbm_kotlin_registered_func_qn(function) }
+}
+
+/// Whether the receiver of a call names the class `owner`, and is no value of its type.
+unsafe fn names_class(
+    ctx: *mut KotlinContext,
+    view: &Navigation,
+    receiver: BorrowedNode<'_>,
+    owner: Name,
+) -> bool {
+    // `app.Plain` and `Plain` both end with the name of the class.
+    let name = match receiver.kind().to_bytes() {
+        b"simple_identifier" | b"identifier" => receiver,
+        b"navigation_expression" => match navigation_member(receiver) {
+            Some(member) => member,
+            None => return false,
+        },
+        _ => return false,
+    };
+    // `holder.Plain` is a property of the value `holder`.
+    let mut first = receiver;
+    while first.kind() == c"navigation_expression" {
+        match first.named_child(0) {
+            Some(child) => first = child,
+            None => return false,
+        }
+    }
+    if !matches!(
+        first.kind().to_bytes(),
+        b"simple_identifier" | b"identifier"
+    ) {
+        return false;
+    }
+    // SAFETY: The resolver lends the live nodes, scope and names.
+    unsafe {
+        let text = cbm_kotlin_type_node_text(ctx, name.as_raw());
+        let start = cbm_kotlin_type_node_text(ctx, first.as_raw());
+        if text.is_null()
+            || start.is_null()
+            || cbm_scope_contains(view.scope.cast(), start)
+        {
+            return false;
+        }
+        let class = CStr::from_ptr(owner);
+        if name.same_as(receiver) {
+            // An import can give the class another name.
+            let named = kotlin_resolve_class_name(ctx, text);
+            return !named.is_null() && CStr::from_ptr(named) == class;
+        }
+        let text = CStr::from_ptr(text).to_bytes();
+        class.to_bytes().rsplit(|&byte| byte == b'.').next() == Some(text)
+    }
 }
 
 fn is_library(qn: &CStr) -> bool {
@@ -130,12 +189,15 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             return cbm_type_unknown();
         }
         let receiver_kind = receiver.kind().to_bytes();
+        let arguments = argument_count(BorrowedNode::from_root(site));
         if receiver_kind == b"super_expression" {
             if !view.super_class.is_null() {
-                let target = qualified(kotlin_lookup_method(
+                let target = qualified(member_for(
                     ctx,
                     view.super_class,
                     member,
+                    arguments,
+                    site,
                 ));
                 if !target.is_null() {
                     emit(ctx, site, target, c"lsp_kt_super", 0.75);
@@ -145,7 +207,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
         }
         if receiver_kind == b"this_expression" {
             if !view.class.is_null() {
-                let method = kotlin_lookup_method(ctx, view.class, member);
+                let method = callee(ctx, view.class, member, arguments, site);
                 let target = qualified(method);
                 if !target.is_null() {
                     emit(ctx, site, target, c"lsp_kt_this", 0.70);
@@ -175,12 +237,43 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             receiver.as_raw(),
         ));
         if !owner.is_null() && !view.registry.is_null() {
-            let mut method = kotlin_lookup_method(ctx, owner, member);
+            // `Plain.make()` means the companion of the class, never a method of it.
+            let companion = if names_class(ctx, view, receiver, owner) {
+                companion(view.arena.cast(), view.registry, owner)
+            } else {
+                None
+            };
+            if let Some(companion) = companion
+                && !kotlin_lookup_method(ctx, companion, member).is_null()
+            {
+                let method = callee(ctx, companion, member, arguments, site);
+                let target = qualified(method);
+                if target.is_null() {
+                    return cbm_type_unknown();
+                }
+                emit(ctx, site, target, c"lsp_kt_static", 0.80);
+                return signature_return(method);
+            }
+            let mut method = if companion.is_some() {
+                ptr::null()
+            } else {
+                callee(ctx, owner, member, arguments, site)
+            };
             let mut target = qualified(method);
+            let found = kotlin_lookup_method(ctx, owner, member);
+            if method.is_null() && !found.is_null() {
+                // No method of this name takes the arguments, or it needs an object.
+                if companion.is_some() {
+                    reject(ctx, site, found);
+                }
+                return cbm_type_unknown();
+            }
+            // The registry finds any extension of the class. The imports decide which one
+            // the file sees.
             if !target.is_null()
-                && is_library(CStr::from_ptr(target))
-                && let Some(arguments) =
-                    argument_count(BorrowedNode::from_root(site))
+                && (is_library(CStr::from_ptr(target))
+                    || !cbm_kotlin_function_name(method).extension_of.is_null())
+                && let Some(arguments) = arguments
             {
                 let own = own_extension(
                     ctx,
@@ -214,7 +307,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                     }
                 }
                 emit(ctx, site, target, strategy, 0.90);
-                let declared = cbm_kotlin_bare_signature_return(method);
+                let declared = call_return(ctx, method, site);
                 if !declared.is_null() {
                     return declared;
                 }
@@ -231,22 +324,28 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 };
             }
 
-            // `Out.Dog()` makes a nested class.
             let class = kt_join_dot(view.arena.cast(), owner, member);
-            if BorrowedNode::from_root(site).kind() == c"call_expression"
-                && is_class(ctx, class)
-            {
-                emit(ctx, site, class, c"lsp_kt_constructor", 0.95);
+            let called =
+                BorrowedNode::from_root(site).kind() == c"call_expression";
+            if !called && companion.is_some() && is_class(ctx, class) {
+                // `Plain.Companion`, or another object in the class.
                 return cbm_type_named(view.arena.cast(), class);
             }
-
-            let companion =
-                kt_join_dot(view.arena.cast(), owner, c_str(c"Companion"));
-            let method = kotlin_lookup_method(ctx, companion, member);
-            let target = qualified(method);
-            if !target.is_null() {
-                emit(ctx, site, target, c"lsp_kt_static", 0.80);
-                return signature_return(method);
+            // `Out.Dog()` makes a nested class.
+            if called && is_class(ctx, class) {
+                let target = constructor_target(
+                    ctx,
+                    class,
+                    BorrowedNode::from_root(site),
+                );
+                emit(
+                    ctx,
+                    site,
+                    target.qualified,
+                    c"lsp_kt_constructor",
+                    target.confidence,
+                );
+                return cbm_type_named(view.arena.cast(), class);
             }
 
             cbm_kotlin_navigation_delegate(
@@ -275,6 +374,19 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 return property;
             }
 
+            // An extension of a library class, such as `fun Int.mark()`.
+            if let Some(arguments) = arguments {
+                let own = own_extension(
+                    ctx,
+                    CStr::from_ptr(owner),
+                    CStr::from_ptr(member),
+                    arguments,
+                );
+                if !own.is_null() {
+                    emit(ctx, site, qualified(own), c"lsp_kt_extension", 0.90);
+                    return signature_return(own);
+                }
+            }
             let target = qualified(cbm_registry_lookup_method(
                 view.registry,
                 owner,

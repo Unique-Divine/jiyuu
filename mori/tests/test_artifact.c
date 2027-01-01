@@ -177,7 +177,7 @@ TEST(artifact_import_rejects_size_mismatch) {
 
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    int rc = cbm_artifact_import(g_repo, import_db);
+    int rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_NEQ(rc, 0); /* must reject the mismatch, not import on the doctored size */
 
     cleanup_dir(g_tmpdir);
@@ -206,7 +206,7 @@ TEST(artifact_export_fast_roundtrip) {
     /* Import to a new path */
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    rc = cbm_artifact_import(g_repo, import_db);
+    rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_EQ(rc, 0);
 
     /* Verify imported DB has correct data */
@@ -220,6 +220,18 @@ TEST(artifact_export_fast_roundtrip) {
 
     cleanup_dir(g_tmpdir);
     PASS();
+}
+
+/* Byte 18 of an SQLite file: 1 in delete mode, 2 in WAL mode. Reading the byte
+ * cannot change the mode, as opening the store does. */
+static int journal_byte(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return -1;
+    }
+    int byte = fseek(f, 18, SEEK_SET) == 0 ? fgetc(f) : -1;
+    (void)fclose(f);
+    return byte;
 }
 
 /* The ADR travels with the exported artifact: it lives in the "<db>.adr.db"
@@ -239,7 +251,8 @@ TEST(artifact_export_roundtrip_keeps_adr) {
 
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
+    ASSERT_EQ(journal_byte(import_db), 1);
 
     /* The imported project starts with the team's ADR (restored into the
      * destination sidecar by import). */
@@ -304,7 +317,7 @@ TEST(artifact_export_without_adr_does_not_resurrect_legacy_row) {
 
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
 
     cbm_store_t *dst = cbm_store_open_path(import_db);
     ASSERT_NOT_NULL(dst);
@@ -343,7 +356,7 @@ TEST(artifact_import_does_not_clobber_local_adr) {
      * Windows cannot rename over an existing file. Remove the destination graph DB
      * (keeping the sidecar + its marker) to match production. */
     remove_graph_db_keep_sidecar(import_db);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
 
     /* Local B is preserved — the import did not overwrite it with shared A. */
     cbm_store_t *dst = cbm_store_open_path(import_db);
@@ -390,7 +403,7 @@ TEST(artifact_import_restores_adr_when_local_absent) {
     /* Import only runs when the graph DB is missing; remove it (keep the marked
      * sidecar) so the rename succeeds on Windows too. */
     remove_graph_db_keep_sidecar(import_db);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
 
     /* The shared ADR "A" is restored despite the pre-existing marker. */
     cbm_store_t *dst = cbm_store_open_path(import_db);
@@ -428,7 +441,7 @@ TEST(artifact_import_logs_failed_adr_restore) {
     ASSERT_EQ(cbm_mkdir(adr_dir), 0);
 
     capture_logs_start();
-    int rc = cbm_artifact_import(g_repo, import_db);
+    int rc = cbm_artifact_import(g_repo, import_db, NULL);
     const char *logs = capture_logs_end();
 
     ASSERT_EQ(rc, 0); /* the graph DB is installed; the restore stays best-effort */
@@ -459,7 +472,7 @@ TEST(artifact_export_best_roundtrip) {
     /* Import and verify */
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    rc = cbm_artifact_import(g_repo, import_db);
+    rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_EQ(rc, 0);
 
     cbm_store_t *s = cbm_store_open_path(import_db);
@@ -792,8 +805,8 @@ TEST(artifact_metadata_matches_c) {
     ASSERT_EQ(refused, 2);
 
     static const char *const stored[] = {
-        "{\"schema_version\":2,\"original_size\":1000,\"commit\":\"ab\","
-        "\"reconcile_basis\":\"git-clean-head\"}",
+        ("{\"schema_version\":2,\"original_size\":1000,\"commit\":\"ab\","
+         "\"reconcile_basis\":\"git-clean-head\"}"),
         "{\"schema_version\":2.0,\"original_size\":1e3,\"commit\":\"\"}",
         "{\"schema_version\":-3,\"original_size\":18446744073709551615}",
         "{\"schema_version\":4294967298,\"original_size\":18446744073709551616}",
@@ -923,7 +936,7 @@ TEST(artifact_schema_version_mismatch) {
     /* Import should fail */
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    int rc = cbm_artifact_import(g_repo, import_db);
+    int rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_NEQ(rc, 0);
 
     cleanup_dir(g_tmpdir);
@@ -936,7 +949,7 @@ TEST(artifact_import_missing) {
     /* Import from repo without artifact should fail gracefully */
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
-    int rc = cbm_artifact_import(g_repo, import_db);
+    int rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_NEQ(rc, 0);
 
     cleanup_dir(g_tmpdir);
@@ -1034,9 +1047,9 @@ TEST(artifact_roundtrip_non_ascii_paths) {
     ASSERT_TRUE(cbm_mkdir_p(cache_dir, 0755));
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported.db", cache_dir);
-    ASSERT_EQ(cbm_artifact_import(repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(repo, import_db, NULL), 0);
     /* Re-import replaces the existing cache db (the second-session path). */
-    ASSERT_EQ(cbm_artifact_import(repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(repo, import_db, NULL), 0);
 
     cbm_store_t *s = cbm_store_open_path(import_db);
     ASSERT_NOT_NULL(s);
@@ -1174,8 +1187,8 @@ TEST(artifact_export_refuses_symlinked_artifact_dir) {
 TEST(artifact_null_safety) {
     ASSERT_NEQ(cbm_artifact_export(NULL, "/tmp", "p", 0), 0);
     ASSERT_NEQ(cbm_artifact_export("/tmp/x.db", NULL, "p", 0), 0);
-    ASSERT_NEQ(cbm_artifact_import(NULL, "/tmp/x.db"), 0);
-    ASSERT_NEQ(cbm_artifact_import("/tmp", NULL), 0);
+    ASSERT_NEQ(cbm_artifact_import(NULL, "/tmp/x.db", NULL), 0);
+    ASSERT_NEQ(cbm_artifact_import("/tmp", NULL, NULL), 0);
     ASSERT_FALSE(cbm_artifact_exists(NULL));
     ASSERT_NULL(cbm_artifact_commit(NULL));
     ASSERT_EQ(cbm_artifact_reconcile_hashes(NULL, "/tmp/x.db", "p"), -1);
@@ -1262,7 +1275,7 @@ TEST(artifact_fast_export_snapshots_live_wal_store) {
 
     char import_db[1024];
     snprintf(import_db, sizeof(import_db), "%s/imported_wal.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db, NULL), 0);
 
     cbm_store_t *imp = cbm_store_open_path(import_db);
     ASSERT_NOT_NULL(imp);
@@ -1593,7 +1606,7 @@ TEST(artifact_reconcile_restamps_unchanged) {
     /* Import A's artifact into a fresh cache DB for B. */
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Pin a.rs's row to a sentinel so "changed rows stay foreign" is a
      * deterministic assertion instead of an mtime-granularity race. */
@@ -1623,6 +1636,168 @@ TEST(artifact_reconcile_restamps_unchanged) {
     PASS();
 }
 
+/* Index a clone from its committed index, as the index tool does. Returns 1 if
+ * the description of that index was written again, 0 if not and -1 on an error. */
+static int index_imported_clone(const char *repo, const char *db, bool imported, bool persistence) {
+    char meta[1152];
+    snprintf(meta, sizeof(meta), "%s/.codebase-memory/artifact.json", repo);
+    /* Blanks that JSON allows and that no export writes. */
+    static const char mark[] = "\n\n \n";
+    FILE *out = fopen(meta, "ab");
+    if (!out) {
+        return -1;
+    }
+    bool marked = fputs(mark, out) >= 0;
+    marked = fclose(out) == 0 && marked;
+    char *project = cbm_project_name_from_path(repo);
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FAST);
+    int rc = -1;
+    if (marked && project && p && cbm_artifact_import(repo, db, project) == 0 &&
+        cbm_artifact_reconcile_hashes(repo, db, project) >= 0) {
+        if (imported) {
+            cbm_artifact_mark_imported(repo, db, project);
+        }
+        cbm_pipeline_set_persistence(p, persistence);
+        if (cbm_pipeline_run(p) == 0) {
+            rc = meta_contains(repo, mark) ? 0 : 1;
+        }
+    }
+    cbm_pipeline_free(p);
+    free(project);
+    return rc;
+}
+
+/* The commit of the index itself moves the commit, so each import saw a change
+ * and wrote the same index again, into a file that is under version control. */
+TEST(artifact_import_leaves_the_files_alone_when_only_the_commit_moved) {
+    setup_artifact_test();
+    char *project = NULL;
+    BUILD_TRUSTED_REPO_OR_FAIL(project);
+    free(project);
+    char repo[1024];
+    ASSERT(clone_to_b(repo, sizeof(repo)));
+    static const struct {
+        const char *name;
+        bool imported, persistence, edit;
+        int written;
+    } cases[] = {
+        {"imported", true, false, false, 0},
+        {"imported, export asked for", true, true, false, 1},
+        {"index was there before", false, false, false, 1},
+        {"imported, a file changed", true, false, true, 1},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(runf("git -C \"%s\" checkout -q -- .", repo), 0);
+        if (cases[i].edit) {
+            char path[1152];
+            snprintf(path, sizeof(path), "%s/a.rs", repo);
+            write_text_file(path, "pub fn f0() { /* changed */ }\n");
+        }
+        char db[1152];
+        snprintf(db, sizeof(db), "%s/import%zu.db", g_tmpdir, i);
+        int written = index_imported_clone(repo, db, cases[i].imported, cases[i].persistence);
+        printf("  %s: written %d\n", cases[i].name, written);
+        ASSERT_EQ(written, cases[i].written);
+    }
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
+/* Whether a further run in the same clone writes the shared files. */
+static int index_again(const char *repo, const char *db, bool persistence) {
+    char meta[1152];
+    snprintf(meta, sizeof(meta), "%s/.codebase-memory/artifact.json", repo);
+    int64_t before = t_mtime_ns(meta);
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FAST);
+    cbm_pipeline_set_persistence(p, persistence);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    return rc == 0 ? t_mtime_ns(meta) != before : -1;
+}
+
+static bool change_index(const char *db, const char *project, bool record) {
+    cbm_store_t *store = cbm_store_open_path(db);
+    int rc = !store   ? CBM_STORE_ERR
+             : record ? cbm_store_adr_store(store, project, "## PURPOSE\nNew.\n")
+                      : cbm_store_meta_put(store, "test_links", "1");
+    cbm_store_close(store);
+    return rc == CBM_STORE_OK;
+}
+
+/* Only the run that imported left the files alone, and the next one wrote them. */
+TEST(artifact_stays_as_it_is_while_it_describes_the_index) {
+    setup_artifact_test();
+    char *first = NULL;
+    BUILD_TRUSTED_REPO_OR_FAIL(first);
+    free(first);
+    char repo[1024], db[1152], note[1200], source[1152];
+    ASSERT(clone_to_b(repo, sizeof(repo)));
+    snprintf(db, sizeof(db), "%s/later.db", g_tmpdir);
+    snprintf(note, sizeof(note), "%s.shared", db);
+    snprintf(source, sizeof(source), "%s/a.rs", repo);
+    char *project = cbm_project_name_from_path(repo);
+    ASSERT_NOT_NULL(project);
+    ASSERT_EQ(index_imported_clone(repo, db, true, false), 0);
+    ASSERT_EQ(index_again(repo, db, false), 0);
+    /* Twice, so the note of a run that skipped the export is used as well. */
+    for (int i = 0; i < 2; i++) {
+        ASSERT_EQ(runf("git -C \"%s\" commit -q --allow-empty -m later", repo), 0);
+        ASSERT_EQ(index_again(repo, db, false), 0);
+    }
+
+    static const char *const changes[] = {"decision record",   "links",           "older files",
+                                          "older description", "no note",         "broken note",
+                                          "source file",       "export asked for"};
+    for (int i = 0; i < 8; i++) {
+        switch (i) {
+        case 0:
+        case 1:
+            ASSERT(change_index(db, project, i == 0));
+            break;
+        case 2:
+        case 3:
+            ASSERT_EQ(runf("git -C \"%s\" checkout -q -- .codebase-memory%s", repo,
+                           i == 3 ? "/artifact.json" : ""),
+                      0);
+            break;
+        case 4:
+            ASSERT_EQ(remove(note), 0);
+            break;
+        case 5:
+            write_text_file(note, "1 2\n");
+            break;
+        case 6:
+            write_text_file(source, "pub fn f0() { /* changed */ }\n");
+            break;
+        default:
+            break;
+        }
+        int written = index_again(repo, db, i == 7);
+        int then = index_again(repo, db, false);
+        printf("  %s: written %d, then %d\n", changes[i], written, then);
+        ASSERT_EQ(written, 1);
+        ASSERT_EQ(then, 0);
+    }
+
+    /* A write during a read stays in the -wal file, and the index file keeps its time. */
+    sqlite3 *reader = NULL;
+    ASSERT_EQ(sqlite3_open(db, &reader), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(reader, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL), SQLITE_OK);
+    ASSERT_GTE(index_again(repo, db, false), 0);
+    ASSERT_EQ(index_again(repo, db, false), 0);
+    ASSERT_EQ(sqlite3_exec(reader, "BEGIN; SELECT count(*) FROM nodes;", NULL, NULL, NULL),
+              SQLITE_OK);
+    int64_t before = t_mtime_ns(db);
+    ASSERT(change_index(db, project, false));
+    ASSERT_EQ(t_mtime_ns(db), before);
+    ASSERT_EQ(index_again(repo, db, false), 1);
+    ASSERT_EQ(sqlite3_exec(reader, "COMMIT;", NULL, NULL, NULL), SQLITE_OK);
+    sqlite3_close(reader);
+    free(project);
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
 TEST(artifact_reconcile_skips_untracked_rows) {
     setup_artifact_test();
     char *proj = NULL;
@@ -1644,7 +1819,7 @@ TEST(artifact_reconcile_skips_untracked_rows) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Simulate the exporter having indexed gen.rs: insert a foreign-mtime row. */
     const int64_t foreign_mtime = 12345;
@@ -1679,7 +1854,7 @@ TEST(artifact_reconcile_skips_untrusted_metadata) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Snapshot one foreign mtime, then strip the trust marker. */
     cbm_store_t *s = cbm_store_open_path(dbB);
@@ -1724,7 +1899,7 @@ TEST(artifact_reconcile_skips_unknown_commit) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Rewrite artifact.json: keep the marker but point commit at a hex-valid
      * SHA that does not exist locally -> the object-existence gate fails. */
@@ -1754,7 +1929,7 @@ TEST(artifact_reconcile_skips_non_hex_commit) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* A commit field carrying shell metacharacters must never reach a command
      * string: is_hex_oid is the hard gate in front of every interpolation. */
@@ -1787,7 +1962,7 @@ TEST(artifact_reconcile_skips_without_git) {
 
     char dbB[1152];
     snprintf(dbB, sizeof(dbB), "%s/b.db", g_tmpdir);
-    ASSERT_EQ(cbm_artifact_import(repoB, dbB), 0);
+    ASSERT_EQ(cbm_artifact_import(repoB, dbB, NULL), 0);
 
     /* Disable the repo by renaming .git (portable; `rm -rf` is not a cmd.exe
      * builtin). Marker + commit still present, but every git call now fails. */
@@ -1836,6 +2011,8 @@ SUITE(artifact) {
     RUN_TEST(artifact_export_refuses_symlinked_artifact_dir);
     RUN_TEST(artifact_null_safety);
     RUN_TEST(artifact_export_marks_clean_basis);
+    RUN_TEST(artifact_import_leaves_the_files_alone_when_only_the_commit_moved);
+    RUN_TEST(artifact_stays_as_it_is_while_it_describes_the_index);
     RUN_TEST(artifact_reconcile_restamps_unchanged);
     RUN_TEST(artifact_reconcile_skips_untracked_rows);
     RUN_TEST(artifact_reconcile_skips_untrusted_metadata);

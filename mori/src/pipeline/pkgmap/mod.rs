@@ -1,6 +1,7 @@
 //! Discover package maps and resolve imports for native index runs.
 
 mod graph;
+mod import_file;
 pub(crate) mod json;
 mod manifest;
 mod namespace;

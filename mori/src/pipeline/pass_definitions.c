@@ -169,8 +169,12 @@ static void process_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *def, const
      * file's verdict only for functions, methods and the module: a variable,
      * field or class in a test file keeps is_test=false, and ranked as real
      * code it beat production candidates on proximity. Ranking only: the
-     * stored is_test property is untouched. */
-    if (node_id > 0 && cbm_label_is_registry_symbol(def->label)) {
+     * stored is_test property is untouched.
+     * A type and a folder can have one qualified name. If the node is the
+     * folder, the type is not registered, or references to it would lead to the
+     * folder. A repair registers the stored nodes and does not see it either. */
+    if (node_id > 0 && cbm_label_is_registry_symbol(def->label) &&
+        !cbm_pipeline_node_is_dir_container(cbm_gbuf_find_by_id(ctx->gbuf, node_id))) {
         if (cbm_def_props_generated(def->extra_props)) {
             cbm_registry_add_qn_only(ctx->registry, def->qualified_name, def->label);
         } else {
@@ -885,6 +889,7 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
         }
     }
 
+    cbm_registry_mark_script_locals(ctx->registry, ctx->gbuf);
     cbm_registry_sort_names(ctx->registry);
     cbm_registry_build_swift_owners(ctx->registry, ctx->gbuf, ctx->repo_path, ctx->excluded_dirs,
                                     ctx->excluded_count);

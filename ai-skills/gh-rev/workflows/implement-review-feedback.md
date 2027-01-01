@@ -100,7 +100,7 @@ originating finding remains the durable task record.
 
 For changes involving concurrency, persistence, migrations, security,
 recovery, filesystem replacement, or other non-obvious failure modes, ask a
-separate read-only reviewer to inspect the implemented diff before handoff when
+separate reviewer to inspect the implemented diff before handoff when
 an independent-review capability is available.
 
 Give that reviewer:
@@ -113,7 +113,9 @@ Give that reviewer:
 Ask for actionable correctness findings with concrete evidence, each rated P0
 to P3 under the Severity section of the `gh-pr-review` skill. Require
 the reviewer to distinguish the observed problem from any suggested
-remediation. The reviewer must not edit files.
+remediation. The reviewer can write code, run tests and save evidence.
+Ask which results apply to the submitted revision and which required
+changes by the reviewer.
 
 Verify any returned concern before changing code. Automatically address only
 findings that satisfy the safe criteria above; ask the user about meaningful
@@ -121,8 +123,7 @@ design choices. After accepted corrections, use the same reviewer to verify its
 original findings against the updated diff. This verification should not
 expand scope unless it identifies another material defect.
 
-This read-only pass is an implementation guardrail, not automatically a new
-`gh-rev` submission or GitHub review. Allocate a new durable revision only when
+This pass verifies the implementation. Allocate a new durable revision only when
 the user asks for another independent review pass, not merely because a
 reviewer verified fixes during implementation.
 

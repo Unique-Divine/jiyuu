@@ -9566,7 +9566,9 @@ TEST(doc_mentions_msbuild_many_project_files) {
             (unsigned long long)cbm_msb_test_value_live_bytes());
     ASSERT_EQ(dm_mentions_from(db, "Uses.Uses"), DM_PROJECTS);
     ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved"), 0);
-    bool shared_once = records <= 2 * SHARED_RECORDS + 16 * DM_PROJECTS;
+    /* The project files are read twice, for calls and for links. Each time the shared
+     * part is evaluated once, not once per project. */
+    bool shared_once = records <= 2 * (2 * SHARED_RECORDS + 16 * DM_PROJECTS);
     bool released = cbm_msb_test_value_live_bytes() == 0;
     dm_unlink_db(db);
     th_rmtree(tmp);

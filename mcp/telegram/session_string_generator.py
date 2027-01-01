@@ -14,7 +14,15 @@ from telethon.sessions import StringSession
 from telethon import TelegramClient
 from telegram_mcp.client_identity import client_identity_kwargs
 from telegram_mcp.install_guard import UnsafeInstallationError, assert_safe_distribution
-from telegram_mcp.session_store import Profile, State, StoreError, import_profile, valid_name
+from telegram_mcp.session_store import (
+    Profile,
+    ProfileMissing,
+    State,
+    StoreError,
+    import_profile,
+    read_profile,
+    valid_name,
+)
 
 
 class ExpiringToken(Protocol):
@@ -55,8 +63,11 @@ class PhoneClient(SignInClient, Protocol):
 _QR_MAX_REFRESHES = 10
 
 
-def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Save an encrypted Telegram MCP profile.")
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog=None if argv is None else "telegram-mcp login",
+        description="Log in to Telegram and save the login as an encrypted profile.",
+    )
     parser.add_argument("--profile", default="default", help="Profile name to save.")
     login_group = parser.add_mutually_exclusive_group()
     login_group.add_argument(
@@ -69,7 +80,7 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Use phone number + verification code login without prompting for a login method.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def _check_installation() -> None:
@@ -157,18 +168,38 @@ async def _phone_login(client: PhoneClient) -> None:
         await client.sign_in(password=pw)
 
 
+def _check_storage(profile_name: str) -> State:
+    """Fail before sign-in if the encrypted store can't take the new login."""
+    try:
+        state = State.discover()
+        try:
+            read_profile(state, profile_name)
+        except ProfileMissing:
+            pass
+        return state
+    except OSError as error:
+        raise StoreError(
+            f"Telegram MCP could not use its state directory ({type(error).__name__})"
+        ) from None
+
+
 def main() -> None:
-    asyncio.run(_main())
+    asyncio.run(enroll())
 
 
-async def _main() -> None:
-    args = _parse_args()
+async def enroll(argv: list[str] | None = None) -> str:
+    """Log in interactively, save the encrypted profile and return its name."""
+    args = _parse_args(argv)
     _check_installation()
 
     if not sys.stdin.isatty() or not sys.stderr.isatty():
         raise SystemExit("Run Telegram setup in a private terminal")
     try:
         profile_name = valid_name(args.profile)
+        state = _check_storage(profile_name)
+    except StoreError as exc:
+        raise SystemExit(str(exc)) from None
+    try:
         api_id = int(input("Telegram API ID from my.telegram.org/apps: ").strip())
         api_hash = getpass.getpass("Telegram API hash: ").strip()
     except (EOFError, ValueError):
@@ -209,12 +240,13 @@ async def _main() -> None:
             )
         finally:
             await client.disconnect()
-        await import_profile(State.discover(), profile_name, profile)
+        await import_profile(state, profile_name, profile)
     except StoreError as exc:
         raise SystemExit(str(exc)) from None
     except Exception:
         raise SystemExit("Telegram setup could not verify and save the profile") from None
     print("Telegram profile verified and saved encrypted.")
+    return profile_name
 
 
 if __name__ == "__main__":

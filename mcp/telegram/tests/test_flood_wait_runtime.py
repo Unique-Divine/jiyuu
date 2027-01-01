@@ -11,6 +11,7 @@ from telethon.sessions import StringSession
 from telethon.tl.types import PeerChannel
 
 from telegram_mcp import request_policy, runtime
+from telegram_mcp.session_store import Profile
 from telegram_mcp.tools import chats, groups, messages
 
 
@@ -28,7 +29,7 @@ def test_clients_absorb_short_waits_by_default(monkeypatch):
     monkeypatch.setattr(runtime, "PolicyTelegramClient", fake_client)
     monkeypatch.setattr(runtime, "_build_proxy_for_label", lambda label: (None, None))
 
-    runtime._build_client("session", "default")
+    runtime._build_client(Profile(1, "a" * 32, StringSession().save(), 1), "default")
 
     assert created[0]["flood_sleep_threshold"] == request_policy.CLIENT_FLOOD_SLEEP_THRESHOLD
     assert 0 < request_policy.CLIENT_FLOOD_SLEEP_THRESHOLD <= 10
@@ -120,39 +121,6 @@ async def test_get_chats_timeout_cannot_cancel_a_short_wait(monkeypatch, teletho
     assert result["type"] == "flood_wait"
     assert result["wait_seconds"] == 3
     assert telethon_sleeps == []
-
-
-@pytest.mark.asyncio
-async def test_wait_on_connection_ping_neither_reconnects_nor_fails(monkeypatch):
-    class Client:
-        def __init__(self):
-            self.calls = []
-
-        def is_connected(self):
-            return True
-
-        async def __call__(self, request):
-            self.calls.append("ping")
-            raise flood(30)
-
-        async def disconnect(self):
-            self.calls.append("disconnect")
-
-        async def is_user_authorized(self):
-            return True
-
-        async def connect(self):
-            self.calls.append("connect")
-
-    client = Client()
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-
-    await runtime.ensure_connected(client)
-    await runtime.ensure_connected(client)
-
-    # The wait proved the connection works, so the next call skips the ping.
-    assert client.calls == ["ping"]
-    assert id(client) in runtime._last_conn_verified
 
 
 def test_unrecorded_tool_wait_names_method_and_does_not_promise_refusal():
@@ -279,7 +247,6 @@ class _LookupClient:
 async def test_dialog_cooldown_still_tries_marked_ids(monkeypatch, resolver):
     channel = SimpleNamespace(id=100)
     client = _LookupClient({-1000000000100: channel})
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
 
     assert await getattr(runtime, resolver)(100, client) is channel
     assert client.dialog_reads == 1
@@ -376,48 +343,17 @@ async def test_send_message_refuses_known_slow_mode_before_resolving(monkeypatch
     assert result["error"]["source"] == "cooldown"
 
 
-def _policy_client_with_sender(monkeypatch, sender):
+@pytest.mark.asyncio
+async def test_short_wait_on_profile_read_reaches_caller(telethon_sleeps):
     client = request_policy.PolicyTelegramClient(
         StringSession(), 12345, "hash", flood_sleep_threshold=10
     )
-    client._sender = sender
-    monkeypatch.setattr(client, "is_connected", lambda: True)
-    reconnects = []
-
-    async def force_reconnect(cl):
-        reconnects.append(cl)
-
-    monkeypatch.setattr(runtime, "_force_reconnect", force_reconnect)
-    return client, reconnects
-
-
-@pytest.mark.asyncio
-async def test_short_wait_on_ping_raises_instead_of_sleeping_into_a_reconnect(
-    monkeypatch, telethon_sleeps
-):
-    # 7 s is under the 10 s client threshold and over the 5 s ping bound.
-    client, reconnects = _policy_client_with_sender(monkeypatch, _Sender(flood(7)))
-    monkeypatch.setattr(runtime, "_last_conn_verified", {})
-
-    await runtime.ensure_connected(client)
-
-    assert telethon_sleeps == []
-    assert reconnects == []
-    assert id(client) in runtime._last_conn_verified
-
-
-@pytest.mark.asyncio
-async def test_short_wait_on_profile_read_reaches_caller_without_reconnect(
-    monkeypatch, telethon_sleeps
-):
-    client, reconnects = _policy_client_with_sender(monkeypatch, _Sender(flood(7)))
-    monkeypatch.setattr(runtime, "_last_conn_verified", {id(client): runtime.time.time()})
+    setattr(client, "_sender", _Sender(flood(7)))
 
     with pytest.raises(errors.FloodWaitError):
         await runtime.read_account_profile(client)
 
     assert telethon_sleeps == []
-    assert reconnects == []
 
 
 @pytest.mark.asyncio

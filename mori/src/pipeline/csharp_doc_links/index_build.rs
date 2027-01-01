@@ -227,7 +227,7 @@ impl Builder {
         }
     }
 
-    fn build(&self, input: *const c_void) -> *mut c_void {
+    fn build(&self, input: *const c_void, usings_only: bool) -> *mut c_void {
         let index = unsafe { (self.allocate)() };
         if index.is_null() {
             return index;
@@ -255,6 +255,9 @@ impl Builder {
         unsafe { ffi_output::written(&raw const msbuild, 1) };
         if !unsafe { (self.project_usings)(index, &mut msbuild) } {
             return self.fail(index, c"projects");
+        }
+        if usings_only {
+            return index;
         }
         if ![
             self.entities,
@@ -295,7 +298,8 @@ impl Builder {
 unsafe extern "C" fn mori_cs_doclink_build(
     api: *const Builder,
     input: *const c_void,
+    usings_only: bool,
 ) -> *mut c_void {
     // SAFETY: The native driver supplies a live build input and static callbacks.
-    unsafe { &*api }.build(input)
+    unsafe { &*api }.build(input, usings_only)
 }

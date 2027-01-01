@@ -1,5 +1,6 @@
 """Contacts MCP tools."""
 
+from telegram_mcp.connection import TelegramConnectionError
 from telegram_mcp.message_results import message_page, single_message
 from telegram_mcp.runtime import *
 from typing import Optional
@@ -8,8 +9,7 @@ from typing import Optional
 @mcp.tool(
     annotations=ToolAnnotations(title="List Contacts", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def list_contacts(account: Optional[str] = None) -> str:
+async def list_contacts(account: Account = None) -> str:
     """
     List all contacts in your Telegram account.
 
@@ -44,8 +44,7 @@ async def list_contacts(account: Optional[str] = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Search Contacts", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def search_contacts(query: str, account: Optional[str] = None) -> str:
+async def search_contacts(query: str, account: Account = None) -> str:
     """
     Search for contacts by name, username, or phone number using Telethon's SearchRequest.
     Args:
@@ -82,8 +81,7 @@ async def search_contacts(query: str, account: Optional[str] = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Contact Ids", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def get_contact_ids(account: Optional[str] = None) -> str:
+async def get_contact_ids(account: Account = None) -> str:
     """
     Get all contact IDs in your Telegram account.
     """
@@ -103,8 +101,7 @@ async def get_contact_ids(account: Optional[str] = None) -> str:
         title="Get Direct Chat By Contact", openWorldHint=True, readOnlyHint=True
     )
 )
-@with_account(readonly=True)
-async def get_direct_chat_by_contact(contact_query: str, account: Optional[str] = None) -> str:
+async def get_direct_chat_by_contact(contact_query: str, account: Account = None) -> str:
     """
     Find a direct chat with a specific contact by name, username, or phone.
 
@@ -168,9 +165,8 @@ async def get_direct_chat_by_contact(contact_query: str, account: Optional[str] 
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Contact Chats", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("contact_id")
-async def get_contact_chats(contact_id: Union[int, str], account: Optional[str] = None) -> str:
+async def get_contact_chats(contact_id: Union[int, str], account: Account = None) -> str:
     """
     List all chats involving a specific contact.
 
@@ -219,6 +215,8 @@ async def get_contact_chats(contact_id: Union[int, str], account: Optional[str] 
                         "type": get_entity_type(chat),
                     }
                 )
+        except TelegramConnectionError:
+            raise
         except Exception:
             pass
 
@@ -241,9 +239,8 @@ async def get_contact_chats(contact_id: Union[int, str], account: Optional[str] 
         title="Get Last Interaction", openWorldHint=True, readOnlyHint=True
     )
 )
-@with_account(readonly=True)
 @validate_id("contact_id")
-async def get_last_interaction(contact_id: Union[int, str], account: Optional[str] = None) -> str:
+async def get_last_interaction(contact_id: Union[int, str], account: Account = None) -> str:
     """
     Get the most recent message with a contact.
 
@@ -295,9 +292,8 @@ async def get_last_interaction(contact_id: Union[int, str], account: Optional[st
         title="Add Contact", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 async def add_contact(
-    account: Optional[str] = None,
+    account: Account = None,
     phone: Optional[str] = None,
     first_name: str = "",
     last_name: str = "",
@@ -406,9 +402,8 @@ async def add_contact(
         title="Delete Contact", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("user_id")
-async def delete_contact(user_id: Union[int, str], account: Optional[str] = None) -> str:
+async def delete_contact(user_id: Union[int, str], account: Account = None) -> str:
     """
     Delete a contact by user ID.
     Args:
@@ -428,9 +423,8 @@ async def delete_contact(user_id: Union[int, str], account: Optional[str] = None
         title="Block User", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("user_id")
-async def block_user(user_id: Union[int, str], account: Optional[str] = None) -> str:
+async def block_user(user_id: Union[int, str], account: Account = None) -> str:
     """
     Block a user by user ID.
     Args:
@@ -450,9 +444,8 @@ async def block_user(user_id: Union[int, str], account: Optional[str] = None) ->
         title="Unblock User", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("user_id")
-async def unblock_user(user_id: Union[int, str], account: Optional[str] = None) -> str:
+async def unblock_user(user_id: Union[int, str], account: Account = None) -> str:
     """
     Unblock a user by user ID.
     Args:
@@ -470,8 +463,7 @@ async def unblock_user(user_id: Union[int, str], account: Optional[str] = None) 
 @mcp.tool(
     annotations=ToolAnnotations(title="Import Contacts", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
-async def import_contacts(contacts: list, account: Optional[str] = None) -> str:
+async def import_contacts(contacts: list, account: Account = None) -> str:
     """
     Import a list of contacts. Each contact should be a dict with phone, first_name, last_name.
     """
@@ -496,8 +488,7 @@ async def import_contacts(contacts: list, account: Optional[str] = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Export Contacts", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def export_contacts(account: Optional[str] = None) -> str:
+async def export_contacts(account: Account = None) -> str:
     """
     Export all contacts as a JSON string.
     """
@@ -514,8 +505,7 @@ async def export_contacts(account: Optional[str] = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Blocked Users", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def get_blocked_users(account: Optional[str] = None) -> str:
+async def get_blocked_users(account: Account = None) -> str:
     """
     Get a list of blocked users.
     """
@@ -531,7 +521,6 @@ async def get_blocked_users(account: Optional[str] = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Send Contact", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def send_contact(
     chat_id: Union[int, str],
@@ -539,7 +528,7 @@ async def send_contact(
     first_name: str,
     last_name: str = "",
     vcard: str = "",
-    account: Optional[str] = None,
+    account: Account = None,
 ) -> str:
     """
     Send a contact to a chat.

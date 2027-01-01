@@ -7,7 +7,7 @@ import pytest
 from telethon.crypto.authkey import AuthKey
 from telethon.sessions import StringSession
 
-from telegram_mcp import session_store as store
+from telegram_mcp import entrypoint, session_store as store
 
 
 def demo_profile(user_id=42):
@@ -31,6 +31,18 @@ def test_private_state_and_duplicate_authorization_lock(monkeypatch, tmp_path):
                 pytest.fail("authorization used twice")
     with store.lock_authorization(state, profile.session()):
         pass
+
+
+@pytest.mark.asyncio
+async def test_doctor_reports_a_login_in_use(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("BOKU_HOME", os.fspath(tmp_path / "boku"))
+    monkeypatch.delenv("TELEGRAM_STORED_ACCOUNTS", raising=False)
+    profile = store.Profile.parse(demo_profile())
+    monkeypatch.setattr(entrypoint, "resolve_helper", lambda *_, **__: None)
+    monkeypatch.setattr(entrypoint, "read_profile", lambda *_: profile)
+    with store.lock_authorization(store.State.discover(), profile.session()):
+        assert await entrypoint.doctor() == 0
+    assert "Encrypted Telegram profile 'default' is in use." in capsys.readouterr().out
 
 
 def test_state_accepts_legacy_readable_parents_but_requires_private_children(

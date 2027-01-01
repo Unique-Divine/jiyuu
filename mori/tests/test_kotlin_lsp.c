@@ -513,7 +513,8 @@ static bool ktlsp_call_reaches(const char *source, const char *after, const char
     bool found = false;
     for (int i = 0; site && r && i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *row = &r->resolved_calls.items[i];
-        if (row->site_start_byte == (uint32_t)(site - source) &&
+        /* A row without confidence names a rejected target. */
+        if (row->confidence > 0 && row->site_start_byte == (uint32_t)(site - source) &&
             row->site_end_byte == row->site_start_byte + strlen(call)) {
             found = row->callee_qn && strcmp(row->callee_qn, callee) == 0;
             if (!found) {
@@ -550,6 +551,57 @@ TEST(ktlsp_else_branch_calls) {
                          "class Cat { fun speak() {} }\n"
                          "fun run(x: Cat) { if (x is Dog) { } else { x.speak() } }\n";
     ASSERT_TRUE(ktlsp_call_reaches(scoped, "else", "x.speak()", "test.Main.Cat.speak"));
+    PASS();
+}
+
+/* A call goes to the method, overload or extension that takes its arguments. */
+TEST(ktlsp_member_takes_arguments) {
+    const char *source = "open class Base { fun size(a: Int): Int = 1 }\n"
+                         "class Store : Base() {\n"
+                         "    fun load(key: String, kind: Int): Int = 1\n"
+                         "    fun save(key: String, kind: Int = 1) {}\n"
+                         "    fun all(vararg keys: String) {}\n"
+                         "    fun each(run: (Int) -> Unit) {}\n"
+                         "    fun size(): Int = 1\n"
+                         "    fun one(key: String) {}\n"
+                         "}\n"
+                         "fun Store.load(key: String): Int = 2\n"
+                         "fun Store.save(key: String) {}\n"
+                         "fun go(s: Store) {\n"
+                         "    s.load(\"a\")\n    s.load(\"a\", 1)\n    s.save(\"a\")\n"
+                         "    s.all(\"a\", \"b\")\n    s.each { }\n    s.size(1)\n"
+                         "    s.one()\n}\n"
+                         "fun Store.inside() { load(\"b\") }\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\")", "test.Main.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.load(\"a\", 1)", "test.Main.Store.load"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.save(\"a\")", "test.Main.Store.save"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.all(\"a\", \"b\")", "test.Main.Store.all"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.each { }", "test.Main.Store.each"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "s.size(1)", "test.Main.Base.size"));
+    ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", "s.one()", "test.Main.Store.one"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "Store.inside", "load(\"b\")", "test.Main.load"));
+    PASS();
+}
+
+/* An override takes the default values of its parent. An overload with exactly
+ * the given number of arguments comes before one that needs defaults. */
+TEST(ktlsp_override_arguments) {
+    const char *source = "abstract class Base {\n"
+                         "    abstract fun join(o: Int, kind: Int = 1): Int\n"
+                         "    fun check(config: String): Int = 1\n"
+                         "    abstract fun check(config: String, level: Int): Int\n"
+                         "}\n"
+                         "class Table : Base() {\n"
+                         "    override fun join(o: Int, kind: Int): Int = 1\n"
+                         "    override fun check(config: String, level: Int): Int = 1\n"
+                         "}\n"
+                         "fun go(t: Table) {\n"
+                         "    t.join(1)\n    t.join(1, 2)\n    t.check(\"a\")\n"
+                         "    t.check(\"a\", 1)\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.join(1)", "test.Main.Table.join"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.join(1, 2)", "test.Main.Table.join"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.check(\"a\")", "test.Main.Base.check"));
+    ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", "t.check(\"a\", 1)", "test.Main.Table.check"));
     PASS();
 }
 
@@ -2628,7 +2680,7 @@ TEST(ktlsp_member_lookup_regression) {
         {"demo.String", "trim", unknown},
         {"demo.Other", "toRegex", string},
         {"demo.Other", "size", integer},
-        {"demo.Other", "sum", integer},
+        {"demo.Other", "sum", unknown},
         {"demo.Other", "equals", boolean},
         {"demo.Listenable", "filter", cbm_type_named(&arena, "demo.Listenable")},
         {"List", "filter", unknown},
@@ -3242,9 +3294,19 @@ TEST(ktlsp_ast_signature_regression) {
         const CBMType *signature = cbm_kotlin_ast_signature(&ctx, &arena, &declaration);
         ASSERT_NOT_NULL(signature);
         ASSERT_EQ(CBM_TYPE_FUNC, signature->kind);
-        ASSERT_TRUE(signature->data.func.param_names == NULL);
         const CBMType **params = signature->data.func.param_types;
         ASSERT_EQ(cases[i].param_count == 0, params == NULL);
+        /* Only the case with a constructor has no name. Its parameters keep their names,
+         * because a call can name its arguments. */
+        const char **names = signature->data.func.param_names;
+        if (cases[i].param_count > 0 && !cases[i].name) {
+            ASSERT_NOT_NULL(names);
+            ASSERT_STR_EQ("first", names[0]);
+            ASSERT_STR_EQ("second", names[1]);
+            ASSERT_TRUE(names[2] == NULL);
+        } else {
+            ASSERT_TRUE(names == NULL);
+        }
         for (size_t j = 0; j < cases[i].param_count; j++) {
             const CBMType *expected = cases[i].params[j]
                                           ? cbm_type_named(&arena, cases[i].params[j])
@@ -3332,16 +3394,18 @@ TEST(ktlsp_top_level_declaration_regression) {
             ASSERT_STR_EQ(NULL, actual.types[3].alias_of);
             ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "demo.Alias"),
                                        cbm_scope_lookup(ctx.current_scope, "item")));
-            ASSERT_EQ(3, actual.func_count);
-            ASSERT_STR_EQ("demo.duplicate", actual.funcs[0].qualified_name);
-            ASSERT_STR_EQ("demo.marker", actual.funcs[1].qualified_name);
-            ASSERT_STR_EQ("demo.duplicate", actual.funcs[2].qualified_name);
-            ASSERT_NOT_NULL(actual.funcs[0].signature);
-            ASSERT_NOT_NULL(actual.funcs[2].signature);
-            ASSERT_TRUE(actual.funcs[0].signature->data.func.param_types == NULL);
-            ASSERT_NOT_NULL(actual.funcs[2].signature->data.func.param_types);
+            /* The primary constructor of First comes with its class. */
+            ASSERT_EQ(4, actual.func_count);
+            ASSERT_STR_EQ("demo.First.<primary>", actual.funcs[0].qualified_name);
+            ASSERT_STR_EQ("demo.duplicate", actual.funcs[1].qualified_name);
+            ASSERT_STR_EQ("demo.marker", actual.funcs[2].qualified_name);
+            ASSERT_STR_EQ("demo.duplicate", actual.funcs[3].qualified_name);
+            ASSERT_NOT_NULL(actual.funcs[1].signature);
+            ASSERT_NOT_NULL(actual.funcs[3].signature);
+            ASSERT_TRUE(actual.funcs[1].signature->data.func.param_types == NULL);
+            ASSERT_NOT_NULL(actual.funcs[3].signature->data.func.param_types);
             ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "demo.First"),
-                                       actual.funcs[2].signature->data.func.param_types[0]));
+                                       actual.funcs[3].signature->data.func.param_types[0]));
         }
         cbm_arena_destroy(&arena);
         ts_tree_delete(tree);
@@ -5760,6 +5824,8 @@ TEST(ktlsp_class_registration_occurrences) {
         {"demo.Outer.Nested", "Nested", false, false, NULL, NULL, NULL},
         {"demo.Outer.Alone", "Alone", false, true, NULL, NULL, NULL},
         {"demo.Outer.Tools", "Tools", false, true, NULL, NULL, NULL},
+        /* `Outer.Companion` finds the members of a companion with its own name. */
+        {"demo.Outer.Companion", "Companion", false, true, "demo.Outer.Tools", NULL, NULL},
     };
     static const struct {
         const char *qualified;
@@ -5768,9 +5834,12 @@ TEST(ktlsp_class_registration_occurrences) {
         const char *params[3];
         const char *returns;
     } expected_functions[] = {
+        /* Rust adds the primary constructors: a call can mean one of them. */
+        {"demo.Outer.<primary>", "<primary>", "demo.Outer", {"String", NULL}, NULL},
         {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Int", NULL}, NULL},
         {"demo.Outer.<init>", "<init>", "demo.Outer", {"demo.Boolean", NULL}, NULL},
         {"demo.Outer.label", "label", "demo.Outer", {NULL}, "demo.String"},
+        {"demo.Outer.Nested.<primary>", "<primary>", "demo.Outer.Nested", {NULL}, NULL},
         {"demo.Outer.Nested.label", "label", "demo.Outer.Nested", {NULL}, "demo.String"},
         {"demo.Outer.Alone.label", "label", "demo.Outer.Alone", {NULL}, "demo.String"},
         {"demo.Outer.Tools.build", "build", "demo.Outer.Tools", {NULL}, "demo.Outer"},
@@ -5782,40 +5851,53 @@ TEST(ktlsp_class_registration_occurrences) {
          NULL},
         {"demo.makeRemote", "makeRemote", NULL, {NULL}, NULL},
     };
+    /* Outer(1) and Outer(3) mean the constructor that takes an Int. */
     static const KotlinExpectedCall expected_local[] = {
-        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any",
-         0.65f, 126, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 403, 411, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref",
-         0.95f, 496, 501, CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
-        {"demo.inspect", "demo.Outer", "lsp_kt_constructor",
-         0.95f, 506, 514, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.label", "lsp_kt_method",
-         0.90f, 506, 522, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
-         CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method",
-         0.90f, 711, 724, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static",
-         0.90f, 729, 742, CBM_RESOLVED_INVOCATION, NULL, NULL},
-    };
-    static const KotlinExpectedCall expected_cross[] = {
         {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any", 0.65f, 126, 143,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Outer.Companion.build", "demo.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref", 0.95f, 496, 501,
          CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
-        {"demo.inspect", "demo.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 546, 565,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Tools.build", "lsp_kt_static", 0.80f, 570, 583,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 570, 591,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 711, 724,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 729, 742,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+    };
+    static const KotlinExpectedCall expected_cross[] = {
+        {"demo.Outer.<init>", "kotlin.Any.toString", "lsp_kt_any", 0.65f, 126, 143,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Outer.Companion.build", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 403, 411,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor_ref", 0.95f, 496, 501,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Outer", "lsp_kt_constructor", 0.95f, 506, 514,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 546, 565,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Tools.build", "lsp_kt_static", 0.80f, 570, 583,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 570, 591,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "remote.Remote.label", "lsp_kt_method", 0.90f, 596, 610,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
@@ -5869,7 +5951,7 @@ TEST(ktlsp_class_registration_occurrences) {
         ASSERT_STR_EQ(expected_functions[i].qualified, row->qualified_name);
         ASSERT_STR_EQ(expected_functions[i].short_name, row->short_name);
         ASSERT_STR_EQ(expected_functions[i].receiver, row->receiver_type);
-        ASSERT_EQ(0, row->min_params);
+        ASSERT_EQ(strcmp(row->short_name, "<primary>") == 0 ? -1 : 0, row->min_params);
         ASSERT_NOT_NULL(row->signature);
         ASSERT_EQ(CBM_TYPE_FUNC, row->signature->kind);
         const CBMType **params = row->signature->data.func.param_types;
@@ -5929,6 +6011,7 @@ TEST(ktlsp_cross_file_regression) {
     const char *locals[] = {NULL, "broken", "route", "route", "alt"};
     const char *targets[] = {"remote.Second.act", NULL, "remote.First.act",
                              "remote.Second.act", "remote.Second.act"};
+    /* `route` can mean either function, and both take no arguments. So it has no row. */
     const struct {
         const char *source;
         const char *module;
@@ -5948,12 +6031,10 @@ TEST(ktlsp_cross_file_regression) {
          {{"run", "kotlin.io.println", 12, 21}}},
         {"fun run() { println() }", "solo", 0, false, false, 1,
          {{"solo.run", "kotlin.io.println", 12, 21}}},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 2,
-         {{"demo.Main.probe", "remote.First.act", 18, 25},
-          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 2,
-         {{"demo.Main.probe", "remote.First.act", 18, 25},
-          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 1,
+         {{"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 1,
+         {{"demo.Main.probe", "remote.Second.act", 30, 35}}},
         {"fun probe(box: Box) { box.read() }\n", "demo.Main", 5, false, false, 1,
          {{"demo.Main.probe", "remote.Box.read", 22, 32}}},
         {"fun probe(box: Box) { box.read() }\n", "demo.Main", 9, false, false, 0, {{0}}},
@@ -6226,20 +6307,28 @@ TEST(ktlsp_navigation_regression) {
         {"value.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
         {"value?.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
         {"value.ext()", true, "demo.Answer", "demo.ext", "lsp_kt_extension", 0.90f, false, NULL},
-        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f, false, NULL},
-        {"value.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f, false, NULL},
+        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f,
+         false, NULL},
+        {"Box.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f,
+         false, NULL},
+        /* Only the class reaches its companion, not an object of the class. */
+        {.expression = "value.make()", .invocation = true},
         {"this.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_this", 0.70f, false, NULL},
         {"super.run()", true, NULL, "demo.Parent.run", "lsp_kt_super", 0.75f, false, NULL},
         {"this.label", false, "kotlin.String", NULL, NULL, 0, false, NULL},
-        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f, false, NULL},
-        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref", 0.90f, false, NULL},
+        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f,
+         false, NULL},
+        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref",
+         0.90f, false, NULL},
         {"value.label()", true, "kotlin.String", NULL, NULL, 0, false, NULL},
-        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref", 0.90f, true, NULL},
+        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref",
+         0.90f, true, NULL},
         {"it.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_lambda_it", 0.90f, false, NULL},
-        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false, NULL},
+        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false,
+         NULL},
         {"missing.toString()", true, NULL, "kotlin.Any.toString", "lsp_kt_any", 0.65f, false, NULL},
-        {"other.toRegex().trim()", true, "kotlin.String", "kotlin.String.trim",
-         "lsp_kt_method", 0.90f, false, "demo.Other.toRegex"},
+        {"other.toRegex().trim()", true, "kotlin.String", "kotlin.String.trim", "lsp_kt_method",
+         0.90f, false, "demo.Other.toRegex"},
         {"text.toRegex().matches(\"x\")", true, "kotlin.Boolean", "kotlin.text.Regex.matches",
          "lsp_kt_method", 0.90f, false, "kotlin.text.toRegex"},
         {.expression = "missing.unresolved()", .invocation = true},
@@ -6267,6 +6356,11 @@ TEST(ktlsp_navigation_regression) {
     cbm_registry_add_type(&registry, (CBMRegisteredType){
         .qualified_name = "demo.Singleton", .short_name = "Singleton", .is_object = true,
     });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+                                         .qualified_name = "demo.Box.Companion",
+                                         .short_name = "Companion",
+                                         .is_object = true,
+                                     });
     const CBMType *returns[] = {cbm_type_named(&arena, "demo.Answer"), NULL};
     const CBMType *signature = cbm_type_func(&arena, NULL, NULL, returns);
     const CBMRegisteredFunc methods[] = {
@@ -6528,6 +6622,8 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_smartcast_is);
     RUN_TEST(ktlsp_else_branch_calls);
     RUN_TEST(ktlsp_secondary_constructor_body);
+    RUN_TEST(ktlsp_member_takes_arguments);
+    RUN_TEST(ktlsp_override_arguments);
     RUN_TEST(ktlsp_nested_class_names);
     RUN_TEST(ktlsp_open_type_tests);
     RUN_TEST(ktlsp_if_value_type);

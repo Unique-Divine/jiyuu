@@ -7,6 +7,7 @@
 #include "lang_specs.h"       // CBMLangSpec, cbm_lang_spec, CBM_LANG_*
 #include "tree_sitter/api.h"  // TSNode, TSTreeCursor, ts_tree_cursor_*, ts_node_*
 #include "foundation/constants.h"
+#include "foundation/hash_table.h"
 #include "foundation/sanitized.h"
 #include "foundation/compat.h" // cbm_thread_cpu_time_ns
 #include <stdlib.h>
@@ -1372,6 +1373,10 @@ static const char *compute_class_qn(CBMExtractCtx *ctx, TSNode node, const WalkS
     if (ctx->language == CBM_LANG_NIX) {
         return cbm_nix_binding_scope_qn(ctx, node, state ? state->enclosing_class_qn : NULL);
     }
+    const char *companion = cbm_kotlin_companion_qn(ctx, node);
+    if (companion) {
+        return companion;
+    }
     TSNode name_node = ts_node_child_by_field_name(node, TS_FIELD("name"));
     /* Newer tree-sitter-kotlin: class/object name is a type_identifier child. */
     if (ts_node_is_null(name_node) && ctx->language == CBM_LANG_KOTLIN) {
@@ -2346,12 +2351,12 @@ static void handle_yaml_nested(CBMExtractCtx *ctx, TSNode node) {
 
 // --- Main unified cursor walk ---
 
-// Scan infra bindings for YAML/JSON/HCL languages.
+// Scan infra bindings for YAML and HCL. JSON has no block mappings to find.
 static void scan_infra_bindings(CBMExtractCtx *ctx, TSNode node) {
-    if (ctx->language == CBM_LANG_YAML || ctx->language == CBM_LANG_JSON) {
+    if (ctx->language == CBM_LANG_YAML) {
         const char *nk = ts_node_type(node);
         if (strcmp(nk, "block_sequence") == 0 || strcmp(nk, "block_mapping") == 0 ||
-            strcmp(nk, "array") == 0 || strcmp(nk, "document") == 0) {
+            strcmp(nk, "document") == 0) {
             scan_yaml_for_infra_bindings(ctx, node);
         }
     } else if (ctx->language == CBM_LANG_HCL) {
@@ -3187,6 +3192,131 @@ static void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSp
     }
 }
 
+/* The property that a JS/TS node takes out of an object under its own name: `foo` in
+ * `{ foo }`, `{ foo = 1 }` and `{ foo: other }` on the left, and in `foo = form.foo`. */
+static TSNode script_unpacked_name(CBMExtractCtx *ctx, TSNode node) {
+    const TSNode none = {0};
+    const char *kind = ts_node_type(node);
+    if (strcmp(kind, "shorthand_property_identifier_pattern") == 0) {
+        return node;
+    }
+    if (strcmp(kind, "pair_pattern") == 0) {
+        TSNode key = ts_node_child_by_field_name(node, TS_FIELD("key"));
+        /* `{ "foo": other }`: the text without its quotes. */
+        return !ts_node_is_null(key) && strcmp(ts_node_type(key), "string") == 0
+                   ? cbm_find_child_by_kind(key, "string_fragment")
+                   : key;
+    }
+    TSNode name;
+    TSNode value;
+    if (strcmp(kind, "variable_declarator") == 0) {
+        name = ts_node_child_by_field_name(node, TS_FIELD("name"));
+        value = ts_node_child_by_field_name(node, TS_FIELD("value"));
+    } else if (strcmp(kind, "assignment_expression") == 0) {
+        name = ts_node_child_by_field_name(node, TS_FIELD("left"));
+        value = ts_node_child_by_field_name(node, TS_FIELD("right"));
+    } else {
+        return none;
+    }
+    if (ts_node_is_null(name) || ts_node_is_null(value) ||
+        strcmp(ts_node_type(name), "identifier") != 0 ||
+        strcmp(ts_node_type(value), "member_expression") != 0) {
+        return none;
+    }
+    TSNode property = ts_node_child_by_field_name(value, TS_FIELD("property"));
+    if (ts_node_is_null(property)) {
+        return none;
+    }
+    uint32_t start = ts_node_start_byte(name);
+    uint32_t len = ts_node_end_byte(name) - start;
+    uint32_t property_start = ts_node_start_byte(property);
+    bool same = ts_node_end_byte(property) - property_start == len &&
+                memcmp(ctx->source + start, ctx->source + property_start, len) == 0;
+    return same ? name : none;
+}
+
+static void collect_script_unpacked(CBMExtractCtx *ctx, TSNode node, CBMHashTable *names) {
+    TSNode name = script_unpacked_name(ctx, node);
+    if (!ts_node_is_null(name)) {
+        const char *text = cbm_node_text(ctx->arena, name, ctx->source);
+        if (text && text[0]) {
+            cbm_ht_set(names, text, (void *)text);
+        }
+    }
+}
+
+static void add_script_name(CBMExtractCtx *ctx, TSNode name, CBMHashTable *names) {
+    if (!ts_node_is_null(name) && strcmp(ts_node_type(name), "identifier") == 0) {
+        const char *text = cbm_node_text(ctx->arena, name, ctx->source);
+        if (text && text[0]) {
+            cbm_ht_set(names, text, (void *)text);
+        }
+    }
+}
+
+/* The names that a JS/TS node gives a value: `foo` in `const foo = start()`, in `foo = x`
+ * and in `const [on, foo] = toggle()`. */
+static void collect_script_given(CBMExtractCtx *ctx, TSNode node, CBMHashTable *names) {
+    const char *kind = ts_node_type(node);
+    TSNode name;
+    if (strcmp(kind, "variable_declarator") == 0) {
+        if (ts_node_is_null(ts_node_child_by_field_name(node, TS_FIELD("value")))) {
+            return;
+        }
+        name = ts_node_child_by_field_name(node, TS_FIELD("name"));
+    } else if (strcmp(kind, "assignment_expression") == 0) {
+        name = ts_node_child_by_field_name(node, TS_FIELD("left"));
+    } else {
+        return;
+    }
+    if (!ts_node_is_null(name) && strcmp(ts_node_type(name), "array_pattern") == 0) {
+        uint32_t count = ts_node_named_child_count(name);
+        for (uint32_t i = 0; i < count; i++) {
+            add_script_name(ctx, ts_node_named_child(name, i), names);
+        }
+        return;
+    }
+    add_script_name(ctx, name, names);
+}
+
+static void mark_given_callees(CBMFileResult *result, CBMHashTable *names) {
+    for (int i = 0; i < result->imports.count; i++) {
+        const char *name = result->imports.items[i].local_name;
+        if (name && name[0]) {
+            cbm_ht_set(names, name, (void *)name);
+        }
+    }
+    for (int i = 0; i < result->calls.count; i++) {
+        CBMCall *call = &result->calls.items[i];
+        if (call->callee_name && cbm_ht_has(names, call->callee_name)) {
+            call->callee_is_given = true;
+        }
+    }
+}
+
+/* After the walk: a function can stand above the declaration it uses. A Vue or Svelte file has
+ * a walk for each of its scripts, so a mark is only ever set. */
+static void mark_unpacked_names(CBMFileResult *result, const CBMHashTable *names) {
+    for (int i = 0; i < result->calls.count; i++) {
+        CBMCall *call = &result->calls.items[i];
+        if (call->callee_name && cbm_ht_has(names, call->callee_name)) {
+            call->callee_is_unpacked = true;
+        }
+    }
+    for (int i = 0; i < result->usages.count; i++) {
+        CBMUsage *usage = &result->usages.items[i];
+        if (usage->ref_name && cbm_ht_has(names, usage->ref_name)) {
+            usage->name_is_unpacked = true;
+        }
+    }
+    for (int i = 0; i < result->rw.count; i++) {
+        CBMReadWrite *rw = &result->rw.items[i];
+        if (rw->var_name && cbm_ht_has(names, rw->var_name)) {
+            rw->name_is_unpacked = true;
+        }
+    }
+}
+
 void cbm_extract_unified(CBMExtractCtx *ctx) {
     const CBMLangSpec *spec = cbm_lang_spec(ctx->language);
     if (!spec) {
@@ -3250,6 +3380,11 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
     bool tf_module = ctx->language == CBM_LANG_HCL && ext &&
                      (strcmp(ext, ".tf") == 0 || strcmp(ext, ".tofu") == 0);
 
+    bool script = ctx->language == CBM_LANG_JAVASCRIPT || ctx->language == CBM_LANG_TYPESCRIPT ||
+                  ctx->language == CBM_LANG_TSX || ctx->language == CBM_LANG_ARKTS;
+    CBMHashTable *unpacked = script ? cbm_ht_create(CBM_SZ_64) : NULL;
+    CBMHashTable *given = script ? cbm_ht_create(CBM_SZ_64) : NULL;
+
     for (;;) {
         TSNode node = ts_tree_cursor_current_node(&cursor);
         visited++;
@@ -3289,6 +3424,12 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
             handle_string_refs(ctx, node, &state);
             handle_yaml_nested(ctx, node);
             scan_infra_bindings(ctx, node);
+            if (unpacked) {
+                collect_script_unpacked(ctx, node, unpacked);
+            }
+            if (given) {
+                collect_script_given(ctx, node, given);
+            }
 
             push_boundary_scopes(ctx, node, spec, &state, depth, &invocation);
         }
@@ -3318,6 +3459,14 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
         }
     }
 
+    if (unpacked) {
+        mark_unpacked_names(ctx->result, unpacked);
+        cbm_ht_free(unpacked);
+    }
+    if (given) {
+        mark_given_callees(ctx->result, given);
+        cbm_ht_free(given);
+    }
     cbm_finalize_lexical_usages(ctx, &state);
     ctx->walk_nodes_visited = visited;
     ts_tree_cursor_delete(&occurrence_cursor);

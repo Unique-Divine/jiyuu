@@ -43,6 +43,24 @@
 /* True iff this language has a cbm_run_X_lsp_cross resolver wired up. */
 bool cbm_pxc_has_cross_lsp(CBMLanguage lang);
 
+/* Set the file of one file's definitions. Only C# reads it. */
+void cbm_pxc_set_file_path(CBMArena *arena, CBMLSPDef *defs, int count, const char *rel_path);
+
+/* Add the global usings of each C# type's project to those of its file, for the names
+ * of its parents. Call it after the stored rows are written: a stored definition must
+ * not depend on other files. */
+void cbm_pxc_add_cs_global_usings(const struct cbm_doclinks *usings, CBMArena *arena,
+                                  CBMLSPDef *defs, int count);
+
+/* True for machine-generated files. The parallel driver runs no cross-file pass
+ * on them: they are huge (10k-70k lines for k8s protobuf/openapi), have low
+ * semantic value for graph navigation (boilerplate getters/setters/marshal), and
+ * dominate the cross-LSP wall time when they have even one unresolved call
+ * (tree-sitter parse on a 70k-line file is ~1-2s). The per-file LSP during extract
+ * still indexes their defs/calls normally. The sequential driver runs the pass,
+ * but only for calls that the per-file LSP left open. */
+bool cbm_pxc_is_generated_file(const char *rel);
+
 /* Collect a project-wide CBMLSPDef[] from every cached file result.
  * def_modules[i] receives the module QN for files[i] (malloc'd; the
  * caller frees each entry then the array). String fields in the
@@ -86,14 +104,15 @@ int cbm_pxc_build_import_map(const cbm_gbuf_t *gbuf, const char *project_name, c
 /* As cbm_pxc_build_import_map (which is include_type_only = false, the CALLS
  * map), but with include_type_only also binding annotation-only imports
  * (Python `if TYPE_CHECKING:`), for the consumers that resolve annotations:
- * the Python LSP and the cross-file base/field-type resolution (#1277). */
+ * the Python LSP and the cross-file base/field-type resolution (#1277). It also
+ * has an entry for every star import of a Kotlin file. */
 int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name,
                                 const char *rel_path, CBMLanguage lang, const CBMFileResult *result,
                                 bool include_type_only, const char ***out_keys,
                                 const char ***out_vals, int *out_count);
-/* True when the file records an annotation-only import (the LSP map then
- * differs from the CALLS map and must be built separately). */
-bool cbm_pxc_result_has_type_only_import(const CBMFileResult *result);
+/* True when the file records an annotation-only import or a Kotlin star import
+ * (the LSP map then differs from the CALLS map and must be built separately). */
+bool cbm_pxc_needs_lsp_import_map(CBMLanguage lang, const CBMFileResult *result);
 
 void cbm_pxc_free_import_map(const char **keys, const char **vals, int count);
 
@@ -114,6 +133,15 @@ void cbm_pxc_free_import_map(const char **keys, const char **vals, int count);
  * (`src/main/java/...` + `src/main/kotlin/...`) resolve same-package
  * references without falling back to a full project registry per file. */
 typedef struct CBMModuleDefIndex CBMModuleDefIndex;
+
+/* Note for each Kotlin extension which methods of the project have its name, see
+ * CBMLSPDef.member_args. Needs the definitions of the whole project. */
+void cbm_pxc_mark_kotlin_members(CBMLSPDef *defs, int count);
+
+/* Gives the types in the Kotlin definitions the names that the project registers. Call it
+ * with all definitions, before the index is built and after the stored rows are written:
+ * a stored definition must not depend on other files. */
+void mori_kotlin_resolve_types(CBMArena *arena, CBMLSPDef *defs, int count);
 
 CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_count);
 
@@ -158,6 +186,7 @@ typedef struct {
     CBMTypeRegistry *java;   /* CBM_LANG_JAVA (JVM def universe incl. Kotlin defs) */
     /* CBM_LANG_RUST: intentionally absent — the shared rust registry is built
      * LAZILY inside cbm_parallel_resolve (first NULL-filter rust file), not eagerly. */
+    struct cbm_doclinks *cs_usings; /* the global usings of the C# projects, or NULL */
 } CBMCrossLspRegistries;
 
 /* Return the appropriate pre-built registry for a language, or NULL

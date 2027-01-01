@@ -117,7 +117,9 @@ typedef struct {
  * variants"): one row per variant span in `file_path`, as the node it
  * belongs to with start_line/end_line set to that span. Covers the file's
  * own nodes (their other #if branches) and nodes whose file_path names
- * another file that the file writes a variant of. */
+ * another file that the file writes a variant of. A definition that records
+ * no place, such as a constant, comes with the lines 0 if its node names
+ * another file. */
 int cbm_store_find_variant_spans_by_file(cbm_store_t *s, const char *project, const char *file_path,
                                          cbm_node_t **out, int *count);
 
@@ -208,8 +210,10 @@ int cbm_store_backup_path(const char *source_path, const char *staging_path);
 int cbm_store_prepare_for_publish(cbm_store_t *s);
 
 /* Checkpoint and detach sidecars from an existing destination immediately
- * before replacement. Fails closed while another process prevents sealing. */
-int cbm_store_prepare_path_for_replace(const char *path);
+ * before replacement. While another connection has the file open, this waits up to
+ * 10 seconds, or until `stop` returns true. Without `stop` it does not wait.
+ * Fails closed if the file is still open then, or if something wrote to it. */
+int cbm_store_prepare_path_for_replace(const char *path, bool (*stop)(void *), void *context);
 
 /* ── Search ─────────────────────────────────────────────────────── */
 
@@ -738,6 +742,11 @@ void cbm_store_clear_file_hash(cbm_file_hash_t *hash);
 /* The digest of an input that moved while a run read it. No content has it, so
  * the next run reads the input again. */
 #define CBM_FILE_HASH_MOVED "0000000000000000000000000000000000000000000000000000000000000000"
+
+/* The digest of a file whose nodes stay because the run could not tell that it
+ * is gone. No content has it either, but no input moved: unlike the digest
+ * above, it must not make a watcher start one more run. */
+#define CBM_FILE_HASH_KEPT "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 
 /* Did an input move during the run that wrote this index? */
 bool cbm_store_inputs_moved(cbm_store_t *s, const char *project);

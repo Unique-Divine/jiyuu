@@ -57,13 +57,34 @@ const char *cbm_artifact_reconcile_basis_last_blocker(void);
 
 /* Import artifact from .codebase-memory/graph.db.zst to cache_db_path.
  * Decompresses, runs integrity check, recreates indexes.
- * Returns 0 on success, -1 on error. */
-int cbm_artifact_import(const char *repo_path, const char *cache_db_path);
+ * The index gets the name `project`. NULL keeps the name it was exported with.
+ * Returns 0 on success, -1 on error or if the index cannot have that name. */
+int cbm_artifact_import(const char *repo_path, const char *cache_db_path, const char *project);
+
+/* src/pipeline/artifact_rename.rs: give the index in file `database` another
+ * project name and root. Returns 0 if it has that name already, 1 if it was
+ * renamed and its search table must be filled again, 2 if the program below
+ * `root`, a path or a builtin uses the old or the new name, one of them is too
+ * long, or the old one is left somewhere, 3 if one of them is not a valid
+ * project name, and -1 on error. */
+int cbm_rust_artifact_rename(const char *database, const char *project, const char *root);
 
 /* Check if a compatible artifact exists in repo_path/.codebase-memory/.
  * Returns true only if both graph.db.zst and artifact.json exist
  * and schema_version is compatible. */
 bool cbm_artifact_exists(const char *repo_path);
+
+/* A local note that the shared files describe the index, see artifact_mark.rs.
+ * It fits if the index, its decision record and both files are as they were
+ * when it was written, and the description has the format of this version. */
+bool cbm_artifact_describes(const char *db_path, const char *repo_path, const char *project_name);
+
+/* The index was just imported from the shared files. */
+void cbm_artifact_mark_imported(const char *repo_path, const char *db_path,
+                                const char *project_name);
+
+/* A run replaced the index file, and the shared files still describe it. */
+void cbm_rust_shared_index_moved(const char *db_path);
 
 /* Get the git commit hash from artifact metadata. Caller must free().
  * Returns NULL if artifact doesn't exist or has no commit field. */
