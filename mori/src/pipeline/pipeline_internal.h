@@ -2210,6 +2210,9 @@ void cbm_rust_git_digest(const bool *flags, const char *const *texts, char *out)
 /* input_digest.rs: 0, or -1 without a digest. `out` has room for 64 characters
  * and the end of the text. */
 int cbm_rust_hash_input(const char *path, char *out, int64_t *mtime_ns, int64_t *size);
+/* Cancel a frozen run at its nth look for a cancel, 0 for never. Counts from here. */
+void cbm_pipeline_test_frozen_cancel_at(int check);
+int cbm_pipeline_test_frozen_checks(void);
 int cbm_pipeline_test_manifest(bool rust, const cbm_manifest_inputs_t *inputs,
                                cbm_file_hash_t **out, int *out_count);
 int cbm_pipeline_test_hash_input(bool rust, const char *path, char *out, int64_t *mtime_ns,
@@ -2681,6 +2684,11 @@ void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
                                   const char *const *paths, int path_count,
                                   void (*put)(void *data, const char *rel), void *data);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* Whether later runs find changed definitions with the C code. */
+void cbm_pipeline_test_definitions_in_c(bool in_c);
+/* Why the last plan declined, or the files that it reads again, one per line. Lines with
+ * `=` follow: the names that it looked for and the files with a stored link. */
+const char *cbm_pipeline_test_last_plan(void);
 /* The names that path_names.rs or the C code finds, one per line. */
 const char *cbm_pipeline_test_path_names(bool rust, cbm_pipeline_t *pipeline, const char *path,
                                          bool deleted, cbm_file_info_t *files, int file_count,

@@ -47862,6 +47862,231 @@ TEST(pipeline_go_method_values_repair) {
     PASS();
 }
 
+/* `@` in a text stands for the language, so that no two share a name. */
+static const char *own_names(char *out, size_t size, const char *text, const char *ext) {
+    size_t used = 0;
+    for (; *text && used + CBM_SZ_16 < size; text++) {
+        if (*text == '@') {
+            used += (size_t)snprintf(out + used, size - used, "%s", ext);
+        } else {
+            out[used++] = *text;
+        }
+    }
+    out[used] = '\0';
+    return out;
+}
+
+/* In each language with a surface, one file defines functions, one uses them and
+ * one has nothing to do with them. Rust and C must take the same route and read
+ * the same files again, and not the third one. */
+TEST(pipeline_changed_definitions_match_c) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+    static const struct {
+        const char *ext, *head, *function, *tail, *use, *other;
+        bool by_name; /* a file reads a definition only if it writes the name */
+    } languages[] = {
+        {"go", "package shop\n\n", "func %s@() int {\n\treturn %d\n}\n", "",
+         "package shop\n\nfunc use() int { return target@() + extra@() }\n",
+         "package shop\n\nvar lone = map[string]bool{}\n", true},
+        {"c", "", "int %s@(void) {\n  return %d;\n}\n", "",
+         "int target@(void);\nint extra@(void);\nint use(void) { return target@() + extra@(); }\n",
+         "static const char *lone = \"x\";\n", true},
+        {"cpp", "", "int %s@() {\n  return %d;\n}\n", "",
+         "int target@();\nint extra@();\nint use() { return target@() + extra@(); }\n",
+         "static const char *lone = \"x\";\n", true},
+        {"cu", "", "int %s@() {\n  return %d;\n}\n", "",
+         "int target@();\nint extra@();\nint use() { return target@() + extra@(); }\n",
+         "static const char *lone = \"x\";\n", false},
+        {"py", "", "def %s@():\n    return %d\n\n\n", "",
+         "from @_base import target@, extra@\n\n\ndef use():\n    return target@() + extra@()\n",
+         "LONE = {}\n", true},
+        {"js", "", "export function %s@() {\n  return %d;\n}\n", "",
+         "import { target@, extra@ } from './@_base';\n"
+         "export function use() { return target@() + extra@(); }\n",
+         "export const lone = {};\n", true},
+        {"ts", "", "export function %s@(): number {\n  return %d;\n}\n", "",
+         "import { target@, extra@ } from './@_base';\n"
+         "export function use(): number { return target@() + extra@(); }\n",
+         "export const lone = {};\n", true},
+        {"tsx", "", "export function %s@(): number {\n  return %d;\n}\n", "",
+         "import { target@, extra@ } from './@_base';\n"
+         "export function Use() { return <b>{target@() + extra@()}</b>; }\n",
+         "export const lone = {};\n", true},
+        {"php", "<?php\n", "function %s@() {\n  return %d;\n}\n", "",
+         "<?php\nfunction uses() { return target@() + extra@(); }\n",
+         "<?php\nfunction lone() { return 2; }\n", false},
+        {"cs", "namespace Shop;\nstatic class Def@ {\n",
+         "  public static int %s@() {\n    return %d;\n  }\n", "}\n",
+         "namespace Shop;\nclass User {\n  int Use() { return Def@.target@() + Def@.extra@(); "
+         "}\n}\n",
+         "namespace Shop;\nclass Lone {\n  int Two() { return 2; }\n}\n", false},
+        {"java", "package shop;\n\nclass Def@ {\n", "  static int %s@() {\n    return %d;\n  }\n",
+         "}\n",
+         "package shop;\n\nclass User {\n  int use() { return Def@.target@() + Def@.extra@(); "
+         "}\n}\n",
+         "package shop;\n\nclass Lone {\n  int two() { return 2; }\n}\n", false},
+        {"kt", "package shop\n\n", "fun %s@(): Int {\n  return %d\n}\n", "",
+         "package shop\n\nfun use(): Int = target@() + extra@()\n",
+         "package shop\n\nfun lone(): Int = 2\n", false},
+        {"rs", "", "pub fn %s@() -> u32 {\n    %d\n}\n", "",
+         "use crate::@_base::{extra@, target@};\n\npub fn uses() -> u32 {\n    target@() + "
+         "extra@()\n}\n",
+         "pub const LONE: &str = \"x\";\n", true},
+        {"sh", "", "%s@() {\n  echo %d\n}\n", "", ". ./@_base.sh\ntarget@\nextra@\n", "LONE=2\n",
+         true},
+    };
+    enum { LANGUAGES = sizeof(languages) / sizeof(languages[0]) };
+    /* Files that share nodes, other systems, methods, and functions inside others. */
+    /* The third is read again only because its name is part of the new one. */
+    static const char *const more[][3] = {
+        {"js/js_base.ts", "export function targetjs(): number {\n  return 7;\n}\n"},
+        {"js/js_base.ts", "export function outer() {\n  const a = 1;\n  function targetjs() {\n"
+                          "    return a;\n  }\n  return targetjs();\n}\n"},
+        {"js/js_base.ts", NULL},
+        {"ts/ts_base.py", "def targetts():\n    return 7\n"},
+        {"ts/ts_base.py", NULL},
+        {"ts/ts_base.ts", "export function outer() {\n  const a = 1;\n  function extrats() {\n"
+                          "    return a;\n  }\n  return extrats();\n}\n"},
+        {"go/a_linux.go", "package shop\n\nfunc system() int { return 1 }\n"},
+        {"go/b_windows.go", "package shop\n\nfunc system() int { return 2 }\n"},
+        {"go/b_windows.go", "package shop\n\nfunc other() int { return 2 }\n"},
+        {"go/b_windows.go", NULL},
+        {"go/kind.go", "package shop\n\ntype Kind struct{}\n\nfunc (k Kind) Read() int {\n"
+                       "\treturn 1\n}\n"},
+        {"go/kind.go", "package shop\n\ntype Kind struct{}\n\nfunc (k Kind) Read(a, b int) int {\n"
+                       "\treturn a + b\n}\n"},
+        {"go/kind.go", "package shop\n\ntype Kind struct{ Read int }\n"},
+        {"go/none.go", "no Go at all {{{\n"},
+        {"go/none.go", ""},
+        {"sh/cpp_base_test.sh", "PAIRED=3\n", "cpp/cpp_base.cpp"},
+        {"sh/cpp_base_test.sh", NULL, "cpp/cpp_base.cpp"},
+    };
+    enum { STEPS = 6, MORE = sizeof(more) / sizeof(more[0]) };
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    char path[3][64], text[1024], own[2][1024];
+    for (int i = 0; i < LANGUAGES; i++) {
+        const char *ext = languages[i].ext;
+        int used = snprintf(text, sizeof(text), "%s", languages[i].head);
+        used +=
+            snprintf(text + used, sizeof(text) - (size_t)used, languages[i].function, "target", 1);
+        snprintf(text + used, sizeof(text) - (size_t)used, "%s", languages[i].tail);
+        snprintf(path[0], sizeof(path[0]), "%s/%s_base.%s", ext, ext, ext);
+        snprintf(path[1], sizeof(path[1]), "%s/use.%s", ext, ext);
+        snprintf(path[2], sizeof(path[2]), "%s/lone.%s", ext, ext);
+        const char *const files[][2] = {
+            {path[0], own_names(own[0], sizeof(own[0]), text, ext)},
+            {path[1], own_names(own[1], sizeof(own[1]), languages[i].use, ext)},
+            {path[2], languages[i].other}};
+        ASSERT_EQ(tree_write(&f, files, 3), 0);
+    }
+    static const char *const face[][2] = {
+        {"go/face.go", "package shop\n\ntype Face interface {\n\tRead(a, b int) int\n}\n"}};
+    ASSERT_EQ(tree_write(&f, face, 1), 0);
+    for (int i = 0; i < 60; i++) {
+        snprintf(path[0], sizeof(path[0]), "fill/part%d.go", i);
+        snprintf(text, sizeof(text), "package fill\n\nfunc filler%d() int { return %d }\n", i, i);
+        const char *const file[][2] = {{path[0], text}};
+        ASSERT_EQ(tree_write(&f, file, 1), 0);
+    }
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    char old_db[CBM_SZ_1K];
+    snprintf(old_db, sizeof(old_db), "%s.c", f.db);
+    int different = 0, strays = 0, repaired = 0, users = 0, paired = 0;
+    for (int i = 0; i < LANGUAGES * STEPS + MORE; i++) {
+        int language = i < LANGUAGES * STEPS ? i / STEPS : LANGUAGES;
+        int step = i % STEPS;
+        const char *changed = path[0], *content = text;
+        if (language < LANGUAGES) {
+            /* A new function, its body, a new name, both inside another one, the file
+             * gone, and back. */
+            const char *function = languages[language].function;
+            const char *first = step == 0 || step == 1 || step == 5 ? "target" : "renamed";
+            snprintf(path[0], sizeof(path[0]), "%s/%s_base.%s", languages[language].ext,
+                     languages[language].ext, languages[language].ext);
+            int used = snprintf(text, sizeof(text), "%s", languages[language].head);
+            used += snprintf(text + used, sizeof(text) - (size_t)used, function, first,
+                             step == 1 ? 5 : 1);
+            used += snprintf(text + used, sizeof(text) - (size_t)used, function, "extra", 3);
+            if (step == 3) {
+                used += snprintf(text + used, sizeof(text) - (size_t)used, function, "third", 3);
+            }
+            snprintf(text + used, sizeof(text) - (size_t)used, "%s", languages[language].tail);
+            content =
+                step == 4 ? NULL : own_names(own[0], sizeof(own[0]), text, languages[language].ext);
+        } else {
+            changed = more[i - LANGUAGES * STEPS][0];
+            content = more[i - LANGUAGES * STEPS][1];
+        }
+        const char *const file[][2] = {{changed, content}};
+        ASSERT_EQ(tree_write(&f, file, 1), 0);
+        cbm_unlink(old_db);
+        cbm_remove_db_sidecars(old_db);
+        ASSERT_EQ(cbm_clone_or_copy_file(f.db, old_db), 0);
+        static char plan[2][CBM_SZ_64K];
+        cbm_incremental_route_t route[2];
+        for (int rust = 0; rust < 2; rust++) {
+            cbm_pipeline_test_definitions_in_c(!rust);
+            int rc = commit_index(&f, rust ? f.db : old_db, &route[rust]);
+            cbm_pipeline_test_definitions_in_c(false);
+            ASSERT_EQ(rc, 0);
+            snprintf(plan[rust], sizeof(plan[rust]), "%s", cbm_pipeline_test_last_plan());
+        }
+        bool same = route[0] == route[1] && strcmp(plan[0], plan[1]) == 0;
+        /* Keep only the list of files. */
+        char *facts = strstr(plan[1], "\n= ");
+        char *c_facts = strstr(plan[0], "\n= ");
+        if (facts) {
+            *facts++ = '\0';
+        }
+        if (c_facts) {
+            *c_facts++ = '\0';
+        }
+        bool repair = strncmp(plan[1], "repair", 6) == 0;
+        bool user = repair && language < LANGUAGES && strstr(plan[1], "/use.") != NULL;
+        /* A file by itself in its language, or one of another language. */
+        bool stray = repair && language < LANGUAGES && languages[language].by_name &&
+                     strstr(plan[1], "/lone.") != NULL;
+        size_t folder = (size_t)(strchr(changed, '/') - changed) + 1;
+        const char *pair = language < LANGUAGES ? NULL : more[i - LANGUAGES * STEPS][2];
+        if (pair) {
+            /* No text has the name: the two file names are enough. */
+            char reason[CBM_SZ_256];
+            snprintf(reason, sizeof(reason), "= named %s\n=   by cpp_base_test 2\n", pair);
+            paired += repair && facts && strstr(facts, reason) != NULL;
+        }
+        int files = 0;
+        for (const char *at = plan[1]; repair && (at = strchr(at, '\n')) != NULL; at++) {
+            if (at[1]) {
+                files++;
+                size_t length = strcspn(at + 1, "\n");
+                bool expected = pair && strlen(pair) == length && !strncmp(at + 1, pair, length);
+                stray |= strncmp(at + 1, changed, folder) != 0 && !expected;
+            }
+        }
+        printf("  %s step %d: route %d %d, %s, files %d, user %d\n", changed, step, (int)route[0],
+               (int)route[1], repair ? "repair" : strtok(plan[1], "\n"), files, (int)user);
+        if (!same || stray) {
+            printf("  C: %s\n%s  Rust: %s\n%s", plan[0], c_facts ? c_facts : "", plan[1],
+                   facts ? facts : "");
+        }
+        different += !same;
+        strays += stray;
+        repaired += repair;
+        users += user;
+    }
+    printf("  repaired %d, with the user %d\n", repaired, users);
+    ASSERT_EQ(different, 0);
+    ASSERT_EQ(strays, 0);
+    ASSERT_EQ(paired, 2);
+    ASSERT_GT(repaired, 40);
+    ASSERT_GT(users, 20);
+    th_rmtree(f.root);
+    PASS();
+}
+
 TEST(pipeline_new_files_repair) {
     if (!git_available()) {
         FAIL("git unavailable");
@@ -50472,6 +50697,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_keeps_decorator_tags);
     RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
     RUN_TEST(pipeline_go_method_values_repair);
+    RUN_TEST(pipeline_changed_definitions_match_c);
     RUN_TEST(pipeline_new_files_repair);
     RUN_TEST(pipeline_commit_keeps_override_links);
     RUN_TEST(pipeline_names_its_route);
