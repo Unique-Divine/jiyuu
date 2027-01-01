@@ -47,6 +47,8 @@ struct Navigation {
     super_class: Name,
     it_type: *const Type,
     scope: *const c_void,
+    /// The place is in the arguments or lambda of a call that another call follows.
+    in_callee: bool,
 }
 
 unsafe extern "C" {
@@ -428,10 +430,14 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             }
         }
 
-        if matches!(
-            CStr::from_ptr(member).to_bytes(),
-            b"toString" | b"equals" | b"hashCode"
-        ) {
+        // In a callee, a receiver without a type is left to the lookup by name. It can know
+        // the class from the name of the receiver, and `Any` would hide that.
+        if !(view.in_callee && owner.is_null())
+            && matches!(
+                CStr::from_ptr(member).to_bytes(),
+                b"toString" | b"equals" | b"hashCode"
+            )
+        {
             let target =
                 kt_join_dot(view.arena.cast(), c_str(c"kotlin.Any"), member);
             emit(ctx, site, target, c"lsp_kt_any", 0.65);

@@ -6,7 +6,13 @@ use std::ptr;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
-use crate::kotlin_dsl_receiver::{LAMBDA_IT, LAMBDA_RECEIVER, UNKNOWN};
+use crate::kotlin_call_dispatch::{
+    TypedCall, cbm_kotlin_eval_call_expression, with_typed_call,
+};
+use crate::kotlin_constructors::cbm_kotlin_redirect_calls;
+use crate::kotlin_dsl_receiver::{
+    LAMBDA_IT, LAMBDA_RECEIVER, LAMBDA_WITHOUT_IT, UNKNOWN,
+};
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method,
     kotlin_resolve_function_name, kt_type_qn_of,
@@ -29,11 +35,14 @@ unsafe extern "C" {
     fn cbm_scope_pop(scope: *mut c_void) -> *mut c_void;
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
     fn cbm_type_is_unknown(ty: Type) -> bool;
+    fn cbm_kotlin_swap_in_callee(
+        ctx: *mut KotlinContext,
+        in_callee: bool,
+    ) -> bool;
     fn cbm_kotlin_swap_known_blocks(
         ctx: *mut KotlinContext,
         blocks: *const KnownBlock,
     ) -> *const KnownBlock;
-    fn cbm_kotlin_resolve_outer_call(ctx: *mut KotlinContext, call: &RawNode);
     fn cbm_kotlin_resolve_call_child(ctx: *mut KotlinContext, child: &RawNode);
     fn cbm_kotlin_enclosing_class(ctx: *const KotlinContext) -> *const c_char;
     fn cbm_kotlin_navigation_member_text(
@@ -350,6 +359,20 @@ unsafe fn declared_types(
     }
 }
 
+/// Whether the function is marked with `LAMBDA_WITHOUT_IT`.
+unsafe fn passes_no_it(function: *const RegisteredFunc) -> bool {
+    if function.is_null() {
+        return false;
+    }
+    // SAFETY: The null-terminated decorator list belongs to the live registry.
+    unsafe {
+        let decorators = cbm_kotlin_registered_func_decorators(function);
+        !decorators.is_null()
+            && !(*decorators).is_null()
+            && CStr::from_ptr(*decorators) == LAMBDA_WITHOUT_IT
+    }
+}
+
 /// The types that a method of the project gives its lambda. Without a record of its
 /// lambda it gives `missing`. `None`
 /// for a method that is not found and for one of the library.
@@ -390,6 +413,19 @@ fn first_argument(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
         .last()
 }
 
+/// Whether the walk is in a call that another call follows, or in the lambda of one.
+///
+/// # Safety
+/// The caller lends a live context.
+unsafe fn in_callee(ctx: *mut KotlinContext) -> bool {
+    // SAFETY: The caller lends the context, and the flag is put back at once.
+    unsafe {
+        let in_callee = cbm_kotlin_swap_in_callee(ctx, true);
+        cbm_kotlin_swap_in_callee(ctx, in_callee);
+        in_callee
+    }
+}
+
 // The call borrows the context's tree. The registry and arena stay live.
 unsafe fn lambda_types(
     ctx: *mut KotlinContext,
@@ -405,10 +441,24 @@ unsafe fn lambda_types(
         let known = |ty: Type| {
             if ty.is_null() { cbm_type_unknown() } else { ty }
         };
-        let unknown_block = LambdaTypes::unknown_block(scope, this);
+        let in_callee = in_callee(ctx);
+        // What an unknown function passes is not the `it` around it.
+        let unknown_it = if in_callee {
+            cbm_type_unknown()
+        } else {
+            ptr::null()
+        };
+        let unknown_block = LambdaTypes {
+            it: unknown_it,
+            ..LambdaTypes::unknown_block(scope, this)
+        };
+        // `run`, `apply` and `with` pass no `it`, so it stays the one around the call.
         let value = |ty: Type| {
             if ty.is_null() || cbm_type_is_unknown(ty) {
-                unknown_block
+                LambdaTypes {
+                    it: ptr::null(),
+                    ..unknown_block
+                }
             } else {
                 LambdaTypes {
                     this: ty,
@@ -452,7 +502,11 @@ unsafe fn lambda_types(
                         }
                     }
                     b"apply" | b"run" => LambdaTypes {
-                        it: known_or_outer(outer),
+                        it: if in_callee {
+                            ptr::null()
+                        } else {
+                            known_or_outer(outer)
+                        },
                         ..value(outer)
                     },
                     _ => LambdaTypes {
@@ -463,7 +517,12 @@ unsafe fn lambda_types(
                         } else {
                             known_or_outer(outer)
                         },
-                        it: known_or_outer(outer),
+                        // The object before the dot is only a guess for `it`.
+                        it: if in_callee {
+                            unknown_it
+                        } else {
+                            known_or_outer(outer)
+                        },
                         known: is_library_type(class),
                         ..LambdaTypes::OUTER
                     },
@@ -489,27 +548,30 @@ unsafe fn lambda_types(
                     }
                 }
                 let qn = kotlin_resolve_function_name(ctx, name);
-                if !qn.is_null()
-                    && !registry.is_null()
-                    && let Some(types) = declared_types(
-                        arena,
-                        cbm_registry_lookup_func(registry, qn),
-                    )
-                {
-                    return types;
+                if !qn.is_null() && !registry.is_null() {
+                    let function = cbm_registry_lookup_func(registry, qn);
+                    if let Some(types) = declared_types(arena, function) {
+                        return types;
+                    }
+                    if passes_no_it(function) {
+                        return LambdaTypes {
+                            it: ptr::null(),
+                            ..unknown_block
+                        };
+                    }
                 }
                 let library = qn.is_null()
                     || CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.");
                 if library && CStr::from_ptr(name) == c"with" {
-                    return first_argument(call).map_or(
-                        unknown_block,
+                    return value(first_argument(call).map_or(
+                        ptr::null(),
                         |argument| {
-                            value(cbm_kotlin_eval_expression_type(
+                            cbm_kotlin_eval_expression_type(
                                 ctx,
                                 argument.as_raw(),
-                            ))
+                            )
                         },
-                    );
+                    ));
                 }
                 if library
                     && let Some(builder) = library_builder(CStr::from_ptr(name))
@@ -529,7 +591,10 @@ unsafe fn lambda_types(
                     unknown_block
                 }
             }
-            _ => LambdaTypes::OUTER,
+            _ => LambdaTypes {
+                it: unknown_it,
+                ..LambdaTypes::OUTER
+            },
         }
     }
 }
@@ -587,55 +652,141 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
     let call = unsafe { BorrowedNode::from_root(call) };
     // SAFETY: The callbacks borrow the live tree and context.
     unsafe {
-        cbm_kotlin_resolve_outer_call(ctx, call.as_raw());
-        for child in call
-            .indexed_children()
-            .filter(|child| child.is_named())
-            .skip(1)
-        {
-            cbm_kotlin_resolve_call_child(ctx, child.as_raw());
-        }
-        if let Some(lambda) = trailing_lambda(call)
-            && let Some(callee) =
-                call.indexed_children().find(|child| child.is_named())
-        {
-            let types = lambda_types(
-                ctx, arena, registry, *scope, *this_type, call, callee,
-            );
-            let outer = *this_type;
-            let block = KnownBlock {
-                outer_this: if cbm_type_is_unknown(outer) {
-                    ptr::null()
-                } else {
-                    kt_type_qn_of(outer)
-                },
-                next: cbm_kotlin_swap_known_blocks(ctx, ptr::null()),
-            };
-            let known = types.known
-                && (types.this.is_null()
-                    || is_whole_class(ctx, registry, kt_type_qn_of(types.this)));
-            cbm_kotlin_swap_known_blocks(
-                ctx,
-                if known { &raw const block } else { ptr::null() },
-            );
-            if types.scoped {
-                *scope = cbm_scope_push(arena, *scope);
-                cbm_scope_bind(*scope, ffi_output::c_str(c"this"), types.this);
+        // In `a.let { .. }.b()` the callee of the last call holds the one before. Each call
+        // is typed once, from the one before it, and only then its arguments are read.
+        let chain: Vec<_> =
+            std::iter::successors(Some(call), |call| call_before(*call))
+                .collect();
+        let walk = ChainWalk {
+            ctx,
+            arena,
+            registry,
+            scope,
+            it_type,
+            this_type,
+        };
+        let mut before = None;
+        let outer = call;
+        for call in chain.into_iter().rev() {
+            let ty = with_typed_call(ctx, before.as_ref(), || {
+                cbm_kotlin_eval_call_expression(ctx, call.as_raw())
+            });
+            if call.same_as(outer) {
+                walk.arguments(before.as_ref(), call);
+            } else {
+                let around = cbm_kotlin_swap_in_callee(ctx, true);
+                walk.arguments(before.as_ref(), call);
+                cbm_kotlin_swap_in_callee(ctx, around);
             }
-            cbm_kotlin_process_lambda(
-                ctx,
-                arena,
-                scope,
-                it_type,
-                this_type,
-                types.this,
-                types.it,
-                types.passes_it,
-                lambda.as_raw(),
-            );
-            cbm_kotlin_swap_known_blocks(ctx, block.next);
-            if types.scoped {
-                *scope = cbm_scope_pop(*scope);
+            before = Some(TypedCall { call, ty });
+        }
+    }
+}
+
+/// The call that the callee of this one starts with, as `a.b()` in `a.b().c.d()`.
+fn call_before(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+    let mut node = call.named_children().next()?;
+    loop {
+        node = match node.kind().to_bytes() {
+            b"call_expression" => return Some(node),
+            b"navigation_expression"
+            | b"parenthesized_expression"
+            | b"postfix_expression"
+            | b"indexing_expression" => node.named_children().next()?,
+            _ => return None,
+        };
+    }
+}
+
+/// The resolver state for the calls of one chain.
+struct ChainWalk {
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    registry: *const TypeRegistry,
+    scope: *mut *mut c_void,
+    it_type: *mut Type,
+    this_type: *mut Type,
+}
+
+impl ChainWalk {
+    /// Walks the arguments of one call and its lambda. `before` is the call before it.
+    unsafe fn arguments(
+        &self,
+        before: Option<&TypedCall<'_>>,
+        call: BorrowedNode<'_>,
+    ) {
+        let Self {
+            ctx,
+            arena,
+            registry,
+            scope,
+            it_type,
+            this_type,
+        } = *self;
+        // SAFETY: The callbacks borrow the live tree and context.
+        unsafe {
+            for child in call
+                .indexed_children()
+                .filter(|child| child.is_named())
+                .skip(1)
+            {
+                cbm_kotlin_resolve_call_child(ctx, child.as_raw());
+            }
+            if let Some(lambda) = trailing_lambda(call)
+                && let Some(callee) =
+                    call.indexed_children().find(|child| child.is_named())
+            {
+                // What is before this lambda is already reported.
+                let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
+                let types = with_typed_call(ctx, before, || {
+                    lambda_types(
+                        ctx, arena, registry, *scope, *this_type, call, callee,
+                    )
+                });
+                cbm_kotlin_redirect_calls(ctx, calls);
+                let outer = *this_type;
+                let block = KnownBlock {
+                    outer_this: if cbm_type_is_unknown(outer) {
+                        ptr::null()
+                    } else {
+                        kt_type_qn_of(outer)
+                    },
+                    next: cbm_kotlin_swap_known_blocks(ctx, ptr::null()),
+                };
+                let known = types.known
+                    && (types.this.is_null()
+                        || is_whole_class(
+                            ctx,
+                            registry,
+                            kt_type_qn_of(types.this),
+                        ));
+                cbm_kotlin_swap_known_blocks(
+                    ctx,
+                    if known { &raw const block } else { ptr::null() },
+                );
+                if types.scoped {
+                    *scope = cbm_scope_push(arena, *scope);
+                    cbm_scope_bind(
+                        *scope,
+                        ffi_output::c_str(c"this"),
+                        types.this,
+                    );
+                }
+                cbm_kotlin_process_lambda(
+                    ctx,
+                    arena,
+                    scope,
+                    it_type,
+                    this_type,
+                    types.this,
+                    types.it,
+                    types.passes_it,
+                    lambda.as_raw(),
+                );
+                cbm_kotlin_swap_known_blocks(ctx, block.next);
+                if types.scoped {
+                    *scope = cbm_scope_pop(*scope);
+                }
             }
         }
     }

@@ -21730,6 +21730,12 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"app/bare.ts", USE("import { ofcog } from 'cog';", "bare", "ofcog(1)")},
         {"app/bare_taken.js", USE("const { ofcog } = require('cog');", "bare_taken", "ofcog(1)")},
         {"app/near_taken.js", USE("const { ofcog } = require('./cog');", "near_taken", "ofcog(1)")},
+        {"app/bare_awaited.js",
+         USE("const { ofcog } = await import('cog');", "bare_awaited", "ofcog(1)")},
+        {"app/whole_awaited.js",
+         USE("const cog = await import('cog');", "whole_awaited", "cog.ofcog(1)")},
+        {"app/near_awaited.js",
+         USE("const { ofcog } = await import('./cog');", "near_awaited", "ofcog(1)")},
         /* A file with the name of the path is not its own import, nor is its neighbor. */
         {"app/dial.ts", USE("import { ofdial } from '@acme/dial';", "own_name", "ofdial(1)")},
         {"run.config.ts", USE("import { start } from 'run/config';", "own_config", "start(0)")},
@@ -21832,6 +21838,9 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"CALLS", ".dial.own_name", ".dial.src.ofdial", 1},
         {"IMPORTS", ".bare.ts.__file__", ".app.cog", 0},
         {"IMPORTS", ".bare_taken.js.__file__", ".app.cog", 0},
+        {"IMPORTS", ".bare_awaited.js.__file__", "", 0},
+        {"IMPORTS", ".whole_awaited.js.__file__", "", 0},
+        {"IMPORTS", ".near_awaited.js.__file__", ".app.cog", 1},
         {"IMPORTS", ".near_taken.js.__file__", ".app.cog", 2},
         {"CALLS", ".near_taken.near_taken", ".app.cog.ofcog", 1},
         {"IMPORTS", ".run.config.ts.__file__", ".run.config", 0},
@@ -22016,6 +22025,63 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/second.js", USE("const { body, other } = " DRAFT ";", "second", "other")},
         {"app/member.js", USE("const body = " DRAFT ".body;", "member", "body")},
         {"app/typed.ts", USE("const { body } = " DRAFT ";", "typed", "body")},
+        /* The same from `await import()` (jiyuu#2203). */
+        {"app/awaited.ts", "export async function awaited() {\n"
+                           "  const { body } = await import('./draft');\n  body('a');\n}\n"},
+        {"app/awaited_as.js", "export async function awaited_as() {\n"
+                              "  const { body: text } = await import('./draft');\n"
+                              "  text('a');\n}\n"},
+        {"app/awaited_member.js", "export async function awaited_member() {\n"
+                                  "  const text = (await import('./draft')).body;\n"
+                                  "  text('a');\n}\n"},
+        /* A variable with the name of the folder is not the folder. */
+        {"app/room/index.js", "export function enter(a) {\n  return a;\n}\n"},
+        {"app/room/deep.js", "export function listen(a) {\n  return a;\n}\n"},
+        {"app/other_name.js", "export async function other_name(make) {\n"
+                              "  const { enter } = await import('./room');\n  enter('a');\n"
+                              "  const room = make();\n  room.listen('a');\n}\n"},
+        /* The import stands in a helper, and its file passes the function on. */
+        {"app/lone.js", "export function lone(a) {\n  return a;\n}\n"},
+        {"app/barrel.js", "export { lone } from './lone';\n"},
+        {"app/helper.js", "const load = () => import('./barrel');\n"
+                          "export async function helper() {\n"
+                          "  const { lone } = await load();\n  lone('a');\n}\n"},
+        /* The name of an import statement in one function, and two modules in one variable. */
+        {"app/twice.js", "import { body } from '../lib/tool';\n"
+                         "export async function twice_awaited() {\n"
+                         "  const { body } = await import('./draft');\n  return body;\n}\n"
+                         "export function twice() {\n  body('a');\n}\n"},
+        /* The statement gives the name another function of the same file. */
+        {"app/swapped.js", "import { other as body } from './draft';\n"
+                           "export async function swapped_awaited() {\n"
+                           "  const { body } = await import('./draft');\n  body('a');\n}\n"
+                           "export function swapped() {\n  body('a');\n}\n"},
+        {"app/both.js", "export async function both_awaited() {\n"
+                        "  const { body } = await import('./draft');\n  return body;\n}\n"
+                        "export function both() {\n"
+                        "  const { body } = require('../lib/tool');\n  body('a');\n}\n"},
+        {"app/modules.js", "export async function modules_one() {\n"
+                           "  const m = await import('./room');\n  m.enter('a');\n}\n"
+                           "export async function modules_two() {\n"
+                           "  const m = await import('./draft');\n  m.other('a');\n}\n"},
+        /* Such an import beside a name from another file, and beside an outside package. */
+        {"app/beside.js", "const load = () => import('./lone');\n"
+                          "export async function beside() {\n"
+                          "  const { body } = await import('./draft');\n  body('a');\n"
+                          "  const { lone } = await load();\n  lone('a');\n}\n"},
+        {"app/outside.js", "import { it } from 'some-package';\n"
+                           "const load = () => import('./barrel');\n"
+                           "export async function outside() {\n"
+                           "  const { lone } = await load();\n  lone('a');\n}\n"},
+        {"lib/stray.js", "export function stray(a) {\n  return a;\n}\n"},
+        {"app/unrelated.js", "import { body } from './draft';\n"
+                             "const load = () => import('./barrel');\n"
+                             "export function unrelated() {\n  body('a');\n  stray('a');\n}\n"},
+        {"app/promise.js", "export function promise() {\n"
+                           "  const { body: text } = import('./draft');\n  text('a');\n}\n"},
+        {"app/run_time.js", "export async function run_time(name) {\n"
+                            "  const { body: text } = await import(`./${name}`);\n"
+                            "  text('a');\n}\n"},
         /* The file that passes a name on keeps its constant. */
         {"app/hub.js", "const { body } = " DRAFT ";\nmodule.exports = { body };\n"},
         {"app/client.js", "import { body } from './hub';\nfunction client() {\n  body('a');\n}\n"},
@@ -22088,6 +22154,24 @@ TEST(pipeline_names_taken_out_of_require) {
         {".second.second", ".app.draft.other", 1},
         {".member.member", ".app.draft.body", 1},
         {".typed.typed", ".app.draft.body", 1},
+        {".awaited.awaited", ".app.draft.body", 1},
+        {".swapped.swapped_awaited", ".app.draft.body", 1},
+        {".swapped.swapped_awaited", ".app.draft.other", 0},
+        {".swapped.swapped", ".app.draft.other", 1},
+        {".swapped.swapped", ".app.draft.body", 0},
+        {".both.both", ".lib.tool.body", 1},
+        {".both.both", ".app.draft.body", 0},
+        {".awaited_as.awaited_as", ".app.draft.body", 1},
+        {".awaited_member.awaited_member", ".app.draft.body", 1},
+        {".other_name.other_name", ".app.room.enter", 1},
+        {".beside.beside", ".app.draft.body", 1},
+        {".twice.twice", ".lib.tool.body", 1},
+        {".twice.twice", ".app.draft.body", 0},
+        {".modules.modules_one", ".app.draft", 0},
+        {".modules.modules_two", ".app.room", 0},
+        {".unrelated.unrelated", ".app.draft.body", 1},
+        {".promise.promise", ".app.draft.body", 0},
+        {".run_time.run_time", ".app.draft.body", 0},
         {".package.package", ".app.draft.body", 0},
         {".package.package", ".lib.tool.body", 0},
         {".local.load", ".app.draft.other", 1},
@@ -22147,6 +22231,26 @@ TEST(pipeline_names_taken_out_of_require) {
                 wrong++;
             }
         }
+        ASSERT_EQ(
+            count_calls_with(s, project, ".other_name.other_name", ".deep.listen", "import_map"),
+            0);
+        /* An import that binds no name lowers no guess alone, and supports one beside others. A
+         * guess into a file that is not imported stays weak. */
+        static const char *const guesses[][3] = {
+            {".helper.helper", ".app.lone.lone", "\"confidence\":0.75"},
+            {".outside.outside", ".app.lone.lone", "\"confidence\":0.75"},
+            {".beside.beside", ".app.lone.lone", "\"confidence\":0.75"},
+            {".unrelated.unrelated", ".lib.stray.stray", "\"confidence\":0.38"},
+        };
+        for (size_t i = 0; i < sizeof(guesses) / sizeof(guesses[0]); i++) {
+            if (count_calls_with(s, project, guesses[i][0], guesses[i][1], guesses[i][2]) != 1) {
+                printf("  %d fillers: %s is not at %s\n", fillers, guesses[i][0], guesses[i][2]);
+                wrong++;
+            }
+        }
+        /* Without `await`, the file is still imported. */
+        ASSERT_EQ(
+            count_edges_with(s, project, "IMPORTS", ".promise.js.__file__", ".app.draft", NULL), 1);
         ASSERT_EQ(wrong, 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);
@@ -39077,6 +39181,168 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     PASS();
 }
 
+/* A call is read in more places when another call follows. There it keeps the target that the
+ * lookup by name has right. A class of the file comes before a function of another package,
+ * but an import can mean that function. `request` without a type is left to the lookup by name,
+ * which takes the class of this name in a parallel run. With a type, and where no call follows, the
+ * target stays `Any`. */
+TEST(pipeline_kotlin_chain_keeps_right_targets) {
+    enum { FILES = 10, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "screen/Screen.kt",   "track/Track.kt",   "net/Request.kt", "net/RequestTest.kt",
+        "net/late/Errors.kt", "net/plug/Plug.kt", "use/Use.kt",     "desk/Desk.kt",
+        "hall/Hall.kt",       "shop/Shop.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package screen\nfun inChain() { listOf(Entry(\"a\", 1)).size.hashCode() }\n"
+        "fun inLambda(l: List<String>) { l.map { Entry(it, 1) }.size.hashCode() }\n"
+        "fun alone() { val x = Entry(\"a\", 1) }\n"
+        "private data class Entry(val route: String, val n: Int)\n",
+        "package track\nprivate fun Entry(route: String, n: Int) {}\n"
+        "fun show() { Entry(\"a\", 1) }\n",
+        "package net\nclass Request { override fun toString(): String = \"r\" }\n"
+        "class Reply { override fun toString(): String = \"o\" }\nclass Plain\n"
+        "class Address { override fun toString(): String = \"a\" }\n",
+        "package net\nfun untyped() {\n    val request = lib.make()\n"
+        "    assertThat(request.toString()).isEqualTo(\"a\")\n}\n"
+        "fun untypedLambda(l: List<String>) {\n    val request = lib.make()\n"
+        "    l.map { request.toString() }.size.hashCode()\n}\n"
+        "fun untypedAlone() {\n    val address = remoteSocketAddress\n"
+        "    val text = address.toString()\n}\n"
+        "fun typed(request: String) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
+        "fun plain(request: Plain) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
+        "fun own(reply: Reply) { assertThat(reply.toString()).isEqualTo(\"a\") }\n",
+        "package net.late\nclass Late(message: String, cause: Throwable?)\n",
+        "package net.plug\nimport net.Request\nimport net.late.*\n"
+        "fun Late(request: Request, cause: Throwable?): Late = Late(\"late\", cause)\n",
+        "package use\nimport net.Request\nimport net.late.*\nimport net.plug.*\n"
+        "fun imported(r: Request) { throw Late(r, null) }\n",
+        "package desk\nclass Ticket(val n: Int)\n",
+        "package hall\nprivate fun Ticket(n: Int) {}\n",
+        "package shop\nimport desk.Ticket\nfun sell() { Ticket(1) }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        static const char *const makers[] = {".inChain", ".inLambda", ".alone"};
+        for (int i = 0; i < 3; i++) {
+            ASSERT_EQ(1, count_calls_with(s, project, makers[i], "screen.Screen.Entry", ""));
+            ASSERT_EQ(0, count_calls_with(s, project, makers[i], "track.Track.Entry", ""));
+        }
+        ASSERT_EQ(1, count_calls_with(s, project, ".show", "track.Track.Entry", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, ".imported", "plug.Plug.Late", ""));
+        /* Open, jiyuu#2281: no other file can call the private function. The graph does not say
+         * that it is private. */
+        ASSERT_EQ(1, count_calls_with(s, project, ".sell", "hall.Hall.Ticket", ""));
+        int hinted = counts[c] > FILES ? 1 : 0;
+        const char *hint = "\"strategy\":\"field_type_hint\"";
+        ASSERT_EQ(hinted, count_calls_with(s, project, ".untyped", "Request.toString", hint));
+        ASSERT_EQ(hinted, count_calls_with(s, project, ".untypedLambda", "Request.toString", hint));
+        ASSERT_EQ(0, count_calls_with(s, project, ".untyped", "kotlin.Any.toString", ""));
+        const char *any = "\"strategy\":\"lsp_kt_any\"";
+        ASSERT_EQ(1, count_calls_with(s, project, ".untypedAlone", "Any.toString", any));
+        ASSERT_EQ(0, count_calls_with(s, project, ".untypedAlone", "Address.toString", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, ".plain", "Any.toString", any));
+        ASSERT_EQ(0, count_calls_with(s, project, ".typed", "Request.toString", ""));
+        ASSERT_EQ(0, count_calls_with(s, project, ".plain", "Request.toString", ""));
+        ASSERT_EQ(1, count_lsp_calls(s, project, ".own", "Reply.toString"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* Mori does not know that `it` is an element of the list. In a chain it reports no `toString`
+ * of the list, so the lookup by name can find the one of the element. */
+TEST(pipeline_kotlin_element_of_a_list_in_a_chain) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"P.kt", "U.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package qa.a\nenum class Proto(val n: String) {\n    A(\"a\");\n"
+        "    override fun toString(): String = n\n}\n",
+        "package qa.a\nfun use(ps: List<Proto>): Any {\n"
+        "    return ps.map { it.toString() }.toTypedArray()\n}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        ASSERT_EQ(1, count_calls_with(s, project, ".use", ".P.toString", ""));
+        ASSERT_EQ(0, count_calls_with(s, project, ".use", "kotlin.Any.toString", ""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* Mori does not know the constructors of `kotlin.String`. A function of this name is the target
+ * only if the arguments surely fit. */
+TEST(pipeline_kotlin_function_named_like_built_in_class) {
+    static const struct {
+        const char *use;
+        const char *callee;
+        int count;
+    } cases[] = {{"fun use(chars: CharArray) { String(chars) }\n", "lib.Text.String", 0},
+                 {"fun use() { String(CharArray(3)) }\n", "lib.Text.String", 0},
+                 {"fun use() { String(1, 2) }\n", "lib.Text.String", 1},
+                 {"fun use() { Exception(\"x\") }\n", "lib.Text.Exception", 0},
+                 {"fun use() { Exception(1) }\n", "lib.Text.Exception", 1},
+                 {"class String(val n: Int)\nfun use() { String(1) }\n", "lib.Text.String", 0},
+                 {"class String(val n: Int)\nfun use() { String(1) }\n", "own.Use.String", 1}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char use[256];
+        snprintf(use, sizeof(use), "package own\nimport lib.*\n%s", cases[i].use);
+        const char *files[] = {"lib/Text.kt", "own/Use.kt"};
+        const char *contents[] = {
+            "package lib\nfun String(vararg codes: Int) {}\nfun Exception(code: Int) {}\n", use};
+        ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        int found = count_calls_with(s, cbm_pipeline_project_name(p), ".use", cases[i].callee, "");
+        if (found != cases[i].count) {
+            printf("  %s: %d edges to %s\n", cases[i].use, found, cases[i].callee);
+            wrong++;
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* With several star imports, each package still gives its types. A type that is
  * imported by name comes before one from a star import. The padding files make
  * the second run a parallel one. */
@@ -39947,7 +40213,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":10', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":11', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -40296,12 +40562,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 10}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 11}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 10; version++) {
+        for (int version = 3; version <= 11; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -51649,6 +51915,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_known_block_objects);
     RUN_TEST(pipeline_kotlin_type_tests_across_files);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_chain_keeps_right_targets);
+    RUN_TEST(pipeline_kotlin_element_of_a_list_in_a_chain);
+    RUN_TEST(pipeline_kotlin_function_named_like_built_in_class);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
     RUN_TEST(pipeline_kotlin_companion_calls);
