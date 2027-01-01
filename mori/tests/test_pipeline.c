@@ -20335,6 +20335,102 @@ static int count_edges_with(cbm_store_t *s, const char *project, const char *typ
                             const char *caller_suffix, const char *callee_suffix,
                             const char *fragment);
 
+/* An index file passes on a value: a call on it reaches the file that declares the value. */
+TEST(pipeline_call_on_a_value_that_an_index_file_passes_on) {
+#define USE(name, import, call) \
+    { "app/" name ".ts", import "\nexport function use_" name "() {\n  return " call ";\n}\n" }
+    static const char object[] = "const near = (a: number) => a;\nexport const pick = { near };\n";
+    static const char bare[] = "const near = (a: number) => a;\nexport const other = { near };\n";
+    static const char *const files[][2] = {
+        {"sel/one.ts", object},
+        {"sel/index.ts", "export * from './one';\n"},
+        {"named/one.ts", "const dim = (a: number) => a;\nexport const lamp = { dim };\n"},
+        {"named/index.ts", "export { lamp } from './one';\n"},
+        {"two/in/one.ts", "const spin = (a: number) => a;\nexport const wheel = { spin };\n"},
+        {"two/in/index.ts", "export * from './one';\n"},
+        {"two/index.ts", "export * from './in';\n"},
+        {"made/one.ts", "export class Act {\n  turn(a: number) {\n    return a;\n  }\n}\n"
+                        "export const lever = new Act();\n"},
+        {"made/index.ts", "export * from './one';\n"},
+        {"side/one.ts", "const lift = (a: number) => a;\nexport const crane = { lift };\n"},
+        {"side.ts", "export * from './side/one';\n"},
+        {"log/store.ts",
+         "export class StoreLogger {\n  error(a: string) {\n    return a;\n  }\n}\n"},
+        {"log/index.ts", "export * from './store';\nexport const logger = make();\n"},
+        {"far/away.ts", "export class Zed {\n  near() {}\n  dim() {}\n  spin() {}\n  turn() {}\n"
+                        "  lift() {}\n  error() {}\n}\n"},
+        USE("star", "import { pick } from '../sel';", "pick.near(1)"),
+        USE("renamed", "import { pick as hold } from '../sel';", "hold.near(1)"),
+        USE("named", "import { lamp } from '../named';", "lamp.dim(1)"),
+        USE("twice", "import { wheel } from '../two';", "wheel.spin(1)"),
+        USE("made", "import { lever } from '../made';", "lever.turn(1)"),
+        USE("side", "import { crane } from '../side';", "crane.lift(1)"),
+        USE("log", "import { logger } from '../log';", "logger.error('a')"),
+    };
+#undef USE
+    /* How many calls before, with and without `pick` in its file. */
+    static const struct {
+        const char *from;
+        const char *to;
+        int count[3];
+    } want[] = {
+        {".star.use_star", ".sel.one.near", {1, 0, 1}},
+        {".renamed.use_renamed", ".sel.one.near", {1, 0, 1}},
+        {".named.use_named", ".named.one.dim", {1, 1, 1}},
+        {".twice.use_twice", ".two.in.one.spin", {1, 1, 1}},
+        {".made.use_made", ".made.one.Act.turn", {1, 1, 1}},
+        {".side.use_side", ".side.one.lift", {1, 1, 1}},
+        {".log.use_log", ".StoreLogger.error", {0, 0, 0}},
+    };
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        /* Each state as an update, then as a fresh index. */
+        for (int run = 0; run < 6; run++) {
+            int state = run / 2;
+            write_temp_file(tmp, "sel/one.ts", state == 1 ? bare : object);
+            char db_path[512];
+            if (run % 2) {
+                snprintf(db_path, sizeof(db_path), "%s/fresh%d.db", tmp, state);
+            } else {
+                snprintf(db_path, sizeof(db_path), "%s/updated.db", tmp);
+            }
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                int count = count_edges_with(s, project, "CALLS", want[i].from, want[i].to, NULL);
+                if (count != want[i].count[state]) {
+                    printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from,
+                           want[i].to, count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A name that an import takes is no symbol with the name of a part of its path (jiyuu#2161). If the
  * symbol lies in the file that the path names, the import goes to the module of this file. */
 /* A path below a package names a file in the folder of the package, not below its entry
@@ -48817,6 +48913,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
+    RUN_TEST(pipeline_call_on_a_value_that_an_index_file_passes_on);
     RUN_TEST(pipeline_import_of_a_file_below_a_package);
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
