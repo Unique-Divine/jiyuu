@@ -13,8 +13,9 @@ type ExtractStatic = unsafe extern "C" fn(*mut c_void, RawNode, bool) -> bool;
 
 /// What each name taken out of `require(…)` means: the whole value of its
 /// declaration and the exported name. `None` if the file takes the name from
-/// several places. An import counts for the whole file, a `const` only in its
-/// block, so such a name is no import.
+/// several places, or has a function or class of its own with this name. An
+/// import counts for the whole file, a `const` only in its block, so such a
+/// name is no import.
 type Taken<'source> = HashMap<&'source [u8], Option<[&'source [u8]; 2]>>;
 
 struct Extractor<'source> {
@@ -224,6 +225,14 @@ unsafe extern "C" fn mori_es_extract_imports(
             .and_modify(|first| *first = first.filter(|&f| f == meaning))
             .or_insert(Some(meaning));
     });
+    if !taken.is_empty() {
+        require_names::each_callable(tree, |name| {
+            let own = name.text(source).and_then(|name| taken.get_mut(name));
+            if let Some(meaning) = own {
+                *meaning = None;
+            }
+        });
+    }
     Extractor {
         source,
         context,
