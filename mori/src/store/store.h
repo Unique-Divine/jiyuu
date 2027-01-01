@@ -743,6 +743,11 @@ void cbm_store_clear_file_hash(cbm_file_hash_t *hash);
  * the next run reads the input again. */
 #define CBM_FILE_HASH_MOVED "0000000000000000000000000000000000000000000000000000000000000000"
 
+/* The digest of a file whose nodes stay because the run could not tell that it
+ * is gone. No content has it either, but no input moved: unlike the digest
+ * above, it must not make a watcher start one more run. */
+#define CBM_FILE_HASH_KEPT "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+
 /* Did an input move during the run that wrote this index? */
 bool cbm_store_inputs_moved(cbm_store_t *s, const char *project);
 
