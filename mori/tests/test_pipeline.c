@@ -46244,6 +46244,8 @@ TEST(pipeline_go_method_values_repair) {
         {{"disk/read.go", GO_READ("a int", "int")}, 1},
         {{"api/api.go", GO_API("a, b int")}, 0},
         {{"api/api.go", GO_API("a /* b, c */ int")}, 1},
+        {{"disk/read.go", GO_READ("a int", "(n int, err error)")}, 0},
+        {{"disk/read.go", GO_READ("größe int", "(int /* a, b */)")}, 1},
     };
 #undef GO_API
 #undef GO_READ

@@ -105,7 +105,9 @@ fn trim(mut span: &[u8]) -> &[u8] {
 fn part(span: &[u8]) -> Part<'_> {
     let end = span
         .iter()
-        .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+        .take_while(|byte| {
+            byte.is_ascii_alphanumeric() || **byte == b'_' || **byte >= 0x80
+        })
         .count();
     if end == span.len() {
         return Part::Lone;
@@ -174,9 +176,11 @@ fn without_comments(mut text: &str) -> String {
     code + text
 }
 
+fn counts(properties: &str) -> Option<[usize; 2]> {
+    serde_json::from_str::<Method>(properties).ok()?.counts()
+}
+
 fn can_implement(method: &str, contract: &str) -> bool {
-    let counts =
-        |properties| serde_json::from_str::<Method>(properties).ok()?.counts();
     match (counts(method), counts(contract)) {
         (Some(method), Some(contract)) => method == contract,
         _ => true,
@@ -194,17 +198,35 @@ unsafe extern "C" fn mori_go_can_implement(
     method: *const c_char,
     contract: *const c_char,
 ) -> bool {
-    let text = |properties: *const c_char| {
-        if properties.is_null() {
-            return None;
-        }
-        // SAFETY: The caller lends NUL-terminated strings for this call.
-        unsafe { CStr::from_ptr(properties) }.to_str().ok()
-    };
-    match (text(method), text(contract)) {
-        (Some(method), Some(contract)) => can_implement(method, contract),
-        _ => true,
+    // SAFETY: The caller lends both strings for this call.
+    let (method, contract) = unsafe { (text(method), text(contract)) };
+    can_implement(method, contract)
+}
+
+/// Whether `mori_go_can_implement` gives the same answers for two versions of
+/// a method.
+///
+/// # Safety
+/// Both pointers must be NULL or NUL-terminated strings.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_go_same_counts(
+    stored: *const c_char,
+    fresh: *const c_char,
+) -> bool {
+    // SAFETY: The caller lends both strings for this call.
+    unsafe { counts(text(stored)) == counts(text(fresh)) }
+}
+
+/// # Safety
+/// The pointer must be NULL or a string that lives as long as the result.
+unsafe fn text<'a>(properties: *const c_char) -> &'a str {
+    if properties.is_null() {
+        return "";
     }
+    // SAFETY: The caller upholds it.
+    unsafe { CStr::from_ptr(properties) }
+        .to_str()
+        .unwrap_or_default()
 }
 
 type Allocate =
@@ -278,6 +300,7 @@ mod tests {
             ("(m map[string]int, p Pair[K, V])", "<-chan int", 2, 1),
             ("(chan int, struct{ a, b int })", "(a, b Pair[K, V])", 2, 2),
             ("(\n\ta int,\n\tb string,\n)", "[]int", 2, 1),
+            ("(größe, é int)", "(größe int, err error)", 2, 2),
             ("(int, // b, c\n)", "(int /* n, err error */)", 1, 1),
             (
                 "(a /* x, // */, b int)",

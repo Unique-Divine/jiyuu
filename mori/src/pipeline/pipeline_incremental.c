@@ -2490,8 +2490,7 @@ typedef struct {
     bool markdown;
     bool hit;
 } closure_scan_file_t;
-extern bool mori_closure_go_methods(const char *stored, const char *fresh,
-                                    void (*add)(void *ctx, const char *name), void *ctx);
+extern bool mori_go_same_counts(const char *stored_props, const char *fresh_props);
 extern bool mori_closure_kotlin_types(const char *stored, const char *fresh,
                                       void (*add)(void *ctx, const char *name), void *ctx);
 extern bool mori_closure_kotlin_type_scope_changed(const char *stored, const char *fresh);
@@ -2614,6 +2613,7 @@ typedef struct {
      * keeps its qualified name, but takes the name away from other files. */
     CBMHashTable *stored_locals;
     CBMHashTable *fresh_locals;
+    CBMHashTable *stored_go_methods; /* their properties by qualified name */
     closure_names_t *names;
     cbm_store_t *store;
     const char *project;
@@ -2652,6 +2652,18 @@ static bool closure_name_stored(closure_name_walk_t *walk, const cbm_gbuf_node_t
     return stored;
 }
 
+/* A Go method with another number of values, or one that was a field, can make its type
+ * implement an interface. The graph has no edge between the two yet. */
+static bool closure_go_method_changed(const closure_name_walk_t *walk,
+                                      const cbm_gbuf_node_t *node) {
+    if (strcmp(node->label, "Method") != 0 || !node->file_path ||
+        cbm_path_language(node->file_path) != CBM_LANG_GO) {
+        return false;
+    }
+    const char *stored = cbm_ht_get(walk->stored_go_methods, node->qualified_name);
+    return !stored || !mori_go_same_counts(stored, node->properties_json);
+}
+
 static void closure_names_visit_fresh(const cbm_gbuf_node_t *node, void *userdata) {
     closure_name_walk_t *walk = userdata;
     if (!node->qualified_name || !closure_label_has_name(node->label)) {
@@ -2663,7 +2675,8 @@ static void closure_names_visit_fresh(const cbm_gbuf_node_t *node, void *userdat
     bool scope_changed = cbm_ht_has(walk->stored, node->qualified_name) &&
                          cbm_ht_has(walk->stored_locals, node->qualified_name) !=
                              cbm_ht_has(walk->fresh_locals, node->qualified_name);
-    if (scope_changed || !closure_name_stored(walk, node)) {
+    if (scope_changed || closure_go_method_changed(walk, node) ||
+        !closure_name_stored(walk, node)) {
         closure_names_add_definition(walk->names, node->label, node->name, node->qualified_name);
     }
 }
@@ -4463,6 +4476,7 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
     closure_name_walk_t walk = {
         .stored = cbm_ht_create(CBM_SZ_256),
         .fresh = cbm_ht_create(CBM_SZ_256),
+        .stored_go_methods = cbm_ht_create(CBM_SZ_256),
         .names = &run->names,
         .store = run->store,
         .project = run->project,
@@ -4474,7 +4488,7 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
     cbm_node_t **nodes = calloc((size_t)lists + SKIP_ONE, sizeof(*nodes));
     int *node_counts = calloc((size_t)lists + SKIP_ONE, sizeof(*node_counts));
     cbm_script_spans_t spans = {0};
-    bool ready = walk.stored && walk.fresh && nodes && node_counts;
+    bool ready = walk.stored && walk.fresh && walk.stored_go_methods && nodes && node_counts;
     for (int i = 0; ready && i < lists; i++) {
         const char *path = run->changed_paths[i / PAIR_LEN];
         ready = (i % PAIR_LEN == 0 ? cbm_store_find_nodes_by_file
@@ -4484,6 +4498,10 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
             const cbm_node_t *n = &nodes[i][j];
             if (n->qualified_name) {
                 cbm_ht_set(walk.stored, n->qualified_name, (void *)n->qualified_name);
+                if (n->label && strcmp(n->label, "Method") == 0 && n->properties_json) {
+                    cbm_ht_set(walk.stored_go_methods, n->qualified_name,
+                               (void *)n->properties_json);
+                }
             }
             const cbm_gbuf_node_t node = {.label = (char *)n->label,
                                           .qualified_name = (char *)n->qualified_name,
@@ -4524,6 +4542,7 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
     free(node_counts);
     cbm_ht_free(walk.stored);
     cbm_ht_free(walk.stored_locals);
+    cbm_ht_free(walk.stored_go_methods);
     surface_name_set_free(walk.fresh);
     if (probe_rc != 0) {
         if (probe_rc == CBM_PIPELINE_ABORT_PRESERVE_DB) {
@@ -5065,14 +5084,13 @@ static const char *closure_defs_of(const cbm_lsp_surface_row_t *rows, int count,
     return NULL;
 }
 
-static void closure_names_add_changed(void *names, const char *name) {
+static void closure_names_add_kotlin(void *names, const char *name) {
     closure_names_add(names, name, CLOSURE_NAME_DEFINITION);
 }
 
 /* Add the files whose text can refer to a name that this change gives or takes
- * away (closure_names.rs), to a Kotlin name with another type
- * (closure_kotlin_types.rs) or to a Go method with another number of values
- * (closure_go_methods.rs), to the dependents. */
+ * away (closure_names.rs), or to a Kotlin name with another type
+ * (closure_kotlin_types.rs), to the dependents. */
 static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     int delta = run->n_changed + run->n_deleted;
     for (int i = 0; i < delta; i++) {
@@ -5082,14 +5100,9 @@ static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
             const char *stored =
                 closure_defs_of(run->plan->stored_rows, run->plan->stored_count, rel);
             const char *fresh = closure_defs_of(run->probe_rows, run->probe_count, rel);
-            CBMLanguage lang = cbm_language_for_filename(rel);
-            if (lang == CBM_LANG_KOTLIN && stored && fresh &&
-                !mori_closure_kotlin_types(stored, fresh, closure_names_add_changed, &run->names)) {
+            if (cbm_language_for_filename(rel) == CBM_LANG_KOTLIN && stored && fresh &&
+                !mori_closure_kotlin_types(stored, fresh, closure_names_add_kotlin, &run->names)) {
                 return "kotlin_types_unreadable";
-            }
-            if (lang == CBM_LANG_GO && stored && fresh &&
-                !mori_closure_go_methods(stored, fresh, closure_names_add_changed, &run->names)) {
-                return "go_methods_unreadable";
             }
             continue;
         }
