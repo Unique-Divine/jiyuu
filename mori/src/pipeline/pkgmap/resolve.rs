@@ -2,6 +2,7 @@
 //! producer's path and symbol buffers so fallback targets stay deterministic.
 
 use super::graph::*;
+use super::import_file::target_at;
 use super::{
     HashTable, PATH_LIMIT, c_bytes, cbm_pipeline_fqn_module, dirname, duplicate,
     join, limit,
@@ -450,8 +451,12 @@ fn symbol_fallback<'a>(
     }
     let py_external =
         lang == Language::Python && !super::python::module_in_project(res, path);
+    let source = res.modules.source.map_or(b"".as_slice(), CStr::to_bytes);
     for (index, name) in names.into_iter().enumerate() {
-        let mut best: Option<&Node> = None;
+        // `useState` of `react` is no method `react` of the project. A symbol
+        // with another name can only show the file that the path names.
+        let other_name = imp.member().is_some_and(|member| member != name);
+        let mut best: Option<(u8, &Node, &Node)> = None;
         for node in nodes(res.graph.name(name)) {
             if (php && !node.php())
                 || !targetable(node)
@@ -468,12 +473,22 @@ fn symbol_fallback<'a>(
             {
                 continue;
             }
-            if best.is_none_or(|best| qn_before(node, best)) {
-                best = Some(node);
+            let hit = if other_name {
+                target_at(res, source, path, node)
+            } else {
+                Some((0, node))
+            };
+            let Some((rank, target)) = hit else {
+                continue;
+            };
+            if best.is_none_or(|(best_rank, best, _)| {
+                rank < best_rank || (rank == best_rank && qn_before(node, best))
+            }) {
+                best = Some((rank, node, target));
             }
         }
-        if best.is_some() {
-            return best;
+        if let Some((_, _, target)) = best {
+            return Some(target);
         }
     }
     None

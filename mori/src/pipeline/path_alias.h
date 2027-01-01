@@ -86,6 +86,9 @@ void cbm_path_alias_collection_free(cbm_path_alias_collection_t *coll);
 const cbm_path_alias_map_t *cbm_path_alias_find_for_file(const cbm_path_alias_collection_t *coll,
                                                          const char *rel_path);
 
+/* The map's baseUrl, relative to the repo root, or NULL. Borrowed. */
+const char *cbm_path_alias_base_url(const cbm_path_alias_map_t *map);
+
 /* Resolve module_path against map. Returns a heap-allocated repo-relative
  * path (caller frees), or NULL when no alias entry matches and no
  * baseUrl fallback applies. Common JS/TS extensions (.ts, .tsx, .js,
