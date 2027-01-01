@@ -20784,11 +20784,11 @@ TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
         /* A known alias leads to src, although a nearer folder has the path too. */
         {"known/tsconfig.json", "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"./src/*\"]}}}"},
         {"known/src/x/tool.ts", ONE("act")},
-        {"known/src/x/tool.part.ts", ONE("act")},
+        {"known/src/x/piece.part.ts", ONE("act")},
         {"known/src/deep/x/tool.ts", ONE("act")},
-        {"known/src/deep/x/tool.part.ts", ONE("act")},
+        {"known/src/deep/x/piece.part.ts", ONE("act")},
         {"known/src/deep/use.ts", USE("@/x/tool", "by_known")},
-        {"known/src/deep/dotted.ts", USE("@/x/tool.part", "by_dotted")},
+        {"known/src/deep/dotted.ts", USE("@/x/piece.part", "by_dotted")},
         {"known/src/deep/gone/tool.ts", ONE("act")},
         {"known/src/deep/lost.ts", USE("@/gone/tool", "by_lost")},
         /* A baseUrl does not say what the alias is. */
@@ -20816,8 +20816,8 @@ TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
         {".none.ts.__file__", "tool", {0, 0}},
         {".known.src.deep.use.ts.__file__", ".known.src.x.tool", {1, 1}},
         {".known.src.deep.use.ts.__file__", ".known.src.deep.x.tool", {0, 0}},
-        {".dotted.ts.__file__", ".known.src.x.tool.part", {1, 1}},
-        {".dotted.ts.__file__", ".known.src.deep.x.tool.part", {0, 0}},
+        {".dotted.ts.__file__", ".known.src.x.piece.part", {1, 1}},
+        {".dotted.ts.__file__", ".known.src.deep.x.piece.part", {0, 0}},
         {".lost.ts.__file__", "tool", {0, 0}},
         {".base.src.deep.use.ts.__file__", ".base.src.x.tool", {1, 1}},
     };

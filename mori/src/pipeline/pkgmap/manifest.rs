@@ -116,7 +116,6 @@ impl Manifest {
         let dir = dirname(path);
         match self {
             Self::Node => {
-                emit(&[PACKAGE_KEY, dir].concat(), dir);
                 if let Some(doc) = Document::read(source) {
                     let root = doc.root();
                     for section in [
@@ -184,6 +183,7 @@ impl Manifest {
                         }
                     }
                 }
+                emit(&[PACKAGE_KEY, dir].concat(), dir);
             }
             Self::Go => {
                 let module = line_value(source, b"module ")
