@@ -442,8 +442,11 @@ typedef struct {
                                      // C++ operator). Never fall back to textual resolution.
     bool callee_is_locally_bound;    // bare call foo() whose callee identifier is bound as a
                                      // parameter of an enclosing function, so it cannot be the
-                                     // module-level foo. Python only today. Read by the
-                                     // weak-local-binding guard. Default false.
+                                     // module-level foo. Python, and Swift for every local
+                                     // name in scope. Read by the weak-local-binding guard and
+                                     // by the Swift target choice. Default false.
+    bool callee_holds_own_member;    // Swift: the local name holds the member of the class with the
+                                     // same name, as in `if let task = self.task { task() }`.
     bool callee_is_unpacked;         // JS/TS bare call foo() in a file that takes a property foo
                                      // out of an object, as in `const { foo } = useForm()`.
                                      // It can be a function inside another one. Default false.
