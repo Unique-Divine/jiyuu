@@ -38141,10 +38141,10 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                 {"End.One.speak", 4, 4},
                 {"Nested.Outer", 1, 6},
                 {"Nested.Outer.own", 5, 5},
-                {"Nested.Outer.One", 2, 2},
-                {"Nested.Outer.One.speak", 2, 2},
-                {"Nested.Outer.Two", 3, 3},
-                {"Nested.Outer.Two.speak", 3, 3},
+                {"Nested.One", 2, 2},
+                {"Nested.One.speak", 2, 2},
+                {"Nested.Two", 3, 3},
+                {"Nested.Two.speak", 3, 3},
                 {"Nested.After", 7, 9},
                 {"Nested.After.speak", 8, 8}};
     static const int counts[] = {FILES, FILES + PADDING};
