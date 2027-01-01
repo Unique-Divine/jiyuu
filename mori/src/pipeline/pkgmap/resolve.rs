@@ -3,6 +3,7 @@
 
 use super::graph::*;
 use super::import_file::target_at;
+use super::package_file::outside;
 use super::{
     HashTable, PATH_LIMIT, c_bytes, cbm_pipeline_fqn_module, dirname, duplicate,
     join, limit,
@@ -13,25 +14,27 @@ use std::ptr::null;
 
 const COMPANION: &[u8] = b"Companion";
 
+/// Where an alias of `tsconfig.json` leads, or its `baseUrl`.
+fn aliased_qn(res: &ModuleContext<'_>, path: &[u8]) -> Option<Text> {
+    let source = res.source.filter(|_| !res.aliases.is_null())?;
+    let aliases =
+        unsafe { cbm_path_alias_find_for_file(res.aliases, source.as_ptr()) };
+    if aliases.is_null() {
+        return None;
+    }
+    let aliased = with_c_string(path, |path| {
+        Text::new(unsafe { cbm_path_alias_resolve(aliases, path.as_ptr()) })
+    })?;
+    fqn_module(res.project, aliased.bytes())
+}
+
 pub(super) fn module_qn(res: &ModuleContext<'_>, path: &[u8]) -> *mut c_char {
     if let Some(relative) = res.relative(path) {
         // The relative resolver already stripped an explicit JS/TS extension.
         return take_text(res.folder(relative.bytes()));
     }
-    if let Some(source) = res.source.filter(|_| !res.aliases.is_null()) {
-        let aliases = unsafe {
-            cbm_path_alias_find_for_file(res.aliases, source.as_ptr())
-        };
-        if !aliases.is_null() {
-            let aliased = with_c_string(path, |path| {
-                Text::new(unsafe {
-                    cbm_path_alias_resolve(aliases, path.as_ptr())
-                })
-            });
-            if let Some(aliased) = aliased {
-                return take_text(fqn_module(res.project, aliased.bytes()));
-            }
-        }
+    if let Some(aliased) = aliased_qn(res, path) {
+        return take_text(Some(aliased));
     }
 
     if let Some(map) = unsafe { pkgmap() } {
@@ -584,6 +587,15 @@ fn generic<'a>(
     lang: Language,
     php: bool,
 ) -> Option<&'a Node> {
+    // An alias can have the name of a package, and comes before it.
+    if is_script(source)
+        && outside(source, path)
+        && aliased_qn(&res.modules, path)
+            .is_none_or(|qn| res.graph.qn(qn.bytes()).is_none())
+    {
+        return None;
+    }
+
     // Some callers have no map at hand, although this run has one.
     if let Some(target) = namespaces
         .or_else(|| unsafe { nsmap() })

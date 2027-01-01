@@ -20634,6 +20634,143 @@ TEST(pipeline_new_source_moves_the_imports_of_its_package) {
     PASS();
 }
 
+/* A package that package.json asks for is none of the project's files, though one has its name.
+ * Packages of the project and aliases can be asked for too, and keep their files. */
+TEST(pipeline_import_of_a_dependency) {
+#define TWO(name)                                                           \
+    "export function " name "() {\n  return 1;\n}\nexport function of" name \
+    "(a) {\n  return a;\n}\n"
+#define USE(path, name)                                                                          \
+    "import { of" name " } from '" path "';\nexport function use_" name "() {\n  return of" name \
+    "(1);\n}\n"
+#define ASKED                                                                  \
+    "\"@acme/dial\": \"1.0.0\", \"@acme/relay\": \"workspace:*\", \"valve\": " \
+    "\"file:./kits/valve\", "                                                  \
+    "\"crank\": \"link:./bare/crank\", \"tint\": \"^2\", \"zod\": \"^3\""
+    static const char before[] = "{\"dependencies\": {" ASKED ", \"chalk\": \"^5\"}, "
+                                 "\"devDependencies\": {\"@out/meter\": \"^1\"}}";
+    static const char after[] = "{\"dependencies\": {" ASKED "}, \"peerDependencies\": "
+                                "{\"hinge\": \"*\"}, \"optionalDependencies\": "
+                                "{\"@out/meter\": \"^1\"}}";
+    static const char *const files[][2] = {
+        {"shop/package.json", before},
+        {"shop/src/chalk.ts", TWO("chalk")},
+        {"shop/src/hinge.ts", TWO("hinge")},
+        {"shop/src/meter.ts", TWO("meter")},
+        {"shop/src/app/named.ts", USE("chalk", "chalk")},
+        {"shop/src/app/whole.ts", "import chalk from 'chalk';\nexport const a = chalk();\n"},
+        {"shop/src/app/space.ts", "import * as chalk from 'chalk';\nexport const a = chalk;\n"},
+        {"shop/src/app/taken.js", "const { ofchalk } = require('chalk');\nofchalk(1);\n"},
+        {"shop/src/app/required.js", "const chalk = require('chalk');\nchalk(1);\n"},
+        {"shop/src/app/Part.vue",
+         "<script>\nimport { ofchalk } from 'chalk';\nofchalk(1);\n</script>\n"},
+        {"shop/src/app/Piece.svelte",
+         "<script>\nimport { ofchalk } from 'chalk';\nofchalk(1);\n</script>\n"},
+        {"shop/src/app/later.ts", USE("hinge", "hinge")},
+        {"shop/src/app/below.ts", USE("@out/meter/src/meter", "meter")},
+        {"shop/src/app/builtin.ts", USE("node:chalk", "chalk")},
+        /* Not asked for, so it may be a path of the project. */
+        {"shop/src/parts/lever.ts", TWO("lever")},
+        {"shop/src/app/path.ts", USE("parts/lever", "lever")},
+        /* Packages of the project: a plain version, a workspace, a folder and a copy. */
+        {"packages/dial/package.json", "{\"name\": \"@acme/dial\", \"main\": \"src/index.ts\"}"},
+        {"packages/dial/src/index.ts", TWO("dial")},
+        {"shop/src/app/plain.ts", USE("@acme/dial", "dial")},
+        {"packages/relay/package.json", "{\"name\": \"@acme/relay\", \"main\": \"src/index.ts\"}"},
+        {"packages/relay/src/index.ts", TWO("relay")},
+        {"shop/src/app/workspace.ts", USE("@acme/relay", "relay")},
+        {"shop/kits/valve/package.json", "{\"name\": \"valve\", \"main\": \"index.ts\"}"},
+        {"shop/kits/valve/index.ts", TWO("valve")},
+        {"shop/src/app/folder.ts", USE("valve", "valve")},
+        {"third/tint/package.json", "{\"name\": \"tint\", \"main\": \"index.ts\"}"},
+        {"third/tint/index.ts", TWO("tint")},
+        {"shop/src/app/copy.ts", USE("tint", "tint")},
+        /* A linked folder without a package.json. */
+        {"shop/bare/crank.ts", TWO("crank")},
+        {"shop/src/app/linked.ts", USE("crank", "crank")},
+        {"shop/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \".\", \"paths\": {\"zod\": "
+                               "[\"./src/own/zod.ts\"]}}}"},
+        {"shop/src/own/zod.ts", TWO("zod")},
+        {"shop/src/app/alias.ts", USE("zod", "zod")},
+    };
+#undef ASKED
+#undef TWO
+#undef USE
+    /* How many edges there are before and after package.json changes. */
+    static const struct {
+        const char *type;
+        const char *from;
+        const char *to;
+        int count[2];
+    } want[] = {
+        {"IMPORTS", ".named.ts.__file__", ".src.chalk", {0, 1}},
+        {"CALLS", ".named.use_chalk", ".chalk.ofchalk", {0, 1}},
+        {"IMPORTS", ".whole.ts.__file__", "chalk", {0, 1}},
+        {"IMPORTS", ".space.ts.__file__", "chalk", {0, 1}},
+        {"IMPORTS", ".taken.js.__file__", ".src.chalk", {0, 1}},
+        {"IMPORTS", ".required.js.__file__", "chalk", {0, 1}},
+        {"IMPORTS", ".Part.vue.__file__", ".src.chalk", {0, 1}},
+        {"IMPORTS", ".Piece.svelte.__file__", ".src.chalk", {0, 1}},
+        {"IMPORTS", ".later.ts.__file__", ".src.hinge", {1, 0}},
+        {"CALLS", ".later.use_hinge", ".hinge.ofhinge", {1, 0}},
+        {"IMPORTS", ".below.ts.__file__", "meter", {0, 0}},
+        {"IMPORTS", ".builtin.ts.__file__", "chalk", {0, 0}},
+        {"IMPORTS", ".path.ts.__file__", ".parts.lever", {1, 1}},
+        {"CALLS", ".path.use_lever", ".lever.oflever", {1, 1}},
+        {"CALLS", ".plain.use_dial", ".dial.src.ofdial", {1, 1}},
+        {"CALLS", ".workspace.use_relay", ".relay.src.ofrelay", {1, 1}},
+        {"CALLS", ".folder.use_valve", ".kits.valve.ofvalve", {1, 1}},
+        {"CALLS", ".copy.use_tint", ".third.tint.oftint", {1, 1}},
+        {"CALLS", ".linked.use_crank", ".bare.crank.ofcrank", {1, 1}},
+        {"CALLS", ".alias.use_zod", ".own.zod.ofzod", {1, 1}},
+    };
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        /* A full index, its update, and a fresh index of the same files. */
+        for (int run = 0; run < 3; run++) {
+            if (run == 1) {
+                write_temp_file(tmp, "shop/package.json", after);
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/%s.db", tmp, run == 2 ? "fresh" : "updated");
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                int count =
+                    count_edges_with(s, project, want[i].type, want[i].from, want[i].to, NULL);
+                if (count != want[i].count[run > 0]) {
+                    printf("  %d fillers, run %d: %s %s -> %s: %d\n", fillers, run, want[i].type,
+                           want[i].from, want[i].to, count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 TEST(pipeline_import_names_no_symbol_of_its_path) {
 #define USE(import, name, call) import "\nexport function " name "() {\n  return " call ";\n}\n"
 #define TWO(name)                                                           \
@@ -20646,7 +20783,7 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"app/pkg.ts", USE("import { start } from 'signal-kit/signal';", "pkg", "start(0)")},
         {"app/scoped.ts", USE("import { start } from '@acme/signal';", "scoped", "start(0)")},
         {"app/builtin.ts", USE("import { start } from 'node:signal';", "builtin", "start(0)")},
-        /* The name itself stays as it was. Else the symbol must lie at the path. */
+        /* A module of Node, or the symbol must lie at the path. */
         {"app/itself.ts", USE("import { signal } from 'node:signal';", "itself", "signal()")},
         {"app/whole.ts", USE("import signal from 'node:signal';", "whole", "signal()")},
         {"app/as_other.ts",
@@ -20720,7 +20857,7 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"CALLS", ".scoped.scoped", ".signal", 0},
         {"CALLS", ".builtin.builtin", ".signal", 0},
         {"IMPORTS", ".builtin.ts.__file__", ".signal", 0},
-        {"CALLS", ".itself.itself", ".lib.signal.signal", 1},
+        {"CALLS", ".itself.itself", ".lib.signal.signal", 0},
         {"CALLS", ".whole.whole", ".lib.signal.signal", 0},
         {"IMPORTS", ".whole.ts.__file__", ".signal", 0},
         {"CALLS", ".as_other.as_other", ".lib.signal.signal", 0},
@@ -48851,6 +48988,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_names_taken_out_of_require);
     RUN_TEST(pipeline_import_of_a_file_below_a_package);
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
+    RUN_TEST(pipeline_import_of_a_dependency);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);

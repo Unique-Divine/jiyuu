@@ -2,10 +2,36 @@
 //! as `@acme/kit/locale/words`.
 
 use super::graph::{Node, Resolution, lookup, pkgmap};
-use super::manifest::{EXPORT_KEY, FOLDER_KEY};
+use super::manifest::{DEPENDENCY_KEY, EXPORT_KEY, FOLDER_KEY};
 use super::resolve::module_file;
-use super::{HashTable, join};
-use crate::import_path::{sources, split_package, stem};
+use super::{HashTable, dirname, join};
+use crate::import_path::{package_name, sources, split_package, stem};
+
+/// Does a script at `source` import this path from outside of the project?
+/// Then it is a module of Node, or a `package.json` in the folder of the
+/// script or above asks for a package that the project does not have itself.
+pub(super) fn outside(source: &[u8], path: &[u8]) -> bool {
+    if path.starts_with(b"node:") {
+        return true;
+    }
+    // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
+    let (Some(name), Some(map)) = (package_name(path), unsafe { pkgmap() })
+    else {
+        return false;
+    };
+    let mut folder = dirname(source);
+    let asked = loop {
+        let key = [DEPENDENCY_KEY, folder, b"/", name].concat();
+        if lookup(map, &key).is_some() {
+            break true;
+        }
+        if folder.is_empty() {
+            break false;
+        }
+        folder = dirname(folder);
+    };
+    asked && lookup(map, &[FOLDER_KEY, name].concat()).is_none()
+}
 
 /// The module at `path`, or the folder if `path` names one with an `index`
 /// file. A file without a module, as in a hidden folder, gives its File node.

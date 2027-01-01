@@ -44,6 +44,17 @@ pub(crate) fn split_package(path: &[u8]) -> Option<(&[u8], &[u8])> {
         .then_some((name, rest))
 }
 
+/// The package of an import, with or without a path below it.
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+pub(crate) fn package_name(path: &[u8]) -> Option<&[u8]> {
+    if let Some((name, _)) = split_package(path) {
+        return Some(name);
+    }
+    let parts = path.split(|&byte| byte == b'/').count();
+    let wanted = if path.starts_with(b"@") { 2 } else { 1 };
+    (parts == wanted && !matches!(path, b"" | b"." | b"..")).then_some(path)
+}
+
 /// Where the source of `file` may lie in its package. `dist/locale/words.js`
 /// is built from `src/locale/words.ts`, and `locale/words` may be short for
 /// a file below `src`.
@@ -94,7 +105,24 @@ pub(crate) fn ends_with_import(file: &[u8], path: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ends_with_import, sources, split_package, stem};
+    use super::{ends_with_import, package_name, sources, split_package, stem};
+
+    #[test]
+    fn package_names() {
+        for (path, want) in [
+            ("kit", Some("kit")),
+            ("kit/words/a", Some("kit")),
+            ("@acme/kit", Some("@acme/kit")),
+            ("@acme/kit/words", Some("@acme/kit")),
+            ("@acme", None),
+            ("./kit", None),
+            ("..", None),
+            ("", None),
+        ] {
+            let want = want.map(str::as_bytes);
+            assert_eq!(package_name(path.as_bytes()), want, "{path}");
+        }
+    }
 
     #[test]
     fn packages_and_aliases() {
