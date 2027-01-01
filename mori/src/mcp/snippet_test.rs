@@ -270,12 +270,8 @@ fn invalid_utf8() {
         let text = get(s, HANDLER);
         check(&text, &["HandleRequest", "return nil"], &[]);
         let v: Value = serde_json::from_str(&text).unwrap();
-        assert!(
-            v["source"]
-                .as_str()
-                .unwrap()
-                .contains(char::REPLACEMENT_CHARACTER)
-        );
+        // The two bytes in the middle are valid UTF-8.
+        assert!(v["source"].as_str().unwrap().contains("// ÀԷÂ\n"));
     });
 }
 

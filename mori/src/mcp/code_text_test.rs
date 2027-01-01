@@ -103,7 +103,7 @@ fn malformed_source() {
             100,
             json!({"project":"test-project","pattern":"invalid-needle","mode":"full","format":"json","limit":5}),
         );
-        assert!(cell(&text, "source").contains('\u{fffd}'));
+        assert_eq!(cell(&text, "source"), "invalid-needle\ncontext ÿ\n");
     });
 }
 

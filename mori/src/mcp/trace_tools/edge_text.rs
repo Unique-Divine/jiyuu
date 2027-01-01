@@ -119,6 +119,17 @@ pub(super) fn dispatches(callee: &[u8]) -> bool {
         || root.first().is_some_and(u8::is_ascii_uppercase))
 }
 
+/// Whether the text of a call that does not `dispatches` leaves open whether it
+/// runs an override: a bare `step()`, `b->step()` or `LOOP.halt()`. A super or
+/// base call, a `::` path and a new object run the declared target.
+pub(super) fn is_unclear(callee: &[u8]) -> bool {
+    !callee.starts_with(b"new ")
+        && find(callee, b"::").is_none()
+        && !callee
+            .split(|byte| matches!(byte, b'.' | b'(' | b'-'))
+            .any(|part| matches!(part, b"super" | b"base"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
