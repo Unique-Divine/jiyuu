@@ -109,6 +109,8 @@ typedef struct KotlinLSPContext {
     /* Current `this` and `super` types. */
     const CBMType *this_type;
     const CBMType *super_type;
+    /* The lambdas around whose object is known, innermost first (kotlin_trailing_lambda.rs). */
+    const void *known_blocks;
 
     /* `it` lambda parameter type, when inside a single-arg lambda.
      * Saved/restored across nested lambdas. */
