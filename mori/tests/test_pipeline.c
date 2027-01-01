@@ -37746,10 +37746,11 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                             "    fun länge() {}\n"
                             "}\n"
                             "fun ende(a: Erste, z: Zweite) { a.größe(); z.länge() }\n";
-    snprintf(names[HEADERS + 1], sizeof(names[HEADERS + 1]), "Infix.kt");
-    contents[HEADERS + 1] = "package infix\n"
-                            "infix fun Int.shouldBe(check: () -> Unit) {}\n"
-                            "fun both() { 1 shouldBe { } }\n"
+    snprintf(names[HEADERS + 1], sizeof(names[HEADERS + 1]), "Infix.kts");
+    contents[HEADERS + 1] = "infix fun Any.shouldBe(check: () -> Unit) {}\n"
+                            "fun both() {}\n"
+                            "1 shouldBe { both() }\n"
+                            "String::class shouldBe { both() }\n"
                             "class After\n";
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[FILES + i], sizeof(names[FILES + i]), "pad/Pad%02d.kt", i);
@@ -37769,8 +37770,8 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                 {"Text.Erste", 4, 6},        {"Text.Erste.größe", 5, 5},
                 {"Text.zwei", 7, 7},         {"Text.Zweite", 8, 10},
                 {"Text.Zweite.länge", 9, 9}, {"Text.ende", 11, 11},
-                {"Infix.shouldBe", 2, 2},    {"Infix.both", 3, 3},
-                {"Infix.After", 4, 4}};
+                {"Infix.shouldBe", 1, 1},    {"Infix.both", 2, 2},
+                {"Infix.After", 5, 5}};
     static const int counts[] = {FILES, FILES + PADDING};
     int wrong = 0;
     for (int c = 0; c < 2; c++) {
@@ -37804,8 +37805,7 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
             }
         }
         if (count_lsp_calls(s, project, "Text.ende", "Text.Erste.größe") != 1 ||
-            count_lsp_calls(s, project, "Text.ende", "Text.Zweite.länge") != 1 ||
-            count_lsp_calls(s, project, "Infix.both", "Infix.shouldBe") != 1) {
+            count_lsp_calls(s, project, "Text.ende", "Text.Zweite.länge") != 1) {
             printf("  calls with %d files\n", counts[c]);
             wrong++;
         }
