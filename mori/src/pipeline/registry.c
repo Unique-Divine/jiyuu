@@ -5332,6 +5332,17 @@ static const char *swift_property(const cbm_gbuf_t *graph, const char *class_qn,
     return NULL;
 }
 
+static bool swift_class_binds(const CBMFileResult *file, const CBMCall *call, const char *class_qn,
+                              const char *name) {
+    for (int i = 0; i < file->type_assigns.count; i++) {
+        if (swift_assignment_rank(&file->type_assigns.items[i], name, call, class_qn, NULL,
+                                  false) == SWIFT_SCOPE_CLASS) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* A call without a receiver can run the closure in a local value, a parameter or a property.
  * Swift takes a local name first, then the members of the class. Among those, a method that
  * fits wins. The result is the property in `out`, no target for another value, or 0 if the
@@ -5343,21 +5354,13 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
     if (!file || !context->graph || strchr(name, '.')) {
         return 0;
     }
+    if (call->callee_is_locally_bound) {
+        return SWIFT_INCOMPATIBLE;
+    }
     char class_qn[CBM_SZ_4K];
     swift_enclosing_class(call, class_qn);
-    bool in_class = false;
-    for (int i = 0; i < file->type_assigns.count; i++) {
-        const CBMTypeAssign *a = &file->type_assigns.items[i];
-        if (!a->enclosing_func_qn && a->var_name && call->site_start_byte >= a->decl_end_byte &&
-            call->site_start_byte < a->scope_end_byte && strcmp(a->var_name, name) == 0) {
-            return SWIFT_INCOMPATIBLE;
-        }
-        in_class = in_class ||
-                   swift_assignment_rank(a, name, call, class_qn, NULL, false) == SWIFT_SCOPE_CLASS;
-    }
     bool has_class =
         class_qn[0] && !(context->module_qn && strcmp(class_qn, context->module_qn) == 0);
-    in_class = in_class && has_class;
     const char *types[SWIFT_MAX_ANCESTORS] = {class_qn};
     const char *property = NULL;
     int count = has_class ? SKIP_ONE : 0;
@@ -5382,16 +5385,14 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
         int n = snprintf(qn, sizeof(qn), "%s.%s", context->module_qn, name);
         const cbm_gbuf_node_t *node =
             n > 0 && (size_t)n < sizeof(qn) ? cbm_gbuf_find_by_qn(context->graph, qn) : NULL;
-        bool found = node && strcmp(node->label, "Variable") == 0 &&
-                     (in_class || !node->properties_json ||
-                      !strstr(node->properties_json, "\"parent_class\":"));
+        bool found = node && strcmp(node->label, "Variable") == 0;
+        if (found && node->properties_json && strstr(node->properties_json, "\"parent_class\":")) {
+            found = has_class && swift_class_binds(file, call, class_qn, name);
+        }
         property = found ? node->qualified_name : NULL;
     }
-    if (property) {
-        out[0] = property;
-        return SKIP_ONE;
-    }
-    return in_class ? SWIFT_INCOMPATIBLE : 0;
+    out[0] = property;
+    return property ? SKIP_ONE : 0;
 }
 
 static int swift_candidates_for_file(const swift_inference_t *context, swift_binding_work_t *work,

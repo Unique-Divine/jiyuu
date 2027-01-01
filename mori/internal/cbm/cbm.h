@@ -442,8 +442,9 @@ typedef struct {
                                      // C++ operator). Never fall back to textual resolution.
     bool callee_is_locally_bound;    // bare call foo() whose callee identifier is bound as a
                                      // parameter of an enclosing function, so it cannot be the
-                                     // module-level foo. Python only today. Read by the
-                                     // weak-local-binding guard. Default false.
+                                     // module-level foo. Python, and Swift for every local
+                                     // name in scope. Read by the weak-local-binding guard and
+                                     // by the Swift target choice. Default false.
     bool callee_is_unpacked;         // JS/TS bare call foo() in a file that takes a property foo
                                      // out of an object, as in `const { foo } = useForm()`.
                                      // It can be a function inside another one. Default false.
@@ -642,8 +643,7 @@ typedef struct {
 typedef struct {
     const char *var_name;          // variable being assigned
     const char *type_name;         // declared type or RHS constructor type
-    const char *enclosing_func_qn; // enclosing function, class, or module QN; NULL for a row that
-                                   // says only where a local Swift name is in scope
+    const char *enclosing_func_qn; // enclosing function, class, or module QN
     uint32_t value_start_byte;     // Swift call initializer span; type_name may be unknown
     uint32_t value_end_byte;       // exclusive; zero when no initializer call was recorded
     uint32_t decl_end_byte;        // Swift: the binding is in scope from the end of its
