@@ -92,11 +92,11 @@ impl<'source> Extractor<'source> {
         });
         if !names.is_empty() {
             let module = path_last(path);
-            let has_import = names.iter().any(|(_, local)| {
-                local
-                    .text(self.source)
-                    .is_some_and(|name| self.taken.has(name))
-            });
+            let is_taken = |member, local| {
+                self.taken.is(local, call, Some(member), self.source)
+            };
+            let has_import =
+                names.iter().any(|&(member, local)| is_taken(member, local));
             // A receiver often has the name of the module: after
             // `const { Linter } = require('./linter')`, `linter.verify()`.
             // `import()` is used like an `import` statement, which gives only
@@ -114,11 +114,11 @@ impl<'source> Extractor<'source> {
                 });
             }
             for (member, local) in names {
-                let (member, local) =
-                    (member.text(self.source), local.text(self.source));
-                if !local.is_some_and(|name| self.taken.has(name)) {
+                if !is_taken(member, local) {
                     continue;
                 }
+                let (member, local) =
+                    (member.text(self.source), local.text(self.source));
                 let is_default = member == Some(b"default");
                 self.emit(Import {
                     local,
@@ -131,8 +131,13 @@ impl<'source> Extractor<'source> {
         }
         let declared = parent
             .filter(|node| node.kind() == c"variable_declarator")
-            .and_then(|node| self.identifier_field(node, c"name"))
-            .filter(|name| !is_import || self.taken.has(name));
+            .filter(|node| {
+                !is_import
+                    || node.field(c"name").is_some_and(|name| {
+                        self.taken.is(name, call, None, self.source)
+                    })
+            })
+            .and_then(|node| self.identifier_field(node, c"name"));
         let (name, synthesized) = match declared {
             Some(name) => (name, false),
             // No variable has the module, or its name has other meanings.

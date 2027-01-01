@@ -27,35 +27,41 @@ pub(crate) struct Taken<'source>(
 
 impl<'source> Taken<'source> {
     pub(crate) fn new(root: Node<'_>, source: &'source [u8]) -> Self {
-        let mut taken = HashMap::new();
+        let mut found = Vec::new();
         let mut places = HashSet::new();
         each(root, source, |call, member, local| {
             let member = member.map_or(Some(&b""[..]), |m| m.text(source));
-            let (Some(path), Some(member), Some(name)) =
+            if let (Some(path), Some(member), Some(name)) =
                 (path(call, source), member, local.text(source))
-            else {
-                return;
-            };
-            let meaning = Meaning {
-                path,
-                member,
-                is_import: is_import(call),
+            {
+                let is_import = is_import(call);
+                found.push((
+                    name,
+                    Meaning {
+                        path,
+                        member,
+                        is_import,
+                    },
+                ));
+                places.insert(local.range().start);
+            }
+        });
+        // A name from `require()` does not change with an `import()`.
+        found.sort_by_key(|(_, meaning)| meaning.is_import);
+        let mut taken = HashMap::new();
+        for (name, meaning) in found {
+            let same = |first: &Meaning<'_>| {
+                !first.is_import && meaning.is_import
+                    || first.path == meaning.path
+                        && first.member == meaning.member
             };
             taken
                 .entry(name)
                 .and_modify(|first: &mut Option<Meaning<'_>>| {
-                    *first = first
-                        .filter(|first| {
-                            first.path == path && first.member == member
-                        })
-                        .map(|first| Meaning {
-                            is_import: first.is_import || meaning.is_import,
-                            ..first
-                        });
+                    *first = first.filter(same);
                 })
                 .or_insert(Some(meaning));
-            places.insert(local.range().start);
-        });
+        }
         if !taken.is_empty() {
             each_callable(root, |name| {
                 let own = name.text(source).and_then(|name| taken.get_mut(name));
@@ -72,7 +78,8 @@ impl<'source> Taken<'source> {
                 {
                     *meaning = meaning.filter(|meaning| {
                         !meaning.is_import
-                            || statement_path(name, source) == Some(meaning.path)
+                            || statement_meaning(name, source)
+                                == Some((meaning.path, meaning.member))
                     });
                 }
             });
@@ -83,6 +90,22 @@ impl<'source> Taken<'source> {
     /// Whether `name` stands for a part of a module, or for the whole.
     pub(crate) fn has(&self, name: &[u8]) -> bool {
         matches!(self.0.get(name), Some(Some(_)))
+    }
+
+    /// Whether `local` stands for what it takes out of `call`: the exported
+    /// name `member`, or the whole module without one.
+    pub(crate) fn is(
+        &self,
+        local: Node<'_>,
+        call: Node<'_>,
+        member: Option<Node<'_>>,
+        source: &[u8],
+    ) -> bool {
+        let member = member.map_or(Some(&b""[..]), |m| m.text(source));
+        let meaning = local.text(source).and_then(|name| self.0.get(name));
+        matches!(meaning, Some(Some(meaning))
+            if path(call, source) == Some(meaning.path)
+                && member == Some(meaning.member))
     }
 }
 
@@ -105,16 +128,22 @@ pub(crate) fn path<'source>(
     (!path.is_empty()).then_some(path)
 }
 
-/// The path of the `import` statement that binds `name`.
-fn statement_path<'source>(
+/// The path and the exported name that an `import` statement binds to `name`.
+/// The exported name is empty for the whole module.
+fn statement_meaning<'source>(
     name: Node<'_>,
     source: &'source [u8],
-) -> Option<&'source [u8]> {
-    let mut node = name;
+) -> Option<(&'source [u8], &'source [u8])> {
+    let mut node = name.parent()?;
+    let member = match node.kind().to_bytes() {
+        b"import_specifier" => strip_quotes(node.field(c"name")?.text(source)?),
+        b"namespace_import" => b"",
+        _ => b"default",
+    };
     while node.kind() != c"import_statement" {
         node = node.parent()?;
     }
-    Some(strip_quotes(node.field(c"source")?.text(source)?))
+    Some((strip_quotes(node.field(c"source")?.text(source)?), member))
 }
 
 /// Whether `node` has the value of the expression in it: `await`, a pair of

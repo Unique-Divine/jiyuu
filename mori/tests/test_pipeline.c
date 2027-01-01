@@ -22051,6 +22051,15 @@ TEST(pipeline_names_taken_out_of_require) {
                          "export async function twice_awaited() {\n"
                          "  const { body } = await import('./draft');\n  return body;\n}\n"
                          "export function twice() {\n  body('a');\n}\n"},
+        /* The statement gives the name another function of the same file. */
+        {"app/swapped.js", "import { other as body } from './draft';\n"
+                           "export async function swapped_awaited() {\n"
+                           "  const { body } = await import('./draft');\n  body('a');\n}\n"
+                           "export function swapped() {\n  body('a');\n}\n"},
+        {"app/both.js", "export async function both_awaited() {\n"
+                        "  const { body } = await import('./draft');\n  return body;\n}\n"
+                        "export function both() {\n"
+                        "  const { body } = require('../lib/tool');\n  body('a');\n}\n"},
         {"app/modules.js", "export async function modules_one() {\n"
                            "  const m = await import('./room');\n  m.enter('a');\n}\n"
                            "export async function modules_two() {\n"
@@ -22146,6 +22155,12 @@ TEST(pipeline_names_taken_out_of_require) {
         {".member.member", ".app.draft.body", 1},
         {".typed.typed", ".app.draft.body", 1},
         {".awaited.awaited", ".app.draft.body", 1},
+        {".swapped.swapped_awaited", ".app.draft.body", 1},
+        {".swapped.swapped_awaited", ".app.draft.other", 0},
+        {".swapped.swapped", ".app.draft.other", 1},
+        {".swapped.swapped", ".app.draft.body", 0},
+        {".both.both", ".lib.tool.body", 1},
+        {".both.both", ".app.draft.body", 0},
         {".awaited_as.awaited_as", ".app.draft.body", 1},
         {".awaited_member.awaited_member", ".app.draft.body", 1},
         {".other_name.other_name", ".app.room.enter", 1},

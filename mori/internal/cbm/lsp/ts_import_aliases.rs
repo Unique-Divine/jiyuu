@@ -80,9 +80,9 @@ unsafe extern "C" fn cbm_rust_ts_collect_import_aliases(
         std::slice::from_raw_parts(source.cast::<u8>(), root.range().end)
     };
     let taken = Taken::new(root, text);
-    require_names::each(root, text, |_, name, alias| {
+    require_names::each(root, text, |call, name, alias| {
         if let Some(name) = name
-            && alias.text(text).is_some_and(|alias| taken.has(alias))
+            && taken.is(alias, call, Some(name), text)
         {
             record(name, alias);
         }

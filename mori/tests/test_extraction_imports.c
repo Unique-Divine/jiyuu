@@ -523,7 +523,11 @@ TEST(es_import_awaited_names_are_unique) {
         {KIT IN("class body {}"), 0, false},
         {KIT IN("function body() {}"), 0, false},
         {KIT IN("body = x;"), 0, false},
+        /* A name from require() stays. */
         {KIT IN("const { body } = require('./other');"), 0, false},
+        {KIT IN("const { body } = await import('./third');")
+             IN("const { body } = require('./other');"),
+         0, false},
         {KIT IN("const { body } = await import('./other');"), 0, false},
         {KIT IN("const { part: body } = await import('./kit');"), 0, false},
         {WHOLE IN("const body = await import('./other'); body.a(1);"), 0, false},
@@ -535,7 +539,13 @@ TEST(es_import_awaited_names_are_unique) {
         {KIT IN("const { body } = await import('./kit');"), 2, false},
         {KIT IN("const { body } = (await import(/* again */ \"./kit\"));"), 2, false},
         {KIT IN("const { body } = require('./kit');"), 2, false},
+        {"import * as body from './kit';\n" WHOLE, 2, false},
         {KIT IN("const m = await import('./kit'); m.body(1);"), 1, false},
+        /* Another name of the same file: only the row of the statement. */
+        {"import { part as body } from './kit';\n" KIT, 1, false},
+        {"import body from './kit';\n" KIT, 1, false},
+        {"import * as body from './kit';\n" KIT, 1, false},
+        {"import { body } from './kit';\n" WHOLE, 1, false},
         {WHOLE IN("const body = await import('./kit'); body.a(1);"), 2, false},
         /* No binding. */
         {KIT IN("x.body; x({ body: x });"), 1, false},
@@ -563,15 +573,19 @@ TEST(es_import_awaited_names_are_unique) {
                            ts ? "names.ts" : "names.js");
             ASSERT_NOT_NULL(r);
             int rows = 0;
+            int others = 0;
             int files = 0;
             for (int k = 0; k < r->imports.count; k++) {
                 const CBMImport *imp = &r->imports.items[k];
                 bool kit = strcmp(imp->module_path, "./kit") == 0;
+                others += strcmp(imp->module_path, "./other") == 0 &&
+                          strcmp(imp->local_name, "body") == 0;
                 files += kit;
                 rows += kit && strcmp(imp->local_name, "body") == 0;
             }
             /* The file is imported in every case. */
-            if (rows != cases[i].rows || files == 0) {
+            if (rows != cases[i].rows || files == 0 ||
+                others != (strstr(cases[i].source, "body } = require('./other')") ? 1 : others)) {
                 printf("  %s: %d rows, %d of the file:\n%s", ts ? "ts" : "js", rows, files,
                        cases[i].source);
                 wrong++;
