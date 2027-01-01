@@ -20171,6 +20171,47 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"app/rel_renamed.ts",
          AS("../packages/kit/within", "rel_renamed", "{ within as near }", "near")},
         {"app/rel_default.ts", AS("../packages/kit/blend", "rel_default", "mix", "mix")},
+        /* A default export that is an object of functions, one with the name of the file. */
+        {"packages/kit/color.ts",
+         WORDS("color") WORDS("shade_of") "export default { color, shade_of };\n"},
+        {"app/object.ts", AS("@acme/kit/color", "object", "paint", "paint.shade_of")},
+        {"app/rel_object.js", AS("../packages/kit/color", "rel_object", "paint", "paint.shade_of")},
+        {"app/vue_object.vue", "<script>\n" AS("../packages/kit/color", "vue_object", "paint",
+                                               "paint.shade_of") "</script>\n"},
+        /* A class: its static methods, their results, and another local name. */
+        {"packages/kit/Maker.ts",
+         "export class Maker {\n  static make(a: number): Maker {\n    return new Maker();\n  }\n"
+         "  static async later(a: number): Promise<Maker> {\n    return new Maker();\n  }\n  "
+         "build() {\n    return 1;\n  }\n}\n"},
+        {"packages/kit/tools.ts",
+         "export class Forge {\n  static make(a: number): Forge {\n    return new Forge();\n  }\n"
+         "  static async later(a: number): Promise<Forge> {\n    return new Forge();\n  }\n  "
+         "build() {\n    return 1;\n  }\n}\n"},
+        {"packages/kit/Press.ts", "export default class Press {\n  static make(a: number): Press "
+                                  "{\n    return new Press();\n  }\n"
+                                  "  static async later(a: number): Promise<Press> {\n    return "
+                                  "new Press();\n  }\n  build() {\n    return 1;\n  }\n}\n"},
+        {"other/Maker.ts",
+         "export class Decoy {\n  static make(a: number): Decoy {\n    return new Decoy();\n  }\n"
+         "  static async later(a: number): Promise<Decoy> {\n    return new Decoy();\n  }\n  "
+         "build() {\n    return 1;\n  }\n}\n"},
+        {"app/chain.ts", "import { Maker } from '@acme/kit/Maker';\nexport async function chain() "
+                         "{\n  return Maker.make(1).build();\n}\n"},
+        {"app/chain_rel.ts", "import { Maker } from '../packages/kit/Maker';\nexport async "
+                             "function chain_rel() {\n  return Maker.make(1).build();\n}\n"},
+        {"app/chain_later.ts",
+         "import { Maker } from '@acme/kit/Maker';\nexport async function chain_later() {\n"
+         "  return (await Maker.later(1)).build();\n}\n"},
+        {"app/chain_tools.ts", "import { Forge } from '@acme/kit/tools';\nexport async function "
+                               "chain_tools() {\n  return Forge.make(1).build();\n}\n"},
+        {"app/chain_as.ts", "import { Forge as Smithy } from '../packages/kit/tools';\nexport "
+                            "async function chain_as() {\n  return Smithy.make(1).build();\n}\n"},
+        {"app/made.ts", "import { Maker as Builder } from '@acme/kit/Maker';\nexport async "
+                        "function made() {\n  return new Builder();\n}\n"},
+        {"app/made_rel.ts", "import { Forge as Builder } from '../packages/kit/tools';\nexport "
+                            "async function made_rel() {\n  return new Builder().build();\n}\n"},
+        {"app/pressed.ts", "import Stamp from '@acme/kit/Press';\nexport async function pressed() "
+                           "{\n  return Stamp.make(1).build();\n}\n"},
         /* A folder with the name of a package that has no such file, and another language. */
         {"packages/parts/package.json", "{\"name\": \"parts\"}"},
         {"web/parts/util.ts", WORDS("fit")},
@@ -20210,6 +20251,24 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"CALLS", ".value.value", ".kit.plain", 0},
         {"CALLS", ".rel_renamed.rel_renamed", ".kit.within.within", 1},
         {"CALLS", ".rel_default.rel_default", ".kit.blend.blend", 1},
+        {"CALLS", ".object.object", ".kit.color.shade_of", 1},
+        {"CALLS", ".rel_object.rel_object", ".kit.color.shade_of", 1},
+        {"CALLS", ".vue_object.vue_object", ".kit.color.shade_of", 1},
+        {"CALLS", ".chain.chain", ".kit.Maker.Maker.make", 1},
+        {"CALLS", ".chain.chain", ".kit.Maker.Maker.build", 1},
+        {"CALLS", ".chain_rel.chain_rel", ".kit.Maker.Maker.make", 1},
+        {"CALLS", ".chain_rel.chain_rel", ".kit.Maker.Maker.build", 1},
+        {"CALLS", ".chain_later.chain_later", ".kit.Maker.Maker.later", 1},
+        {"CALLS", ".chain_later.chain_later", ".kit.Maker.Maker.build", 1},
+        {"CALLS", ".chain_tools.chain_tools", ".kit.tools.Forge.make", 1},
+        {"CALLS", ".chain_tools.chain_tools", ".kit.tools.Forge.build", 1},
+        {"CALLS", ".chain_as.chain_as", ".kit.tools.Forge.make", 1},
+        {"CALLS", ".chain_as.chain_as", ".kit.tools.Forge.build", 1},
+        {"CALLS", ".made.made", ".kit.Maker.Maker", 1},
+        {"CALLS", ".made_rel.made_rel", ".kit.tools.Forge", 1},
+        {"CALLS", ".made_rel.made_rel", ".kit.tools.Forge.build", 1},
+        {"CALLS", ".pressed.pressed", ".kit.Press.Press.make", 1},
+        {"CALLS", ".pressed.pressed", ".kit.Press.Press.build", 1},
         {"IMPORTS", ".use_parts.ts.__file__", ".web.parts.util", 1},
         {"IMPORTS", ".use.sol.__file__", ".contracts.plain.Words.Words", 1},
         {"IMPORTS", ".tone.ts.__file__", ".ex.src", 0},

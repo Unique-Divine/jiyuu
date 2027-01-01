@@ -2674,6 +2674,45 @@ static cbm_resolution_t resolve_below_import(const cbm_registry_t *r, const char
                : empty_result();
 }
 
+/* What the import map has for a local name. Prefers the per-file TLS hash
+ * cache (O(1)) over the linear scan when available. */
+static const char *import_map_value(const char *local, const char **keys, const char **vals,
+                                    int map_count) {
+    if (_import_map_cache) {
+        return (const char *)cbm_ht_get(_import_map_cache, local);
+    }
+    for (int i = 0; keys && vals && i < map_count; i++) {
+        if (strcmp(keys[i], local) == 0) {
+            return vals[i];
+        }
+    }
+    return NULL;
+}
+
+/* `import paint from './color'` stands for the function `color` there, so that
+ * `paint()` finds it. With `export default { color, other }` it is an object of
+ * functions of the file: `paint.other` is `other` beside `color`. */
+static cbm_resolution_t resolve_beside_default(const cbm_registry_t *r, const char *value,
+                                               const char *suffix) {
+    const char *leaf = value ? strrchr(value, '.') : NULL;
+    size_t leaf_len = leaf ? strlen(leaf) : 0;
+    size_t module_len = leaf ? (size_t)(leaf - value) : 0;
+    if (!suffix || !suffix[0] || module_len <= leaf_len ||
+        strncmp(leaf - leaf_len, leaf, leaf_len) != 0) {
+        return empty_result();
+    }
+    const char *label = cbm_registry_label_of(r, value);
+    if (!label || strcmp(label, "Function") != 0) {
+        return empty_result();
+    }
+    char candidate[CBM_SZ_512];
+    int len = snprintf(candidate, sizeof(candidate), "%.*s.%s", (int)module_len, value, suffix);
+    const char *stored =
+        len > 0 && (size_t)len < sizeof(candidate) ? cbm_ht_get_key(r->exact, candidate) : NULL;
+    return stored ? (cbm_resolution_t){stored, "import_map", CONF_IMPORT_MAP, REG_RESOLVED}
+                  : empty_result();
+}
+
 /* Strategy 1: Import map lookup (exact → suffix fallback) */
 static cbm_resolution_t resolve_import_map(const cbm_registry_t *r, const char *prefix,
                                            const char *suffix, const char **keys, const char **vals,
@@ -2682,19 +2721,7 @@ static cbm_resolution_t resolve_import_map(const cbm_registry_t *r, const char *
         return empty_result();
     }
 
-    /* Find prefix in import map keys. Prefer the per-file TLS hash
-     * cache (O(1)) over the linear scan when available. */
-    const char *resolved = NULL;
-    if (_import_map_cache) {
-        resolved = (const char *)cbm_ht_get(_import_map_cache, prefix);
-    } else {
-        for (int i = 0; i < map_count; i++) {
-            if (strcmp(keys[i], prefix) == 0) {
-                resolved = vals[i];
-                break;
-            }
-        }
-    }
+    const char *resolved = import_map_value(prefix, keys, vals, map_count);
     if (!resolved) {
         return empty_result();
     }
@@ -3726,6 +3753,11 @@ static cbm_resolution_t registry_resolve_chain(const cbm_registry_t *r, const ch
     /* Strategy 1: import map */
     cbm_resolution_t res = resolve_import_map(r, prefix, suffix, import_map_keys, import_map_vals,
                                               import_map_count, one_value);
+    if (!(res.qualified_name && res.qualified_name[0]) && same_module_receiver_guard_lang(lang)) {
+        res = resolve_beside_default(
+            r, import_map_value(prefix, import_map_keys, import_map_vals, import_map_count),
+            suffix);
+    }
     if (!(res.qualified_name && res.qualified_name[0])) {
         /* Strategy 2: same module */
         res = resolve_same_module(r, callee_name, suffix, module_qn, scope_len);

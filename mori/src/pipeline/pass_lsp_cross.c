@@ -1530,17 +1530,17 @@ const cbm_gbuf_node_t *cbm_pxc_es_import_symbol(const cbm_gbuf_t *gbuf, CBMLangu
         return target;
     }
     const char *module_qn = target->qualified_name;
-    const char *name = NULL;
-    if (imp->is_default || (imp->member && strcmp(imp->member, "default") == 0)) {
-        /* The lookup in the file finds a function with the local name. */
-        if (!pxc_module_callable(gbuf, module_qn, imp->local_name)) {
-            name = pxc_import_leaf(module_qn);
-        }
-    } else if (!cbm_pxc_has_cross_lsp(lang)) {
-        name = imp->member;
-    }
+    bool by_default = imp->is_default || (imp->member && strcmp(imp->member, "default") == 0);
+    const char *name = by_default ? imp->local_name : imp->member;
     const cbm_gbuf_node_t *symbol = name ? pxc_module_callable(gbuf, module_qn, name) : NULL;
-    return symbol ? symbol : target;
+    if (!symbol) {
+        name = by_default ? pxc_import_leaf(module_qn) : NULL;
+        symbol = name ? pxc_module_callable(gbuf, module_qn, name) : NULL;
+        return symbol ? symbol : target;
+    }
+    /* The resolver finds a function in the file by its name, but a method only in its class. */
+    bool needed = strcmp(symbol->label, "Class") == 0 || !cbm_pxc_has_cross_lsp(lang);
+    return needed ? symbol : target;
 }
 
 static const CBMImport *pxc_import_of_local(const CBMFileResult *result, const char *local_name) {
