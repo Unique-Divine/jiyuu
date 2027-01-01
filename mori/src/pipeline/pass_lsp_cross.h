@@ -101,6 +101,14 @@ void cbm_pxc_ts_modes(CBMLanguage lang, const char *rel_path, bool *out_js, bool
 int cbm_pxc_build_import_map(const cbm_gbuf_t *gbuf, const char *project_name, const char *rel_path,
                              CBMLanguage lang, const CBMFileResult *result, const char ***out_keys,
                              const char ***out_vals, int *out_count);
+/* What a call through an ES import of a file reaches. A class with the imported name, since its
+ * methods are below it and not in the file. A function with this name only for a language without a
+ * cross-file resolver (Vue, Svelte), which otherwise finds it in the file. A default import has the
+ * local name, or if the file has no such function or class, the name of the file. Gives `target` in
+ * all other cases. imp may be NULL. */
+const cbm_gbuf_node_t *cbm_pxc_es_import_symbol(const cbm_gbuf_t *gbuf, CBMLanguage lang,
+                                                const CBMImport *imp,
+                                                const cbm_gbuf_node_t *target);
 /* As cbm_pxc_build_import_map (which is include_type_only = false, the CALLS
  * map), but with include_type_only also binding annotation-only imports
  * (Python `if TYPE_CHECKING:`), for the consumers that resolve annotations:
