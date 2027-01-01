@@ -297,6 +297,25 @@ pub(crate) unsafe fn ancestors(
     found
 }
 
+/// Whether the registry has the class and everything that it extends. A parent from a
+/// library that is not in the index can extend more classes.
+///
+/// # Safety
+///
+/// The registry is live or null.
+pub(crate) unsafe fn knows_ancestors(
+    registry: *const TypeRegistry,
+    class: &CStr,
+) -> bool {
+    // SAFETY: The caller lends the registry, which owns the rows.
+    unsafe {
+        ancestors(registry, class).into_iter().all(|class| {
+            let row = cbm_registry_lookup_type(registry, class.as_ptr());
+            !row.is_null() && cbm_kotlin_type_members(row).alias_of.is_null()
+        })
+    }
+}
+
 /// The type of a property of the class or of the nearest parent that has one. It can be
 /// the unknown type.
 ///

@@ -9,7 +9,7 @@ use crate::kotlin_bare_call::{
 };
 use crate::kotlin_constructors::KnownArguments;
 use crate::kotlin_expression_nodes::{kotlin_lookup_method, kt_type_qn_of};
-use crate::kotlin_member_lookup::{ancestors, overload_for};
+use crate::kotlin_member_lookup::{ancestors, knows_ancestors, overload_for};
 use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_count, cbm_ht_get};
@@ -1101,8 +1101,20 @@ pub(crate) unsafe fn needs_no_other_receiver(
         // Without an unknown object, nothing here has the type of the extension. The name
         // of a method is enough then to leave the call open.
         let counted = arguments.filter(|_| unknown_object);
+        if scope.named(name, function, fits).is_some() {
+            return true;
+        }
+        // `writeInt(42)` is no `Chan.writeInt` if no object around the call is a `Chan`.
+        if !unknown_object
+            && around
+                .known
+                .iter()
+                .filter(|qn| !qn.is_null())
+                .all(|&qn| knows_ancestors(scope.registry, CStr::from_ptr(qn)))
+        {
+            return false;
+        }
         scope.imported_name(ctx, name, Kind::Function).is_some()
-            || scope.named(name, function, fits).is_some()
             || !(STRING_BUILDER_METHODS.contains(&name)
                 || LIBRARY_RECEIVERS.iter().any(|class| {
                     !kotlin_lookup_method(ctx, class.as_ptr(), name.as_ptr())
