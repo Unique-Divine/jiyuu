@@ -117,9 +117,9 @@ struct RehydrateRun {
 
 #[derive(Default)]
 #[repr(C)]
-struct DecodedRows {
-    counts: *const c_int,
-    count: c_int,
+pub(crate) struct DecodedRows {
+    pub(crate) counts: *const c_int,
+    pub(crate) count: c_int,
 }
 
 type RehydrateCheck = unsafe extern "C" fn(*mut RehydrateRun) -> bool;
@@ -260,36 +260,5 @@ unsafe extern "C" fn mori_closure_patch(
             && (ops.relatedness)(run) == 0
             && (ops.complexity)(run) == 0
             && (ops.importance)(run) == 0
-    }
-}
-
-type WorkerAction = unsafe extern "C" fn(*mut c_void, c_int);
-
-#[repr(C)]
-struct WorkerOps {
-    start: unsafe extern "C" fn(*mut c_void, c_int) -> bool,
-    run_inline: WorkerAction,
-    join: WorkerAction,
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_run_workers(
-    run: *mut c_void,
-    ops: &WorkerOps,
-    workers: c_int,
-) {
-    // SAFETY: C owns the work arguments and their storage until the
-    // successful starts are joined.
-    unsafe {
-        let mut spawned = 0;
-        while spawned < workers && (ops.start)(run, spawned) {
-            spawned += 1;
-        }
-        for worker in spawned..workers {
-            (ops.run_inline)(run, worker);
-        }
-        for worker in 0..spawned {
-            (ops.join)(run, worker);
-        }
     }
 }

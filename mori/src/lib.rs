@@ -1907,6 +1907,9 @@ mod stage_files;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/stored_defs.rs"]
+mod stored_defs;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/surface_partition.rs"]
 mod surface_partition;

@@ -275,14 +275,6 @@ static void semantic_manifest_git_digest(const cbm_git_context_t *git_ctx,
     cbm_rust_git_digest(flags, texts, out);
 }
 
-typedef struct {
-    bool (*start)(void *, int);
-    void (*run_inline)(void *, int);
-    void (*join)(void *, int);
-} native_worker_ops_t;
-
-extern void mori_run_workers(void *run, const native_worker_ops_t *ops, int workers);
-
 int cbm_pipeline_build_semantic_manifest(const cbm_pipeline_t *p, const char *project,
                                          const char *repo_path, const cbm_file_info_t *files,
                                          int file_count, char **excluded_dirs, int excluded_count,
@@ -2315,71 +2307,128 @@ static int execute_incremental_postpasses(cbm_pipeline_ctx_t *ctx, cbm_file_info
                                            CBM_NOT_FOUND);
 }
 
-/* Parallel base-def rehydration: rows are independent, so the JSON decode
- * fans out across workers on a stride; assembly back into one array stays
- * in ROW ORDER, so the registration input is byte-for-byte the sequence
- * the serial loop produced. Measured 35s serial at kernel scale (2.37M
- * defs) -- the single largest delta block after the query-plan fixes. */
+/* Decodes one stored row into the arena of a worker. The data is the arenas. */
 typedef struct {
-    const cbm_lsp_surface_row_t *const *rows;
-    int row_count;
-    int worker_id;
-    int worker_count;
-    CBMArena *arena;      /* this worker's arena (owned by cr) */
-    CBMLSPDef **row_defs; /* per-row result pointers */
-    int *row_counts;      /* per-row def counts; -1 = decode failure */
+    CBMArena *arenas;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     int corrupt_row;
 #endif
-} rehydrate_worker_t;
+} closure_decode_t;
 
-static void *rehydrate_worker(void *arg) {
-    rehydrate_worker_t *w = (rehydrate_worker_t *)arg;
-    for (int i = w->worker_id; i < w->row_count; i += w->worker_count) {
-        CBMLSPDef *defs = NULL;
-        const char *json = w->rows[i]->defs_json;
+static int closure_decode_row(void *data, int worker, int at, const cbm_lsp_surface_row_t *row,
+                              CBMLSPDef **defs) {
+    closure_decode_t *decode = data;
+    CBMArena *arena = &decode->arenas[worker];
+    const char *json = row->defs_json;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-        if (i == w->corrupt_row) {
-            json = "{";
-        }
-#endif
-        int count = cbm_lsp_surface_defs_from_json(w->arena, json, &defs);
-        cbm_pxc_set_file_path(w->arena, defs, count, w->rows[i]->rel_path);
-        w->row_defs[i] = defs;
-        w->row_counts[i] = count;
+    if (at == decode->corrupt_row) {
+        json = "{";
     }
-    return NULL;
+#else
+    (void)at;
+#endif
+    int count = cbm_lsp_surface_defs_from_json(arena, json, defs);
+    cbm_pxc_set_file_path(arena, *defs, count, row->rel_path);
+    return count;
 }
 
 typedef struct {
-    cbm_thread_t *threads;
-    rehydrate_worker_t *args;
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    int fail_worker;
-    int failed_worker;
-#endif
-} rehydrate_workers_t;
+    const int *counts;
+    int count;
+} closure_decoded_rows_t;
 
-static bool rehydrate_worker_start(void *data, int worker) {
-    rehydrate_workers_t *run = data;
+/* The stored definitions of the files that an update keeps (stored_defs.rs). */
+typedef struct closure_stored_defs closure_stored_defs_t;
+extern closure_stored_defs_t *cbm_rust_stored_defs_read(
+    const cbm_lsp_surface_row_t *rows, int row_count, const char *const *stale, int stale_count,
+    int workers, size_t stack, int refuse,
+    int (*decode)(void *, int, int, const cbm_lsp_surface_row_t *, CBMLSPDef **), void *context,
+    closure_decoded_rows_t *decoded, int *unstarted);
+extern const char *cbm_rust_stored_defs_path(const closure_stored_defs_t *stored, int at);
+extern int cbm_rust_stored_defs_place(const closure_stored_defs_t *stored, CBMLSPDef *out,
+                                      size_t size, closure_file_defs_t *files,
+                                      cbm_rust_modules_t *modules);
+extern void cbm_rust_stored_defs_free(closure_stored_defs_t *stored);
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (worker == run->fail_worker) {
-        run->failed_worker = worker;
-        return false;
+/* The C code that stored_defs.rs replaces, on one thread, for comparison. Returns the
+ * number of files with definitions, or -1. */
+static int stored_defs_in_c(const cbm_lsp_surface_row_t *rows, int row_count,
+                            const char *const *stale, int stale_count, CBMArena *arena,
+                            CBMLSPDef *out, closure_file_defs_t *files) {
+    CBMHashTable *left_out = cbm_ht_create((size_t)stale_count * PAIR_LEN + CBM_SZ_64);
+    for (int i = 0; i < stale_count; i++) {
+        cbm_ht_set(left_out, stale[i], (void *)stale[i]);
     }
+    int file_count = 0;
+    for (int i = 0, len = 0; i < row_count && file_count >= 0; i++) {
+        if (cbm_ht_get(left_out, rows[i].rel_path)) {
+            continue;
+        }
+        CBMLSPDef *defs = NULL;
+        int count = cbm_lsp_surface_defs_from_json(arena, rows[i].defs_json, &defs);
+        cbm_pxc_set_file_path(arena, defs, count, rows[i].rel_path);
+        if (count < 0) {
+            file_count = -1;
+        } else if (count > 0) {
+            files[file_count++] = (closure_file_defs_t){rows[i].rel_path, out + len, count};
+            memcpy(out + len, defs, (size_t)count * sizeof(*out));
+            len += count;
+        }
+    }
+    cbm_ht_free(left_out);
+    return file_count;
+}
+
+/* Writes one line for each file and each of its definitions to `text`. Rust runs with
+ * `workers`, of which `refuse` does not start. Returns the number of files, or -1 if a
+ * row is damaged. `out` has room for `capacity` definitions. */
+int cbm_pipeline_test_stored_defs(bool rust, const cbm_lsp_surface_row_t *rows, int row_count,
+                                  const char *const *stale, int stale_count, int workers,
+                                  int refuse, int capacity, FILE *text) {
+    CBMArena *arenas = calloc((size_t)workers, sizeof(*arenas));
+    CBMLSPDef *out = calloc((size_t)capacity + 1, sizeof(*out));
+    closure_file_defs_t *files = calloc((size_t)row_count + 1, sizeof(*files));
+    for (int i = 0; i < workers; i++) {
+        cbm_arena_init(&arenas[i]);
+    }
+    int file_count = 0;
+    if (rust) {
+        closure_decode_t decode = {.arenas = arenas, .corrupt_row = -1};
+        closure_decoded_rows_t decoded;
+        int unstarted;
+        closure_stored_defs_t *stored = cbm_rust_stored_defs_read(
+            rows, row_count, stale, stale_count, workers, cbm_thread_default_stack_size(), refuse,
+            closure_decode_row, &decode, &decoded, &unstarted);
+        for (int i = 0; i < decoded.count; i++) {
+            file_count = decoded.counts[i] < 0 ? -1 : file_count;
+        }
+        if (file_count == 0) {
+            cbm_rust_modules_t *modules = mori_rust_modules_new();
+            file_count = cbm_rust_stored_defs_place(stored, out, sizeof(*out), files, modules);
+            mori_rust_modules_free(modules);
+        }
+        cbm_rust_stored_defs_free(stored);
+    } else {
+        file_count = stored_defs_in_c(rows, row_count, stale, stale_count, arenas, out, files);
+    }
+    for (int i = 0; i < file_count; i++) {
+        fprintf(text, "%s %d at %d\n", files[i].path, files[i].count, (int)(files[i].defs - out));
+        for (int d = 0; d < files[i].count; d++) {
+            const CBMLSPDef *def = &files[i].defs[d];
+            fprintf(text, "  %s %s %s\n", def->qualified_name ? def->qualified_name : "-",
+                    def->short_name ? def->short_name : "-", def->label ? def->label : "-");
+        }
+    }
+    for (int i = 0; i < workers; i++) {
+        cbm_arena_destroy(&arenas[i]);
+    }
+    free(arenas);
+    free(out);
+    free(files);
+    return file_count;
+}
 #endif
-    return cbm_thread_create(&run->threads[worker], 0, rehydrate_worker, &run->args[worker]) == 0;
-}
-
-static void rehydrate_worker_run_inline(void *data, int worker) {
-    rehydrate_workers_t *run = data;
-    (void)rehydrate_worker(&run->args[worker]);
-}
-
-static void rehydrate_worker_join(void *data, int worker) {
-    rehydrate_workers_t *run = data;
-    cbm_thread_join(&run->threads[worker]);
-}
 
 /* Names that the changed files give or take away (closure_names.rs). */
 enum {
@@ -6537,20 +6586,13 @@ static bool closure_execute_snapshot_and_purge(closure_run_t *run) {
 typedef struct {
     closure_run_t *run;
     struct timespec started;
-    const cbm_lsp_surface_row_t **eligible;
-    CBMLSPDef **row_defs;
-    int *row_counts;
+    closure_stored_defs_t *stored;
     int count;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     incr_test_rehydrate_t test_workers;
     int failed_worker;
 #endif
 } closure_rehydrate_run_t;
-
-typedef struct {
-    const int *counts;
-    int count;
-} closure_decoded_rows_t;
 
 typedef struct {
     bool (*create_graph)(closure_rehydrate_run_t *);
@@ -6660,88 +6702,44 @@ static bool closure_rehydrate_decode(closure_rehydrate_run_t *rehydrate,
     cbm_arena_init(&run->cr.arena);
     run->cr_arena_live = true;
     cbm_clock_gettime(CLOCK_MONOTONIC, &rehydrate->started);
-    /* Eligible rows first (skip everything being re-parsed or deleted),
-     * then fan the JSON decode out across workers. */
-    const cbm_lsp_surface_row_t **elig =
-        calloc((size_t)(run->plan->stored_count ? run->plan->stored_count : 1), sizeof(*elig));
-    rehydrate->eligible = elig;
-    if (!elig) {
-        return false;
-    }
-    int elig_count = 0;
-    for (int i = 0; i < run->plan->stored_count; i++) {
-        const cbm_lsp_surface_row_t *row = &run->plan->stored_rows[i];
-        if (!cbm_ht_get(run->stale_surface_set, row->rel_path)) {
-            elig[elig_count++] = row;
-        }
-    }
     int workers = cbm_pipeline_worker_count(run->pipeline);
+    if (workers > run->plan->stored_count) {
+        workers = run->plan->stored_count;
+    }
     if (workers < 1) {
         workers = 1;
     }
-    if (workers > elig_count) {
-        workers = elig_count ? elig_count : 1;
-    }
-    CBMLSPDef **row_defs =
-        (CBMLSPDef **)calloc((size_t)(elig_count ? elig_count : 1), sizeof(*row_defs));
-    int *row_counts = (int *)calloc((size_t)(elig_count ? elig_count : 1), sizeof(int));
-    rehydrate->row_defs = row_defs;
-    rehydrate->row_counts = row_counts;
-    rehydrate->count = elig_count;
     run->cr.rehydrate_arenas = (CBMArena *)calloc((size_t)workers, sizeof(CBMArena));
-    cbm_thread_t *threads = (cbm_thread_t *)calloc((size_t)workers, sizeof(cbm_thread_t));
-    rehydrate_worker_t *wargs = (rehydrate_worker_t *)calloc((size_t)workers, sizeof(*wargs));
-    if (!row_defs || !row_counts || !run->cr.rehydrate_arenas || !threads || !wargs) {
-        free(threads);
-        free(wargs);
+    if (!run->cr.rehydrate_arenas) {
         return false;
     }
     run->cr.rehydrate_arena_count = workers;
-    /* A start failure sends every remaining partition to the caller. */
     for (int w = 0; w < workers; w++) {
         cbm_arena_init(&run->cr.rehydrate_arenas[w]);
-        wargs[w] = (rehydrate_worker_t){
-            .rows = elig,
-            .row_count = elig_count,
-            .worker_id = w,
-            .worker_count = workers,
-            .arena = &run->cr.rehydrate_arenas[w],
-            .row_defs = row_defs,
-            .row_counts = row_counts,
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-            .corrupt_row = run->test_rehydrate_schedule.fault == 'D' ? 1 : -1,
-#endif
-        };
     }
+    closure_decode_t decode = {.arenas = run->cr.rehydrate_arenas};
+    int refuse = -1;
+    int unstarted = -1;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    decode.corrupt_row = run->test_rehydrate_schedule.fault == 'D' ? 1 : -1;
     rehydrate->test_workers = incr_test_take_rehydrate();
+    refuse = rehydrate->test_workers.fail_worker;
 #endif
-    rehydrate_workers_t work = {
-        .threads = threads,
-        .args = wargs,
+    rehydrate->stored = cbm_rust_stored_defs_read(
+        run->plan->stored_rows, run->plan->stored_count, (const char *const *)run->purge_paths,
+        run->purge_count, workers, cbm_thread_default_stack_size(), refuse, closure_decode_row,
+        &decode, decoded, &unstarted);
+    rehydrate->count = decoded->count;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-        .fail_worker = rehydrate->test_workers.fail_worker,
-        .failed_worker = -1,
+    rehydrate->failed_worker = unstarted;
+    closure_observe_rehydrate_step(run, 'D', decoded->count);
 #endif
-    };
-    static const native_worker_ops_t ops = {
-        .start = rehydrate_worker_start,
-        .run_inline = rehydrate_worker_run_inline,
-        .join = rehydrate_worker_join,
-    };
-    mori_run_workers(&work, &ops, workers);
-    free(threads);
-    free(wargs);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    rehydrate->failed_worker = work.failed_worker;
-    closure_observe_rehydrate_step(run, 'D', elig_count);
-#endif
-    *decoded = (closure_decoded_rows_t){row_counts, elig_count};
     return true;
 }
 
 static void closure_rehydrate_reject_decode(closure_rehydrate_run_t *rehydrate, int row) {
-    cbm_log_error("delta.rehydrate_failed", "path", rehydrate->eligible[row]->rel_path);
+    cbm_log_error("delta.rehydrate_failed", "path",
+                  cbm_rust_stored_defs_path(rehydrate->stored, row));
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_observe_rehydrate_step(rehydrate->run, 'X', row);
 #endif
@@ -6758,18 +6756,10 @@ static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64
     run->cr.files = run->files;
     run->cr.file_count = run->file_count;
     run->cr.rust_modules = mori_rust_modules_new();
-    for (int i = 0; i < rehydrate->count; i++) {
-        cbm_lsp_surface_add_rust_modules(run->cr.rust_modules, rehydrate->eligible[i]);
-        int count = rehydrate->row_counts[i];
-        if (count > 0) {
-            run->cr.base_files[run->cr.base_file_count++] =
-                (closure_file_defs_t){rehydrate->eligible[i]->rel_path,
-                                      run->cr.base_defs + run->cr.base_def_count, count};
-            memcpy(run->cr.base_defs + run->cr.base_def_count, rehydrate->row_defs[i],
-                   (size_t)count * sizeof(*run->cr.base_defs));
-            run->cr.base_def_count += count;
-        }
-    }
+    run->cr.base_file_count =
+        cbm_rust_stored_defs_place(rehydrate->stored, run->cr.base_defs, sizeof(*run->cr.base_defs),
+                                   run->cr.base_files, run->cr.rust_modules);
+    run->cr.base_def_count = (int)total;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_observe_rehydrate_step(run, 'A', run->cr.base_def_count);
 #endif
@@ -6795,9 +6785,7 @@ static bool closure_read_rows(closure_run_t *run, bool read_only) {
 #endif
     bool ok = read_only ? mori_closure_rows_readable(&rehydrate, &ops)
                         : mori_closure_rehydrate(&rehydrate, &ops);
-    free(rehydrate.eligible);
-    free(rehydrate.row_defs);
-    free(rehydrate.row_counts);
+    cbm_rust_stored_defs_free(rehydrate.stored);
     if (!ok) {
         return false;
     }

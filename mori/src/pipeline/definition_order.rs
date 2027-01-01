@@ -23,6 +23,9 @@ fn definition_order(files: &[&[u8]], parts: &[(&[u8], usize)]) -> Vec<usize> {
 }
 
 #[cfg(feature = "native-engine-abi")]
+pub(crate) use ffi::FileDefs;
+
+#[cfg(feature = "native-engine-abi")]
 mod ffi {
     use super::definition_order;
     use crate::delta_rows_ffi::bytes;
@@ -31,10 +34,10 @@ mod ffi {
 
     /// `closure_file_defs_t`.
     #[repr(C)]
-    struct FileDefs {
-        path: *const c_char,
-        defs: *const c_void,
-        count: c_int,
+    pub(crate) struct FileDefs {
+        pub(crate) path: *const c_char,
+        pub(crate) defs: *const c_void,
+        pub(crate) count: c_int,
     }
 
     /// Puts the order into `order` and returns its length.

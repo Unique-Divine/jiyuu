@@ -2729,6 +2729,11 @@ const char *cbm_pipeline_test_last_plan(void);
 int cbm_pipeline_test_definition_order(bool rust, const cbm_file_info_t *files, int file_count,
                                        const char *const *paths, const int *counts, int part_count,
                                        int *order);
+/* The definitions that stored_defs.rs or the C code takes from stored rows. Writes them to
+ * `text` and returns the number of files, or -1 if a row is damaged. */
+int cbm_pipeline_test_stored_defs(bool rust, const cbm_lsp_surface_row_t *rows, int row_count,
+                                  const char *const *stale, int stale_count, int workers,
+                                  int refuse, int capacity, FILE *text);
 /* The names that path_names.rs or the C code finds, one per line. */
 const char *cbm_pipeline_test_path_names(bool rust, cbm_pipeline_t *pipeline, const char *path,
                                          bool deleted, cbm_file_info_t *files, int file_count,

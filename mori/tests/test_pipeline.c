@@ -9005,6 +9005,111 @@ TEST(pipeline_closure_rehydrate_retains_order_after_start_failure) {
     th_rmtree(repo);
     PASS();
 }
+
+static char *stored_defs_text(bool rust, const cbm_lsp_surface_row_t *rows, int count,
+                              const char *const *stale, int stale_count, int workers, int refuse,
+                              int capacity, int *files) {
+    FILE *text = tmpfile();
+    if (!text) {
+        return NULL;
+    }
+    *files = cbm_pipeline_test_stored_defs(rust, rows, count, stale, stale_count, workers, refuse,
+                                           capacity, text);
+    long size = ftell(text);
+    char *out = calloc((size_t)size + 1, 1);
+    rewind(text);
+    if (out && fread(out, 1, (size_t)size, text) != (size_t)size) {
+        free(out);
+        out = NULL;
+    }
+    fclose(text);
+    return out;
+}
+
+/* Rows of several languages, some left out, some damaged, with up to 9 threads of which one
+ * may not start: stored_defs.rs gives the definitions of the C code in the same order. */
+TEST(pipeline_stored_definitions_match_c) {
+    enum { FILES = 40, ROUNDS = 1500, CAPACITY = 4096 };
+    static const char *const endings[] = {"go", "py", "ts", "rs", "java", "c", "txt"};
+    char repo[] = "/tmp/cbm_stored_defs_XXXXXX", db[256];
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    for (int i = 0; i < FILES; i++) {
+        const char *ending = endings[i % 7];
+        char name[32], source[256];
+        snprintf(name, sizeof(name), "f%02d.%s", i, ending);
+        const char *form = i % 7 == 0   ? "package p\n\nfunc F%d() {}\n\ntype T%d struct{}\n"
+                           : i % 7 == 1 ? "def f%d():\n    pass\n\nclass T%d:\n    pass\n"
+                           : i % 7 == 2 ? "export function f%d() {}\nexport class T%d {}\n"
+                           : i % 7 == 3 ? "pub fn f%d() {}\npub struct T%d;\n"
+                           : i % 7 == 4 ? "class A%d { void t%d() {} }\n"
+                           : i % 7 == 5
+                               ? "int f%d(void) { return 1; }\nint t%d(void) { return 2; }\n"
+                               : "plain %d text %d\n";
+        snprintf(source, sizeof(source), form, i, i);
+        write_temp_file(repo, name, source);
+    }
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_TRUE(cbm_pipeline_set_project_name(p, "stored-defs"));
+    int seeded = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seeded, 0);
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_lsp_surface_row_t *rows = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_store_get_lsp_surfaces(store, "stored-defs", &rows, &count), CBM_STORE_OK);
+    cbm_store_close(store);
+    ASSERT_GTE(count, 30);
+    ASSERT_LTE(count, FILES + 8);
+
+    unsigned seed = 31;
+    int damaged = 0, full = 0;
+    cbm_lsp_surface_row_t some[FILES + 8];
+    const char *stale[FILES + 9];
+    for (int round = 0; round < ROUNDS; round++) {
+        seed = seed * 1103515245U + 12345U;
+        int taken = (int)((seed >> 16) % (unsigned)(count + 1));
+        memcpy(some, rows, sizeof(*rows) * (size_t)count);
+        seed = seed * 1103515245U + 12345U;
+        unsigned often = 1 + (seed >> 16) % 5;
+        int stale_count = 0;
+        stale[stale_count++] = "no-such-file.go";
+        for (int i = 0; i < taken; i++) {
+            seed = seed * 1103515245U + 12345U;
+            if ((seed >> 16) % often == 1) {
+                stale[stale_count++] = some[i].rel_path;
+            }
+        }
+        seed = seed * 1103515245U + 12345U;
+        if (taken > 0 && (seed >> 16) % 6 == 0) {
+            some[(seed >> 20) % (unsigned)taken].defs_json = "{";
+        }
+        seed = seed * 1103515245U + 12345U;
+        int workers = 1 + (int)((seed >> 16) % 9);
+        int refuse = (int)((seed >> 20) % 11) - 1;
+        int files_c = 0, files_rust = 0;
+        char *in_c =
+            stored_defs_text(false, some, taken, stale, stale_count, 1, -1, CAPACITY, &files_c);
+        char *in_rust = stored_defs_text(true, some, taken, stale, stale_count, workers, refuse,
+                                         CAPACITY, &files_rust);
+        ASSERT_NOT_NULL(in_c);
+        ASSERT_NOT_NULL(in_rust);
+        ASSERT_EQ(files_rust, files_c);
+        ASSERT_STR_EQ(in_rust, in_c);
+        damaged += files_c < 0;
+        full += files_c > 0;
+        free(in_c);
+        free(in_rust);
+    }
+    printf("rows %d, with definitions %d, damaged %d ", count, full, damaged);
+    ASSERT_GT(damaged, 50);
+    ASSERT_GT(full, 500);
+    cbm_store_free_lsp_surfaces(rows, count);
+    th_rmtree(repo);
+    PASS();
+}
 #endif
 
 /* Companion to pipeline_adr_written_during_reindex_survives (the full route):
@@ -52116,6 +52221,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_tsconfig_alias_change_matches_fresh_full);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     RUN_TEST(pipeline_closure_rehydrate_retains_order_after_start_failure);
+    RUN_TEST(pipeline_stored_definitions_match_c);
     RUN_TEST(pipeline_publication_stamps_full_and_delta_generations);
     RUN_TEST(pipeline_git_context_change_refreshes_branch);
     RUN_TEST(pipeline_global_extension_config_change_forces_full);
