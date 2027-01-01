@@ -5,6 +5,7 @@ use std::ffi::{CStr, c_char, c_uint};
 #[repr(C)]
 pub(crate) struct Import {
     local_name_synthesized: bool,
+    pub local_name_from_path: bool,
     pub local_name: *const c_char,
     pub module_path: *const c_char,
     member: *const c_char,
