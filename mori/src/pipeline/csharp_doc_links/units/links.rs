@@ -92,7 +92,9 @@ fn read(text: &str, depth: usize, project: bool) -> c_int {
 /// # Safety
 /// `surface` is NULL or a live C string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_project_may_link(surface: *const c_char) -> bool {
+pub(crate) unsafe extern "C" fn mori_cs_project_may_link(
+    surface: *const c_char,
+) -> bool {
     if surface.is_null() {
         return false;
     }

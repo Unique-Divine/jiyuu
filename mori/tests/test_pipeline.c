@@ -8691,7 +8691,10 @@ TEST(pipeline_closure_surface_partition_targets_order) {
             .observe = observe_surface_partition_trace,
             .userdata = &trace,
         };
-        ASSERT_TRUE(cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result));
+        cbm_pipeline_test_definitions_in_c(true);
+        bool ran = cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result);
+        cbm_pipeline_test_definitions_in_c(false);
+        ASSERT_TRUE(ran);
         if (cases[i].decline) {
             ASSERT_STR_EQ(trace.decline, cases[i].decline);
         } else {
@@ -8715,6 +8718,24 @@ TEST(pipeline_closure_surface_partition_targets_order) {
         ASSERT_EQ(trace.removed_before_scope_decline, cases[i].removed_scope);
         ASSERT_EQ(trace.removed_count,
                   cases[i].removed_changed + cases[i].removed_deleted + cases[i].removed_scope);
+        if (cases[i].fail_name_check) {
+            continue; /* only the C version can be told to fail there */
+        }
+        partition_test_trace_t rust = {0};
+        input.userdata = &rust;
+        ASSERT_TRUE(cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result));
+        ASSERT_STR_EQ(rust.decline ? rust.decline : "", trace.decline ? trace.decline : "");
+        ASSERT_EQ(rust.targets_allocated, trace.targets_allocated);
+        ASSERT_EQ(rust.dep_count, trace.dep_count);
+        ASSERT_EQ(rust.body_count, trace.body_count);
+        ASSERT_EQ(memcmp(rust.dep, trace.dep, sizeof(rust.dep)), 0);
+        ASSERT_EQ(memcmp(rust.body, trace.body, sizeof(rust.body)), 0);
+        ASSERT_EQ(rust.surface_changed, trace.surface_changed);
+        ASSERT_EQ(rust.deleted_scope_changed, trace.deleted_scope_changed);
+        ASSERT_EQ(rust.removed_count, trace.removed_count);
+        ASSERT_EQ(rust.removed_changed, trace.removed_changed);
+        ASSERT_EQ(rust.removed_deleted, trace.removed_deleted);
+        ASSERT_EQ(rust.removed_before_scope_decline, trace.removed_before_scope_decline);
     }
     PASS();
 }
@@ -38307,9 +38328,9 @@ TEST(pipeline_kotlin_same_class_in_packages) {
 TEST(pipeline_kotlin_chain_keeps_right_targets) {
     enum { FILES = 10, PADDING = 60 };
     const char *files[FILES + PADDING] = {
-        "screen/Screen.kt", "track/Track.kt",   "net/Request.kt", "net/RequestTest.kt",
-        "net/late/Late.kt", "net/plug/Plug.kt", "use/Use.kt",     "desk/Ticket.kt",
-        "hall/Hall.kt",     "shop/Shop.kt"};
+        "screen/Screen.kt",   "track/Track.kt",   "net/Request.kt", "net/RequestTest.kt",
+        "net/late/Errors.kt", "net/plug/Plug.kt", "use/Use.kt",     "desk/Desk.kt",
+        "hall/Hall.kt",       "shop/Shop.kt"};
     const char *contents[FILES + PADDING] = {
         "package screen\nfun inChain() { listOf(Entry(\"a\", 1)).size.hashCode() }\n"
         "fun inLambda(l: List<String>) { l.map { Entry(it, 1) }.size.hashCode() }\n"
@@ -39253,7 +39274,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":10', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":11', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -39602,12 +39623,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 10}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 11}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 10; version++) {
+        for (int version = 3; version <= 11; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -47975,9 +47996,28 @@ TEST(pipeline_changed_definitions_match_c) {
         {"go/kind.go", "package shop\n\ntype Kind struct{ Read int }\n"},
         {"go/none.go", "no Go at all {{{\n"},
         {"go/none.go", ""},
+        /* Another package, other modules, and a file known by its whole name. */
+        {"cs/pack.cs", "namespace Shop;\nclass Pack {\n}\n"},
+        {"cs/pack.cs", "namespace Other;\nclass Pack {\n}\n"},
+        {"java/Pack.java", "package shop;\n\nclass Pack {\n}\n"},
+        {"java/Pack.java", "package other;\n\nclass Pack {\n}\n"},
+        {"rs/plain.rs", "pub fn plain() -> u32 {\n    1\n}\n"},
+        {"rs/plain.rs", NULL},
+        {"rs/lib.rs", "pub mod rs_base;\npub mod lone;\n"},
+        {"rs/lib.rs", NULL},
+        {"rs/part.rs", "#[path = \"lone.rs\"]\npub mod elsewhere;\n"},
+        {"rs/part.rs", NULL},
+        {"zsh/.zshrc", "zone() {\n  echo 1\n}\n"},
+        {"zsh/.zshrc", "zone() {\n  echo 1\n}\nztwo() {\n  echo 2\n}\n"},
         {"sh/cpp_base_test.sh", "PAIRED=3\n", "cpp/cpp_base.cpp"},
         {"sh/cpp_base_test.sh", NULL, "cpp/cpp_base.cpp"},
     };
+    /* What the sorting of the files can decline, apart from damaged rows. */
+    static const char *const reasons[] = {"python_namespace_changed", "package_changed",
+                                          "added_definition_names", "doc_scope_changed",
+                                          "rust_module_path_changed"};
+    enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
+    int declined[REASONS] = {0};
     enum { STEPS = 6, MORE = sizeof(more) / sizeof(more[0]) };
     commit_fixture_t f;
     ASSERT_EQ(commit_fixture_setup(&f), 0);
@@ -48087,14 +48127,23 @@ TEST(pipeline_changed_definitions_match_c) {
             printf("  C: %s\n%s  Rust: %s\n%s", plan[0], c_facts ? c_facts : "", plan[1],
                    facts ? facts : "");
         }
+        for (int reason = 0; reason < REASONS; reason++) {
+            declined[reason] += !repair && strstr(plan[1], reasons[reason]) != NULL;
+        }
         different += !same;
         strays += stray;
         repaired += repair;
         users += user;
     }
     printf("  repaired %d, with the user %d\n", repaired, users);
+    int missing = 0;
+    for (int reason = 0; reason < REASONS; reason++) {
+        printf("  %s: %d\n", reasons[reason], declined[reason]);
+        missing += declined[reason] == 0;
+    }
     ASSERT_EQ(different, 0);
     ASSERT_EQ(strays, 0);
+    ASSERT_EQ(missing, 0);
     ASSERT_EQ(paired, 2);
     ASSERT_GT(repaired, 40);
     ASSERT_GT(users, 20);
