@@ -1,6 +1,8 @@
 //! Prepare a snippet from the byte buffer that supplied its freshness verdict.
 
 use super::Window;
+#[cfg(any(feature = "native-engine-abi", test))]
+use crate::source_text::source_text;
 #[cfg(feature = "native-engine-abi")]
 use std::ffi::c_char;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -65,7 +67,8 @@ fn repair(bytes: &[u8], normalize_crlf: bool) -> Vec<u8> {
 /// such line.
 #[cfg(any(feature = "native-engine-abi", test))]
 pub(super) fn captured(window: &Window, file: &[u8]) -> Option<Vec<u8>> {
-    captured_window(file, window).map(|source| repair(source, cfg!(windows)))
+    captured_window(file, window)
+        .map(|source| repair(&source_text(source), cfg!(windows)))
 }
 
 /// Repair UTF-8 in source that is already selected, such as PDF text.
@@ -151,15 +154,15 @@ mod tests {
     }
 
     #[test]
-    fn captured_pages_keep_physical_lines_and_repair_each_invalid_byte() {
+    fn captured_pages_keep_physical_lines_and_read_other_bytes_like_the_index() {
         let bytes = b"first\r\n\xe2\x82\r\n\xf0\x9f\x98\x80\nlast";
         let page = window(1, 2);
         assert!(page.clipped);
         let source = capture(&page, bytes).unwrap();
         let expected = if cfg!(windows) {
-            "first\n\u{fffd}\u{fffd}\n"
+            "first\nâ‚\n"
         } else {
-            "first\r\n\u{fffd}\u{fffd}\r\n"
+            "first\r\nâ‚\r\n"
         };
         assert_eq!(source, expected);
         assert_eq!(

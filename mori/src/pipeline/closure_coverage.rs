@@ -1,5 +1,7 @@
 //! Shape the closure coverage payload before the native publisher stores it.
 
+use crate::delta_rows_ffi::bytes;
+use crate::file_access::coverage_kind;
 use crate::native_hash_table::{HashTable, cbm_ht_get};
 use std::ffi::{CStr, c_char, c_int};
 use std::mem::{MaybeUninit, size_of};
@@ -128,7 +130,8 @@ unsafe fn fill(input: &Input, rows: &mut [MaybeUninit<Row>]) -> Option<c_int> {
     for row in ignored {
         append(Row {
             path: row.path,
-            kind: c"not_indexed_file".as_ptr(),
+            // SAFETY: C lends the reason, which can be null.
+            kind: coverage_kind(unsafe { bytes(row.reason) }).as_ptr(),
             detail: row.reason,
         });
     }

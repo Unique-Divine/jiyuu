@@ -11,6 +11,7 @@
  *
  * Depends on: pass_definitions having populated the registry and graph buffer
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 #include "foundation/mem_core.h"
 #include "foundation/str_util.h" // cbm_json_escape
@@ -67,6 +68,10 @@ static char *read_file(const char *path, int *out_len) {
         nread = (size_t)size;
     }
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
+    buf = cbm_source_text(CBM_MEM_CLASS_SEMANTIC, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }

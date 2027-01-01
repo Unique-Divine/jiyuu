@@ -5050,6 +5050,85 @@ TEST(incremental_unchecked_file_goes_once_it_is_deleted) {
     }
     PASS();
 }
+
+static void take_permission(void *path) {
+    (void)chmod(path, 0);
+}
+
+/* A file that Mori may not read stays out of a first index. Later its nodes
+ * stay as they were. It must not stop the other files from being indexed. */
+TEST(incremental_file_without_permission_does_not_stop_the_run) {
+    static const char x[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'x.py'";
+    static const char y[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'y.py'";
+    static const char edited[] = "SELECT COUNT(*) FROM nodes WHERE name = 'y' AND end_line = 4";
+    static const char named[] =
+        "SELECT COUNT(*) FROM index_coverage WHERE rel_path = 'x.py' AND detail = 'no-permission'";
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_denied_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "x.py", "def x():\n    return 1\n");
+    write_temp_file(tmp, "y.py", "def y():\n    return 2\n");
+    char db[512];
+    char path[512];
+    char other[512];
+    snprintf(db, sizeof(db), "%s/denied.db", tmp);
+    snprintf(path, sizeof(path), "%s/x.py", tmp);
+    snprintf(other, sizeof(other), "%s/y.py", tmp);
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, x), 0);
+    ASSERT_GT(k8s_inc_count(db, y), 0);
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int count = k8s_inc_count(db, x);
+    ASSERT_GT(count, 0);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    take_permission(path);
+    /* No new function: that would build in full, which leaves x.py out. */
+    write_temp_file(tmp, "y.py", "def y():\n    a = 1\n    b = 2\n    return a + b\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(k8s_inc_count(db, edited), 1);
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+
+    /* Nothing can be read: an error, and the index stays. */
+    take_permission(other);
+    ASSERT_NEQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(k8s_inc_count(db, edited), 1);
+    ASSERT_EQ(chmod(other, 0600), 0);
+
+    /* A file that loses its permission while the run reads it: the index stays,
+     * and the next run goes on without the file. */
+    ASSERT_EQ(chmod(path, 0600), 0);
+    write_temp_file(tmp, "x.py", "def x():\n    return 1\n\n\ndef more():\n    return 4\n");
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    cbm_pipeline_set_project_name(p, "k8sinc");
+    cbm_pipeline_incremental_test_before_final_manifest_once(take_permission, path);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_GT(k8s_inc_count(db, x), count);
+    th_rmtree(tmp);
+    PASS();
+}
 #endif
 
 /* Deleting the only file that starts a program leaves no Process node
@@ -13747,7 +13826,7 @@ TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds) {
 }
 
 /* The latin-1 'é' of the fixtures below, as the strict JSON reader returns it. */
-#define NON_UTF8_REPLACED "caf\xef\xbf\xbd"
+#define NON_UTF8_REPLACED "caf\xc3\xa9"
 
 /* True when some string in value, at any depth, contains needle. */
 static bool non_utf8_json_has(yyjson_val *value, const char *needle) {
@@ -13827,7 +13906,7 @@ static void non_utf8_read_outcome(cbm_store_t *store, const char *project,
  * both that file's LSP surface and the caller of its unresolved call; one in a
  * Python __all__ string reaches the namespace surface. The strict writer refused
  * each document, which cost the repository every surface row and switched off
- * unresolved-call capture for the run. Each is now strict JSON with U+FFFD. */
+ * unresolved-call capture for the run. Each is now strict JSON with the letter. */
 TEST(pipeline_non_utf8_source_keeps_surfaces_and_unresolved_capture) {
     char tmp[256] = "/tmp/cbm_non_utf8_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -13862,6 +13941,113 @@ TEST(pipeline_non_utf8_source_keeps_surfaces_and_unresolved_capture) {
     ASSERT_EQ(outcome.surface_state[2], 1);
     ASSERT_TRUE(outcome.unresolved_complete);
     ASSERT_EQ(outcome.unresolved_state, 1);
+    PASS();
+}
+
+/* What an index stores for the text of its nodes and edges, one row for each.
+ * -1 if a part is not valid UTF-8 or not valid JSON. */
+static int latin1_rows(const char *db_path, int *calls) {
+    int rows = 0;
+    *calls = 0;
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    /* The JSON carries the names, so one strict parse checks them as well. */
+    const char *sql =
+        "SELECT '[\"' || name || '\",\"' || qualified_name || '\",' || properties || ']',"
+        " 0 FROM nodes WHERE label IN ('Function','Class','Method','Section')"
+        " UNION ALL SELECT properties, type = 'CALLS' FROM edges";
+    if (sqlite3_open_v2(db_path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        rows = -1;
+    }
+    while (rows >= 0 && sqlite3_step(stmt) == SQLITE_ROW) {
+        const char *json = (const char *)sqlite3_column_text(stmt, 0);
+        yyjson_doc *doc = json ? yyjson_read(json, strlen(json), 0) : NULL;
+        if (!doc) {
+            fprintf(stderr, "  [latin-1] not valid: %s\n", json ? json : "(null)");
+        }
+        rows = doc ? rows + 1 : -1;
+        *calls += sqlite3_column_int(stmt, 1);
+        yyjson_doc_free(doc);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return rows;
+}
+
+static int latin1_named(const char *db_path, const char *project, const char *name) {
+    cbm_store_t *store = cbm_store_open_path(db_path);
+    cbm_node_t *nodes = NULL;
+    int count = -1;
+    if (store) {
+        (void)cbm_store_find_nodes_by_name(store, project, name, &nodes, &count);
+        cbm_store_free_nodes(nodes, count);
+        cbm_store_close(store);
+    }
+    return count;
+}
+
+/* A file in Latin-1 or Windows-1252 keeps its names, and a pass that reads the
+ * file again sees the text at the positions that the parser gave. */
+TEST(pipeline_latin1_source_keeps_names_and_text) {
+    char tmp[256] = "/tmp/cbm_latin1_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "a.js",
+                    "/* \xf6\xf6\xf6\xf6 \x93x\x94 */\nfunction gr\xf6\xdf"
+                    "e(x) { return x }\n"
+                    "function go() { return gr\xf6\xdf"
+                    "e(\"Ma\xdf \x96 5 \x80\") }\n");
+    write_temp_file(tmp, "b.py",
+                    "def ma\xdf(x):\n    \"\"\"Gr\xf6\xdf"
+                    "e.\"\"\"\n    return x\n\n\ndef py():\n    return ma\xdf(\"\xfc\")\n");
+    write_temp_file(tmp, "c.go",
+                    "package shop\n\n// Ma\xdf is a size.\nfunc Ma\xdf() int { return 1 }\n\n"
+                    "func Go() int { return Ma\xdf() }\n");
+    write_temp_file(tmp, "d.md",
+                    "# Gr\xf6\xdf"
+                    "e\n\nText.\n");
+    char db[512];
+    char fresh[512];
+    snprintf(db, sizeof(db), "%s/latin1.db", tmp);
+    snprintf(fresh, sizeof(fresh), "%s/fresh.db", tmp);
+    char project[256];
+    for (int run = 0; run < 2; run++) {
+        if (run == 1) {
+            write_temp_file(
+                tmp, "c.go",
+                "package shop\n\n// Ma\xdf is a size.\nfunc Ma\xdf() int { return 20 }\n\n"
+                "func Go() int { return Ma\xdf() }\n");
+        }
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
+        cbm_pipeline_free(p);
+        int calls = 0;
+        ASSERT_GT(latin1_rows(db, &calls), 0);
+        ASSERT_EQ(calls, 3);
+        ASSERT_EQ(latin1_named(db, project,
+                               "gr\xc3\xb6\xc3\x9f"
+                               "e"),
+                  1);
+        ASSERT_EQ(latin1_named(db, project, "ma\xc3\x9f"), 1);
+        ASSERT_EQ(latin1_named(db, project, "Ma\xc3\x9f"), 1);
+        ASSERT_EQ(latin1_named(db, project,
+                               "Gr\xc3\xb6\xc3\x9f"
+                               "e"),
+                  1);
+    }
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    int nodes = 0;
+    int edges = 0;
+    int refs = 0;
+    closure_fresh_full(tmp, fresh, &nodes, &edges, &refs, project);
+    cbm_store_t *store = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(store);
+    ASSERT_EQ(cbm_store_count_nodes(store, project), nodes);
+    ASSERT_EQ(cbm_store_count_edges(store, project), edges);
+    cbm_store_close(store);
+    th_rmtree(tmp);
     PASS();
 }
 
@@ -48265,6 +48451,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
 #ifndef _WIN32
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
+    RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
 #endif
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);
@@ -48408,6 +48595,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_version_10_index_is_rebuilt_once);
     RUN_TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds);
     RUN_TEST(pipeline_non_utf8_source_keeps_surfaces_and_unresolved_capture);
+    RUN_TEST(pipeline_latin1_source_keeps_names_and_text);
     RUN_TEST(pipeline_existing_artifact_refreshes_after_default_forced_full_reindex);
     RUN_TEST(pipeline_full_cancel_after_predump_preserves_previous_generation);
     RUN_TEST(pipeline_full_cancel_after_destination_prepare_preserves_previous_generation);

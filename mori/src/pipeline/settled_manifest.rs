@@ -35,19 +35,24 @@ fn is_control(folder: &[u8], name: &[u8]) -> bool {
         || name.ends_with(b".dockerignore")
 }
 
-/// Whether this file may change during a run. A setting may not: it decides
-/// how other files resolve, so the run can have mixed two states of them.
-fn may_move(path: &[u8], fixed: &[&[u8]]) -> bool {
+/// Whether the file decides how other files resolve, or which are indexed.
+fn is_setting(path: &[u8]) -> bool {
     let slash = path.iter().rposition(|&b| b == b'/');
     let (folder, name) = match slash {
         Some(at) => (&path[..at], &path[at + 1..]),
         None => (&b""[..], path),
     };
     let aliases: [&[u8]; 2] = [b"tsconfig.json", b"jsconfig.json"];
-    folder.len() < MAX_FOLDER
+    is_control(folder, name) || aliases.contains(&name)
+}
+
+/// Whether this file may change during a run. A setting may not: the run can
+/// have mixed two states of the files that depend on it.
+fn may_move(path: &[u8], fixed: &[&[u8]]) -> bool {
+    let folder = path.iter().rposition(|&b| b == b'/').unwrap_or(0);
+    folder < MAX_FOLDER
         && !path.starts_with(VIRTUAL)
-        && !is_control(folder, name)
-        && !aliases.contains(&name)
+        && !is_setting(path)
         && !fixed.contains(&path)
 }
 
@@ -88,7 +93,8 @@ mod ffi {
     use crate::abi_rows::{OwnedString, Rows, write_optional};
     use crate::delta_rows_ffi::bytes;
     use crate::index_manifest::{FileHash, cbm_pipeline_free_semantic_manifest};
-    use std::ffi::{CStr, c_char, c_int};
+    use std::collections::HashSet;
+    use std::ffi::{CStr, CString, c_char, c_int};
 
     /// The digest of an input that changed. No file has it, so the next run
     /// reads the file again, also if the change was undone by then.
@@ -123,10 +129,42 @@ mod ffi {
         rows.iter().map(text).collect()
     }
 
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_rust_is_setting(path: *const c_char) -> bool {
+        // SAFETY: C lends the text for this call.
+        super::is_setting(unsafe { bytes(path) })
+    }
+
+    /// Whether a file lost its read permission during the run. The run may have
+    /// dropped its functions without reading the new ones.
+    unsafe fn lost_permission(
+        root: *const c_char,
+        before: &[FileHash],
+        after: &[super::Input],
+    ) -> bool {
+        if root.is_null() {
+            return false;
+        }
+        let after: HashSet<_> = after.iter().map(|&(path, _)| path).collect();
+        // SAFETY: C lends the root and the rows for this call.
+        let root = unsafe { bytes(root) };
+        before
+            .iter()
+            .map(|row| unsafe { bytes(row.relative_path) })
+            .filter(|path| !after.contains(path))
+            .any(|path| {
+                CString::new([root, b"/", path].concat()).is_ok_and(|path| {
+                    crate::settings::ffi::path(&path)
+                        .is_some_and(crate::file_access::is_denied)
+                })
+            })
+    }
+
     /// The number of inputs that changed, with the rows to store in `fresh`,
-    /// or -1 with `fresh` as it was.
+    /// or -1 with `fresh` as it was. `root` is the folder of the project.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn cbm_rust_settle_manifest(
+        root: *const c_char,
         baseline: *const FileHash,
         baseline_count: c_int,
         fresh: *mut *mut FileHash,
@@ -138,6 +176,9 @@ mod ffi {
         let (before, settled) = unsafe {
             let before = list(baseline, baseline_count);
             let after = inputs(list(*fresh, *fresh_count));
+            if lost_permission(root, before, &after) {
+                return -1;
+            }
             let fixed = list(fixed, fixed_count);
             let fixed: Vec<_> = fixed.iter().map(|&path| bytes(path)).collect();
             (before, super::settle(&inputs(before), &after, &fixed))

@@ -9,6 +9,7 @@
  *
  * Called from pipeline.c when a DB with stored hashes already exists.
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 
 enum { INCR_RING_BUF = 4, INCR_RING_MASK = 3, INCR_TS_BUF = 24 };
@@ -385,8 +386,15 @@ static int semantic_manifest_control_entry(semantic_manifest_builder_t *builder,
         return semantic_manifest_walk_controls(builder, project, abs_path, rel_path, depth + 1,
                                                excluded_dirs, excluded_count);
     }
-    return info.is_regular && control ? semantic_manifest_add(builder, project, rel_path, abs_path)
-                                      : 0;
+    if (!info.is_regular || !control) {
+        return 0;
+    }
+    /* The scan reports a setting that Mori may not read, and the run goes on
+     * without it. Without an ignore file it would index too much. */
+    if (!builder->frozen && !cbm_rust_is_ignore_file(name) && cbm_rust_file_denied(abs_path)) {
+        return 0;
+    }
+    return semantic_manifest_add(builder, project, rel_path, abs_path);
 }
 
 static int semantic_manifest_walk_controls(semantic_manifest_builder_t *builder,
@@ -1043,19 +1051,21 @@ bool cbm_pipeline_test_control_name(bool rust, const char *rel_dir, const char *
 int cbm_pipeline_test_settle(bool rust, const cbm_file_hash_t *baseline, int baseline_count,
                              cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
                              int fixed_count) {
-    return (rust ? cbm_rust_settle_manifest : settle_manifest_c)(baseline, baseline_count, fresh,
-                                                                 fresh_count, fixed, fixed_count);
+    return rust ? cbm_rust_settle_manifest(NULL, baseline, baseline_count, fresh, fresh_count,
+                                           fixed, fixed_count)
+                : settle_manifest_c(baseline, baseline_count, fresh, fresh_count, fixed,
+                                    fixed_count);
 }
 #endif
 
-bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
-                                  cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
-                                  int fixed_count) {
+bool cbm_pipeline_settle_manifest(const char *root, const cbm_file_hash_t *baseline,
+                                  int baseline_count, cbm_file_hash_t **fresh, int *fresh_count,
+                                  char *const *fixed, int fixed_count) {
     if (cbm_pipeline_semantic_manifests_equal(baseline, baseline_count, *fresh, *fresh_count)) {
         return true;
     }
-    int moved =
-        cbm_rust_settle_manifest(baseline, baseline_count, fresh, fresh_count, fixed, fixed_count);
+    int moved = cbm_rust_settle_manifest(root, baseline, baseline_count, fresh, fresh_count, fixed,
+                                         fixed_count);
     if (moved < 0) {
         return false;
     }
@@ -3235,6 +3245,7 @@ static char *closure_gql_read(const char *repo_path, const char *rel, size_t *le
         *len = buf ? fread(buf, SKIP_ONE, (size_t)size, f) : 0;
         if (buf) {
             buf[*len] = '\0';
+            buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, len, SKIP_ONE);
         }
     }
     (void)fclose(f);
@@ -5667,6 +5678,7 @@ static bool incremental_retained_capture_complete(cbm_store_t *store, const char
 }
 
 typedef struct {
+    const char *root;
     const char *const *purge_paths;
     int purge_count;
     const cbm_lsp_surface_row_t *fresh_rows;
@@ -5714,7 +5726,7 @@ static bool closure_refresh_project(cbm_pipeline_t *p, cbm_store_t *staging, con
  * its declarations before the repair read it again. */
 static bool closure_settle_manifest(const closure_publish_t *run, const cbm_file_hash_t *baseline,
                                     int baseline_count, cbm_file_hash_t **fresh, int *count) {
-    return cbm_pipeline_settle_manifest(baseline, baseline_count, fresh, count,
+    return cbm_pipeline_settle_manifest(run->root, baseline, baseline_count, fresh, count,
                                         (char *const *)run->purge_paths, run->purge_count);
 }
 
@@ -7128,6 +7140,7 @@ static int closure_execute_publish(closure_run_t *run) {
         .doc_candidates_in_place = run->doc_candidates_merged,
     };
     const closure_publish_t publish = {
+        .root = cbm_pipeline_repo_path(run->pipeline),
         .purge_paths = run->purge_paths,
         .purge_count = run->purge_count,
         .fresh_rows = run->cr.fresh_rows,
