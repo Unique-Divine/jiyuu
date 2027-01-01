@@ -86,6 +86,14 @@ fn below_alias(path: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// The path behind an alias that no package can be called.
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+pub(crate) fn below_root(path: &[u8]) -> Option<&[u8]> {
+    let (first, rest) = split_first(path)?;
+    (matches!(first, b"@" | b"~" | b"#") && !rest.starts_with(b".."))
+        .then_some(rest)
+}
+
 /// Does `file` (or a folder) lie at `path`, which is no relative path? The
 /// start of the project folder is unknown. `lodash/debounce` is no
 /// `src/debounce.ts`, and `react` alone names no file.

@@ -40,11 +40,7 @@ fn package_entry<'a>(
 
 /// The node to which an import of the file of `symbol` goes: its module, or
 /// the folder for an `index` file.
-pub(super) fn home<'a>(
-    res: &Resolution<'a>,
-    symbol: &'a Node,
-    file: &[u8],
-) -> &'a Node {
+fn home<'a>(res: &Resolution<'a>, symbol: &'a Node, file: &[u8]) -> &'a Node {
     let index = stem(file) == dirname(file);
     let mut qn = symbol.qn().unwrap_or_default();
     while let Some((outer, _)) = split_last(qn, b'.') {

@@ -5,7 +5,9 @@ use super::graph::{Node, Resolution, lookup, pkgmap};
 use super::manifest::{DEPENDENCY_KEY, EXPORT_KEY, FOLDER_KEY};
 use super::resolve::module_file;
 use super::{HashTable, dirname, join};
-use crate::import_path::{package_name, sources, split_package, stem};
+use crate::import_path::{
+    below_root, package_name, sources, split_package, stem,
+};
 
 /// Does a script at `source` import this path from outside of the project?
 /// Then it is a module of Node, or a `package.json` in the folder of the
@@ -31,16 +33,6 @@ pub(super) fn outside(source: &[u8], path: &[u8]) -> bool {
         folder = dirname(folder);
     };
     asked && lookup(map, &[FOLDER_KEY, name].concat()).is_none()
-}
-
-/// Is the package of this import one of the project?
-pub(super) fn in_project(path: &[u8]) -> bool {
-    // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
-    package_name(path)
-        .zip(unsafe { pkgmap() })
-        .is_some_and(|(name, map)| {
-            lookup(map, &[FOLDER_KEY, name].concat()).is_some()
-        })
 }
 
 /// The module at `path`, or the folder if `path` names one with an `index`
@@ -108,4 +100,28 @@ pub(super) fn below_package<'a>(
         .flat_map(sources)
         .find_map(|file| at(res, &join(folder, &file)));
     (file.is_some() || name.starts_with(b"@")).then_some(file)
+}
+
+/// `@/focus/tools` names no package, so it is an alias. If the settings do not
+/// say where it leads, it is the file `focus/tools` in the nearest folder above
+/// the importing script. Another package can have the same path, so the search
+/// ends at the folder with the `package.json`.
+pub(super) fn above<'a>(
+    res: &Resolution<'a>,
+    source: &[u8],
+    path: &[u8],
+) -> Option<&'a Node> {
+    let wanted = below_root(path)?;
+    let mut folder = dirname(source);
+    loop {
+        let found = at(res, &join(folder, wanted))
+            .filter(|node| node.path() != Some(source));
+        if found.is_some()
+            || folder.is_empty()
+            || res.file(&join(folder, b"package.json")).is_some()
+        {
+            return found;
+        }
+        folder = dirname(folder);
+    }
 }
