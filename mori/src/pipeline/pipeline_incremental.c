@@ -9,6 +9,7 @@
  *
  * Called from pipeline.c when a DB with stored hashes already exists.
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 
 enum { INCR_RING_BUF = 4, INCR_RING_MASK = 3, INCR_TS_BUF = 24 };
@@ -3244,6 +3245,7 @@ static char *closure_gql_read(const char *repo_path, const char *rel, size_t *le
         *len = buf ? fread(buf, SKIP_ONE, (size_t)size, f) : 0;
         if (buf) {
             buf[*len] = '\0';
+            buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, len, SKIP_ONE);
         }
     }
     (void)fclose(f);

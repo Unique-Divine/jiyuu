@@ -14,6 +14,7 @@
  * expression is unknown, and an unknown chart is no edge. Run at the end of
  * the K8s pass, over the same files.
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
@@ -850,6 +851,10 @@ static char *tf_read(const char *path, size_t *len) {
     size_t got = fread(buf, SKIP_ONE, (size_t)size, f);
     (void)fclose(f);
     memset(buf + got, 0, TF_TS_PAD);
+    buf = cbm_source_text(CBM_MEM_CLASS_OTHER, buf, &got, TF_TS_PAD);
+    if (!buf) {
+        return NULL;
+    }
     *len = got;
     return buf;
 }

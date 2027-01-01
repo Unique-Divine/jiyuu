@@ -17,6 +17,7 @@
 #include "pipeline/doc_links.h"
 
 #include "pipeline/lsp_surface.h"
+#include "foundation/source_text.h"
 #include "foundation/mem_core.h"
 #include "foundation/sanitized.h"
 #include "foundation/str_util.h"
@@ -105,6 +106,10 @@ static char *pxc_read_file(const char *path, int *out_len) {
     if (nread > (size_t)size)
         nread = (size_t)size;
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
+    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }

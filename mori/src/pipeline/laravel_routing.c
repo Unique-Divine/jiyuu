@@ -12,6 +12,7 @@
 #include "lang_specs.h"
 #include "service_patterns.h"
 #include "tree_sitter/api.h"
+#include "foundation/source_text.h"
 #include "foundation/compat_fs.h"
 #include "foundation/constants.h"
 #include "foundation/mem_core.h"
@@ -326,7 +327,8 @@ static char *lr_read_bootstrap(const char *repo_path, const char *app_dir, uint3
     if (buf) {
         size_t nread = fread(buf, SKIP_ONE, (size_t)size, f);
         buf[nread] = '\0';
-        *out_len = (uint32_t)nread;
+        buf = cbm_source_text(CBM_MEM_CLASS_EXTRACT, buf, &nread, SKIP_ONE);
+        *out_len = buf ? (uint32_t)nread : 0;
     }
     (void)fclose(f);
     return buf;
