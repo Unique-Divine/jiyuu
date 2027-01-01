@@ -21837,6 +21837,10 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/awaited_member.js", "export async function awaited_member() {\n"
                                   "  const text = (await import('./draft')).body;\n"
                                   "  text('a');\n}\n"},
+        /* A variable with the name of the file is not the file. */
+        {"app/other_name.js", "export async function other_name(make) {\n"
+                              "  const { other } = await import('./draft');\n  other('a');\n"
+                              "  const draft = make();\n  draft.body('a');\n}\n"},
         {"app/promise.js", "export function promise() {\n"
                            "  const { body: text } = import('./draft');\n  text('a');\n}\n"},
         {"app/run_time.js", "export async function run_time(name) {\n"
@@ -21917,6 +21921,8 @@ TEST(pipeline_names_taken_out_of_require) {
         {".awaited.awaited", ".app.draft.body", 1},
         {".awaited_as.awaited_as", ".app.draft.body", 1},
         {".awaited_member.awaited_member", ".app.draft.body", 1},
+        {".other_name.other_name", ".app.draft.other", 1},
+        {".other_name.other_name", ".app.draft.body", 0},
         {".promise.promise", ".app.draft.body", 0},
         {".run_time.run_time", ".app.draft.body", 0},
         {".package.package", ".app.draft.body", 0},

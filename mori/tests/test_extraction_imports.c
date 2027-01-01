@@ -464,9 +464,7 @@ TEST(es_import_commonjs_rows) {
 TEST(es_import_awaited_rows) {
     static const CBMImport expected[] = {
         {.module_path = "./first", .local_name = "whole"},
-        {.module_path = "./second", .local_name = "second", .local_name_synthesized = true},
         {.module_path = "./second", .local_name = "within", .member = "within"},
-        {.module_path = "./third", .local_name = "third", .local_name_synthesized = true},
         {.module_path = "./third", .local_name = "taken", .member = "name"},
         /* A promise, not the module. */
         {.module_path = "./fourth", .local_name = "fourth", .local_name_synthesized = true},
@@ -486,6 +484,11 @@ TEST(es_import_awaited_rows) {
     const int count = (int)(sizeof(expected) / sizeof(expected[0]));
     ASSERT_TRUE(es_import_rows(source, CBM_LANG_JAVASCRIPT, "awaited.js", expected, count));
     ASSERT_TRUE(es_import_rows(source, CBM_LANG_TYPESCRIPT, "awaited.ts", expected, count));
+    /* A type. */
+    ASSERT_TRUE(es_import_rows("let kit: typeof import('./kit');\n"
+                               "let part: typeof import('./kit').part;\n"
+                               "load<typeof import('./kit')>('./kit');\n",
+                               CBM_LANG_TYPESCRIPT, "types.ts", NULL, 0));
     PASS();
 }
 

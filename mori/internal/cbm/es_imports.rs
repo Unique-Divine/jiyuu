@@ -18,6 +18,17 @@ type ExtractStatic = unsafe extern "C" fn(*mut c_void, RawNode, bool) -> bool;
 /// name is no import.
 type Taken<'source> = HashMap<&'source [u8], Option<[&'source [u8]; 2]>>;
 
+/// Whether `import(…)` stands in `typeof import(…)`, also with a member.
+fn is_type(call: Node<'_>) -> bool {
+    let mut parent = call.parent();
+    while let Some(node) =
+        parent.filter(|node| node.kind() == c"member_expression")
+    {
+        parent = node.parent();
+    }
+    parent.is_some_and(|node| node.kind() == c"type_query")
+}
+
 struct Extractor<'source> {
     source: &'source [u8],
     context: *mut c_void,
@@ -58,8 +69,11 @@ impl<'source> Extractor<'source> {
                 )
             })?;
         let path = self.path(argument)?;
-        // The names of a template are known only when it runs.
-        if is_import && path.windows(2).any(|pair| pair == b"${") {
+        // The names of a template are known only when it runs, and
+        // `typeof import(…)` is a type.
+        if is_import
+            && (path.windows(2).any(|pair| pair == b"${") || is_type(call))
+        {
             return None;
         }
         let mut parent = call.parent();
@@ -85,9 +99,18 @@ impl<'source> Extractor<'source> {
         });
         if !names.is_empty() {
             let module = path_last(path);
+            let has_import = names.iter().any(|(_, local)| {
+                local.text(self.source).is_some_and(|name| {
+                    matches!(self.taken.get(name), Some(Some(_)))
+                })
+            });
             // A receiver often has the name of the module: after
             // `const { Linter } = require('./linter')`, `linter.verify()`.
-            if !matches!(self.taken.get(module), Some(Some(_))) {
+            // `import()` is used like an `import` statement, which gives only
+            // the names.
+            if !(is_import && has_import)
+                && !matches!(self.taken.get(module), Some(Some(_)))
+            {
                 self.emit(Import {
                     local: Some(module),
                     local_name_synthesized: true,
