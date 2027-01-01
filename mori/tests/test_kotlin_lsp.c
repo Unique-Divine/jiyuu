@@ -1266,6 +1266,52 @@ TEST(ktlsp_lambdas_in_a_long_chain) {
     PASS();
 }
 
+/* Functions of one name, whose lambdas get different things. The number of arguments decides, and
+ * without that `it` has no type. */
+TEST(ktlsp_it_of_functions_with_one_name) {
+    CBMFileResult *r =
+        extract_kotlin("class Pet { fun speak(): Int = 1 }\n"
+                       "fun two(a: Int, b: (Bird) -> Int): Int = 0\n"
+                       "fun two(b: () -> Int): Int = 0\n"
+                       "fun turned(b: () -> Int): Int = 0\n"
+                       "fun turned(a: Int, b: (Bird) -> Int): Int = 0\n"
+                       "fun same(b: (Bird) -> Int): Int = 0\n"
+                       "fun same(b: () -> Int): Int = 0\n"
+                       "class Box {\n"
+                       "    fun put(a: Int, b: (Bird) -> Int): Int = 0\n"
+                       "    fun put(b: () -> Int): Int = 0\n"
+                       "}\n"
+                       "class Bird { fun speak(): Int = 3 }\n"
+                       "fun first(p: Pet) = p.let { two(1) { it.speak() }.done() }\n"
+                       "fun second(p: Pet) = p.let { two { it.speak() }.done() }\n"
+                       "fun third(p: Pet) = p.let { turned(1) { it.speak() }.done() }\n"
+                       "fun fourth(p: Pet) = p.let { turned { it.speak() }.done() }\n"
+                       "fun fifth(p: Pet) = p.let { same { it.speak() }.done() }\n"
+                       "fun sixth(p: Pet, x: Box) = p.let { x.put(1) { it.speak() }.done() }\n"
+                       "fun seventh(p: Pet, x: Box) = p.let { x.put { it.speak() }.done() }\n"
+                       "fun eighth(p: Pet) { p.let { two(1) { it.speak() } } }\n");
+    ASSERT_NOT_NULL(r);
+    static const struct {
+        const char *caller;
+        int birds;
+        int pets;
+    } cases[] = {{"first", 1, 0}, {"second", 0, 1}, {"third", 1, 0},   {"fourth", 0, 1},
+                 {"fifth", 0, 0}, {"sixth", 1, 0},  {"seventh", 0, 1}, {"eighth", 1, 0}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int birds = count_resolved(r, cases[i].caller, "Bird.speak");
+        int pets = count_resolved(r, cases[i].caller, "Pet.speak");
+        if (birds != cases[i].birds || pets != cases[i].pets) {
+            printf("  %s: Bird %d of %d, Pet %d of %d\n", cases[i].caller, birds, cases[i].birds,
+                   pets, cases[i].pets);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* Inside a chain, `it` has a type only from a function that is known to pass one. */
 TEST(ktlsp_it_of_an_unknown_function_in_a_chain) {
     CBMFileResult *r =
@@ -6920,6 +6966,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_lambda_before_a_call);
     RUN_TEST(ktlsp_lambdas_in_a_long_chain);
     RUN_TEST(ktlsp_it_of_an_unknown_function_in_a_chain);
+    RUN_TEST(ktlsp_it_of_functions_with_one_name);
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
     RUN_TEST(ktlsp_lambda_receiver_from_declaration);

@@ -10,16 +10,14 @@ use crate::kotlin_call_dispatch::{
     TypedCall, cbm_kotlin_eval_call_expression, with_typed_call,
 };
 use crate::kotlin_constructors::cbm_kotlin_redirect_calls;
-use crate::kotlin_dsl_receiver::{
-    LAMBDA_IT, LAMBDA_RECEIVER, LAMBDA_WITHOUT_IT, UNKNOWN,
-};
+use crate::kotlin_dsl_receiver::{LAMBDA_IT, LAMBDA_RECEIVER, UNKNOWN};
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method,
     kotlin_resolve_function_name, kt_type_qn_of,
 };
 use crate::kotlin_lambda::cbm_kotlin_process_lambda;
 use crate::kotlin_member_lookup::ancestors;
-use crate::kotlin_names::{cbm_kotlin_function_takes, is_class, own_extension};
+use crate::kotlin_names::{is_class, overloads, own_extension};
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
@@ -359,18 +357,57 @@ unsafe fn declared_types(
     }
 }
 
-/// Whether the function is marked with `LAMBDA_WITHOUT_IT`.
-unsafe fn passes_no_it(function: *const RegisteredFunc) -> bool {
-    if function.is_null() {
-        return false;
-    }
-    // SAFETY: The null-terminated decorator list belongs to the live registry.
+/// The decorators of a function, which say what its lambda gets.
+unsafe fn record<'a>(function: *const RegisteredFunc) -> Vec<&'a CStr> {
+    // SAFETY: The registry owns the list, which ends with null, and its strings.
     unsafe {
-        let decorators = cbm_kotlin_registered_func_decorators(function);
-        !decorators.is_null()
-            && !(*decorators).is_null()
-            && CStr::from_ptr(*decorators) == LAMBDA_WITHOUT_IT
+        let list = cbm_kotlin_registered_func_decorators(function);
+        (0..)
+            .map_while(|index| {
+                (!list.is_null() && !(*list.add(index)).is_null())
+                    .then(|| CStr::from_ptr(*list.add(index)))
+            })
+            .collect()
     }
+}
+
+/// The types for a call that names `found`. If other functions of that name fit the call
+/// too and their lambdas get something else, nothing is known.
+unsafe fn called_types(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    found: *const RegisteredFunc,
+    call: BorrowedNode<'_>,
+    missing: LambdaTypes,
+) -> Option<LambdaTypes> {
+    // SAFETY: The registry of the context owns the functions.
+    unsafe {
+        let types = declared_types(arena, found)?;
+        if is_library(cbm_kotlin_registered_func_qn(found)) {
+            return Some(types);
+        }
+        let rows = overloads(ctx, found, argument_count(call));
+        let Some((&first, others)) = rows.split_first() else {
+            return Some(types);
+        };
+        let wanted = record(first);
+        if others.iter().all(|&row| record(row) == wanted) {
+            declared_types(arena, first)
+        } else {
+            Some(LambdaTypes {
+                it: cbm_type_unknown(),
+                ..missing
+            })
+        }
+    }
+}
+
+unsafe fn is_library(qn: *const c_char) -> bool {
+    // SAFETY: A name that is not null is a live C string.
+    !qn.is_null()
+        && unsafe { CStr::from_ptr(qn) }
+            .to_bytes()
+            .starts_with(b"kotlin.")
 }
 
 /// The types that a method of the project gives its lambda. Without a record of its
@@ -381,6 +418,7 @@ unsafe fn method_types(
     arena: *mut Arena,
     class: *const c_char,
     name: *const c_char,
+    call: BorrowedNode<'_>,
     missing: LambdaTypes,
 ) -> Option<LambdaTypes> {
     // SAFETY: The names and the registry of the context are live.
@@ -392,21 +430,19 @@ unsafe fn method_types(
         if method.is_null() {
             return None;
         }
-        declared_types(arena, method).or_else(|| {
-            let qn = cbm_kotlin_registered_func_qn(method);
+        called_types(ctx, arena, method, call, missing).or_else(|| {
             let scope_function = matches!(
                 CStr::from_ptr(name).to_bytes(),
                 b"let" | b"also" | b"apply" | b"run" | b"with"
             );
-            let library = !qn.is_null()
-                && CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.");
+            let library = is_library(cbm_kotlin_registered_func_qn(method));
             (!scope_function && !library).then_some(missing)
         })
     }
 }
 
-/// The types for a method or an extension of the project that has the name of a library
-/// function, such as `fun Cat.run(b: (Car) -> Int)`. Kotlin takes it before that one.
+/// The types for an extension of the project that has the name of a library function, such as
+/// `fun Cat.run(b: (Car) -> Int)`. Kotlin takes it before the one of the library.
 unsafe fn own_scope_function(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
@@ -432,33 +468,9 @@ unsafe fn own_scope_function(
         ) {
             return None;
         }
-        let arguments = argument_count(call)?;
-        // The pass over one file has an extension as a method of the class.
-        let method = kotlin_lookup_method(ctx, class, name.as_ptr());
-        let qn = if method.is_null() {
-            ptr::null()
-        } else {
-            cbm_kotlin_registered_func_qn(method)
-        };
-        let own = if !qn.is_null()
-            && !CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.")
-            && cbm_kotlin_function_takes(method, arguments)
-        {
-            method
-        } else {
-            own_extension(ctx, CStr::from_ptr(class), name, arguments)
-        };
-        if own.is_null() {
-            return None;
-        }
-        Some(declared_types(arena, own).unwrap_or_else(|| LambdaTypes {
-            it: if passes_no_it(own) {
-                ptr::null()
-            } else {
-                cbm_type_unknown()
-            },
-            ..LambdaTypes::unknown()
-        }))
+        let class = CStr::from_ptr(class);
+        let own = own_extension(ctx, class, name, argument_count(call)?);
+        called_types(ctx, arena, own, call, LambdaTypes::unknown())
     }
 }
 
@@ -538,20 +550,16 @@ unsafe fn lambda_types(
                     return LambdaTypes::OUTER;
                 }
                 let class = kt_type_qn_of(outer);
-                let own = if in_callee {
-                    own_scope_function(ctx, arena, class, member, call)
-                } else {
-                    None
-                };
-                if let Some(mut types) = own.or_else(|| {
-                    method_types(
-                        ctx,
-                        arena,
-                        class,
-                        member,
-                        LambdaTypes::unknown(),
-                    )
-                }) {
+                if let Some(mut types) = method_types(
+                    ctx,
+                    arena,
+                    class,
+                    member,
+                    call,
+                    LambdaTypes::unknown(),
+                )
+                .or_else(|| own_scope_function(ctx, arena, class, member, call))
+                {
                     if !types.this.is_null() && cbm_type_is_unknown(types.this) {
                         types.this = undecided_type(arena, class);
                     }
@@ -605,23 +613,24 @@ unsafe fn lambda_types(
                 )
                 .unwrap_or(ptr::null());
                 for class in [receiver, cbm_kotlin_enclosing_class(ctx)] {
-                    if let Some(types) =
-                        method_types(ctx, arena, class, name, unknown_block)
-                    {
+                    if let Some(types) = method_types(
+                        ctx,
+                        arena,
+                        class,
+                        name,
+                        call,
+                        unknown_block,
+                    ) {
                         return types;
                     }
                 }
                 let qn = kotlin_resolve_function_name(ctx, name);
                 if !qn.is_null() && !registry.is_null() {
                     let function = cbm_registry_lookup_func(registry, qn);
-                    if let Some(types) = declared_types(arena, function) {
+                    if let Some(types) =
+                        called_types(ctx, arena, function, call, unknown_block)
+                    {
                         return types;
-                    }
-                    if passes_no_it(function) {
-                        return LambdaTypes {
-                            it: ptr::null(),
-                            ..unknown_block
-                        };
                     }
                 }
                 let library = qn.is_null()

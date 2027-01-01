@@ -39304,15 +39304,21 @@ TEST(pipeline_kotlin_element_of_a_list_in_a_chain) {
 /* An extension of the project with the name of a library function decides what `it` is. The pass
  * over one file and the one over all files must agree. */
 TEST(pipeline_kotlin_own_scope_function_in_a_chain) {
-    const char *files[] = {"own/Use.kt"};
+    const char *files[] = {"own/Use.kt", "far/Use.kt"};
     const char *contents[] = {
         "package own\nclass Pet { fun speak(): Int = 1 }\n"
         "class Kennel { fun speak(): Int = 9 }\nclass Bird { fun speak(): Int = 3 }\n"
         "fun Kennel.apply(b: (Bird) -> Int): Int = 0\n"
         "fun Kennel.takeIf(b: () -> Int): Int = 0\n"
         "fun named(p: Pet, k: Kennel) = p.let { k.apply { it.speak() }.done() }\n"
-        "fun nothing(p: Pet, k: Kennel) = p.let { k.takeIf { it.speak() }.done() }\n"};
-    ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
+        "fun nothing(p: Pet, k: Kennel) = p.let { k.takeIf { it.speak() }.done() }\n"
+        "fun two(a: Int, b: (Bird) -> Int): Int = 0\nfun two(b: () -> Int): Int = 0\n"
+        "fun near(p: Pet) = p.let { two(1) { it.speak() }.done() }\n",
+        "package far\nimport own.*\n"
+        "fun farNamed(p: Pet, k: Kennel) = p.let { k.apply { it.speak() }.done() }\n"
+        "fun farNothing(p: Pet, k: Kennel) = p.let { k.takeIf { it.speak() }.done() }\n"
+        "fun farTwo(p: Pet) = p.let { two(1) { it.speak() }.done() }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
     char db[512];
     snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
     cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
@@ -39323,6 +39329,10 @@ TEST(pipeline_kotlin_own_scope_function_in_a_chain) {
     const char *project = cbm_pipeline_project_name(p);
     ASSERT_EQ(1, count_lsp_calls(s, project, ".named", "Bird.speak"));
     ASSERT_EQ(1, count_lsp_calls(s, project, ".nothing", "Pet.speak"));
+    ASSERT_EQ(0, count_lsp_calls(s, project, ".near", "Pet.speak"));
+    ASSERT_EQ(1, count_lsp_calls(s, project, ".farNamed", "Bird.speak"));
+    ASSERT_EQ(1, count_lsp_calls(s, project, ".farNothing", "Pet.speak"));
+    ASSERT_EQ(0, count_lsp_calls(s, project, ".farTwo", "Pet.speak"));
     cbm_store_close(s);
     cbm_pipeline_free(p);
     teardown_lang_repo();

@@ -1537,6 +1537,41 @@ pub(crate) unsafe fn own_extension(
     }
 }
 
+/// The functions with the name and the receiver of `found` that take this many arguments.
+pub(crate) unsafe fn overloads(
+    ctx: *const KotlinContext,
+    found: *const RegisteredFunc,
+    arguments: Option<c_int>,
+) -> Vec<*const RegisteredFunc> {
+    // SAFETY: The caller lends the context, whose registry owns every row and its strings.
+    unsafe {
+        let text = |text: *const c_char| {
+            (!text.is_null()).then(|| CStr::from_ptr(text))
+        };
+        let key = |row: &FunctionName| {
+            (
+                text(row.qualified),
+                text(row.receiver),
+                text(row.extension_of),
+            )
+        };
+        let wanted = key(&cbm_kotlin_function_name(found));
+        let mut registry = cbm_kotlin_name_context(ctx).registry;
+        let mut rows = Vec::new();
+        while !registry.is_null() {
+            let functions = cbm_kotlin_registry_functions(registry);
+            rows.extend(
+                (0..functions.count)
+                    .map(|index| cbm_kotlin_registry_function(registry, index))
+                    .filter(|row| key(row) == wanted && row.takes(arguments))
+                    .map(|row| row.function),
+            );
+            registry = functions.fallback;
+        }
+        rows
+    }
+}
+
 /// `List` for `kotlin.collections.List<T>?`.
 fn receiver_leaf(text: &[u8]) -> &[u8] {
     let end = text

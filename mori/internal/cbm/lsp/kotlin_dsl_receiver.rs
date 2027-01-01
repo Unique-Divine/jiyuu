@@ -1,4 +1,4 @@
-//! Record the Kotlin DSL receiver used when resolving a method's lambda.
+//! Record the Kotlin DSL receiver used when resolving the lambda of a function.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::{mem, ptr};
@@ -22,8 +22,6 @@ pub(crate) const LAMBDA_RECEIVER: &[u8] = b"lambda_receiver:";
 /// Starts the decorator that names the type of `it`, for a lambda with one parameter.
 pub(crate) const LAMBDA_IT: &[u8] = b"lambda_it:";
 pub(crate) const UNKNOWN: &CStr = c"?";
-/// Marks a function outside a class whose lambda takes nothing that could be `it`.
-pub(crate) const LAMBDA_WITHOUT_IT: &CStr = c"lambda_without_it";
 
 /// The function type of a parameter, also as `(Page.() -> Unit)?`.
 pub(crate) fn function_type(
@@ -123,42 +121,6 @@ fn trailing_function_type(
         .indexed_children()
         .rfind(|node| node.is_named() && node.kind() == c"parameter")
         .and_then(function_type)
-}
-
-/// The decorator list for a function outside a class: `LAMBDA_WITHOUT_IT` or null.
-///
-/// # Safety
-/// The arena is live.
-pub(crate) unsafe fn lambda_without_it(
-    arena: *mut Arena,
-    function: BorrowedNode<'_>,
-) -> *mut *const c_char {
-    let without = child_kind(function, c"function_value_parameters")
-        .and_then(trailing_function_type)
-        .is_some_and(|lambda| {
-            child_kind(lambda, c"function_type_parameters").is_none_or(|list| {
-                !list.named_children().any(|node| {
-                    !matches!(
-                        node.kind().to_bytes(),
-                        b"line_comment" | b"multiline_comment"
-                    )
-                })
-            })
-        });
-    if !without {
-        return ptr::null_mut();
-    }
-    let bytes = 2 * mem::size_of::<*const c_char>();
-    // SAFETY: The checked allocation has room for the entry and the terminator.
-    unsafe {
-        let list = cbm_arena_alloc(arena, bytes).cast::<*const c_char>();
-        if !list.is_null() {
-            list.write(LAMBDA_WITHOUT_IT.as_ptr());
-            list.add(1).write(ptr::null());
-            cbm_ffi_mark_written(list.cast(), bytes);
-        }
-        list
-    }
 }
 
 unsafe fn tag(arena: *mut Arena, prefix: &[u8], name: &CStr) -> *const c_char {

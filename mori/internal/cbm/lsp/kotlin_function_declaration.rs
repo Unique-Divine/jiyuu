@@ -8,7 +8,7 @@ use crate::kotlin_ast_signature::{
     argument_range, cbm_kotlin_ast_signature, cbm_kotlin_extension_receiver_text,
 };
 use crate::kotlin_declarations::name_child;
-use crate::kotlin_dsl_receiver::lambda_without_it;
+use crate::kotlin_dsl_receiver::cbm_kotlin_method_dsl_receiver;
 use crate::kotlin_function_parameters::cbm_kotlin_bind_function_parameters;
 use crate::kotlin_member_lookup::kt_join_dot;
 use crate::kotlin_type_node::{
@@ -103,7 +103,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_register_function_declaration(
             signature,
             min_args,
             max_args,
-            lambda_without_it(arena, function),
+            cbm_kotlin_method_dsl_receiver(ctx, arena, declaration),
         );
     }
 }
