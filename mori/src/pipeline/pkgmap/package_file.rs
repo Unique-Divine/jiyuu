@@ -9,6 +9,53 @@ use crate::import_path::{
     below_root, is_script, package_name, sources, split_package, stem,
 };
 
+/// The modules of Node that an import can name without `node:`. Those with a
+/// slash, such as `fs/promises`, are not here.
+const NODE_MODULES: &[&[u8]] = &[
+    b"assert",
+    b"async_hooks",
+    b"buffer",
+    b"child_process",
+    b"cluster",
+    b"console",
+    b"constants",
+    b"crypto",
+    b"dgram",
+    b"diagnostics_channel",
+    b"dns",
+    b"domain",
+    b"events",
+    b"fs",
+    b"http",
+    b"http2",
+    b"https",
+    b"inspector",
+    b"module",
+    b"net",
+    b"os",
+    b"path",
+    b"perf_hooks",
+    b"process",
+    b"punycode",
+    b"querystring",
+    b"readline",
+    b"repl",
+    b"stream",
+    b"string_decoder",
+    b"sys",
+    b"timers",
+    b"tls",
+    b"trace_events",
+    b"tty",
+    b"url",
+    b"util",
+    b"v8",
+    b"vm",
+    b"wasi",
+    b"worker_threads",
+    b"zlib",
+];
+
 /// Does a script at `source` import this path from outside of the project?
 /// Then it is a module of Node, or a `package.json` in the folder of the
 /// script or above asks for a package that the project does not have itself.
@@ -66,7 +113,7 @@ fn at<'a>(res: &Resolution<'a>, path: &[u8]) -> Option<&'a Node> {
 
 /// `kit` for the file `kit.ts` or `kit/index.ts` directly below an explicit
 /// `baseUrl`. TypeScript looks there before it looks for a package, but after
-/// the `paths`.
+/// the `paths`. A module of Node comes before such a file.
 pub(super) fn below_base<'a>(
     res: &Resolution<'a>,
     source: &[u8],
@@ -74,6 +121,7 @@ pub(super) fn below_base<'a>(
 ) -> Option<&'a Node> {
     if path.contains(&b'/')
         || path.starts_with(b".")
+        || NODE_MODULES.contains(&path)
         || aliased(&res.modules, path).is_some()
     {
         return None;

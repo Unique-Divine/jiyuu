@@ -21,11 +21,26 @@ pub(crate) struct HashRow {
 }
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-struct SurfaceRow {
+pub(crate) struct SurfaceRow {
+    /// The project, the path, the digest and the surface.
     text: [Text; 4],
     bloom: *const c_void,
     len: i32,
     config: Text,
+}
+
+impl SurfaceRow {
+    pub(crate) fn path(&self) -> Text {
+        self.text[1]
+    }
+
+    pub(crate) fn digest(&self) -> Text {
+        self.text[2]
+    }
+
+    pub(crate) fn json(&self) -> Text {
+        self.text[3]
+    }
 }
 unsafe extern "C" {
     fn cbm_store_get_db(s: Store) -> *mut sqlite3;
