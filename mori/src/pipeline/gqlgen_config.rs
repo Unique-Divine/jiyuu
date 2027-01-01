@@ -279,3 +279,65 @@ unsafe extern "C" fn cbm_gqlgen_config_free(config: *mut ConfigC) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::test_dir::TestDir;
+
+    /// The schema files and the folder of the resolvers that `text` gives for a
+    /// config in the folder `api`.
+    fn read(text: &str) -> (Vec<String>, Option<String>) {
+        let folder = TestDir::new("gqlgen-config");
+        std::fs::create_dir(folder.path().join("api")).unwrap();
+        std::fs::write(folder.path().join("api/gqlgen.yml"), text).unwrap();
+        let root = folder.path().as_os_str().as_encoded_bytes();
+        let config = load(&ProjectDisk::new(root), b"api/gqlgen.yml").unwrap();
+        let text = |text: Vec<u8>| String::from_utf8(text).unwrap();
+        (
+            config.schema_globs.into_iter().map(text).collect(),
+            config.resolver_folder.map(text),
+        )
+    }
+
+    #[test]
+    fn schema_files_are_paths_in_the_project() {
+        let globs = |text: &str| read(text).0;
+        assert_eq!(globs("exec:\n  filename: a.go\n"), ["api/schema.graphql"]);
+        assert_eq!(globs("schema: ../s/*.graphql # all\n"), ["s/*.graphql"]);
+        assert_eq!(
+            globs("schema: ['a.graphql', \"./b.graphql\"]\n"),
+            ["api/a.graphql", "api/b.graphql"]
+        );
+        // The second one is outside of the project.
+        assert_eq!(
+            globs("schema:\n  - a/*.graphql\n  - ../../b.graphql\n"),
+            ["api/a/*.graphql"]
+        );
+    }
+
+    #[test]
+    fn the_layout_says_where_the_resolvers_are() {
+        let folder = |text: &str| read(text).1;
+        assert_eq!(folder("schema: a.graphql\n"), None);
+        for (resolver, expected) in [
+            ("filename: graph/resolver.go", Some("api/graph/")),
+            ("type: Resolver", Some("api/")),
+            ("filename: ../resolver.go", Some("")),
+            ("layout: follow-schema\n  dir: graph", Some("api/graph/")),
+            ("layout: follow-schema\n  dir: ..", Some("")),
+            ("layout: follow-schema\n  dir: ../..", None),
+            ("layout: follow-schema", None),
+        ] {
+            let text = format!("resolver:\n  {resolver}\n");
+            assert_eq!(folder(&text).as_deref(), expected, "{resolver}");
+        }
+    }
+
+    #[test]
+    fn a_missing_config_gives_nothing() {
+        let folder = TestDir::new("gqlgen-config");
+        let root = folder.path().as_os_str().as_encoded_bytes();
+        assert!(load(&ProjectDisk::new(root), b"gqlgen.yml").is_none());
+    }
+}
