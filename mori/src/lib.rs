@@ -1892,6 +1892,9 @@ mod stage_files;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/surface_partition.rs"]
+mod surface_partition;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/unresolved_calls.rs"]
 mod unresolved_calls;
