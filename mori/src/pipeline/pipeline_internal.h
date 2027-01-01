@@ -2186,16 +2186,22 @@ bool cbm_pipeline_semantic_manifests_equal(const cbm_file_hash_t *left, int left
 /* Decide whether an index may be published after its inputs moved during the
  * run. On true, `fresh` holds the rows to store: they never claim more than
  * the run read, so the next run handles every input that moved. On false, a
- * setting or one of the `fixed` paths moved, and `fresh` is unchanged. */
-bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
-                                  cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
-                                  int fixed_count);
+ * setting or one of the `fixed` paths moved, or a file in the folder `root` lost
+ * its read permission, and `fresh` is unchanged. */
+bool cbm_pipeline_settle_manifest(const char *root, const cbm_file_hash_t *baseline,
+                                  int baseline_count, cbm_file_hash_t **fresh, int *fresh_count,
+                                  char *const *fixed, int fixed_count);
 
 /* settled_manifest.rs: which files are settings, and the manifest of a run whose
  * inputs moved. `rel_dir` can be NULL. */
 bool cbm_rust_manifest_control_name(const char *rel_dir, const char *name);
+bool cbm_rust_is_setting(const char *rel_path);
+/* file_access.rs: whether Mori may not read the file, and whether a file says
+ * which other files stay out of the index. */
+bool cbm_rust_file_denied(const char *path);
+bool cbm_rust_is_ignore_file(const char *name);
 /* The number of inputs that moved, with their rows in `fresh`, or -1. */
-int cbm_rust_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
+int cbm_rust_settle_manifest(const char *root, const cbm_file_hash_t *baseline, int baseline_count,
                              cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
                              int fixed_count);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
