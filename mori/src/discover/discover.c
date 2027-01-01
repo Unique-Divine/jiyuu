@@ -541,6 +541,7 @@ extern int mori_discover_collect(const char *repo_path, const cbm_discover_opts_
 extern bool mori_discover_push_file(mori_discover_results_t *results, const cbm_file_info_t *file);
 extern bool mori_discover_push_excluded(mori_discover_results_t *results, const char *rel_path);
 extern bool cbm_rust_file_denied(const char *path);
+extern bool cbm_rust_folder_denied(const char *path);
 extern bool cbm_rust_is_setting(const char *rel_path);
 extern bool mori_discover_push_ignored(mori_discover_results_t *results, const char *rel_path,
                                        const char *reason);
@@ -1138,6 +1139,14 @@ static bool walk_dir_process_entry(cbm_discover_walk_t *walk, const walk_frame_t
     if (S_ISDIR(st.st_mode)) {
         cbm_discover_selection_result_t verdict = ops->select(&selection, true);
         if (verdict == CBM_DISCOVER_KEEP_ENTRY || verdict == CBM_DISCOVER_KEEP_TRACKED_DIR) {
+            /* Without this, the files of the folder would be missing and nobody
+             * would hear of it. */
+            if (out->results && cbm_rust_folder_denied(abs_path)) {
+                if (!mori_discover_push_ignored(out->results, rel_path, "no-permission")) {
+                    out->failed = true;
+                }
+                return false;
+            }
             *child = (walk_frame_t){
                 .ignore_chain = frame->ignore_chain,
                 .sphinx = frame->sphinx,
