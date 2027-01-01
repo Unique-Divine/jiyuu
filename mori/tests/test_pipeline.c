@@ -20017,6 +20017,90 @@ TEST(pipeline_import_of_a_file_below_a_package) {
     PASS();
 }
 
+/* A new file below src/ can be what the name of its package stands for, though
+ * package.json lists only the built file. The update must find the importers. */
+TEST(pipeline_new_source_moves_the_imports_of_its_package) {
+#define TWO(name)                                                           \
+    "export function " name "() {\n  return 1;\n}\nexport function of" name \
+    "(a) {\n  return a;\n}\n"
+#define USE(path, name)                                                                         \
+    "import { of" name " } from '" path "';\nexport function use" name "() {\n  return of" name \
+    "(1);\n}\n"
+    static const char *const files[][2] = {
+        {"packages/dial/package.json", "{\"name\": \"@acme/dial\", \"main\": \"dist/main.js\"}"},
+        {"packages/dial/src/dial.ts", TWO("dial")},
+        {"packages/gauge/package.json", "{\"name\": \"@acme/gauge\", \"main\": \"dist/index.js\"}"},
+        {"packages/gauge/lib/gauge.ts", TWO("gauge")},
+        {"packages/hue/package.json", "{\"name\": \"@acme/hue\", \"exports\": {\"./color\": "
+                                      "{\"types\": \"./dist/tint.d.ts\"}}}"},
+        {"packages/hue/src/base.ts", "export const base = 1;\n"},
+        {"app/dial.ts", USE("@acme/dial", "dial")},
+        {"app/gauge.ts", USE("@acme/gauge", "gauge")},
+        {"app/hue.ts", USE("@acme/hue/color", "tint")},
+    };
+    static const char *const added[][2] = {
+        {"packages/dial/src/main.ts", "export * from './dial';\n"},
+        {"packages/gauge/src/extra.ts", "export const extra = 1;\n"},
+        {"packages/hue/src/tint.ts", TWO("tint")},
+    };
+#undef TWO
+#undef USE
+    /* Where the import goes before and after the files are added. */
+    static const char *const want[][3] = {
+        {".dial.ts.__file__", ".packages.dial.src", ".packages.dial.src.main"},
+        {".gauge.ts.__file__", ".packages.gauge", ".packages.gauge.src"},
+        {".hue.ts.__file__", NULL, ".packages.hue.src.tint"},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    for (int i = 0; i < 60; i++) {
+        char name[64];
+        char body[64];
+        snprintf(name, sizeof(name), "pad/filler%d.js", i);
+        snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+        write_temp_file(tmp, name, body);
+    }
+    /* A full index, its update, and a fresh index of the same files. */
+    static const char *const routes[] = {NULL, "repair", NULL};
+    int wrong = 0;
+    for (int run = 0; run < 3; run++) {
+        if (run == 1) {
+            for (size_t i = 0; i < sizeof(added) / sizeof(added[0]); i++) {
+                write_temp_file(tmp, added[i][0], added[i][1]);
+            }
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/%s.db", tmp, run == 2 ? "fresh" : "updated");
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        if (routes[run]) {
+            const char *reason = NULL;
+            ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), routes[run]);
+        }
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            const char *to = want[i][run ? 2 : 1];
+            int count = count_edges_with(s, project, "IMPORTS", want[i][0], to ? to : "", NULL);
+            if (count != (to ? 1 : 0)) {
+                printf("  run %d: %s -> %s: %d\n", run, want[i][0], to ? to : "anything", count);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+    }
+    th_rmtree(tmp);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 TEST(pipeline_import_names_no_symbol_of_its_path) {
 #define USE(import, name, call) import "\nexport function " name "() {\n  return " call ";\n}\n"
 #define TWO(name)                                                           \
@@ -47905,6 +47989,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
     RUN_TEST(pipeline_import_of_a_file_below_a_package);
+    RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
