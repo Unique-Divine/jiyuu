@@ -4093,9 +4093,172 @@ static bool closure_infra_routes(closure_plan_run_t *run, char **paths, int n_pr
     }
     return false;
 }
+
+/* Files whose URLs decide the infra Routes, first those that name an endpoint. */
+typedef struct {
+    cbm_file_info_t *files;
+    CBMFileResult **cache;
+    int count;
+    cbm_gbuf_t *gbuf;
+} closure_route_files_t;
+
+/* Read the files from `first` on, as a build does. */
+static bool closure_read_route_files(closure_plan_run_t *run, closure_route_files_t *set,
+                                     int first) {
+    if (set->count == first) {
+        return true;
+    }
+    cbm_pipeline_ctx_t ctx = {
+        .project_name = run->project,
+        .repo_path = cbm_pipeline_repo_path(run->pipeline),
+        .gbuf = set->gbuf,
+        .cancelled = cbm_pipeline_cancelled_ptr(run->pipeline),
+        .mode = cbm_pipeline_get_mode(run->pipeline),
+    };
+    _Atomic int64_t ids;
+    atomic_init(&ids, cbm_gbuf_next_id(set->gbuf));
+    int rc = cbm_parallel_extract(&ctx, set->files + first, set->count - first, set->cache + first,
+                                  &ids, cbm_pipeline_worker_count(run->pipeline));
+    cbm_pipeline_sync_next_id(set->gbuf, &ids);
+    cbm_pkgmap_free(cbm_pipeline_get_pkgmap());
+    cbm_pipeline_set_pkgmap(NULL);
+    cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
+    cbm_pipeline_set_nsmap(NULL);
+    return rc == 0;
+}
+
+/* Whether the file holds a URL that one of the first `named` files names as an
+ * endpoint. A file that cannot be read here may. */
+static bool closure_holds_route_url(closure_plan_run_t *run, const closure_route_files_t *set,
+                                    int named, const char *rel) {
+    size_t len = 0;
+    char *text = closure_gql_read(cbm_pipeline_repo_path(run->pipeline), rel, &len);
+    bool holds = !text;
+    for (int i = 0; i < named && !holds; i++) {
+        const CBMFileResult *result = set->cache[i];
+        for (int j = 0; result && j < result->string_refs.count && !holds; j++) {
+            const CBMStringRef *ref = &result->string_refs.items[j];
+            holds = cbm_pipeline_names_infra_route(ref) && strstr(text, ref->value);
+        }
+    }
+    free(text);
+    return holds;
+}
+
+/* Make the infra Routes of the project as it is on disk. */
+static bool closure_make_infra_routes(closure_plan_run_t *run, closure_route_files_t *set) {
+    const char *repo = cbm_pipeline_repo_path(run->pipeline);
+    for (int i = 0; i < run->file_count; i++) {
+        if (cbm_pipeline_may_declare_route(repo, run->files[i].rel_path)) {
+            set->files[set->count++] = run->files[i];
+        }
+    }
+    int named = set->count;
+    if (!closure_read_route_files(run, set, 0)) {
+        return false;
+    }
+    for (int i = 0; named > 0 && i < run->file_count; i++) {
+        const char *rel = run->files[i].rel_path;
+        if (cbm_rust_infra_route_file(rel) && !cbm_pipeline_may_declare_route(repo, rel) &&
+            closure_holds_route_url(run, set, named, rel)) {
+            set->files[set->count++] = run->files[i];
+        }
+    }
+    if (!closure_read_route_files(run, set, named)) {
+        return false;
+    }
+    cbm_pipeline_extract_infra_routes(NULL, set->gbuf, set->files, set->cache, set->count);
+    cbm_pipeline_process_infra_bindings(NULL, set->gbuf, set->files, set->cache, set->count);
+    return true;
+}
+
+typedef struct {
+    sqlite3_stmt *same;
+    const char *project;
+    bool differ;
+} closure_route_compare_t;
+
+static bool route_has_key(const char *properties) {
+    return properties && strstr(properties, "\"key_path\"");
+}
+
+/* A webhook key and a subscription can name the same URL. The file of the stored
+ * Route tells whose it is, and within one file the key. */
+static void closure_compare_fresh_route(const cbm_gbuf_node_t *node, void *data) {
+    static const char prefix[] = "__route__infra__";
+    closure_route_compare_t *compare = data;
+    if (compare->differ || !node->qualified_name ||
+        strncmp(node->qualified_name, prefix, sizeof(prefix) - SKIP_ONE) != 0) {
+        return;
+    }
+    sqlite3_bind_text(compare->same, 1, compare->project, CBM_NOT_FOUND, SQLITE_STATIC);
+    sqlite3_bind_text(compare->same, 2, node->qualified_name, CBM_NOT_FOUND, SQLITE_STATIC);
+    sqlite3_bind_text(compare->same, 3, node->file_path, CBM_NOT_FOUND, SQLITE_STATIC);
+    sqlite3_bind_int(compare->same, 4, route_has_key(node->properties_json));
+    compare->differ = sqlite3_step(compare->same) != SQLITE_ROW;
+    sqlite3_reset(compare->same);
+}
+
+/* Whether the store has other infra Routes than these. A stored Route without a
+ * key comes from a subscription, whose file may not be among those read. */
+static bool closure_infra_routes_differ(closure_plan_run_t *run, const cbm_gbuf_t *fresh) {
+    sqlite3 *db = cbm_store_get_db(run->store);
+    closure_route_compare_t compare = {.project = run->project};
+    if (sqlite3_prepare_v2(db,
+                           "SELECT 1 FROM nodes WHERE project = ?1 AND qualified_name = ?2 AND"
+                           " file_path = ?3 AND (instr(properties, '\"key_path\"') > 0) = ?4",
+                           CBM_NOT_FOUND, &compare.same, NULL) != SQLITE_OK) {
+        return true;
+    }
+    cbm_gbuf_foreach_node(fresh, closure_compare_fresh_route, &compare);
+    sqlite3_finalize(compare.same);
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db,
+                                "SELECT qualified_name FROM nodes WHERE project = ?1 AND"
+                                " label = 'Route' AND qualified_name GLOB '__route__infra__*' AND"
+                                " instr(properties, '\"key_path\"') > 0",
+                                CBM_NOT_FOUND, &stmt, NULL);
+    if (rc == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, run->project, CBM_NOT_FOUND, SQLITE_STATIC);
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+            compare.differ |=
+                !cbm_gbuf_find_by_qn(fresh, (const char *)sqlite3_column_text(stmt, 0));
+        }
+    }
+    sqlite3_finalize(stmt);
+    return compare.differ || rc != SQLITE_DONE;
+}
+
+/* A URL is no Route if any configuration file has it under another key. The
+ * index does not hold what a file ruled out, so make the Routes again. */
+static bool closure_infra_routes_stale(closure_plan_run_t *run) {
+    bool can_rule_out = false;
+    for (int i = 0; i < run->n_changed + run->n_deleted; i++) {
+        can_rule_out |= cbm_rust_infra_route_file(run->changed_paths[i]);
+    }
+    if (!can_rule_out) {
+        return false;
+    }
+    size_t room = (size_t)run->file_count + SKIP_ONE;
+    closure_route_files_t set = {
+        .files = calloc(room, sizeof(*set.files)),
+        .cache = (CBMFileResult **)calloc(room, sizeof(CBMFileResult *)),
+        .gbuf = cbm_gbuf_new(run->project, cbm_pipeline_repo_path(run->pipeline)),
+    };
+    bool stale = !set.files || !set.cache || !set.gbuf || !closure_make_infra_routes(run, &set) ||
+                 closure_infra_routes_differ(run, set.gbuf);
+    if (set.cache) {
+        free_incremental_result_cache(set.cache, set.count);
+    }
+    free(set.files);
+    cbm_gbuf_free(set.gbuf);
+    return stale;
+}
+
 static const char *closure_plan_check_env_join(closure_plan_run_t *run) {
     if (closure_infra_routes(run, run->changed_paths, run->n_changed,
-                             run->n_changed + run->n_deleted)) {
+                             run->n_changed + run->n_deleted) ||
+        closure_infra_routes_stale(run)) {
         return "infra_route_changed";
     }
     const char *gains = closure_image_gains_file(run);
