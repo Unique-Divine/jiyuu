@@ -38026,6 +38026,9 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                             "private open class Lines {\n"
                             "    fun speak() {}\n"
                             "} ;\n"
+                            "private open class Short { fun speak() {} }\n"
+                            "val between = 1\n"
+                            "private open class Last { fun speak() {} }\n"
                             "class After {\n"
                             "    fun speak() {}\n"
                             "}\n";
@@ -38078,8 +38081,13 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                 {"Semicolon.Line.speak", 2, 2},
                 {"Semicolon.Lines", 3, 5},
                 {"Semicolon.Lines.speak", 4, 4},
-                {"Semicolon.After", 6, 8},
-                {"Semicolon.After.speak", 7, 7},
+                {"Semicolon.Short", 6, 6},
+                {"Semicolon.Short.speak", 6, 6},
+                {"Semicolon.between", 7, 7},
+                {"Semicolon.Last", 8, 8},
+                {"Semicolon.Last.speak", 8, 8},
+                {"Semicolon.After", 9, 11},
+                {"Semicolon.After.speak", 10, 10},
                 {"Chain.After", 2, 2}};
     static const int counts[] = {FILES, FILES + PADDING};
     int wrong = 0;

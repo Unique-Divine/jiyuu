@@ -685,10 +685,22 @@ fn kotlin_words(expression: BorrowedNode<'_>) -> Vec<BorrowedNode<'_>> {
     words
 }
 
+/// Whether the last statement of a body ends on the line of the `}`, as in `{ fun speak() {} }`.
+fn ends_with_statement(body: BorrowedNode<'_>, source: &[u8]) -> bool {
+    body.text(source)
+        .and_then(|text| text.strip_prefix(b"{")?.strip_suffix(b"}"))
+        .is_some_and(|inside| {
+            let statements = inside.trim_ascii_end();
+            !statements.is_empty()
+                && !inside[statements.len()..].contains(&b'\n')
+        })
+}
+
 /// What to insert so that the grammar reads `internal abstract class Pet { }` as a class, in
 /// source order. It takes such a class for an infix call, mostly if another declaration
-/// follows. `()` after the name and `;` after the end rule that out, but a second `;` is an
-/// error. No real name is `class`, `interface` or `object`, since Kotlin reserves these words.
+/// follows. `()` after the name and `;` after the end rule that out. The `;` is an error after
+/// another one, and after a body that [`ends_with_statement`]. No real name is `class`,
+/// `interface` or `object`, since Kotlin reserves these words.
 fn kotlin_class_repairs(
     root: BorrowedNode<'_>,
     source: &[u8],
@@ -723,7 +735,9 @@ fn kotlin_class_repairs(
                 repairs.push((name.range().end, constructor));
             }
             let end = body.unwrap_or(name).range().end;
-            if !source[end..].trim_ascii_start().starts_with(b";") {
+            let open =
+                body.is_some_and(|body| ends_with_statement(*body, source));
+            if !open && !source[end..].trim_ascii_start().starts_with(b";") {
                 repairs.push((end, ";"));
             }
         }
