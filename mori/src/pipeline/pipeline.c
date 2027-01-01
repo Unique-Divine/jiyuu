@@ -72,12 +72,6 @@ enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3 };
 #define cbm_pipeline_getpid getpid
 #endif
 
-static inline void *intptr_to_ptr(intptr_t v) {
-    void *p;
-    memcpy(&p, &v, sizeof(p));
-    return p;
-}
-
 /* ── Global index lock ─────────────────────────────────────────── */
 /* Prevents concurrent pipeline runs on the same DB file.
  * Atomic spinlock: 0 = free, 1 = locked. */
@@ -2157,6 +2151,12 @@ static void free_seen_dir_key(const char *key, void *val, void *ud) {
     (void)val;
     (void)ud;
     free((void *)key);
+}
+
+static inline void *intptr_to_ptr(intptr_t v) {
+    void *p;
+    memcpy(&p, &v, sizeof(p));
+    return p;
 }
 
 /* Walk directory chain upward, creating Folder nodes and CONTAINS_FOLDER edges. */

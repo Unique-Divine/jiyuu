@@ -301,6 +301,9 @@ fn hang() -> ! {
         .unwrap()
         .id();
     assert!(pid > 0);
+    // Before the marker: a test appends to this log once the marker is there, and
+    // this process would write over that line.
+    eprintln!("async worker hang-tree probe");
     if let Ok(marker) = std::env::var("CBM_INDEX_MARKER_FILE") {
         let single =
             std::env::var("CBM_INDEX_SINGLE_THREAD").unwrap_or_default();
@@ -317,7 +320,6 @@ fn hang() -> ! {
         };
         fs::write(&marker,format!("single={single}\nmarker={marker}\nquarantine={quarantine}\nbudget={budget}\ndescendant={pid}\nfence={fence}\n")).unwrap();
     }
-    eprintln!("async worker hang-tree probe");
     loop {
         thread::park();
     }

@@ -257,6 +257,12 @@ typedef enum {
     CBM_FD_CLOSE_LOOP       /* close() per descriptor up to _SC_OPEN_MAX: O(RLIMIT_NOFILE) */
 } cbm_fd_close_strategy_t;
 
+#ifndef _WIN32
+/* Close every descriptor from lowfd on, between fork and exec. max_fd bounds the
+ * loop for kernels without a single call. The daemon launch uses it too. */
+cbm_fd_close_strategy_t cbm_posix_close_fds_from(int lowfd, long max_fd);
+#endif
+
 #if defined(CBM_ENABLE_TEST_SEAMS) && !defined(_WIN32)
 /* Run the child's close-inherited-descriptors step in the CALLING process for
  * descriptors >= lowfd (callers pick a lowfd above everything they need) and
