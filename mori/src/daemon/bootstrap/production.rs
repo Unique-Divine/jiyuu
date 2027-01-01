@@ -15,10 +15,11 @@ unsafe extern "C" {
     fn cbm_daemon_ipc_lifetime_reservation_probe(
         endpoint: *const c_void,
     ) -> c_int;
-    fn cbm_daemon_runtime_client_connect(
+    fn cbm_daemon_runtime_client_connect_patient(
         endpoint: *const c_void,
         identity: *const c_void,
-        timeout_ms: u32,
+        connect_timeout_ms: u32,
+        answer_timeout_ms: u32,
         result: *mut ConnectResult,
     ) -> Native;
     fn cbm_daemon_ipc_startup_lock_try_acquire(
@@ -27,6 +28,10 @@ unsafe extern "C" {
     ) -> c_int;
     fn cbm_daemon_ipc_startup_lock_prepare_handoff(lock: Native) -> bool;
     fn cbm_daemon_ipc_startup_lock_release(lock: *mut Native) -> bool;
+    /// Safe between fork and exec. Returns how it closed them.
+    #[cfg(not(target_os = "macos"))]
+    fn cbm_posix_close_fds_from(lowest: c_int, limit: std::ffi::c_long)
+    -> c_int;
 }
 
 /// Lives for one execute call on one thread. The callbacks borrow it.
@@ -59,7 +64,8 @@ unsafe extern "C" fn probe(
     _context: Native,
     endpoint: *const c_void,
     identity: *const BuildIdentity,
-    timeout_ms: u32,
+    connect_timeout_ms: u32,
+    answer_timeout_ms: u32,
     client_out: *mut Native,
     result_out: *mut ConnectResult,
 ) -> c_int {
@@ -71,10 +77,11 @@ unsafe extern "C" fn probe(
             1 => {}
             _ => return PROBE_ERROR,
         }
-        let client = cbm_daemon_runtime_client_connect(
+        let client = cbm_daemon_runtime_client_connect_patient(
             endpoint,
             identity.cast(),
-            timeout_ms,
+            connect_timeout_ms,
+            answer_timeout_ms,
             result_out,
         );
         client_out.write(client);
@@ -217,9 +224,9 @@ unsafe fn exec_daemon(spec: &LaunchSpec) -> ! {
         if !(0..=1_048_576).contains(&limit) {
             limit = 65536;
         }
-        for descriptor in 3..limit as c_int {
-            libc::close(descriptor);
-        }
+        // One system call where the kernel has it. Closing up to the limit one
+        // by one can take a second.
+        cbm_posix_close_fds_from(3, limit);
         libc::execv(spec.executable_path, spec.argv.as_ptr());
         libc::_exit(127)
     }
