@@ -578,6 +578,52 @@ fn symbol_fallback<'a>(
     None
 }
 
+/// The file that defines the imported name and lies where the path points. An
+/// alias that only the build knows, such as `@/focus/tools`, is found this way.
+/// The file closest to the importing one counts, and none if two are as close.
+fn member_file<'a>(
+    res: &Resolution<'a>,
+    imp: &Import,
+    source: &[u8],
+    path: &[u8],
+) -> Option<&'a Node> {
+    let member = imp
+        .member()
+        .filter(|name| valid_symbol(name) && *name != b"default")?;
+    let apart = |file: &[u8]| {
+        let shared = dirname(source)
+            .split(|&byte| byte == b'/')
+            .zip(dirname(file).split(|&byte| byte == b'/'))
+            .take_while(|(a, b)| a == b)
+            .count();
+        usize::MAX - shared
+    };
+    let mut best: Option<((u8, usize), Option<&Node>)> = None;
+    for node in nodes(res.graph.name(member)) {
+        if !targetable(node)
+            || node.generated()
+            || !node.other_than(res.source_qn)
+            || node.path() == Some(source)
+        {
+            continue;
+        }
+        let Some((rank, file)) = target_at(res, source, path, node) else {
+            continue;
+        };
+        let place = (rank, apart(node.path().unwrap_or_default()));
+        match &mut best {
+            Some((other, _)) if *other < place => {}
+            Some((other, found)) if *other == place => {
+                if found.is_some_and(|found| found.qn() != file.qn()) {
+                    *found = None;
+                }
+            }
+            _ => best = Some((place, Some(file))),
+        }
+    }
+    best?.1
+}
+
 fn generic<'a>(
     res: &Resolution<'a>,
     imp: &Import,
@@ -667,6 +713,11 @@ fn generic<'a>(
 
     if lang != Language::Go
         && let Some(target) = symbol_fallback(res, imp, path, lang, php)
+    {
+        return Some(target);
+    }
+    if is_script(source)
+        && let Some(target) = member_file(res, imp, source, path)
     {
         return Some(target);
     }
