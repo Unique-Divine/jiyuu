@@ -55,7 +55,7 @@ struct Parameters {
 }
 
 unsafe extern "C" {
-    fn cbm_kotlin_redirect_calls(
+    pub(crate) fn cbm_kotlin_redirect_calls(
         ctx: *mut KotlinContext,
         to: *mut c_void,
     ) -> *mut c_void;

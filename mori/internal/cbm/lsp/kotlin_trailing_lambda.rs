@@ -6,6 +6,7 @@ use std::ptr;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_constructors::cbm_kotlin_redirect_calls;
 use crate::kotlin_dsl_receiver::{LAMBDA_IT, LAMBDA_RECEIVER, UNKNOWN};
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method,
@@ -639,9 +640,13 @@ unsafe fn walk_arguments(
             && let Some(callee) =
                 call.indexed_children().find(|child| child.is_named())
         {
+            // The calls before this lambda are already reported. A second time for each
+            // lambda would be their square in a long chain.
+            let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
             let types = lambda_types(
                 ctx, arena, registry, *scope, *this_type, call, callee,
             );
+            cbm_kotlin_redirect_calls(ctx, calls);
             let outer = *this_type;
             let block = KnownBlock {
                 outer_this: if cbm_type_is_unknown(outer) {

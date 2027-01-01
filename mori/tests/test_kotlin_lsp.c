@@ -1171,39 +1171,46 @@ TEST(ktlsp_lambda_it_object) {
     PASS();
 }
 
-/* The calls in a lambda count when another call follows the lambda, and each counts once. */
+/* The calls in a lambda count when another call follows the lambda. Each of them counts
+ * once, and so does each call of the chain. */
 TEST(ktlsp_lambda_before_a_call) {
     static const struct {
         const char *body;
         int speaks;
+        int links;
     } cases[] = {
-        {"k.let { it.speak() }.hashCode()", 1},
-        {"k.let { x -> x.speak() }.hashCode()", 1},
-        {"k.takeUnless { it.speak() > 1 }?.hashCode()", 1},
-        {"k.also { it.speak() }.also { it.speak() }.also { }", 2},
-        {"k.also { it.speak() }.pets.size.hashCode()", 1},
-        {"(k.also { it.speak() }).hashCode()", 1},
-        {"k.also { it.speak() }!!.hashCode()", 1},
-        {"k.add(k.speak()).add(k.speak()).hashCode()", 2},
-        {"k.add(k.let { it.speak() }.hashCode()).hashCode()", 1},
-        {"k.also { k.also { it.speak() }.hashCode() }.hashCode()", 1},
-        {"k.speak().hashCode()", 1},
-        {"val h = k.let { it.speak() }.hashCode()", 1},
-        {"if (k.let { it.speak() }.hashCode() > 1) { }", 1},
+        {"k.let { it.speak() }.hashCode()", 1, 0},
+        {"k.let { x -> x.speak() }.hashCode()", 1, 0},
+        {"k.takeUnless { it.speak() }?.hashCode()", 1, 0},
+        {"(k.also { it.speak() }).hashCode()", 1, 0},
+        {"k.also { it.speak() }!!.hashCode()", 1, 0},
+        {"k.also { k.also { it.speak() }.hashCode() }.hashCode()", 1, 0},
+        {"k.each { it.speak() }.each { it.speak() }.each { }", 2, 3},
+        {"k.each { it.speak() }.each { it.speak() }.hashCode()", 2, 2},
+        {"k.each { it.speak() }.pets.size.hashCode()", 1, 1},
+        {"k.add(k.speak()).add(k.speak()).hashCode()", 2, 2},
+        {"k.add(k.let { it.speak() }.hashCode()).hashCode()", 1, 1},
+        {"k.speak().hashCode()", 1, 0},
+        {"val h = k.let { it.speak() }.hashCode()", 1, 0},
+        {"if (k.let { it.speak() }.hashCode() > 1) { }", 1, 0},
     };
     int wrong = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char source[1024];
         snprintf(source, sizeof(source),
                  "class Kennel(val pets: List<Int>) {\n    fun speak(): Int = 9\n"
-                 "    fun add(n: Int): Kennel = this\n}\n"
+                 "    fun add(n: Int): Kennel = this\n"
+                 "    fun each(b: (Kennel) -> Unit): Kennel = this\n}\n"
                  "fun chained(k: Kennel) {\n    %s\n}\n",
                  cases[i].body);
         CBMFileResult *r = extract_kotlin(source);
         ASSERT_NOT_NULL(r);
-        int found = count_resolved(r, "chained", "Kennel.speak");
-        if (found != cases[i].speaks) {
-            printf("  %s: %d of %d calls\n", cases[i].body, found, cases[i].speaks);
+        int speaks = count_resolved(r, "chained", "Kennel.speak");
+        int links = count_resolved(r, "chained", "Kennel.each") +
+                    count_resolved(r, "chained", "Kennel.add");
+        if (speaks != cases[i].speaks || links != cases[i].links) {
+            printf("  %s: %d of %d calls, %d of %d links\n", cases[i].body, speaks, cases[i].speaks,
+                   links, cases[i].links);
             wrong++;
         }
         cbm_free_result(r);
@@ -1212,12 +1219,13 @@ TEST(ktlsp_lambda_before_a_call) {
     PASS();
 }
 
-/* A chain of thousands of calls is read to its end, and each lambda in it counts once. */
+/* A chain of thousands of calls is read to its end, and nothing in it counts twice. */
 TEST(ktlsp_lambdas_in_a_long_chain) {
     enum { LINKS = 3000 };
-    static const char head[] = "class Kennel {\n    fun speak(): Int = 9\n}\n"
+    static const char head[] = "class Kennel {\n    fun speak(): Int = 9\n"
+                               "    fun each(b: (Kennel) -> Unit): Kennel = this\n}\n"
                                "fun chained(k: Kennel) {\n    k";
-    static const char link[] = "\n        .also { it.speak() }";
+    static const char link[] = "\n        .each { it.speak() }";
     char *source = malloc(sizeof(head) + LINKS * sizeof(link) + sizeof("\n}\n"));
     ASSERT_NOT_NULL(source);
     char *end = stpcpy(source, head);
@@ -1228,8 +1236,11 @@ TEST(ktlsp_lambdas_in_a_long_chain) {
     CBMFileResult *r = extract_kotlin(source);
     free(source);
     ASSERT_NOT_NULL(r);
-    printf("  %d of %d calls\n", count_resolved(r, "chained", "Kennel.speak"), LINKS);
+    int speaks = count_resolved(r, "chained", "Kennel.speak");
+    int links = count_resolved(r, "chained", "Kennel.each");
     cbm_free_result(r);
+    ASSERT_EQ(speaks, LINKS);
+    ASSERT_EQ(links, LINKS);
     PASS();
 }
 
