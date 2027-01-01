@@ -2718,6 +2718,9 @@ static cbm_resolution_t resolve_below_import(const cbm_registry_t *r, const char
  * cache (O(1)) over the linear scan when available. */
 static const char *import_map_value(const char *local, const char **keys, const char **vals,
                                     int map_count) {
+    if (!local[0]) {
+        return NULL; /* the key of a nameless import */
+    }
     if (_import_map_cache) {
         return (const char *)cbm_ht_get(_import_map_cache, local);
     }
