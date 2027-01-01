@@ -4115,20 +4115,6 @@ bool cbm_pipeline_test_refusal_ask(const char *repo_path, int what, const char *
 }
 #endif
 
-/* The resolver folder of a gqlgen config, for repair_refusals.rs. */
-static bool refusal_package(const char *repo_path, const char *config, char *folder, size_t size) {
-    cbm_gqlgen_config_t cfg;
-    if (cbm_gqlgen_config_load(repo_path, config, &cfg) != 0) {
-        return false;
-    }
-    bool found = cfg.resolver_pkg && strlen(cfg.resolver_pkg) < size;
-    if (found) {
-        snprintf(folder, size, "%s", cfg.resolver_pkg);
-    }
-    cbm_gqlgen_config_free(&cfg);
-    return found;
-}
-
 static const char *refuse_graphql(cbm_store_t *store, const char *project, const char *repo_path,
                                   const char *const *paths, int count,
                                   const cbm_file_hash_t *stored, int stored_count,
@@ -4143,8 +4129,8 @@ static const char *refuse_graphql(cbm_store_t *store, const char *project, const
     for (int i = 0; i < file_count; i++) {
         known[stored_count + i] = files[i].rel_path;
     }
-    const char *reason = cbm_rust_refuse_graphql(store, project, repo_path, refusal_package, paths,
-                                                 count, known, stored_count, file_count);
+    const char *reason = cbm_rust_refuse_graphql(store, project, repo_path, paths, count, known,
+                                                 stored_count, file_count);
     free(known);
     return reason;
 }

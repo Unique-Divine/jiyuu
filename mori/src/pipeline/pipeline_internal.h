@@ -1516,11 +1516,6 @@ void cbm_pipeline_create_graphql_routes(cbm_gbuf_t *gb, const char *repo_path);
 typedef struct {
     char **schema_globs;
     int schema_count;
-    bool has_schema_key;
-    bool has_resolver;
-    char *resolver_layout;
-    char *resolver_dir;
-    char *resolver_filename;
     char *resolver_pkg;
 } cbm_gqlgen_config_t;
 
@@ -2586,14 +2581,10 @@ bool cbm_pipeline_test_emptied_folders_c(void *data, const cbm_folder_ops_t *ops
 /* src/pipeline/repair_refusals.rs says why a repair cannot take a change, or
  * NULL. The first `changed` of `count` paths are changed or new files, and the
  * others are deleted. */
-/* Writes the resolver folder of a gqlgen config, with its last slash. */
-typedef bool (*cbm_refusal_package_fn)(const char *repo_path, const char *config, char *folder,
-                                       size_t size);
 /* `known` holds the stored paths and then those of the files on disk. */
 const char *cbm_rust_refuse_graphql(cbm_store_t *store, const char *project, const char *repo_path,
-                                    cbm_refusal_package_fn package, const char *const *paths,
-                                    int count, const char *const *known, int stored_count,
-                                    int file_count);
+                                    const char *const *paths, int count, const char *const *known,
+                                    int stored_count, int file_count);
 const char *cbm_rust_refuse_kubernetes(cbm_store_t *store, const char *project,
                                        const char *repo_path, const char *const *paths, int changed,
                                        int count);
@@ -2639,6 +2630,9 @@ bool cbm_build_path_in_c(const char *rel);
 bool cbm_gqlgen_is_config_path_in_c(const char *rel_path);
 bool cbm_graphql_text_defines_schema_in_c(const char *text, size_t len);
 bool cbm_go_text_has_method_in_c(const char *text, size_t len, const char *receiver_suffix);
+/* One line for each schema glob and, after "resolver", one for the folder. False
+ * if the config cannot be read. */
+bool cbm_gqlgen_config_in_c(const char *repo_path, const char *rel_path, char *out, size_t size);
 bool cbm_werf_helm_dir_in_c(const char *repo_path, const char *dir);
 #endif
 /* Matches Language in path_names.rs. */

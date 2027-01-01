@@ -1150,7 +1150,18 @@ bool cbm_go_text_has_method_in_c(const char *text, size_t len, const char *recei
     }
     return false;
 }
-#endif
+
+/* The C code that gqlgen_config.rs replaces, for comparison. */
+typedef struct {
+    char **schema_globs;
+    int schema_count;
+    bool has_schema_key;
+    bool has_resolver;
+    char *resolver_layout;
+    char *resolver_dir;
+    char *resolver_filename;
+    char *resolver_pkg;
+} gqlgen_config_in_c_t;
 
 static char *gqlgen_strndup(const char *s, size_t n) {
     char *out = cbm_alloc(CBM_MEM_CLASS_OTHER, n + SKIP_ONE);
@@ -1184,7 +1195,7 @@ static char *gqlgen_scalar(const char *s, const char *end) {
     return e > s ? gqlgen_strndup(s, (size_t)(e - s)) : NULL;
 }
 
-static void gqlgen_add_glob(cbm_gqlgen_config_t *c, char *glob) {
+static void gqlgen_add_glob(gqlgen_config_in_c_t *c, char *glob) {
     if (glob && c->schema_count < GQLGEN_MAX_SCHEMA_GLOBS) {
         c->schema_globs[c->schema_count++] = glob;
     } else {
@@ -1193,7 +1204,7 @@ static void gqlgen_add_glob(cbm_gqlgen_config_t *c, char *glob) {
 }
 
 /* `schema: [a, b]` or `schema: a`. */
-static void gqlgen_inline_schema(cbm_gqlgen_config_t *c, const char *v, const char *end) {
+static void gqlgen_inline_schema(gqlgen_config_in_c_t *c, const char *v, const char *end) {
     while (v < end && (*v == ' ' || *v == '\t')) {
         v++;
     }
@@ -1272,7 +1283,7 @@ static char *gqlgen_join(const char *dir, const char *rel) {
 
 /* Resolve the config's paths against its directory: schema globs, and the
  * package directory of its resolvers ("" when it has none). */
-static void gqlgen_resolve(cbm_gqlgen_config_t *c, const char *rel_path) {
+static void gqlgen_resolve(gqlgen_config_in_c_t *c, const char *rel_path) {
     const char *slash = strrchr(rel_path, '/');
     char *dir = gqlgen_strndup(rel_path, slash ? (size_t)(slash - rel_path) + SKIP_ONE : 0);
     if (!dir) {
@@ -1320,7 +1331,7 @@ static char *gqlgen_value(const cbm_yaml_node_t *y, const char *path) {
 
 /* Read the keys a config needs through the foundation YAML reader (block
  * maps and lists); a flow list `schema: [a, b]` is split here. */
-static void gqlgen_read(cbm_gqlgen_config_t *c, const cbm_yaml_node_t *y) {
+static void gqlgen_read(gqlgen_config_in_c_t *c, const cbm_yaml_node_t *y) {
     const char *items[GQLGEN_MAX_SCHEMA_GLOBS];
     int n = cbm_yaml_get_str_list(y, "schema", items, GQLGEN_MAX_SCHEMA_GLOBS);
     for (int i = 0; i < n; i++) {
@@ -1337,7 +1348,8 @@ static void gqlgen_read(cbm_gqlgen_config_t *c, const cbm_yaml_node_t *y) {
     c->resolver_filename = gqlgen_value(y, "resolver.filename");
 }
 
-int cbm_gqlgen_config_load(const char *repo_path, const char *rel_path, cbm_gqlgen_config_t *out) {
+static int gqlgen_config_load_in_c(const char *repo_path, const char *rel_path,
+                                   gqlgen_config_in_c_t *out) {
     memset(out, 0, sizeof(*out));
     if (!repo_path || !rel_path) {
         return CBM_NOT_FOUND;
@@ -1374,7 +1386,7 @@ int cbm_gqlgen_config_load(const char *repo_path, const char *rel_path, cbm_gqlg
     return 0;
 }
 
-void cbm_gqlgen_config_free(cbm_gqlgen_config_t *c) {
+static void gqlgen_config_free_in_c(gqlgen_config_in_c_t *c) {
     if (!c) {
         return;
     }
@@ -1388,6 +1400,22 @@ void cbm_gqlgen_config_free(cbm_gqlgen_config_t *c) {
     cbm_free(CBM_MEM_CLASS_OTHER, c->resolver_pkg);
     memset(c, 0, sizeof(*c));
 }
+
+bool cbm_gqlgen_config_in_c(const char *repo_path, const char *rel_path, char *out, size_t size) {
+    gqlgen_config_in_c_t config;
+    bool found = gqlgen_config_load_in_c(repo_path, rel_path, &config) == 0;
+    int used = 0;
+    out[0] = '\0';
+    for (int i = 0; i < config.schema_count; i++) {
+        used += snprintf(out + used, size - (size_t)used, "%s\n", config.schema_globs[i]);
+    }
+    if (config.resolver_pkg) {
+        (void)snprintf(out + used, size - (size_t)used, "resolver %s\n", config.resolver_pkg);
+    }
+    gqlgen_config_free_in_c(&config);
+    return found;
+}
+#endif
 
 static bool (*gqlgen_glob_matcher)(const char *glob, const char *path);
 

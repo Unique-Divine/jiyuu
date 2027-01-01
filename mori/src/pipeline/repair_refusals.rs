@@ -374,18 +374,10 @@ pub(crate) use ffi::module_name;
 #[cfg(feature = "native-engine-abi")]
 mod ffi {
     use crate::delta_rows_ffi::{Store, bytes, connection, list};
+    use crate::gqlgen_config::load;
     use crate::project_disk::ProjectDisk;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::ptr::null;
-
-    /// Writes the resolver folder of a gqlgen config into the buffer. False if
-    /// it has none.
-    type PackageC = unsafe extern "C" fn(
-        *const c_char,
-        *const c_char,
-        *mut c_char,
-        usize,
-    ) -> bool;
 
     fn reason(found: super::Reason) -> *const c_char {
         found.map_or(null(), CStr::as_ptr)
@@ -430,7 +422,6 @@ mod ffi {
         store: Store,
         project: *const c_char,
         repo: *const c_char,
-        package: PackageC,
         paths: *const *const c_char,
         count: c_int,
         known: *const *const c_char,
@@ -439,22 +430,14 @@ mod ffi {
     ) -> *const c_char {
         let (stored, files) =
             (stored_count.max(0) as usize, file_count.max(0) as usize);
-        // SAFETY: C lends the store, the texts and the callbacks for this
+        // SAFETY: C lends the store and the texts for this
         // call. The stored paths come before those of the files.
         unsafe {
             let db = connection(store);
             let disk = ProjectDisk::new(bytes(repo));
             let known = list(known, stored + files);
             let (stored, files) = known.split_at(stored);
-            let package = |config: &[u8]| {
-                let config = CString::new(config).expect("a text from C");
-                let mut folder = [0u8; 4096];
-                let to = folder.as_mut_ptr().cast();
-                package(repo, config.as_ptr(), to, folder.len()).then(|| {
-                    let end = folder.iter().position(|&byte| byte == 0);
-                    folder[..end.unwrap_or(folder.len())].to_vec()
-                })
-            };
+            let package = |config: &[u8]| load(&disk, config)?.resolver_folder;
             reason(super::graphql(
                 db.as_ref(),
                 bytes(project),

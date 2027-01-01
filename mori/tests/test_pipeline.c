@@ -47954,6 +47954,142 @@ TEST(pipeline_file_kinds_match_c) {
     PASS();
 }
 
+/* As cbm_gqlgen_config_in_c writes it. */
+static bool gqlgen_config_text(const char *repo, const char *path, char *out, size_t size) {
+    cbm_gqlgen_config_t config;
+    bool found = cbm_gqlgen_config_load(repo, path, &config) == 0;
+    size_t used = 0;
+    out[0] = '\0';
+    for (int i = 0; i < config.schema_count; i++) {
+        used += (size_t)snprintf(out + used, size - used, "%s\n", config.schema_globs[i]);
+    }
+    if (config.resolver_pkg) {
+        (void)snprintf(out + used, size - used, "resolver %s\n", config.resolver_pkg);
+    }
+    cbm_gqlgen_config_free(&config);
+    return found;
+}
+
+/* Random configs in three folders, and files that are hard to read. */
+TEST(pipeline_gqlgen_config_matches_c) {
+    static const char *const starts[] = {"schema:\n  - ",
+                                         "schema:\n",
+                                         "schema: ",
+                                         "schema: [",
+                                         "resolver:\n",
+                                         "resolver:\n  layout: follow-schema\n  dir: ",
+                                         "  layout: ",
+                                         "  dir: ",
+                                         "  filename: ",
+                                         "  - ",
+                                         "models:\n  x: ",
+                                         "# ",
+                                         "resolver:\n  layout: single-file\n  filename: ",
+                                         "schema:\n- "};
+    static const char *const values[] = {"api/",
+                                         "*.graphql",
+                                         "../",
+                                         "..",
+                                         "./",
+                                         ".",
+                                         "/",
+                                         "//",
+                                         "\"",
+                                         "'",
+                                         " ",
+                                         "\t",
+                                         "#",
+                                         ", ",
+                                         "]",
+                                         "[",
+                                         "a",
+                                         "b/",
+                                         "follow-schema",
+                                         "resolver.go",
+                                         "\xc3\xa9"};
+    static const char *const paths[] = {"gqlgen.yml", "a/gqlgen.yml", "a/b/.gqlgen.yaml"};
+    enum {
+        ROUNDS = 6000,
+        STARTS = sizeof(starts) / sizeof(starts[0]),
+        VALUES = sizeof(values) / sizeof(values[0]),
+        PATHS = sizeof(paths) / sizeof(paths[0]),
+        MANY = 70,
+        LARGE = 300 * 1024,
+    };
+    static char out[2][CBM_SZ_16K];
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s/mori-gqlgen-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    unsigned seed = 5;
+    int globs = 0, resolvers = 0, at_root = 0, without = 0, different = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+        char text[CBM_SZ_1K];
+        size_t used = 0;
+        text[0] = '\0';
+        seed = seed * 1103515245u + 12345u;
+        for (int line = (int)(seed >> 16) % 5; line >= 0; line--) {
+            char value[CBM_SZ_128];
+            random_text(&seed, values, VALUES, 5, value, sizeof(value));
+            seed = seed * 1103515245u + 12345u;
+            used += (size_t)snprintf(text + used, sizeof(text) - used, "%s%s\n",
+                                     starts[(seed >> 16) % STARTS], value);
+        }
+        const char *path = paths[round % PATHS];
+        ASSERT_EQ(th_write_file(TH_PATH(repo, path), text), 0);
+        bool c = cbm_gqlgen_config_in_c(repo, path, out[0], sizeof(out[0]));
+        bool rust = gqlgen_config_text(repo, path, out[1], sizeof(out[1]));
+        if ((c != rust || strcmp(out[0], out[1]) != 0) && different++ < 10) {
+            printf("  %s\n%s  C %d\n%s  Rust %d\n%s", path, text, c, out[0], rust, out[1]);
+        }
+        const char *folder = strstr(out[0], "resolver ");
+        globs += out[0][0] && folder != out[0];
+        resolvers += folder != NULL;
+        without += folder == NULL;
+        at_root += folder && folder[strlen("resolver ")] == '\n';
+    }
+    ASSERT_EQ(different, 0);
+    printf("  schema %d, resolver %d, at the root %d, none %d\n", globs, resolvers, at_root,
+           without);
+    ASSERT_GT(globs, ROUNDS / 10);
+    ASSERT_GT(resolvers, ROUNDS / 10);
+    ASSERT_GT(at_root, 20);
+    ASSERT_GT(without, ROUNDS / 10);
+
+    /* More globs than are kept, a key after the part that is read, a folder,
+     * an empty file, one that is not there and a path that is too long. */
+    static char large[LARGE];
+    size_t used = (size_t)snprintf(large, sizeof(large), "schema:\n");
+    for (int i = 0; i < MANY; i++) {
+        used += (size_t)snprintf(large + used, sizeof(large) - used, "  - %d.graphql\n", i);
+    }
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "many.yml"), large), 0);
+    memset(large + used, '#', sizeof(large) - used);
+    const char end[] = "\nresolver:\n  layout: single-file\n";
+    memcpy(large + sizeof(large) - sizeof(end), end, sizeof(end));
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "large.yml"), large), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "empty.yml"), ""), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "folder.yml/x"), "x"), 0);
+    static char too_long[5000];
+    memset(too_long, 'a', sizeof(too_long) - 1);
+    const char *const special[] = {"many.yml",   "large.yml", "empty.yml",
+                                   "folder.yml", "gone.yml",  too_long};
+    int read = 0;
+    for (size_t i = 0; i < sizeof(special) / sizeof(special[0]); i++) {
+        bool c = cbm_gqlgen_config_in_c(repo, special[i], out[0], sizeof(out[0]));
+        ASSERT_EQ(c, gqlgen_config_text(repo, special[i], out[1], sizeof(out[1])));
+        ASSERT_STR_EQ(out[0], out[1]);
+        read += c;
+        if (i < 2) {
+            ASSERT_NOT_NULL(strstr(out[1], "63.graphql\n"));
+            ASSERT_TRUE(strstr(out[1], "64.graphql\n") == NULL);
+            ASSERT_TRUE(strstr(out[1], "resolver ") == NULL);
+        }
+    }
+    printf("  %d of 6 special files read\n", read);
+    th_rmtree(repo);
+    PASS();
+}
+
 /* Every question about every path, with the C code that project_disk.rs
  * replaces beside it. */
 TEST(pipeline_refusal_questions_match_c) {
@@ -50975,6 +51111,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_definition_order_matches_c);
     RUN_TEST(pipeline_file_kinds_match_c);
     RUN_TEST(pipeline_refusal_questions_match_c);
+    RUN_TEST(pipeline_gqlgen_config_matches_c);
     RUN_TEST(pipeline_changed_definitions_match_c);
     RUN_TEST(pipeline_new_files_repair);
     RUN_TEST(pipeline_commit_keeps_override_links);

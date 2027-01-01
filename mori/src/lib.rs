@@ -406,6 +406,9 @@ mod ui_xrepo;
 #[cfg(any(feature = "graphql-callbacks", test))]
 #[path = "pipeline/gqlgen.rs"]
 mod gqlgen;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/gqlgen_config.rs"]
+mod gqlgen_config;
 #[cfg(any(all(feature = "graphql-callbacks", not(test)), test))]
 #[path = "../internal/cbm/graphql_document.rs"]
 mod graphql_document;

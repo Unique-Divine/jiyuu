@@ -107,13 +107,9 @@ impl<'a> ProjectDisk<'a> {
     }
 
     fn is_manifest(&self, path: &[u8]) -> bool {
-        let Some(file) = self.open(path) else {
-            return false;
-        };
-        let mut head = Vec::new();
-        // A failed read leaves what came before it, as in C.
-        let _ = file.take(MANIFEST_HEAD).read_to_end(&mut head);
-        file_kinds::is_manifest(split(path).1, before_nul(&head))
+        self.start_of(path, MANIFEST_HEAD).is_some_and(|head| {
+            file_kinds::is_manifest(split(path).1, before_nul(&head))
+        })
     }
 
     fn is_task_list(&self, path: &[u8]) -> bool {
@@ -130,6 +126,14 @@ impl<'a> ProjectDisk<'a> {
 
     fn source(&self, path: &[u8]) -> Option<Vec<u8>> {
         Some(source_text(&self.read(path, SCAN_MAX)?).into_owned())
+    }
+
+    /// The first `most` bytes of a file.
+    pub(crate) fn start_of(&self, path: &[u8], most: u64) -> Option<Vec<u8>> {
+        let mut start = Vec::new();
+        // A failed read leaves what came before it, as in C.
+        let _ = self.open(path)?.take(most).read_to_end(&mut start);
+        Some(start)
     }
 
     fn open(&self, path: &[u8]) -> Option<File> {
