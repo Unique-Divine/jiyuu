@@ -188,6 +188,7 @@ async def serve_mcp(
             uvicorn.Config(
                 endpoint,
                 access_log=False,
+                log_config=None,  # Use the log format of runtime.py.
                 log_level="warning",
                 proxy_headers=False,
                 server_header=False,

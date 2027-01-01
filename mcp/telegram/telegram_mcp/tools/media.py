@@ -47,7 +47,7 @@ async def send_file(
             tool_name="send_file",
         )
         if path_error:
-            return path_error
+            return failed(path_error, "validation_error")
         entity = await resolve_entity(chat_id, cl)
         await cl.send_file(entity, str(safe_path), caption=caption or "")
         return f"File sent to chat {chat_id} from {safe_path}."
@@ -65,7 +65,7 @@ async def _send_album(
     account: Account = None,
 ) -> str:
     if not 2 <= len(file_paths) <= 10:
-        return "Albums must contain between 2 and 10 files."
+        return failed("Albums must contain between 2 and 10 files.", "validation_error")
 
     cl = get_client(account)
     safe_paths = []
@@ -76,7 +76,7 @@ async def _send_album(
             tool_name="send_file",
         )
         if path_error:
-            return path_error
+            return failed(path_error, "validation_error")
         safe_paths.append(str(safe_path))
 
     entity = await resolve_entity(chat_id, cl)
@@ -105,7 +105,7 @@ async def send_album(
     """
     try:
         if not isinstance(file_paths, list):
-            return "file_paths must be a list of file paths."
+            return failed("file_paths must be a list of file paths.", "validation_error")
         return await _send_album(
             chat_id=chat_id,
             file_paths=file_paths,
@@ -143,7 +143,7 @@ async def download_media(
         entity = await resolve_entity(chat_id, cl)
         msg = await single_message(cl.get_messages(entity, ids=message_id))
         if not msg or not msg.media:
-            return "No media found in the specified message."
+            return failed("No media found in the specified message.", "not_found")
 
         default_name = f"telegram_{chat_id}_{message_id}_{int(time.time())}"
         out_path, path_error = await _resolve_writable_file_path(
@@ -153,7 +153,7 @@ async def download_media(
             tool_name="download_media",
         )
         if path_error:
-            return path_error
+            return failed(path_error, "validation_error")
 
         # Strip user-supplied extension so Telethon auto-detects the real media type.
         # If a path with extension is passed (e.g. ticket.jpg), Telethon writes to that
@@ -164,16 +164,19 @@ async def download_media(
         out_path_for_dl = out_path.with_suffix("")
         downloaded = await msg.download_media(file=str(out_path_for_dl))
         if not downloaded:
-            return f"Download failed for message {message_id}."
+            return failed(f"Download failed for message {message_id}.", "tool_error")
 
         if not isinstance(downloaded, str):
             raise ValidationError("Telegram returned media bytes instead of a file path.")
         final_path = Path(downloaded).resolve(strict=True)
         roots, roots_error = await _ensure_allowed_roots(ctx, "download_media")
-        if roots_error:
-            return roots_error
-        if not _path_is_within_any_root(final_path, roots):
-            return "Download failed: resulting path is outside allowed roots."
+        if roots_error or not _path_is_within_any_root(final_path, roots):
+            # Not marked as a failure, because the file is there.
+            call_history.record_failure("error", "operation_unavailable")
+            return (
+                "The media was downloaded, but the allowed roots changed meanwhile and no longer "
+                "include it, so its path is not shown. Don't download it again."
+            )
 
         return f"Media downloaded to {final_path}."
     except Exception as e:
@@ -211,7 +214,7 @@ async def send_voice(
             tool_name="send_voice",
         )
         if path_error:
-            return path_error
+            return failed(path_error, "validation_error")
 
         mime, _ = mimetypes.guess_type(str(safe_path))
         if not (
@@ -222,7 +225,7 @@ async def send_voice(
                 or str(safe_path).lower().endswith(".opus")
             )
         ):
-            return "Voice file must be .ogg or .opus format."
+            return failed("Voice file must be .ogg or .opus format.", "validation_error")
 
         entity = await resolve_entity(chat_id, cl)
         await cl.send_file(entity, str(safe_path), voice_note=True)
@@ -252,7 +255,7 @@ async def upload_file(
             tool_name="upload_file",
         )
         if path_error:
-            return path_error
+            return failed(path_error, "validation_error")
 
         if safe_path is None:
             raise ValidationError("No validated upload path was returned.")
@@ -338,7 +341,7 @@ async def send_sticker(
             tool_name="send_sticker",
         )
         if path_error:
-            return path_error
+            return failed(path_error, "validation_error")
 
         entity = await resolve_entity(chat_id, cl)
         await cl.send_file(entity, str(safe_path), force_document=False)
@@ -390,10 +393,13 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
     try:
         cl = get_client(account)
         if not isinstance(gif_id, int):
-            return "gif_id must be a Telegram document ID (integer), not a file path. Use get_gif_search to find IDs."
+            return failed(
+                "gif_id must be a Telegram document ID (integer), not a file path. Use get_gif_search to find IDs.",
+                "validation_error",
+            )
         document = _gif_documents.get(cl, gif_id)
         if document is None:
-            return _GIF_SEARCH_AGAIN
+            return failed(_GIF_SEARCH_AGAIN, "not_found")
         entity = await resolve_entity(chat_id, cl)
         await cl.send_file(entity, document)
         return f"GIF sent to chat {chat_id}."
@@ -403,7 +409,7 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
         errors.FileReferenceEmptyError,
     ):
         _gif_documents.forget(cl, gif_id)
-        return _GIF_SEARCH_AGAIN
+        return failed(_GIF_SEARCH_AGAIN, "not_found")
     except Exception as e:
         return log_and_format_error("send_gif", e, chat_id=chat_id, gif_id=gif_id)
 

@@ -17,10 +17,12 @@ import sys
 import threading
 import time
 from typing import Any
+from uuid import uuid4
 
 import httpx
 from httpx_sse import EventSource
 
+from .call_history import AGENT_HEADER
 from .client_identity import ACCOUNT_HEADER
 from .daemon import START_TIMEOUT, Status, check_socket, connect_or_start, http_client
 from .install_guard import UnsafeInstallationError, assert_safe_distribution
@@ -86,6 +88,9 @@ class Relay:
         self.notice: str | None = None
         self.account = ""
         """The account that this client's configuration names first."""
+        # Claude Code gives its MCP servers and its shell the same chat ID, so
+        # `telegram-mcp logs --self` can find this chat's calls.
+        self.agent_id = os.environ.get("CLAUDE_CODE_SESSION_ID") or str(uuid4())
         self.connecting: asyncio.Task[Session] | None = None
         self.sessions: set[Session] = set()
         self.current: Session | None = None
@@ -336,6 +341,7 @@ class Relay:
             "accept": "application/json, text/event-stream",
             "content-type": "application/json",
             ACCOUNT_HEADER: self.account,
+            AGENT_HEADER: self.agent_id,
         }
         try:
             async with session.http.stream(

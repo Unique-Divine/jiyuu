@@ -253,7 +253,9 @@ async def subscribe_public_channel(channel: Union[int, str], account: Account = 
         )
         return f"Already subscribed to {title}."
     except errors.ChannelPrivateError:
-        return "Cannot subscribe: this channel is private or requires an invite link."
+        return failed(
+            "Cannot subscribe: this channel is private or requires an invite link.", "chat_private"
+        )
     except Exception as e:
         return log_and_format_error("subscribe_public_channel", e, channel=channel)
 
@@ -285,10 +287,13 @@ async def list_topics(
         entity = await resolve_entity(chat_id, cl)
 
         if not isinstance(entity, Channel) or not getattr(entity, "megagroup", False):
-            return "The specified chat is not a supergroup."
+            return failed("The specified chat is not a supergroup.", "operation_unavailable")
 
         if not getattr(entity, "forum", False):
-            return "The specified supergroup does not have forum topics enabled."
+            return failed(
+                "The specified supergroup does not have forum topics enabled.",
+                "operation_unavailable",
+            )
 
         result = await cl(
             GetForumTopicsRequest(
@@ -370,7 +375,7 @@ async def enable_forum_topics(
         entity = await resolve_entity(chat_id, cl)
 
         if not isinstance(entity, Channel) or not getattr(entity, "megagroup", False):
-            return "The specified chat is not a supergroup."
+            return failed("The specified chat is not a supergroup.", "operation_unavailable")
 
         if getattr(entity, "forum", False):
             title = sanitize_name(getattr(entity, "title", str(chat_id)))
@@ -422,12 +427,13 @@ async def create_forum_topic(
         entity = await resolve_entity(chat_id, cl)
 
         if not isinstance(entity, Channel) or not getattr(entity, "megagroup", False):
-            return "The specified chat is not a supergroup."
+            return failed("The specified chat is not a supergroup.", "operation_unavailable")
 
         if not getattr(entity, "forum", False):
-            return (
+            return failed(
                 "The specified supergroup does not have forum topics enabled. "
-                "Use enable_forum_topics first."
+                "Use enable_forum_topics first.",
+                "operation_unavailable",
             )
 
         clean_title = sanitize_user_content(title, max_length=128)
@@ -681,7 +687,7 @@ async def list_chats(
                     raise
                 except Exception as about_err:
                     logger.warning(
-                        f"list_chats: failed to fetch about for {entity.id}: {about_err}"
+                        f"list_chats: failed to fetch a description ({type(about_err).__name__})"
                     )
                     about_text = "<error fetching description>"
 
@@ -696,8 +702,9 @@ async def list_chats(
 
         return format_tool_result(records)
     except _ExpiredCursor:
-        return json_result(
-            {"error": {"type": "cursor_expired", "message": "Restart with cursor=start"}}
+        return failed(
+            call_history.error_json("cursor_expired", "Restart with cursor=start"),
+            "cursor_expired",
         )
     except Exception as e:
         return log_and_format_error(
@@ -787,7 +794,7 @@ async def get_chat(chat_id: Union[int, str], account: Account = None) -> str:
         except TelegramConnectionError:
             raise
         except Exception as diag_ex:
-            logger.warning(f"Could not get dialog info for {chat_id}: {diag_ex}")
+            logger.warning(f"Could not get dialog info ({type(diag_ex).__name__})")
 
         return format_tool_result([], metadata=record)
     except Exception as e:
@@ -1020,9 +1027,6 @@ async def get_common_chats(
 
         return "\n".join(lines)
     except Exception as e:
-        logger.exception(
-            f"get_common_chats failed (user_id={user_id}, limit={limit}, max_id={max_id})"
-        )
         return log_and_format_error(
             "get_common_chats", e, user_id=user_id, limit=limit, max_id=max_id
         )
@@ -1064,22 +1068,25 @@ async def get_message_read_by(
                 )
             )
         except MsgTooOldError:
-            return (
-                f"Read receipts unavailable for message {message_id} in chat "
-                f"{chat_id}: message is too old or read receipts are disabled."
+            return failed(
+                f"Read receipts unavailable for message {message_id} in this "
+                f"chat: message is too old or read receipts are disabled.",
+                "operation_unavailable",
             )
         except ChatAdminRequiredError:
-            return (
-                f"Cannot read receipts for message {message_id} in chat {chat_id}: "
-                f"admin rights are required."
+            return failed(
+                f"Cannot read receipts for message {message_id} in this chat: "
+                f"admin rights are required.",
+                "telegram_admin_required",
             )
         except UserNotParticipantError:
-            return (
-                f"Cannot read receipts for message {message_id} in chat {chat_id}: "
-                f"you are not a participant of this chat."
+            return failed(
+                f"Cannot read receipts for message {message_id} in this chat: "
+                f"you are not a participant of this chat.",
+                "chat_private",
             )
         except PeerIdInvalidError:
-            return f"Invalid chat: {chat_id}."
+            return failed("Invalid chat.", "chat_not_found")
 
         # result is a list of ReadParticipantDate objects in newer Telethon,
         # or a list of user IDs (ints) in older layers. Handle both.
@@ -1110,9 +1117,6 @@ async def get_message_read_by(
             default=json_serializer,
         )
     except Exception as e:
-        logger.exception(
-            f"get_message_read_by failed (chat_id={chat_id}, message_id={message_id})"
-        )
         return log_and_format_error(
             "get_message_read_by", e, chat_id=chat_id, message_id=message_id
         )
@@ -1143,10 +1147,11 @@ async def get_message_link(
         await ensure_connected(cl)
         entity = await resolve_entity(chat_id, cl)
         if not isinstance(entity, Channel):
-            return (
+            return failed(
                 f"Cannot export message link for this entity type "
                 f"({type(entity).__name__}). Message links are only available "
-                f"for channels and supergroups."
+                f"for channels and supergroups.",
+                "operation_unavailable",
             )
 
         result = await cl(
@@ -1158,17 +1163,16 @@ async def get_message_link(
         link = getattr(result, "link", None)
         html = getattr(result, "html", None)
         if not link:
-            return f"Could not export link for message {message_id} in chat {chat_id}."
+            return failed(
+                f"Could not export link for message {message_id} in this chat.",
+                "operation_unavailable",
+            )
 
         output = f"Link: {link}"
         if html:
             output += f"\nHTML: {html}"
         return output
     except Exception as e:
-        logger.exception(
-            f"get_message_link failed (chat_id={chat_id}, message_id={message_id}, "
-            f"thread={thread})"
-        )
         return log_and_format_error(
             "get_message_link",
             e,

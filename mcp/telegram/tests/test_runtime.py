@@ -499,15 +499,16 @@ def test_log_and_format_error_returns_custom_and_generated_messages(caplog):
     custom = runtime.log_and_format_error(
         "validate_user",
         runtime.ValidationError("bad"),
-        prefix="VALIDATION-001",
         user_message="bad input",
         user_id="abc",
     )
-    assert custom == "bad input"
+    assert json.loads(custom)["error"] == {"type": "validation_error", "message": "bad input"}
 
     generated = runtime.log_and_format_error("get_chat", RuntimeError("boom"))
-    assert "code: CHAT-ERR-" in generated
-    assert "Check mcp_errors.log" in generated
+    answer = json.loads(generated)["error"]
+    assert (answer["type"], answer["detail"]) == ("tool_error", "RuntimeError")
+    assert "boom" not in generated + caplog.text
+    assert "abc" not in caplog.text
 
 
 def test_path_helper_edges(tmp_path, monkeypatch):
@@ -555,7 +556,7 @@ async def test_more_file_resolution_edges(tmp_path, monkeypatch):
         raw_path="missing.txt", ctx=None, tool_name="send_file"
     )
     assert resolved is None
-    assert error == "File not found: missing.txt"
+    assert error == "File not found."
 
     resolved, error = await runtime._resolve_readable_file_path(
         raw_path="nested", ctx=None, tool_name="send_file"

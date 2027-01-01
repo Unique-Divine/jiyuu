@@ -130,11 +130,12 @@ From a checkout of [Jiyuu](https://github.com/Unique-Divine/jiyuu):
 cd mcp/telegram
 docker compose run --rm telegram telegram-mcp login
 docker compose up -d
-claude mcp add telegram -- docker exec -i telegram-mcp telegram-mcp
+claude mcp add telegram -- docker exec -i -e CLAUDE_CODE_SESSION_ID telegram-mcp telegram-mcp
 ```
 
 Other MCP clients use command `docker` with arguments
-`exec -i telegram-mcp telegram-mcp`. Do not attach a client with
+`exec -i telegram-mcp telegram-mcp`. Setting `-e CLAUDE_CODE_SESSION_ID` lets
+`telegram-mcp logs --self` find the chat's calls. Codex doesn't need it. Do not attach a client with
 `docker compose run`. That starts another container, which has no daemon.
 
 If you start the container before you log in, it waits. Its log and any client
@@ -148,7 +149,7 @@ restarts the container.
 | --- | --- |
 | Check the daemon | `docker exec telegram-mcp telegram-mcp status` |
 | Read its log | `docker compose logs telegram` |
-| Read the call history | `docker exec telegram-mcp sh -c 'cat .boku/telegram-mcp/logs/mcp-*.jsonl'` |
+| [See recent calls](#see-what-happened-to-a-call) | `docker exec -e CLAUDE_CODE_SESSION_ID -e CODEX_THREAD_ID telegram-mcp telegram-mcp logs --self` |
 | Log in again, or add an account | `docker exec -it telegram-mcp telegram-mcp login` |
 | Restart | `docker compose restart` |
 | Stop | `docker compose stop` |
@@ -375,30 +376,63 @@ Tool `mcp_info` shows each account's connection state and last error. The
 [design document](../../docs/06-telegram-connection-owner.md) explains how this
 works.
 
-## Inspect Tool Call History
+## See What Happened to a Call
 
-On Linux and macOS, the server appends metadata for each `tools/call` to
-`$BOKU_HOME/telegram-mcp/logs`. If `BOKU_HOME` is unset, the base directory
-is `~/.boku`. Files are partitioned by UTC day as `mcp-YYYY-MM-DD.jsonl`
-and may have a numbered segment suffix. The server keeps up to 30 UTC days
-and 100 MiB of history per log directory.
+A failed call explains itself:
 
-`call.start`, `call.dispatch`, and `call.end` share a `requestId`. Dispatch
-means the server invoked the tool after argument validation. Each
-record has a schema version, UTC timestamp, process run ID, and sequence
-number. The end record includes duration, the MCP protocol outcome, and
-a typed failure code when available.
-A resolved Telegram account appears as `accountId`, or as `accountIds`
-when a tool uses more than one account. Tool payloads and exception text
-stay out of the history.
+```json
+{"error": {"type": "chat_not_found", "message": "Telegram doesn't recognize this chat or user ID. Find the right one with list_chats or resolve_username.", "requestId": "4f2a91c0-..."}}
+```
 
-To inspect a call and any linked requests by ID, run:
+Its result is marked `isError: true`. Work that finished only in part, such as
+inviting some of the people, is not, so an agent doesn't repeat all of it. Nor is
+a change that Telegram may have made although its answer got lost.
+
+To look back, run command `telegram-mcp logs`, or
+`uvx uniquedivine-telegram-mcp@latest logs`. It prints one JSON object per line,
+oldest first, and works while the daemon is stopped.
+
+| Question | Command |
+| --- | --- |
+| What just happened in this agent chat? | `telegram-mcp logs --self -n 5` |
+| Is it only this chat, or every one? | `telegram-mcp logs --since 15m` |
+| What did another chat do? | `telegram-mcp logs --agent ID` |
+| What happened to one call? | `telegram-mcp logs --id 4f2a91c0` |
+
+To see whether a tool keeps failing:
 
 ```sh
-find "${BOKU_HOME:-$HOME/.boku}/telegram-mcp/logs" -maxdepth 1 -type f \
-  -name '*.jsonl' -exec jq -Rc --arg id REQUEST_ID \
-  'fromjson? | select(.requestId == $id or .parentId == $id or .event == "log.gap")' {} +
+telegram-mcp logs --tool get_chat --since 7d |
+  jq -c 'select(.event == "call" and .outcome != "completed")'
 ```
+
+- `--self` works in Claude Code and Codex, which give each chat an ID that its
+  shell can read. `--agent` takes that ID: a Claude Code session ID or a Codex
+  thread ID.
+- After `/clear`, Claude Code's shell has a new ID but its Telegram client keeps
+  the old one, so `--self` finds nothing. Tool `mcp_info` returns the client's ID
+  as `callHistory.agentId`, for use with `--agent`.
+- Other MCP clients get a random ID each time they start. `mcp_info` shows it.
+- A call that failed also has `code`, the library's `errorClass`, the places in
+  the code (`where`), and its requests to Telegram (`telegram`).
+- Lines with `"event": "connection"` show when an account lost or regained its
+  connection to Telegram. They are always included, except with `--id`.
+- Outcome `unfinished` means that the call is still running or was cut off.
+
+The daemon's own log is separate. It has warnings and start problems. Command
+`telegram-mcp status` shows where to find both.
+
+### What the History Holds
+
+The files are in `$BOKU_HOME/telegram-mcp/logs`, or `~/.boku/telegram-mcp/logs`
+if `BOKU_HOME` is unset. They are named by UTC day, such as
+`mcp-2027-01-31.jsonl`. The daemon keeps up to 30 days and 100 MiB. Messages,
+search text, tool inputs and error text are never recorded, here or in the
+daemon's log.
+
+Versions before 3.3.0 also wrote `mcp_errors.log` in that directory, which did
+hold tool inputs. The daemon deletes it 30 days after its last entry. You can
+delete it sooner. Old lines in the daemon's own log can hold inputs too.
 
 History is diagnostic. Queue pressure and disk failures can lose records.
 The next successful write reports known gaps. A process crash can leave a
@@ -480,7 +514,7 @@ Profile and account lookups wait for the connection and stop after 30 seconds.
 A missing or revoked login fails with the `login` command that fixes it. If
 Telegram asks for a wait during login, `error.message` says how long.
 
-Inspect the daemon's `mcp_errors.log` when a Telegram call fails.
+To find out why a call failed, see [See What Happened to a Call](#see-what-happened-to-a-call).
 Send failures can be ambiguous: inspect the chat before retrying a write.
 
 Issues and changes are maintained in

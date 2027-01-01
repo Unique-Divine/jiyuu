@@ -103,12 +103,13 @@ async def test_call_handler_records_only_safe_fields(tmp_path, monkeypatch):
     assert ends[0]["accountIds"] == ["101", "102"]
     assert ends[0]["outcome"] == "completed"
     assert ends[1]["outcome"] == "flood"
-    assert ends[1]["protocolOutcome"] == "ok"
+    assert ends[1]["protocolOutcome"] == "error"
     assert ends[1]["waitSeconds"] == 42
     assert ends[2]["protocolOutcome"] == "error"
+    assert ends[2]["errorClass"] == "ValueError"
     assert ends[3]["method"] == "unknown"
     assert ends[3]["code"] == "unknown_method"
-    assert ends[4]["outcome"] == "error"
+    assert (ends[4]["outcome"], ends[4]["code"]) == ("denied", "validation_error")
     assert ends[5]["outcome"] == "cancelled"
 
 

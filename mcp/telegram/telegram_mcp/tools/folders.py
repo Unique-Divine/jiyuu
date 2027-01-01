@@ -66,8 +66,7 @@ async def list_folders(account: Account = None) -> str:
             {"folders": folders, "count": len(folders)}, indent=2, default=json_serializer
         )
     except Exception as e:
-        logger.exception("list_folders failed")
-        return log_and_format_error("list_folders", e, ErrorCategory.FOLDER)
+        return log_and_format_error("list_folders", e)
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Get Folder", openWorldHint=True, readOnlyHint=True))
@@ -89,8 +88,9 @@ async def get_folder(folder_id: int, account: Account = None) -> str:
                 break
 
         if not target_folder:
-            return (
-                f"Folder with ID {folder_id} not found. Use list_folders to see available folders."
+            return failed(
+                f"Folder with ID {folder_id} not found. Use list_folders to see available folders.",
+                "not_found",
             )
 
         # Resolve included peers to readable names
@@ -179,8 +179,7 @@ async def get_folder(folder_id: int, account: Account = None) -> str:
 
         return json.dumps(folder_data, indent=2, default=json_serializer)
     except Exception as e:
-        logger.exception(f"get_folder failed (folder_id={folder_id})")
-        return log_and_format_error("get_folder", e, ErrorCategory.FOLDER, folder_id=folder_id)
+        return log_and_format_error("get_folder", e, folder_id=folder_id)
 
 
 @mcp.tool(
@@ -232,7 +231,10 @@ async def create_folder(
 
         # Telegram limit: max 10 custom folders
         if folder_count >= 10:
-            return "Cannot create folder: Telegram limit is 10 folders. Delete one first."
+            return failed(
+                "Cannot create folder: Telegram limit is 10 folders. Delete one first.",
+                "operation_unavailable",
+            )
 
         # Find next available ID (IDs 0 and 1 are reserved for system)
         new_id = 2
@@ -242,14 +244,16 @@ async def create_folder(
         # Resolve chat_ids to input peers
         include_peers = []
         if chat_ids:
-            for chat_id in chat_ids:
+            for position, chat_id in enumerate(chat_ids, 1):
                 try:
                     peer = await resolve_input_entity(chat_id, cl)
                     include_peers.append(peer)
-                except TelegramConnectionError:
-                    raise
-                except Exception as e:
-                    return f"Failed to resolve chat '{chat_id}': {str(e)}"
+                except EntityNotFound as e:
+                    return failed(
+                        f"Failed to resolve chat {position} of chat_ids. {NOT_FOUND}",
+                        "chat_not_found",
+                        error=e,
+                    )
 
         # Create the folder (title must be TextWithEntities)
         title_obj = TextWithEntities(text=title, entities=[])
@@ -283,8 +287,7 @@ async def create_folder(
             indent=2,
         )
     except Exception as e:
-        logger.exception(f"create_folder failed (title={title})")
-        return log_and_format_error("create_folder", e, ErrorCategory.FOLDER, title=title)
+        return log_and_format_error("create_folder", e, title=title)
 
 
 @mcp.tool(
@@ -319,17 +322,16 @@ async def add_chat_to_folder(
                 break
 
         if not target_folder:
-            return (
-                f"Folder with ID {folder_id} not found. Use list_folders to see available folders."
+            return failed(
+                f"Folder with ID {folder_id} not found. Use list_folders to see available folders.",
+                "not_found",
             )
 
         # Resolve chat to input peer
         try:
             peer = await resolve_input_entity(chat_id, cl)
-        except TelegramConnectionError:
-            raise
-        except Exception as e:
-            return f"Failed to resolve chat '{chat_id}': {str(e)}"
+        except EntityNotFound as e:
+            return failed(f"Failed to resolve the chat. {NOT_FOUND}", "chat_not_found", error=e)
 
         # Check if already included (idempotent)
         include_peers = list(getattr(target_folder, "include_peers", []))
@@ -386,10 +388,7 @@ async def add_chat_to_folder(
             f"Chat {chat_id} added to folder {folder_id}" + (" (pinned)" if pinned else "") + "."
         )
     except Exception as e:
-        logger.exception(f"add_chat_to_folder failed (folder_id={folder_id}, chat_id={chat_id})")
-        return log_and_format_error(
-            "add_chat_to_folder", e, ErrorCategory.FOLDER, folder_id=folder_id, chat_id=chat_id
-        )
+        return log_and_format_error("add_chat_to_folder", e, folder_id=folder_id, chat_id=chat_id)
 
 
 @mcp.tool(
@@ -423,18 +422,17 @@ async def remove_chat_from_folder(
                 break
 
         if not target_folder:
-            return (
-                f"Folder with ID {folder_id} not found. Use list_folders to see available folders."
+            return failed(
+                f"Folder with ID {folder_id} not found. Use list_folders to see available folders.",
+                "not_found",
             )
 
         # Resolve chat to get peer ID
         try:
             peer = await resolve_input_entity(chat_id, cl)
             peer_id = utils.get_peer_id(peer)
-        except TelegramConnectionError:
-            raise
-        except Exception as e:
-            return f"Failed to resolve chat '{chat_id}': {str(e)}"
+        except EntityNotFound as e:
+            return failed(f"Failed to resolve the chat. {NOT_FOUND}", "chat_not_found", error=e)
 
         # Filter out the peer from both include and pinned lists
         include_peers = [
@@ -493,13 +491,9 @@ async def remove_chat_from_folder(
 
         return f"Chat {chat_id} removed from folder {folder_id}."
     except Exception as e:
-        logger.exception(
-            f"remove_chat_from_folder failed (folder_id={folder_id}, chat_id={chat_id})"
-        )
         return log_and_format_error(
             "remove_chat_from_folder",
             e,
-            ErrorCategory.FOLDER,
             folder_id=folder_id,
             chat_id=chat_id,
         )
@@ -522,7 +516,10 @@ async def delete_folder(folder_id: int, account: Account = None) -> str:
         await ensure_connected(cl)
         # System folders (id < 2) cannot be deleted
         if folder_id < 2:
-            return f"Cannot delete system folder (ID {folder_id}). Only custom folders can be deleted."
+            return failed(
+                f"Cannot delete system folder (ID {folder_id}). Only custom folders can be deleted.",
+                "validation_error",
+            )
 
         # Check if folder exists
         result = await cl(functions.messages.GetDialogFiltersRequest())
@@ -547,8 +544,7 @@ async def delete_folder(folder_id: int, account: Account = None) -> str:
 
         return f"Folder '{sanitize_name(folder_title)}' (ID {folder_id}) deleted. Chats are preserved."
     except Exception as e:
-        logger.exception(f"delete_folder failed (folder_id={folder_id})")
-        return log_and_format_error("delete_folder", e, ErrorCategory.FOLDER, folder_id=folder_id)
+        return log_and_format_error("delete_folder", e, folder_id=folder_id)
 
 
 @mcp.tool(
@@ -577,22 +573,24 @@ async def reorder_folders(folder_ids: List[int], account: Account = None) -> str
         # Validate all provided IDs exist
         for fid in folder_ids:
             if fid not in existing_ids:
-                return f"Folder ID {fid} not found. Use list_folders to see available folders."
+                return failed(
+                    f"Folder ID {fid} not found. Use list_folders to see available folders.",
+                    "not_found",
+                )
 
         # Validate all existing folders are included
         if set(folder_ids) != existing_ids:
             missing = existing_ids - set(folder_ids)
-            return f"All folder IDs must be included. Missing: {missing}"
+            return failed(
+                f"All folder IDs must be included. Missing: {missing}", "validation_error"
+            )
 
         # Reorder
         await cl(functions.messages.UpdateDialogFiltersOrderRequest(order=folder_ids))
 
         return f"Folders reordered: {folder_ids}"
     except Exception as e:
-        logger.exception(f"reorder_folders failed (folder_ids={folder_ids})")
-        return log_and_format_error(
-            "reorder_folders", e, ErrorCategory.FOLDER, folder_ids=folder_ids
-        )
+        return log_and_format_error("reorder_folders", e, folder_ids=folder_ids)
 
 
 __all__ = [

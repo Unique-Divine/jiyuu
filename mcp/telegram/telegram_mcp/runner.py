@@ -170,7 +170,6 @@ def _configure_broker_tools(server: FastMCP) -> None:
 def main(argv: list[str], state: State, labels: Collection[str]) -> None:
     """Run the daemon for ``labels`` until a signal or a drain stops it."""
     runtime._configure_allowed_roots_from_cli(argv)
-    runtime.log_to_file(state)
     profiles = runtime.load_accounts(state, labels)
     register_incoming_handlers()
     if os.environ.get("TELEGRAM_BROKER") == "1":

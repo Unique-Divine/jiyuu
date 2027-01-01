@@ -15,6 +15,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
+from telegram_mcp.call_history import current_agent_id, default_root
+from telegram_mcp.session_store import logs_command
 from telegram_mcp.update_check import (
     UpdateNotifier,
     UpdateStatus,
@@ -201,6 +203,11 @@ def build_mcp_info(
             "git": git,
         },
         "upstream": identity.upstream,
+        "callHistory": {
+            "directory": str(default_root()),
+            "command": logs_command("--self"),
+            "agentId": current_agent_id(),
+        },
         "update": update_info(identity, status, env),
         "runtime": {
             "python": platform.python_version(),

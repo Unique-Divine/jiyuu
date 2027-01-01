@@ -29,6 +29,7 @@ USAGE = """\
 Usage: telegram-mcp                         connect an MCP client to the daemon
        telegram-mcp login [--profile LABEL] [--qr | --phone]
        telegram-mcp status
+       telegram-mcp logs [--self]             show recent calls, and why they failed
        telegram-mcp restart
        telegram-mcp stop
        telegram-mcp serve [ALLOWED_ROOT ...]  run the daemon in the foreground
@@ -126,8 +127,8 @@ def main() -> None:
     argv = sys.argv[1:]
     command = argv[0] if argv else None
     if "-h" in argv or "--help" in argv:
-        # `login` has options of its own to describe.
-        if command != "login":
+        # These have options of their own to describe.
+        if command not in ("login", "logs"):
             print(USAGE)
             return
     if container_command():
@@ -149,6 +150,10 @@ def main() -> None:
 
             run = {"status": daemon.show, "stop": daemon.stop, "restart": daemon.restart}[argv[0]]
             raise SystemExit(asyncio.run(run(State.discover())))
+        elif command == "logs":
+            from .logs import show
+
+            raise SystemExit(show(argv[1:]))
         elif argv[:2] == ["service", "install"]:
             from .daemon import install_service
 

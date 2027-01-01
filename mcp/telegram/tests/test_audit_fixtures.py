@@ -5,6 +5,7 @@ synthetic objects and compare only the text those handlers produce. They do
 not establish the source revision or transport behavior of the live process.
 """
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,6 +47,7 @@ class RpcCase(BaseModel):
     wire_code: int
     wire_message: str
     class_name: str
+    answer_type: str | None = None
     kind: Literal["flood_wait", "premium_flood_wait", "slow_mode"] | None = None
     seconds: int | None = None
     retry_at: str | None = None
@@ -57,7 +59,6 @@ class RpcCase(BaseModel):
 class RpcFixture(BaseModel):
     provenance: dict[str, object]
     cases: list[RpcCase]
-    generic_message_template: str
 
 
 OBSERVED = ObservedFixture.model_validate_json(
@@ -141,15 +142,13 @@ async def test_synthetic_wire_errors_match_mapping_and_current_formatter(
     monkeypatch.setattr(runtime, "time", SimpleNamespace(time=lambda: NOW))
     rendered = runtime.log_and_format_error("get_chat", error, chat_id=900000002)
     if case.kind is None:
-        assert rendered == RPC.generic_message_template.format(
-            process_hash=f"{abs(hash('get_chat')) % 1000:03d}"
-        )
+        answer = json.loads(rendered)["error"]
+        assert answer["type"] == case.answer_type
+        assert case.wire_message not in rendered
         return
 
     assert case.seconds is not None and case.request is not None
     assert case.scope is not None and case.unrecorded_scope is not None
-    import json
-
     chat_id = 900000002 if case.kind == "slow_mode" else None
     expected = {
         "type": case.kind,

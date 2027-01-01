@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import math
 import time
@@ -35,6 +34,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import (
+    Any,
     Awaitable,
     Callable,
     Dict,
@@ -47,13 +47,19 @@ from typing import (
     Union,
 )
 
-from telethon import TelegramClient, errors, functions
+from telethon import TelegramClient, errors, functions, types
 
 from telegram_mcp import call_history
-from telegram_mcp.call_history import record_failure
-from telegram_mcp.connection import ConnectionOwner, TelegramOffline
+from telegram_mcp.connection import (
+    ConnectionOwner,
+    TelegramConnectionError,
+    TelegramOffline,
+    is_safe_to_repeat,
+)
 
 CLIENT_FLOOD_SLEEP_THRESHOLD = 10
+# Telethon raises a plain ValueError with this text after its own retries.
+RETRIES_EXHAUSTED_PREFIX = "Request was unsuccessful "
 RPC_NAMES = {
     functions.messages.GetDialogsRequest: "messages.getDialogs",
     functions.messages.AddChatUserRequest: "messages.addChatUser",
@@ -132,6 +138,19 @@ class PolicyTelegramClient(TelegramClient):
         )
 
     async def __call__(self, request, ordered=False, flood_sleep_threshold=None):
+        try:
+            result = await self._traced(request, ordered, flood_sleep_threshold)
+        except BaseException as error:
+            if not is_safe_to_repeat(request) and not _was_refused(error):
+                call_history.record_change()
+            raise
+        # Telegram answers normally when it accepts none of the contacts.
+        nothing = isinstance(result, types.contacts.ImportedContacts) and not result.imported
+        if not is_safe_to_repeat(request) and not nothing:
+            call_history.record_change()
+        return result
+
+    async def _traced(self, request, ordered, flood_sleep_threshold):
         history = call_history.current()
         parent = call_history.current_request_id()
         method = RPC_NAMES.get(type(request))
@@ -198,6 +217,18 @@ class PolicyTelegramClient(TelegramClient):
             await super().connect()
         finally:
             _flood_sleep_override.reset(token)
+
+
+def _was_refused(error: BaseException) -> bool:
+    """Whether a failed request certainly changed nothing."""
+    if isinstance(error, errors.RPCError):
+        return error.code is not None and 300 <= error.code < 500
+    if isinstance(error, TelegramConnectionError):
+        return error.sent == "no"
+    # Telethon raises these for arguments that it can't send.
+    return isinstance(error, TypeError) or (
+        isinstance(error, ValueError) and not str(error).startswith(RETRIES_EXHAUSTED_PREFIX)
+    )
 
 
 @contextlib.contextmanager
@@ -329,16 +360,21 @@ class RequestTimedOut(Exception):
 
 def format_request_error(error: Union[RequestLimited, RequestTimedOut]) -> str:
     """Return the JSON tool result for a typed request failure."""
-    if isinstance(error, RequestLimited):
-        detail = error.limit
-        if detail.source == "cooldown":
-            record_failure("retry", "cooldown", detail.wait_seconds)
-        else:
-            record_failure("flood", detail.kind, detail.wait_seconds)
-    else:
-        detail = error.timeout
-        record_failure("timeout", "timeout")
-    return json.dumps(detail.to_payload(), ensure_ascii=False)
+    payload: dict[str, Any] = dict(
+        (error.limit if isinstance(error, RequestLimited) else error.timeout).to_payload()["error"]
+    )
+    text = call_history.error_json(**payload)
+    if isinstance(error, RequestTimedOut):
+        return call_history.failed(text, "timeout", outcome="timeout", error=error)
+    limit = error.limit
+    cooldown = limit.source == "cooldown"
+    return call_history.failed(
+        text,
+        "cooldown" if cooldown else limit.kind,
+        outcome="retry" if cooldown else "flood",
+        wait_s=limit.wait_seconds,
+        error=error,
+    )
 
 
 def _wait_seconds(error: Exception) -> int:
