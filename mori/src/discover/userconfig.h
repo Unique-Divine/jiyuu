@@ -20,6 +20,9 @@
 #include "cbm.h" /* CBMLanguage */
 #include "foundation/sha256.h"
 
+/* In the folder of the project. */
+#define CBM_USERCONFIG_PROJECT_FILE ".codebase-memory.json"
+
 /* ── Types ──────────────────────────────────────────────────────── */
 
 typedef struct {

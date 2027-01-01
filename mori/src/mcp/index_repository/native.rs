@@ -580,6 +580,12 @@ impl Pipeline {
         }
     }
 
+    /// The file that Mori could not read or parse, so that the run stopped.
+    pub(super) fn stopped_by(&self) -> &CStr {
+        // SAFETY: The pipeline owns the string until it drops.
+        unsafe { optional(cbm_pipeline_stopped_by(self.0)) }.unwrap_or_default()
+    }
+
     /// Why this run could not export the artifact.
     pub(super) fn export_error(&self) -> &CStr {
         // SAFETY: The pipeline owns the string until it drops.
@@ -1221,6 +1227,7 @@ unsafe extern "C" {
     fn cbm_pipeline_had_format_migration(pipeline: *const c_void) -> bool;
     fn cbm_pipeline_route(pipeline: *const c_void, reason: *mut Text) -> Text;
     fn cbm_pipeline_export_error(pipeline: *const c_void) -> Text;
+    fn cbm_pipeline_stopped_by(pipeline: *const c_void) -> Text;
 
     fn cbm_dump_verify_min_ratio() -> f64;
     fn cbm_dump_verify_is_degraded(
