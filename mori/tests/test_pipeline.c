@@ -37703,7 +37703,7 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                                           "internal /* a */ abstract class Pet /* b */",
                                           "internal data object Pet",
                                           "class Pet"};
-    enum { HEADERS = sizeof(headers) / sizeof(headers[0]), FILES = HEADERS + 2, PADDING = 60 };
+    enum { HEADERS = sizeof(headers) / sizeof(headers[0]), FILES = HEADERS + 3, PADDING = 60 };
     char names[FILES + PADDING][32];
     char texts[HEADERS][512];
     const char *files[FILES + PADDING];
@@ -37733,6 +37733,19 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                         "    }\n"
                         "}\n"
                         "fun last() {}\n";
+    /* The source of a name is read at its place in the tree, so a wrong offset changes it. */
+    snprintf(names[HEADERS + 2], sizeof(names[HEADERS + 2]), "Text.kt");
+    contents[HEADERS + 2] = "package text\n"
+                            "// größer: internal abstract class No {\n"
+                            "val sign = \"ä € internal open class No {\"\n"
+                            "private open class Erste {\n"
+                            "    fun größe() {}\n"
+                            "}\n"
+                            "val zwei = \"ß\"\n"
+                            "private open class Zweite {\n"
+                            "    fun länge() {}\n"
+                            "}\n"
+                            "fun ende(a: Erste, z: Zweite) { a.größe(); z.länge() }\n";
     snprintf(names[HEADERS + 1], sizeof(names[HEADERS + 1]), "Infix.kt");
     contents[HEADERS + 1] = "package infix\n"
                             "infix fun Int.shouldBe(check: () -> Unit) {}\n"
@@ -37748,12 +37761,16 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
     static const struct {
         const char *name;
         int start, end;
-    } bare[] = {{"Bare.One", 2, 2},    {"Bare.Two", 3, 3},
-                {"Bare.Three", 4, 6},  {"Bare.Three.run", 5, 5},
-                {"Bare.Four", 7, 9},   {"Bare.between", 10, 10},
-                {"Bare.Five", 11, 15}, {"Bare.Five.Companion", 12, 14},
-                {"Bare.last", 16, 16}, {"Infix.shouldBe", 2, 2},
-                {"Infix.both", 3, 3},  {"Infix.After", 4, 4}};
+    } bare[] = {{"Bare.One", 2, 2},          {"Bare.Two", 3, 3},
+                {"Bare.Three", 4, 6},        {"Bare.Three.run", 5, 5},
+                {"Bare.Four", 7, 9},         {"Bare.between", 10, 10},
+                {"Bare.Five", 11, 15},       {"Bare.Five.Companion", 12, 14},
+                {"Bare.last", 16, 16},       {"Text.sign", 3, 3},
+                {"Text.Erste", 4, 6},        {"Text.Erste.größe", 5, 5},
+                {"Text.zwei", 7, 7},         {"Text.Zweite", 8, 10},
+                {"Text.Zweite.länge", 9, 9}, {"Text.ende", 11, 11},
+                {"Infix.shouldBe", 2, 2},    {"Infix.both", 3, 3},
+                {"Infix.After", 4, 4}};
     static const int counts[] = {FILES, FILES + PADDING};
     int wrong = 0;
     for (int c = 0; c < 2; c++) {
@@ -37783,6 +37800,118 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
         for (size_t i = 0; i < sizeof(bare) / sizeof(bare[0]); i++) {
             if (!node_has_lines(s, project, bare[i].name, bare[i].start, bare[i].end)) {
                 printf("  %s with %d files\n", bare[i].name, counts[c]);
+                wrong++;
+            }
+        }
+        if (count_lsp_calls(s, project, "Text.ende", "Text.Erste.größe") != 1 ||
+            count_lsp_calls(s, project, "Text.ende", "Text.Zweite.länge") != 1 ||
+            count_lsp_calls(s, project, "Infix.both", "Infix.shouldBe") != 1) {
+            printf("  calls with %d files\n", counts[c]);
+            wrong++;
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* Files without a `package` line share their classes. Each keeps the name of its file. */
+TEST(pipeline_kotlin_parents_without_a_package) {
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "Pets.kt",       "Use.kt",     "a/Twin.kt",   "b/Twin.kt",   "Den.kt",  "Hut.kt",
+        "app/Goat.java", "app/Kid.kt", "lib/Fish.kt", "app/Carp.kt", "Calls.kt"};
+    const char *contents[FILES + PADDING] = {
+        "open class Pet {\n    open fun speak() {}\n}\n"
+        "class Cat : Pet() {\n    override fun speak() {}\n}\n"
+        "class Dog : Pet() {\n    override fun speak() {}\n}\n"
+        "class Ball {\n    fun roll() {}\n}\n"
+        "open class Fish {\n    open fun swim() {}\n}\n"
+        "open class Goat {\n    fun climb() {}\n}\n",
+        "class Bark : Pet()\n"
+        "class Home(val pet: Bark)\n"
+        "fun inherited(o: Bark) { o.speak() }\n"
+        "fun property(h: Home) { h.pet.speak() }\n"
+        "fun several(o: Any) {\n    when (o) {\n        is Dog, is Cat -> o.speak()\n    }\n}\n",
+        "open class Same {\n    open fun run() {}\n}\nclass Left : Same()\n"
+        "fun left(o: Left) { o.run() }\n",
+        "open class Same {\n    open fun run() {}\n}\nclass Right : Same()\n"
+        "fun right(o: Right) { o.run() }\n",
+        "open class Den {\n"
+        "    class Ball {\n"
+        "        fun roll() {}\n"
+        "    }\n"
+        "\n"
+        "    val own: Ball = Ball()\n"
+        "}\n",
+        "class Hut : Den() {\n"
+        "    val far: Ball = Ball()\n"
+        "}\n",
+        "public class Goat {\n"
+        "    public void climb() {}\n"
+        "}\n",
+        "class Kid : Goat()\n",
+        "package lib\n"
+        "\n"
+        "open class Fish {\n"
+        "    open fun swim() {}\n"
+        "}\n",
+        "import lib.*\n"
+        "\n"
+        "class Carp : Fish()\n"
+        "class Tank(val fish: Fish)\n",
+        "fun nested(d: Den) { d.own.roll() }\n"
+        "fun java(k: Kid) { k.climb() }\n"
+        "fun nestedInParent(h: Hut) { h.far.roll() }\n"
+        "fun imported(c: Carp) { c.swim() }\n"
+        "fun importedProperty(t: Tank) { t.fish.swim() }\n"
+        "fun far(o: Bark) { o.speak() }\n"
+        "fun farHome(h: Home) { h.pet.speak() }\n"};
+    static const struct {
+        const char *caller, *callee;
+        int count;
+    } calls[] = {{".inherited", ".Pet.speak", 1},
+                 {".property", ".Pet.speak", 1},
+                 {".several", ".Pet.speak", 1},
+                 {".far", ".Pet.speak", 1},
+                 {".farHome", ".Pet.speak", 1},
+                 {".inherited", ".Cat.speak", 0},
+                 {".left", ".a.Twin.Same.run", 1},
+                 {".left", ".b.Twin.Same.run", 0},
+                 {".right", ".b.Twin.Same.run", 1},
+                 {".right", ".a.Twin.Same.run", 0},
+                 {".nested", ".Pets.Ball.roll", 0},
+                 {".nestedInParent", ".Pets.Ball.roll", 0},
+                 {".java", ".Pets.Goat.climb", 0},
+                 {".imported", ".lib.Fish.Fish.swim", 1},
+                 {".imported", ".Pets.Fish.swim", 0},
+                 {".importedProperty", ".lib.Fish.Fish.swim", 1},
+                 {".importedProperty", ".Pets.Fish.swim", 0}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].count) {
+                printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
+                       calls[i].callee);
                 wrong++;
             }
         }
@@ -48728,6 +48857,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
     RUN_TEST(pipeline_kotlin_class_before_another_declaration_issue2225);
+    RUN_TEST(pipeline_kotlin_parents_without_a_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
