@@ -6,6 +6,7 @@ use std::ptr;
 use crate::go_eval::native::{
     Type, TypeView, cbm_go_eval_copy_name, cbm_type_unknown, view_type,
 };
+use crate::go_types::result_types;
 use crate::native_tree::{BorrowedNode, RawNode};
 
 type Names = *const *const c_char;
@@ -175,10 +176,8 @@ impl Registry<'_> {
             return None;
         }
         if node.kind() == c"parameter_list" {
-            for (slot, node) in refined.iter_mut().zip(node.named_children()) {
-                let ty =
-                    self.parse(Some(node.field(c"type").unwrap_or(node)), names);
-                *slot = keep_known(ty, *slot);
+            for (slot, ty) in refined.iter_mut().zip(result_types(node)) {
+                *slot = keep_known(self.parse(Some(ty), names), *slot);
             }
         } else {
             refined[0] = keep_known(self.parse(Some(node), names), refined[0]);
