@@ -4997,6 +4997,244 @@ TEST(incremental_shell_deploy_edit_keeps_its_edges) {
     PASS();
 }
 
+/* A configuration that loses its aliases is no input of the index any more. One run
+ * repairs, and the next one has nothing to do. So does an index that already has the
+ * row that such a repair once left. */
+TEST(incremental_config_without_aliases_repairs_once) {
+    static const char aliases[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"src/*\"]}}}";
+    static const char stays[] = "{\"compilerOptions\":{\"paths\":{\"#/*\":[\"lib/*\"]}}}";
+    static const char *const configs[] = {"tsconfig.json", "jsconfig.json", "web/tsconfig.json"};
+    static const char *const without[] = {"{}", "{\"compilerOptions\":{\"strict\":true}}", "{"};
+    enum { CONFIGS = 3, WITHOUT = 3 };
+    int wrong = 0;
+    for (int i = 0; i < CONFIGS * WITHOUT; i++) {
+        const char *config = configs[i / WITHOUT];
+        char tmp[256], db[512], rows[160];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_no_aliases_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        snprintf(db, sizeof(db), "%s/aliases.db", tmp);
+        snprintf(rows, sizeof(rows), "SELECT COUNT(*) FROM file_hashes WHERE rel_path = '%s'",
+                 config);
+        write_temp_file(tmp, "src/a.ts", "export const a = 1;\n");
+        write_temp_file(tmp, "web/b.ts", "import { a } from '@/a';\nexport const b = a;\n");
+        write_temp_file(tmp, "stays/lib/c.ts", "export function c() { return 1; }\n");
+        write_temp_file(tmp, "stays/d.ts",
+                        "import { c } from '#/c';\nexport function d() { return c(); }\n");
+        write_temp_file(tmp, "stays/tsconfig.json", stays);
+        write_temp_file(tmp, config, aliases);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(k8s_inc_count(db, rows), 1);
+        write_temp_file(tmp, config, without[i % WITHOUT]);
+        /* The change, nothing, an old index with the row, nothing, aliases again, nothing. */
+        static const cbm_incremental_route_t expected[] = {
+            CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR, CBM_INCREMENTAL_ROUTE_NOOP,
+            CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR, CBM_INCREMENTAL_ROUTE_NOOP,
+            CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR, CBM_INCREMENTAL_ROUTE_NOOP};
+        enum { RUNS = sizeof(expected) / sizeof(expected[0]) };
+        for (int run = 0; run < RUNS; run++) {
+            if (run == 2) {
+                char sql[256];
+                snprintf(sql, sizeof(sql),
+                         "INSERT OR REPLACE INTO file_hashes (project, rel_path, sha256, mtime_ns, "
+                         "size) VALUES ('k8sinc', '%s', '" CBM_FILE_HASH_KEPT "', 1, 2)",
+                         config);
+                sqlite3 *raw = NULL;
+                ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+                int rc = sqlite3_exec(raw, sql, NULL, NULL, NULL);
+                sqlite3_close(raw);
+                ASSERT_EQ(rc, SQLITE_OK);
+            }
+            if (run == 4) {
+                write_temp_file(tmp, config, aliases);
+            }
+            ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+            cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+            int kept = k8s_inc_count(db, rows);
+            int other = k8s_inc_count(db, "SELECT COUNT(*) FROM file_hashes WHERE rel_path = "
+                                          "'stays/tsconfig.json' AND sha256 NOT LIKE 'ffff%'");
+            bool good = route == expected[run] && kept == (run >= 4) && other == 1;
+            printf("    %s %s run %d: route %d of %d, rows %d, other alias %d%s\n", config,
+                   without[i % WITHOUT], run, (int)route, (int)expected[run], kept, other,
+                   good ? "" : " WRONG");
+            wrong += !good;
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+#ifndef _WIN32
+/* A closed configuration can still have aliases, so the calls through them stay. Once
+ * it is gone or opens, one repair leads them where a new index has them. */
+TEST(incremental_closed_config_keeps_its_calls) {
+    static const char aliases[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"src/*\"]}}}";
+    static const char other[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"lib/*\"]}}}";
+    static const char calls[] =
+        "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = "
+        "e.target_id WHERE e.type = 'CALLS' AND s.name = 'b' AND t.file_path = '%s/a.ts'";
+    static const struct {
+        const char *what, *config, *folder; /* the folder is closed, NULL: the file */
+        const char *text;                   /* NULL deletes the file */
+    } cases[] = {
+        {"closed, deleted", "tsconfig.json", NULL, NULL},
+        {"closed, {}", "tsconfig.json", NULL, "{}"},
+        {"closed, the same aliases", "tsconfig.json", NULL, aliases},
+        {"closed, other aliases", "tsconfig.json", NULL, other},
+        {"closed folder, deleted", "web/conf/tsconfig.json", "web/conf", NULL},
+        {"closed folder, {}", "web/conf/tsconfig.json", "web/conf", "{}"},
+    };
+    enum { CASES = sizeof(cases) / sizeof(cases[0]) };
+    int wrong = 0;
+    for (int i = 0; i < CASES; i++) {
+        bool inner = cases[i].folder != NULL;
+        char tmp[256], db[512], fresh[512], path[512], closed[512], src[400], lib[400], text[160];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_closed_config_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        snprintf(db, sizeof(db), "%s/closed.db", tmp);
+        snprintf(fresh, sizeof(fresh), "%s/fresh.db", tmp);
+        snprintf(path, sizeof(path), "%s/%s", tmp, cases[i].config);
+        snprintf(closed, sizeof(closed), "%s/%s", tmp, inner ? cases[i].folder : cases[i].config);
+        snprintf(src, sizeof(src), calls, "src");
+        snprintf(lib, sizeof(lib), calls, "lib");
+        snprintf(text, sizeof(text), "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"%ssrc/*\"]}}}",
+                 inner ? "../../" : "");
+        write_temp_file(tmp, "src/a.ts", "export function a() { return 1; }\n");
+        write_temp_file(tmp, "lib/a.ts", "export function a() { return 2; }\n");
+        write_temp_file(tmp, inner ? "web/conf/b.ts" : "web/b.ts",
+                        "import { a } from '@/a';\nexport function b() { return a(); }\n");
+        write_temp_file(tmp, cases[i].config, text);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        int before = k8s_inc_count(db, src);
+        ASSERT_EQ(chmod(closed, 0), 0);
+        FILE *readable = fopen(path, "r");
+        if (readable) { /* such as root */
+            fclose(readable);
+            ASSERT_EQ(chmod(closed, inner ? 0700 : 0600), 0);
+            th_rmtree(tmp);
+            SKIP_PLATFORM("this user may read every file");
+        }
+        /* The calls stay right while it is closed, whatever a run does. */
+        int shut = k8s_inc_index(tmp, db), during = k8s_inc_count(db, src);
+        cbm_incremental_route_t first = cbm_pipeline_incremental_test_last_route();
+        shut |= k8s_inc_index(tmp, db);
+        during += k8s_inc_count(db, src);
+        cbm_incremental_route_t second = cbm_pipeline_incremental_test_last_route();
+        ASSERT_EQ(chmod(closed, inner ? 0700 : 0600), 0);
+        (void)cbm_unlink(path);
+        if (cases[i].text) {
+            write_temp_file(tmp, cases[i].config, cases[i].text);
+        }
+        int rc = k8s_inc_index(tmp, db);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        rc |= k8s_inc_index(tmp, db);
+        cbm_incremental_route_t next = cbm_pipeline_incremental_test_last_route();
+        rc |= k8s_inc_index(tmp, fresh);
+        int to_src = k8s_inc_count(db, src), to_lib = k8s_inc_count(db, lib);
+        int new_src = k8s_inc_count(fresh, src), new_lib = k8s_inc_count(fresh, lib);
+        bool good = before == 1 && shut == 0 && during == 2 && rc == 0 &&
+                    route == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR &&
+                    next == CBM_INCREMENTAL_ROUTE_NOOP && to_src == new_src && to_lib == new_lib &&
+                    to_src == (cases[i].text == aliases);
+        printf("    %s: before %d, closed %d of 2 with routes %d %d, then routes %d %d, to src %d "
+               "of %d, "
+               "to lib %d of %d%s\n",
+               cases[i].what, before, during, (int)first, (int)second, (int)route, (int)next,
+               to_src, new_src, to_lib, new_lib, good ? "" : " WRONG");
+        wrong += !good;
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+#endif
+
+#ifndef _WIN32
+enum { LINKED_TO_ONE = 1, LINKED_TO_TWO = 2 };
+
+/* Which folders the calls through the alias lead to, or -1. */
+static int linked_config_calls(const char *db) {
+    static const char calls[] =
+        "SELECT COUNT(*) FROM edges e JOIN nodes t ON t.id = e.target_id JOIN nodes s ON "
+        "s.id = e.source_id WHERE e.type = 'CALLS' AND s.name = 'useIt' AND t.file_path = '%s'";
+    char one[320], two[320];
+    snprintf(one, sizeof(one), calls, "web/one/paint.ts");
+    snprintf(two, sizeof(two), calls, "web/two/paint.ts");
+    int to_one = k8s_inc_count(db, one), to_two = k8s_inc_count(db, two);
+    return to_one < 0 || to_two < 0 ? -1
+                                    : (to_one ? LINKED_TO_ONE : 0) | (to_two ? LINKED_TO_TWO : 0);
+}
+
+/* A configuration can be a link. Its aliases count if the file behind it is in the
+ * project, and a change of that file is seen. Nothing of this stops the run. */
+TEST(incremental_config_can_be_a_link) {
+    char base[256], tmp[300], db[512], config[512], middle[512];
+    snprintf(base, sizeof(base), "/tmp/cbm_linked_config_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(base));
+    snprintf(tmp, sizeof(tmp), "%s/repo", base);
+    snprintf(db, sizeof(db), "%s/linked.db", base);
+    snprintf(config, sizeof(config), "%s/web/tsconfig.json", tmp);
+    snprintf(middle, sizeof(middle), "%s/shared/middle.json", tmp);
+    static const char one[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"one/*\"]}}}";
+    static const char two[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"two/*\"]}}}";
+    write_temp_file(tmp, "web/one/paint.ts", "export function paintAll() { return 1; }\n");
+    write_temp_file(tmp, "web/two/paint.ts", "export function paintAll() { return 2; }\n");
+    write_temp_file(tmp, "web/use.ts",
+                    "import { paintAll } from '@/paint';\n"
+                    "export function useIt() { return paintAll(); }\n");
+    write_temp_file(tmp, "shared/one.json", one);
+    write_temp_file(tmp, "shared/two.json", two);
+    write_temp_file(tmp, "shared/real.json", one);
+    write_temp_file(base, "outside/one.json", one);
+    ASSERT_EQ(symlink("real.json", middle), 0);
+    static const struct {
+        const char *what, *target; /* the link leads there, NULL leaves it */
+        const char *real;          /* new text of shared/real.json */
+        int calls, rows;
+    } steps[] = {
+        {"in the project", "../shared/one.json", NULL, LINKED_TO_ONE, 1},
+        {"to another file", "../shared/two.json", NULL, LINKED_TO_TWO, 1},
+        {"to a link", "../shared/middle.json", NULL, LINKED_TO_ONE, 1},
+        {"the text behind it changes", NULL, two, LINKED_TO_TWO, 1},
+        {"out of the project", "../../outside/one.json", NULL, 0, 0},
+        {"back in", "../shared/one.json", NULL, LINKED_TO_ONE, 1},
+        {"to nothing", "../shared/none.json", NULL, 0, 0},
+        {"to itself", "tsconfig.json", NULL, 0, 0},
+    };
+    enum { STEPS = sizeof(steps) / sizeof(steps[0]) };
+    static const char rows[] = "SELECT COUNT(*) FROM file_hashes WHERE rel_path = "
+                               "'web/tsconfig.json'";
+    int wrong = 0;
+    for (int step = 0; step < STEPS; step++) {
+        if (steps[step].target) {
+            (void)cbm_unlink(config);
+            ASSERT_EQ(symlink(steps[step].target, config), 0);
+        }
+        if (steps[step].real) {
+            write_temp_file(tmp, "shared/real.json", steps[step].real);
+        }
+        /* An update, a run without a change, and a new index. */
+        char fresh[600];
+        snprintf(fresh, sizeof(fresh), "%s.%d", db, step);
+        int rc = k8s_inc_index(tmp, db), calls = linked_config_calls(db);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        int found = k8s_inc_count(db, rows), again = k8s_inc_index(tmp, db);
+        cbm_incremental_route_t next = cbm_pipeline_incremental_test_last_route();
+        int full = k8s_inc_index(tmp, fresh), full_calls = linked_config_calls(fresh);
+        bool good = rc == 0 && again == 0 && full == 0 && calls == steps[step].calls &&
+                    full_calls == calls && found == steps[step].rows &&
+                    next == CBM_INCREMENTAL_ROUTE_NOOP;
+        printf("    %s: exit %d %d %d, calls %d and %d of %d, rows %d of %d, routes %d %d%s\n",
+               steps[step].what, rc, again, full, calls, full_calls, steps[step].calls, found,
+               steps[step].rows, (int)route, (int)next, good ? "" : " WRONG");
+        wrong += !good;
+    }
+    th_rmtree(base);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+#endif
+
 #ifndef _WIN32
 /* A file that cannot be checked keeps its nodes. They must go once the file is
  * surely gone, so the update has to remember the file. */
@@ -50556,7 +50794,12 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incremental_k8s_edits_reach_other_files);
     RUN_TEST(incremental_infra_routes_follow_links_in_other_files);
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
+    RUN_TEST(incremental_config_without_aliases_repairs_once);
 #ifndef _WIN32
+    RUN_TEST(incremental_closed_config_keeps_its_calls);
+#endif
+#ifndef _WIN32
+    RUN_TEST(incremental_config_can_be_a_link);
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
     RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
     RUN_TEST(incremental_file_that_loses_its_permission_is_not_deleted);

@@ -396,27 +396,8 @@ fn parameters(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         .filter(|node| node.kind() == c"parameter_declaration")
 }
 
+/// The type of a function literal. The walk resolves the calls in its body.
 fn closure(file: &File<'_>, node: Node<'_>) -> Type {
-    if let Some(body) = node.field(c"body") {
-        let Some(_scope) = file.push_scope() else {
-            return file.unknown();
-        };
-        for param in parameters(node) {
-            let ty = parse(file, param.field(c"type"));
-            for ident in param
-                .named_children()
-                .filter(|node| node.kind() == c"identifier")
-            {
-                if let Some(name) =
-                    name(file, ident).filter(|name| *name != c"_")
-                {
-                    file.bind(name, ty);
-                }
-            }
-        }
-        file.walk(body);
-    }
-
     let mut params = [ptr::null(); MAX_CLOSURE_TYPES];
     let mut param_count = 0;
     for (slot, ty) in params
