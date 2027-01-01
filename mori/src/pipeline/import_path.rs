@@ -72,9 +72,13 @@ pub(crate) fn sources(file: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// What follows an alias or a scope: `app/data/encode` for
-/// `@acme/app/data/encode`, `shared/tool` for `@/shared/tool`.
+/// `@acme/app/data/encode`, `shared/tool` for `@/shared/tool` and for
+/// `@/../shared/tool`.
 fn below_alias(path: &[u8]) -> Option<&[u8]> {
-    let (first, rest) = split_first(path)?;
+    let (first, mut rest) = split_first(path)?;
+    while let Some(above) = rest.strip_prefix(b"../") {
+        rest = above;
+    }
     match first {
         b"@" | b"~" | b"#" | b"@@" | b"~~" | [b'$', ..] => Some(rest),
         [b'@', ..] => Some(rest).filter(|rest| rest.contains(&b'/')),
@@ -129,6 +133,8 @@ mod tests {
         for (path, file, named) in [
             ("@/shared/tool", "pkg/src/shared/tool", true),
             ("@/shared/tool", "pkg/src/other/tool", false),
+            ("@/../kit/src/tool", "kit/src/tool", true),
+            ("@/../kit/src/tool", "src/tool", false),
             ("~/tool", "src/tool", true),
             ("~~/server/tool", "server/tool", true),
             ("@@/server/tool", "server/tool", true),
