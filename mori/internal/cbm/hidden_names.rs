@@ -139,7 +139,10 @@ unsafe extern "C" fn cbm_rust_hidden_names(
         let names = std::slice::from_raw_parts(names, count);
         (
             source,
-            names.iter().map(|name| CStr::from_ptr(*name)).collect(),
+            names
+                .iter()
+                .map(|name| CStr::from_ptr(*name))
+                .collect::<Vec<_>>(),
         )
     };
     names.retain(|name: &&CStr| {
