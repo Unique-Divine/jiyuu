@@ -9,6 +9,15 @@ const C1: [char; 32] = [
     '˜', '™', 'š', '›', 'œ', '\u{fffd}', 'ž', 'Ÿ',
 ];
 
+/// The PDF reader also takes a file with other bytes before the header, such as
+/// a byte order mark. `PDF_HEADER_WINDOW` in `pdf_internal.h` says how many.
+pub(crate) fn is_pdf(bytes: &[u8]) -> bool {
+    const HEADER: &[u8] = b"%PDF-";
+    bytes[..bytes.len().min(1024 + HEADER.len())]
+        .windows(HEADER.len())
+        .any(|part| part == HEADER)
+}
+
 /// Valid UTF-8 stays as it is. In other text, each byte that is not part of
 /// valid UTF-8 is read as Windows-1252. Lines keep their numbers, but what
 /// follows such a byte moves, so a position counts only in the result.
@@ -60,7 +69,7 @@ mod ffi {
         // SAFETY: The caller supplies the block, its length and its class.
         unsafe {
             let bytes = slice::from_raw_parts(block.cast::<u8>(), *length);
-            if bytes.starts_with(b"%PDF") {
+            if is_pdf(bytes) {
                 return block;
             }
             let Cow::Owned(text) = source_text(bytes) else {
@@ -126,6 +135,17 @@ mod tests {
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 124);
+    }
+
+    #[test]
+    fn a_pdf_may_have_other_bytes_before_its_header() {
+        for before in [0, 1, 1024, 1025] {
+            let file =
+                [vec![b'\n'; before], b"%PDF-1.4\n\xe2".to_vec()].concat();
+            assert_eq!(is_pdf(&file), before <= 1024, "{before}");
+        }
+        assert!(!is_pdf(b""));
+        assert!(!is_pdf(b"%PDF"));
     }
 
     #[test]
