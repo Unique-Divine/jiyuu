@@ -37943,6 +37943,108 @@ TEST(pipeline_kotlin_default_package) {
     PASS();
 }
 
+/* Files without a `package` line share their classes. Each keeps the name of its file. */
+TEST(pipeline_kotlin_parents_without_a_package) {
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "Pets.kt",       "Use.kt",     "a/Twin.kt",   "b/Twin.kt",   "Den.kt",  "Hut.kt",
+        "app/Goat.java", "app/Kid.kt", "lib/Fish.kt", "app/Carp.kt", "Calls.kt"};
+    const char *contents[FILES + PADDING] = {
+        "open class Pet {\n    open fun speak() {}\n}\n"
+        "class Cat : Pet() {\n    override fun speak() {}\n}\n"
+        "class Dog : Pet() {\n    override fun speak() {}\n}\n"
+        "class Ball {\n    fun roll() {}\n}\n"
+        "open class Fish {\n    open fun swim() {}\n}\n"
+        "open class Goat {\n    fun climb() {}\n}\n",
+        "class Bark : Pet()\n"
+        "class Home(val pet: Bark)\n"
+        "fun inherited(o: Bark) { o.speak() }\n"
+        "fun property(h: Home) { h.pet.speak() }\n"
+        "fun several(o: Any) {\n    when (o) {\n        is Dog, is Cat -> o.speak()\n    }\n}\n",
+        "open class Same {\n    open fun run() {}\n}\nclass Left : Same()\n"
+        "fun left(o: Left) { o.run() }\n",
+        "open class Same {\n    open fun run() {}\n}\nclass Right : Same()\n"
+        "fun right(o: Right) { o.run() }\n",
+        "open class Den {\n"
+        "    class Ball {\n"
+        "        fun roll() {}\n"
+        "    }\n"
+        "\n"
+        "    val own: Ball = Ball()\n"
+        "}\n",
+        "class Hut : Den() {\n"
+        "    val far: Ball = Ball()\n"
+        "}\n",
+        "public class Goat {\n"
+        "    public void climb() {}\n"
+        "}\n",
+        "class Kid : Goat()\n",
+        "package lib\n"
+        "\n"
+        "open class Fish {\n"
+        "    open fun swim() {}\n"
+        "}\n",
+        "import lib.*\n"
+        "\n"
+        "class Carp : Fish()\n"
+        "class Tank(val fish: Fish)\n",
+        "fun nested(d: Den) { d.own.roll() }\n"
+        "fun java(k: Kid) { k.climb() }\n"
+        "fun nestedInParent(h: Hut) { h.far.roll() }\n"
+        "fun imported(c: Carp) { c.swim() }\n"
+        "fun importedProperty(t: Tank) { t.fish.swim() }\n"};
+    static const struct {
+        const char *caller, *callee;
+        int count;
+    } calls[] = {{".inherited", ".Pet.speak", 1},
+                 {".property", ".Pet.speak", 1},
+                 {".several", ".Pet.speak", 1},
+                 {".inherited", ".Cat.speak", 0},
+                 {".left", ".a.Twin.Same.run", 1},
+                 {".left", ".b.Twin.Same.run", 0},
+                 {".right", ".b.Twin.Same.run", 1},
+                 {".right", ".a.Twin.Same.run", 0},
+                 {".nested", ".Pets.Ball.roll", 0},
+                 {".nestedInParent", ".Pets.Ball.roll", 0},
+                 {".java", ".Pets.Goat.climb", 0},
+                 {".imported", ".lib.Fish.Fish.swim", 1},
+                 {".imported", ".Pets.Fish.swim", 0},
+                 {".importedProperty", ".lib.Fish.Fish.swim", 1},
+                 {".importedProperty", ".Pets.Fish.swim", 0}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].count) {
+                printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
+                       calls[i].callee);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* An index from before the Kotlin fields existed is read again in full. */
 TEST(pipeline_kotlin_old_surface_rebuilds) {
     const char *files[] = {"Prices.kt", "Main.kt"};
@@ -48877,6 +48979,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
     RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
+    RUN_TEST(pipeline_kotlin_parents_without_a_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
