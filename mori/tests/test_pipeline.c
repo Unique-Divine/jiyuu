@@ -20973,6 +20973,20 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"pkg/package.json", "{\"name\": \"@acme/pkg\"}"},
         {"pkg/src/user/sub.ts",
          USE("import { ofgauge } from '@acme/pkg/shared/gauge';", "sub", "ofgauge(1)")},
+        /* No symbol has the name of the file, but the imported one shows it. */
+        {"pkg/src/focus/tools.ts", "export function spin(a) {\n  return a;\n}\n"},
+        {"pkg/src/drawer/tools.ts", "export function slide(a) {\n  return a;\n}\n"},
+        {"pkg/src/drawer/by_member.ts",
+         USE("import { spin } from '@/focus/tools';", "by_member", "spin(1)")},
+        {"pkg/src/lib/layout.shared.ts", "export function spread(a) {\n  return a;\n}\n"},
+        {"pkg/src/user/dotted.ts",
+         USE("import { spread } from '@/lib/layout.shared';", "dotted", "spread(1)")},
+        /* Of two such files the closer one counts, and none if both are as close. */
+        {"one/src/pair/tools.ts", "export function twin(a) {\n  return a;\n}\n"},
+        {"two/src/pair/tools.ts", "export function twin(a) {\n  return a;\n}\n"},
+        {"one/src/user/closer.ts",
+         USE("import { twin } from '@/pair/tools';", "closer", "twin(1)")},
+        {"three/src/tie.ts", USE("import { twin } from '@/pair/tools';", "tie", "twin(1)")},
     };
 #undef TWO
 #undef USE
@@ -21012,6 +21026,14 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"IMPORTS", ".alias.ts.__file__", ".shared.gauge", 1},
         {"CALLS", ".as_default.as_default", ".shared.gauge.gauge", 1},
         {"CALLS", ".sub.sub", ".shared.gauge.ofgauge", 1},
+        {"IMPORTS", ".by_member.ts.__file__", ".focus.tools", 1},
+        {"IMPORTS", ".by_member.ts.__file__", ".drawer.tools", 0},
+        {"CALLS", ".by_member.by_member", ".focus.tools.spin", 1},
+        {"IMPORTS", ".dotted.ts.__file__", ".lib.layout.shared", 1},
+        {"CALLS", ".dotted.dotted", ".lib.layout.shared.spread", 1},
+        {"IMPORTS", ".closer.ts.__file__", ".one.src.pair.tools", 1},
+        {"CALLS", ".closer.closer", ".one.src.pair.tools.twin", 1},
+        {"IMPORTS", ".tie.ts.__file__", ".pair.tools", 0},
         {"CALLS", ".index_file.index_file", ".lever.oflever", 1},
         {"CALLS", ".index_file.index_file", ".lever.lever", 0},
         {"IMPORTS", ".index_file.ts.__file__", ".src.lever", 1},
