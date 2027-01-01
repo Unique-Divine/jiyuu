@@ -318,6 +318,57 @@ TEST(golsp_type_switch_parts) {
     PASS();
 }
 
+/* Each variable of a package has its own type, alone or in a group. */
+TEST(golsp_package_variable_types) {
+    static const struct {
+        const char *code;
+        const char *right;
+        const char *wrong;
+    } cases[] = {
+        {"var (\n\ts = Make()\n)\n\nfunc Run() { s.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var (\n\ta, b = Both()\n)\n\nfunc Run() { a.Add() }", "Cart.Add", "Shelf.Add"},
+        {"var (\n\t_, b = Both()\n)\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var a, b = Both()\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var (\n\ta, b = MakeCart(), Make()\n)\n\nfunc Run() { b.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var a, b = MakeCart(), Make()\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var v, ok = map[int]*Shelf{}[1]\n\nfunc Run() { v.Add() }", "Shelf.Add", "Cart.Add"},
+        {"func Run() { var a, b = MakeCart(), Make(); b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var (\n\ta, b *Shelf\n)\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var (\n\tx = 1\n\ty = \"b\"\n)\n\nfunc Run() { s := Make(); s.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var s = MakeCart()\n\nfunc Run() { var (\n\ts = Make()\n); s.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var (\n\ts = MakeCart()\n)\n\nfunc Run() { s := Make(); s.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var (\n\ts = MakeCart()\n)\n\nfunc Other() { var (\n\ts = Make()\n); _ = s }\n\n"
+         "func Run() { s.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"const (\n\tx = 1\n\ts Cart = 2\n)\n\nfunc Run() { s.Add() }", "Cart.Add", "Shelf.Add"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "package main\n\n"
+                 "type Shelf struct{}\n\nfunc (s *Shelf) Add() {}\n\n"
+                 "type Cart int\n\nfunc (c Cart) Add() {}\n\n"
+                 "func Make() *Shelf { return nil }\n\nfunc MakeCart() *Cart { return nil }\n\n"
+                 "func Both() (*Cart, *Shelf) { return nil, nil }\n\n%s\n",
+                 cases[i].code);
+        CBMFileResult *r = extract_go(source);
+        ASSERT_NOT_NULL(r);
+        int right = count_resolved(r, "Run", cases[i].right);
+        int wrong = count_resolved(r, "Run", cases[i].wrong);
+        if (right != 1 || wrong != 0) {
+            printf("  %s: right %d, wrong %d\n", cases[i].code, right, wrong);
+        }
+        ASSERT_EQ(right, 1);
+        ASSERT_EQ(wrong, 0);
+        cbm_free_result(r);
+    }
+    PASS();
+}
+
 /* A function literal in a package variable has types like one in a function. Its
  * calls belong to the package. */
 TEST(golsp_package_level_literals) {
@@ -2526,6 +2577,7 @@ SUITE(go_lsp) {
     /* Closures */
     RUN_TEST(golsp_closure);
     RUN_TEST(golsp_type_switch_parts);
+    RUN_TEST(golsp_package_variable_types);
     RUN_TEST(golsp_package_level_literals);
     RUN_TEST(golsp_function_literal_parameters);
 

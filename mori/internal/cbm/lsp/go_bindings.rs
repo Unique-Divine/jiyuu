@@ -88,28 +88,49 @@ fn declaration(file: &File<'_>, node: Node<'_>) {
     if is_const && node.field(c"name").is_none() {
         return;
     }
+    let given = node.field(c"type").map(|ty| parse(file, Some(ty)));
     let value = node.field(c"value");
-    let ty = match node.field(c"type") {
-        Some(ty) => parse(file, Some(ty)),
-        None => evaluate(file, value.map(first_value), 0),
-    };
-    let callable = value
-        .and_then(only_value)
-        .and_then(|node| exact_callable(file, node));
     if is_const {
         if let Some(name) = node
             .field(c"name")
             .and_then(|name| binding_name(file, name))
         {
+            let ty = given
+                .unwrap_or_else(|| evaluate(file, value.map(first_value), 0));
+            let callable = value
+                .and_then(only_value)
+                .and_then(|node| exact_callable(file, node));
             file.bind_value(name, ty, callable);
         }
-    } else {
-        for name in node
-            .named_children()
-            .filter_map(|name| binding_name(file, name))
-        {
-            file.bind_value(name, ty, callable);
-        }
+        return;
+    }
+    // `var a, b = x, y` has a value for each name. `var a, b = f()` has one
+    // call with a result for each name.
+    let names = || {
+        node.named_children()
+            .filter(|child| child.kind() == c"identifier")
+    };
+    let results = value
+        .and_then(only_value)
+        .filter(|_| given.is_none() && names().nth(1).is_some())
+        .map(|call| evaluate(file, Some(call), 0));
+    let mut values = value.into_iter().flat_map(values);
+    for (index, name) in names().enumerate() {
+        let value = values.next().filter(|_| results.is_none());
+        let Some(name) = binding_name(file, name) else {
+            continue;
+        };
+        let ty = match (given, results) {
+            (Some(ty), _) => ty,
+            (None, Some(results)) => file
+                .tuple_element(results, index)
+                // `var v, ok = m[key]` has the value first.
+                .or((index == 0).then_some(results))
+                .unwrap_or_else(|| file.unknown()),
+            (None, None) => evaluate(file, value, 0),
+        };
+        let callable = value.and_then(|node| exact_callable(file, node));
+        file.bind_value(name, ty, callable);
     }
 }
 
