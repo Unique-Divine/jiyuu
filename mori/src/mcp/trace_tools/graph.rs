@@ -260,6 +260,18 @@ impl<'a> Graph<'a> {
         })
     }
 
+    pub(super) fn edges_from(&self, source: i64, kind: &CStr) -> Rows<Edge> {
+        Rows::read(|out, count| unsafe {
+            store_api::find_edges_by_source_type(
+                self.store,
+                source,
+                c_str(kind),
+                out,
+                count,
+            )
+        })
+    }
+
     pub(super) fn edges_to(&self, target: i64, kind: &CStr) -> Rows<Edge> {
         Rows::read(|out, count| unsafe {
             store_api::find_edges_by_target_type(
