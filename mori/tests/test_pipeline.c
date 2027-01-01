@@ -21075,6 +21075,10 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"pkg/package.json", "{\"name\": \"@acme/pkg\"}"},
         {"pkg/src/user/sub.ts",
          USE("import { ofgauge } from '@acme/pkg/shared/gauge';", "sub", "ofgauge(1)")},
+        /* The path names the folder of the importing file. */
+        {"pkg/src/parts/wheel.ts", "export function roll(a) {\n  return a;\n}\n"},
+        {"pkg/src/parts/same_folder.ts",
+         USE("import { roll } from 'parts/wheel';", "same_folder", "roll(1)")},
         /* The settings do not say where the alias leads, and no symbol has the file's name. */
         {"pkg/src/focus/tools.ts", "export function spin(a) {\n  return a;\n}\n"},
         {"pkg/src/drawer/tools.ts", "export function slide(a) {\n  return a;\n}\n"},
@@ -21134,6 +21138,8 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"IMPORTS", ".alias.ts.__file__", ".shared.gauge", 1},
         {"CALLS", ".as_default.as_default", ".shared.gauge.gauge", 1},
         {"CALLS", ".sub.sub", ".shared.gauge.ofgauge", 1},
+        {"IMPORTS", ".same_folder.ts.__file__", ".parts.wheel", 1},
+        {"CALLS", ".same_folder.same_folder", ".parts.wheel.roll", 1},
         {"IMPORTS", ".by_path.ts.__file__", ".focus.tools", 1},
         {"IMPORTS", ".by_path.ts.__file__", ".drawer.tools", 0},
         {"CALLS", ".by_path.by_path", ".focus.tools.spin", 1},
