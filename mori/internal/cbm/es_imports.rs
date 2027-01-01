@@ -1,18 +1,28 @@
 //! ES module and CommonJS imports from Mori's live Tree-sitter tree.
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 
 use crate::native_imports::{
     Emit, Import, ImportKind, c_string_bytes, path_last, strip_quotes,
 };
 use crate::native_tree::{BorrowedNode as Node, RawNode, TreeCursor};
+use crate::require_names;
 
 type ExtractStatic = unsafe extern "C" fn(*mut c_void, RawNode, bool) -> bool;
+
+/// What each name taken out of `require(…)` means: the whole value of its
+/// declaration and the exported name. `None` if the file takes the name from
+/// several places, or has a function or class of its own with this name. An
+/// import counts for the whole file, a `const` only in its block, so such a
+/// name is no import.
+type Taken<'source> = HashMap<&'source [u8], Option<[&'source [u8]; 2]>>;
 
 struct Extractor<'source> {
     source: &'source [u8],
     context: *mut c_void,
     emit: Emit,
+    taken: Taken<'source>,
 }
 
 impl<'source> Extractor<'source> {
@@ -46,6 +56,47 @@ impl<'source> Extractor<'source> {
             })?;
         let path = self.path(argument)?;
         let parent = call.parent();
+        // `const { a } = require(…)` or, one level up, `const a = require(…).a`.
+        let declarator = parent.and_then(|node| match node.kind().to_bytes() {
+            b"variable_declarator" => Some(node),
+            b"member_expression" => node
+                .parent()
+                .filter(|node| node.kind() == c"variable_declarator"),
+            _ => None,
+        });
+        let names = declarator.map_or_else(Vec::new, |node| {
+            require_names::names(node, self.source)
+        });
+        if !names.is_empty() {
+            let module = path_last(path);
+            // A receiver often has the name of the module: after
+            // `const { Linter } = require('./linter')`, `linter.verify()`.
+            if !matches!(self.taken.get(module), Some(Some(_))) {
+                self.emit(Import {
+                    local: Some(module),
+                    local_name_synthesized: true,
+                    ..Import::module(path)
+                });
+            }
+            for (member, local) in names {
+                let (member, local) =
+                    (member.text(self.source), local.text(self.source));
+                if !matches!(
+                    local.map(|name| self.taken.get(name)),
+                    Some(Some(Some(_)))
+                ) {
+                    continue;
+                }
+                let is_default = member == Some(b"default");
+                self.emit(Import {
+                    local,
+                    member: member.filter(|_| !is_default),
+                    is_default,
+                    ..Import::module(path)
+                });
+            }
+            return Some(());
+        }
         let declared = parent
             .filter(|node| node.kind() == c"variable_declarator")
             .and_then(|node| self.identifier_field(node, c"name"));
@@ -158,10 +209,35 @@ unsafe extern "C" fn mori_es_extract_imports(
     // SAFETY: The caller supplies the original buffer, including for embedded trees.
     let source =
         unsafe { std::slice::from_raw_parts(source.cast(), source_len) };
+    // SAFETY: The caller keeps the root's tree live until this returns.
+    let tree = unsafe { Node::from_root(&root) };
+    let mut taken = Taken::new();
+    require_names::each(tree, source, |declaration, member, local| {
+        let value = declaration.field(c"value").and_then(|v| v.text(source));
+        let (Some(value), Some(member), Some(local)) =
+            (value, member.text(source), local.text(source))
+        else {
+            return;
+        };
+        let meaning = [value, member];
+        taken
+            .entry(local)
+            .and_modify(|first| *first = first.filter(|&f| f == meaning))
+            .or_insert(Some(meaning));
+    });
+    if !taken.is_empty() {
+        require_names::each_callable(tree, |name| {
+            let own = name.text(source).and_then(|name| taken.get_mut(name));
+            if let Some(meaning) = own {
+                *meaning = None;
+            }
+        });
+    }
     Extractor {
         source,
         context,
         emit,
+        taken,
     }
     .walk(&root, extract_static, ts_static);
 }

@@ -5,6 +5,9 @@ use std::borrow::Cow;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
+/// Keep this below the 31 parameter types of a surface (`MAX_PARAMS` in
+/// `extract_defs.c`). A change after the last one would not read the types of a
+/// Go interface again.
 const MAX_RESULTS: usize = 16;
 
 struct ResultTypes<'a> {
