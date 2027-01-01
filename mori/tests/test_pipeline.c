@@ -27616,6 +27616,15 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         "        func inner() { put(1) }\n"
         "        inner()\n"
         "    }\n"
+        "    init(put: (Int) -> Void) {\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func whileLet() {\n"
+        "        while let put = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func caught() {\n"
+        "        do { try risky() } catch let put { put(1) }\n"
+        "    }\n"
         "    func afterClosure() {\n"
         "        let run: ((Int) -> Void) -> Void = { put in }\n"
         "        put(1)\n"
@@ -27663,6 +27672,8 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         {"Calls.Near.tuple()", "Types.Out.put(_:Int)", 0},
         {"Calls.Near.switchCase()", "Types.Out.put(_:Int)", 0},
         {"Calls.Near.nested()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.whileLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.caught()", "Types.Out.put(_:Int)", 0},
         {"Calls.Near.afterClosure()", "Types.Out.put(_:Int)", 1},
         {"Calls.Near.beforeValue()", "Types.Out.put(_:Int)", 1},
         {"Calls.Near.elseBranch()", "Types.Out.put(_:Int)", 1},

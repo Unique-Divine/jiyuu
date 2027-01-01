@@ -1,164 +1,185 @@
 //! Find the local names of Swift code and where each one is in scope.
+//!
+//! Every block hands its end to the names in it. Asking a node for its parent would search the
+//! tree from the root, which takes long in a large file.
 
 use std::ffi::c_void;
 
 use crate::native_tree::{BorrowedNode, RawNode};
 
-type StoreName = unsafe extern "C" fn(*mut c_void, *const u8, usize, u32, u32);
-
-fn is_name(node: BorrowedNode<'_>) -> bool {
-    node.kind() == c"simple_identifier"
-}
+/// Takes a name, the bytes of its scope and, for a function, the line of its declaration.
+type StoreName =
+    unsafe extern "C" fn(*mut c_void, *const u8, usize, u32, u32, u32);
 
 fn end(node: BorrowedNode<'_>) -> usize {
     node.range().end
 }
 
-/// The name that a pattern without parts binds: `put` in `let (put, n)` and `.some(let put)`.
-fn pattern_name(pattern: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
-    pattern.field(c"bound_identifier").or_else(|| {
-        let mut parts = pattern.children();
-        parts
-            .next()
-            .filter(|&part| is_name(part) && parts.next().is_none())
-    })
+fn own_name(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+    node.field(c"name")
+        .filter(|name| name.kind() == c"simple_identifier")
 }
 
-/// The statement around a pattern that binds names, and the outermost pattern. A pattern
-/// without `let` or `var` only compares, except in a declaration and in `for`.
-fn pattern_owner(
-    mut pattern: BorrowedNode<'_>,
-) -> Option<(BorrowedNode<'_>, BorrowedNode<'_>)> {
-    let mut binds = false;
-    loop {
-        binds |= pattern
-            .children()
-            .any(|part| part.kind() == c"value_binding_pattern");
-        let owner = pattern.parent()?;
-        if owner.kind() != c"pattern" {
-            binds |= matches!(
-                owner.kind().to_bytes(),
-                b"property_declaration" | b"for_statement"
-            );
-            return binds.then_some((owner, pattern));
-        }
-        pattern = owner;
-    }
-}
-
-/// The end of the value that a condition gives to its name: `b` in `if let a = b, c`. Without
-/// a value, the end of the name.
-fn condition_end(statement: BorrowedNode<'_>, name: BorrowedNode<'_>) -> usize {
-    let mut rest = statement
+/// The body of a loop or an `if`, without its `else`.
+fn body(statement: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+    statement
         .children()
-        .skip_while(|&child| !child.same_as(name))
-        .skip(1)
-        .skip_while(|child| child.kind() == c"type_annotation");
-    match rest.next() {
-        Some(child) if child.kind() == c"=" => {
-            rest.next().map_or(end(name), end)
+        .take_while(|child| child.kind() != c"else")
+        .find(|child| child.kind() == c"statements")
+}
+
+struct Names<'source, Store> {
+    source: &'source [u8],
+    store: Store,
+}
+
+impl<Store: FnMut(&[u8], usize, usize, u32)> Names<'_, Store> {
+    fn put(&mut self, name: BorrowedNode<'_>, start: usize, end: usize) {
+        if let Some(name) = name.text(self.source) {
+            (self.store)(name, start, end, 0);
         }
-        _ => end(name),
     }
-}
 
-/// Where a name is in scope that a condition, a loop or a case binds.
-fn statement_scope(
-    statement: BorrowedNode<'_>,
-    bound: BorrowedNode<'_>,
-) -> Option<(usize, usize)> {
-    let start = match statement.field(c"collection") {
-        Some(collection) => end(collection),
-        None => condition_end(statement, bound),
-    };
-    // The names of `guard` live on after it. Those of `if` end before its `else`.
-    let scope = if statement.kind() == c"guard_statement" {
-        statement.parent()?
-    } else {
-        statement
-            .children()
-            .take_while(|child| child.kind() != c"else")
-            .find(|child| child.kind() == c"statements")?
-    };
-    Some((start, end(scope)))
-}
-
-fn closure_end(mut node: BorrowedNode<'_>) -> Option<usize> {
-    while node.kind() != c"lambda_literal" {
-        node = node.parent()?;
+    /// The names that a pattern binds: `put` in `(put, n)` and `.some(let put)`. Without `let`
+    /// or `var` a pattern only compares, except in a declaration and in `for`.
+    fn pattern(
+        &mut self,
+        pattern: BorrowedNode<'_>,
+        binds: bool,
+        start: usize,
+        end: usize,
+    ) {
+        let binds = binds
+            || pattern
+                .children()
+                .any(|part| part.kind() == c"value_binding_pattern");
+        let name = pattern.field(c"bound_identifier").or_else(|| {
+            let mut parts = pattern.children();
+            parts.next().filter(|part| {
+                part.kind() == c"simple_identifier" && parts.next().is_none()
+            })
+        });
+        if let Some(name) = name.filter(|_| binds) {
+            self.put(name, start, end);
+        }
+        for part in pattern.children().filter(|part| part.kind() == c"pattern") {
+            self.pattern(part, binds, start, end);
+        }
     }
-    Some(end(node))
-}
 
-/// Whether a declaration is inside a function body or another block, not in a class or at the
-/// top of the file.
-fn local_block(declaration: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
-    declaration
-        .parent()
-        .filter(|block| block.kind() == c"statements")
-}
+    /// The names of `if`, `guard` and `while`. Each is in scope after its own value: after `b`
+    /// in `if let a = b, c`.
+    fn conditions(&mut self, statement: BorrowedNode<'_>, end: usize) {
+        let parts: Vec<_> = statement.child_fields().collect();
+        for (i, &(part, field)) in parts.iter().enumerate() {
+            let mut rest = parts[i + 1..]
+                .iter()
+                .map(|(part, _)| *part)
+                .skip_while(|part| part.kind() == c"type_annotation");
+            let value = rest
+                .next()
+                .filter(|part| part.kind() == c"=")
+                .and_then(|_| rest.next());
+            let start = self::end(value.unwrap_or(part));
+            if field == Some(c"bound_identifier") {
+                self.put(part, start, end);
+            } else if part.kind() == c"pattern" {
+                self.pattern(part, false, start, end);
+            }
+        }
+    }
 
-fn local_names(
-    node: BorrowedNode<'_>,
-    source: &[u8],
-    mut store: impl FnMut(&[u8], usize, usize),
-) {
-    let mut put = |name: BorrowedNode<'_>, scope: Option<(usize, usize)>| {
-        if let (Some(name), Some((start, end))) = (name.text(source), scope) {
-            store(name, start, end);
-        }
-    };
-    let own_name = || node.field(c"name").filter(|&name| is_name(name));
-    match node.kind().to_bytes() {
-        b"pattern" => {
-            let Some(name) = pattern_name(node) else {
-                return;
-            };
-            let Some((mut owner, mut bound)) = pattern_owner(node) else {
-                return;
-            };
-            if owner.kind() == c"property_declaration" {
-                let scope =
-                    local_block(owner).map(|block| (end(owner), end(block)));
-                return put(name, scope);
+    /// The names that the statements of a block declare for the rest of it.
+    fn block(&mut self, block: BorrowedNode<'_>) {
+        let close = end(block);
+        for statement in block.children() {
+            match statement.kind().to_bytes() {
+                b"property_declaration" => {
+                    for (pattern, _) in statement
+                        .child_fields()
+                        .filter(|(_, field)| *field == Some(c"name"))
+                    {
+                        self.pattern(pattern, true, end(statement), close);
+                    }
+                }
+                b"guard_statement" => self.conditions(statement, close),
+                // A local function can be called before its declaration.
+                b"function_declaration" => {
+                    if let Some(name) = own_name(statement)
+                        .and_then(|name| name.text(self.source))
+                    {
+                        let line = statement.rows().0 + 1;
+                        (self.store)(name, block.range().start, close, line);
+                    }
+                }
+                _ => {}
             }
-            if owner.kind() == c"switch_pattern" {
-                bound = owner;
-                let Some(entry) = owner.parent() else { return };
-                owner = entry;
-            }
-            put(name, statement_scope(owner, bound));
         }
-        b"if_statement" | b"guard_statement" | b"while_statement" => {
-            for (name, field) in node.child_fields() {
-                if field == Some(c"bound_identifier") {
-                    put(name, statement_scope(node, name));
+    }
+
+    fn closure(&mut self, closure: BorrowedNode<'_>) {
+        let parameters = closure.field(c"type").and_then(|ty| {
+            ty.children()
+                .find(|part| part.kind() == c"lambda_function_type_parameters")
+        });
+        // `[put]` captures the name that is in scope outside anyway.
+        let captures = closure
+            .field(c"captures")
+            .into_iter()
+            .flat_map(BorrowedNode::children)
+            .filter(|item| item.field(c"value").is_some());
+        for part in parameters
+            .into_iter()
+            .flat_map(BorrowedNode::children)
+            .chain(captures)
+        {
+            if let Some(name) = own_name(part) {
+                self.put(name, end(part), end(closure));
+            }
+        }
+    }
+
+    fn collect(&mut self, node: BorrowedNode<'_>) {
+        match node.kind().to_bytes() {
+            b"statements" => self.block(node),
+            b"lambda_literal" => self.closure(node),
+            b"if_statement" | b"while_statement" => {
+                if let Some(body) = body(node) {
+                    self.conditions(node, end(body));
+                }
+            }
+            b"for_statement" => {
+                if let (Some(item), Some(all), Some(body)) =
+                    (node.field(c"item"), node.field(c"collection"), body(node))
+                {
+                    self.pattern(item, true, end(all), end(body));
+                }
+            }
+            b"switch_entry" | b"catch_block" => {
+                for part in node.children() {
+                    let pattern = if part.kind() == c"switch_pattern" {
+                        part.named_child(0)
+                    } else {
+                        Some(part)
+                    };
+                    if let Some(pattern) =
+                        pattern.filter(|part| part.kind() == c"pattern")
+                    {
+                        self.pattern(pattern, false, end(part), end(node));
+                    }
+                }
+            }
+            // A function, an initializer or a subscript.
+            _ => {
+                for part in
+                    node.children().filter(|part| part.kind() == c"parameter")
+                {
+                    if let Some(name) = own_name(part) {
+                        self.put(name, end(part), end(node));
+                    }
                 }
             }
         }
-        b"parameter" => {
-            if let (Some(name), Some(function)) = (own_name(), node.parent()) {
-                put(name, Some((end(node), end(function))));
-            }
-        }
-        b"lambda_parameter" => {
-            if let Some(name) = own_name() {
-                put(name, closure_end(node).map(|close| (end(node), close)));
-            }
-        }
-        // `[put]` captures the name that is in scope outside anyway.
-        b"capture_list_item" if node.field(c"value").is_some() => {
-            if let Some(name) = own_name() {
-                put(name, closure_end(node).map(|close| (end(node), close)));
-            }
-        }
-        // A local function can be called before its declaration.
-        b"function_declaration" => {
-            if let (Some(name), Some(block)) = (own_name(), local_block(node)) {
-                put(name, Some((block.range().start, end(block))));
-            }
-        }
-        _ => {}
     }
 }
 
@@ -176,10 +197,10 @@ unsafe extern "C" fn mori_extract_swift_names(
     // SAFETY: C keeps the node, tree and source live during the call.
     let node = unsafe { BorrowedNode::from_root(node) };
     let source = unsafe { std::slice::from_raw_parts(source, source_len) };
-    local_names(node, source, |name, start, end| {
+    let store = |name: &[u8], start: usize, end: usize, line: u32| {
+        let (start, end) = (start as u32, end as u32);
         // SAFETY: The name is a span of the source.
-        unsafe {
-            store(context, name.as_ptr(), name.len(), start as u32, end as u32);
-        }
-    });
+        unsafe { store(context, name.as_ptr(), name.len(), start, end, line) };
+    };
+    Names { source, store }.collect(node);
 }
