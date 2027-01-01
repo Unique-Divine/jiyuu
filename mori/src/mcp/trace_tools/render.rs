@@ -595,8 +595,19 @@ impl Trace<'_> {
         if !shown.possibles && has_items(self.possibles.as_ref()) {
             out.boolean(c"possible_callees_omitted", true);
         }
-        if !shown.possibles && has_items(self.possible_callers.as_ref()) {
+        if let Some(callers) = self
+            .possible_callers
+            .as_ref()
+            .filter(|callers| !shown.possibles && has_items(Some(*callers)))
+        {
             out.boolean(c"possible_callers_omitted", true);
+            out.int(c"possible_callers_total", callers.items.len());
+            if callers.truncated {
+                out.boolean(c"possible_callers_truncated", true);
+            }
+            if callers.incomplete {
+                out.boolean(c"possible_callers_incomplete", true);
+            }
         }
     }
 
@@ -645,7 +656,7 @@ impl Trace<'_> {
         if possibles.truncated {
             out.boolean(c"possible_callees_truncated", true);
         }
-        if possibles.failed {
+        if possibles.incomplete {
             out.boolean(c"possible_callees_incomplete", true);
         }
     }
@@ -666,7 +677,7 @@ impl Trace<'_> {
                     tree_row(
                         tree,
                         &[
-                            Cell::Text(display_name(&item.caller)),
+                            Cell::Text(&item.caller),
                             Cell::Text(&item.contract),
                             Cell::Text(&item.implementation),
                         ],
@@ -688,7 +699,7 @@ impl Trace<'_> {
                     json.key(c"callers");
                     let names: Vec<_> = items
                         .iter()
-                        .map(|item| display_name(&item.caller))
+                        .map(|item| item.caller.as_c_str())
                         .collect();
                     json.texts(&names);
                     json.close(b'}');
@@ -699,7 +710,7 @@ impl Trace<'_> {
         if possibles.truncated {
             out.boolean(c"possible_callers_truncated", true);
         }
-        if possibles.failed {
+        if possibles.incomplete {
             out.boolean(c"possible_callers_incomplete", true);
         }
     }
@@ -799,6 +810,8 @@ impl Trace<'_> {
             c"Traversal reached the 5000-node safety ceiling; narrow \
               depth/edge_types or use query_graph for a differently bounded \
               traversal."
+        } else if !shown.possibles && has_items(self.possible_callers.as_ref()) {
+            c"raise max_output_tokens to list the possible callers"
         } else {
             c"Optional edge evidence reached its 5000-edge ceiling; narrow \
               depth/edge_types or disable data_flow/include_evidence."

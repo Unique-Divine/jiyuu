@@ -316,6 +316,22 @@ fn callers_through_a_contract() {
             &["possible_callers: 1  (cols: caller contract implementation)\n"],
             &[],
         );
+        // Several rows of a page can share one contract.
+        let qn = "dispatch_fixture.helper";
+        let helper = s.node(P, "Function", "helper", qn, SOURCE, 1..=3);
+        for name in [ALPHA, BETA, GAMMA] {
+            s.edge(P, node_id(s, name), helper, "CALLS");
+        }
+        let all = data("helper", json.clone());
+        let groups = all["possible_callers"].as_array().unwrap();
+        for name in [ALPHA, BETA, GAMMA] {
+            let group = groups
+                .iter()
+                .find(|group| group["implementation"] == name)
+                .unwrap();
+            assert_eq!(group["contract"], CONTRACT);
+            assert_eq!(group["callers"], json!(["dispatch_fixture.run_local"]));
+        }
         // The callers of a contract are certain.
         let contract = data(CONTRACT, json);
         assert_eq!(contract["callers_total"], 1);
@@ -362,6 +378,36 @@ fn callers_that_run_the_contract_itself() {
         let args = json!({"format":"json","include_tests":true});
         check(&inbound(s, ALPHA, args), &["test_step"], &["reset_local"]);
     });
+}
+/// The text of some calls does not tell whether they can run an override.
+#[test]
+fn unclear_callers() {
+    let typed = "lsp_type_dispatch";
+    for (callee, strategy, file, incomplete) in [
+        ("process", typed, SOURCE, true),
+        ("b->process", typed, SOURCE, true),
+        ("LOCAL.process", typed, SOURCE, true),
+        ("process", typed, "tests/test_step.py", false),
+        ("Local.process", "lsp_static_call", SOURCE, false),
+        ("super.process", "lsp_super_dispatch", SOURCE, false),
+        ("s.Base::process", typed, SOURCE, false),
+    ] {
+        fixture(|s| {
+            let qn = "dispatch_fixture.all_local";
+            let caller = s.node(P, "Function", "all_local", qn, file, 1..=3);
+            let call = json!({"callee":callee,"strategy":strategy}).to_string();
+            let contract = node_id(s, CONTRACT);
+            s.insert_edge(P, caller, contract, "CALLS", Some(&call));
+            let data: Value = serde_json::from_str(&inbound(
+                s,
+                ALPHA,
+                json!({"format":"json"}),
+            ))
+            .unwrap();
+            let flag = data.get("possible_callers_incomplete");
+            assert_eq!(flag.is_some(), incomplete, "{callee} {strategy}");
+        });
+    }
 }
 #[test]
 fn caller_pages() {
@@ -410,6 +456,9 @@ fn caller_budget() {
             serde_json::from_str(&inbound(s, ALPHA, args)).unwrap();
         assert!(data.get("possible_callers").is_none());
         assert_eq!(data["possible_callers_omitted"], true);
+        assert_eq!(data["possible_callers_total"], 61);
+        let text = inbound(s, ALPHA, json!({"max_output_tokens":300}));
+        check(&text, &["raise max_output_tokens"], &["5000-edge"]);
         assert!(data.get("possible_callees_omitted").is_none());
         assert_eq!(data["truncation_reason"], "output_budget");
     });
