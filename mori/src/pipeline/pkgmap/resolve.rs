@@ -618,7 +618,7 @@ fn generic<'a>(
         return Some(target);
     }
 
-    if lang == Language::Other
+    if is_script(source)
         && let Some(target) = super::package_file::below_package(res, path)
     {
         return target;

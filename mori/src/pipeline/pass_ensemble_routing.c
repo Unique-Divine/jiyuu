@@ -1,6 +1,7 @@
 #include "pipeline/pass_ensemble_routing.h"
 #include "pipeline/pipeline_internal.h"
 #include "graph_buffer/graph_buffer.h"
+#include "foundation/source_text.h"
 #include "foundation/log.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
@@ -205,7 +206,7 @@ static char *read_file(const char *full_path) {
     size_t got = fread(buf, 1, (size_t)sz, f);
     buf[got] = '\0';
     fclose(f);
-    return buf;
+    return cbm_source_text(CBM_SOURCE_MALLOC, buf, &got, 1);
 }
 
 static const char *jstr(const char *json, const char *key, char *buf, int sz) {

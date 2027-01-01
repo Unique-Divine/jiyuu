@@ -101,6 +101,13 @@ enum Kind {
     Function,
 }
 
+/// # Safety
+/// The context is live, and the registry lives as long as it does.
+pub(crate) unsafe fn registry(ctx: *const KotlinContext) -> *const TypeRegistry {
+    // SAFETY: The caller lends the context.
+    unsafe { cbm_kotlin_name_context(ctx).registry }
+}
+
 impl FunctionName {
     /// Whether a row with a receiver is a top-level extension of the file itself.
     unsafe fn is_extension(&self) -> bool {
@@ -1413,6 +1420,27 @@ pub(crate) unsafe fn callee(
             .into_iter()
             .find(|&row| types.fit(row))
             .unwrap_or(ptr::null())
+    }
+}
+
+/// Record that a call means this property, so that the lookup by name does not bring up a
+/// method or an extension of any class. A function without a receiver stays possible, since
+/// the type of the property may not take the arguments.
+pub(crate) unsafe fn reject_methods(
+    ctx: *mut KotlinContext,
+    site: &RawNode,
+    property: *const c_char,
+) {
+    // SAFETY: The caller lends the context and the name.
+    unsafe {
+        cbm_kotlin_emit_bare_call(
+            ctx,
+            site,
+            property,
+            c"lsp_kt_rejected_methods".as_ptr(),
+            ptr::null(),
+            0.0,
+        );
     }
 }
 

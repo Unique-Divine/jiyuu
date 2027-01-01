@@ -20,9 +20,12 @@ use crate::discover_results::{
     FileInfo, IgnoredFile, cbm_discover_free, cbm_discover_free_excluded,
     cbm_discover_free_ignored,
 };
+use crate::file_access::{is_denied, is_folder_denied};
+use crate::settled_manifest::is_setting;
 use sphinx::Suffixes;
 
 const IGNORED_CAP: usize = 2_000;
+const NO_PERMISSION: &str = "no-permission";
 
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
@@ -283,7 +286,8 @@ impl Snapshot {
 
     fn ignore(&mut self, path: &Path, reason: &str) {
         self.ignored_total += 1;
-        if self.ignored.len() < IGNORED_CAP {
+        // None of the files that Mori may not read may get lost.
+        if self.ignored.len() < IGNORED_CAP || reason == NO_PERMISSION {
             self.ignored.push((path.into(), reason.as_bytes().to_vec()));
         }
     }
@@ -502,6 +506,10 @@ impl Walk {
         stack: &mut IgnoreStack,
         inherited_suffixes: &Suffixes,
     ) -> io::Result<()> {
+        if !rel.as_os_str().is_empty() && is_folder_denied(path) {
+            self.snapshot.ignore(rel, NO_PERMISSION);
+            return Ok(());
+        }
         let entries = match fs::read_dir(path) {
             Ok(entries) => entries,
             // The ordinary C walk abandons a child it cannot open.
@@ -706,6 +714,10 @@ impl Walk {
                 None
             }
         };
+        let setting = is_setting(rel.as_os_str().as_bytes());
+        if (language.is_some() || setting) && is_denied(absolute) {
+            return FileVerdict::Ignore(NO_PERMISSION);
+        }
         language.map_or(FileVerdict::Unknown, FileVerdict::Include)
     }
 }
@@ -1023,6 +1035,16 @@ fn matches_production_when_a_child_cannot_be_read_or_statted() {
     scratch.write("src/main.rs", "fn main() {}\n");
     scratch.write("blocked-read/hidden.rs", "fn hidden() {}\n");
     scratch.write("blocked-stat/hidden.rs", "fn hidden() {}\n");
+    scratch.write("blocked.rs", "fn hidden() {}\n");
+    scratch.write("go.mod", "module a\n");
+    scratch.write("notes.unknown", "text\n");
+    for name in ["blocked.rs", "go.mod", "notes.unknown"] {
+        fs::set_permissions(
+            scratch.0.join(name),
+            fs::Permissions::from_mode(0o0),
+        )
+        .unwrap();
+    }
     let blocked_read = scratch.0.join("blocked-read");
     let blocked_stat = scratch.0.join("blocked-stat");
 
@@ -1060,6 +1082,14 @@ fn matches_production_when_a_child_cannot_be_read_or_statted() {
         native.sort();
         rust.sort();
         assert_eq!(native, rust, "{mode:?}");
+        let closed = ["blocked-read", "blocked-stat", "blocked.rs", "go.mod"]
+            .map(|path| (path.as_bytes(), NO_PERMISSION.as_bytes()));
+        let named: Vec<_> = native
+            .ignored
+            .iter()
+            .map(|(p, r)| (&p.0[..], &r[..]))
+            .collect();
+        assert_eq!(named, closed, "{mode:?}");
     }
 }
 

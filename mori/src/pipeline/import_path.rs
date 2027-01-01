@@ -5,6 +5,7 @@ const SCRIPTS: [&[u8]; 8] = [
 ];
 
 /// Is the file JS or TS, or does it have a part in such a language?
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
 pub(crate) fn is_script(file: &[u8]) -> bool {
     let parts: [&[u8]; 3] = [b".vue", b".svelte", b".astro"];
     SCRIPTS.iter().chain(&parts).any(|end| file.ends_with(end))

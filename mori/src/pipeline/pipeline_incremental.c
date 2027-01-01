@@ -9,6 +9,7 @@
  *
  * Called from pipeline.c when a DB with stored hashes already exists.
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 
 enum { INCR_RING_BUF = 4, INCR_RING_MASK = 3, INCR_TS_BUF = 24 };
@@ -403,6 +404,11 @@ static int semantic_manifest_walk_controls(semantic_manifest_builder_t *builder,
     enum { MANIFEST_WALK_MAX_DEPTH = 64 };
     if (depth >= MANIFEST_WALK_MAX_DEPTH)
         return 0;
+    /* The scan names a folder that Mori may not enter, also if Mori may list
+     * it, and the run goes on without it. */
+    if (depth > 0 && !builder->frozen && cbm_rust_folder_denied(abs_dir)) {
+        return 0;
+    }
     cbm_dir_t *dir = cbm_opendir(abs_dir);
     if (!dir) {
         /* A nested directory we can't open has no control files to
@@ -3244,6 +3250,7 @@ static char *closure_gql_read(const char *repo_path, const char *rel, size_t *le
         *len = buf ? fread(buf, SKIP_ONE, (size_t)size, f) : 0;
         if (buf) {
             buf[*len] = '\0';
+            buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, len, SKIP_ONE);
         }
     }
     (void)fclose(f);
@@ -3749,8 +3756,9 @@ typedef struct {
 
 typedef bool (*closure_path_fn)(void *context, const char *path);
 extern const char *mori_closure_classify_manifest(closure_manifest_delta_t *delta, void *context,
-                                                 closure_path_fn discovered,
-                                                 closure_path_fn try_seed_alias);
+                                                  closure_path_fn discovered,
+                                                  closure_path_fn try_seed_alias,
+                                                  closure_path_fn closed);
 
 typedef struct {
     CBMHashTable *files_by_path;
@@ -3758,11 +3766,30 @@ typedef struct {
     const cbm_file_info_t *files;
     int file_count;
     const cbm_path_alias_collection_t *aliases;
+    const cbm_pipeline_t *pipeline;
 } closure_manifest_context_t;
 
 static bool closure_manifest_discovered(void *data, const char *path) {
     const closure_manifest_context_t *context = data;
     return cbm_ht_get(context->files_by_path, path) != NULL;
+}
+
+/* Did the scan leave the file out only because Mori may not read it or a folder
+ * above it? */
+static bool closure_manifest_closed(void *data, const char *path) {
+    const closure_manifest_context_t *context = data;
+    cbm_ignored_file_t *left_out = NULL;
+    int count = 0;
+    cbm_pipeline_get_ignored(context->pipeline, &left_out, &count, NULL);
+    for (int i = 0; i < count; i++) {
+        size_t length = strlen(left_out[i].rel_path);
+        if (strncmp(left_out[i].rel_path, path, length) == 0 &&
+            (path[length] == '\0' || path[length] == '/') &&
+            strcmp(left_out[i].reason, "no-permission") == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool closure_manifest_seed_alias(void *data, const char *path) {
@@ -3874,6 +3901,7 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
         .files = run->files,
         .file_count = run->file_count,
         .aliases = run->plan_aliases,
+        .pipeline = run->pipeline,
     };
     closure_manifest_delta_t delta = {
         .stored = run->stored,
@@ -3884,8 +3912,9 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
         .stored_count = run->stored_count,
         .fresh_count = run->fresh_count,
     };
-    const char *decline = mori_closure_classify_manifest(
-        &delta, &manifest_context, closure_manifest_discovered, closure_manifest_seed_alias);
+    const char *decline =
+        mori_closure_classify_manifest(&delta, &manifest_context, closure_manifest_discovered,
+                                       closure_manifest_seed_alias, closure_manifest_closed);
     cbm_log_info("incremental.closure_manifest", "implementation", "rust", "outcome",
                  decline ? decline : "classified");
     if (decline) {
@@ -5765,7 +5794,9 @@ static int closure_install_stage(const closure_publish_t *run, char *stage,
             cbm_file_hash_t *row = &rows[generation.manifest_count++];
             *row = run->kept[i];
             row->project = generation.project;
-            row->sha256 = CBM_FILE_HASH_KEPT;
+            if (!row->sha256 || strcmp(row->sha256, CBM_FILE_HASH_TAKEN_OVER) != 0) {
+                row->sha256 = CBM_FILE_HASH_KEPT;
+            }
         }
         generation.manifest = rows;
     }

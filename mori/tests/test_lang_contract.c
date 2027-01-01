@@ -2056,6 +2056,31 @@ TEST(contract_rust_impl_names_the_right_type) {
     PASS();
 }
 
+/* As in serde: a macro re-exports the traits, and structs here have their names. */
+TEST(contract_rust_impl_of_a_trait_never_goes_to_a_struct) {
+    const LangFile files[] = {
+        {"kit/Cargo.toml",
+         "[package]\nname = \"kit\"\n\n[dependencies]\nkit_core = { path = \"../kit_core\" }\n"},
+        {"kit/src/lib.rs", "macro_rules! root {\n    () => {\n        pub use kit_core::ser;\n    "
+                           "};\n}\nroot!();\nmod private;\n"},
+        {"kit/src/private.rs", "mod ser;\n"},
+        {"kit/src/private/ser.rs",
+         "use crate::ser;\nmod content {\n    use crate::ser;\n    pub struct Map;\n"
+         "    impl ser::Map for Map {}\n}\npub struct Flat;\nimpl ser::Map for Flat {}\n"},
+        {"kit_core/Cargo.toml", "[package]\nname = \"kit_core\"\n"},
+        {"kit_core/src/lib.rs", "pub mod ser;\n"},
+        {"kit_core/src/ser.rs", "pub trait Map {}\n"}};
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, sizeof(files) / sizeof(files[0]),
+        "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT s.name || '>' || t.label || "
+        "':' || t.file_path AS line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t "
+        "ON t.id = e.target_id WHERE e.type = 'IMPLEMENTS' ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Flat>Interface:kit_core/src/ser.rs Map>Interface:kit_core/src/ser.rs");
+    PASS();
+}
+
 /* jiyuu#2031, second point: these edges depended on the number of files. */
 TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
     const LangFile files[] = {
@@ -2326,6 +2351,7 @@ SUITE(lang_contract) {
     RUN_TEST(contract_grpc_client_meets_proto_route);
     RUN_TEST(contract_grpc_same_named_services_stay_apart);
     RUN_TEST(contract_rust_impl_names_the_right_type);
+    RUN_TEST(contract_rust_impl_of_a_trait_never_goes_to_a_struct);
     RUN_TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files);
     RUN_TEST(contract_server_handler_calls_the_interface);
     RUN_TEST(contract_small_project_types_calls_of_generated_files);

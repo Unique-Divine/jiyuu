@@ -5129,6 +5129,238 @@ TEST(incremental_file_without_permission_does_not_stop_the_run) {
     th_rmtree(tmp);
     PASS();
 }
+
+/* A file that loses its permission is no deleted file. Here, a deleted Go file
+ * would mean a full build, because go.mod gives its package a path. */
+TEST(incremental_file_that_loses_its_permission_is_not_deleted) {
+    static const char of_file[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'pay/pay.go'";
+    static const char calls[] = "SELECT COUNT(*) FROM edges e JOIN nodes n ON n.id = e.target_id "
+                                "WHERE e.type = 'CALLS' AND n.file_path = 'pay/pay.go'";
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'pay/pay.go' AND detail = 'no-permission'";
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_closed_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "go.mod", "module shop\n\ngo 1.22\n");
+    write_temp_file(tmp, "pay/pay.go", "package pay\n\nfunc Pay() int { return 1 }\n");
+    write_temp_file(tmp, "main.go",
+                    "package main\n\nimport \"shop/pay\"\n\nfunc main() { pay.Pay() }\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/closed.db", tmp);
+    snprintf(path, sizeof(path), "%s/pay/pay.go", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int nodes = k8s_inc_count(db, of_file);
+    int edges = k8s_inc_count(db, calls);
+    ASSERT_GT(nodes, 0);
+    ASSERT_EQ(edges, 1);
+
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    for (int run = 0; run < 2; run++) {
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+        ASSERT_EQ(k8s_inc_count(db, calls), edges);
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, calls), edges);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* A deleted file goes, as before. */
+    ASSERT_EQ(remove(path), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* A full build that starts for another reason takes over what the index has of a
+ * file that Mori may not read. Each new Python function starts one. */
+TEST(full_build_keeps_a_file_that_may_not_be_read) {
+    static const char of_file[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'lib/x.py'";
+    static const char links[] = "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+                                "JOIN nodes t ON t.id = e.target_id "
+                                "WHERE s.file_path = 'lib/x.py' OR t.file_path = 'lib/x.py'";
+    static const char calls[] = "SELECT COUNT(*) FROM edges e JOIN nodes t ON t.id = e.target_id "
+                                "WHERE e.type = 'CALLS' AND t.file_path = 'lib/x.py'";
+    static const char folder[] = "SELECT COUNT(*) FROM nodes WHERE label = 'Folder'";
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'lib/x.py' AND detail = 'no-permission'";
+    static const char *const sources[] = {
+        "def z():\n    return 3\n\n\ndef z1():\n    return 4\n",
+        "def z():\n    return 3\n\n\ndef z2():\n    return 5\n\n\ndef z3():\n    return 6\n",
+        "def z():\n    return 3\n\n\ndef z4():\n    return 7\n",
+        "def z():\n    return 3\n\n\ndef z5():\n    return 8\n",
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_full_keep_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "lib/x.py", "def x():\n    return 1\n\n\ndef x2():\n    return x()\n");
+    write_temp_file(tmp, "y.py", "from lib.x import x\n\n\ndef y():\n    return x()\n");
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/keep.db", tmp);
+    snprintf(path, sizeof(path), "%s/lib/x.py", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int nodes = k8s_inc_count(db, of_file);
+    int edges = k8s_inc_count(db, links);
+    int called = k8s_inc_count(db, calls);
+    int folders = k8s_inc_count(db, folder);
+    ASSERT_GT(nodes, 2);
+    ASSERT_EQ(called, 2);
+    ASSERT_GT(folders, 0);
+
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    /* The second one has to take over what the first one took over. */
+    for (int run = 0; run < 2; run++) {
+        write_temp_file(tmp, "z.py", sources[run]);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+        ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+        ASSERT_EQ(k8s_inc_count(db, links), edges);
+        ASSERT_EQ(k8s_inc_count(db, calls), called);
+        ASSERT_EQ(k8s_inc_count(db, folder), folders);
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    /* A partial update must not forget that the other files were linked without
+     * this one. The run that can read it again links them anew. */
+    write_temp_file(tmp, "y.py", "from lib.x import x\n\n\ndef y():\n    a = x()\n    return a\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, calls), called);
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, links), edges);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* Somebody keeps the file out: then its permission does not matter. */
+    take_permission(path);
+    write_temp_file(tmp, ".cbmignore", "lib/x.py\n");
+    write_temp_file(tmp, "z.py", sources[2]);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    write_temp_file(tmp, ".cbmignore", "\n");
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+
+    ASSERT_EQ(remove(path), 0);
+    write_temp_file(tmp, "z.py", sources[3]);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* The same for a whole folder, with a file in it that has a syntax error. */
+TEST(full_build_keeps_a_folder_that_may_not_be_read) {
+    static const char *const counts[] = {
+        "SELECT COUNT(*) FROM nodes WHERE file_path LIKE 'web%'",
+        "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+        "JOIN nodes t ON t.id = e.target_id "
+        "WHERE s.file_path LIKE 'web%' OR t.file_path LIKE 'web%'",
+        "SELECT COUNT(*) FROM index_coverage WHERE rel_path = 'web/deep/b.py' "
+        "AND kind LIKE 'parse_%'",
+        "SELECT COUNT(*) FROM nodes WHERE project LIKE '%::missed'",
+    };
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'web' AND detail = 'no-permission'";
+    enum { COUNTS = sizeof(counts) / sizeof(counts[0]) };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_full_keep_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "web/a.py", "def a():\n    return 1\n\n\ndef a2():\n    return a()\n");
+    write_temp_file(tmp, "web/deep/b.py", "def b():\n    return 1\n\n\ndef bad(:\n");
+    write_temp_file(tmp, "y.py", "from web.a import a\n\n\ndef y():\n    return a()\n");
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/keep.db", tmp);
+    snprintf(path, sizeof(path), "%s/web", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int before[COUNTS];
+    for (int i = 0; i < COUNTS; i++) {
+        before[i] = k8s_inc_count(db, counts[i]);
+        ASSERT_GT(before[i], 0);
+    }
+
+    take_permission(path);
+    if (access(path, R_OK) == 0) { /* such as root */
+        ASSERT_EQ(chmod(path, 0700), 0);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every folder");
+    }
+    /* No edit, then a full build, then no edit. */
+    for (int run = 0; run < 3; run++) {
+        if (run == 1) {
+            write_temp_file(tmp, "z.py", "def z():\n    return 3\n\n\ndef z1():\n    return 4\n");
+        }
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        if (run == 1) {
+            ASSERT_EQ(cbm_pipeline_incremental_test_last_route(),
+                      CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+        }
+        for (int i = 0; i < COUNTS; i++) {
+            ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+        }
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    ASSERT_EQ(chmod(path, 0700), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    for (int i = 0; i < COUNTS; i++) {
+        ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+    }
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* Mori may list this folder but not enter it or the one in it. */
+    ASSERT_EQ(chmod(path, 0400), 0);
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n\n\ndef listed():\n    return 4\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    for (int i = 0; i < COUNTS; i++) {
+        ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+    }
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+    ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM nodes WHERE name = 'listed'"), 1);
+
+    /* The closed folder is all that is left. */
+    take_permission(path);
+    char gone[512];
+    snprintf(gone, sizeof(gone), "%s/y.py", tmp);
+    ASSERT_EQ(remove(gone), 0);
+    snprintf(gone, sizeof(gone), "%s/z.py", tmp);
+    ASSERT_EQ(remove(gone), 0);
+    int of_folder = k8s_inc_count(db, counts[0]);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, counts[0]), of_folder);
+    ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM nodes WHERE file_path = 'z.py'"), 0);
+    ASSERT_EQ(chmod(path, 0700), 0);
+    th_rmtree(tmp);
+    PASS();
+}
 #endif
 
 /* Deleting the only file that starts a program leaves no Process node
@@ -13826,7 +14058,7 @@ TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds) {
 }
 
 /* The latin-1 'é' of the fixtures below, as the strict JSON reader returns it. */
-#define NON_UTF8_REPLACED "caf\xef\xbf\xbd"
+#define NON_UTF8_REPLACED "caf\xc3\xa9"
 
 /* True when some string in value, at any depth, contains needle. */
 static bool non_utf8_json_has(yyjson_val *value, const char *needle) {
@@ -13906,7 +14138,7 @@ static void non_utf8_read_outcome(cbm_store_t *store, const char *project,
  * both that file's LSP surface and the caller of its unresolved call; one in a
  * Python __all__ string reaches the namespace surface. The strict writer refused
  * each document, which cost the repository every surface row and switched off
- * unresolved-call capture for the run. Each is now strict JSON with U+FFFD. */
+ * unresolved-call capture for the run. Each is now strict JSON with the letter. */
 TEST(pipeline_non_utf8_source_keeps_surfaces_and_unresolved_capture) {
     char tmp[256] = "/tmp/cbm_non_utf8_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -13941,6 +14173,113 @@ TEST(pipeline_non_utf8_source_keeps_surfaces_and_unresolved_capture) {
     ASSERT_EQ(outcome.surface_state[2], 1);
     ASSERT_TRUE(outcome.unresolved_complete);
     ASSERT_EQ(outcome.unresolved_state, 1);
+    PASS();
+}
+
+/* What an index stores for the text of its nodes and edges, one row for each.
+ * -1 if a part is not valid UTF-8 or not valid JSON. */
+static int latin1_rows(const char *db_path, int *calls) {
+    int rows = 0;
+    *calls = 0;
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    /* The JSON carries the names, so one strict parse checks them as well. */
+    const char *sql =
+        "SELECT '[\"' || name || '\",\"' || qualified_name || '\",' || properties || ']',"
+        " 0 FROM nodes WHERE label IN ('Function','Class','Method','Section')"
+        " UNION ALL SELECT properties, type = 'CALLS' FROM edges";
+    if (sqlite3_open_v2(db_path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        rows = -1;
+    }
+    while (rows >= 0 && sqlite3_step(stmt) == SQLITE_ROW) {
+        const char *json = (const char *)sqlite3_column_text(stmt, 0);
+        yyjson_doc *doc = json ? yyjson_read(json, strlen(json), 0) : NULL;
+        if (!doc) {
+            fprintf(stderr, "  [latin-1] not valid: %s\n", json ? json : "(null)");
+        }
+        rows = doc ? rows + 1 : -1;
+        *calls += sqlite3_column_int(stmt, 1);
+        yyjson_doc_free(doc);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return rows;
+}
+
+static int latin1_named(const char *db_path, const char *project, const char *name) {
+    cbm_store_t *store = cbm_store_open_path(db_path);
+    cbm_node_t *nodes = NULL;
+    int count = -1;
+    if (store) {
+        (void)cbm_store_find_nodes_by_name(store, project, name, &nodes, &count);
+        cbm_store_free_nodes(nodes, count);
+        cbm_store_close(store);
+    }
+    return count;
+}
+
+/* A file in Latin-1 or Windows-1252 keeps its names, and a pass that reads the
+ * file again sees the text at the positions that the parser gave. */
+TEST(pipeline_latin1_source_keeps_names_and_text) {
+    char tmp[256] = "/tmp/cbm_latin1_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "a.js",
+                    "/* \xf6\xf6\xf6\xf6 \x93x\x94 */\nfunction gr\xf6\xdf"
+                    "e(x) { return x }\n"
+                    "function go() { return gr\xf6\xdf"
+                    "e(\"Ma\xdf \x96 5 \x80\") }\n");
+    write_temp_file(tmp, "b.py",
+                    "def ma\xdf(x):\n    \"\"\"Gr\xf6\xdf"
+                    "e.\"\"\"\n    return x\n\n\ndef py():\n    return ma\xdf(\"\xfc\")\n");
+    write_temp_file(tmp, "c.go",
+                    "package shop\n\n// Ma\xdf is a size.\nfunc Ma\xdf() int { return 1 }\n\n"
+                    "func Go() int { return Ma\xdf() }\n");
+    write_temp_file(tmp, "d.md",
+                    "# Gr\xf6\xdf"
+                    "e\n\nText.\n");
+    char db[512];
+    char fresh[512];
+    snprintf(db, sizeof(db), "%s/latin1.db", tmp);
+    snprintf(fresh, sizeof(fresh), "%s/fresh.db", tmp);
+    char project[256];
+    for (int run = 0; run < 2; run++) {
+        if (run == 1) {
+            write_temp_file(
+                tmp, "c.go",
+                "package shop\n\n// Ma\xdf is a size.\nfunc Ma\xdf() int { return 20 }\n\n"
+                "func Go() int { return Ma\xdf() }\n");
+        }
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
+        cbm_pipeline_free(p);
+        int calls = 0;
+        ASSERT_GT(latin1_rows(db, &calls), 0);
+        ASSERT_EQ(calls, 3);
+        ASSERT_EQ(latin1_named(db, project,
+                               "gr\xc3\xb6\xc3\x9f"
+                               "e"),
+                  1);
+        ASSERT_EQ(latin1_named(db, project, "ma\xc3\x9f"), 1);
+        ASSERT_EQ(latin1_named(db, project, "Ma\xc3\x9f"), 1);
+        ASSERT_EQ(latin1_named(db, project,
+                               "Gr\xc3\xb6\xc3\x9f"
+                               "e"),
+                  1);
+    }
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    int nodes = 0;
+    int edges = 0;
+    int refs = 0;
+    closure_fresh_full(tmp, fresh, &nodes, &edges, &refs, project);
+    cbm_store_t *store = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(store);
+    ASSERT_EQ(cbm_store_count_nodes(store, project), nodes);
+    ASSERT_EQ(cbm_store_count_edges(store, project), edges);
+    cbm_store_close(store);
+    th_rmtree(tmp);
     PASS();
 }
 
@@ -20005,6 +20344,8 @@ TEST(pipeline_import_of_a_file_below_a_package) {
 #define USE(path, from, name)                                                            \
     "import { " name " } from '" path "';\nexport function " from "() {\n  return " name \
     "('a');\n}\n"
+#define AS(path, from, what, name) \
+    "import " what " from '" path "';\nexport function " from "() {\n  return " name "('a');\n}\n"
     static const char *const files[][2] = {
         {"packages/kit/package.json", "{\"name\": \"@acme/kit\", \"main\": \"./index.ts\"}"},
         {"packages/kit/index.ts", "export {};\n"},
@@ -20035,8 +20376,87 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"app/tone.ts", USE("@acme/ex/tone", "tone", "fade")},
         {"app/named.ts", USE("@acme/ex/color", "named", "shade")},
         {"app/pattern.ts", USE("@acme/ex/x/low", "pattern", "fade")},
+        /* The local name differs from the function, which has the name of its file. */
+        {"packages/kit/within.ts", WORDS("within") WORDS("beside")},
+        {"packages/kit/blend.ts", "export default function blend(a) {\n  return a;\n}\n"},
+        {"packages/kit/later.ts", "const later = (a) => a;\nexport default later;\n"},
+        {"packages/kit/plain.ts", "export default 1;\n" WORDS("other")},
+        {"other/local.ts", WORDS("near") WORDS("far") WORDS("mix") WORDS("soon") WORDS("none")},
+        {"packages/kit/screen.ts",
+         WORDS("screen") "export default function panel(a) {\n  return a;\n}\n"},
+        {"app/own.ts", AS("@acme/kit/screen", "own", "panel", "panel")},
+        {"app/renamed.ts", AS("@acme/kit/within", "renamed", "{ within as near }", "near")},
+        {"app/second.ts", AS("@acme/kit/within", "second", "{ beside as far }", "far")},
+        {"app/default.ts", AS("@acme/kit/blend", "by_default", "mix", "mix")},
+        {"app/as_default.ts", AS("@acme/kit/blend", "as_default", "{ default as mix }", "mix")},
+        {"packages/kit/Panel.tsx", "export const Panel = (p) => <p>{p.a}</p>;\n"},
+        {"packages/kit/Card.tsx", "export default function Card(p) {\n  return <p>{p.a}</p>;\n}\n"},
+        {"app/element.tsx",
+         "import { Panel as Inner } from '@acme/kit/Panel';\n"
+         "import Box from '../packages/kit/Card';\n"
+         "export function element() {\n  return <Inner a={<Box a={1} />} />;\n}\n"},
+        /* A component of an outside package is no function of the project. */
+        {"other/away.ts", WORDS("link")},
+        {"app/outside.tsx", "import Link from 'next/link';\nexport function outside() {\n"
+                            "  return <Link href=\"/\" />;\n}\n"},
+        {"app/part.vue",
+         "<script setup lang=\"ts\">\n" AS("@acme/kit/within", "part", "{ within as near }",
+                                           "near") "</script>\n"},
+        {"app/constant.ts", AS("@acme/kit/later", "constant", "soon", "soon")},
+        {"app/value.ts", AS("@acme/kit/plain", "value", "none", "none")},
+        {"app/rel_renamed.ts",
+         AS("../packages/kit/within", "rel_renamed", "{ within as near }", "near")},
+        {"app/rel_default.ts", AS("../packages/kit/blend", "rel_default", "mix", "mix")},
+        /* A default export that is an object of functions, one with the name of the file. */
+        {"packages/kit/color.ts",
+         WORDS("color") WORDS("shade_of") "export default { color, shade_of };\n"},
+        {"app/object.ts", AS("@acme/kit/color", "object", "paint", "paint.shade_of")},
+        {"app/rel_object.js", AS("../packages/kit/color", "rel_object", "paint", "paint.shade_of")},
+        {"app/vue_object.vue", "<script>\n" AS("../packages/kit/color", "vue_object", "paint",
+                                               "paint.shade_of") "</script>\n"},
+        /* A class: its static methods, their results, and another local name. */
+        {"packages/kit/Maker.ts",
+         "export class Maker {\n  static make(a: number): Maker {\n    return new Maker();\n  }\n"
+         "  static async later(a: number): Promise<Maker> {\n    return new Maker();\n  }\n  "
+         "build() {\n    return 1;\n  }\n}\n"},
+        {"packages/kit/tools.ts",
+         "export class Forge {\n  static make(a: number): Forge {\n    return new Forge();\n  }\n"
+         "  static async later(a: number): Promise<Forge> {\n    return new Forge();\n  }\n  "
+         "build() {\n    return 1;\n  }\n}\n"},
+        {"packages/kit/Press.ts", "export default class Press {\n  static make(a: number): Press "
+                                  "{\n    return new Press();\n  }\n"
+                                  "  static async later(a: number): Promise<Press> {\n    return "
+                                  "new Press();\n  }\n  build() {\n    return 1;\n  }\n}\n"},
+        {"other/Maker.ts",
+         "export class Decoy {\n  static make(a: number): Decoy {\n    return new Decoy();\n  }\n"
+         "  static async later(a: number): Promise<Decoy> {\n    return new Decoy();\n  }\n  "
+         "build() {\n    return 1;\n  }\n}\n"},
+        {"app/chain.ts", "import { Maker } from '@acme/kit/Maker';\nexport async function chain() "
+                         "{\n  return Maker.make(1).build();\n}\n"},
+        {"app/chain_rel.ts", "import { Maker } from '../packages/kit/Maker';\nexport async "
+                             "function chain_rel() {\n  return Maker.make(1).build();\n}\n"},
+        {"app/chain_later.ts",
+         "import { Maker } from '@acme/kit/Maker';\nexport async function chain_later() {\n"
+         "  return (await Maker.later(1)).build();\n}\n"},
+        {"app/chain_tools.ts", "import { Forge } from '@acme/kit/tools';\nexport async function "
+                               "chain_tools() {\n  return Forge.make(1).build();\n}\n"},
+        {"app/chain_as.ts", "import { Forge as Smithy } from '../packages/kit/tools';\nexport "
+                            "async function chain_as() {\n  return Smithy.make(1).build();\n}\n"},
+        {"app/made.ts", "import { Maker as Builder } from '@acme/kit/Maker';\nexport async "
+                        "function made() {\n  return new Builder();\n}\n"},
+        {"app/made_rel.ts", "import { Forge as Builder } from '../packages/kit/tools';\nexport "
+                            "async function made_rel() {\n  return new Builder().build();\n}\n"},
+        {"app/pressed.ts", "import Stamp from '@acme/kit/Press';\nexport async function pressed() "
+                           "{\n  return Stamp.make(1).build();\n}\n"},
+        /* A folder with the name of a package that has no such file, and another language. */
+        {"packages/parts/package.json", "{\"name\": \"parts\"}"},
+        {"web/parts/util.ts", WORDS("fit")},
+        {"web/use_parts.ts", USE("parts/util", "use_parts", "fit")},
+        {"contracts/plain/Words.sol", "contract Words {}\n"},
+        {"app/use.sol", "import \"plain/Words.sol\";\ncontract Use {}\n"},
     };
 #undef WORDS
+#undef AS
 #undef USE
     static const struct {
         const char *type;
@@ -20054,6 +20474,40 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"CALLS", ".short.short_path", ".src.deep.hue.tint", 1},
         {"CALLS", ".named.named", ".ex.src.hue.shade", 1},
         {"CALLS", ".pattern.pattern", ".src.parts.low.fade", 1},
+        {"CALLS", ".own.own", ".kit.screen.panel", 1},
+        {"CALLS", ".own.own", ".kit.screen.screen", 0},
+        {"CALLS", ".renamed.renamed", ".kit.within.within", 1},
+        {"CALLS", ".second.second", ".kit.within.beside", 1},
+        {"CALLS", ".default.by_default", ".kit.blend.blend", 1},
+        {"CALLS", ".as_default.as_default", ".kit.blend.blend", 1},
+        {"CALLS", ".outside.outside", ".other.away.link", 0},
+        {"CALLS", ".element.element", ".kit.Panel.Panel", 1},
+        {"CALLS", ".element.element", ".kit.Card.Card", 1},
+        {"CALLS", ".part.part", ".kit.within.within", 1},
+        {"CALLS", ".constant.constant", ".kit.later.later", 1},
+        {"CALLS", ".value.value", ".kit.plain", 0},
+        {"CALLS", ".rel_renamed.rel_renamed", ".kit.within.within", 1},
+        {"CALLS", ".rel_default.rel_default", ".kit.blend.blend", 1},
+        {"CALLS", ".object.object", ".kit.color.shade_of", 1},
+        {"CALLS", ".rel_object.rel_object", ".kit.color.shade_of", 1},
+        {"CALLS", ".vue_object.vue_object", ".kit.color.shade_of", 1},
+        {"CALLS", ".chain.chain", ".kit.Maker.Maker.make", 1},
+        {"CALLS", ".chain.chain", ".kit.Maker.Maker.build", 1},
+        {"CALLS", ".chain_rel.chain_rel", ".kit.Maker.Maker.make", 1},
+        {"CALLS", ".chain_rel.chain_rel", ".kit.Maker.Maker.build", 1},
+        {"CALLS", ".chain_later.chain_later", ".kit.Maker.Maker.later", 1},
+        {"CALLS", ".chain_later.chain_later", ".kit.Maker.Maker.build", 1},
+        {"CALLS", ".chain_tools.chain_tools", ".kit.tools.Forge.make", 1},
+        {"CALLS", ".chain_tools.chain_tools", ".kit.tools.Forge.build", 1},
+        {"CALLS", ".chain_as.chain_as", ".kit.tools.Forge.make", 1},
+        {"CALLS", ".chain_as.chain_as", ".kit.tools.Forge.build", 1},
+        {"CALLS", ".made.made", ".kit.Maker.Maker", 1},
+        {"CALLS", ".made_rel.made_rel", ".kit.tools.Forge", 1},
+        {"CALLS", ".made_rel.made_rel", ".kit.tools.Forge.build", 1},
+        {"CALLS", ".pressed.pressed", ".kit.Press.Press.make", 1},
+        {"CALLS", ".pressed.pressed", ".kit.Press.Press.build", 1},
+        {"IMPORTS", ".use_parts.ts.__file__", ".web.parts.util", 1},
+        {"IMPORTS", ".use.sol.__file__", ".contracts.plain.Words.Words", 1},
         {"IMPORTS", ".tone.ts.__file__", ".ex.src", 0},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
@@ -27698,6 +28152,69 @@ TEST(pipeline_swift_in_scope_binding_issue2436) {
         {"Calls.siblings(_:Bool)", "Types.Reader.read(count:Int)", 1},
         {"Calls.siblings(_:Bool)", "Types.Decoy.write(count:Int)", 0},
         {"Calls.siblings(_:Bool)", "Types.Decoy.read(count:Int)", 0},
+    };
+    return swift_call_pairs_case(files, 2, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
+}
+
+/* A call without a receiver can run the closure in a property, a parameter or a local value.
+ * It must not go to a class that only has a method of that name. */
+TEST(pipeline_swift_closure_value_is_no_method) {
+    const char *files[] = {
+        "Types.swift",
+        "class Out {\n"
+        "    func put(_ a: Int) {}\n"
+        "    func push(_ a: Int) {}\n"
+        "    func send(_ a: Int) {}\n"
+        "}\n"
+        "class Base {\n"
+        "    var put: (Int) -> Void = { _ in }\n"
+        "    func send(_ a: Int) {}\n"
+        "}\n",
+        "Calls.swift",
+        "class Near {\n"
+        "    var put: (Int) -> Void = { _ in }\n"
+        "    func own() { put(1) }\n"
+        "    func inClosure() { [1].forEach { a in put(a) } }\n"
+        "    func other() { push(1) }\n"
+        "}\n"
+        "class Maybe {\n"
+        "    var put: ((Int) -> Void)?\n"
+        "    func optional() { put?(1) }\n"
+        "}\n"
+        "class Child: Base {\n"
+        "    func inherited() { put(1) }\n"
+        "    func method() { send(1) }\n"
+        "}\n"
+        "class Both {\n"
+        "    var put: Int = 1\n"
+        "    func put(_ a: Int) {}\n"
+        "    func both() { put(1) }\n"
+        "}\n"
+        "class Inner {\n"
+        "    struct Part { var push: Int = 1 }\n"
+        "    func outside() { push(1) }\n"
+        "}\n"
+        "func parameter(put: (Int) -> Void) { put(1) }\n"
+        "func local() {\n"
+        "    let put: (Int) -> Void = { _ in }\n"
+        "    put(1)\n"
+        "}\n",
+    };
+    const swift_call_pair_t pairs[] = {
+        {"Calls.Near.own()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.inClosure()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.own()", "Calls.put", 1},
+        {"Calls.Near.inClosure()", "Calls.put", 1},
+        {"Calls.Child.inherited()", "Types.put", 1},
+        {"Calls.parameter(put:(Int)=>Void)", "Calls.put", 0},
+        {"Calls.Near.other()", "Types.Out.push(_:Int)", 1},
+        {"Calls.Maybe.optional()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Child.inherited()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Child.method()", "Types.Base.send(_:Int)", 1},
+        {"Calls.Both.both()", "Calls.Both.put(_:Int)", 1},
+        {"Calls.Inner.outside()", "Types.Out.push(_:Int)", 1},
+        {"Calls.parameter(put:(Int)=>Void)", "Types.Out.put(_:Int)", 0},
+        {"Calls.local()", "Types.Out.put(_:Int)", 0},
     };
     return swift_call_pairs_case(files, 2, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
 }
@@ -35922,7 +36439,23 @@ TEST(pipeline_kotlin_known_block_objects) {
         "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n"
         "class Far {\n    val own: (Int) -> Unit = {}\n}\nfun far(block: Far.() -> Unit) {}\n"
         "class Given(val own: (Int) -> Unit)\nfun given(block: Given.() -> Unit) {}\n"
-        "fun near(block: app.use.Near.() -> Unit) {}\n",
+        "fun near(block: app.use.Near.() -> Unit) {}\n"
+        "interface Link {\n    val send: (Int) -> Unit\n}\nfun Link.send() {}\n"
+        "interface Flow<T> {\n    val pass: (T) -> Unit\n}\nfun <T> Flow<T>.pass() {}\n"
+        "class Plug(val fix: () -> Unit, val tie: (String) -> Unit)\n"
+        "fun plug(block: Plug.() -> Unit) {}\nfun Builder.fix(a: Int) {}\n"
+        "class Rock\nfun Rock.sole(a: Int) {}\n"
+        "class Text(val own: (String) -> Unit)\nfun text(block: Text.() -> Unit) {}\n"
+        "class Two {\n    val own: (Int, x: Int) -> Unit = { _, _ -> }\n}\n"
+        "fun two(block: Two.() -> Unit) {}\n"
+        "class Wide(val own: (Long) -> Unit, val sole: (Long) -> Unit)\nfun wide(block: Wide.() -> "
+        "Unit) {}\n"
+        "class Free(val own: suspend (Any) -> Unit)\nfun free(block: Free.() -> Unit) {}\n"
+        "class Self(val own: Self.(Int) -> Unit)\nfun self(block: Self.() -> Unit) {}\n"
+        "class Lazy {\n    val own = { a: Int -> a }\n}\nfun lambda(block: Lazy.() -> Unit) {}\n"
+        "class Title {\n    var own = \"\"\n}\nfun title(block: Title.() -> Unit) {}\n"
+        "class Act {\n    operator fun invoke(a: String) {}\n}\n"
+        "class Acts(val own: Act)\nfun act(block: Acts.() -> Unit) {}\n",
         "package app.use\nimport app.net.*\nimport app.build.*\n"
         "fun known() { engine { config(1) } }\n"
         "fun nested() { engine { build { config(1) } } }\n"
@@ -35939,21 +36472,57 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun givenProperty() { build { given { own(1) } } }\n"
         "fun number() { build { near { install(1) } } }\n"
         "fun hidden() { build { engine { hide(1) } } }\n"
+        "fun written(far: Far, given: Given) {\n    far.own(1)\n    given.own(1)\n}\n"
         "class Owner {\n    private fun keep(a: Int) {}\n"
-        "    fun inside() { engine { keep(1) } }\n}\n"};
+        "    fun inside() { engine { keep(1) } }\n}\n"
+        "fun extended(link: Link, flow: Flow<Int>) {\n    link.send()\n    flow.pass()\n}\n"
+        "fun aroundBlock() { build { plug { fix(1) } } }\n"
+        "fun unrelated(wide: Wide) { wide.sole(1) }\n"
+        "fun textProperty() { build { text { own(1) } } }\n"
+        "fun twoProperty() { build { two { own(1) } } }\n"
+        "fun wideProperty() { build { wide { own(1) } } }\n"
+        "fun freeProperty() { build { free { own(1) } } }\n"
+        "fun selfProperty() { build { self { own(1) } } }\n"
+        "fun lambdaProperty() { build { lambda { own(1) } } }\n"
+        "fun titleProperty() { build { title { own(1) } } }\n"
+        "fun actProperty() { build { act { own(1) } } }\n"
+        "fun actText() { build { act { own(\"x\") } } }\n"
+        "class Scope {\n    fun Plug.tie(a: Int) {}\n"
+        "    fun ownExtension(plug: Plug) { plug.tie(1) }\n}\n"};
     static const struct {
         const char *caller, *callee;
         int count;
-    } calls[] = {{".known", ".Client.config", 1},      {".nested", ".Client.config", 1},
-                 {".nearest", ".Client.install", 1},   {".nearest", ".Builder.install", 0},
-                 {".further", ".Builder.own", 1},      {".member", ".Builder.install", 1},
-                 {".member", ".Client.install", 0},    {".inherited", ".Builder.install", 1},
-                 {".inherited", ".Client.install", 0}, {".receiver", ".Builder.install", 1},
-                 {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0},
-                 {".mine", ".Client.tune", 1},         {".property", ".Builder.own", 0},
-                 {".farProperty", ".Builder.own", 0},  {".givenProperty", ".Builder.own", 0},
-                 {".number", ".Builder.install", 1},   {".hidden", ".Builder.hide", 0},
-                 {".inside", ".Owner.keep", 1}};
+    } calls[] = {{".known", ".Client.config", 1},
+                 {".nested", ".Client.config", 1},
+                 {".nearest", ".Client.install", 1},
+                 {".nearest", ".Builder.install", 0},
+                 {".further", ".Builder.own", 1},
+                 {".member", ".Builder.install", 1},
+                 {".member", ".Client.install", 0},
+                 {".inherited", ".Builder.install", 1},
+                 {".inherited", ".Client.install", 0},
+                 {".receiver", ".Builder.install", 1},
+                 {".receiver", ".Client.install", 0},
+                 {".open", ".Client.config", 0},
+                 {".mine", ".Client.tune", 1},
+                 {".property", ".Builder.own", 0},
+                 {".farProperty", ".Builder.own", 0},
+                 {".givenProperty", ".Builder.own", 0},
+                 {".number", ".Builder.install", 1},
+                 {".hidden", ".Builder.hide", 0},
+                 {".written", ".Builder.own", 0},
+                 {".inside", ".Owner.keep", 1},
+                 {".extended", ".send", 1},
+                 {".extended", ".pass", 1},
+                 {".unrelated", ".sole", 0},
+                 {".textProperty", ".Builder.own", 1},
+                 {".actProperty", ".Builder.own", 1},
+                 {".actText", ".Builder.own", 0},
+                 {".twoProperty", ".Builder.own", 1},
+                 {".wideProperty", ".Builder.own", 0},
+                 {".freeProperty", ".Builder.own", 0},
+                 {".selfProperty", ".Builder.own", 0},
+                 {".lambdaProperty", ".Builder.own", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -35973,10 +36542,23 @@ TEST(pipeline_kotlin_known_block_objects) {
         ASSERT_NOT_NULL(s);
         const char *project = cbm_pipeline_project_name(p);
         for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
-            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            /* A target that is ruled out gets no guess by name either. */
+            int found = calls[i].count
+                            ? count_lsp_calls(s, project, calls[i].caller, calls[i].callee)
+                            : count_calls_with(s, project, calls[i].caller, calls[i].callee, "");
             if (found != calls[i].count) {
                 printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
                        calls[i].callee);
+                wrong++;
+            }
+        }
+        /* The resolver leaves these to the lookup by name. */
+        static const char *guessed[][2] = {
+            {".aroundBlock", ".fix"}, {".ownExtension", ".Scope.tie"}, {".titleProperty", ".own"}};
+        for (size_t i = 0; i < sizeof(guessed) / sizeof(guessed[0]); i++) {
+            if (count_calls_with(s, project, guessed[i][0], guessed[i][1], "") != 1) {
+                printf("  %s with %d files has no edge to %s\n", guessed[i][0], counts[c],
+                       guessed[i][1]);
                 wrong++;
             }
         }
@@ -35984,6 +36566,66 @@ TEST(pipeline_kotlin_known_block_objects) {
         if (count_calls_with(s, project, ".property", ".Blocks.own", "") != 1) {
             printf("  .property with %d files does not reach the property\n", counts[c]);
             wrong++;
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* Type tests on classes of another file. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_type_tests_across_files) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Pets.kt", "app/Use.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "open class Pet {\n    open fun speak(): Int = 1\n}\n"
+        "class Dog : Pet() {\n    override fun speak(): Int = 2\n}\n"
+        "class Cat : Pet() {\n    override fun speak(): Int = 3\n}\n"
+        "interface Tag {\n    fun label(): Int\n}\n"
+        "fun next(p: Pet): Pet = p\n",
+        "package app\n"
+        "fun any(o: Any) {\n    when (o) { is Dog, is Cat -> o.speak() }\n}\n"
+        "fun nullable(o: Any?) {\n    when (o) { is Dog, is Cat -> o.speak() }\n}\n"
+        "fun tag(t: Tag) {\n    when (t) { is Dog, is Cat -> t.speak() }\n}\n"
+        "fun assigned(x: Pet) {\n    var p = x\n    if (p is Dog) {\n"
+        "        p = next(p)\n        p.speak()\n    }\n}\n"
+        "fun returned(p: Pet) {\n    if (p !is Dog) return\n    p.speak()\n}\n"
+        "fun both(p: Pet): Boolean = p is Dog && p.speak() > 1\n"
+        "fun value(p: Pet): Int = if (p !is Dog) 0 else p.speak()\n"
+        "fun entry(p: Pet) {\n    val n = when (p) { !is Dog -> 0\n else -> p.speak() }\n}\n"};
+    static const char *const calls[][2] = {{".any", ".Pet.speak"},      {".nullable", ".Pet.speak"},
+                                           {".tag", ".Pet.speak"},      {".assigned", ".Pet.speak"},
+                                           {".returned", ".Dog.speak"}, {".both", ".Dog.speak"},
+                                           {".value", ".Dog.speak"},    {".entry", ".Dog.speak"}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int right = count_lsp_calls(s, project, calls[i][0], calls[i][1]);
+            int all = count_calls_with(s, project, calls[i][0], ".speak", "");
+            if (right != 1 || all != 1) {
+                printf("  %s with %d files: %d of %d edges to %s\n", calls[i][0], counts[c], right,
+                       all, calls[i][1]);
+                wrong++;
+            }
         }
         cbm_store_close(s);
         cbm_pipeline_free(p);
@@ -37495,7 +38137,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":9', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":10', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -37844,12 +38486,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 9}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 10}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 9; version++) {
+        for (int version = 3; version <= 10; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -37925,10 +38567,16 @@ TEST(pipeline_kotlin_stores_constructor_parameters) {
         "class Second {\n"
         "    constructor(n: Int)\n"
         "}\n"
+        "class Held(val a: (Int, d: Dog) -> Unit, val b: (suspend () -> Unit),\n"
+        "           val c: Dog.() -> Unit, private val d: () -> Unit, val e: (() -> Unit)?) {\n"
+        "    val kept: (String) -> Unit = {}\n"
+        "}\n"
         "interface Face\n"};
     static const struct {
         const char *name, *label, *key, *value;
     } rows[] = {{"All", "Class", "$.fd", "d:Dog|-=n:Int|~t:?|~f:?|~*xs:List"},
+                {"Held", "Class", "$.fd", "a:?(Int,?)|b:?()|c:?(*)|-d:?|e:?"},
+                {"kept", "Variable", "$.ret", "?(String)"},
                 {"All", "Method", "$.pn", "one|two"},
                 {"Empty", "Class", "$.fd", ""},
                 {"Bare", "Class", "$.fd", ""},
@@ -48287,6 +48935,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_swift_try_initializer_types_receiver_issue2061);
     RUN_TEST(pipeline_swift_constructor_receiver_keeps_label_match_issue2061);
     RUN_TEST(pipeline_swift_in_scope_binding_issue2436);
+    RUN_TEST(pipeline_swift_closure_value_is_no_method);
     RUN_TEST(pipeline_swift_default_before_required_candidates_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_unresolved_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_parallel_fallback_issue2061);
@@ -48392,6 +49041,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_several_functions_fit);
     RUN_TEST(pipeline_kotlin_library_lambda_keeps_receiver);
     RUN_TEST(pipeline_kotlin_known_block_objects);
+    RUN_TEST(pipeline_kotlin_type_tests_across_files);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
@@ -48678,6 +49328,9 @@ SUITE(pipeline_semantic_manifest_repro) {
 #ifndef _WIN32
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
     RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
+    RUN_TEST(incremental_file_that_loses_its_permission_is_not_deleted);
+    RUN_TEST(full_build_keeps_a_file_that_may_not_be_read);
+    RUN_TEST(full_build_keeps_a_folder_that_may_not_be_read);
 #endif
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);
@@ -48821,6 +49474,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_version_10_index_is_rebuilt_once);
     RUN_TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds);
     RUN_TEST(pipeline_non_utf8_source_keeps_surfaces_and_unresolved_capture);
+    RUN_TEST(pipeline_latin1_source_keeps_names_and_text);
     RUN_TEST(pipeline_existing_artifact_refreshes_after_default_forced_full_reindex);
     RUN_TEST(pipeline_full_cancel_after_predump_preserves_previous_generation);
     RUN_TEST(pipeline_full_cancel_after_destination_prepare_preserves_previous_generation);

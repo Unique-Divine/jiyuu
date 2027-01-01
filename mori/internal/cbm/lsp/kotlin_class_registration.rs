@@ -38,14 +38,14 @@ struct DeclarationView {
 }
 
 #[repr(C)]
-struct ClassRow {
-    qualified: Name,
-    short: Name,
-    bases: *mut Name,
-    fields: *mut Name,
-    field_types: *mut Type,
-    interface: bool,
-    object: bool,
+pub(crate) struct ClassRow {
+    pub(crate) qualified: Name,
+    pub(crate) short: Name,
+    pub(crate) bases: *mut Name,
+    pub(crate) fields: *mut Name,
+    pub(crate) field_types: *mut Type,
+    pub(crate) interface: bool,
+    pub(crate) object: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -56,7 +56,10 @@ enum TypeKind {
 }
 
 unsafe extern "C" {
-    fn cbm_kotlin_add_ast_type(ctx: *mut KotlinContext, row: &ClassRow);
+    pub(crate) fn cbm_kotlin_add_ast_type(
+        ctx: *mut KotlinContext,
+        row: &ClassRow,
+    );
     fn cbm_kotlin_add_ast_member(
         ctx: *mut KotlinContext,
         name: Name,
