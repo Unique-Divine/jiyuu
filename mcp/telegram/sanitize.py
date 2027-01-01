@@ -15,6 +15,7 @@ Defence strategy:
    defence-in-depth inside JSON values.
 """
 
+import base64
 import json
 import re
 import unicodedata
@@ -125,6 +126,17 @@ def _json_default(obj: Any) -> Any:
     if isinstance(obj, bytes):
         return obj.decode("utf-8", errors="replace")
     raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+
+
+def telegram_json(data: dict) -> str:
+    """Preserve binary TL fields alongside sanitized display text."""
+
+    def encode(value):
+        if isinstance(value, bytes):
+            return {"base64": base64.b64encode(value).decode("ascii")}
+        return _json_default(value)
+
+    return json.dumps(sanitize_dict(data), ensure_ascii=False, default=encode)
 
 
 def json_result(payload: Dict[str, Any]) -> str:

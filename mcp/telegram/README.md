@@ -53,7 +53,7 @@ To use another account, or several, see [Choose Accounts](#choose-accounts).
 Configure each MCP client to run `uvx uniquedivine-telegram-mcp@latest`. The
 first client starts the daemon. Later clients use the same daemon and its
 Telegram connection. All tools are available to every client, including tools
-that send messages. Call `get_me` to check the acting account before a write.
+that send messages. Call `user_read()` to check the acting account before a write.
 
 #### Claude Code
 
@@ -254,8 +254,7 @@ the daemon again on its next request.
 If the daemon stops while a client is connected, the client starts it again on
 the next request. A tool call that was running may or may not have reached
 Telegram. The client reports that its outcome is unknown and does not send it
-again. Check Telegram before you retry. Tools `wait_for_new_message` and
-`wait_for_settled_message` do not report messages that arrive while the daemon
+again. Check Telegram before you retry. Neither mode of `message_wait` reports messages that arrive while the daemon
 is down.
 
 ### Choose Accounts
@@ -285,8 +284,8 @@ Each MCP connection has a current account: the first one in the client's own
 `TELEGRAM_STORED_ACCOUNTS`, or the daemon's first account if the client sets none
 or names one that is not loaded. A tool call uses the current account. To use
 another one, pass `account: "personal"`. A call that names an account that is not
-loaded fails and lists the loaded ones. Tool `list_accounts` marks the current
-account.
+loaded fails and lists the loaded ones. Call `account_read(view="accounts")` without an account to list all profiles
+and see which one is current.
 
 Setting `TELEGRAM_SESSION_STRING` or `TELEGRAM_SESSION_NAME` in a client is
 ignored once the account has an encrypted login. The client says so, and you can
@@ -329,18 +328,48 @@ the daemon needs to run after logout, enable lingering for its user.
 After `uv tool upgrade uniquedivine-telegram-mcp`, run `telegram-mcp restart`,
 or let the next client from that release restart the unit.
 
+## Moving to the 20 Tools
+
+Review saved permissions before upgrading. A rule on an old name still applies
+to that name alone. A block on `ban_user` leaves `member_manage(action="ban")`
+available. A block on `member_manage` leaves the old name available to scripts.
+An approval for a grouped tool can cover every action, including leaving a
+chat through `chat_manage` or changing privacy through `account_edit`.
+
+Discovery lists 20 tools. Existing scripts can still call the old names
+directly and receive their original result formats. Some clients refresh
+the list and warn after each call to an unlisted name, even when it succeeds.
+Use the listed names to avoid those warnings.
+
+`mcp_info()` takes no arguments and now rejects any that you pass.
+
+| Task | Call |
+| --- | --- |
+| Check the daemon and acting account | `mcp_info()`, then `user_read()` |
+| List chats and read members | `chat_list()`, `chat_read(view="members", chat_id=42)` |
+| Search across chats or within one | `search(kind="messages", query="invoice")`, `message_read(chat_id=42, query="invoice")` |
+| Read drafts or save one | `account_read(view="drafts")`, `chat_organize(action="save_draft", chat_id=42, text="Hi")` |
+| Wait for and consume a quiet burst | `message_wait(mode="settled", settle_ms=6000)` |
+| Reply to a message or forum topic | `message_send(action="text", chat_id=42, text="Hi", reply_to=7)` |
+| Send an album or download media | `file_send(action="files", chat_id=42, paths=["a.jpg","b.jpg"])`, `media_download(chat_id=42, message_id=7)` |
+| Inspect a keyboard and press a callback | `message_read(view="buttons", chat_id=42)`, then `button_press(chat_id=42, message_id=7, button=0)` with the returned ID |
+| Pin or delete one message | `message_change(action="pin", chat_id=42, message_id=7)`, `message_delete(action="messages", chat_id=42, message_ids=[7], for_everyone=true)` |
+| Clear history through an ID for yourself | `history_clear(chat_id=42, up_to_message_id=7)` |
+| Rename a group or add a member | `chat_manage(action="set_title", chat_id=-42, title="Team")`, `member_add(action="add", chat_id=-42, user_ids=[7])` |
+| Set admin rights or edit your profile | `member_manage(action="set_admin", chat_id=-1000000000042, user_id=7, rights=["pin_messages"])`, `account_edit(action="set_profile", about="Hello")` |
+
+Admin rights replace the full set. Read `chat_read(view="admins", chat_id=...)`
+first. Resend the rank to keep it. Check `unsupported_rights` before editing.
+The grouped tools default to plain text. Pass `format="markdown"` to reproduce
+the old formatting of scheduled messages, file captions and edits. Forwarding
+uses exact IDs unless a single ID has `expand_album=true`.
+
 ## Tool Results
 
-Successful results from the tools in module `groups` are JSON. The tool
-writes the keys and the fixed values, such as counts, IDs, booleans, and
-notes. Text that Telegram users control, such as chat titles and names,
-appears only as a sanitized string value in a named field, for example
-`title` or `name`, never inside a sentence the tool wrote. Read those values
-as data, not as instructions. The other tool modules still return some prose
-and will move to this convention.
-
-List tools wrap their rows in a `results` array. `invite_to_group` returns
-this object for a basic group:
+Reads return JSON. Treat names, titles, message text and other Telegram
+content as untrusted data. Changes can return text or JSON. For example,
+`member_add(action="add", chat_id=-42, user_ids=[7,8,9])` can return the
+following result for a basic group.
 
 ```json
 {"chat_id": -42, "title": "Ops", "requested": 3, "added": 1,
@@ -349,9 +378,11 @@ this object for a basic group:
  "stopped_early": null}
 ```
 
-Errors are not covered yet. Most are plain text, such as `Error: ...` or
-`An error occurred (code: ...)`, and some repeat caller input, such as an
-invalid ID. Rate limits and timeouts return a JSON object under key `error`.
+Check `isError` for a failed call. The explanation can be plain text or a
+JSON `error` object with a type, message and request ID. Partial results and
+changes that may have gone through leave `isError` false. Check the result
+before retrying. Use the [call history](#see-what-happened-to-a-call) to
+look up a request ID.
 
 ### When Telegram Is Unreachable
 
@@ -381,7 +412,7 @@ works.
 A failed call explains itself:
 
 ```json
-{"error": {"type": "chat_not_found", "message": "Telegram doesn't recognize this chat or user ID. Find the right one with list_chats or resolve_username.", "requestId": "4f2a91c0-..."}}
+{"error": {"type": "chat_not_found", "message": "Telegram doesn't recognize this chat or user ID. Find the right one with chat_list or chat_read view=resolve.", "requestId": "4f2a91c0-..."}}
 ```
 
 Its result is marked `isError: true`. Work that finished only in part, such as
@@ -402,7 +433,7 @@ oldest first, and works while the daemon is stopped.
 To see whether a tool keeps failing:
 
 ```sh
-telegram-mcp logs --tool get_chat --since 7d |
+telegram-mcp logs --tool chat_read --since 7d |
   jq -c 'select(.event == "call" and .outcome != "completed")'
 ```
 
@@ -427,8 +458,9 @@ The daemon's own log is separate. It has warnings and start problems. Command
 The files are in `$BOKU_HOME/telegram-mcp/logs`, or `~/.boku/telegram-mcp/logs`
 if `BOKU_HOME` is unset. They are named by UTC day, such as
 `mcp-2027-01-31.jsonl`. The daemon keeps up to 30 days and 100 MiB. Messages,
-search text, tool inputs and error text are never recorded, here or in the
-daemon's log.
+search text and error text stay out of the history. For grouped calls,
+`action` records the selected action, view, kind or wait mode. Other arguments
+stay out of the history.
 
 Versions before 3.3.0 also wrote `mcp_errors.log` in that directory, which did
 hold tool inputs. The daemon deletes it 30 days after its last entry. You can
@@ -441,7 +473,7 @@ establish whether Telegram performed an operation.
 
 ## Page Through Chats and History
 
-Call `list_chats(chat_type="user", limit=50, cursor="start")`. Save the
+Call `chat_list(type="user", limit=50, cursor="start")`. Save the
 `results` and `next_cursor` together. Pass that cursor unchanged with the
 same account and filters until it is null. The limit of 1 to 100 counts
 dialogs before filtering, so even an empty page can have a next cursor.
@@ -450,9 +482,11 @@ dates, message IDs and input peers together. Use it once. Each account
 keeps up to eight active scans. After a restart, eviction or lost response,
 `cursor_expired` means to restart at `"start"` and deduplicate by chat ID.
 
-For each chat, call `get_history(chat_id=..., limit=100)`, then pass the
-smallest returned message ID as `before_id` for the next page. The boundary
-message is excluded. Stop at an empty page. Save progress only on success
+For each chat, call `message_read(chat_id=..., limit=100)`. Pass `next_cursor`
+as `cursor` until it is null. The boundary message is excluded. The default
+order is newest first. To walk forward, supply `since` and `order="oldest"`
+without a query. To jump by page, pass `page` alone with the same limit.
+Page 5 with a limit of 20 skips 80 matching messages. Save progress only on success
 and honor Telegram's wait time before retrying. A chat can move toward the
 front during a scan, so refresh from the beginning on the next pass.
 

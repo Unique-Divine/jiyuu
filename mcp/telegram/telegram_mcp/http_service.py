@@ -25,7 +25,7 @@ from telegram_mcp.session_store import State, StoreError
 
 DRAIN_TIMEOUT = 30.0
 # These only read what has arrived, so they end early instead of delaying a stop.
-WAIT_TOOLS = {"wait_for_new_message", "wait_for_settled_message"}
+WAIT_TOOLS = {"message_wait", "wait_for_new_message", "wait_for_settled_message"}
 
 
 class SocketServer(uvicorn.Server):

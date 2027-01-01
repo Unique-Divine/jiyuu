@@ -8,7 +8,8 @@ class _DummyClient:
     def __init__(self):
         self.sent = None
 
-    async def send_file(self, entity, file_paths, caption=None):
+    async def send_file(self, entity, file_paths, caption=None, parse_mode=None):
+        assert parse_mode == "markdown"
         self.sent = {
             "entity": entity,
             "file_paths": file_paths,

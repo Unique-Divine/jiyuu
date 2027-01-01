@@ -130,6 +130,7 @@ async def _main(state: State, profiles: dict[str, Profile]) -> None:
                     asyncio.gather(*(_warm_cache(cl) for cl in clients.values()))
                 )
                 stack.push_async_callback(_cancel_cache_warm, warm_task)
+            await mcp.prepare_catalog()
             print("Running MCP server...", file=sys.stderr)
             await serve_mcp(state, mcp, accounts=tuple(clients))
     except StoreError:
@@ -156,6 +157,8 @@ def _configure_broker_tools(server: FastMCP) -> None:
     # These tools create groups, add members, or join chats outside the
     # managed journal. Existing messaging, photo, invite-link, and admin
     # tools remain available.
+    if isinstance(server, runtime.TelegramMCP):
+        server.broker_mode = True
     for name in (
         "create_group",
         "create_channel",

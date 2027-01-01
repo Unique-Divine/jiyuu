@@ -115,6 +115,46 @@ async def test_create_forum_topic_requires_forum_enabled(monkeypatch):
 
     assert (
         result
-        == "The specified supergroup does not have forum topics enabled. Use enable_forum_topics first."
+        == "The specified supergroup does not have forum topics enabled. Use chat_manage action=enable_topics first."
     )
     assert client.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("creation", [False, True])
+async def test_short_page_uses_ordering_date_and_detects_stalls(monkeypatch, creation):
+    from datetime import datetime, timezone
+    from telegram_mcp.routes import dispatch
+
+    created = datetime.fromtimestamp(1700000000, timezone.utc)
+    active = datetime.fromtimestamp(1800000000, timezone.utc)
+    topic = SimpleNamespace(id=37, top_message=77, date=created)
+    result = SimpleNamespace(
+        topics=[topic],
+        messages=[SimpleNamespace(id=77, date=active)],
+        count=3,
+        order_by_create_date=creation,
+    )
+    client = RecordingClient(result)
+
+    async def resolve(chat_id, cl):
+        return _supergroup(forum=True)
+
+    monkeypatch.setattr(chats, "get_client", lambda account: client)
+    monkeypatch.setattr(chats, "resolve_entity", resolve)
+    args = dict(view="topics", chat_id=1, query="example")
+    first = json.loads(await dispatch("chat_read", args))
+    assert first["results"][0]["last_activity"] == active.isoformat()
+    second = json.loads(await dispatch("chat_read", dict(args, cursor=first["next_cursor"])))
+    req = client.requests[1]
+    assert (req.offset_topic, req.offset_id, req.offset_date, req.q) == (
+        37,
+        77,
+        1700000000 if creation else 1800000000,
+        "example",
+    )
+    assert second["next_cursor"] is None and "Repeated" in second["paging_error"]
+    result.messages = []
+    topic.date = None
+    incomplete = json.loads(await dispatch("chat_read", args))
+    assert incomplete["next_cursor"] is None and "Missing" in incomplete["paging_error"]

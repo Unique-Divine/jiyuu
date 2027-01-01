@@ -45,6 +45,8 @@ def _vector(*items) -> bytes:
 
 class FakeTelegram:
     def __init__(self) -> None:
+        self.search_offsets: list[tuple[int, int, int, int]] = []
+        self.stall_search = False
         self.port = 0
         self.connections = 0
         # Names of the requests that arrived, in order.
@@ -183,6 +185,36 @@ class FakeTelegram:
             body = struct.pack("<Ii", RPC_ERROR, code) + types.NearestDc.serialize_bytes(message)
         elif name in self.unreadable:
             body = struct.pack("<I", 0xDEADBEEF)
+        elif name == "SearchGlobalRequest":
+            now = getattr(self, "now", now)
+            self.search_offsets.append(
+                (
+                    request.limit,
+                    getattr(request.offset_peer, "channel_id", 0),
+                    request.offset_id,
+                    request.offset_rate,
+                )
+            )
+            channels: list[types.TypeChat] = [
+                types.Channel(
+                    id=i, title="Example", photo=types.ChatPhotoEmpty(), date=now, access_hash=i
+                )
+                for i in (7, 8)
+            ]
+            rows: list[types.TypeMessage] = [
+                types.Message(1, types.PeerChannel(7), now, "first")
+            ] + [types.Message(i, types.PeerChannel(8), now, "next") for i in range(600, 499, -1)]
+            start = 0 if not request.offset_id or self.stall_search else 602 - request.offset_id
+            body = bytes(
+                types.messages.MessagesSlice(
+                    count=len(rows),
+                    messages=rows[start : start + request.limit],
+                    topics=[],
+                    chats=channels,
+                    users=[],
+                    next_rate=12,
+                )
+            )
         elif name == "GetFileRequest":
             body = bytes(
                 types.upload.File(
@@ -204,3 +236,294 @@ class FakeTelegram:
         else:
             body = bytes(types.NearestDc("XX", 2, 2))
         return struct.pack("<Iq", RPC_RESULT, message_id) + body
+
+
+class CatalogTelegram(FakeTelegram):
+    """Deterministic replies and decoded wire requests for the public/legacy pairs."""
+
+    def __init__(self):
+        super().__init__()
+        self.requests = []
+        self.now = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        self.user = types.User(
+            USER_ID,
+            is_self=True,
+            access_hash=1,
+            first_name="Example",
+            username="example",
+            bot=True,
+            bot_info_version=1,
+        )
+        self.channel = types.Channel(
+            42,
+            "Example",
+            types.ChatPhotoEmpty(),
+            self.now,
+            megagroup=True,
+            forum=True,
+            access_hash=42,
+        )
+        self.document = types.Document(
+            91,
+            1,
+            b"ref",
+            self.now,
+            "application/pdf",
+            len(self.file),
+            2,
+            [types.DocumentAttributeFilename("sample.pdf")],
+        )
+        self.empty = False
+        self.other = types.User(1234567890, access_hash=2, first_name="Second")
+        self.contact = types.User(
+            2222, access_hash=9, first_name="Contact", phone=str(self.other.id)
+        )
+        self.basic = types.Chat(43, "Basic", types.ChatPhotoEmpty(), 3, self.now, 1)
+        self.dated = False
+
+    def _parse(self, message_id, raw):
+        from telegram_mcp.tools.chats import GetForumTopicsRequest
+
+        if struct.unpack("<I", raw[:4])[0] == GetForumTopicsRequest.CONSTRUCTOR_ID:
+            return [(message_id, GetForumTopicsRequest.from_reader(BinaryReader(raw[4:])))]
+        return super()._parse(message_id, raw)
+
+    def _answer(self, message_id, request):
+        name = type(request).__name__
+        if name in ("MsgsAck", "PingRequest", "InvokeWithLayerRequest", "GetStateRequest"):
+            return super()._answer(message_id, request)
+        self.requests.append(request.to_dict())
+        if name in self.errors or name in ("GetFileRequest", "SearchGlobalRequest"):
+            return super()._answer(message_id, request)
+        body = self._result(name, request)
+        return struct.pack("<Iq", RPC_RESULT, message_id) + bytes(body)
+
+    def _result(self, name, request):
+        from telethon import functions
+
+        t = types
+        user = self.user
+        channel = self.channel
+        now = self.now
+        updates = t.Updates([], [user], [channel], now, 1)
+        peer = t.PeerUser(USER_ID)
+        message = t.Message(
+            7,
+            peer,
+            now,
+            "sample",
+            from_id=peer,
+            media=t.MessageMediaDocument(document=self.document),
+            reply_markup=t.ReplyInlineMarkup(
+                [
+                    t.KeyboardInlineButtonRow(
+                        [t.KeyboardInlineButton("Yes", t.InlineButtonTypeCallback(b"yes"))]
+                    )
+                ]
+            ),
+        )
+        rows: list[types.TypeMessage] = [] if self.empty else [message]
+        if name == "GetUsersRequest":
+            return _vector(
+                *(
+                    self.other if getattr(item, "user_id", None) == self.other.id else user
+                    for item in request.id
+                )
+            )
+        if name == "GetChatsRequest":
+            return t.messages.Chats([self.basic])
+        if name == "GetChannelsRequest":
+            return t.messages.Chats([channel])
+        if name == "ResolveUsernameRequest":
+            return t.contacts.ResolvedPeer(peer, [], [user])
+        if name == "GetFullUserRequest":
+            return t.users.UserFull(
+                t.UserFull(USER_ID, t.PeerSettings(), t.PeerNotifySettings(), 2, about="Example"),
+                [],
+                [user],
+            )
+        if name == "GetFullChannelRequest":
+            return t.messages.ChatFull(
+                t.ChannelFull(
+                    42, "Example", 0, 0, 0, t.PhotoEmpty(1), t.PeerNotifySettings(), [], 1
+                ),
+                [channel],
+                [user],
+            )
+        if name == "GetParticipantsRequest":
+            admin = t.ChannelParticipantAdmin(
+                USER_ID,
+                USER_ID,
+                now,
+                t.ChatAdminRights(pin_messages=True, post_stories=True),
+                rank="Editor",
+            )
+            if isinstance(request.filter, t.ChannelParticipantsAdmins):
+                return t.channels.ChannelParticipants(1, [admin], [], [user])
+            members: list[types.TypeChannelParticipant] = [
+                admin,
+                t.ChannelParticipant(self.other.id, now),
+            ]
+            return t.channels.ChannelParticipants(
+                2, members[request.offset : request.offset + request.limit], [], [user, self.other]
+            )
+        if name == "GetAdminLogRequest":
+            return t.channels.AdminLogResults([], [], [])
+        if name == "GetCommonChatsRequest":
+            return t.messages.Chats([channel])
+        if name in ("GetDialogsRequest", "GetPeerDialogsRequest"):
+
+            def dialog(destination, mid, unread):
+                return t.Dialog(destination, mid, 0, 0, unread, 0, 0, 0, t.PeerNotifySettings())
+
+            direct = dialog(peer, 7, 2)
+            if name == "GetPeerDialogsRequest":
+                return t.messages.PeerDialogs(
+                    [direct], [message], [], [user], t.updates.State(1, 1, now, 1, 0)
+                )
+            if self.empty:
+                return t.messages.Dialogs([], [], [], [])
+            basic = t.PeerChat(43)
+            group = t.PeerChannel(42)
+            muted = dialog(t.PeerChat(44), 6, 1)
+            muted.notify_settings.mute_until = datetime.datetime.now(
+                datetime.timezone.utc
+            ) + datetime.timedelta(days=1)
+            return t.messages.Dialogs(
+                [dialog(basic, 9, 0), dialog(group, 8, 4), direct, muted],
+                [
+                    t.Message(9, basic, now, "read"),
+                    t.Message(8, group, now, "unread"),
+                    message,
+                    t.Message(6, muted.peer, now, "muted"),
+                ],
+                [self.basic, channel, t.Chat(44, "Muted", t.ChatPhotoEmpty(), 3, now, 1)],
+                [user],
+            )
+        if name == "GetDialogFiltersRequest":
+            return t.messages.DialogFilters(
+                [
+                    t.DialogFilter(
+                        2, t.TextWithEntities("Example", []), [], [t.InputPeerUser(USER_ID, 1)], []
+                    )
+                ]
+            )
+        if name == "GetForumTopicsRequest":
+            if self.empty:
+                return t.messages.ForumTopics(0, [], [], [], [], 1)
+            topic = t.ForumTopic(
+                37,
+                now,
+                t.PeerChannel(42),
+                "Example topic",
+                123,
+                7,
+                0,
+                0,
+                2,
+                0,
+                0,
+                0,
+                peer,
+                t.PeerNotifySettings(),
+            )
+            return t.messages.ForumTopics(1, [topic], [message], [channel], [user], 1)
+        if name == "GetContactsRequest":
+            return t.contacts.Contacts([], 2, [user, self.contact])
+        if name == "GetContactIDsRequest":
+            return struct.pack("<Iiqq", VECTOR, 2, USER_ID, 0)
+        if name == "GetBlockedRequest":
+            return t.contacts.Blocked([], [], [user])
+        if name == "ImportContactsRequest":
+            return t.contacts.ImportedContacts([t.ImportedContact(USER_ID, 0)], [], [], [user])
+        if name == "GetPrivacyRequest":
+            return t.account.PrivacyRules([t.PrivacyValueAllowAll()], [], [])
+        if name == "DeletePhotosRequest":
+            return _vector()
+        if name == "GetUserPhotosRequest":
+            return t.photos.Photos([t.Photo(5, 5, b"photo", now, [], 2)], [])
+        if name == "GetAllStickersRequest":
+            return t.messages.AllStickers(0, [])
+        if name == "GetInlineBotResultsRequest":
+            gif = t.BotInlineMediaResult(
+                "one", "gif", t.BotInlineMessageText("example"), document=self.document
+            )
+            return t.messages.BotResults(1, [gif], 60, [user])
+        if name == "GetBotCallbackAnswerRequest":
+            return t.messages.BotCallbackAnswer(0, message="ok")
+        if name == "GetMessageReadParticipantsRequest":
+            return _vector() if self.empty else _vector(t.ReadParticipantDate(self.other.id, now))
+        if name == "GetAllDraftsRequest" and not self.empty:
+            updates.updates.append(
+                t.UpdateDraftMessage(peer, t.DraftMessage("Draft", now, no_webpage=True))
+            )
+        if name == "GetMessageReactionsListRequest":
+            if self.empty:
+                return t.messages.MessageReactionsList(0, [], [], [])
+            return t.messages.MessageReactionsList(
+                1, [t.MessagePeerReaction(peer, now, t.ReactionEmoji("👍"))], [], [user]
+            )
+        if name == "ExportMessageLinkRequest":
+            return t.ExportedMessageLink("https://t.me/example/7", "<b>Message seven</b>")
+        if name == "ExportChatInviteRequest":
+            return t.ChatInviteExported("https://t.me/+Example", USER_ID, now)
+        if name == "CheckChatInviteRequest":
+            return t.ChatInviteAlready(channel)
+        if name == "SearchRequest" and isinstance(request, functions.contacts.SearchRequest):
+            return t.contacts.Found([], [peer], [], [user])
+        if name in (
+            "GetMessagesRequest",
+            "GetHistoryRequest",
+            "GetScheduledHistoryRequest",
+            "SearchRequest",
+        ):
+            if self.dated and name in ("SearchRequest", "GetHistoryRequest"):
+                rows = [
+                    t.Message(8, peer, now.replace(year=2027), "after", from_id=peer),
+                    message,
+                    t.Message(6, peer, now.replace(year=2024), "before", from_id=peer),
+                ]
+            elif name == "GetHistoryRequest" and request.add_offset == 1:
+                rows = [t.Message(6, peer, now, "second page", from_id=peer)]
+            if name == "GetMessagesRequest":
+                rows = [
+                    message if item.id == 7 else t.MessageEmpty(item.id) for item in request.id
+                ]
+            return t.messages.Messages(rows, [], [], [user])
+        if name in ("CreateChatRequest", "InviteToChannelRequest"):
+            missing = [t.MissingInvitee(self.other.id)] if len(request.users) > 1 else []
+            return t.messages.InvitedUsers(updates, missing)
+        if name == "DeleteHistoryRequest":
+            return t.messages.AffectedHistory(1, 1, 0)
+        if name == "DeleteMessagesRequest":
+            return t.messages.AffectedMessages(1, 1)
+        if name == "UploadMediaRequest":
+            return t.MessageMediaDocument(document=self.document)
+        if name in (
+            "SaveFilePartRequest",
+            "SaveDraftRequest",
+            "UpdateDialogFilterRequest",
+            "UpdateDialogFiltersOrderRequest",
+            "EditChatAboutRequest",
+            "UpdateNotifySettingsRequest",
+            "BlockRequest",
+            "UnblockRequest",
+            "SetBotCommandsRequest",
+        ):
+            return struct.pack("<I", 0x997275B5)
+        if name in (
+            "ForwardMessagesRequest",
+            "SendMediaRequest",
+            "SendMessageRequest",
+            "SendMultiMediaRequest",
+            "EditMessageRequest",
+        ):
+            ids = getattr(request, "random_id", None)
+            if name == "SendMultiMediaRequest":
+                ids = [item.random_id for item in request.multi_media]
+            for i, rand in enumerate(ids if isinstance(ids, list) else [ids]):
+                msg = t.Message(7 + i, peer, now, "sample", out=True)
+                if rand is not None:
+                    updates.updates.append(t.UpdateMessageID(7 + i, rand))
+                updates.updates.append(t.UpdateNewMessage(msg, 1, 1))
+        return updates

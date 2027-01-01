@@ -131,7 +131,10 @@ async def test_every_daemon_launcher_still_works_and_allows_writes(machine, args
     process = machine.serve(*args, **env)
     async with connect(machine, name="telegram-mcp-bridge") as client:
         assert (await info(client))["servicePid"] == process.pid
-        assert "send_message" in {tool.name for tool in (await client.list_tools()).tools}
+        names = {tool.name for tool in (await client.list_tools()).tools}
+        assert "message_send" in names and "send_message" not in names
+        assert '"id": 123' in await call(client, "user_read")
+        assert '"id": 123' in await call(client, "get_me")
     assert (machine.run / "broker-v1.sock").is_socket() == ("TELEGRAM_BROKER" in env)
     assert (machine.run / "mcp-http.lock").exists()
     assert "start" not in [args[0] for args in machine.systemctl_calls()]

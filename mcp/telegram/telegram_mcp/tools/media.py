@@ -9,7 +9,7 @@ from telegram_mcp.runtime import *
 _gif_documents = GifDocuments()
 _GIF_SEARCH_AGAIN = (
     "GIF document metadata is unavailable for this account. "
-    "Run get_gif_search again, then send an ID from that search."
+    "Run search kind=gifs again, then send an ID from that search."
 )
 
 
@@ -30,6 +30,25 @@ async def send_file(
             Pass a list of 2-10 paths to send them as one Telegram media group.
         caption: Optional caption for the file or media group.
     """
+    return await _send_file(
+        chat_id=chat_id,
+        file_path=file_path,
+        caption=caption,
+        ctx=ctx,
+        account=account,
+        parse_mode="markdown",
+    )
+
+
+@validate_id("chat_id")
+async def _send_file(
+    chat_id: Union[int, str],
+    file_path: Union[str, List[str]],
+    caption: str | None = None,
+    ctx: Optional[Context] = None,
+    account: Account = None,
+    parse_mode: str | None = None,
+) -> str:
     try:
         if isinstance(file_path, list):
             return await _send_album(
@@ -38,6 +57,7 @@ async def send_file(
                 caption=caption,
                 ctx=ctx,
                 account=account,
+                parse_mode=parse_mode,
             )
 
         cl = get_client(account)
@@ -49,7 +69,12 @@ async def send_file(
         if path_error:
             return failed(path_error, "validation_error")
         entity = await resolve_entity(chat_id, cl)
-        await cl.send_file(entity, str(safe_path), caption=caption or "")
+        await cl.send_file(
+            entity,
+            str(safe_path),
+            caption=caption or "",
+            parse_mode=parse_mode,
+        )
         return f"File sent to chat {chat_id} from {safe_path}."
     except Exception as e:
         return log_and_format_error(
@@ -63,6 +88,7 @@ async def _send_album(
     caption: str | None = None,
     ctx: Optional[Context] = None,
     account: Account = None,
+    parse_mode: str | None = "markdown",
 ) -> str:
     if not 2 <= len(file_paths) <= 10:
         return failed("Albums must contain between 2 and 10 files.", "validation_error")
@@ -80,7 +106,12 @@ async def _send_album(
         safe_paths.append(str(safe_path))
 
     entity = await resolve_entity(chat_id, cl)
-    await cl.send_file(entity, safe_paths, caption=caption or "")
+    await cl.send_file(
+        entity,
+        safe_paths,
+        caption=caption or "",
+        parse_mode=parse_mode,
+    )
     return f"Album sent to chat {chat_id} with {len(safe_paths)} files."
 
 
@@ -285,11 +316,22 @@ async def get_media_info(
         chat_id: The chat ID or username.
         message_id: The message ID.
     """
+    return await _get_media_info(
+        chat_id=chat_id, message_id=message_id, account=account, legacy=True
+    )
+
+
+@validate_id("chat_id")
+async def _get_media_info(
+    chat_id: Union[int, str], message_id: int, account: Account = None, legacy: bool = False
+) -> str:
     try:
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
         msg = await single_message(cl.get_messages(entity, ids=message_id))
 
+        if not legacy:
+            return json_result({"media": str(msg.media) if msg and msg.media else None})
         if not msg or not msg.media:
             return "No media found in the specified message."
 
@@ -390,16 +432,28 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
         chat_id: The chat ID or username.
         gif_id: Telegram document ID for the GIF (from get_gif_search).
     """
+    return await _send_gif(chat_id, gif_id, account, legacy=True)
+
+
+@validate_id("chat_id")
+async def _send_gif(
+    chat_id: Union[int, str], gif_id: int, account: Account = None, legacy: bool = False
+) -> str:
+    hint = (
+        _GIF_SEARCH_AGAIN.replace("search kind=gifs", "get_gif_search")
+        if legacy
+        else _GIF_SEARCH_AGAIN
+    )
     try:
         cl = get_client(account)
         if not isinstance(gif_id, int):
             return failed(
-                "gif_id must be a Telegram document ID (integer), not a file path. Use get_gif_search to find IDs.",
+                "gif_id must be a Telegram document ID (integer), not a file path. Use search kind=gifs to find IDs.",
                 "validation_error",
             )
         document = _gif_documents.get(cl, gif_id)
         if document is None:
-            return failed(_GIF_SEARCH_AGAIN, "not_found")
+            return failed(hint, "not_found")
         entity = await resolve_entity(chat_id, cl)
         await cl.send_file(entity, document)
         return f"GIF sent to chat {chat_id}."
@@ -409,7 +463,7 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
         errors.FileReferenceEmptyError,
     ):
         _gif_documents.forget(cl, gif_id)
-        return failed(_GIF_SEARCH_AGAIN, "not_found")
+        return failed(hint, "not_found")
     except Exception as e:
         return log_and_format_error("send_gif", e, chat_id=chat_id, gif_id=gif_id)
 

@@ -85,10 +85,16 @@ async def get_contact_ids(account: Account = None) -> str:
     """
     Get all contact IDs in your Telegram account.
     """
+    return await _get_contact_ids(account=account, legacy=True)
+
+
+async def _get_contact_ids(account: Account = None, legacy: bool = False) -> str:
     try:
         cl = get_client(account)
         await ensure_connected(cl)
         result = await cl(functions.contacts.GetContactIDsRequest(hash=0))
+        if not legacy:
+            return json.dumps(result)
         if not result:
             return "No contact IDs found."
         return "Contact IDs: " + ", ".join(str(cid) for cid in result)
@@ -193,7 +199,7 @@ async def get_contact_chats(contact_id: Union[int, str], account: Account = None
 
         # Look for direct chat
         for dialog in dialogs:
-            if isinstance(dialog.entity, User) and dialog.entity.id == contact_id:
+            if isinstance(dialog.entity, User) and dialog.entity.id == contact.id:
                 record = {"chat_id": get_marked_id(dialog.entity), "type": "Private"}
                 if dialog.unread_count:
                     record["unread"] = dialog.unread_count
@@ -496,12 +502,44 @@ async def export_contacts(account: Account = None) -> str:
     """
     Export all contacts as a JSON string.
     """
+    return await _export_contacts(account=account, legacy=True)
+
+
+async def _export_contacts(
+    account: Account = None,
+    query: str | None = None,
+    with_chats: bool = False,
+    legacy: bool = False,
+) -> str:
     try:
         cl = get_client(account)
         await ensure_connected(cl)
         result = await cl(functions.contacts.GetContactsRequest(hash=0))
         users = result.users
-        return json.dumps([format_entity(u) for u in users], indent=2)
+        if query:
+            needle = query.casefold()
+            users = [
+                u
+                for u in users
+                if any(
+                    needle in value.casefold()
+                    for value in (
+                        f"{u.first_name or ''} {u.last_name or ''}",
+                        u.username or "",
+                        u.phone or "",
+                    )
+                )
+            ]
+        rows = [format_entity(u) for u in users]
+        if legacy:
+            return json.dumps(rows, indent=2)
+        if with_chats and rows:
+            direct = {d.entity.id: d for d in await cl.get_dialogs() if isinstance(d.entity, User)}
+            for row in rows:
+                dialog = direct.get(row["id"])
+                if dialog is not None:
+                    row.update(chat_id=dialog.entity.id, unread=dialog.unread_count)
+        return format_tool_result(rows)
     except Exception as e:
         return log_and_format_error("export_contacts", e)
 

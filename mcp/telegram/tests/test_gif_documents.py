@@ -77,6 +77,11 @@ async def test_account_isolation_and_unknown_id_refuse_network_send(monkeypatch)
     await media.get_gif_search("example", account="first")
     assert "get_gif_search again" in await media.send_gif(-42, 1, account="second")
     assert "get_gif_search again" in await media.send_gif(-42, 999, account="first")
+    from telegram_mcp.routes import dispatch
+
+    assert "search kind=gifs again" in await dispatch(
+        "message_send", dict(action="gif", chat_id=-42, gif_id=999, account="first")
+    )
     assert first.sent == [] and second.sent == []
 
 

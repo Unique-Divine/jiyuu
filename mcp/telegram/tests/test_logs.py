@@ -461,3 +461,41 @@ async def test_each_chat_finds_its_own_calls_through_an_outage(machine):
     for path in (machine.home / "b").rglob("*"):
         if path.is_file():
             assert MARKER.encode() not in path.read_bytes(), path
+
+
+@pytest.mark.asyncio
+async def test_group_history_only_records_known_selectors(history, show):
+    handler = runtime.mcp._mcp_server.request_handlers[CallToolRequest]
+    for name, args in [
+        ("message_send", {"action": "text", "text": MARKER}),
+        ("message_read", {}),
+        ("message_wait", {"mode": "settled", "extra": False}),
+        ("search", {"kind": "gifs"}),
+        ("account_edit", {"action": MARKER}),
+    ]:
+        result = (
+            await handler(
+                CallToolRequest(
+                    method="tools/call", params=CallToolRequestParams(name=name, arguments=args)
+                )
+            )
+        ).root
+        assert isinstance(result, CallToolResult) and result.isError
+    rows = show()
+    assert [r.get("action") for r in rows] == ["text", "messages", "settled", "gifs", None]
+    assert MARKER not in json.dumps(rows)
+    assert all(r["code"] == "validation_error" for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_unknown_argument_name_only_reaches_caller(machine):
+    key = "privatehash123"
+    async with connect(machine, "codex") as client:
+        result = await client.call_tool("chat_manage", {"action": "join_by_invite", key: True})
+        assert result.isError and key in result.content[0].text
+    assert machine.command("stop").returncode == 0
+    logs = machine.run.parent / "logs"
+    assert (logs / "service.log").exists() and list(logs.glob("mcp-*.jsonl"))
+    for path in logs.iterdir():
+        if path.is_file():
+            assert key.encode() not in path.read_bytes()
