@@ -47414,12 +47414,15 @@ TEST(pipeline_semantic_batched_matches_unbatched) {
 }
 
 /* The vectors of an update are those of a new index, also if the edited file defines
- * nothing itself. `mark` first changes the stored ones, to see whether they stay. */
+ * nothing itself. `mark` first spoils the stored ones, to see whether they stay. The
+ * called functions are in a file that the update does not read again. */
 static int vectors_after_edit(const char *repo, const char *db, const char *file, const char *text,
                               bool mark, bool *kept, bool *equal) {
     if (mark) {
         cbm_store_t *store = cbm_store_open_path(db);
-        int rc = store ? cbm_store_exec(store, "UPDATE token_vectors SET idf = 77;") : -1;
+        int rc = store ? cbm_store_exec(store, "UPDATE token_vectors SET idf = 77;"
+                                               "UPDATE node_vectors SET vector = zeroblob(8);")
+                       : -1;
         cbm_store_close(store);
         if (rc != CBM_STORE_OK) {
             return -1;
@@ -47468,6 +47471,7 @@ static int vectors_after_edit(const char *repo, const char *db, const char *file
 TEST(pipeline_update_vectors_follow_calls_without_definitions) {
     static const struct {
         const char *shop, *shop_text, *caller, *before, *comment, *after;
+        const char *other, *one, *two; /* each calls one function */
     } cases[] = {
         {"t.go",
          "package shop\n\ntype Shelf struct{}\n\nfunc (s *Shelf) Add(n string) {}\n\n"
@@ -47480,19 +47484,24 @@ TEST(pipeline_update_vectors_follow_calls_without_definitions) {
          "package shop\n\n// words\nvar (\n\tone, two = Get(), GetCart()\n"
          "\tF = func(s *Shelf) {\n\t\ts.Add(\"a\")\n\t}\n)\n",
          "package shop\n\n// words\nvar (\n\tone, two = Both()\n"
-         "\tF = func(s *Shelf) {\n\t\ts.Add(\"a\")\n\t}\n)\n"},
+         "\tF = func(s *Shelf) {\n\t\ts.Add(\"a\")\n\t}\n)\n",
+         "b.go", "package shop\n\nvar (\n\tx = Get()\n)\n",
+         "package shop\n\nvar (\n\ty = GetCart()\n)\n"},
         {"t.ts",
          "export function getShelf() { return 1; }\nexport function getCart() { return 2; }\n"
          "export function both() { return 3; }\n",
          "a.ts", "import { both, getCart, getShelf } from './t';\n\ngetShelf();\ngetCart();\n",
          "import { both, getCart, getShelf } from './t';\n\n// words\ngetShelf();\ngetCart();\n",
-         "import { both, getCart, getShelf } from './t';\n\n// words\nboth();\n"},
+         "import { both, getCart, getShelf } from './t';\n\n// words\nboth();\n", "b.ts",
+         "import { getShelf } from './t';\n\ngetShelf();\n",
+         "import { getCart } from './t';\n\ngetCart();\n"},
         {"t.py",
          "def get_shelf():\n    return 1\n\n\ndef get_cart():\n    return 2\n\n\n"
          "def both():\n    return 3\n",
          "a.py", "from t import both, get_cart, get_shelf\n\nget_shelf()\nget_cart()\n",
          "from t import both, get_cart, get_shelf\n\n# words\nget_shelf()\nget_cart()\n",
-         "from t import both, get_cart, get_shelf\n\n# words\nboth()\n"},
+         "from t import both, get_cart, get_shelf\n\n# words\nboth()\n", "b.py",
+         "from t import get_shelf\n\nget_shelf()\n", "from t import get_cart\n\nget_cart()\n"},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         char repo[] = "/tmp/cbm_call_vectors_XXXXXX", db[256];
@@ -47501,6 +47510,7 @@ TEST(pipeline_update_vectors_follow_calls_without_definitions) {
         write_temp_file(repo, "go.mod", "module example.com/shop\n\ngo 1.22\n");
         write_temp_file(repo, cases[c].shop, cases[c].shop_text);
         write_temp_file(repo, cases[c].caller, cases[c].before);
+        write_temp_file(repo, cases[c].other, cases[c].two);
         cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
         ASSERT_NOT_NULL(p);
         int rc = cbm_pipeline_run(p);
@@ -47522,6 +47532,14 @@ TEST(pipeline_update_vectors_follow_calls_without_definitions) {
             vectors_after_edit(repo, db, cases[c].caller, cases[c].comment, true, &kept, &equal);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
         ASSERT_TRUE(kept);
+        /* Two files exchange what they call, so the number of calls stays. */
+        route = vectors_after_edit(repo, db, cases[c].caller, cases[c].one, false, &kept, &equal);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        write_temp_file(repo, cases[c].other, cases[c].one);
+        route = vectors_after_edit(repo, db, cases[c].caller, cases[c].two, true, &kept, &equal);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_FALSE(kept);
+        ASSERT_TRUE(equal);
         th_rmtree(repo);
     }
     PASS();

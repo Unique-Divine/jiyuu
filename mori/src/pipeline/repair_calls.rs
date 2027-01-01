@@ -2,7 +2,8 @@
 //!
 //! The vector of a function also holds the names of its callers and callees. A
 //! file without a definition of its own can change them, such as a Go file with
-//! only `var ( ... )` or a script that only calls.
+//! only `var ( ... )` or a script that only calls. Nothing else of a call
+//! counts, such as its confidence.
 
 use crate::delta_rows::{CHUNK, bind, placeholders};
 use rusqlite::{Connection, Result, params_from_iter};
@@ -109,8 +110,9 @@ mod tests {
              INSERT INTO nodes VALUES (1, 'p', 'a', 'a.go'),
                 (2, 'p', 'get', 't.go'), (3, 'p', 'both', 't.go'),
                 (4, 'q', 'a', 'a.go');
-             INSERT INTO edges VALUES (1, 3, 'CALLS'), (1, 2, 'CALLS'),
-                (1, 2, 'USAGE'), (2, 3, 'CALLS'), (4, 2, 'CALLS');",
+             INSERT INTO edges (source_id, target_id, type) VALUES
+                (1, 3, 'CALLS'), (1, 2, 'CALLS'), (1, 2, 'USAGE'),
+                (2, 3, 'CALLS'), (4, 2, 'CALLS');",
         )
         .unwrap();
         let of = |paths: &[&[u8]]| calls(&db, b"p", paths).unwrap();
@@ -121,5 +123,31 @@ mod tests {
         let mut paths = vec![&b"none.go"[..]; CHUNK];
         paths.push(b"t.go");
         assert_eq!(of(&paths), [pair("get", "both")]);
+    }
+
+    #[test]
+    fn a_changed_target_counts_and_a_confidence_does_not() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE nodes (id INTEGER PRIMARY KEY, project, \
+                qualified_name, file_path);
+             CREATE TABLE edges (source_id, target_id, type, properties);
+             INSERT INTO nodes VALUES (1, 'p', 'a', 'a.go'),
+                (2, 'p', 'b', 'b.go'), (3, 'p', 'get', 't.go'),
+                (4, 'p', 'both', 't.go');
+             INSERT INTO edges VALUES
+                (1, 3, 'CALLS', '{\"confidence\":0.9}'),
+                (2, 4, 'CALLS', '{\"confidence\":0.9}');",
+        )
+        .unwrap();
+        let now = || calls(&db, b"p", &[b"a.go", b"b.go"]).unwrap();
+        let before = now();
+        db.execute_batch("UPDATE edges SET properties = '{\"confidence\":0.5}'")
+            .unwrap();
+        assert_eq!(now(), before);
+        // Both files call the function that the other one called.
+        db.execute_batch("UPDATE edges SET target_id = 7 - target_id")
+            .unwrap();
+        assert_ne!(now(), before);
     }
 }
