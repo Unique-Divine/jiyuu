@@ -473,6 +473,13 @@ pub(super) fn module_prefixes<'a>(
     }
 }
 
+/// Whether the import takes another name out of its file than `name`. A default
+/// import can be a function of any name.
+fn other_member(imp: &Import, name: &[u8]) -> bool {
+    imp.member()
+        .is_some_and(|member| member != name && member != b"default")
+}
+
 fn symbol_fallback<'a>(
     res: &Resolution<'a>,
     imp: &Import,
@@ -501,9 +508,7 @@ fn symbol_fallback<'a>(
     for (index, name) in names.into_iter().enumerate() {
         // `useState` of `react` is no method `react` of the project. A symbol
         // with another name can only show the file that the path names.
-        let other_name = imp
-            .member()
-            .is_some_and(|member| member != name && member != b"default");
+        let other_name = other_member(imp, name);
         let mut best: Option<(u8, &Node, &Node)> = None;
         for node in nodes(res.graph.name(name)) {
             if (php && !node.php())
@@ -566,6 +571,7 @@ fn generic<'a>(
             && let (Some(qn), Some(sym)) =
                 (target.qn(), symbol(path).filter(|name| valid_symbol(name)))
             && symbol_tail(qn) != sym
+            && !other_member(imp, sym)
         {
             let member = [qn, b".", sym].concat();
             if let Some(node) = res
