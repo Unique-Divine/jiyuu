@@ -322,6 +322,15 @@ cbm_resolution_t cbm_registry_resolve_call_lang(const cbm_registry_t *r, const c
  * when there is no such local, cbm_registry_resolve_call_lang. `caller_test`:
  * the calling definition's test verdict, as for cbm_registry_resolve_ref.
  * `imports`: of the calling file, or NULL. */
+/* cbm_registry_resolve_call_scoped for one call of a file. In Go, a local variable hides an
+ * import of its name. */
+cbm_resolution_t cbm_pipeline_resolve_call_by_name(const cbm_registry_t *registry,
+                                                   const CBMResolvedCallArray *lsp_calls,
+                                                   const CBMCall *call, const char *module_qn,
+                                                   const char **imp_keys, const char **imp_vals,
+                                                   int imp_count, CBMLanguage lang,
+                                                   bool caller_test, const CBMImportArray *imports);
+
 cbm_resolution_t cbm_registry_resolve_call_scoped(
     const cbm_registry_t *r, const char *callee_name, const char *module_qn,
     const char **import_map_keys, const char **import_map_vals, int import_map_count,
@@ -1112,11 +1121,27 @@ CBMHashTable *cbm_pipeline_namespace_map_build(const char *project_name,
 CBMHashTable *cbm_pipeline_namespace_map_build_names(const char *project_name,
                                                      const char *const *namespaces,
                                                      const char *const *rels, int count);
+/* The `package` name of each folder with Go files (pkgmap/go_names.rs). */
+typedef struct mori_go_packages mori_go_packages_t;
+mori_go_packages_t *mori_go_packages_build(const char *project, const char *const *names,
+                                           const char *const *rels, int count);
+void mori_go_packages_free(mori_go_packages_t *packages);
+char *mori_go_import_name(const mori_go_packages_t *packages, const cbm_pipeline_ctx_t *ctx,
+                          const char *source, const CBMImport *import);
+void mori_go_import_name_free(char *name);
+
+/* Give each Go import without a name of its own the name of the imported
+ * package. Runs before the IMPORTS edges, which carry the name on. */
+void cbm_pipeline_name_go_imports(const cbm_pipeline_ctx_t *ctx,
+                                  const mori_go_packages_t *go_packages, const char *rel,
+                                  CBMFileResult *result, int slot);
+
 /* The map of the whole repository: `namespaces` are those of `files`, the files
  * this run extracted. A repair takes the other files' from ctx->package_names. */
 CBMHashTable *cbm_pipeline_namespace_map_for_run(const cbm_pipeline_ctx_t *ctx,
                                                  const char *const *namespaces,
-                                                 const cbm_file_info_t *files, int count);
+                                                 const cbm_file_info_t *files, int count,
+                                                 mori_go_packages_t **go_packages);
 void cbm_pipeline_namespace_map_free(CBMHashTable *map);
 
 /* Parse a manifest file and collect pkg entries. Returns true if basename matched. */

@@ -495,6 +495,9 @@ typedef struct {
      * re-export, bare `require('x').y`), so local_name is the path's last segment,
      * not a binding the file can call through (#1128). Default false. */
     bool local_name_synthesized;
+    /* Go: the import has no name of its own, so local_name comes from the path
+     * until the pipeline knows the `package` line of the imported folder. */
+    bool local_name_from_path;
     const char *local_name;  // local alias or name
     const char *module_path; // resolved module path / QN
     const char *member;      // ES named import: the exported name the local binds (`get` in
@@ -990,7 +993,7 @@ typedef struct CBMFileResult {
     CBMFieldTypeArray field_types;       // Python: annotated instance fields (#1277)
 
     const char *module_qn;      // module qualified name
-    const char *namespace_name; // declared namespace/package (Java/Kotlin/C#/PHP), NULL if none
+    const char *namespace_name; // declared namespace/package (Java/Kotlin/C#/PHP/Go), NULL if none
     const char **exports;       // NULL-terminated (NULL if none)
     const char **constants;     // NULL-terminated (NULL if none)
     const char **global_vars;   // NULL-terminated (NULL if none)

@@ -1246,11 +1246,34 @@ static bool calls_emit_lsp_target(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
     return true;
 }
 
+cbm_resolution_t cbm_pipeline_resolve_call_by_name(
+    const cbm_registry_t *registry, const CBMResolvedCallArray *lsp_calls, const CBMCall *call,
+    const char *module_qn, const char **imp_keys, const char **imp_vals, int imp_count,
+    CBMLanguage lang, bool caller_test, const CBMImportArray *imports) {
+    cbm_resolution_t res = cbm_registry_resolve_call_scoped(
+        registry, call->callee_name, module_qn, imp_keys, imp_vals, imp_count, lang,
+        call->enclosing_func_qn, caller_test, imports);
+    if (lang != CBM_LANG_GO || !res.strategy || strcmp(res.strategy, "import_map") != 0 ||
+        !cbm_pipeline_go_receiver_is_local(lsp_calls, call)) {
+        return res;
+    }
+    /* Only the name of the method is left. No import is called "?". */
+    char method[CBM_SZ_512];
+    int len = snprintf(method, sizeof(method), "?%s", strchr(call->callee_name, '.'));
+    if (len < 0 || (size_t)len >= sizeof(method)) {
+        return (cbm_resolution_t){0};
+    }
+    return cbm_registry_resolve_call_scoped(registry, method, module_qn, imp_keys, imp_vals,
+                                            imp_count, lang, call->enclosing_func_qn, caller_test,
+                                            imports);
+}
+
 /* Vendor receivers, JVM library calls and cross-language name guesses
  * cannot bind project calls. Keep the registry policy shared with the
  * parallel resolver. `caller_test`: cbm_pipeline_caller_is_test of the
  * calling definition. */
 static cbm_resolution_t calls_registry_resolution(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
+                                                  const CBMResolvedCallArray *lsp_calls,
                                                   const char *module_qn, const char **imp_keys,
                                                   const char **imp_vals, int imp_count,
                                                   CBMLanguage lang, bool rust_external,
@@ -1259,9 +1282,8 @@ static cbm_resolution_t calls_registry_resolution(cbm_pipeline_ctx_t *ctx, const
     cbm_resolution_t res = {0};
     if (!rust_external && !php_vendor_call && !jvm_external) {
         /* Python LEGB fallback first (MUST match pass_parallel.c). */
-        res = cbm_registry_resolve_call_scoped(ctx->registry, call->callee_name, module_qn,
-                                               imp_keys, imp_vals, imp_count, lang,
-                                               call->enclosing_func_qn, caller_test, imports);
+        res = cbm_pipeline_resolve_call_by_name(ctx->registry, lsp_calls, call, module_qn, imp_keys,
+                                                imp_vals, imp_count, lang, caller_test, imports);
         /* Cross-language veto: a name-only guess never binds another
          * language's symbol (a JS app.get must not become Python's
          * builtins.dict.get). The vetoed answer becomes EMPTY here, before
@@ -1434,9 +1456,9 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     cbm_resolution_t res = {0};
     if (swift_candidates >= 0) {
         bool caller_test = cbm_pipeline_caller_is_test(source_node, rel, lang);
-        res = calls_registry_resolution(ctx, call, module_qn, imp_keys, imp_vals, imp_count, lang,
-                                        rust_external, php_vendor_call, jvm_external, caller_test,
-                                        imports);
+        res = calls_registry_resolution(ctx, call, lsp_calls, module_qn, imp_keys, imp_vals,
+                                        imp_count, lang, rust_external, php_vendor_call,
+                                        jvm_external, caller_test, imports);
         /* MUST match pass_parallel.c. */
         if (cbm_pipeline_kotlin_guess_rejected(lang, lsp_calls, call, ctx->gbuf, ctx->project_name,
                                                res.qualified_name)) {
