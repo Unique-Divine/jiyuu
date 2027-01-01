@@ -98,7 +98,34 @@ typedef struct {
      * = unknown, compatible with every caller), one byte per entry. Grown in
      * lockstep with is_test, so is_test_cap bounds it too. */
     uint8_t *lang;
+    int companions; /* how many of items[] belong to an unnamed Kotlin companion */
 } qn_array_t;
+
+/* The part `Plain.Companion.make` or `Plain.Companion` of the QN of an unnamed Kotlin companion
+ * or of its member, or NULL for every other QN. */
+static const char *companion_tail(const char *qn) {
+    static const char word[] = "Companion";
+    const size_t len = sizeof(word) - SKIP_ONE;
+    const char *last = strrchr(qn, '.');
+    if (!last) {
+        return NULL;
+    }
+    const char *at = last + SKIP_ONE;
+    if (strcmp(at, word) != 0) {
+        if ((size_t)(last - qn) < len + PAIR_LEN) {
+            return NULL;
+        }
+        at = last - len;
+        if (strncmp(at, word, len) != 0 || at[-1] != '.') {
+            return NULL;
+        }
+    }
+    const char *class_name = at - SKIP_ONE;
+    while (class_name > qn && class_name[-1] != '.') {
+        class_name--;
+    }
+    return class_name;
+}
 
 typedef struct {
     uint64_t defaults;
@@ -1875,6 +1902,7 @@ static void index_under_name(cbm_registry_t *r, const char *key, const char *own
         cbm_log_warn("registry.verdict_alloc_failed", "key", key);
         return;
     }
+    arr->companions += lang == CBM_LANG_KOTLIN && companion_tail(owned_qn);
     arr->is_test[arr->count - SKIP_ONE] = is_test ? 1 : 0;
     arr->lang[arr->count - SKIP_ONE] =
         (uint8_t)(lang >= 0 && lang < CBM_LANG_COUNT ? lang : CBM_LANG_COUNT);
@@ -3364,19 +3392,70 @@ static bool type_receiver_blind(const qn_array_t *arr, const char *callee_name, 
     return true;
 }
 
-/* The same-name candidates without the members -- Field and Method nodes --
- * in `view` (backed by the caller's buffers, at most REG_MAX_CANDIDATES
+/* A reference as its file writes it, and what the file imports. */
+typedef struct {
+    const char *written;
+    const char *module_qn;
+    const char **import_vals;
+    int import_count;
+} name_scope_t;
+
+/* Whether `written` is `<class><rest>`, or ends with it behind something else than a name. */
+static bool ends_with_member(const char *written, const char *class_name, size_t class_len,
+                             const char *rest) {
+    size_t len = strlen(written);
+    size_t rest_len = strlen(rest);
+    if (len < class_len + rest_len) {
+        return false;
+    }
+    const char *at = written + len - class_len - rest_len;
+    return strncmp(at, class_name, class_len) == 0 && strcmp(at + class_len, rest) == 0 &&
+           (at == written || (!isalnum((unsigned char)at[-1]) && at[-1] != '_'));
+}
+
+/* An unnamed companion, or a member of it, has no name that a file sees by itself. A reference
+ * means it only in the file of the class, through the class (`Plain.make`,
+ * `Plain.Companion.make`), or through an import of exactly this definition. */
+static bool companion_in_reach(const char *qn, const name_scope_t *scope) {
+    const char *tail = companion_tail(qn);
+    if (!tail) {
+        return true;
+    }
+    size_t module_len = scope->module_qn ? strlen(scope->module_qn) : 0;
+    if (module_len > 0 && strncmp(qn, scope->module_qn, module_len) == 0 && qn[module_len] == '.') {
+        return true;
+    }
+    size_t class_len = strcspn(tail, ".");
+    const char *rest = tail + class_len;
+    const char *member = strchr(rest + SKIP_ONE, '.');
+    if (ends_with_member(scope->written, tail, class_len, rest) ||
+        (member && ends_with_member(scope->written, tail, class_len, member))) {
+        return true;
+    }
+    for (int i = 0; scope->import_vals && i < scope->import_count; i++) {
+        /* The QN of the target, or in a parallel run the path as Kotlin writes it. */
+        if (scope->import_vals[i] &&
+            ends_with_member(scope->import_vals[i], tail, class_len, rest)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The same-name candidates in reach, on request without the members -- Field and
+ * Method nodes -- in `view` (backed by the caller's buffers, at most REG_MAX_CANDIDATES
  * entries). Every entry of a non-empty bucket has its stored verdict and
  * language (index_under_name), and the view carries them over. */
-static void candidates_without_members(const cbm_registry_t *r, const qn_array_t *arr,
-                                       qn_array_t *view, char **items, uint8_t *is_test,
-                                       uint8_t *lang) {
+static void candidates_in_reach(const cbm_registry_t *r, const qn_array_t *arr, bool skip_members,
+                                const name_scope_t *scope, qn_array_t *view, char **items,
+                                uint8_t *is_test, uint8_t *lang) {
     const uint8_t *flags = qn_test_flags(arr);
     const uint8_t *langs = qn_lang_flags(arr);
     int n = 0;
     for (int i = 0; i < arr->count; i++) {
-        const char *label = cbm_registry_label_of(r, arr->items[i]);
-        if (label && (strcmp(label, "Field") == 0 || strcmp(label, "Method") == 0)) {
+        const char *label = skip_members ? cbm_registry_label_of(r, arr->items[i]) : NULL;
+        if ((label && (strcmp(label, "Field") == 0 || strcmp(label, "Method") == 0)) ||
+            (arr->companions > 0 && !companion_in_reach(arr->items[i], scope))) {
             continue;
         }
         items[n] = arr->items[i];
@@ -3471,15 +3550,20 @@ static cbm_resolution_t resolve_name_lookup(const cbm_registry_t *r, const char 
     if (!arr || arr->count == 0) {
         return empty_result();
     }
-    if (arr->count > REG_MAX_CANDIDATES) {
+    const name_scope_t scope = {callee_name, module_qn, import_vals, import_count};
+    int count = arr->count;
+    for (int i = 0; arr->companions > 0 && i < arr->count; i++) {
+        count -= !companion_in_reach(arr->items[i], &scope);
+    }
+    if (count > REG_MAX_CANDIDATES) {
         return empty_result(); /* unresolvably ambiguous — see REG_MAX_CANDIDATES */
     }
-    if (skip_members) {
+    if (skip_members || count < arr->count) {
         qn_array_t view;
         char *view_items[REG_MAX_CANDIDATES];
         uint8_t view_test[REG_MAX_CANDIDATES];
         uint8_t view_lang[REG_MAX_CANDIDATES];
-        candidates_without_members(r, arr, &view, view_items, view_test, view_lang);
+        candidates_in_reach(r, arr, skip_members, &scope, &view, view_items, view_test, view_lang);
         if (view.count == 0) {
             return empty_result();
         }

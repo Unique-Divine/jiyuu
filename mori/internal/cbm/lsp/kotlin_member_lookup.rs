@@ -22,6 +22,7 @@ pub(crate) struct TypeMembers {
     pub(crate) embedded_types: *const *const c_char,
     pub(crate) alias_of: *const c_char,
     qualified: *const c_char,
+    pub(crate) interface: bool,
 }
 
 unsafe extern "C" {

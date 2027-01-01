@@ -306,6 +306,8 @@ typedef struct {
      * mori_kotlin_primary_constructor writes them. A secondary constructor: the names of
      * its parameters, separated by "|". Null for anything else. */
     const char *constructor_parameters;
+    /* Kotlin only. A companion object and its members: the simple name of its class. */
+    const char *companion_of;
     const char *call_selector;
     /* C# only: declared namespace of a TOP-LEVEL type, "" for the global
      * namespace (proven only by a clean parse), NULL for nested types, an
