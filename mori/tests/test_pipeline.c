@@ -16760,6 +16760,106 @@ static cbm_file_hash_t *settle_rows(const char *const *paths, int paths_count,
     return rows;
 }
 
+/* Rust finds the same settings files as the C code that it replaces. */
+TEST(pipeline_settings_walk_matches_c) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_settings_walk_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    static const char *const files[] = {
+        "go.mod",
+        ".gitignore",
+        ".cbmignore",
+        "main.go",
+        "a/go.mod",
+        "a/.cbmignore",
+        "a/x.gemspec",
+        "a/out/go.mod",
+        "a/outer/package.json",
+        "node_modules/p/package.json",
+        ".git/go.mod",
+        "b/api.dockerignore",
+        "b/Cargo.toml/inner.txt",
+        "b/tsconfig.json",
+    };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i], files[i]);
+    }
+    /* One folder below the depth limit, and one beyond it. */
+    char deep[256] = "";
+    for (int i = 0; i < 64; i++) {
+        size_t used = strlen(deep);
+        snprintf(deep + used, sizeof(deep) - used, "d/");
+        if (i >= 62) {
+            char file[300];
+            snprintf(file, sizeof(file), "%sgo.mod", deep);
+            write_temp_file(tmp, file, "module deep\n");
+        }
+    }
+#ifndef _WIN32
+    char path[512];
+    snprintf(path, sizeof(path), "%s/c", tmp);
+    ASSERT_EQ(mkdir(path, 0755), 0);
+    snprintf(path, sizeof(path), "%s/c/go.mod", tmp);
+    ASSERT_EQ(symlink("../go.mod", path), 0);
+    snprintf(path, sizeof(path), "%s/c/loop", tmp);
+    ASSERT_EQ(symlink("..", path), 0);
+#endif
+    char *excluded[] = {"a/out", ""};
+    char missing[512];
+    char plain[512];
+    snprintf(missing, sizeof(missing), "%s/missing", tmp);
+    snprintf(plain, sizeof(plain), "%s/main.go", tmp);
+    const char *const roots[] = {tmp, tmp, missing, plain};
+    int found[4] = {0};
+    for (int closed = 0; closed < 4; closed++) {
+#ifndef _WIN32
+        /* A package file and a folder that Mori may not read. Then it may list
+         * the folder but not enter it. Then also a closed ignore file. */
+        if (closed) {
+            snprintf(path, sizeof(path), "%s/%s", tmp, closed < 3 ? "a/go.mod" : ".gitignore");
+            ASSERT_EQ(chmod(path, 0), 0);
+            snprintf(path, sizeof(path), "%s/b", tmp);
+            ASSERT_EQ(chmod(path, closed == 2 ? 0400 : 0), 0);
+        }
+#endif
+        for (int i = 0; i < 4; i++) {
+            cbm_file_hash_t *rows[2] = {NULL, NULL};
+            int count[2] = {0, 0};
+            int rc[2];
+            for (int rust = 0; rust < 2; rust++) {
+                rc[rust] = cbm_pipeline_test_walk_settings(rust, roots[i], excluded, i == 1 ? 2 : 0,
+                                                           &rows[rust], &count[rust]);
+            }
+            bool equal = rc[0] == rc[1] && count[0] == count[1];
+            for (int k = 0; equal && k < count[0]; k++) {
+                const cbm_file_hash_t *c = &rows[0][k];
+                const cbm_file_hash_t *r = &rows[1][k];
+                equal = strcmp(c->project, r->project) == 0 &&
+                        strcmp(c->rel_path, r->rel_path) == 0 &&
+                        strcmp(c->sha256, r->sha256) == 0 && c->mtime_ns == r->mtime_ns &&
+                        c->size == r->size;
+            }
+            printf("    closed %d, root %d: rc %d %d, files %d %d\n", closed, i, rc[0], rc[1],
+                   count[0], count[1]);
+            if (!closed) {
+                found[i] = rc[1] == 0 ? count[1] : -1;
+            }
+            cbm_pipeline_free_semantic_manifest(rows[0], count[0]);
+            cbm_pipeline_free_semantic_manifest(rows[1], count[1]);
+            ASSERT_TRUE(equal);
+        }
+    }
+#ifndef _WIN32
+    ASSERT_EQ(chmod(path, 0755), 0);
+#endif
+    th_rmtree(tmp);
+    ASSERT_EQ(found[0], 9);
+    ASSERT_EQ(found[1], 8);
+    ASSERT_EQ(found[2], -1);
+    ASSERT_EQ(found[3], -1);
+    PASS();
+}
+
 TEST(pipeline_settled_manifest_matches_c) {
     static const char *const names[] = {".gitignore",     ".cbmignore",    ".codebase-memory.json",
                                         "package.json",   "go.mod",        "Cargo.toml",
@@ -27774,6 +27874,275 @@ TEST(pipeline_swift_closure_value_is_no_method) {
     return swift_call_pairs_case(files, 2, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
 }
 
+/* A local name hides the methods of other classes, in the bytes where it is in scope (#2215). */
+TEST(pipeline_swift_local_name_is_no_method_issue2215) {
+    const char *files[] = {
+        "Types.swift",
+        "class Out {\n"
+        "    func put(_ a: Int) {}\n"
+        "    func push(_ a: Int) {}\n"
+        "    func fire(_ a: Int) {}\n"
+        "    func show(_ a: Int) {}\n"
+        "    func hide(_ a: Int) {}\n"
+        "}\n",
+        "Calls.swift",
+        "let push: (Int) -> Void = { _ in }\n"
+        "func global() { push(1) }\n"
+        "class Near {\n"
+        "    static let one: (Int) -> Void = { _ in }\n"
+        "    static let maybe: ((Int) -> Void)? = nil\n"
+        "    static let all: [(Int) -> Void] = []\n"
+        "    static let pair: ((Int) -> Void, Int) = (one, 1)\n"
+        "    static let both: ((Int) -> Void, Int)? = nil\n"
+        "    func closureParameter() {\n"
+        "        let run: ((Int) -> Void) -> Void = { put in put(1) }\n"
+        "        run { _ in }\n"
+        "    }\n"
+        "    func typedClosureParameter() {\n"
+        "        let run = { (put: (Int) -> Void) in put(1) }\n"
+        "    }\n"
+        "    func secondParameter() {\n"
+        "        let run: (Int, (Int) -> Void) -> Void = { a, put in put(a) }\n"
+        "    }\n"
+        "    func capture() {\n"
+        "        let run = { [put = Near.one] in put(1) }\n"
+        "    }\n"
+        "    func localFunction() {\n"
+        "        put(1)\n"
+        "        func put(_ a: Int) {}\n"
+        "        [1].forEach { a in put(a) }\n"
+        "    }\n"
+        "    func untyped() {\n"
+        "        let put = { (a: Int) in }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func fromValue() {\n"
+        "        let put = Near.one\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func second() {\n"
+        "        let a = 1, put = Near.one\n"
+        "        put(a)\n"
+        "    }\n"
+        "    func ifLet() {\n"
+        "        if let put = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func ifCase() {\n"
+        "        if case .some(let put) = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func ifCaseLet() {\n"
+        "        if case let .some(put) = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func whileCaseLet() {\n"
+        "        while case let .some(put) = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func guardCaseLet() {\n"
+        "        guard case let (put, _)? = Near.both else { return }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func guardLet() {\n"
+        "        guard let put = Near.maybe else { return }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func loop() {\n"
+        "        for put in Near.all { put(1) }\n"
+        "    }\n"
+        "    func tuple() {\n"
+        "        let (put, n) = Near.pair\n"
+        "        put(n)\n"
+        "    }\n"
+        "    func switchCase() {\n"
+        "        switch Near.maybe {\n"
+        "        case .some(let put): put(1)\n"
+        "        default: break\n"
+        "        }\n"
+        "    }\n"
+        "    func nested() {\n"
+        "        let put = Near.one\n"
+        "        func inner() { put(1) }\n"
+        "        inner()\n"
+        "    }\n"
+        "    init(put: (Int) -> Void) {\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func whileLet() {\n"
+        "        while let put = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func caught() {\n"
+        "        do { try risky() } catch let put { put(1) }\n"
+        "    }\n"
+        "    func afterClosure() {\n"
+        "        let run: ((Int) -> Void) -> Void = { put in }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func beforeValue() {\n"
+        "        put(1)\n"
+        "        let put = Near.one\n"
+        "    }\n"
+        "    func elseBranch() {\n"
+        "        if let put = Near.maybe { _ = put } else { put(1) }\n"
+        "    }\n"
+        "    func afterBlock() {\n"
+        "        do { func put(_ a: Int) {} }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func otherCase() {\n"
+        "        switch Near.maybe {\n"
+        "        case .some(let put): _ = put\n"
+        "        default: put(1)\n"
+        "        }\n"
+        "    }\n"
+        "    func compared() {\n"
+        "        switch 1 {\n"
+        "        case put: put(1)\n"
+        "        default: break\n"
+        "        }\n"
+        "    }\n"
+        "}\n",
+        "Own.swift",
+        "class Own {\n"
+        "    var fire: ((Int) -> Void)?\n"
+        "    func fire(_ a: Int) {}\n"
+        "    func ifSelf() {\n"
+        "        if let fire = self.fire { fire(1) }\n"
+        "    }\n"
+        "    func ifShort() {\n"
+        "        if let fire { fire(1) }\n"
+        "    }\n"
+        "    func guardSelf() {\n"
+        "        guard let fire = self.fire else { return }\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func plain() {\n"
+        "        let fire = fire\n"
+        "        fire?(1)\n"
+        "    }\n"
+        "    func plainSelf() {\n"
+        "        let fire = self.fire\n"
+        "        fire?(1)\n"
+        "    }\n"
+        "    func guardSame() {\n"
+        "        guard let fire = fire else { return }\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func guardShort() {\n"
+        "        guard let fire else { return }\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func weakSelf() {\n"
+        "        run { [weak self] in if let fire = self?.fire { fire(1) } }\n"
+        "    }\n"
+        "    func run(_ a: () -> Void) {}\n"
+        "    func unwrapped() {\n"
+        "        let fire = self.fire!\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func afterCondition(flag: Int?) {\n"
+        "        if let flag, let fire = self.fire { fire(flag) }\n"
+        "    }\n"
+        "    func otherValue() {\n"
+        "        if let fire = Near.maybe { fire(1) }\n"
+        "    }\n"
+        "    func withDefault() {\n"
+        "        let fire = self.fire ?? Near.one\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func parameter(fire: ((Int) -> Void)?) {\n"
+        "        if let fire { fire(1) }\n"
+        "    }\n"
+        "}\n"
+        "struct Panel {\n"
+        "    var show: ((Int) -> Void)?\n"
+        "    var body: Int {\n"
+        "        if let show = self.show { show(1) }\n"
+        "        return 1\n"
+        "    }\n"
+        "    var other: Int {\n"
+        "        if let hide = Near.maybe { hide(1) }\n"
+        "        return 1\n"
+        "    }\n"
+        "}\n"
+        "class Heir: Own {\n"
+        "    func inherited() {\n"
+        "        if let fire = self.fire { fire(1) }\n"
+        "    }\n"
+        "}\n"
+        "class Without {\n"
+        "    func noProperty() {\n"
+        "        if let fire = self.fire { fire(1) }\n"
+        "    }\n"
+        "}\n",
+    };
+    const swift_call_pair_t pairs[] = {
+        {"Calls.global()", "Types.Out.push(_:Int)", 0},
+        {"Calls.global()", "Calls.push", 1},
+        {"Calls.Near.closureParameter()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.typedClosureParameter()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.secondParameter()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.capture()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.localFunction()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.untyped()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.fromValue()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.second()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.ifLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.ifCase()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.ifCaseLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.whileCaseLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.guardCaseLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.guardLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.loop()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.tuple()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.switchCase()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.nested()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.whileLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.caught()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.afterClosure()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.beforeValue()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.elseBranch()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.afterBlock()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.otherCase()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.compared()", "Types.Out.put(_:Int)", 1},
+        {"Own.Own.ifSelf()", "Own.fire", 1},
+        {"Own.Own.ifSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.ifShort()", "Own.fire", 1},
+        {"Own.Own.ifShort()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.guardSelf()", "Own.fire", 1},
+        {"Own.Own.guardSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.plain()", "Own.fire", 1},
+        {"Own.Own.plain()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Heir.inherited()", "Own.fire", 1},
+        {"Own.Heir.inherited()", "Own.Own.fire(_:Int)", 0},
+        {"Own", "Own.show", 1},
+        {"Own", "Types.Out.show(_:Int)", 0},
+        {"Own", "Types.Out.hide(_:Int)", 0},
+        {"Own.Own.weakSelf()", "Own.fire", 1},
+        {"Own.Own.weakSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.unwrapped()", "Own.fire", 1},
+        {"Own.Own.unwrapped()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.plainSelf()", "Own.fire", 1},
+        {"Own.Own.plainSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.guardSame()", "Own.fire", 1},
+        {"Own.Own.guardSame()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.guardShort()", "Own.fire", 1},
+        {"Own.Own.guardShort()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.afterCondition(flag:Int?)", "Own.fire", 1},
+        {"Own.Own.afterCondition(flag:Int?)", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.otherValue()", "Own.fire", 0},
+        {"Own.Own.otherValue()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.otherValue()", "Types.Out.fire(_:Int)", 0},
+        {"Own.Own.withDefault()", "Own.fire", 0},
+        {"Own.Own.withDefault()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.withDefault()", "Types.Out.fire(_:Int)", 0},
+        {"Own.Own.parameter(fire:((Int)=>Void)?)", "Own.fire", 0},
+        {"Own.Own.parameter(fire:((Int)=>Void)?)", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.parameter(fire:((Int)=>Void)?)", "Types.Out.fire(_:Int)", 0},
+        {"Own.Without.noProperty()", "Own.fire", 0},
+        {"Own.Without.noProperty()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Without.noProperty()", "Types.Out.fire(_:Int)", 0},
+    };
+    return swift_call_pairs_case(files, 3, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
+}
+
 TEST(pipeline_swift_return_identity_issue2061) {
     const char *returns[] = {"pick()=>Int", "pick()=>String"};
     return swift_declaration_identity_case(
@@ -37671,6 +38040,108 @@ TEST(pipeline_kotlin_default_package) {
         cbm_pipeline_free(p);
         teardown_lang_repo();
     }
+    PASS();
+}
+
+/* Files without a `package` line share their classes. Each keeps the name of its file. */
+TEST(pipeline_kotlin_parents_without_a_package) {
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "Pets.kt",       "Use.kt",     "a/Twin.kt",   "b/Twin.kt",   "Den.kt",  "Hut.kt",
+        "app/Goat.java", "app/Kid.kt", "lib/Fish.kt", "app/Carp.kt", "Calls.kt"};
+    const char *contents[FILES + PADDING] = {
+        "open class Pet {\n    open fun speak() {}\n}\n"
+        "class Cat : Pet() {\n    override fun speak() {}\n}\n"
+        "class Dog : Pet() {\n    override fun speak() {}\n}\n"
+        "class Ball {\n    fun roll() {}\n}\n"
+        "open class Fish {\n    open fun swim() {}\n}\n"
+        "open class Goat {\n    fun climb() {}\n}\n",
+        "class Bark : Pet()\n"
+        "class Home(val pet: Bark)\n"
+        "fun inherited(o: Bark) { o.speak() }\n"
+        "fun property(h: Home) { h.pet.speak() }\n"
+        "fun several(o: Any) {\n    when (o) {\n        is Dog, is Cat -> o.speak()\n    }\n}\n",
+        "open class Same {\n    open fun run() {}\n}\nclass Left : Same()\n"
+        "fun left(o: Left) { o.run() }\n",
+        "open class Same {\n    open fun run() {}\n}\nclass Right : Same()\n"
+        "fun right(o: Right) { o.run() }\n",
+        "open class Den {\n"
+        "    class Ball {\n"
+        "        fun roll() {}\n"
+        "    }\n"
+        "\n"
+        "    val own: Ball = Ball()\n"
+        "}\n",
+        "class Hut : Den() {\n"
+        "    val far: Ball = Ball()\n"
+        "}\n",
+        "public class Goat {\n"
+        "    public void climb() {}\n"
+        "}\n",
+        "class Kid : Goat()\n",
+        "package lib\n"
+        "\n"
+        "open class Fish {\n"
+        "    open fun swim() {}\n"
+        "}\n",
+        "import lib.*\n"
+        "\n"
+        "class Carp : Fish()\n"
+        "class Tank(val fish: Fish)\n",
+        "fun nested(d: Den) { d.own.roll() }\n"
+        "fun java(k: Kid) { k.climb() }\n"
+        "fun nestedInParent(h: Hut) { h.far.roll() }\n"
+        "fun imported(c: Carp) { c.swim() }\n"
+        "fun importedProperty(t: Tank) { t.fish.swim() }\n"};
+    static const struct {
+        const char *caller, *callee;
+        int count;
+    } calls[] = {{".inherited", ".Pet.speak", 1},
+                 {".property", ".Pet.speak", 1},
+                 {".several", ".Pet.speak", 1},
+                 {".inherited", ".Cat.speak", 0},
+                 {".left", ".a.Twin.Same.run", 1},
+                 {".left", ".b.Twin.Same.run", 0},
+                 {".right", ".b.Twin.Same.run", 1},
+                 {".right", ".a.Twin.Same.run", 0},
+                 {".nested", ".Pets.Ball.roll", 0},
+                 {".nestedInParent", ".Pets.Ball.roll", 0},
+                 {".java", ".Pets.Goat.climb", 0},
+                 {".imported", ".lib.Fish.Fish.swim", 1},
+                 {".imported", ".Pets.Fish.swim", 0},
+                 {".importedProperty", ".lib.Fish.Fish.swim", 1},
+                 {".importedProperty", ".Pets.Fish.swim", 0}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].count) {
+                printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
+                       calls[i].callee);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
@@ -48488,6 +48959,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_swift_constructor_receiver_keeps_label_match_issue2061);
     RUN_TEST(pipeline_swift_in_scope_binding_issue2436);
     RUN_TEST(pipeline_swift_closure_value_is_no_method);
+    RUN_TEST(pipeline_swift_local_name_is_no_method_issue2215);
     RUN_TEST(pipeline_swift_default_before_required_candidates_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_unresolved_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_parallel_fallback_issue2061);
@@ -48607,6 +49079,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
     RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
+    RUN_TEST(pipeline_kotlin_parents_without_a_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
@@ -48856,6 +49329,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_infra_routes_match_c);
     RUN_TEST(pipeline_settled_manifest_matches_c);
     RUN_TEST(pipeline_input_digests_match_c);
+    RUN_TEST(pipeline_settings_walk_matches_c);
     RUN_TEST(pipeline_unresolved_calls_match_c);
     RUN_TEST(pipeline_unresolved_limit_matches_c);
     RUN_TEST(pipeline_absent_files_match_c);
