@@ -661,6 +661,14 @@ mod kotlin_method_returns;
 mod kotlin_names;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_cast_end.rs"]
+mod kotlin_cast_end;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_tests.rs"]
+mod kotlin_type_tests;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_ast_signature.rs"]
 mod kotlin_ast_signature;
 
