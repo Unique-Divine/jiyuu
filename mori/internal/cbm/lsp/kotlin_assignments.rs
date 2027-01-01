@@ -41,11 +41,23 @@ pub(crate) fn bare_identifier(
     None
 }
 
-fn assignment_target(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn assignment_target(
+    node: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
     let left = node
         .field(c"left")
         .or_else(|| node.named_children().next())?;
     bare_identifier(left)
+}
+
+pub(crate) fn assignment_value(
+    node: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
+    node.field(c"right").or_else(|| {
+        (node.named_child_count() > 1)
+            .then(|| node.named_children().last())
+            .flatten()
+    })
 }
 
 /// # Safety
@@ -67,11 +79,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_bind_assignment(
     let Some(left) = assignment_target(assignment) else {
         return;
     };
-    let Some(right) = assignment.field(c"right").or_else(|| {
-        (assignment.named_child_count() > 1)
-            .then(|| assignment.named_children().last())
-            .flatten()
-    }) else {
+    let Some(right) = assignment_value(assignment) else {
         return;
     };
     // SAFETY: The scope slot, names, and nodes all borrow the caller's context.

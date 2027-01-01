@@ -12,6 +12,7 @@ use crate::kotlin_expression_nodes::{
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
+use crate::kotlin_type_tests::TypeTests;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, cbm_arena_strdup};
 
@@ -74,6 +75,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_for_statement(
             }
         }
 
+        // A later round sees what the body assigns.
+        TypeTests { ctx, arena }.end_casts(*scope, node);
         *scope = cbm_scope_push(arena, *scope);
         if let Some(id) = loop_var.and_then(name_child) {
             let name = cbm_kotlin_type_node_text(ctx, id.as_raw());
