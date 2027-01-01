@@ -545,6 +545,9 @@ mod tests {
         "p.other.Other.send",
     ];
 
+    /// The imports of a file: local name and target.
+    type Edges<'a> = &'a [(&'a str, &'a str)];
+
     fn kind(qn: &[u8]) -> Option<Kind> {
         let qn = std::str::from_utf8(qn).unwrap();
         if FUNCTIONS.contains(&qn) {
@@ -561,7 +564,7 @@ mod tests {
     /// Files with what they pass on, and their import edges as the local name
     /// and the file. `index.ts` has the scope of its folder.
     fn table(
-        files: &[(&str, &str, &[(&str, &str)])],
+        files: &[(&str, &str, Edges<'_>)],
         made_of: &[(&str, &str)],
     ) -> PassedValues {
         let scope = |path: &str| {
