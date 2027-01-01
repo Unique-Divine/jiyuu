@@ -2165,23 +2165,23 @@ bool cbm_pipeline_incremental_generation_exact(cbm_pipeline_t *p, cbm_store_t *s
 #define CBM_SEMANTIC_INPUT_GLOBAL_CONFIG CBM_SEMANTIC_INPUT_PREFIX "global-extension-config-v1"
 #define CBM_SEMANTIC_INPUT_PROJECT_CONFIG CBM_SEMANTIC_INPUT_PREFIX "project-extension-config-v1"
 
-typedef struct cbm_manifest_sources cbm_manifest_sources_t;
+/* What the rows of an index depend on. */
 typedef struct {
-    int (*begin)(cbm_manifest_sources_t *);
-    bool (*allocate)(cbm_manifest_sources_t *, int workers);
-    void (*hash_parallel)(cbm_manifest_sources_t *, int workers);
-    int (*hash_status)(cbm_manifest_sources_t *, int index);
-    void (*report_hash_error)(cbm_manifest_sources_t *, int index);
-    bool (*contains)(cbm_manifest_sources_t *, int index);
-    int (*append)(cbm_manifest_sources_t *, int index);
-    int (*add_serial)(cbm_manifest_sources_t *, int index);
-    void (*release)(cbm_manifest_sources_t *);
-    void (*finish)(cbm_manifest_sources_t *, int workers);
-} cbm_manifest_sources_ops_t;
-
-int mori_manifest_collect_sources(cbm_manifest_sources_t *run,
-                                  const cbm_manifest_sources_ops_t *ops, int file_count,
-                                  int seed_status);
+    const char *project;
+    const char *root;
+    const cbm_file_info_t *files;
+    int file_count;
+    int workers; /* a frozen run has one */
+    char **excluded;
+    int excluded_count;
+    const char *git_digest;
+    const char *global_config; /* digests, NULL if not available */
+    const char *project_config;
+    cbm_pipeline_t *frozen; /* NULL in an ordinary run */
+} cbm_manifest_inputs_t;
+/* index_manifest_collect.rs: 0, or an error that leaves the outputs. */
+int cbm_rust_build_manifest(const cbm_manifest_inputs_t *inputs, cbm_file_hash_t **out,
+                            int *out_count);
 
 int cbm_pipeline_build_semantic_manifest(const cbm_pipeline_t *p, const char *project,
                                          const char *repo_path, const cbm_file_info_t *files,
@@ -2203,13 +2203,14 @@ bool cbm_pipeline_settle_manifest(const char *root, const cbm_file_hash_t *basel
                                   int baseline_count, cbm_file_hash_t **fresh, int *fresh_count,
                                   char *const *fixed, int fixed_count);
 
-/* input_digest.rs: 0, -1 if the file cannot be read, or -2 if it changed during
- * both attempts. `out` has room for 64 characters and the end of the text. */
-int cbm_rust_hash_input(const char *path, char *out, int64_t *mtime_ns, int64_t *size,
-                        cbm_pipeline_t *frozen);
 /* The digest of four flags and four texts, which can be NULL. */
 void cbm_rust_git_digest(const bool *flags, const char *const *texts, char *out);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* input_digest.rs: 0, or -1 without a digest. `out` has room for 64 characters
+ * and the end of the text. */
+int cbm_rust_hash_input(const char *path, char *out, int64_t *mtime_ns, int64_t *size);
+int cbm_pipeline_test_manifest(bool rust, const cbm_manifest_inputs_t *inputs,
+                               cbm_file_hash_t **out, int *out_count);
 int cbm_pipeline_test_hash_input(bool rust, const char *path, char *out, int64_t *mtime_ns,
                                  int64_t *size);
 void cbm_pipeline_test_git_digest(bool rust, const cbm_git_context_t *git, char *out);
@@ -2224,19 +2225,12 @@ bool cbm_rust_is_setting(const char *rel_path);
 bool cbm_rust_file_denied(const char *path);
 bool cbm_rust_folder_denied(const char *path);
 bool cbm_rust_is_ignore_file(const char *name);
-/* settings_walk.rs: calls `add` for each settings file below `root`. Returns 0,
- * or the status that stopped the walk. `frozen` is NULL in an ordinary run. */
-int cbm_rust_walk_settings(const char *root, const char *const *excluded, int excluded_count,
-                           cbm_pipeline_t *frozen, void *context,
-                           int (*add)(void *context, const char *rel_path, const char *abs_path));
 /* The number of inputs that moved, with their rows in `fresh`, or -1. */
 int cbm_rust_settle_manifest(const char *root, const cbm_file_hash_t *baseline, int baseline_count,
                              cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
                              int fixed_count);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 bool cbm_pipeline_test_control_name(bool rust, const char *rel_dir, const char *name);
-int cbm_pipeline_test_walk_settings(bool rust, const char *root, char **excluded,
-                                    int excluded_count, cbm_file_hash_t **out, int *out_count);
 int cbm_pipeline_test_settle(bool rust, const cbm_file_hash_t *baseline, int baseline_count,
                              cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
                              int fixed_count);

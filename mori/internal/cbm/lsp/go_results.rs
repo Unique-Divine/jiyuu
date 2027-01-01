@@ -1,8 +1,13 @@
-//! Encode Go result lists for the native cross-file type registry.
+//! Read Go parameter and result lists: encode the results for the native
+//! cross-file type registry, and compare how many values two methods have.
 
+use std::borrow::Cow;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
+/// Keep this below the 31 parameter types of a surface (`MAX_PARAMS` in
+/// `extract_defs.c`). A change after the last one would not read the types of a
+/// Go interface again.
 const MAX_RESULTS: usize = 16;
 
 struct ResultTypes<'a> {
@@ -103,13 +108,16 @@ fn trim(mut span: &[u8]) -> &[u8] {
 fn part(span: &[u8]) -> Part<'_> {
     let end = span
         .iter()
-        .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+        .take_while(|byte| {
+            byte.is_ascii_alphanumeric() || **byte == b'_' || **byte >= 0x80
+        })
         .count();
     if end == span.len() {
         return Part::Lone;
     }
     if end == 0
         || !is_space(span[end])
+        || std::str::from_utf8(&span[..end]).is_err()
         || matches!(
             &span[..end],
             b"chan" | b"func" | b"map" | b"struct" | b"interface"
@@ -118,6 +126,111 @@ fn part(span: &[u8]) -> Part<'_> {
         return Part::Bare;
     }
     Part::Named(trim(&span[end..]))
+}
+
+/// The text that the graph stores for a method.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Method<'a> {
+    #[serde(borrow)]
+    signature: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    return_type: Option<Cow<'a, str>>,
+}
+
+impl Method<'_> {
+    /// The number of parameters and of results, or `None` when the text does
+    /// not tell. The stored `param_count` takes `a, b int` for one parameter
+    /// in some places.
+    fn counts(&self) -> Option<[usize; 2]> {
+        let results = match self.return_type.as_deref().unwrap_or_default() {
+            "" => 0,
+            list if list.starts_with('(') => count(list)?,
+            _ => 1,
+        };
+        Some([count(self.signature.as_deref()?)?, results])
+    }
+}
+
+fn count(list: &str) -> Option<usize> {
+    let list = &without_comments(list);
+    let inner = list.strip_prefix('(')?.strip_suffix(')')?;
+    if inner.trim().is_empty() {
+        return Some(0);
+    }
+    ResultTypes::parse(list.as_bytes()).map(|list| list.count)
+}
+
+/// A comment can hold a comma.
+fn without_comments(mut text: &str) -> String {
+    let mut code = String::new();
+    while let Some(start) =
+        text.find("//").into_iter().chain(text.find("/*")).min()
+    {
+        code.push_str(&text[..start]);
+        let end = if text[start..].starts_with("//") {
+            "\n"
+        } else {
+            "*/"
+        };
+        let comment = &text[start + 2..];
+        text = comment.split_once(end).map_or("", |(_, rest)| rest);
+        code.push(' ');
+    }
+    code + text
+}
+
+fn counts(properties: &str) -> Option<[usize; 2]> {
+    serde_json::from_str::<Method>(properties).ok()?.counts()
+}
+
+fn can_implement(method: &str, contract: &str) -> bool {
+    match (counts(method), counts(contract)) {
+        (Some(method), Some(contract)) => method == contract,
+        _ => true,
+    }
+}
+
+/// Whether a Go method can implement a method of an interface, as far as the
+/// numbers of parameters and results tell. Both arguments are the JSON
+/// properties of a node. Text that cannot be read does not rule it out.
+///
+/// # Safety
+/// Both pointers must be NULL or NUL-terminated strings.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_go_can_implement(
+    method: *const c_char,
+    contract: *const c_char,
+) -> bool {
+    // SAFETY: The caller lends both strings for this call.
+    let (method, contract) = unsafe { (text(method), text(contract)) };
+    can_implement(method, contract)
+}
+
+/// Whether `mori_go_can_implement` gives the same answers for two versions of
+/// a method.
+///
+/// # Safety
+/// Both pointers must be NULL or NUL-terminated strings.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_go_same_counts(
+    stored: *const c_char,
+    fresh: *const c_char,
+) -> bool {
+    // SAFETY: The caller lends both strings for this call.
+    unsafe { counts(text(stored)) == counts(text(fresh)) }
+}
+
+/// # Safety
+/// The pointer must be NULL or a string that lives as long as the result.
+unsafe fn text<'a>(properties: *const c_char) -> &'a str {
+    if properties.is_null() {
+        return "";
+    }
+    // SAFETY: The caller upholds it.
+    unsafe { CStr::from_ptr(properties) }
+        .to_str()
+        .unwrap_or_default()
 }
 
 type Allocate =
@@ -169,6 +282,73 @@ unsafe extern "C" fn mori_go_encode_results(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn methods_differ_by_their_number_of_values() {
+        let method = |signature: &str, results: &str| {
+            serde_json::json!({"signature":signature,"return_type":results})
+                .to_string()
+        };
+        for (signature, results, parameters, values) in [
+            ("()", "", 0, 0),
+            ("( )", "error", 0, 1),
+            ("(start, end int)", "(int, error)", 2, 2),
+            (
+                "(_ context.Context, _, _ int64, _ ...*T)",
+                "(n int, err error)",
+                4,
+                2,
+            ),
+            ("(context.Context, *T, ...func(*O))", "(err error)", 3, 1),
+            ("(f func(a, b int) (c, d int))", "func() (int, error)", 1, 1),
+            ("(m map[string]int, p Pair[K, V])", "<-chan int", 2, 1),
+            ("(chan int, struct{ a, b int })", "(a, b Pair[K, V])", 2, 2),
+            ("(\n\ta int,\n\tb string,\n)", "[]int", 2, 1),
+            ("(größe, é int)", "(größe int, err error)", 2, 2),
+            ("(int, // b, c\n)", "(int /* n, err error */)", 1, 1),
+            (
+                "(a /* x, // */, b int)",
+                "(int, // the rest, or -1\n error)",
+                2,
+                2,
+            ),
+        ] {
+            let one = method(signature, results);
+            let same = vec!["int"; parameters].join(", ");
+            let types = vec!["int"; values].join(", ");
+            let contract = |parameters: &str, results: &str| {
+                method(&format!("({parameters})"), &format!("({results})"))
+            };
+            assert!(can_implement(&one, &contract(&same, &types)), "{one}");
+            let more = if same.is_empty() {
+                "int".into()
+            } else {
+                format!("{same}, int")
+            };
+            assert!(!can_implement(&one, &contract(&more, &types)), "{one}");
+            let more = if types.is_empty() {
+                "int".into()
+            } else {
+                format!("{types}, int")
+            };
+            assert!(!can_implement(&one, &contract(&same, &more)), "{one}");
+        }
+    }
+
+    #[test]
+    fn unclear_text_does_not_rule_a_method_out() {
+        let contract = r#"{"signature":"(a int)"}"#;
+        for unclear in [
+            "{}",
+            "no JSON",
+            r#"{"return_type":"int"}"#,
+            r#"{"signature":"(a int, b.C)"}"#,
+            r#"{"signature":"a int, b int"}"#,
+        ] {
+            assert!(can_implement(unclear, contract), "{unclear}");
+            assert!(can_implement(contract, unclear), "{unclear}");
+        }
+    }
 
     #[test]
     fn splits_native_result_types_without_rewriting_their_bytes() {

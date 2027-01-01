@@ -749,6 +749,9 @@ int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *projec
      * And the mark of a Rust method with several implementations: it keeps a
      * re-resolved call to the method weak (cbm_call_confidence).
      *
+     * And the signature of a Go method: it tells whether the method fits an
+     * interface that is read again.
+     *
      * And the extractor's test verdict: the registry seed reads it back
      * (cbm_node_is_test) to rank a test definition below real code, as the
      * full build does with CBMDefinition.is_test; without it every proxy
@@ -778,6 +781,10 @@ int64_t cbm_pipeline_test_delta_preseed_c(cbm_store_t *store, const char *projec
             " AND instr(properties, '\"" CBM_PROP_SEVERAL_IMPLS "\"') > 0"
             " THEN json_object('" CBM_PROP_SEVERAL_IMPLS "',"
             " json_extract(properties, '$." CBM_PROP_SEVERAL_IMPLS "'))"
+            " WHEN label = 'Method' AND file_path LIKE '%.go'"
+            " AND instr(properties, '\"signature\"') > 0"
+            " THEN json_object('signature', json_extract(properties, '$.signature'),"
+            " 'return_type', json_extract(properties, '$.return_type'))"
             " WHEN instr(properties, '\"base_classes\"') > 0"
             " THEN json_object('base_classes', json_extract(properties, '$.base_classes')) END,"
             " start_line, end_line,"
