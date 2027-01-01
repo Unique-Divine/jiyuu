@@ -20874,8 +20874,10 @@ TEST(pipeline_call_on_an_object_of_functions_from_another_file) {
             ASSERT_NOT_NULL(s);
             const char *project = cbm_pipeline_project_name(p);
             for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
-                int count =
-                    count_edges_with(s, project, "CALLS", want[i].from, want[i].to, "import");
+                /* A wanted call is certain, and a wrong one is not even a guess. */
+                bool wanted = want[i].count[0] || want[i].count[1];
+                int count = count_edges_with(s, project, "CALLS", want[i].from, want[i].to,
+                                             wanted ? "\"confidence\":0.95" : NULL);
                 if (count != want[i].count[run > 1]) {
                     printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from,
                            want[i].to, count);
