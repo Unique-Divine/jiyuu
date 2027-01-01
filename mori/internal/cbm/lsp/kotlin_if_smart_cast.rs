@@ -39,6 +39,42 @@ unsafe extern "C" fn cbm_kotlin_apply_if_smart_cast(
     }
 }
 
+/// Visit each branch of an `if` in a scope with its casts.
+///
+/// # Safety
+/// The caller lends a live context and arena, its writable current-scope
+/// slot, and an `if` from the same tree.
+pub(crate) unsafe fn in_branches<'tree>(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    scope: *mut *mut c_void,
+    expression: BorrowedNode<'tree>,
+    mut visit: impl FnMut(BorrowedNode<'tree>),
+) {
+    for (branch, then_branch) in
+        [(c"consequence", true), (c"alternative", false)]
+    {
+        let Some(body) = expression.field(branch) else {
+            continue;
+        };
+        // SAFETY: The caller lends the context, the scope slot and the tree.
+        unsafe {
+            *scope = cbm_scope_push(arena, *scope);
+            if let Some(condition) = condition(expression) {
+                cbm_kotlin_apply_if_smart_cast(
+                    ctx,
+                    arena,
+                    *scope,
+                    condition.as_raw(),
+                    then_branch,
+                );
+            }
+            visit(body);
+            *scope = cbm_scope_pop(*scope);
+        }
+    }
+}
+
 /// # Safety
 /// The caller lends a live context and arena, its writable current-scope
 /// slot, and a non-null `if` node from the same tree.
@@ -51,25 +87,10 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_if_expression(
 ) {
     // SAFETY: The context's tree remains live throughout this call.
     let expression = unsafe { BorrowedNode::from_root(node) };
-    let condition = condition(expression);
-    let branches = [(c"consequence", true), (c"alternative", false)];
 
     // SAFETY: All callbacks borrow the live context, current scope, and tree.
     unsafe {
-        for (branch, then_branch) in branches {
-            let Some(body) = expression.field(branch) else {
-                continue;
-            };
-            *scope = cbm_scope_push(arena, *scope);
-            if let Some(condition) = condition {
-                cbm_kotlin_apply_if_smart_cast(
-                    ctx,
-                    arena,
-                    *scope,
-                    condition.as_raw(),
-                    then_branch,
-                );
-            }
+        in_branches(ctx, arena, scope, expression, |body| {
             if matches!(
                 body.kind().to_bytes(),
                 b"block" | b"control_structure_body"
@@ -79,9 +100,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_if_expression(
                 cbm_kotlin_resolve_call_child(ctx, body.as_raw());
                 cbm_kotlin_eval_expression_type(ctx, body.as_raw());
             }
-            *scope = cbm_scope_pop(*scope);
-        }
-        if let Some(condition) = condition {
+        });
+        if let Some(condition) = condition(expression) {
             cbm_kotlin_resolve_call_child(ctx, condition.as_raw());
         }
         cbm_kotlin_invalidate_branch_aliases(ctx, *scope, node);

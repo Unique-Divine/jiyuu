@@ -4,6 +4,8 @@ use std::ffi::{CStr, c_char, c_void};
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::kotlin_assignments::{assignment_target, assignment_value};
+use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_declarations::name_child;
 use crate::kotlin_member_lookup::ancestors;
 use crate::kotlin_names::registry;
 use crate::kotlin_type_node::{
@@ -101,7 +103,16 @@ impl TypeTests {
                 if !cbm_scope_lookup_local(frame, changed).is_null() {
                     return true;
                 }
-                if !cbm_scope_lookup_local(frame, BLOCK.as_ptr()).is_null() {
+                // Another name further out can be the same word.
+                let declared = !cbm_scope_lookup_local(frame, name).is_null()
+                    && cbm_scope_lookup_local(
+                        frame,
+                        self.entry(name, c" before"),
+                    )
+                    .is_null();
+                if declared
+                    || !cbm_scope_lookup_local(frame, BLOCK.as_ptr()).is_null()
+                {
                     return false;
                 }
                 frame = (*frame).parent;
@@ -153,7 +164,52 @@ impl TypeTests {
         }
     }
 
-    /// End the casts of all names that the node assigns anywhere.
+    /// Do for the casts what a statement of a block does to them, without visiting its calls.
+    ///
+    /// # Safety
+    /// The scope is live, and the statement belongs to the context's tree.
+    pub(crate) unsafe fn after_statement(
+        self,
+        scope: *mut c_void,
+        statement: BorrowedNode<'_>,
+    ) {
+        // SAFETY: The caller lends the tree and the scope.
+        unsafe {
+            if statement.kind() == c"assignment" {
+                self.assign(scope, statement);
+                return;
+            }
+            self.end_casts(scope, statement);
+            if statement.kind() == c"if_expression" {
+                self.bind_after_if(scope, statement);
+            }
+        }
+    }
+
+    /// Whether a block or class declares the name itself.
+    unsafe fn declares(self, block: BorrowedNode<'_>, name: &CStr) -> bool {
+        block
+            .named_children()
+            .filter(|child| child.kind() == c"property_declaration")
+            .flat_map(|property| {
+                child_kind(property, c"multi_variable_declaration")
+                    .unwrap_or(property)
+                    .named_children()
+            })
+            .filter(|child| child.kind() == c"variable_declaration")
+            .filter_map(name_child)
+            .any(|declared| {
+                // SAFETY: The name belongs to the context's tree.
+                unsafe {
+                    let text =
+                        cbm_kotlin_type_node_text(self.ctx, declared.as_raw());
+                    !text.is_null() && CStr::from_ptr(text) == name
+                }
+            })
+    }
+
+    /// End the casts of all names that the node assigns anywhere. A name that a block inside
+    /// declares itself is another one.
     ///
     /// # Safety
     /// The scope is live, and the node belongs to the context's tree.
@@ -162,8 +218,11 @@ impl TypeTests {
         scope: *mut c_void,
         node: BorrowedNode<'_>,
     ) {
-        let mut pending = vec![(node, false)];
-        while let Some((node, elsewhere)) = pending.pop() {
+        // Every node with the index of its parent, in the order of the walk.
+        let mut nodes = vec![(node, None)];
+        let mut pending = vec![(0, false)];
+        while let Some((index, elsewhere)) = pending.pop() {
+            let node: BorrowedNode<'_> = nodes[index].0;
             // SAFETY: The caller lends the tree and the scope.
             unsafe {
                 let elsewhere = elsewhere
@@ -177,7 +236,15 @@ impl TypeTests {
                 {
                     let name =
                         cbm_kotlin_type_node_text(self.ctx, target.as_raw());
-                    if !name.is_null() && cbm_scope_contains(scope.cast(), name)
+                    let mut around = std::iter::successors(Some(index), |&i| {
+                        let (_, parent): (_, Option<usize>) = nodes[i];
+                        parent
+                    });
+                    if !name.is_null()
+                        && cbm_scope_contains(scope.cast(), name)
+                        && !around.any(|i| {
+                            self.declares(nodes[i].0, CStr::from_ptr(name))
+                        })
                     {
                         if elsewhere {
                             cbm_scope_bind(
@@ -191,9 +258,10 @@ impl TypeTests {
                         }
                     }
                 }
-                pending.extend(
-                    node.named_children().map(|child| (child, elsewhere)),
-                );
+                for child in node.named_children() {
+                    pending.push((nodes.len(), elsewhere));
+                    nodes.push((child, Some(index)));
+                }
             }
         }
     }

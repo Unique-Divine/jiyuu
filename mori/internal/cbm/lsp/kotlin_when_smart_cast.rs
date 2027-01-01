@@ -48,6 +48,13 @@ unsafe extern "C" fn cbm_kotlin_bind_when_entry(
     unsafe { tests.bind(scope, &entry_facts(tests, subject_name, entry, true)) };
 }
 
+/// The conditions of an entry and then its body.
+fn parts(entry: BorrowedNode<'_>) -> impl Iterator<Item = BorrowedNode<'_>> {
+    entry
+        .named_children()
+        .filter(|child| !child.kind().to_bytes().ends_with(b"comment"))
+}
+
 /// What the conditions of an entry say if it is taken, or if it is not.
 ///
 /// # Safety
@@ -59,7 +66,7 @@ unsafe fn entry_facts(
     entry: BorrowedNode<'_>,
     taken: bool,
 ) -> Vec<TypeFact> {
-    let mut conditions: Vec<_> = entry.named_children().collect();
+    let mut conditions: Vec<_> = parts(entry).collect();
     conditions.pop();
     // A guard or a parse error can also decide whether the entry is taken.
     if conditions
@@ -90,18 +97,18 @@ unsafe fn entry_facts(
     }
 }
 
+/// Visit the body of each entry of a `when` in a scope with its casts.
+///
 /// # Safety
 /// The caller lends a live context and arena, its writable current-scope
-/// slot, and a non-null `when` node from the same tree.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_kotlin_process_when_expression(
+/// slot, and a `when` from the same tree.
+pub(crate) unsafe fn in_entries<'tree>(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     scope: *mut *mut c_void,
-    node: &RawNode,
+    expression: BorrowedNode<'tree>,
+    mut visit: impl FnMut(BorrowedNode<'tree>),
 ) {
-    // SAFETY: The context's tree remains live throughout this call.
-    let expression = unsafe { BorrowedNode::from_root(node) };
     let subject = child_kind(expression, c"when_subject");
     let variable =
         subject.and_then(|node| child_kind(node, c"variable_declaration"));
@@ -146,19 +153,39 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_when_expression(
                 subject_name,
                 entry.as_raw(),
             );
-            if let Some(body) = entry.named_children().last() {
-                if body.kind() == c"block" {
-                    cbm_kotlin_visit_block_statements(ctx, body.as_raw());
-                } else {
-                    cbm_kotlin_resolve_call_child(ctx, body.as_raw());
-                    cbm_kotlin_eval_expression_type(ctx, body.as_raw());
-                }
+            if let Some(body) = parts(entry).last() {
+                visit(body);
             }
             *scope = cbm_scope_pop(*scope);
             before.extend(entry_facts(tests, subject_name, entry, false));
         }
         *scope = outer;
+    }
+}
+
+/// # Safety
+/// The caller lends a live context and arena, its writable current-scope
+/// slot, and a non-null `when` node from the same tree.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_kotlin_process_when_expression(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    scope: *mut *mut c_void,
+    node: &RawNode,
+) {
+    // SAFETY: The context's tree remains live throughout this call, and all
+    // callbacks borrow it.
+    unsafe {
+        let expression = BorrowedNode::from_root(node);
+        in_entries(ctx, arena, scope, expression, |body| {
+            if body.kind() == c"block" {
+                cbm_kotlin_visit_block_statements(ctx, body.as_raw());
+            } else {
+                cbm_kotlin_resolve_call_child(ctx, body.as_raw());
+                cbm_kotlin_eval_expression_type(ctx, body.as_raw());
+            }
+        });
         cbm_kotlin_invalidate_branch_aliases(ctx, *scope, node);
-        tests.end_casts(*scope, expression);
+        TypeTests { ctx, arena }.end_casts(*scope, expression);
     }
 }
