@@ -47911,7 +47911,26 @@ TEST(pipeline_changed_definitions_match_c) {
         {"go/kind.go", "package shop\n\ntype Kind struct{ Read int }\n"},
         {"go/none.go", "no Go at all {{{\n"},
         {"go/none.go", ""},
+        /* Another package, other modules, and a file known by its whole name. */
+        {"cs/pack.cs", "namespace Shop;\nclass Pack {\n}\n"},
+        {"cs/pack.cs", "namespace Other;\nclass Pack {\n}\n"},
+        {"java/Pack.java", "package shop;\n\nclass Pack {\n}\n"},
+        {"java/Pack.java", "package other;\n\nclass Pack {\n}\n"},
+        {"rs/plain.rs", "pub fn plain() -> u32 {\n    1\n}\n"},
+        {"rs/plain.rs", NULL},
+        {"rs/lib.rs", "pub mod base_rs;\npub mod lone;\n"},
+        {"rs/lib.rs", NULL},
+        {"rs/part.rs", "#[path = \"lone.rs\"]\npub mod elsewhere;\n"},
+        {"rs/part.rs", NULL},
+        {"zsh/.zshrc", "zone() {\n  echo 1\n}\n"},
+        {"zsh/.zshrc", "zone() {\n  echo 1\n}\nztwo() {\n  echo 2\n}\n"},
     };
+    /* What the sorting of the files can decline, apart from damaged rows. */
+    static const char *const reasons[] = {"python_namespace_changed", "package_changed",
+                                          "added_definition_names", "doc_scope_changed",
+                                          "rust_module_path_changed"};
+    enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
+    int declined[REASONS] = {0};
     enum { STEPS = 6, MORE = sizeof(more) / sizeof(more[0]) };
     commit_fixture_t f;
     ASSERT_EQ(commit_fixture_setup(&f), 0);
@@ -48015,14 +48034,23 @@ TEST(pipeline_changed_definitions_match_c) {
             printf("  C: %s\n%s  Rust: %s\n%s", plan[0], c_facts ? c_facts : "", plan[1],
                    facts ? facts : "");
         }
+        for (int reason = 0; reason < REASONS; reason++) {
+            declined[reason] += !repair && strstr(plan[1], reasons[reason]) != NULL;
+        }
         different += !same;
         strays += stray;
         repaired += repair;
         users += user;
     }
     printf("  repaired %d, with the user %d\n", repaired, users);
+    int missing = 0;
+    for (int reason = 0; reason < REASONS; reason++) {
+        printf("  %s: %d\n", reasons[reason], declined[reason]);
+        missing += declined[reason] == 0;
+    }
     ASSERT_EQ(different, 0);
     ASSERT_EQ(strays, 0);
+    ASSERT_EQ(missing, 0);
     ASSERT_GT(repaired, 40);
     ASSERT_GT(users, 20);
     th_rmtree(f.root);
