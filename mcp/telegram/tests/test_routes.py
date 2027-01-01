@@ -16,26 +16,110 @@ def test_catalog_matches_routes():
         assert definition.inputSchema["additionalProperties"] is False
 
 
+def example(schema):
+    if "enum" in schema:
+        return schema["enum"][0]
+    kind = schema["type"]
+    if isinstance(kind, list):
+        kind = kind[0]
+    if kind == "array":
+        return [example(schema["items"]) for _ in range(schema.get("minItems", 1))]
+    if kind == "object":
+        return {key: example(prop) for key, prop in schema["properties"].items()}
+    return {"integer": 1, "string": "example", "boolean": True, "number": 1.25}[kind]
+
+
 @pytest.mark.asyncio
 async def test_every_action_rejects_every_irrelevant_field_before_dispatch(monkeypatch):
-    fields = set().union(*(g.schema["properties"] for g in TOOLS.values())) | {"unknown"}
+    from dataclasses import replace
+    from functools import wraps
+    import inspect
+
+    fields = {k: v for g in TOOLS.values() for k, v in g.schema["properties"].items()}
     for name, group in TOOLS.items():
+        props = group.schema["properties"]
         for action, route in group.routes.items():
+            calls = []
 
-            async def unexpected(**kwargs):
-                pytest.fail(f"Dispatched {name} {action}")
+            @wraps(route.handler)
+            async def record(**kwargs):
+                inspect.signature(route.handler).bind(**kwargs)
+                calls.append(kwargs)
+                return "called"
 
-            # Force the actual dispatcher to fail the test if it calls any handler.
-            from dataclasses import replace
-            from functools import wraps
-
-            monkeypatch.setitem(
-                group.routes, action, replace(route, handler=wraps(route.handler)(unexpected))
-            )
+            monkeypatch.setitem(group.routes, action, replace(route, handler=record))
             args = {group.selector: action} if group.selector else {}
-            for key in fields - route.fields - {group.selector}:
-                result = await dispatch(name, {**args, key: False})
+            keys = route.required.split()
+            if route.one_of:
+                keys.append(route.one_of.split()[0])
+            if route.at_least_one:
+                keys.append(route.optional.split()[0])
+            args.update({key: example(props[key]) for key in keys})
+            assert await dispatch(name, args) == "called", (name, action)
+            for key in fields.keys() - route.fields - {group.selector}:
+                value = example(props.get(key, fields[key]))
+                result = await dispatch(name, {**args, key: value})
                 assert "Does not take" in result and key in result, (name, action, key, result)
+            for value in (False, 0, None):
+                assert "unknown" in await dispatch(name, {**args, "unknown": value})
+            assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_errors_collect_independent_problems_without_values():
+    bad_key = "https://t.me/+ExampleOnly"
+    result = await dispatch(
+        "member_add",
+        {
+            "action": "add",
+            "history_messages": 101,
+            "user_idz": 3,
+            bad_key: True,
+            "a" * 41: "private",
+        },
+    )
+    assert all(
+        k in result for k in ("user_idz", "2 unnamed", "Missing chat_id, user_ids", "0 and 100")
+    )
+    assert "ExampleOnly" not in result and "private" not in result
+    result = await dispatch(
+        "chat_manage", dict(action="set_permissions", expires_at="wrong", typo=0)
+    )
+    assert "typo" in result and "Invalid expires_at" in result and "Missing" in result
+
+
+@pytest.mark.asyncio
+async def test_time_bounds_and_integer_inputs(monkeypatch):
+    from dataclasses import replace
+
+    calls = []
+
+    async def record(**kwargs):
+        calls.append(kwargs)
+        return "called"
+
+    for name, action in [
+        ("chat_manage", "set_permissions"),
+        ("button_press", ""),
+        ("message_wait", "settled"),
+        ("message_change", "pin"),
+    ]:
+        routes = TOOLS[name].routes
+        monkeypatch.setitem(routes, action, replace(routes[action], handler=record))
+    args = dict(action="set_permissions", chat_id=-42, members_may=[])
+    for stamp in (0, 2147483647, "2030-01-01T01:00:00+01:00"):
+        assert await dispatch("chat_manage", dict(args, expires_at=stamp)) == "called"
+    assert [c["until_date"] for c in calls] == [0, 2147483647, 1893456000]
+    for stamp in (2147483648, 4294967296, "2106-02-07T06:28:16Z", "1970-01-01T00:00:00Z"):
+        assert "Invalid expires_at" in await dispatch("chat_manage", dict(args, expires_at=stamp))
+    for button in (0.0, -1.0, 0, "0"):
+        await dispatch("button_press", dict(chat_id=1, message_id=1, button=button))
+    assert len(calls) == 5 and calls[-2]["button_index"] == 0 and calls[-1]["button_text"] == "0"
+    await dispatch("message_wait", dict(mode="settled", timeout=1.25))
+    assert calls[-1]["max_wait_ms"] == 1250
+    assert "integers" in await dispatch(
+        "message_delete", dict(action="scheduled", chat_id=1, message_ids=[2.0])
+    )
 
 
 @pytest.mark.asyncio

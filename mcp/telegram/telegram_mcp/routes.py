@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
+import math
+import re
 from functools import cached_property
 import inspect
 from typing import Any, Awaitable, Callable
@@ -15,6 +17,22 @@ from mcp.types import Tool, ToolAnnotations
 from telegram_mcp import call_history, tools
 
 Args = dict[str, Any]
+
+
+def _seconds(key: str, value: str | int) -> int:
+    if isinstance(value, str):
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            if key == "expires_at":
+                raise ValueError
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        value = int(stamp.timestamp())
+        if value == 0:
+            raise ValueError
+    # Telethon masks datetimes to 32 bits. Only explicit Unix 0 means permanent.
+    if not 0 <= value <= 2147483647:
+        raise ValueError
+    return value
 
 
 @dataclass(frozen=True)
@@ -107,7 +125,7 @@ class Group:
         value = args.get(self.selector, self.default) if self.selector else ""
         return value if isinstance(value, str) and value in self.routes else None
 
-    def errors(self, args: Args) -> list[str]:
+    def errors(self, args: Args, parsed: Args | None = None) -> list[str]:
         action = self.select(args)
         if action is None:
             return [f"Choose {self.selector} from {', '.join(self.routes)}."]
@@ -119,7 +137,10 @@ class Group:
             else args.keys() - route.fields
         )
         if extra:
-            errors.append(f"Does not take {', '.join(sorted(extra))}.")
+            names = sorted(k for k in extra if re.fullmatch(r"[a-z0-9_]{1,40}", k))
+            if len(names) < len(extra):
+                names.append(f"{len(extra)-len(names)} unnamed argument(s)")
+            errors.append(f"Does not take {', '.join(names)}.")
         missing = set(route.required.split()) - args.keys()
         if missing:
             errors.append(f"Missing {', '.join(sorted(missing))}.")
@@ -132,6 +153,24 @@ class Group:
             if error.path:
                 path = ".".join(map(str, error.path))
                 errors.append(f"Invalid {path} ({error.validator}: {error.validator_value}).")
+        for key in route.fields & args.keys():
+            value = args[key]
+            if key == "timeout" and isinstance(value, float):
+                if not math.isfinite(value):
+                    errors.append("Use a finite timeout.")
+            elif isinstance(value, float) or (
+                isinstance(value, list) and any(isinstance(v, float) for v in value)
+            ):
+                errors.append(f"Use integers for {key}.")
+            elif key in ("expires_at", "close_at", "send_at") and isinstance(value, (str, int)):
+                try:
+                    seconds = _seconds(key, value)
+                    if parsed is not None and key != "close_at":
+                        parsed[key] = seconds
+                except (OverflowError, ValueError, OSError):
+                    errors.append(
+                        f"Invalid {key}. Use a representable timestamp through 2038-01-19T03:14:07Z."
+                    )
         if "page" in args and "cursor" in args:
             errors.append("Use page or cursor, never both.")
         if args.get("order") == "oldest" and ("since" not in args or "query" in args):
@@ -147,13 +186,18 @@ class Group:
             errors.append("Only one message ID can expand an album.")
         if (
             action == "reorder_folders"
-            and not errors
+            and isinstance(args.get("folder_ids"), list)
+            and all(isinstance(n, int) for n in args["folder_ids"])
             and len(set(args["folder_ids"])) != len(args["folder_ids"])
         ):
             errors.append("Give each folder ID once.")
-        if action == "add" and not errors and not 0 <= args.get("history_messages", 0) <= 100:
+        if (
+            action == "add"
+            and isinstance(args.get("history_messages"), int)
+            and not 0 <= args.get("history_messages", 0) <= 100
+        ):
             errors.append("history_messages must be between 0 and 100.")
-        if not errors and "button" in args:
+        if "button" in route.fields and "button" in args:
             button = args["button"]
             if (isinstance(button, str) and not button.strip()) or (
                 isinstance(button, int) and button < 0
@@ -1047,18 +1091,14 @@ def arguments(group: Group, route: Route, args: Args, ctx: Context | None) -> Ar
             selected = values.pop(key)
             for flag in group.fields[key]["items"]["enum"]:
                 values["exclude_" + flag if key == "exclude" else flag] = flag in selected
-    if isinstance(values.get("until_date"), str):
-        stamp = datetime.fromisoformat(values["until_date"].replace("Z", "+00:00"))
-        if stamp.tzinfo is None:
-            raise ValueError("expires_at needs a time zone")
-        values["until_date"] = int(stamp.timestamp())
     return values
 
 
 async def dispatch(name: str, args: Args, ctx: Context | None = None) -> str:
     group = TOOLS[name]
     action = group.select(args)
-    errors = group.errors(args)
+    parsed = args.copy()
+    errors = group.errors(args, parsed)
     if action is None or errors:
         prefix = name
         if action is not None:
@@ -1067,10 +1107,4 @@ async def dispatch(name: str, args: Args, ctx: Context | None = None) -> str:
             f"{prefix} {' '.join(errors)} Nothing was changed.", "validation_error"
         )
     route = group.routes[action]
-    try:
-        values = arguments(group, route, args, ctx)
-    except (OverflowError, ValueError, OSError):
-        return call_history.failed(
-            "Invalid expires_at. Use Unix seconds or a time with a time zone.", "validation_error"
-        )
-    return await route.handler(**values)
+    return await route.handler(**arguments(group, route, parsed, ctx))
