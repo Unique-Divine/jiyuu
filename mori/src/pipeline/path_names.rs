@@ -133,52 +133,19 @@ fn bound_names(surface: &[u8], put: Put) {
 }
 
 #[cfg(feature = "native-engine-abi")]
-pub(crate) mod ffi {
+mod ffi {
     use super::{Change, Language, bound_names, path_names};
     use crate::delta_rows_ffi::{bytes, list};
+    use crate::path_alias::ffi::{Aliases, rows};
     use crate::settings::ffi::path;
     use crate::source_text::source_text;
     use std::ffi::{CString, c_char, c_int, c_void};
     use std::fs::File;
     use std::io::Read;
     use std::ptr::null;
-    use std::slice::from_raw_parts;
 
     /// A larger manifest is not read.
     const LARGEST: u64 = 16 << 20;
-
-    /// Layout of `cbm_path_alias_t` in `path_alias.h`.
-    #[repr(C)]
-    struct Alias {
-        alias_prefix: *const c_char,
-        alias_suffix: *const c_char,
-        target_prefix: *const c_char,
-        target_suffix: *const c_char,
-        has_wildcard: bool,
-    }
-
-    /// Layout of `cbm_path_alias_map_t`.
-    #[repr(C)]
-    struct Map {
-        entries: *const Alias,
-        count: c_int,
-        base_url: *const c_char,
-    }
-
-    /// Layout of `cbm_path_alias_scope_t`.
-    #[repr(C)]
-    pub(crate) struct Scope {
-        dir_prefix: *const c_char,
-        pub(crate) source_rel_path: *const c_char,
-        map: *const Map,
-    }
-
-    /// Layout of `cbm_path_alias_collection_t`.
-    #[repr(C)]
-    pub(crate) struct Aliases {
-        pub(crate) scopes: *const Scope,
-        pub(crate) count: c_int,
-    }
 
     #[repr(C)]
     struct PathChange {
@@ -193,16 +160,6 @@ pub(crate) mod ffi {
 
     type PutName =
         unsafe extern "C" fn(*mut c_void, *const c_char, usize, c_int);
-
-    /// # Safety
-    /// `rows` points to `count` rows that live as long as the result.
-    pub(crate) unsafe fn rows<'a, T>(rows: *const T, count: c_int) -> &'a [T] {
-        if rows.is_null() || count <= 0 {
-            return &[];
-        }
-        // SAFETY: the caller upholds it.
-        unsafe { from_raw_parts(rows, count as usize) }
-    }
 
     /// The reason why a repair cannot follow the change, or null.
     #[unsafe(no_mangle)]
