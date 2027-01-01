@@ -351,6 +351,38 @@ TEST(golsp_package_variable_types) {
         {"func Run(a *Shelf, b *Cart) { { var a, b = b, a; b.Add() } }", "Shelf.Add", "Cart.Add"},
         {"func Run(x Adder, y Adder) { x, y = Make(), MakeCart(); x, y = y, x; y.Add() }",
          "Shelf.Add", "Cart.Add"},
+        {"func Two() (c, d *Cart, s *Shelf) { panic(1) }\n\nfunc Run() { _, b, _ := Two(); b.Add() "
+         "}",
+         "Cart.Add", "Shelf.Add"},
+        {"func Two() (c, d *Cart, s *Shelf) { panic(1) }\n\nfunc Run() { _, _, c := Two(); c.Add() "
+         "}",
+         "Shelf.Add", "Cart.Add"},
+        {"func Two() (*Cart, /* x */ *Shelf) { panic(1) }\n\nfunc Run() { _, b := Two(); b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Two() (/* x */ *Cart, *Shelf) { panic(1) }\n\nfunc Run() { a, _ := Two(); a.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Two() (\n\t*Cart, // x\n\t*Shelf,\n) { panic(1) }\n\nfunc Run() { _, b := Two(); "
+         "b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Two() (c, d *Cart, s *Shelf) { panic(1) }\n\nvar _, b, _ = Two()\n\nfunc Run() { "
+         "b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Run() { f := func() (c, d *Cart, s *Shelf) { panic(1) }; _, b, _ := f(); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Run() { f := func() (*Cart, /* x */ *Shelf) { panic(1) }; _, b := f(); b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Ap[T any](f func() (a, b *Shelf, c T)) T { panic(1) }\n\n"
+         "func Run() { b := Ap(func() (*Shelf, *Shelf, *Cart) { panic(1) }); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Ap[T any](f func() (*Shelf, /* x */ T)) T { panic(1) }\n\n"
+         "func Run() { b := Ap(func() (*Shelf, *Cart) { panic(1) }); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Two[T any](v T) (c, d T, s *Shelf) { panic(1) }\n\nfunc Run() { _, b, _ := "
+         "Two(MakeCart()); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Two[T any](v T) (*Shelf, /* x */ T) { panic(1) }\n\nfunc Run() { _, b := "
+         "Two(MakeCart()); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
         {"var v, ok = map[int]*Shelf{}[1]\n\nfunc Run() { v.Add() }", "Shelf.Add", "Cart.Add"},
         {"func Run() { var a, b = MakeCart(), Make(); b.Add() }", "Shelf.Add", "Cart.Add"},
         {"var (\n\ta, b *Shelf\n)\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
