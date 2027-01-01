@@ -4889,6 +4889,78 @@ TEST(incremental_k8s_edits_reach_other_files) {
     PASS();
 }
 
+/* A URL is no Route if any configuration file has it under a key that names no
+ * endpoint. An update must see that in files that never had a Route. */
+TEST(incremental_infra_routes_follow_links_in_other_files) {
+    static const char hooks[] = "a:\n  webhook: https://shop.example/in\n";
+    static const char both[] =
+        "a:\n  webhook: https://shop.example/in\nb:\n  webhook: https://shop.example/bound\n";
+    static const char link[] = "a:\n  url: https://shop.example/in\n";
+    static const char other[] = "a:\n  url: https://shop.example/docs\n";
+    static const struct {
+        const char *path;
+        const char *text; /* NULL removes the file */
+        int routes;
+        bool full;
+        int keyed; /* whether the Route of the binding has a key */
+    } steps[] = {
+        {"conf/links.yaml", other, 1, false, 0},         /* a link to something else */
+        {"conf/links.yaml", link, 0, true, 0},           /* rules it out */
+        {"conf/links.yaml", "a:\n  b: 1\n", 1, true, 0}, /* no longer */
+        {"conf/more.toml", "url = \"https://shop.example/in\"\n", 0, true, 0}, /* a new file */
+        {"conf/links.yaml", link, 0, false, 0},                                /* a second one */
+        {"conf/more.toml", NULL, 0, false, 0},                                 /* one is left */
+        {"conf/links.yaml", NULL, 1, true, 0},                                 /* none is left */
+        {"conf/links.yaml", other, 1, true, 0}, /* a new YAML file, for any content */
+        {"conf/links.yaml", "a:\n  url: https://shop.example/bound\n", 1, false, 0},
+        /* A webhook key names the URL of the binding, which is still ruled out. */
+        {"conf/hooks.yaml", both, 1, true, 0},
+        {"conf/links.yaml", other, 1, true, 1}, /* now the Route is that of the key */
+        {"conf/links.yaml", "a:\n  b: 2\n", 1, false, 1},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_infra_links_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "conf/hooks.yaml", hooks);
+    write_temp_file(tmp, "conf/links.yaml", "a:\n  b: 1\n");
+    /* A binding keeps its Route, whatever other files say about the URL. */
+    write_temp_file(tmp, "conf/topic.yaml",
+                    "subscriptions:\n  - name: orders-sub\n    topic: orders\n    config:\n"
+                    "      push_endpoint: https://shop.example/bound\n");
+    write_temp_file(tmp, "app.py", "def run():\n    return 1\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/links.db", tmp);
+    static const char routes[] = "SELECT COUNT(*) FROM nodes WHERE qualified_name ="
+                                 " '__route__infra__https://shop.example/in' AND label = 'Route'";
+    static const char bound[] = "SELECT COUNT(*) FROM nodes WHERE qualified_name ="
+                                " '__route__infra__https://shop.example/bound'";
+    static const char keyed[] = "SELECT COUNT(*) FROM nodes WHERE qualified_name ="
+                                " '__route__infra__https://shop.example/bound' AND"
+                                " instr(properties, '\"key_path\"') > 0";
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, routes), 1);
+    ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM edges WHERE type = 'INFRA_MAPS'"), 1);
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        if (steps[i].text) {
+            write_temp_file(tmp, steps[i].path, steps[i].text);
+        } else {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/%s", tmp, steps[i].path);
+            ASSERT_EQ(remove(path), 0);
+        }
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        printf("    step %d: routes %d, route %d\n", (int)i, k8s_inc_count(db, routes), (int)route);
+        ASSERT_EQ(k8s_inc_count(db, routes), steps[i].routes);
+        ASSERT_EQ(k8s_inc_count(db, bound), 1);
+        ASSERT_EQ(k8s_inc_count(db, keyed), steps[i].keyed);
+        ASSERT_EQ(route, steps[i].full ? CBM_INCREMENTAL_ROUTE_FORCED_FULL
+                                       : CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    }
+    th_rmtree(tmp);
+    PASS();
+}
+
 /* A script's deploy commands link nodes of other files (pass_shell.c): the
  * closure repair re-reads the changed script alone, so editing it must still
  * leave the edges a fresh index builds. */
@@ -4924,6 +4996,61 @@ TEST(incremental_shell_deploy_edit_keeps_its_edges) {
     ASSERT_EQ(deploys_after, 1);
     PASS();
 }
+
+#ifndef _WIN32
+/* A file that cannot be checked keeps its nodes. They must go once the file is
+ * surely gone, so the update has to remember the file. */
+TEST(incremental_unchecked_file_goes_once_it_is_deleted) {
+    static const char nodes[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'lib/x.py'";
+    static const char rows[] = "SELECT COUNT(*) FROM file_hashes WHERE rel_path = 'lib/x.py'";
+    static const char text[] = "def x():\n    return 1\n";
+    for (int back = 0; back < 2; back++) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_unchecked_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        write_temp_file(tmp, "lib/x.py", text);
+        write_temp_file(tmp, "lib/y.py", "def y():\n    return 2\n");
+        write_temp_file(tmp, "app.py", "def run():\n    return 3\n");
+        char db[512];
+        char path[512];
+        snprintf(db, sizeof(db), "%s/unchecked.db", tmp);
+        snprintf(path, sizeof(path), "%s/lib/x.py", tmp);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_GT(k8s_inc_count(db, nodes), 0);
+        /* A link to itself: no one can say whether the file is there. */
+        ASSERT_EQ(remove(path), 0);
+        ASSERT_EQ(symlink("x.py", path), 0);
+        for (int run = 0; run < 2; run++) {
+            ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+            printf("    back %d, run %d: nodes %d, rows %d, route %d\n", back, run,
+                   k8s_inc_count(db, nodes), k8s_inc_count(db, rows),
+                   (int)cbm_pipeline_incremental_test_last_route());
+            ASSERT_GT(k8s_inc_count(db, nodes), 0);
+            ASSERT_EQ(k8s_inc_count(db, rows), 1);
+            ASSERT_EQ(cbm_pipeline_incremental_test_last_route(),
+                      CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+            /* Else a watcher would start one run after the other. */
+            cbm_store_t *store = cbm_store_open_path(db);
+            ASSERT_NOT_NULL(store);
+            bool moved = cbm_store_inputs_moved(store, "k8sinc");
+            cbm_store_close(store);
+            ASSERT_FALSE(moved);
+        }
+        ASSERT_EQ(remove(path), 0);
+        if (back) {
+            write_temp_file(tmp, "lib/x.py", text);
+        }
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(k8s_inc_count(db, nodes) > 0, back);
+        ASSERT_EQ(k8s_inc_count(db, rows), back);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_NOOP);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+#endif
 
 /* Deleting the only file that starts a program leaves no Process node
  * behind -- a full index never makes one without a SPAWNS edge. One script
@@ -16193,6 +16320,183 @@ TEST(pipeline_file_structure_matches_c) {
     ASSERT_GT(marked, 0);
     ASSERT_GT(nested, 0);
     ASSERT_GT(cut, 0);
+    PASS();
+}
+
+static cbm_file_hash_t *settle_rows(const char *const *paths, int paths_count,
+                                    const char *const *digests, uint32_t *seed, int *count) {
+    cbm_file_hash_t *rows = calloc((size_t)paths_count + 1, sizeof(*rows));
+    *count = 0;
+    for (int i = 0; rows && i < paths_count; i++) {
+        /* Most files are there with the usual digest, so both ends are reached. */
+        uint32_t kind = next_below(seed, 12);
+        if (kind == 0) {
+            continue;
+        }
+        rows[(*count)++] = (cbm_file_hash_t){.project = strdup("shop"),
+                                             .rel_path = strdup(paths[i]),
+                                             .sha256 = strdup(digests[kind == 1]),
+                                             .mtime_ns = next_below(seed, 9),
+                                             .size = next_below(seed, 9)};
+    }
+    return rows;
+}
+
+TEST(pipeline_settled_manifest_matches_c) {
+    static const char *const names[] = {".gitignore",     ".cbmignore",    ".codebase-memory.json",
+                                        "package.json",   "go.mod",        "Cargo.toml",
+                                        "pyproject.toml", "composer.json", "pubspec.yaml",
+                                        "pom.xml",        "build.gradle",  "build.gradle.kts",
+                                        "mix.exs",        "Package.swift", "shop.gemspec",
+                                        ".gemspec",       "gemspec",       ".dockerignore",
+                                        "a.dockerignore", "dockerignore",  "a.dockerignore.go",
+                                        "Go.mod",         "main.go",       "",
+                                        "tsconfig.json",  "package.jsonx"};
+    static const char *const folders[] = {NULL, "", "a", "a/b"};
+    int settings = 0;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        for (size_t j = 0; j < sizeof(folders) / sizeof(folders[0]); j++) {
+            bool c = cbm_pipeline_test_control_name(false, folders[j], names[i]);
+            ASSERT_EQ(cbm_pipeline_test_control_name(true, folders[j], names[i]), c);
+            settings += c;
+        }
+    }
+    ASSERT_GT(settings, 60);
+
+    /* A folder of 4,095 bytes is judged, one of 4,096 is not. */
+    static char deep[2][4200];
+    for (size_t i = 0; i < 2; i++) {
+        memset(deep[i], 'd', 4095 + i);
+        memcpy(&deep[i][4095 + i], "/x.go", sizeof("/x.go"));
+    }
+    static const char *const digests[] = {
+        "1111111111111111111111111111111111111111111111111111111111111111",
+        "2222222222222222222222222222222222222222222222222222222222222222"};
+    const char *const sources[] = {
+        CBM_SEMANTIC_INPUT_GIT_CONTEXT, "a.go", "a/b.go", "a/c.go", "read.go", "z/x.ts", deep[0]};
+    const char *const inputs[] = {CBM_SEMANTIC_INPUT_GIT_CONTEXT,
+                                  CBM_SEMANTIC_INPUT_GLOBAL_CONFIG,
+                                  "a.go",
+                                  "a/b.go",
+                                  "a/go.mod",
+                                  "a/.cbmignore",
+                                  ".cbmignore",
+                                  "a/tsconfig.json",
+                                  "jsconfig.json",
+                                  "read.go",
+                                  deep[1]};
+    char *fixed[] = {"read.go", "other.go"};
+    uint32_t seed = 11;
+    int refused = 0;
+    int same = 0;
+    int moved = 0;
+    for (int round = 0; round < 4000; round++) {
+        const char *const *paths = round % 2 ? inputs : sources;
+        int count = round % 2 ? 11 : 7;
+        int before_count = 0;
+        cbm_file_hash_t *before = settle_rows(paths, count, digests, &seed, &before_count);
+        uint32_t start = seed;
+        int fixed_count = round % 3;
+        cbm_file_hash_t *after[2];
+        int after_count[2];
+        int result[2];
+        for (int rust = 0; rust < 2; rust++) {
+            seed = start;
+            after[rust] = settle_rows(paths, count, digests, &seed, &after_count[rust]);
+            result[rust] = cbm_pipeline_test_settle(rust, before, before_count, &after[rust],
+                                                    &after_count[rust], fixed_count ? fixed : NULL,
+                                                    fixed_count);
+        }
+        ASSERT_EQ(result[1], result[0]);
+        ASSERT_EQ(after_count[1], after_count[0]);
+        for (int i = 0; i < after_count[0]; i++) {
+            ASSERT_STR_EQ(after[1][i].project, after[0][i].project);
+            ASSERT_STR_EQ(after[1][i].rel_path, after[0][i].rel_path);
+            ASSERT_STR_EQ(after[1][i].sha256, after[0][i].sha256);
+            ASSERT_EQ(after[1][i].mtime_ns, after[0][i].mtime_ns);
+            ASSERT_EQ(after[1][i].size, after[0][i].size);
+        }
+        refused += result[0] < 0;
+        same += result[0] == 0;
+        moved += result[0] > 1;
+        cbm_pipeline_free_semantic_manifest(before, before_count);
+        cbm_pipeline_free_semantic_manifest(after[0], after_count[0]);
+        cbm_pipeline_free_semantic_manifest(after[1], after_count[1]);
+    }
+    ASSERT_GT(refused, 200);
+    ASSERT_GT(same, 50);
+    ASSERT_GT(moved, 200);
+    PASS();
+}
+
+static int input_digest_differs(const char *path, int *found) {
+    char hex[2][65] = {"", ""};
+    int64_t mtime[2] = {0, 0};
+    int64_t size[2] = {0, 0};
+    int rc[2];
+    for (int rust = 0; rust < 2; rust++) {
+        rc[rust] = cbm_pipeline_test_hash_input(rust, path, hex[rust], &mtime[rust], &size[rust]);
+    }
+    *found += rc[0] == 0;
+    return rc[0] != rc[1] || strcmp(hex[0], hex[1]) != 0 || mtime[0] != mtime[1] ||
+           size[0] != size[1];
+}
+
+TEST(pipeline_input_digests_match_c) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_digest_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char path[512];
+    int found = 0;
+    /* Around the blocks of the hash and of the reads. */
+    static const size_t sizes[] = {0, 1, 55, 56, 63, 64, 65, 65535, 65536, 65537, 200000};
+    enum { SIZES = sizeof(sizes) / sizeof(sizes[0]) };
+    static char text[200000];
+    for (size_t i = 0; i < sizeof(text); i++) {
+        text[i] = (char)(i * 31 + i / 251);
+    }
+    for (int i = 0; i < SIZES; i++) {
+        snprintf(path, sizeof(path), "%s/\xc3\xa9 %d.go", tmp, i);
+        FILE *file = cbm_fopen(path, "wb");
+        ASSERT_NOT_NULL(file);
+        ASSERT_EQ(fwrite(text, 1, sizes[i], file), sizes[i]);
+        ASSERT_EQ(fclose(file), 0);
+        ASSERT_EQ(input_digest_differs(path, &found), 0);
+    }
+    ASSERT_EQ(found, SIZES);
+    ASSERT_EQ(input_digest_differs(tmp, &found), 0);
+#ifndef _WIN32
+    char link[512];
+    snprintf(link, sizeof(link), "%s/link.go", tmp);
+    ASSERT_EQ(symlink(path, link), 0);
+    ASSERT_EQ(input_digest_differs(link, &found), 0);
+    ASSERT_EQ(chmod(path, 0), 0);
+    int readable = 0;
+    ASSERT_EQ(input_digest_differs(path, &readable), 0);
+#endif
+    snprintf(path, sizeof(path), "%s/none.go", tmp);
+    ASSERT_EQ(input_digest_differs(path, &found), 0);
+    ASSERT_EQ(found, SIZES);
+    th_rmtree(tmp);
+
+    char hex[2][65];
+    char last[65] = "";
+    static char *const values[] = {NULL, "", "main", "feature/\xc3\xa9"};
+    for (int i = 0; i < 16 * 256; i++) {
+        cbm_git_context_t git = {.is_git = i & 1,
+                                 .is_worktree = i & 2,
+                                 .is_detached = i & 4,
+                                 .root_exists = i & 8,
+                                 .branch = values[i >> 4 & 3],
+                                 .branch_slug = values[i >> 6 & 3],
+                                 .head_sha = values[i >> 8 & 3],
+                                 .base_sha = values[i >> 10 & 3]};
+        cbm_pipeline_test_git_digest(false, i ? &git : NULL, hex[0]);
+        cbm_pipeline_test_git_digest(true, i ? &git : NULL, hex[1]);
+        ASSERT_STR_EQ(hex[1], hex[0]);
+        ASSERT_STR_NEQ(hex[1], last);
+        memcpy(last, hex[1], sizeof(last));
+    }
     PASS();
 }
 
@@ -35045,7 +35349,9 @@ TEST(pipeline_kotlin_several_functions_fit) {
 /* The signature of a function names the object of its block, `Client.() -> Unit`. Then an
  * extension of that class is certain, although another class has a method of the name. A
  * method of the object comes first, then one of a block further out. A block of an unknown
- * function leaves the call open. The padding files make the second run a parallel one. */
+ * function leaves the call open. A property with a function type in a nearer object ends the
+ * search, and a private method further out is out of reach. The padding files make the second run a
+ * parallel one. */
 TEST(pipeline_kotlin_known_block_objects) {
     enum { FILES = 4, PADDING = 60 };
     const char *files[FILES + PADDING] = {"app/net/Client.kt", "app/build/Builder.kt",
@@ -35055,8 +35361,12 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun Client.config(a: Int) {}\nfun Client.install(a: Int) {}\n"
         "fun Client.tune(a: Int) {}\nfun engine(block: Client.() -> Unit) {}\n",
         "package app.build\nopen class Builder {\n    fun install(a: Int) {}\n"
-        "    fun own(a: Int) {}\n}\nfun build(block: Builder.() -> Unit) {}\n",
-        "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n",
+        "    fun own(a: Int) {}\n    private fun hide(a: Int) {}\n}\n"
+        "fun build(block: Builder.() -> Unit) {}\n",
+        "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n"
+        "class Far {\n    val own: (Int) -> Unit = {}\n}\nfun far(block: Far.() -> Unit) {}\n"
+        "class Given(val own: (Int) -> Unit)\nfun given(block: Given.() -> Unit) {}\n"
+        "fun near(block: app.use.Near.() -> Unit) {}\n",
         "package app.use\nimport app.net.*\nimport app.build.*\n"
         "fun known() { engine { config(1) } }\n"
         "fun nested() { engine { build { config(1) } } }\n"
@@ -35066,7 +35376,15 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun inherited() { sub { install(1) } }\n"
         "fun Sub.receiver() { install(1) }\n"
         "fun open() { engine { unknown { config(1) } } }\n"
-        "val local = build { fun Client.mine() { tune(1) } }\n"};
+        "val local = build { fun Client.mine() { tune(1) } }\n"
+        "class Near {\n    val own: (Int) -> Unit = {}\n    val install: Int = 1\n}\n"
+        "fun property() { build { near { own(1) } } }\n"
+        "fun farProperty() { build { far { own(1) } } }\n"
+        "fun givenProperty() { build { given { own(1) } } }\n"
+        "fun number() { build { near { install(1) } } }\n"
+        "fun hidden() { build { engine { hide(1) } } }\n"
+        "class Owner {\n    private fun keep(a: Int) {}\n"
+        "    fun inside() { engine { keep(1) } }\n}\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -35076,7 +35394,10 @@ TEST(pipeline_kotlin_known_block_objects) {
                  {".member", ".Client.install", 0},    {".inherited", ".Builder.install", 1},
                  {".inherited", ".Client.install", 0}, {".receiver", ".Builder.install", 1},
                  {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0},
-                 {".mine", ".Client.tune", 1}};
+                 {".mine", ".Client.tune", 1},         {".property", ".Builder.own", 0},
+                 {".farProperty", ".Builder.own", 0},  {".givenProperty", ".Builder.own", 0},
+                 {".number", ".Builder.install", 1},   {".hidden", ".Builder.hide", 0},
+                 {".inside", ".Owner.keep", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -35102,6 +35423,11 @@ TEST(pipeline_kotlin_known_block_objects) {
                        calls[i].callee);
                 wrong++;
             }
+        }
+        /* The property itself is the target where the file shows it. */
+        if (count_calls_with(s, project, ".property", ".Blocks.own", "") != 1) {
+            printf("  .property with %d files does not reach the property\n", counts[c]);
+            wrong++;
         }
         cbm_store_close(s);
         cbm_pipeline_free(p);
@@ -47766,6 +48092,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_path_names_match_c);
     RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_infra_routes_match_c);
+    RUN_TEST(pipeline_settled_manifest_matches_c);
+    RUN_TEST(pipeline_input_digests_match_c);
     RUN_TEST(pipeline_unresolved_calls_match_c);
     RUN_TEST(pipeline_unresolved_limit_matches_c);
     RUN_TEST(pipeline_absent_files_match_c);
@@ -47785,7 +48113,11 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_staged_publish_commits_below_full_sync_issue1419);
     RUN_TEST(incr_purge_reports_bounded_progress_issue1300);
     RUN_TEST(incremental_k8s_edits_reach_other_files);
+    RUN_TEST(incremental_infra_routes_follow_links_in_other_files);
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
+#ifndef _WIN32
+    RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
+#endif
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);
     RUN_TEST(incremental_script_request_to_compose_service_keeps_host);

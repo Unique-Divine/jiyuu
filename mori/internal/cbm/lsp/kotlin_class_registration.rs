@@ -7,7 +7,7 @@ use crate::go_eval::native::Type;
 use crate::kotlin_ast_signature::{
     argument_range, cbm_kotlin_ast_signature, child_kind,
 };
-use crate::kotlin_class_fields::class_fields;
+use crate::kotlin_class_fields::{class_fields, is_private};
 use crate::kotlin_companion::companion_alias;
 use crate::kotlin_constructors::{SECONDARY, register_source_primary};
 use crate::kotlin_declarations::{Declaration, name_child};
@@ -69,6 +69,7 @@ unsafe extern "C" {
         decorators: *mut Name,
         min_args: c_int,
         max_args: c_int,
+        private: bool,
     );
 }
 
@@ -273,8 +274,15 @@ impl DeclarationView {
             };
             let (min_args, max_args) = argument_range(ctx, node);
             cbm_kotlin_add_ast_member(
-                ctx, name, qualified, owner, signature, decorators, min_args,
+                ctx,
+                name,
+                qualified,
+                owner,
+                signature,
+                decorators,
+                min_args,
                 max_args,
+                is_private(ctx, node),
             );
         }
     }

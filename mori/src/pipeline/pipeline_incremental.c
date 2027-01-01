@@ -285,66 +285,15 @@ void cbm_pipeline_free_semantic_manifest(cbm_file_hash_t *manifest, int count) {
     free(manifest);
 }
 
-/* Hash a stable file generation. A concurrent edit is retried once; a second
- * race fails closed so a mixed-generation manifest can never be published. */
-static bool semantic_manifest_read_digest(const char *path, cbm_sha256_ctx *sha,
-                                          cbm_pipeline_t *frozen) {
-    FILE *file = cbm_fopen(path, "rb");
-    if (!file)
-        return false;
-    (void)setvbuf(file, NULL, _IONBF, 0);
-    unsigned char buf[CBM_SZ_64K];
-    size_t len;
-    bool valid = true;
-    while ((len = fread(buf, 1, sizeof(buf), file)) > 0) {
-        if (cbm_pipeline_frozen_checkpoint(frozen)) {
-            valid = false;
-            break;
-        }
-        cbm_sha256_update(sha, buf, len);
-    }
-    valid = valid && !ferror(file);
-    if (fclose(file) != 0)
-        valid = false;
-    return valid;
-}
-
-static bool semantic_manifest_regular(const char *path, cbm_path_info_t *info) {
-    return cbm_path_info_utf8(path, info) == 0 && info->is_regular && !info->is_symlink;
-}
-
-static void semantic_manifest_finish_digest(cbm_sha256_ctx *sha, char out[CBM_SHA256_HEX_LEN + 1]) {
-    uint8_t digest[CBM_SHA256_DIGEST_LEN];
-    cbm_sha256_final(sha, digest);
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < CBM_SHA256_DIGEST_LEN; i++) {
-        out[i * 2] = hex[digest[i] >> 4];
-        out[i * 2 + 1] = hex[digest[i] & 0x0f];
-    }
-    out[CBM_SHA256_HEX_LEN] = '\0';
-}
-
 static int semantic_manifest_hash_file_ex(const char *abs_path, char out[CBM_SHA256_HEX_LEN + 1],
                                           int64_t *mtime_ns, int64_t *size,
                                           cbm_pipeline_t *frozen) {
-    for (int attempt = 0; attempt < 2; attempt++) {
-        cbm_path_info_t before, after;
-        if (!semantic_manifest_regular(abs_path, &before))
-            return CBM_NOT_FOUND;
-        cbm_sha256_ctx sha;
-        cbm_sha256_init(&sha);
-        if (!semantic_manifest_read_digest(abs_path, &sha, frozen) ||
-            !semantic_manifest_regular(abs_path, &after))
-            return CBM_NOT_FOUND;
-        if (before.size != after.size || before.mtime_ns != after.mtime_ns)
-            continue;
-        semantic_manifest_finish_digest(&sha, out);
-        *mtime_ns = after.mtime_ns;
-        *size = after.size;
-        return 0;
+    enum { RACED = -2 };
+    int rc = cbm_rust_hash_input(abs_path, out, mtime_ns, size, frozen);
+    if (rc == RACED) {
+        cbm_log_warn("semantic_manifest.raced", "path", abs_path);
     }
-    cbm_log_warn("semantic_manifest.raced", "path", abs_path);
-    return CBM_NOT_FOUND;
+    return rc == 0 ? 0 : CBM_NOT_FOUND;
 }
 
 static int semantic_manifest_hash_file(const char *path, char out[CBM_SHA256_HEX_LEN + 1],
@@ -378,75 +327,17 @@ static int semantic_manifest_add(semantic_manifest_builder_t *builder, const cha
 
 static void semantic_manifest_git_digest(const cbm_git_context_t *git_ctx,
                                          char out[CBM_SHA256_HEX_LEN + 1]) {
-    static const char domain[] = "cbm-semantic-git-context-v1";
-    cbm_sha256_ctx sha;
-    cbm_sha256_init(&sha);
-    cbm_sha256_update(&sha, domain, sizeof(domain));
-#define HASH_GIT_BOOL(field)                                      \
-    do {                                                          \
-        const char value = git_ctx && git_ctx->field ? '1' : '0'; \
-        cbm_sha256_update(&sha, #field, sizeof(#field));          \
-        cbm_sha256_update(&sha, &value, sizeof(value));           \
-    } while (0)
-#define HASH_GIT_STRING(field)                                               \
-    do {                                                                     \
-        const char *value = git_ctx && git_ctx->field ? git_ctx->field : ""; \
-        cbm_sha256_update(&sha, #field, sizeof(#field));                     \
-        cbm_sha256_update(&sha, value, strlen(value) + 1);                   \
-    } while (0)
-    HASH_GIT_BOOL(is_git);
-    HASH_GIT_BOOL(is_worktree);
-    HASH_GIT_BOOL(is_detached);
-    HASH_GIT_BOOL(root_exists);
-    HASH_GIT_STRING(branch);
-    HASH_GIT_STRING(branch_slug);
-    HASH_GIT_STRING(head_sha);
-    HASH_GIT_STRING(base_sha);
-#undef HASH_GIT_BOOL
-#undef HASH_GIT_STRING
-    uint8_t digest[CBM_SHA256_DIGEST_LEN];
-    cbm_sha256_final(&sha, digest);
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < CBM_SHA256_DIGEST_LEN; i++) {
-        out[i * 2] = hex[digest[i] >> 4];
-        out[i * 2 + 1] = hex[digest[i] & 0x0f];
-    }
-    out[CBM_SHA256_HEX_LEN] = '\0';
-}
-
-static bool semantic_manifest_package_control(const char *name) {
-    if (!name) {
-        return false;
-    }
-    size_t len = strlen(name);
-    return strcmp(name, "package.json") == 0 || strcmp(name, "go.mod") == 0 ||
-           strcmp(name, "Cargo.toml") == 0 || strcmp(name, "pyproject.toml") == 0 ||
-           strcmp(name, "composer.json") == 0 || strcmp(name, "pubspec.yaml") == 0 ||
-           strcmp(name, "pom.xml") == 0 || strcmp(name, "build.gradle") == 0 ||
-           strcmp(name, "build.gradle.kts") == 0 || strcmp(name, "mix.exs") == 0 ||
-           strcmp(name, "Package.swift") == 0 ||
-           (len >= 8 && strcmp(name + len - 8, ".gemspec") == 0);
+    static const cbm_git_context_t none = {0};
+    const cbm_git_context_t *git = git_ctx ? git_ctx : &none;
+    const bool flags[] = {git->is_git, git->is_worktree, git->is_detached, git->root_exists};
+    const char *const texts[] = {git->branch, git->branch_slug, git->head_sha, git->base_sha};
+    cbm_rust_git_digest(flags, texts, out);
 }
 
 static int semantic_manifest_walk_controls(semantic_manifest_builder_t *builder,
                                            const char *project, const char *abs_dir,
                                            const char *rel_dir, int depth, char **excluded_dirs,
                                            int excluded_count);
-
-/* Control files are the only regular files the walk records. */
-static bool semantic_manifest_control_name(const char *rel_dir, const char *name) {
-    bool root_control = (!rel_dir || !rel_dir[0]) && (strcmp(name, ".cbmignore") == 0 ||
-                                                      strcmp(name, ".codebase-memory.json") == 0);
-    /* A build context's ignore file (or BuildKit's <Dockerfile>.dockerignore)
-     * shapes which files an image holds (pass_docker.c image_ignore), and
-     * discovery indexes neither. */
-    static const char DOCKERIGNORE[] = ".dockerignore";
-    size_t nl = strlen(name);
-    bool dockerignore = nl >= sizeof(DOCKERIGNORE) - SKIP_ONE &&
-                        strcmp(name + nl - (sizeof(DOCKERIGNORE) - SKIP_ONE), DOCKERIGNORE) == 0;
-    return strcmp(name, ".gitignore") == 0 || root_control ||
-           semantic_manifest_package_control(name) || dockerignore;
-}
 
 /* True when the directory listing alone shows that the entry is not a
  * directory. A Windows listing always carries the attributes; on POSIX a
@@ -478,7 +369,7 @@ static int semantic_manifest_control_entry(semantic_manifest_builder_t *builder,
      * That read can fail on such an entry: on Windows the plain path of a file
      * named nul names the NUL device (#2646), and the plain path of a name
      * ending in a dot or a space does not reach the file. */
-    bool control = semantic_manifest_control_name(rel_dir, name);
+    bool control = cbm_rust_manifest_control_name(rel_dir, name);
     if (!control && semantic_manifest_listed_non_directory(entry)) {
         return 0;
     }
@@ -929,8 +820,147 @@ static int frozen_fresh_manifest(cbm_pipeline_t *p, cbm_file_hash_t **out, int *
     return rc;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static bool closure_is_alias_config(const cbm_path_alias_collection_t *aliases,
                                     const char *rel_path);
+
+/* The C code that input_digest.rs replaces, for comparison. */
+/* Hash a stable file generation. A concurrent edit is retried once; a second
+ * race fails closed so a mixed-generation manifest can never be published. */
+static bool semantic_manifest_read_digest(const char *path, cbm_sha256_ctx *sha,
+                                          cbm_pipeline_t *frozen) {
+    FILE *file = cbm_fopen(path, "rb");
+    if (!file)
+        return false;
+    (void)setvbuf(file, NULL, _IONBF, 0);
+    unsigned char buf[CBM_SZ_64K];
+    size_t len;
+    bool valid = true;
+    while ((len = fread(buf, 1, sizeof(buf), file)) > 0) {
+        if (cbm_pipeline_frozen_checkpoint(frozen)) {
+            valid = false;
+            break;
+        }
+        cbm_sha256_update(sha, buf, len);
+    }
+    valid = valid && !ferror(file);
+    if (fclose(file) != 0)
+        valid = false;
+    return valid;
+}
+
+static bool semantic_manifest_regular(const char *path, cbm_path_info_t *info) {
+    return cbm_path_info_utf8(path, info) == 0 && info->is_regular && !info->is_symlink;
+}
+
+static void semantic_manifest_finish_digest(cbm_sha256_ctx *sha, char out[CBM_SHA256_HEX_LEN + 1]) {
+    uint8_t digest[CBM_SHA256_DIGEST_LEN];
+    cbm_sha256_final(sha, digest);
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < CBM_SHA256_DIGEST_LEN; i++) {
+        out[i * 2] = hex[digest[i] >> 4];
+        out[i * 2 + 1] = hex[digest[i] & 0x0f];
+    }
+    out[CBM_SHA256_HEX_LEN] = '\0';
+}
+
+static int hash_input_c(const char *abs_path, char out[CBM_SHA256_HEX_LEN + 1], int64_t *mtime_ns,
+                        int64_t *size, cbm_pipeline_t *frozen) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+        cbm_path_info_t before, after;
+        if (!semantic_manifest_regular(abs_path, &before))
+            return CBM_NOT_FOUND;
+        cbm_sha256_ctx sha;
+        cbm_sha256_init(&sha);
+        if (!semantic_manifest_read_digest(abs_path, &sha, frozen) ||
+            !semantic_manifest_regular(abs_path, &after))
+            return CBM_NOT_FOUND;
+        if (before.size != after.size || before.mtime_ns != after.mtime_ns)
+            continue;
+        semantic_manifest_finish_digest(&sha, out);
+        *mtime_ns = after.mtime_ns;
+        *size = after.size;
+        return 0;
+    }
+    cbm_log_warn("semantic_manifest.raced", "path", abs_path);
+    return CBM_NOT_FOUND;
+}
+
+static void git_digest_c(const cbm_git_context_t *git_ctx, char out[CBM_SHA256_HEX_LEN + 1]) {
+    static const char domain[] = "cbm-semantic-git-context-v1";
+    cbm_sha256_ctx sha;
+    cbm_sha256_init(&sha);
+    cbm_sha256_update(&sha, domain, sizeof(domain));
+#define HASH_GIT_BOOL(field)                                      \
+    do {                                                          \
+        const char value = git_ctx && git_ctx->field ? '1' : '0'; \
+        cbm_sha256_update(&sha, #field, sizeof(#field));          \
+        cbm_sha256_update(&sha, &value, sizeof(value));           \
+    } while (0)
+#define HASH_GIT_STRING(field)                                               \
+    do {                                                                     \
+        const char *value = git_ctx && git_ctx->field ? git_ctx->field : ""; \
+        cbm_sha256_update(&sha, #field, sizeof(#field));                     \
+        cbm_sha256_update(&sha, value, strlen(value) + 1);                   \
+    } while (0)
+    HASH_GIT_BOOL(is_git);
+    HASH_GIT_BOOL(is_worktree);
+    HASH_GIT_BOOL(is_detached);
+    HASH_GIT_BOOL(root_exists);
+    HASH_GIT_STRING(branch);
+    HASH_GIT_STRING(branch_slug);
+    HASH_GIT_STRING(head_sha);
+    HASH_GIT_STRING(base_sha);
+#undef HASH_GIT_BOOL
+#undef HASH_GIT_STRING
+    uint8_t digest[CBM_SHA256_DIGEST_LEN];
+    cbm_sha256_final(&sha, digest);
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < CBM_SHA256_DIGEST_LEN; i++) {
+        out[i * 2] = hex[digest[i] >> 4];
+        out[i * 2 + 1] = hex[digest[i] & 0x0f];
+    }
+    out[CBM_SHA256_HEX_LEN] = '\0';
+}
+
+int cbm_pipeline_test_hash_input(bool rust, const char *path, char *out, int64_t *mtime_ns,
+                                 int64_t *size) {
+    return rust ? semantic_manifest_hash_file(path, out, mtime_ns, size)
+                : hash_input_c(path, out, mtime_ns, size, NULL);
+}
+
+void cbm_pipeline_test_git_digest(bool rust, const cbm_git_context_t *git, char *out) {
+    (rust ? semantic_manifest_git_digest : git_digest_c)(git, out);
+}
+
+/* The C code that settled_manifest.rs replaces, for comparison. */
+static bool semantic_manifest_package_control(const char *name) {
+    if (!name) {
+        return false;
+    }
+    size_t len = strlen(name);
+    return strcmp(name, "package.json") == 0 || strcmp(name, "go.mod") == 0 ||
+           strcmp(name, "Cargo.toml") == 0 || strcmp(name, "pyproject.toml") == 0 ||
+           strcmp(name, "composer.json") == 0 || strcmp(name, "pubspec.yaml") == 0 ||
+           strcmp(name, "pom.xml") == 0 || strcmp(name, "build.gradle") == 0 ||
+           strcmp(name, "build.gradle.kts") == 0 || strcmp(name, "mix.exs") == 0 ||
+           strcmp(name, "Package.swift") == 0 ||
+           (len >= 8 && strcmp(name + len - 8, ".gemspec") == 0);
+}
+
+static bool semantic_manifest_control_name(const char *rel_dir, const char *name) {
+    bool root_control = (!rel_dir || !rel_dir[0]) && (strcmp(name, ".cbmignore") == 0 ||
+                                                      strcmp(name, ".codebase-memory.json") == 0);
+    /* A build context's ignore file (or BuildKit's <Dockerfile>.dockerignore)
+     * shapes which files an image holds (pass_docker.c image_ignore), and
+     * discovery indexes neither. */
+    static const char DOCKERIGNORE[] = ".dockerignore";
+    size_t nl = strlen(name);
+    bool dockerignore = nl >= sizeof(DOCKERIGNORE) - SKIP_ONE &&
+                        strcmp(name + nl - (sizeof(DOCKERIGNORE) - SKIP_ONE), DOCKERIGNORE) == 0;
+    return strcmp(name, ".gitignore") == 0 || root_control ||
+           semantic_manifest_package_control(name) || dockerignore;
+}
 
 /* May the index be published although this input moved during the run? Settings
  * decide how other files resolve, so the run may have mixed two states of them. */
@@ -960,12 +990,9 @@ static bool settle_copy_row(cbm_file_hash_t *out, const cbm_file_hash_t *row, co
     return out->project && out->rel_path && out->sha256;
 }
 
-bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
-                                  cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
-                                  int fixed_count) {
-    if (cbm_pipeline_semantic_manifests_equal(baseline, baseline_count, *fresh, *fresh_count)) {
-        return true;
-    }
+static int settle_manifest_c(const cbm_file_hash_t *baseline, int baseline_count,
+                             cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                             int fixed_count) {
     CBMHashTable *before = cbm_ht_create((uint32_t)baseline_count + SKIP_ONE);
     CBMHashTable *after = cbm_ht_create((uint32_t)*fresh_count + SKIP_ONE);
     cbm_file_hash_t *rows = calloc((size_t)baseline_count + SKIP_ONE, sizeof(*rows));
@@ -1000,11 +1027,38 @@ bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_
     cbm_ht_free(after);
     if (!ok) {
         cbm_pipeline_free_semantic_manifest(rows, baseline_count);
-        return false;
+        return CBM_NOT_FOUND;
     }
     cbm_pipeline_free_semantic_manifest(*fresh, *fresh_count);
     *fresh = rows;
     *fresh_count = baseline_count;
+    return moved;
+}
+
+bool cbm_pipeline_test_control_name(bool rust, const char *rel_dir, const char *name) {
+    return rust ? cbm_rust_manifest_control_name(rel_dir, name)
+                : semantic_manifest_control_name(rel_dir, name);
+}
+
+int cbm_pipeline_test_settle(bool rust, const cbm_file_hash_t *baseline, int baseline_count,
+                             cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                             int fixed_count) {
+    return (rust ? cbm_rust_settle_manifest : settle_manifest_c)(baseline, baseline_count, fresh,
+                                                                 fresh_count, fixed, fixed_count);
+}
+#endif
+
+bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
+                                  cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                                  int fixed_count) {
+    if (cbm_pipeline_semantic_manifests_equal(baseline, baseline_count, *fresh, *fresh_count)) {
+        return true;
+    }
+    int moved =
+        cbm_rust_settle_manifest(baseline, baseline_count, fresh, fresh_count, fixed, fixed_count);
+    if (moved < 0) {
+        return false;
+    }
     cbm_log_info("pipeline.inputs_moved", "files", itoa_buf(moved), "next_run", "reads_them_again");
     return true;
 }
@@ -4093,9 +4147,172 @@ static bool closure_infra_routes(closure_plan_run_t *run, char **paths, int n_pr
     }
     return false;
 }
+
+/* Files whose URLs decide the infra Routes, first those that name an endpoint. */
+typedef struct {
+    cbm_file_info_t *files;
+    CBMFileResult **cache;
+    int count;
+    cbm_gbuf_t *gbuf;
+} closure_route_files_t;
+
+/* Read the files from `first` on, as a build does. */
+static bool closure_read_route_files(closure_plan_run_t *run, closure_route_files_t *set,
+                                     int first) {
+    if (set->count == first) {
+        return true;
+    }
+    cbm_pipeline_ctx_t ctx = {
+        .project_name = run->project,
+        .repo_path = cbm_pipeline_repo_path(run->pipeline),
+        .gbuf = set->gbuf,
+        .cancelled = cbm_pipeline_cancelled_ptr(run->pipeline),
+        .mode = cbm_pipeline_get_mode(run->pipeline),
+    };
+    _Atomic int64_t ids;
+    atomic_init(&ids, cbm_gbuf_next_id(set->gbuf));
+    int rc = cbm_parallel_extract(&ctx, set->files + first, set->count - first, set->cache + first,
+                                  &ids, cbm_pipeline_worker_count(run->pipeline));
+    cbm_pipeline_sync_next_id(set->gbuf, &ids);
+    cbm_pkgmap_free(cbm_pipeline_get_pkgmap());
+    cbm_pipeline_set_pkgmap(NULL);
+    cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
+    cbm_pipeline_set_nsmap(NULL);
+    return rc == 0;
+}
+
+/* Whether the file holds a URL that one of the first `named` files names as an
+ * endpoint. A file that cannot be read here may. */
+static bool closure_holds_route_url(closure_plan_run_t *run, const closure_route_files_t *set,
+                                    int named, const char *rel) {
+    size_t len = 0;
+    char *text = closure_gql_read(cbm_pipeline_repo_path(run->pipeline), rel, &len);
+    bool holds = !text;
+    for (int i = 0; i < named && !holds; i++) {
+        const CBMFileResult *result = set->cache[i];
+        for (int j = 0; result && j < result->string_refs.count && !holds; j++) {
+            const CBMStringRef *ref = &result->string_refs.items[j];
+            holds = cbm_pipeline_names_infra_route(ref) && strstr(text, ref->value);
+        }
+    }
+    free(text);
+    return holds;
+}
+
+/* Make the infra Routes of the project as it is on disk. */
+static bool closure_make_infra_routes(closure_plan_run_t *run, closure_route_files_t *set) {
+    const char *repo = cbm_pipeline_repo_path(run->pipeline);
+    for (int i = 0; i < run->file_count; i++) {
+        if (cbm_pipeline_may_declare_route(repo, run->files[i].rel_path)) {
+            set->files[set->count++] = run->files[i];
+        }
+    }
+    int named = set->count;
+    if (!closure_read_route_files(run, set, 0)) {
+        return false;
+    }
+    for (int i = 0; named > 0 && i < run->file_count; i++) {
+        const char *rel = run->files[i].rel_path;
+        if (cbm_rust_infra_route_file(rel) && !cbm_pipeline_may_declare_route(repo, rel) &&
+            closure_holds_route_url(run, set, named, rel)) {
+            set->files[set->count++] = run->files[i];
+        }
+    }
+    if (!closure_read_route_files(run, set, named)) {
+        return false;
+    }
+    cbm_pipeline_extract_infra_routes(NULL, set->gbuf, set->files, set->cache, set->count);
+    cbm_pipeline_process_infra_bindings(NULL, set->gbuf, set->files, set->cache, set->count);
+    return true;
+}
+
+typedef struct {
+    sqlite3_stmt *same;
+    const char *project;
+    bool differ;
+} closure_route_compare_t;
+
+static bool route_has_key(const char *properties) {
+    return properties && strstr(properties, "\"key_path\"");
+}
+
+/* A webhook key and a subscription can name the same URL. The file of the stored
+ * Route tells whose it is, and within one file the key. */
+static void closure_compare_fresh_route(const cbm_gbuf_node_t *node, void *data) {
+    static const char prefix[] = "__route__infra__";
+    closure_route_compare_t *compare = data;
+    if (compare->differ || !node->qualified_name ||
+        strncmp(node->qualified_name, prefix, sizeof(prefix) - SKIP_ONE) != 0) {
+        return;
+    }
+    sqlite3_bind_text(compare->same, 1, compare->project, CBM_NOT_FOUND, SQLITE_STATIC);
+    sqlite3_bind_text(compare->same, 2, node->qualified_name, CBM_NOT_FOUND, SQLITE_STATIC);
+    sqlite3_bind_text(compare->same, 3, node->file_path, CBM_NOT_FOUND, SQLITE_STATIC);
+    sqlite3_bind_int(compare->same, 4, route_has_key(node->properties_json));
+    compare->differ = sqlite3_step(compare->same) != SQLITE_ROW;
+    sqlite3_reset(compare->same);
+}
+
+/* Whether the store has other infra Routes than these. A stored Route without a
+ * key comes from a subscription, whose file may not be among those read. */
+static bool closure_infra_routes_differ(closure_plan_run_t *run, const cbm_gbuf_t *fresh) {
+    sqlite3 *db = cbm_store_get_db(run->store);
+    closure_route_compare_t compare = {.project = run->project};
+    if (sqlite3_prepare_v2(db,
+                           "SELECT 1 FROM nodes WHERE project = ?1 AND qualified_name = ?2 AND"
+                           " file_path = ?3 AND (instr(properties, '\"key_path\"') > 0) = ?4",
+                           CBM_NOT_FOUND, &compare.same, NULL) != SQLITE_OK) {
+        return true;
+    }
+    cbm_gbuf_foreach_node(fresh, closure_compare_fresh_route, &compare);
+    sqlite3_finalize(compare.same);
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db,
+                                "SELECT qualified_name FROM nodes WHERE project = ?1 AND"
+                                " label = 'Route' AND qualified_name GLOB '__route__infra__*' AND"
+                                " instr(properties, '\"key_path\"') > 0",
+                                CBM_NOT_FOUND, &stmt, NULL);
+    if (rc == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, run->project, CBM_NOT_FOUND, SQLITE_STATIC);
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+            compare.differ |=
+                !cbm_gbuf_find_by_qn(fresh, (const char *)sqlite3_column_text(stmt, 0));
+        }
+    }
+    sqlite3_finalize(stmt);
+    return compare.differ || rc != SQLITE_DONE;
+}
+
+/* A URL is no Route if any configuration file has it under another key. The
+ * index does not hold what a file ruled out, so make the Routes again. */
+static bool closure_infra_routes_stale(closure_plan_run_t *run) {
+    bool can_rule_out = false;
+    for (int i = 0; i < run->n_changed + run->n_deleted; i++) {
+        can_rule_out |= cbm_rust_infra_route_file(run->changed_paths[i]);
+    }
+    if (!can_rule_out) {
+        return false;
+    }
+    size_t room = (size_t)run->file_count + SKIP_ONE;
+    closure_route_files_t set = {
+        .files = calloc(room, sizeof(*set.files)),
+        .cache = (CBMFileResult **)calloc(room, sizeof(CBMFileResult *)),
+        .gbuf = cbm_gbuf_new(run->project, cbm_pipeline_repo_path(run->pipeline)),
+    };
+    bool stale = !set.files || !set.cache || !set.gbuf || !closure_make_infra_routes(run, &set) ||
+                 closure_infra_routes_differ(run, set.gbuf);
+    if (set.cache) {
+        free_incremental_result_cache(set.cache, set.count);
+    }
+    free(set.files);
+    cbm_gbuf_free(set.gbuf);
+    return stale;
+}
+
 static const char *closure_plan_check_env_join(closure_plan_run_t *run) {
     if (closure_infra_routes(run, run->changed_paths, run->n_changed,
-                             run->n_changed + run->n_deleted)) {
+                             run->n_changed + run->n_deleted) ||
+        closure_infra_routes_stale(run)) {
         return "infra_route_changed";
     }
     const char *gains = closure_image_gains_file(run);
@@ -5455,6 +5672,9 @@ typedef struct {
     const cbm_lsp_surface_row_t *fresh_rows;
     int fresh_count;
     const cbm_pipeline_generation_t *generation;
+    /* Stored files that discovery missed and that are not surely gone. */
+    const cbm_file_hash_t *kept;
+    int kept_count;
 } closure_publish_t;
 
 /* Keep the SQLite statement and native row layout on the storage side. The
@@ -5502,6 +5722,12 @@ static bool closure_publish_cancelled(cbm_pipeline_t *p) {
     return atomic_load(cbm_pipeline_cancelled_ptr(p)) != 0;
 }
 
+/* The order in which a manifest is stored. */
+static int compare_manifest_paths(const void *left, const void *right) {
+    return strcmp(((const cbm_file_hash_t *)left)->rel_path,
+                  ((const cbm_file_hash_t *)right)->rel_path);
+}
+
 static int closure_install_stage(const closure_publish_t *run, char *stage,
                                  const cbm_file_hash_t *manifest, int count) {
     struct timespec t;
@@ -5509,7 +5735,32 @@ static int closure_install_stage(const closure_publish_t *run, char *stage,
     cbm_pipeline_generation_t generation = *run->generation;
     generation.manifest = manifest;
     generation.manifest_count = count;
+    /* The nodes of a kept file stay, so its row must stay too. No file has this
+     * digest: the next run checks the file again, and reads it if it can, also if
+     * its text is the old one. Files that it calls may have changed since. */
+    cbm_file_hash_t *rows = NULL;
+    if (run->kept_count > 0) {
+        rows = malloc((size_t)(count + run->kept_count) * sizeof(*rows));
+        if (!rows) {
+            cbm_pipeline_discard_stage(stage);
+            free(stage);
+            return CBM_PIPELINE_ABORT_PRESERVE_DB;
+        }
+        memcpy(rows, manifest, (size_t)count * sizeof(*rows));
+        for (int i = 0; i < run->kept_count; i++) {
+            if (count > 0 && bsearch(&run->kept[i], manifest, (size_t)count, sizeof(*manifest),
+                                     compare_manifest_paths)) {
+                continue; /* the manifest has the file, with its digest */
+            }
+            cbm_file_hash_t *row = &rows[generation.manifest_count++];
+            *row = run->kept[i];
+            row->project = generation.project;
+            row->sha256 = CBM_FILE_HASH_KEPT;
+        }
+        generation.manifest = rows;
+    }
     int rc = cbm_pipeline_publish_staged(stage, &generation, false, true);
+    free(rows);
     cbm_log_info("delta.publish_total", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
     return rc;
 }
@@ -6882,6 +7133,8 @@ static int closure_execute_publish(closure_run_t *run) {
         .fresh_rows = run->cr.fresh_rows,
         .fresh_count = run->cr.fresh_count,
         .generation = &generation,
+        .kept = run->mode_skipped,
+        .kept_count = run->mode_skipped_count,
     };
     cbm_log_info("incremental.closure_publish", "implementation", "rust");
     int result = mori_closure_publish(&publish, &closure_publish_ops, run->pipeline, run->project,

@@ -2191,6 +2191,32 @@ bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_
                                   cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
                                   int fixed_count);
 
+/* input_digest.rs: 0, -1 if the file cannot be read, or -2 if it changed during
+ * both attempts. `out` has room for 64 characters and the end of the text. */
+int cbm_rust_hash_input(const char *path, char *out, int64_t *mtime_ns, int64_t *size,
+                        cbm_pipeline_t *frozen);
+/* The digest of four flags and four texts, which can be NULL. */
+void cbm_rust_git_digest(const bool *flags, const char *const *texts, char *out);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_hash_input(bool rust, const char *path, char *out, int64_t *mtime_ns,
+                                 int64_t *size);
+void cbm_pipeline_test_git_digest(bool rust, const cbm_git_context_t *git, char *out);
+#endif
+
+/* settled_manifest.rs: which files are settings, and the manifest of a run whose
+ * inputs moved. `rel_dir` can be NULL. */
+bool cbm_rust_manifest_control_name(const char *rel_dir, const char *name);
+/* The number of inputs that moved, with their rows in `fresh`, or -1. */
+int cbm_rust_settle_manifest(const cbm_file_hash_t *baseline, int baseline_count,
+                             cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                             int fixed_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_control_name(bool rust, const char *rel_dir, const char *name);
+int cbm_pipeline_test_settle(bool rust, const cbm_file_hash_t *baseline, int baseline_count,
+                             cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
+                             int fixed_count);
+#endif
+
 /* Re-run discovery and hash its exact semantic inputs. Used at the publication
  * boundary so late additions/deletions cannot escape a frozen file list. */
 int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *project,
@@ -2673,6 +2699,17 @@ int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_g
 int cbm_delta_write_routes(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf,
                            int64_t first_new_id);
 bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel);
+/* Whether this text of a configuration file names an endpoint. Another file can
+ * still rule its URL out. */
+bool cbm_pipeline_names_infra_route(const CBMStringRef *sr);
+/* Create the Routes that the results of `files` give together. */
+void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
+                                       const cbm_file_info_t *files, CBMFileResult **result_cache,
+                                       int file_count);
+/* The Routes and links of subscriptions, after the Routes above. */
+void cbm_pipeline_process_infra_bindings(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
+                                         const cbm_file_info_t *files, CBMFileResult **result_cache,
+                                         int file_count);
 /* infra_routes.rs: which URLs in configuration files are routes. */
 bool cbm_rust_infra_values_file(const char *rel);
 bool cbm_rust_infra_route_file(const char *rel);

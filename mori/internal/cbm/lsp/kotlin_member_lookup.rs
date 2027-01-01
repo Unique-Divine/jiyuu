@@ -296,6 +296,33 @@ pub(crate) unsafe fn ancestors(
     found
 }
 
+/// The type of a property of the class or of the nearest parent that has one. It can be
+/// the unknown type.
+///
+/// # Safety
+///
+/// The registry is live and owns the type.
+pub(crate) unsafe fn property_type(
+    registry: *const TypeRegistry,
+    class: &CStr,
+    property: &CStr,
+) -> Option<Type> {
+    // SAFETY: The registry owns the rows, whose lists of names and types are parallel.
+    unsafe {
+        ancestors(registry, class).into_iter().find_map(|class| {
+            let row = cbm_registry_lookup_type(registry, class.as_ptr());
+            if row.is_null() {
+                return None;
+            }
+            let members = cbm_kotlin_type_members(row);
+            let field =
+                names(members.field_names).position(|name| name == property)?;
+            (!members.field_types.is_null())
+                .then(|| *members.field_types.add(field))
+        })
+    }
+}
+
 /// # Safety
 ///
 /// The caller lends the live registry. Non-null names are live C strings.

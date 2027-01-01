@@ -2090,15 +2090,15 @@ TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
         "line);",
         got, sizeof(got)));
     ASSERT_STR_EQ(got, "CALLS:Buy>pb.NewCartServiceClient CALLS:Look>pb.StockServiceClient.Get "
-                       "CALLS:shipHandler>pb.UnimplementedShipServiceServer.Ship "
+                       "CALLS:shipHandler>pb.ShipServiceServer.Ship "
                        "GRPC_CALLS:Buy>__grpc__CartService/GetCart "
                        "TRPC_CALLS:load>__trpc__createTRPCProxyClient");
     PASS();
 }
 
-/* The generated client has every method of the server interface, but a server
- * handler calls the server: the only real one in the file, or the interface. */
-TEST(contract_grpc_server_handler_never_calls_the_client) {
+/* A server handler calls the interface. The file also has the generated client, the stub
+ * that answers no call, or one real server, but the server can be in any other file. */
+TEST(contract_server_handler_calls_the_interface) {
 #define SERVICE(low, up)                                                              \
     "package pb\n\ntype " up "ServiceClient interface {\n\t" up "(id int) int\n}\n\n" \
     "type " low "ServiceClient struct{}\n\n"                                          \
@@ -2114,18 +2114,41 @@ TEST(contract_grpc_server_handler_never_calls_the_client) {
         {"pb/pack.pb.go",
          SERVICE("pack", "Pack") "\ntype UnimplementedPackServiceServer struct{}\n\n"
                                  "func (UnimplementedPackServiceServer) Pack(id int) int { "
-                                 "return 0 }\n"}};
+                                 "return 0 }\n"},
+        /* dRPC and Connect name the stub in their own way, and Connect has no client here. */
+        {"pb/fare_drpc.pb.go",
+         "package pb\n\ntype DRPCFareServer interface {\n\tFare(id int) int\n}\n\n"
+         "type DRPCFareUnimplementedServer struct{}\n\n"
+         "func (s *DRPCFareUnimplementedServer) Fare(id int) int { return 0 }\n\n"
+         "func fareHandler(srv interface{}) int { return srv.(DRPCFareServer).Fare(1) }\n"},
+        {"pb/ping.connect.go",
+         "package pb\n\ntype PingServiceHandler interface {\n\tPing(id int) int\n}\n\n"
+         "type UnimplementedPingServiceHandler struct{}\n\n"
+         "func (UnimplementedPingServiceHandler) Ping(id int) int { return 0 }\n\n"
+         "func pingHandler(svc PingServiceHandler) int { return svc.Ping(1) }\n"},
+        /* A file by hand, and a call on the generated type itself. */
+        {"desk/mail.go",
+         "package desk\n\nimport pb \"example.com/shop/pb\"\n\n"
+         "type MailServer interface {\n\tMail(id int) int\n}\n\n"
+         "type UnimplementedMailServer struct{}\n\n"
+         "func (UnimplementedMailServer) Mail(id int) int { return 0 }\n\n"
+         "func mailHandler(srv interface{}) int { return srv.(MailServer).Mail(1) }\n\n"
+         "func directHandler(s pb.UnimplementedPackServiceServer) int { return s.Pack(1) }\n"}};
 #undef SERVICE
     char got[1024];
     ASSERT_TRUE(same_in_a_small_project(
-        NULL, files, 4,
+        NULL, files, sizeof(files) / sizeof(files[0]),
         "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT e.type || ':' || s.name || "
         "'>' || replace(t.qualified_name, e.project || '.', '') AS line FROM edges e JOIN nodes "
         "s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id WHERE s.name LIKE "
         "'%Handler' AND e.type LIKE '%CALLS' ORDER BY line);",
         got, sizeof(got)));
-    ASSERT_STR_EQ(got, "CALLS:billHandler>pb.Desk.Bill "
+    ASSERT_STR_EQ(got, "CALLS:billHandler>pb.BillServiceServer.Bill "
+                       "CALLS:directHandler>pb.UnimplementedPackServiceServer.Pack "
+                       "CALLS:fareHandler>pb.DRPCFareServer.Fare "
+                       "CALLS:mailHandler>desk.MailServer.Mail "
                        "CALLS:packHandler>pb.PackServiceServer.Pack "
+                       "CALLS:pingHandler>pb.PingServiceHandler.Ping "
                        "CALLS:shipHandler>pb.ShipServiceServer.Ship");
     PASS();
 }
@@ -2304,7 +2327,7 @@ SUITE(lang_contract) {
     RUN_TEST(contract_grpc_same_named_services_stay_apart);
     RUN_TEST(contract_rust_impl_names_the_right_type);
     RUN_TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files);
-    RUN_TEST(contract_grpc_server_handler_never_calls_the_client);
+    RUN_TEST(contract_server_handler_calls_the_interface);
     RUN_TEST(contract_small_project_types_calls_of_generated_files);
     RUN_TEST(contract_edge_file_changes_with);
 }

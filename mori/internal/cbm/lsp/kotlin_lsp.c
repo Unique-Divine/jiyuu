@@ -617,6 +617,11 @@ bool cbm_kotlin_member_takes(const CBMRegisteredFunc *row, int arguments) {
     return (row->member_args & counts) != 0;
 }
 
+bool cbm_kotlin_is_private(const CBMRegisteredFunc *row);
+bool cbm_kotlin_is_private(const CBMRegisteredFunc *row) {
+    return (row->flags & CBM_FUNC_FLAG_PRIVATE) != 0;
+}
+
 bool cbm_kotlin_knows_arguments(const CBMRegisteredFunc *row);
 bool cbm_kotlin_knows_arguments(const CBMRegisteredFunc *row) {
     return (row->flags & CBM_FUNC_FLAG_KOTLIN_ARGS) != 0;
@@ -833,7 +838,7 @@ extern void cbm_kotlin_register_ast_declaration(KotlinLSPContext *ctx,
 void cbm_kotlin_add_ast_type(KotlinLSPContext *ctx, const KotlinClassRow *row);
 void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const char *qualified,
                                const char *owner, const CBMType *signature, const char **decorators,
-                               int min_args, int max_args);
+                               int min_args, int max_args, bool is_private);
 
 void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNode *node,
                                                KtTopLevelDeclaration kind) {
@@ -859,7 +864,7 @@ void cbm_kotlin_add_ast_type(KotlinLSPContext *ctx, const KotlinClassRow *row) {
 
 void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const char *qualified,
                                const char *owner, const CBMType *signature, const char **decorators,
-                               int min_args, int max_args) {
+                               int min_args, int max_args, bool is_private) {
     CBMRegisteredFunc func = {
         .qualified_name = qualified,
         .short_name = name,
@@ -868,7 +873,8 @@ void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const ch
         .decorator_qns = decorators,
         .min_args = min_args,
         .max_args = max_args,
-        .flags = min_args < 0 ? 0 : CBM_FUNC_FLAG_KOTLIN_ARGS,
+        .flags = (min_args < 0 ? 0 : CBM_FUNC_FLAG_KOTLIN_ARGS) |
+                 (is_private ? CBM_FUNC_FLAG_PRIVATE : 0),
     };
     cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, func);
 }
@@ -1496,7 +1502,8 @@ void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition
                               .min_params = -1,
                               .min_args = def->min_args,
                               .max_args = def->max_args,
-                              .flags = CBM_FUNC_FLAG_KOTLIN_ARGS,
+                              .flags = CBM_FUNC_FLAG_KOTLIN_ARGS |
+                                       (def->is_private ? CBM_FUNC_FLAG_PRIVATE : 0),
                               .extension_of = def->extension_of,
                               .is_nested = def->nested,
                               .member_args = def->member_args,
