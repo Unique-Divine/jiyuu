@@ -73,7 +73,7 @@ pub(crate) mod ffi {
     use crate::settings_walk::ffi::{Folder, kind};
     use crate::settings_walk::{Kind, is_within};
     use std::cmp::Reverse;
-    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::fs::File;
     use std::io::Read;
     use std::ptr::{null, null_mut};
@@ -83,6 +83,7 @@ pub(crate) mod ffi {
     const MAX_CONFIGS: usize = 256;
     const MAX_CONFIG_BYTES: u64 = 64 * 1024;
     const MAX_DEPTH: usize = 32;
+    const CAPPED: (&CStr, &[u8]) = (c"kept", b"256_of_more");
     /// Longer paths are cut, as in C.
     const FULL_LENGTH: usize = 511;
     const PATH_LENGTH: usize = 255;
@@ -179,13 +180,36 @@ pub(crate) mod ffi {
         File::open(path(&CString::new(full).ok()?)?).ok()
     }
 
+    /// The file with the text of a configuration. That is another one if the
+    /// configuration is a link. `None` if the link leads out of the project or to
+    /// nothing.
+    pub(crate) fn text_file(root: &[u8], full: Vec<u8>) -> Option<Vec<u8>> {
+        if kind(&full) != Some(Kind::Other) {
+            return Some(full);
+        }
+        let real =
+            |full: &[u8]| path(&CString::new(full).ok()?)?.canonicalize().ok();
+        let file = real(&full)?;
+        if !file.starts_with(real(root)?) {
+            warn(
+                c"path_alias.link_leaves_project",
+                &[(c"config", &full), (c"kept", b"false")],
+            );
+            return None;
+        }
+        Some(file.into_os_string().into_encoded_bytes())
+    }
+
     struct Config {
+        /// Where the text is.
+        text: Vec<u8>,
         full: Vec<u8>,
         folder: Vec<u8>,
     }
 
     /// Each folder has one configuration, and `tsconfig.json` comes first.
     fn find(
+        root: &[u8],
         full: &[u8],
         folder: &[u8],
         depth: usize,
@@ -201,10 +225,11 @@ pub(crate) mod ffi {
         let config = [&b"/tsconfig.json"[..], b"/jsconfig.json"]
             .map(|name| cut([full, name].concat(), FULL_LENGTH))
             .into_iter()
-            .find(|full| open(full).is_some());
-        if let Some(full) = config {
+            .filter(|full| open(full).is_some())
+            .find_map(|full| Some((text_file(root, full.clone())?, full)));
+        if let Some((text, full)) = config {
             let folder = folder.to_vec();
-            found.push(Config { full, folder });
+            found.push(Config { text, full, folder });
         }
         while found.len() < MAX_CONFIGS
             && let Some(entry) = entries.read()
@@ -228,23 +253,24 @@ pub(crate) mod ffi {
             // A link can lead out of the project.
             if !is_within(&folder, excluded) && kind(&full) == Some(Kind::Folder)
             {
-                find(&full, &folder, depth + 1, excluded, found);
+                find(root, &full, &folder, depth + 1, excluded, found);
             }
         }
     }
 
-    fn warn(message: &std::ffi::CStr, key: &std::ffi::CStr, value: &[u8]) {
+    fn warn(message: &CStr, [first, second]: &[(&CStr, &[u8]); 2]) {
         const WARN: c_int = 2;
-        let value = CString::new(value).unwrap_or_default();
+        let text = |value: &[u8]| CString::new(value).unwrap_or_default();
+        let values = [text(first.1), text(second.1)];
         // SAFETY: the texts are terminated, and null ends the list.
         unsafe {
             cbm_log(
                 WARN,
                 message.as_ptr(),
-                key.as_ptr(),
-                value.as_ptr(),
-                c"kept".as_ptr(),
-                c"256_of_more".as_ptr(),
+                first.0.as_ptr(),
+                values[0].as_ptr(),
+                second.0.as_ptr(),
+                values[1].as_ptr(),
                 null::<c_char>(),
             );
         }
@@ -262,7 +288,7 @@ pub(crate) mod ffi {
     /// all targets after the first one do not count.
     fn read(config: &Config) -> Option<Map> {
         let mut text = Vec::new();
-        open(&config.full)?
+        open(&config.text)?
             .take(MAX_CONFIG_BYTES + 1)
             .read_to_end(&mut text)
             .ok()?;
@@ -291,7 +317,10 @@ pub(crate) mod ffi {
             .take(MAX_ALIASES)
             .collect();
         if paths.pairs().count() > MAX_ALIASES {
-            warn(c"path_alias.entries.cap_hit", c"config", &config.full);
+            warn(
+                c"path_alias.entries.cap_hit",
+                &[(c"config", &config.full), CAPPED],
+            );
         }
         aliases.sort_by_key(|((prefix, ..), _)| Reverse(prefix.len()));
         let entries: Vec<_> = aliases
@@ -326,9 +355,9 @@ pub(crate) mod ffi {
             (bytes(root), list(excluded, excluded_count.max(0) as usize))
         };
         let mut configs = Vec::new();
-        find(root, b"", 0, &excluded, &mut configs);
+        find(root, root, b"", 0, &excluded, &mut configs);
         if configs.len() >= MAX_CONFIGS {
-            warn(c"path_alias.files.cap_hit", c"repo", root);
+            warn(c"path_alias.files.cap_hit", &[(c"repo", root), CAPPED]);
         }
         let mut maps: Vec<_> = configs
             .into_iter()
@@ -340,7 +369,7 @@ pub(crate) mod ffi {
         maps.sort_by_key(|(_, config)| Reverse(config.folder.len()));
         let scopes: Vec<_> = maps
             .into_iter()
-            .map(|(map, Config { full, folder })| {
+            .map(|(map, Config { full, folder, .. })| {
                 let name = full.rsplit(|&b| b == b'/').next().unwrap_or(&full);
                 let source = if folder.is_empty() {
                     name.to_vec()

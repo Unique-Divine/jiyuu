@@ -8,7 +8,7 @@ use super::{
 use crate::delta_rows_ffi::{bytes, list};
 use crate::path_alias::ffi::{
     cbm_load_path_aliases_excluded, cbm_path_alias_collection_free,
-    rows as scopes,
+    rows as scopes, text_file,
 };
 use crate::settings_walk::{ffi::walk_settings, join};
 use crate::sha256::Sha256;
@@ -134,7 +134,11 @@ unsafe fn add_alias_files(
                     .filter(|file| !file.source_rel_path.is_null())
                     .try_for_each(|file| {
                         let path = file.source_rel_path;
-                        let full = join(bytes(inputs.root), bytes(path))?;
+                        // The row has the path of a link and the digest of
+                        // the text behind it.
+                        let root = bytes(inputs.root);
+                        let full = text_file(root, join(root, bytes(path))?)
+                            .ok_or(ERROR)?;
                         let full = CString::new(full).map_err(|_| ERROR)?;
                         result(add_file(
                             rows,
