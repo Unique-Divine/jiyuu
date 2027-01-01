@@ -7,7 +7,7 @@ use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_call_dispatch::{
-    TypedCall, cbm_kotlin_eval_call_expression, cbm_kotlin_swap_typed_call,
+    TypedCall, cbm_kotlin_eval_call_expression, with_typed_call,
 };
 use crate::kotlin_constructors::cbm_kotlin_redirect_calls;
 use crate::kotlin_dsl_receiver::{LAMBDA_IT, LAMBDA_RECEIVER, UNKNOWN};
@@ -595,34 +595,22 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
         let chain: Vec<_> =
             std::iter::successors(Some(call), |call| call_before(*call))
                 .collect();
+        let walk = ChainWalk {
+            ctx,
+            arena,
+            registry,
+            scope,
+            it_type,
+            this_type,
+        };
         let mut before = None;
         for call in chain.into_iter().rev() {
-            let around = swap_typed_call(ctx, before.as_ref());
-            let ty = cbm_kotlin_eval_call_expression(ctx, call.as_raw());
-            cbm_kotlin_swap_typed_call(ctx, around);
-            walk_arguments(
-                ctx,
-                arena,
-                registry,
-                scope,
-                it_type,
-                this_type,
-                before.as_ref(),
-                call,
-            );
+            let ty = with_typed_call(ctx, before.as_ref(), || {
+                cbm_kotlin_eval_call_expression(ctx, call.as_raw())
+            });
+            walk.arguments(before.as_ref(), call);
             before = Some(TypedCall { call, ty });
         }
-    }
-}
-
-/// Makes the type of a call known to the evaluation, and returns what was known before.
-unsafe fn swap_typed_call(
-    ctx: *mut KotlinContext,
-    call: Option<&TypedCall<'_>>,
-) -> *const TypedCall<'static> {
-    // SAFETY: The caller sets the former call again before this one ends.
-    unsafe {
-        cbm_kotlin_swap_typed_call(ctx, call.map_or(ptr::null(), ptr::from_ref))
     }
 }
 
@@ -641,72 +629,95 @@ fn call_before(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     }
 }
 
-/// Walks the arguments of one call and its lambda. `before` is the call before it in the chain.
-unsafe fn walk_arguments(
+/// The resolver state for the calls of one chain.
+struct ChainWalk {
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     registry: *const TypeRegistry,
     scope: *mut *mut c_void,
     it_type: *mut Type,
     this_type: *mut Type,
-    before: Option<&TypedCall<'_>>,
-    call: BorrowedNode<'_>,
-) {
-    // SAFETY: The callbacks borrow the live tree and context.
-    unsafe {
-        for child in call
-            .indexed_children()
-            .filter(|child| child.is_named())
-            .skip(1)
-        {
-            cbm_kotlin_resolve_call_child(ctx, child.as_raw());
-        }
-        if let Some(lambda) = trailing_lambda(call)
-            && let Some(callee) =
-                call.indexed_children().find(|child| child.is_named())
-        {
-            // What is before this lambda is already reported.
-            let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
-            let around = swap_typed_call(ctx, before);
-            let types = lambda_types(
-                ctx, arena, registry, *scope, *this_type, call, callee,
-            );
-            cbm_kotlin_swap_typed_call(ctx, around);
-            cbm_kotlin_redirect_calls(ctx, calls);
-            let outer = *this_type;
-            let block = KnownBlock {
-                outer_this: if cbm_type_is_unknown(outer) {
-                    ptr::null()
-                } else {
-                    kt_type_qn_of(outer)
-                },
-                next: cbm_kotlin_swap_known_blocks(ctx, ptr::null()),
-            };
-            let known = types.known
-                && (types.this.is_null()
-                    || is_whole_class(ctx, registry, kt_type_qn_of(types.this)));
-            cbm_kotlin_swap_known_blocks(
-                ctx,
-                if known { &raw const block } else { ptr::null() },
-            );
-            if types.scoped {
-                *scope = cbm_scope_push(arena, *scope);
-                cbm_scope_bind(*scope, ffi_output::c_str(c"this"), types.this);
+}
+
+impl ChainWalk {
+    /// Walks the arguments of one call and its lambda. `before` is the call before it.
+    unsafe fn arguments(
+        &self,
+        before: Option<&TypedCall<'_>>,
+        call: BorrowedNode<'_>,
+    ) {
+        let Self {
+            ctx,
+            arena,
+            registry,
+            scope,
+            it_type,
+            this_type,
+        } = *self;
+        // SAFETY: The callbacks borrow the live tree and context.
+        unsafe {
+            for child in call
+                .indexed_children()
+                .filter(|child| child.is_named())
+                .skip(1)
+            {
+                cbm_kotlin_resolve_call_child(ctx, child.as_raw());
             }
-            cbm_kotlin_process_lambda(
-                ctx,
-                arena,
-                scope,
-                it_type,
-                this_type,
-                types.this,
-                types.it,
-                types.passes_it,
-                lambda.as_raw(),
-            );
-            cbm_kotlin_swap_known_blocks(ctx, block.next);
-            if types.scoped {
-                *scope = cbm_scope_pop(*scope);
+            if let Some(lambda) = trailing_lambda(call)
+                && let Some(callee) =
+                    call.indexed_children().find(|child| child.is_named())
+            {
+                // What is before this lambda is already reported.
+                let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
+                let types = with_typed_call(ctx, before, || {
+                    lambda_types(
+                        ctx, arena, registry, *scope, *this_type, call, callee,
+                    )
+                });
+                cbm_kotlin_redirect_calls(ctx, calls);
+                let outer = *this_type;
+                let block = KnownBlock {
+                    outer_this: if cbm_type_is_unknown(outer) {
+                        ptr::null()
+                    } else {
+                        kt_type_qn_of(outer)
+                    },
+                    next: cbm_kotlin_swap_known_blocks(ctx, ptr::null()),
+                };
+                let known = types.known
+                    && (types.this.is_null()
+                        || is_whole_class(
+                            ctx,
+                            registry,
+                            kt_type_qn_of(types.this),
+                        ));
+                cbm_kotlin_swap_known_blocks(
+                    ctx,
+                    if known { &raw const block } else { ptr::null() },
+                );
+                if types.scoped {
+                    *scope = cbm_scope_push(arena, *scope);
+                    cbm_scope_bind(
+                        *scope,
+                        ffi_output::c_str(c"this"),
+                        types.this,
+                    );
+                }
+                cbm_kotlin_process_lambda(
+                    ctx,
+                    arena,
+                    scope,
+                    it_type,
+                    this_type,
+                    types.this,
+                    types.it,
+                    types.passes_it,
+                    lambda.as_raw(),
+                );
+                cbm_kotlin_swap_known_blocks(ctx, block.next);
+                if types.scoped {
+                    *scope = cbm_scope_pop(*scope);
+                }
             }
         }
     }
