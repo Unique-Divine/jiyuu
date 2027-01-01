@@ -37674,6 +37674,117 @@ TEST(pipeline_kotlin_default_package) {
     PASS();
 }
 
+static bool node_has_lines(cbm_store_t *s, const char *project, const char *name, int start,
+                           int end) {
+    char qn[CBM_SZ_512];
+    snprintf(qn, sizeof(qn), "%s.%s", project, name);
+    cbm_node_t node = {0};
+    if (cbm_store_find_node_by_qn(s, project, qn, &node) != CBM_STORE_OK) {
+        return false;
+    }
+    bool same = node.start_line == start && node.end_line == end;
+    cbm_node_free_fields(&node);
+    return same;
+}
+
+/* The grammar takes such a class for an infix call if another declaration follows it. */
+TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
+    static const char *const headers[] = {"internal abstract class Pet",
+                                          "private open class Pet",
+                                          "public open class Pet",
+                                          "open internal class Pet",
+                                          "private sealed class Pet",
+                                          "internal sealed interface Pet",
+                                          "private annotation class Pet",
+                                          "private inner class Pet",
+                                          "expect open class Pet",
+                                          "actual open class Pet",
+                                          "abstract internal sealed class Pet",
+                                          "internal /* a */ abstract class Pet /* b */",
+                                          "internal data object Pet",
+                                          "class Pet"};
+    enum { HEADERS = sizeof(headers) / sizeof(headers[0]), FILES = HEADERS + 2, PADDING = 60 };
+    char names[FILES + PADDING][32];
+    char texts[HEADERS][512];
+    const char *files[FILES + PADDING];
+    const char *contents[FILES + PADDING];
+    for (int i = 0; i < HEADERS; i++) {
+        snprintf(names[i], sizeof(names[i]), "H%02d.kt", i);
+        snprintf(texts[i], sizeof(texts[i]),
+                 "package h%02d\n\n%s {\n    fun speak() {}\n}\nclass Home {\n"
+                 "    fun use(pet: Pet) { pet.speak() }\n}\n",
+                 i, headers[i]);
+        contents[i] = texts[i];
+    }
+    snprintf(names[HEADERS], sizeof(names[HEADERS]), "Bare.kt");
+    contents[HEADERS] = "package bare\n"
+                        "internal abstract class One\n"
+                        "internal open class Two\n"
+                        "class Three {\n"
+                        "    fun run() {}\n"
+                        "}\n"
+                        "private enum class Four {\n"
+                        "    A\n"
+                        "}\n"
+                        "fun last() {}\n";
+    snprintf(names[HEADERS + 1], sizeof(names[HEADERS + 1]), "Infix.kt");
+    contents[HEADERS + 1] = "package infix\n"
+                            "infix fun Int.shouldBe(check: () -> Unit) {}\n"
+                            "fun both() { 1 shouldBe { } }\n"
+                            "class After\n";
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[FILES + i], sizeof(names[FILES + i]), "pad/Pad%02d.kt", i);
+        contents[FILES + i] = "package pad\n";
+    }
+    for (int i = 0; i < FILES + PADDING; i++) {
+        files[i] = names[i];
+    }
+    static const struct {
+        const char *name;
+        int start, end;
+    } bare[] = {{"Bare.One", 2, 2},       {"Bare.Two", 3, 3},   {"Bare.Three", 4, 6},
+                {"Bare.Three.run", 5, 5}, {"Bare.Four", 7, 9},  {"Bare.last", 10, 10},
+                {"Infix.shouldBe", 2, 2}, {"Infix.both", 3, 3}, {"Infix.After", 4, 4}};
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (int i = 0; i < HEADERS; i++) {
+            char use[32], speak[32], pet[32], home[32];
+            snprintf(use, sizeof(use), "H%02d.Home.use", i);
+            snprintf(speak, sizeof(speak), "H%02d.Pet.speak", i);
+            snprintf(pet, sizeof(pet), "H%02d.Pet", i);
+            snprintf(home, sizeof(home), "H%02d.Home", i);
+            if (!node_has_lines(s, project, pet, 3, 5) ||
+                !node_has_lines(s, project, speak, 4, 4) ||
+                !node_has_lines(s, project, home, 6, 8) ||
+                count_lsp_calls(s, project, use, speak) != 1) {
+                printf("  %s with %d files\n", headers[i], counts[c]);
+                wrong++;
+            }
+        }
+        for (size_t i = 0; i < sizeof(bare) / sizeof(bare[0]); i++) {
+            if (!node_has_lines(s, project, bare[i].name, bare[i].start, bare[i].end)) {
+                printf("  %s with %d files\n", bare[i].name, counts[c]);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* An index from before the Kotlin fields existed is read again in full. */
 TEST(pipeline_kotlin_old_surface_rebuilds) {
     const char *files[] = {"Prices.kt", "Main.kt"};
@@ -48607,6 +48718,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
     RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
+    RUN_TEST(pipeline_kotlin_class_before_another_declaration_issue2225);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
