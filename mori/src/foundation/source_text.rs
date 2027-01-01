@@ -18,6 +18,26 @@ pub(crate) fn is_pdf(bytes: &[u8]) -> bool {
         .any(|part| part == HEADER)
 }
 
+/// A picture or a program can have the extension of a source file. Some real
+/// source has single zero bytes, so a binary file must also have many other
+/// control characters. UTF-16 has zero bytes too, and is text.
+fn is_binary(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(8000)];
+    if !head.contains(&0)
+        || head.starts_with(b"\xff\xfe")
+        || head.starts_with(b"\xfe\xff")
+        || is_pdf(bytes)
+        || std::str::from_utf8(bytes).is_ok()
+    {
+        return false;
+    }
+    let control = head
+        .iter()
+        .filter(|byte| matches!(byte, 0..=8 | 14..=26 | 28..=31))
+        .count();
+    control * 20 >= head.len()
+}
+
 /// Valid UTF-8 stays as it is. In other text, each byte that is not part of
 /// valid UTF-8 is read as Windows-1252. Lines keep their numbers, but what
 /// follows such a byte moves, so a position counts only in the result.
@@ -50,12 +70,13 @@ mod ffi {
 
     /// The text of a file that C read, in a block of `class`, or of `malloc`
     /// if `class` is negative. It is `block` itself if that is valid UTF-8 or a
-    /// PDF. Otherwise `block` is released. `padding` zero bytes follow the
-    /// text. NULL if memory runs out.
+    /// PDF. A binary file gives `block` with no text. Otherwise `block` is
+    /// released. `padding` zero bytes follow the text. NULL if memory runs out.
     ///
     /// # Safety
     /// A `block` that is not null has `*length` bytes, belongs to `class`, and
-    /// goes over to this function. `length` is valid for a write.
+    /// goes over to this function. `padding` zero bytes follow it. `length` is
+    /// valid for a write.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn cbm_source_text(
         class: c_int,
@@ -70,6 +91,11 @@ mod ffi {
         unsafe {
             let bytes = slice::from_raw_parts(block.cast::<u8>(), *length);
             if is_pdf(bytes) {
+                return block;
+            }
+            if is_binary(bytes) {
+                block.write_bytes(0, *length);
+                ffi_output::write(length, 0);
                 return block;
             }
             let Cow::Owned(text) = source_text(bytes) else {
@@ -146,6 +172,25 @@ mod tests {
         }
         assert!(!is_pdf(b""));
         assert!(!is_pdf(b"%PDF"));
+    }
+
+    #[test]
+    fn a_binary_file_is_no_text() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\x08\x06";
+        assert!(is_binary(png));
+        assert!(is_binary(b"bplist00\xd1\x01\x02Qa\x10\x01\x08\x0b\0\0\x01"));
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        pdf.extend(png);
+        assert!(!is_binary(&pdf));
+        // Valid UTF-8 and UTF-16 are text.
+        assert!(!is_binary(b"a\0\x01\x02"));
+        assert!(!is_binary(b"\xff\xfea\0b\0"));
+        assert!(!is_binary(b"\xfe\xff\0a\0b"));
+        // A C header of Doom 3 has a zero byte after each comment line.
+        let line = b"/* Created:  9-MAR-2004 14 */\0\x82\r\n";
+        assert!(!is_binary(&line.repeat(50)));
+        assert!(!is_binary(b"Gr\xf6\xdfe"));
+        assert!(!is_binary(b""));
     }
 
     #[test]
