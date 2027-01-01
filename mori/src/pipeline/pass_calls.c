@@ -139,6 +139,8 @@ static const cbm_gbuf_node_t *pc_find_by_computed_qn(const cbm_gbuf_t *gbuf, con
     return n;
 }
 
+static void free_import_map(const char **keys, const char **vals, int count);
+
 static int build_import_map(cbm_pipeline_ctx_t *ctx, const char *rel_path, CBMLanguage lang,
                             const CBMFileResult *result, const char ***out_keys,
                             const char ***out_vals, int *out_count) {
@@ -154,11 +156,13 @@ static int build_import_map(cbm_pipeline_ctx_t *ctx, const char *rel_path, CBMLa
         const char **keys = calloc((size_t)result->imports.count, sizeof(const char *));
         const char **vals = calloc((size_t)result->imports.count, sizeof(const char *));
         int count = 0;
+        bool named = false;
         char *file_qn = cbm_pipeline_fqn_compute(ctx->project_name, rel_path, "__file__");
 
         for (int i = 0; i < result->imports.count; i++) {
             const CBMImport *imp = &result->imports.items[i];
-            if (!imp->local_name || !imp->local_name[0] || !imp->module_path ||
+            bool nameless = cbm_import_is_nameless(imp);
+            if (!imp->local_name || (!imp->local_name[0] && !nameless) || !imp->module_path ||
                 !cbm_import_binds_runtime_name(imp)) {
                 continue;
             }
@@ -171,17 +175,17 @@ static int build_import_map(cbm_pipeline_ctx_t *ctx, const char *rel_path, CBMLa
             vals[count] = cbm_pxc_es_import_symbol(ctx->gbuf, lang, imp, target)
                               ->qualified_name; /* borrowed from gbuf */
             count++;
+            named = named || !nameless;
         }
         free(file_qn);
 
-        if (count > 0) {
+        if (named) {
             *out_keys = keys;
             *out_vals = vals;
             *out_count = count;
             return 0;
         }
-        free((void *)keys);
-        free((void *)vals);
+        free_import_map(keys, vals, count);
         /* Fall through to IMPORTS-edge scan when extraction paths did not
          * resolve (should be rare once resolve_import_node is used). */
     }

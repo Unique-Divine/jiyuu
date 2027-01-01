@@ -1764,6 +1764,9 @@ mod closure_execute;
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/definition_order.rs"]
+mod definition_order;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/delta_derived.rs"]
 mod delta_derived;
 #[cfg(feature = "native-engine-abi")]
