@@ -4,6 +4,7 @@
  * Native file preparation, extraction, and graph operations for the Rust pass.
  * The same entry point is used by full and incremental indexing.
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 #include "pipeline/pipeline.h"
 #include <stdint.h>
@@ -64,6 +65,10 @@ static char *k8s_read_file(const char *path, int *out_len) {
         nread = (size_t)size;
     }
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
+    buf = cbm_source_text(CBM_MEM_CLASS_OTHER, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }

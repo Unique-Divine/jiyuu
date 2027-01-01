@@ -11,6 +11,7 @@
  *
  * Depends on: pass_definitions having populated the registry and graph buffer
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 #include "foundation/mem_core.h"
 #include "foundation/str_util.h" // cbm_json_escape
@@ -67,6 +68,10 @@ static char *read_file(const char *path, int *out_len) {
         nread = (size_t)size;
     }
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
+    buf = cbm_source_text(CBM_MEM_CLASS_SEMANTIC, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }
@@ -712,10 +717,10 @@ static CBMFileResult *sem_get_or_extract(cbm_pipeline_ctx_t *ctx, int file_idx,
 /* The type or trait that an impl block names with `path`, or NULL when it is not clear. */
 static const cbm_gbuf_node_t *rust_impl_type(const cbm_pipeline_ctx_t *ctx, const cbm_gbuf_t *nodes,
                                              const char *rel, const CBMImplTrait *impl,
-                                             const char *path) {
+                                             const char *path, bool is_trait) {
     char file[CBM_SZ_1K];
     char name[CBM_SZ_1K];
-    if (!mori_rust_modules_written(ctx->rust_modules, rel, impl->module, path, file, name,
+    if (!mori_rust_modules_written(ctx->rust_modules, rel, impl->module, path, is_trait, file, name,
                                    sizeof(file))) {
         return NULL;
     }
@@ -736,9 +741,10 @@ int cbm_pipeline_rust_impl_edges(const cbm_pipeline_ctx_t *ctx, const cbm_gbuf_t
     int count = 0;
     for (int i = 0; ctx->rust_modules && i < result->impl_traits.count; i++) {
         const CBMImplTrait *impl = &result->impl_traits.items[i];
-        const cbm_gbuf_node_t *trait = rust_impl_type(ctx, nodes, rel, impl, impl->trait_name);
+        const cbm_gbuf_node_t *trait =
+            rust_impl_type(ctx, nodes, rel, impl, impl->trait_name, true);
         const cbm_gbuf_node_t *type =
-            trait ? rust_impl_type(ctx, nodes, rel, impl, impl->struct_name) : NULL;
+            trait ? rust_impl_type(ctx, nodes, rel, impl, impl->struct_name, false) : NULL;
         if (type && type->id != trait->id) {
             cbm_gbuf_insert_edge(edges, type->id, trait->id, "IMPLEMENTS", "{}");
             count++;

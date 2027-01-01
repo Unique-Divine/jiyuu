@@ -13826,7 +13826,7 @@ TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds) {
 }
 
 /* The latin-1 'é' of the fixtures below, as the strict JSON reader returns it. */
-#define NON_UTF8_REPLACED "caf\xef\xbf\xbd"
+#define NON_UTF8_REPLACED "caf\xc3\xa9"
 
 /* True when some string in value, at any depth, contains needle. */
 static bool non_utf8_json_has(yyjson_val *value, const char *needle) {
@@ -13906,7 +13906,7 @@ static void non_utf8_read_outcome(cbm_store_t *store, const char *project,
  * both that file's LSP surface and the caller of its unresolved call; one in a
  * Python __all__ string reaches the namespace surface. The strict writer refused
  * each document, which cost the repository every surface row and switched off
- * unresolved-call capture for the run. Each is now strict JSON with U+FFFD. */
+ * unresolved-call capture for the run. Each is now strict JSON with the letter. */
 TEST(pipeline_non_utf8_source_keeps_surfaces_and_unresolved_capture) {
     char tmp[256] = "/tmp/cbm_non_utf8_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -13941,6 +13941,113 @@ TEST(pipeline_non_utf8_source_keeps_surfaces_and_unresolved_capture) {
     ASSERT_EQ(outcome.surface_state[2], 1);
     ASSERT_TRUE(outcome.unresolved_complete);
     ASSERT_EQ(outcome.unresolved_state, 1);
+    PASS();
+}
+
+/* What an index stores for the text of its nodes and edges, one row for each.
+ * -1 if a part is not valid UTF-8 or not valid JSON. */
+static int latin1_rows(const char *db_path, int *calls) {
+    int rows = 0;
+    *calls = 0;
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    /* The JSON carries the names, so one strict parse checks them as well. */
+    const char *sql =
+        "SELECT '[\"' || name || '\",\"' || qualified_name || '\",' || properties || ']',"
+        " 0 FROM nodes WHERE label IN ('Function','Class','Method','Section')"
+        " UNION ALL SELECT properties, type = 'CALLS' FROM edges";
+    if (sqlite3_open_v2(db_path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        rows = -1;
+    }
+    while (rows >= 0 && sqlite3_step(stmt) == SQLITE_ROW) {
+        const char *json = (const char *)sqlite3_column_text(stmt, 0);
+        yyjson_doc *doc = json ? yyjson_read(json, strlen(json), 0) : NULL;
+        if (!doc) {
+            fprintf(stderr, "  [latin-1] not valid: %s\n", json ? json : "(null)");
+        }
+        rows = doc ? rows + 1 : -1;
+        *calls += sqlite3_column_int(stmt, 1);
+        yyjson_doc_free(doc);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return rows;
+}
+
+static int latin1_named(const char *db_path, const char *project, const char *name) {
+    cbm_store_t *store = cbm_store_open_path(db_path);
+    cbm_node_t *nodes = NULL;
+    int count = -1;
+    if (store) {
+        (void)cbm_store_find_nodes_by_name(store, project, name, &nodes, &count);
+        cbm_store_free_nodes(nodes, count);
+        cbm_store_close(store);
+    }
+    return count;
+}
+
+/* A file in Latin-1 or Windows-1252 keeps its names, and a pass that reads the
+ * file again sees the text at the positions that the parser gave. */
+TEST(pipeline_latin1_source_keeps_names_and_text) {
+    char tmp[256] = "/tmp/cbm_latin1_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "a.js",
+                    "/* \xf6\xf6\xf6\xf6 \x93x\x94 */\nfunction gr\xf6\xdf"
+                    "e(x) { return x }\n"
+                    "function go() { return gr\xf6\xdf"
+                    "e(\"Ma\xdf \x96 5 \x80\") }\n");
+    write_temp_file(tmp, "b.py",
+                    "def ma\xdf(x):\n    \"\"\"Gr\xf6\xdf"
+                    "e.\"\"\"\n    return x\n\n\ndef py():\n    return ma\xdf(\"\xfc\")\n");
+    write_temp_file(tmp, "c.go",
+                    "package shop\n\n// Ma\xdf is a size.\nfunc Ma\xdf() int { return 1 }\n\n"
+                    "func Go() int { return Ma\xdf() }\n");
+    write_temp_file(tmp, "d.md",
+                    "# Gr\xf6\xdf"
+                    "e\n\nText.\n");
+    char db[512];
+    char fresh[512];
+    snprintf(db, sizeof(db), "%s/latin1.db", tmp);
+    snprintf(fresh, sizeof(fresh), "%s/fresh.db", tmp);
+    char project[256];
+    for (int run = 0; run < 2; run++) {
+        if (run == 1) {
+            write_temp_file(
+                tmp, "c.go",
+                "package shop\n\n// Ma\xdf is a size.\nfunc Ma\xdf() int { return 20 }\n\n"
+                "func Go() int { return Ma\xdf() }\n");
+        }
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
+        cbm_pipeline_free(p);
+        int calls = 0;
+        ASSERT_GT(latin1_rows(db, &calls), 0);
+        ASSERT_EQ(calls, 3);
+        ASSERT_EQ(latin1_named(db, project,
+                               "gr\xc3\xb6\xc3\x9f"
+                               "e"),
+                  1);
+        ASSERT_EQ(latin1_named(db, project, "ma\xc3\x9f"), 1);
+        ASSERT_EQ(latin1_named(db, project, "Ma\xc3\x9f"), 1);
+        ASSERT_EQ(latin1_named(db, project,
+                               "Gr\xc3\xb6\xc3\x9f"
+                               "e"),
+                  1);
+    }
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    int nodes = 0;
+    int edges = 0;
+    int refs = 0;
+    closure_fresh_full(tmp, fresh, &nodes, &edges, &refs, project);
+    cbm_store_t *store = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(store);
+    ASSERT_EQ(cbm_store_count_nodes(store, project), nodes);
+    ASSERT_EQ(cbm_store_count_edges(store, project), edges);
+    cbm_store_close(store);
+    th_rmtree(tmp);
     PASS();
 }
 
@@ -20005,6 +20112,8 @@ TEST(pipeline_import_of_a_file_below_a_package) {
 #define USE(path, from, name)                                                            \
     "import { " name " } from '" path "';\nexport function " from "() {\n  return " name \
     "('a');\n}\n"
+#define AS(path, from, what, name) \
+    "import " what " from '" path "';\nexport function " from "() {\n  return " name "('a');\n}\n"
     static const char *const files[][2] = {
         {"packages/kit/package.json", "{\"name\": \"@acme/kit\", \"main\": \"./index.ts\"}"},
         {"packages/kit/index.ts", "export {};\n"},
@@ -20035,8 +20144,42 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"app/tone.ts", USE("@acme/ex/tone", "tone", "fade")},
         {"app/named.ts", USE("@acme/ex/color", "named", "shade")},
         {"app/pattern.ts", USE("@acme/ex/x/low", "pattern", "fade")},
+        /* The local name differs from the function, which has the name of its file. */
+        {"packages/kit/within.ts", WORDS("within") WORDS("beside")},
+        {"packages/kit/blend.ts", "export default function blend(a) {\n  return a;\n}\n"},
+        {"packages/kit/later.ts", "const later = (a) => a;\nexport default later;\n"},
+        {"packages/kit/plain.ts", "export default 1;\n" WORDS("other")},
+        {"other/local.ts", WORDS("near") WORDS("far") WORDS("mix") WORDS("soon") WORDS("none")},
+        {"packages/kit/screen.ts",
+         WORDS("screen") "export default function panel(a) {\n  return a;\n}\n"},
+        {"app/own.ts", AS("@acme/kit/screen", "own", "panel", "panel")},
+        {"app/renamed.ts", AS("@acme/kit/within", "renamed", "{ within as near }", "near")},
+        {"app/second.ts", AS("@acme/kit/within", "second", "{ beside as far }", "far")},
+        {"app/default.ts", AS("@acme/kit/blend", "by_default", "mix", "mix")},
+        {"app/as_default.ts", AS("@acme/kit/blend", "as_default", "{ default as mix }", "mix")},
+        {"packages/kit/Panel.tsx", "export const Panel = (p) => <p>{p.a}</p>;\n"},
+        {"packages/kit/Card.tsx", "export default function Card(p) {\n  return <p>{p.a}</p>;\n}\n"},
+        {"app/element.tsx",
+         "import { Panel as Inner } from '@acme/kit/Panel';\n"
+         "import Box from '../packages/kit/Card';\n"
+         "export function element() {\n  return <Inner a={<Box a={1} />} />;\n}\n"},
+        {"app/part.vue",
+         "<script setup lang=\"ts\">\n" AS("@acme/kit/within", "part", "{ within as near }",
+                                           "near") "</script>\n"},
+        {"app/constant.ts", AS("@acme/kit/later", "constant", "soon", "soon")},
+        {"app/value.ts", AS("@acme/kit/plain", "value", "none", "none")},
+        {"app/rel_renamed.ts",
+         AS("../packages/kit/within", "rel_renamed", "{ within as near }", "near")},
+        {"app/rel_default.ts", AS("../packages/kit/blend", "rel_default", "mix", "mix")},
+        /* A folder with the name of a package that has no such file, and another language. */
+        {"packages/parts/package.json", "{\"name\": \"parts\"}"},
+        {"web/parts/util.ts", WORDS("fit")},
+        {"web/use_parts.ts", USE("parts/util", "use_parts", "fit")},
+        {"contracts/plain/Words.sol", "contract Words {}\n"},
+        {"app/use.sol", "import \"plain/Words.sol\";\ncontract Use {}\n"},
     };
 #undef WORDS
+#undef AS
 #undef USE
     static const struct {
         const char *type;
@@ -20054,6 +20197,21 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"CALLS", ".short.short_path", ".src.deep.hue.tint", 1},
         {"CALLS", ".named.named", ".ex.src.hue.shade", 1},
         {"CALLS", ".pattern.pattern", ".src.parts.low.fade", 1},
+        {"CALLS", ".own.own", ".kit.screen.panel", 1},
+        {"CALLS", ".own.own", ".kit.screen.screen", 0},
+        {"CALLS", ".renamed.renamed", ".kit.within.within", 1},
+        {"CALLS", ".second.second", ".kit.within.beside", 1},
+        {"CALLS", ".default.by_default", ".kit.blend.blend", 1},
+        {"CALLS", ".as_default.as_default", ".kit.blend.blend", 1},
+        {"CALLS", ".element.element", ".kit.Panel.Panel", 1},
+        {"CALLS", ".element.element", ".kit.Card.Card", 1},
+        {"CALLS", ".part.part", ".kit.within.within", 1},
+        {"CALLS", ".constant.constant", ".kit.later.later", 1},
+        {"CALLS", ".value.value", ".kit.plain", 0},
+        {"CALLS", ".rel_renamed.rel_renamed", ".kit.within.within", 1},
+        {"CALLS", ".rel_default.rel_default", ".kit.blend.blend", 1},
+        {"IMPORTS", ".use_parts.ts.__file__", ".web.parts.util", 1},
+        {"IMPORTS", ".use.sol.__file__", ".contracts.plain.Words.Words", 1},
         {"IMPORTS", ".tone.ts.__file__", ".ex.src", 0},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
@@ -48800,6 +48958,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_semantic_version_10_index_is_rebuilt_once);
     RUN_TEST(pipeline_capture_failure_preserves_general_coverage_and_rebuilds);
     RUN_TEST(pipeline_non_utf8_source_keeps_surfaces_and_unresolved_capture);
+    RUN_TEST(pipeline_latin1_source_keeps_names_and_text);
     RUN_TEST(pipeline_existing_artifact_refreshes_after_default_forced_full_reindex);
     RUN_TEST(pipeline_full_cancel_after_predump_preserves_previous_generation);
     RUN_TEST(pipeline_full_cancel_after_destination_prepare_preserves_previous_generation);

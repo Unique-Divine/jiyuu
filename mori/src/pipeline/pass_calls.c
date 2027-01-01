@@ -9,6 +9,7 @@
  *
  * Depends on: pass_definitions having populated the registry and graph buffer
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 
 enum {
@@ -27,6 +28,7 @@ static const double PC_SWIFT_AMBIGUOUS_CONF = 0.55;
 #include <stdint.h>
 #include "pipeline/pipeline_internal.h"
 #include "pipeline/lsp_resolve.h"
+#include "pipeline/pass_lsp_cross.h"
 #include "pipeline/laravel_routing.h"
 #include "graph_buffer/graph_buffer.h"
 #include "foundation/log.h"
@@ -87,6 +89,10 @@ static char *read_file(const char *path, int *out_len) {
         nread = (size_t)size;
     }
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
+    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }
@@ -162,7 +168,8 @@ static int build_import_map(cbm_pipeline_ctx_t *ctx, const char *rel_path,
                 continue;
             }
             keys[count] = strdup(imp->local_name);
-            vals[count] = target->qualified_name; /* borrowed from gbuf */
+            vals[count] = cbm_pxc_default_import_symbol(ctx->gbuf, imp, target)
+                              ->qualified_name; /* borrowed from gbuf */
             count++;
         }
         free(file_qn);

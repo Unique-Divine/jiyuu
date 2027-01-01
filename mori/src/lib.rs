@@ -236,6 +236,9 @@ mod similarity;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/snippet_window/mod.rs"]
 mod snippet_window;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "foundation/source_text.rs"]
+mod source_text;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/spawn_patterns.rs"]
 mod spawn_patterns;

@@ -7,6 +7,7 @@ use super::{
     HashTable, PATH_LIMIT, c_bytes, cbm_pipeline_fqn_module, dirname, duplicate,
     join, limit,
 };
+use crate::import_path::is_script;
 use std::ffi::{CStr, c_char, c_uint};
 use std::ptr::null;
 
@@ -589,7 +590,7 @@ fn generic<'a>(
         return Some(target);
     }
 
-    if lang == Language::Other
+    if is_script(source)
         && let Some(target) = super::package_file::below_package(res, path)
     {
         return target;

@@ -53,8 +53,9 @@ fn exported(map: &HashTable, folder: &[u8], rest: &[u8]) -> Option<Vec<u8>> {
         })
 }
 
-/// `None` if `path` names nothing below a package of this project, and
-/// `Some(None)` if it does, but no such file is in the index.
+/// `None` if `path` names nothing below a package of this project. `Some(None)`
+/// if its package has no such file in the index. Without a scope, `app/util`
+/// can also start with a folder that has the name of a package: then `None`.
 pub(super) fn below_package<'a>(
     res: &Resolution<'a>,
     path: &[u8],
@@ -64,12 +65,11 @@ pub(super) fn below_package<'a>(
     let map = unsafe { pkgmap() }?;
     let folder = lookup(map, &[FOLDER_KEY, name].concat())?;
     let target = exported(map, folder, rest);
-    Some(
-        target
-            .iter()
-            .map(Vec::as_slice)
-            .chain([rest])
-            .flat_map(sources)
-            .find_map(|file| at(res, &join(folder, &file))),
-    )
+    let file = target
+        .iter()
+        .map(Vec::as_slice)
+        .chain([rest])
+        .flat_map(sources)
+        .find_map(|file| at(res, &join(folder, &file)));
+    (file.is_some() || name.starts_with(b"@")).then_some(file)
 }

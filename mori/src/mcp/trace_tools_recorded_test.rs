@@ -5,6 +5,9 @@
 //! The word `NEXT` in the arguments stands for the last cursor a response
 //! gave. To add calls, append lines without a `result` and run this test with
 //! `MORI_RECORD_RESPONSES=1`, which rewrites every response in the file.
+//!
+//! Rust wrote the replies with text of a file that is not UTF-8, because it
+//! reads such a file as Windows-1252 and C did not.
 
 use crate::store_api;
 use std::collections::BTreeMap;

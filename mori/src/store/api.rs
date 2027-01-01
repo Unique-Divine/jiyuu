@@ -43,6 +43,7 @@ pub(crate) use crate::store_edges_ffi::{
     cbm_store_count_edges as count_edges,
     cbm_store_count_edges_by_type as count_edges_by_type,
     cbm_store_fetch_call_edges as fetch_call_edges,
+    cbm_store_find_edges_by_source_type as find_edges_by_source_type,
     cbm_store_find_edges_by_target_type as find_edges_by_target_type,
     cbm_store_free_call_edges as free_call_edges,
     cbm_store_free_edges as free_edges, cbm_store_node_degree as node_degree,
