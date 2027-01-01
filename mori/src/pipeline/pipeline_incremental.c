@@ -3884,7 +3884,8 @@ typedef struct {
     int n_row_dependents;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     const cbm_closure_members_test_input_t *member_test;
-    int linked_count; /* the first dependents: those with a stored link */
+    /* Where the dependents of each step end: a stored link, a Go value, a name. */
+    int linked_end, value_end, named_end;
 #endif
 } closure_plan_run_t;
 
@@ -4835,7 +4836,7 @@ static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t
     closure_surface_plan_t state = {.run = run};
     const char *decline = mori_closure_probe_surfaces_and_dependents(&state, &ops);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    run->linked_count = run->dependent_count;
+    run->linked_end = run->dependent_count;
 #endif
     return decline;
 }
@@ -5100,6 +5101,9 @@ static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     if (run->go_methods.failed) {
         return "alloc";
     }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    run->value_end = run->dependent_count;
+#endif
     for (int i = 0; i < delta; i++) {
         const char *rel = run->changed_paths[i];
         bool deleted = i >= run->n_changed;
@@ -5332,6 +5336,9 @@ static bool edge_writer_put(void *data, const char *path) {
 /* Reading a file again drops the edges that start in it. Some of them are
  * written by another file, so that file must be read again too. */
 static const char *closure_plan_find_edge_writers(closure_plan_run_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    run->named_end = run->dependent_count;
+#endif
     int first = run->dependent_count;
     size_t cap = (size_t)first + (size_t)run->file_count + SKIP_ONE;
     char **dependents = realloc(run->dependents, cap * sizeof(*dependents));
@@ -5673,8 +5680,27 @@ static void closure_plan_note(const closure_plan_run_t *run, const char *decline
     for (size_t i = 0; i < run->go_methods.count; i++) {
         closure_plan_note_line("= method ", run->go_methods.items[i].text, 0);
     }
-    for (int i = 0; i < run->linked_count; i++) {
-        closure_plan_note_line("= linked ", run->dependents[i], 0);
+    for (int i = 0; !decline && i < run->dependent_count; i++) {
+        closure_plan_note_line(i < run->linked_end  ? "= linked "
+                               : i < run->value_end ? "= value "
+                               : i < run->named_end ? "= named "
+                                                    : "= writer ",
+                               run->dependents[i], 0);
+        for (int f = 0; i >= run->value_end && i < run->named_end && f < run->file_count; f++) {
+            const cbm_file_info_t *file = &run->files[f];
+            if (strcmp(file->rel_path, run->dependents[i]) != 0) {
+                continue;
+            }
+            for (size_t n = 0; n < run->names.count; n++) {
+                closure_scan_file_t scan = {.path = file->path,
+                                            .rel_path = file->rel_path,
+                                            .markdown = file->language == CBM_LANG_MARKDOWN};
+                if (mori_closure_find_names(&run->names.items[n], 1, &scan, 1, 1) && scan.hit) {
+                    closure_plan_note_line("=   by ", run->names.items[n].text,
+                                           run->names.items[n].kind);
+                }
+            }
+        }
     }
 }
 #else
