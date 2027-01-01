@@ -47927,8 +47927,9 @@ TEST(pipeline_changed_definitions_match_c) {
         {"zsh/.zshrc", "zone() {\n  echo 1\n}\nztwo() {\n  echo 2\n}\n"},
         {"sh/cpp_base_test.sh", "PAIRED=3\n", "cpp/cpp_base.cpp"},
         {"sh/cpp_base_test.sh", NULL, "cpp/cpp_base.cpp"},
-        /* A name with another type, and one that only an import makes. */
-        {"kt/kview.kt", "package shop\n\nfun kview() = typedkt\n"},
+        /* A name with another type, and one that only an import makes. The files that write
+         * them have no stored link. */
+        {"kt/kview.kt", "package shop\n\nfun kview() = 2 // typedkt\n"},
         {"kt/typed.kt", "package shop\n\nval typedkt: Int = 1\n"},
         {"kt/typed.kt", "package shop\n\nval typedkt: Long = 1\n"},
         {"py/pview.py", "def pview():\n    return boundpy.dumps(1)\n"},
