@@ -1171,6 +1171,147 @@ TEST(ktlsp_lambda_it_object) {
     PASS();
 }
 
+/* The calls in a lambda count when another call follows the lambda. Each of them counts
+ * once, and so does each call of the chain. */
+TEST(ktlsp_lambda_before_a_call) {
+    static const struct {
+        const char *body;
+        int speaks;
+        int links;
+    } cases[] = {
+        {"k.let { it.speak() }.hashCode()", 1, 0},
+        {"k.let { x -> x.speak() }.hashCode()", 1, 0},
+        {"k.takeUnless { it.speak() }?.hashCode()", 1, 0},
+        {"(k.also { it.speak() }).hashCode()", 1, 0},
+        {"k.also { it.speak() }!!.hashCode()", 1, 0},
+        {"k.also { k.also { it.speak() }.hashCode() }.hashCode()", 1, 0},
+        {"k.each { it.speak() }.each { it.speak() }.each { }", 2, 3},
+        {"k.each { it.speak() }.each { it.speak() }.hashCode()", 2, 2},
+        {"k.each { it.speak() }.pets.size.hashCode()", 1, 1},
+        {"k.add(k.speak()).add(k.speak()).hashCode()", 2, 2},
+        {"k.add(k.let { it.speak() }.hashCode()).hashCode()", 1, 1},
+        {"k.speak().hashCode()", 1, 0},
+        {"k.each { it.speak() }?.each { it.speak() }?.hashCode()", 2, 2},
+        {"k.each { it.speak() }!!.each { it.speak() }!!.hashCode()", 2, 2},
+        {"k\n        // first\n        .each { it.speak() } // second\n"
+         "        /* third */\n        .each { it.speak() }\n        .hashCode()",
+         2, 2},
+        /* Links with the same text, each with its own type: Kennel, Pet, Kennel. */
+        {"k.next { it.speak() }.next { it.speak() }.next { it.speak() }", 2, 0},
+        {"k.next { it.speak() }; k.owner.next { it.speak() }.next { it.speak() }", 2, 0},
+        /* The type behind an unknown function is unknown, and no older type stands in. */
+        {"k.each { }.missing().each { it.speak() }.hashCode()", 0, 1},
+        /* A chain in the lambda of another one leaves the types of that one alone. */
+        {"k.each { it.owner.next { }.each { }.hashCode() }.each { it.speak() }", 1, 3},
+        {"val h = k.let { it.speak() }.hashCode()", 1, 0},
+        {"if (k.let { it.speak() }.hashCode() > 1) { }", 1, 0},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "class Pet {\n    fun speak(): Int = 1\n"
+                 "    fun next(b: (Pet) -> Unit): Kennel = Kennel(listOf(), this)\n}\n"
+                 "class Kennel(val pets: List<Int>, val owner: Pet) {\n    fun speak(): Int = 9\n"
+                 "    fun next(b: (Kennel) -> Unit): Pet = owner\n"
+                 "    fun add(n: Int): Kennel = this\n"
+                 "    fun each(b: (Kennel) -> Unit): Kennel = this\n}\n"
+                 "fun chained(k: Kennel) {\n    %s\n}\n",
+                 cases[i].body);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int speaks = count_resolved(r, "chained", "Kennel.speak");
+        int links = count_resolved(r, "chained", "Kennel.each") +
+                    count_resolved(r, "chained", "Kennel.add");
+        if (speaks != cases[i].speaks || links != cases[i].links) {
+            printf("  %s: %d of %d calls, %d of %d links\n", cases[i].body, speaks, cases[i].speaks,
+                   links, cases[i].links);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A chain is read to its end whatever its length is, and nothing in it counts twice. */
+TEST(ktlsp_lambdas_in_a_long_chain) {
+    static const int lengths[] = {15, 16, 17, 32, 33, 100, 3000};
+    static const char head[] = "class Kennel {\n    fun speak(): Int = 9\n"
+                               "    fun each(b: (Kennel) -> Unit): Kennel = this\n}\n"
+                               "fun chained(k: Kennel) {\n    k";
+    static const char link[] = "\n        .each { it.speak() }";
+    int wrong = 0;
+    for (size_t c = 0; c < sizeof(lengths) / sizeof(lengths[0]); c++) {
+        int length = lengths[c];
+        char *source = malloc(sizeof(head) + (size_t)length * sizeof(link) + sizeof("\n}\n"));
+        ASSERT_NOT_NULL(source);
+        char *end = stpcpy(source, head);
+        for (int i = 0; i < length; i++) {
+            end = stpcpy(end, link);
+        }
+        strcpy(end, "\n}\n");
+        CBMFileResult *r = extract_kotlin(source);
+        free(source);
+        ASSERT_NOT_NULL(r);
+        int speaks = count_resolved(r, "chained", "Kennel.speak");
+        int links = count_resolved(r, "chained", "Kennel.each");
+        cbm_free_result(r);
+        if (speaks != length || links != length) {
+            printf("  %d of %d calls, %d of %d links\n", speaks, length, links, length);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* Inside a chain, `it` has a type only from a function that is known to pass one. */
+TEST(ktlsp_it_of_an_unknown_function_in_a_chain) {
+    CBMFileResult *r =
+        extract_kotlin("class Pet { fun speak(): Int = 1 }\n"
+                       "class Kennel { fun speak(): Int = 9 }\n"
+                       "fun unknown(k: Kennel) = k.later { it.speak() }.done()\n"
+                       "fun inner(k: Kennel) = k.let { a -> a.later { it.speak() } }.done()\n"
+                       "fun passed(k: Kennel) = k.let { it.speak() }.done()\n"
+                       "fun around(p: Pet, k: Kennel) = p.let { k.run { it.speak() }.done() }\n"
+                       "fun element(pets: List<Pet>) = pets.map { it.toString() }.done()\n"
+                       "fun outer(p: Pet) = p.let { lib.items.map { it.speak() } }.done()\n"
+                       "fun bare(p: Pet) = p.let { odd { it.speak() }.done() }\n"
+                       "fun parameter(p: Pet) = p.let { odd { k -> it.speak() }.done() }\n"
+                       "fun inside(p: Pet) = p.let { with(lib.make()) { it.speak() }.done() }\n"
+                       "fun text(p: Pet) = p.let { buildString { append(it.speak()) }.done() }\n"
+                       "fun declared(b: () -> Int): Int = b()\n"
+                       "fun none(p: Pet) = p.let { declared { it.speak() }.done() }\n"
+                       "fun builder(b: Kennel.() -> Int): Int = 0\n"
+                       "fun receiver(p: Pet) = p.let { builder { it.speak() }.done() }\n"
+                       "fun passing(b: (Kennel) -> Int): Int = 0\n"
+                       "fun own(p: Pet) = p.let { passing { it.speak() }.done() }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(count_resolved(r, "unknown", "speak"), 0);
+    ASSERT_EQ(count_resolved(r, "inner", "speak"), 0);
+    ASSERT_EQ(count_resolved(r, "passed", "Kennel.speak"), 1);
+    ASSERT_EQ(count_resolved(r, "around", "Kennel.speak"), 0);
+    ASSERT_EQ(count_resolved(r, "around", "Pet.speak"), 1);
+    /* Not the list, whose `toString` would be that of `Any`. */
+    ASSERT_EQ(count_resolved(r, "element", "toString"), 0);
+    /* What an unknown function passes is not the `it` around it. */
+    ASSERT_EQ(count_resolved(r, "outer", "speak"), 0);
+    ASSERT_EQ(count_resolved(r, "bare", "speak"), 0);
+    ASSERT_EQ(count_resolved(r, "own", "Pet.speak"), 0);
+    static const char *const keeps[] = {"parameter", "inside", "text", "none", "receiver"};
+    int lost = 0;
+    for (size_t i = 0; i < sizeof(keeps) / sizeof(keeps[0]); i++) {
+        if (count_resolved(r, keeps[i], "Pet.speak") != 1) {
+            printf("  %s does not reach Pet.speak\n", keeps[i]);
+            lost++;
+        }
+    }
+    ASSERT_EQ(lost, 0);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* ── 12. Scope functions ───────────────────────────────────── */
 
 TEST(ktlsp_scope_let) {
@@ -6764,6 +6905,9 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_not_null_assertion);
     RUN_TEST(ktlsp_lambda_it_string);
     RUN_TEST(ktlsp_lambda_it_object);
+    RUN_TEST(ktlsp_lambda_before_a_call);
+    RUN_TEST(ktlsp_lambdas_in_a_long_chain);
+    RUN_TEST(ktlsp_it_of_an_unknown_function_in_a_chain);
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
     RUN_TEST(ktlsp_lambda_receiver_from_declaration);

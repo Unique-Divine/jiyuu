@@ -39181,6 +39181,168 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     PASS();
 }
 
+/* A call is read in more places when another call follows. There it keeps the target that the
+ * lookup by name has right. A class of the file comes before a function of another package,
+ * but an import can mean that function. `request` without a type is left to the lookup by name,
+ * which takes the class of this name in a parallel run. With a type, and where no call follows, the
+ * target stays `Any`. */
+TEST(pipeline_kotlin_chain_keeps_right_targets) {
+    enum { FILES = 10, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "screen/Screen.kt",   "track/Track.kt",   "net/Request.kt", "net/RequestTest.kt",
+        "net/late/Errors.kt", "net/plug/Plug.kt", "use/Use.kt",     "desk/Desk.kt",
+        "hall/Hall.kt",       "shop/Shop.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package screen\nfun inChain() { listOf(Entry(\"a\", 1)).size.hashCode() }\n"
+        "fun inLambda(l: List<String>) { l.map { Entry(it, 1) }.size.hashCode() }\n"
+        "fun alone() { val x = Entry(\"a\", 1) }\n"
+        "private data class Entry(val route: String, val n: Int)\n",
+        "package track\nprivate fun Entry(route: String, n: Int) {}\n"
+        "fun show() { Entry(\"a\", 1) }\n",
+        "package net\nclass Request { override fun toString(): String = \"r\" }\n"
+        "class Reply { override fun toString(): String = \"o\" }\nclass Plain\n"
+        "class Address { override fun toString(): String = \"a\" }\n",
+        "package net\nfun untyped() {\n    val request = lib.make()\n"
+        "    assertThat(request.toString()).isEqualTo(\"a\")\n}\n"
+        "fun untypedLambda(l: List<String>) {\n    val request = lib.make()\n"
+        "    l.map { request.toString() }.size.hashCode()\n}\n"
+        "fun untypedAlone() {\n    val address = remoteSocketAddress\n"
+        "    val text = address.toString()\n}\n"
+        "fun typed(request: String) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
+        "fun plain(request: Plain) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
+        "fun own(reply: Reply) { assertThat(reply.toString()).isEqualTo(\"a\") }\n",
+        "package net.late\nclass Late(message: String, cause: Throwable?)\n",
+        "package net.plug\nimport net.Request\nimport net.late.*\n"
+        "fun Late(request: Request, cause: Throwable?): Late = Late(\"late\", cause)\n",
+        "package use\nimport net.Request\nimport net.late.*\nimport net.plug.*\n"
+        "fun imported(r: Request) { throw Late(r, null) }\n",
+        "package desk\nclass Ticket(val n: Int)\n",
+        "package hall\nprivate fun Ticket(n: Int) {}\n",
+        "package shop\nimport desk.Ticket\nfun sell() { Ticket(1) }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        static const char *const makers[] = {".inChain", ".inLambda", ".alone"};
+        for (int i = 0; i < 3; i++) {
+            ASSERT_EQ(1, count_calls_with(s, project, makers[i], "screen.Screen.Entry", ""));
+            ASSERT_EQ(0, count_calls_with(s, project, makers[i], "track.Track.Entry", ""));
+        }
+        ASSERT_EQ(1, count_calls_with(s, project, ".show", "track.Track.Entry", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, ".imported", "plug.Plug.Late", ""));
+        /* Open, jiyuu#2281: no other file can call the private function. The graph does not say
+         * that it is private. */
+        ASSERT_EQ(1, count_calls_with(s, project, ".sell", "hall.Hall.Ticket", ""));
+        int hinted = counts[c] > FILES ? 1 : 0;
+        const char *hint = "\"strategy\":\"field_type_hint\"";
+        ASSERT_EQ(hinted, count_calls_with(s, project, ".untyped", "Request.toString", hint));
+        ASSERT_EQ(hinted, count_calls_with(s, project, ".untypedLambda", "Request.toString", hint));
+        ASSERT_EQ(0, count_calls_with(s, project, ".untyped", "kotlin.Any.toString", ""));
+        const char *any = "\"strategy\":\"lsp_kt_any\"";
+        ASSERT_EQ(1, count_calls_with(s, project, ".untypedAlone", "Any.toString", any));
+        ASSERT_EQ(0, count_calls_with(s, project, ".untypedAlone", "Address.toString", ""));
+        ASSERT_EQ(1, count_calls_with(s, project, ".plain", "Any.toString", any));
+        ASSERT_EQ(0, count_calls_with(s, project, ".typed", "Request.toString", ""));
+        ASSERT_EQ(0, count_calls_with(s, project, ".plain", "Request.toString", ""));
+        ASSERT_EQ(1, count_lsp_calls(s, project, ".own", "Reply.toString"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* Mori does not know that `it` is an element of the list. In a chain it reports no `toString`
+ * of the list, so the lookup by name can find the one of the element. */
+TEST(pipeline_kotlin_element_of_a_list_in_a_chain) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"P.kt", "U.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package qa.a\nenum class Proto(val n: String) {\n    A(\"a\");\n"
+        "    override fun toString(): String = n\n}\n",
+        "package qa.a\nfun use(ps: List<Proto>): Any {\n"
+        "    return ps.map { it.toString() }.toTypedArray()\n}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        ASSERT_EQ(1, count_calls_with(s, project, ".use", ".P.toString", ""));
+        ASSERT_EQ(0, count_calls_with(s, project, ".use", "kotlin.Any.toString", ""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
+/* Mori does not know the constructors of `kotlin.String`. A function of this name is the target
+ * only if the arguments surely fit. */
+TEST(pipeline_kotlin_function_named_like_built_in_class) {
+    static const struct {
+        const char *use;
+        const char *callee;
+        int count;
+    } cases[] = {{"fun use(chars: CharArray) { String(chars) }\n", "lib.Text.String", 0},
+                 {"fun use() { String(CharArray(3)) }\n", "lib.Text.String", 0},
+                 {"fun use() { String(1, 2) }\n", "lib.Text.String", 1},
+                 {"fun use() { Exception(\"x\") }\n", "lib.Text.Exception", 0},
+                 {"fun use() { Exception(1) }\n", "lib.Text.Exception", 1},
+                 {"class String(val n: Int)\nfun use() { String(1) }\n", "lib.Text.String", 0},
+                 {"class String(val n: Int)\nfun use() { String(1) }\n", "own.Use.String", 1}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char use[256];
+        snprintf(use, sizeof(use), "package own\nimport lib.*\n%s", cases[i].use);
+        const char *files[] = {"lib/Text.kt", "own/Use.kt"};
+        const char *contents[] = {
+            "package lib\nfun String(vararg codes: Int) {}\nfun Exception(code: Int) {}\n", use};
+        ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        int found = count_calls_with(s, cbm_pipeline_project_name(p), ".use", cases[i].callee, "");
+        if (found != cases[i].count) {
+            printf("  %s: %d edges to %s\n", cases[i].use, found, cases[i].callee);
+            wrong++;
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* With several star imports, each package still gives its types. A type that is
  * imported by name comes before one from a star import. The padding files make
  * the second run a parallel one. */
@@ -40051,7 +40213,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":10', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":11', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -40400,12 +40562,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 10}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 11}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 10; version++) {
+        for (int version = 3; version <= 11; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -51334,6 +51496,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_known_block_objects);
     RUN_TEST(pipeline_kotlin_type_tests_across_files);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_chain_keeps_right_targets);
+    RUN_TEST(pipeline_kotlin_element_of_a_list_in_a_chain);
+    RUN_TEST(pipeline_kotlin_function_named_like_built_in_class);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
     RUN_TEST(pipeline_kotlin_companion_calls);
