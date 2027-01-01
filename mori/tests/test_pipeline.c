@@ -21852,6 +21852,12 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/other_name.js", "export async function other_name(make) {\n"
                               "  const { enter } = await import('./room');\n  enter('a');\n"
                               "  const room = make();\n  room.listen('a');\n}\n"},
+        /* The import stands in a helper, and its file passes the function on. */
+        {"app/lone.js", "export function lone(a) {\n  return a;\n}\n"},
+        {"app/barrel.js", "export { lone } from './lone';\n"},
+        {"app/helper.js", "const load = () => import('./barrel');\n"
+                          "export async function helper() {\n"
+                          "  const { lone } = await load();\n  lone('a');\n}\n"},
         {"app/promise.js", "export function promise() {\n"
                            "  const { body: text } = import('./draft');\n  text('a');\n}\n"},
         {"app/run_time.js", "export async function run_time(name) {\n"
@@ -21997,6 +22003,10 @@ TEST(pipeline_names_taken_out_of_require) {
         ASSERT_EQ(
             count_calls_with(s, project, ".other_name.other_name", ".deep.listen", "import_map"),
             0);
+        /* An import that binds no name lowers no guess. */
+        ASSERT_EQ(
+            count_calls_with(s, project, ".helper.helper", ".app.lone.lone", "\"confidence\":0.75"),
+            1);
         /* Without `await`, the file is still imported. */
         ASSERT_EQ(
             count_edges_with(s, project, "IMPORTS", ".promise.js.__file__", ".app.draft", NULL), 1);

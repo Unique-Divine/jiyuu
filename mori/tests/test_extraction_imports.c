@@ -418,7 +418,7 @@ TEST(es_import_reexport_and_dynamic_rows) {
     static const CBMImport expected[] = {
         {.module_path = "./one", .local_name = "one", .local_name_synthesized = true},
         {.module_path = "./two", .local_name = "two", .local_name_synthesized = true},
-        {.module_path = "./dynamic", .local_name = "dynamic", .local_name_synthesized = true},
+        {.module_path = "./dynamic", .local_name = "", .local_name_synthesized = true},
         {.module_path = "./three", .local_name = "loader"},
     };
     ASSERT_TRUE(es_import_rows("export { view as screen } from './one';\n"
@@ -467,9 +467,9 @@ TEST(es_import_awaited_rows) {
         {.module_path = "./second", .local_name = "within", .member = "within"},
         {.module_path = "./third", .local_name = "taken", .member = "name"},
         /* A promise, not the module. */
-        {.module_path = "./fourth", .local_name = "fourth", .local_name_synthesized = true},
-        {.module_path = "./fifth", .local_name = "fifth", .local_name_synthesized = true},
-        {.module_path = "./sixth", .local_name = "sixth", .local_name_synthesized = true},
+        {.module_path = "./fourth", .local_name = "", .local_name_synthesized = true},
+        {.module_path = "./fifth", .local_name = "", .local_name_synthesized = true},
+        {.module_path = "./sixth", .local_name = "", .local_name_synthesized = true},
     };
     static const char source[] = "async function load(name) {\n"
                                  "  const whole = await import('./first');\n"
