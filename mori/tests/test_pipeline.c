@@ -7693,6 +7693,67 @@ TEST(pipeline_go_import_has_the_name_of_its_package) {
     PASS();
 }
 
+/* An index from before the package names were stored has none for an unchanged folder. A
+ * deleted file makes the update read its importers again. They keep the links they had. */
+TEST(pipeline_go_import_keeps_its_name_on_an_older_index) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_older_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "go.mod", "module example.com/m\n\ngo 1.22\n");
+    write_temp_file(tmp, "api/v1/open.go",
+                    "package v1\n\ntype Ctx struct{}\n\nfunc (c Ctx) Put() int { return 1 "
+                    "}\n\nfunc Get() Ctx { return Ctx{} }\n");
+    write_temp_file(tmp, "other/open.go",
+                    "package other\n\ntype Box struct{}\n\nfunc (b Box) Put() int { return 2 }\n");
+    write_temp_file(tmp, "gone/gone.go", "package gone\n\nfunc Gone() int { return 3 }\n");
+    write_temp_file(tmp, "use/run.go",
+                    "package use\n\nimport (\n\t\"example.com/m/api/v1\"\n"
+                    "\t\"example.com/m/gone\"\n)\n\n"
+                    "func Run() int { return v1.Get().Put() + gone.Gone() }\n");
+    for (int i = 0; i < 55; i++) {
+        char path[64];
+        char body[96];
+        snprintf(path, sizeof(path), "pad/older_pad_%02d.js", i);
+        snprintf(body, sizeof(body), "function olderPad%02d() { return %d; }\n", i, i);
+        write_temp_file(tmp, path, body);
+    }
+    char db[512];
+    snprintf(db, sizeof(db), "%s/older.db", tmp);
+    int links[2] = {-1, -1};
+    cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
+    for (int run = 0; run < 2; run++) {
+        if (run == 1) {
+            sqlite3 *raw = NULL;
+            ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+            int rc = sqlite3_exec(
+                raw, "UPDATE lsp_surface SET defs_json = json_remove(defs_json, '$.pkg')", NULL,
+                NULL, NULL);
+            int changed = sqlite3_changes(raw);
+            sqlite3_close(raw);
+            ASSERT_EQ(rc, SQLITE_OK);
+            ASSERT_GT(changed, 0);
+            char gone[512];
+            snprintf(gone, sizeof(gone), "%s/gone/gone.go", tmp);
+            ASSERT_EQ(remove(gone), 0);
+        }
+        cbm_pipeline_incremental_test_reset_faults();
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        int rc = cbm_pipeline_run(p);
+        route = cbm_pipeline_incremental_test_last_route();
+        char project[256];
+        snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
+        cbm_pipeline_free(p);
+        ASSERT_EQ(rc, 0);
+        links[run] = rank_probe_count(db, project, "Run", "Put", "api/v1/open.go");
+    }
+    th_rmtree(tmp);
+    ASSERT_EQ(links[0], 1);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(links[1], 1);
+    PASS();
+}
+
 /* A local variable hides the package of its name, also when only another file tells its
  * type. A call before the declaration still means the package. */
 TEST(pipeline_go_local_hides_the_package_of_its_name) {
@@ -50301,6 +50362,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_registry_ranks_by_extractor_verdict_full_and_incremental);
     RUN_TEST(pipeline_registry_ranks_test_doubles_last_full_and_incremental);
     RUN_TEST(pipeline_go_import_has_the_name_of_its_package);
+    RUN_TEST(pipeline_go_import_keeps_its_name_on_an_older_index);
     RUN_TEST(pipeline_go_local_hides_the_package_of_its_name);
     RUN_TEST(pipeline_registry_ranks_test_file_variable_last_full_and_incremental);
     RUN_TEST(pipeline_registry_ranks_test_file_class_last_full_and_incremental);

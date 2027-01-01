@@ -8,6 +8,8 @@ use std::ffi::{CString, c_char, c_int};
 use std::ptr::null_mut;
 
 /// The package name of each folder with Go files, by the folder's module QN.
+/// The name is empty if no file has one: an index from before these names were
+/// stored, or a folder that no build takes.
 pub(crate) struct GoPackages(HashMap<Vec<u8>, CString>);
 
 /// A test file can declare `shop_test` beside `shop`, which no file imports.
@@ -41,22 +43,23 @@ pub(crate) unsafe extern "C" fn mori_go_packages_build(
     for index in 0..usize::try_from(count).unwrap_or(0) {
         // SAFETY: C lends `count` paths and names.
         let (rel, name) = unsafe { (*rels.add(index), *names.add(index)) };
-        let (Some(path), Some(text)) =
-            (unsafe { c_bytes(rel) }, unsafe { c_bytes(name) })
-        else {
+        let Some(path) = (unsafe { c_bytes(rel) }) else {
             continue;
         };
-        if text.is_empty() || !declares_import(path) {
+        if !declares_import(path) {
             continue;
         }
+        let text = unsafe { c_bytes(name) }.unwrap_or_default();
         let Some(folder) = Text::new(unsafe {
             cbm_pipeline_fqn_module_dir(project, rel, true)
         }) else {
             continue;
         };
-        packages
-            .entry(folder.bytes().to_vec())
-            .or_insert_with(|| CString::new(text).unwrap_or_default());
+        let known: &mut CString =
+            packages.entry(folder.bytes().to_vec()).or_default();
+        if known.is_empty() {
+            *known = CString::new(text).unwrap_or_default();
+        }
     }
     Box::into_raw(Box::new(GoPackages(packages)))
 }
@@ -72,7 +75,8 @@ pub(crate) unsafe extern "C" fn mori_go_packages_free(
 }
 
 /// The name of an import that the file gives no name, if it differs from the
-/// stored one. The caller frees it with `mori_go_import_name_free`.
+/// stored one. A folder of the project without a known name keeps the last part
+/// of the path, so an index from before loses no link in an update. The caller frees it with `mori_go_import_name_free`.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn mori_go_import_name(
     packages: *const GoPackages,
