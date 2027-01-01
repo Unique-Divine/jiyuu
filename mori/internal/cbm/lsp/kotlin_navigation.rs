@@ -93,12 +93,27 @@ unsafe fn names_class(
         },
         _ => return false,
     };
+    // `holder.Plain` is a property of the value `holder`.
+    let mut first = receiver;
+    while first.kind() == c"navigation_expression" {
+        match first.named_child(0) {
+            Some(child) => first = child,
+            None => return false,
+        }
+    }
+    if !matches!(
+        first.kind().to_bytes(),
+        b"simple_identifier" | b"identifier"
+    ) {
+        return false;
+    }
     // SAFETY: The resolver lends the live nodes, scope and names.
     unsafe {
         let text = cbm_kotlin_type_node_text(ctx, name.as_raw());
+        let start = cbm_kotlin_type_node_text(ctx, first.as_raw());
         if text.is_null()
-            || name.same_as(receiver)
-                && cbm_scope_contains(view.scope.cast(), text)
+            || start.is_null()
+            || cbm_scope_contains(view.scope.cast(), start)
         {
             return false;
         }

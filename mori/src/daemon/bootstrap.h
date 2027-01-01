@@ -182,7 +182,8 @@ typedef struct {
     cbm_daemon_bootstrap_probe_status_t (*probe)(void *context,
                                                  const cbm_daemon_ipc_endpoint_t *endpoint,
                                                  const cbm_daemon_build_identity_t *identity,
-                                                 uint32_t timeout_ms,
+                                                 uint32_t connect_timeout_ms,
+                                                 uint32_t answer_timeout_ms,
                                                  cbm_daemon_runtime_client_t **client_out,
                                                  cbm_daemon_runtime_connect_result_t *result_out);
     int (*startup_lock_try_acquire)(void *context, const cbm_daemon_ipc_endpoint_t *endpoint,

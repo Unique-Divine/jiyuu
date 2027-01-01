@@ -55,6 +55,44 @@ fn mute_holder() {
     assert_eq!(status.muted_endpoint_holder_pid, pid);
 }
 
+/// A client that waits long for the answer still sees at once that the daemon
+/// closed the connection, as the system does when a daemon dies.
+#[test]
+fn lost_holder() {
+    let dir = TempDir::new();
+    let ep = Fixture::new(&dir);
+    let build = current_build();
+    let mut id = identity(c"2.4.0", A);
+    id.build_fingerprint = build.as_ptr();
+    // SAFETY: ep owns the endpoint while the accept thread opens the listener.
+    let listener = unsafe { crate::ipc::test_listener(ep.0) } as usize;
+    let holder = std::thread::spawn(move || {
+        // SAFETY: the holder is the only user of the listener.
+        let accepted =
+            unsafe { Connection::accept(listener as *mut Listener, TIMEOUT) };
+        accepted.unwrap().unwrap().close();
+    });
+    let start = std::time::Instant::now();
+    // SAFETY: the endpoint and identity live for the call, and zero is a valid
+    // result.
+    let client = unsafe {
+        let mut result = std::mem::zeroed();
+        cbm_daemon_runtime_client_connect_patient(
+            ep.0.cast(),
+            &id,
+            TIMEOUT,
+            600_000,
+            &mut result,
+        )
+    };
+    let waited = start.elapsed();
+    holder.join().unwrap();
+    // SAFETY: the holder thread is done with the listener.
+    unsafe { cbm_daemon_ipc_listener_close(listener as *mut Listener) };
+    assert!(client.is_null());
+    assert!(waited < std::time::Duration::from_secs(60), "{waited:?}");
+}
+
 use super::application_test::within;
 use std::ffi::c_void;
 use std::fs;
