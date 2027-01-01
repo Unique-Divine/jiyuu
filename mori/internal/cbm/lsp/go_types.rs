@@ -182,16 +182,11 @@ impl GoTypeFacts {
                 b"interface_type" => Fact::Interface,
                 b"struct_type" if mode == TypeMode::File => Fact::Struct,
                 b"parameter_list" if mode == TypeMode::File => {
-                    let children = node.children().filter_map(|child| {
-                        if child.kind() == b"parameter_declaration" {
-                            child.field(c"type")
-                        } else {
-                            Some(child)
-                        }
-                    });
                     let mut results = [None; MAX_RESULTS];
                     let mut count = 0;
-                    for (result, child) in results.iter_mut().zip(children) {
+                    for (result, child) in
+                        results.iter_mut().zip(result_types(node))
+                    {
                         *result = Some(child);
                         count += 1;
                     }
@@ -298,6 +293,26 @@ impl GoTypeFacts {
     }
 }
 
+/// The type of each result in a list. `(c, d *Cart)` has two, and a comment is none.
+pub(crate) fn result_types<N: TypeTree>(list: N) -> impl Iterator<Item = N> {
+    list.children()
+        .filter(|child| child.kind() != b"comment")
+        .filter_map(|child| {
+            if child.kind() != b"parameter_declaration" {
+                return Some(std::iter::repeat_n(child, 1));
+            }
+            let parts = || child.children().map(N::kind);
+            // In `(c, d *, s *Shelf)`, `*Shelf` is not the type of all three.
+            let names = if parts().any(|kind| kind == b"ERROR") {
+                1
+            } else {
+                parts().filter(|kind| *kind == b"identifier").count()
+            };
+            Some(std::iter::repeat_n(child.field(c"type")?, names.max(1)))
+        })
+        .flatten()
+}
+
 fn signature_children<N: TypeTree>(
     node: N,
     children: &mut [Option<N>; 2 * MAX_SIGNATURE_TYPES],
@@ -317,9 +332,8 @@ fn signature_children<N: TypeTree>(
     let mut returns = 0;
     if let Some(result) = node.field(c"result") {
         if result.kind() == b"parameter_list" {
-            for child in result.children().take(MAX_SIGNATURE_TYPES) {
-                children[params + returns] =
-                    Some(child.field(c"type").unwrap_or(child));
+            for child in result_types(result).take(MAX_SIGNATURE_TYPES) {
+                children[params + returns] = Some(child);
                 returns += 1;
             }
         } else {
