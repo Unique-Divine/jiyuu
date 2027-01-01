@@ -36,6 +36,7 @@ from .session_store import (
     StoreError,
     container_command,
     lock_file,
+    logs_command,
     shell_command,
     valid_name,
 )
@@ -560,6 +561,11 @@ def _describe(running: Status) -> str:
     return f"Telegram MCP daemon {version} is running (PID {running.pid}{accounts})."
 
 
+def _show_history(state: State) -> None:
+    print(f"Call history: {state.tool / 'logs'}")
+    print(f"Read it with: {logs_command()}")
+
+
 async def show(state: State) -> int:
     running = await status(state)
     if running is None and _is_starting(state):
@@ -568,6 +574,7 @@ async def show(state: State) -> int:
     if running is None:
         starts = "" if container_command() else " It starts when an MCP client connects."
         print(f"The Telegram MCP daemon is not running.{starts}")
+        _show_history(state)
         if state.start_error.exists():
             print(f"Its last start failed: {state.start_error.read_text()}")
         return 1
@@ -583,6 +590,7 @@ async def show(state: State) -> int:
         print("Started by an MCP client or a terminal.")
     print(f"Socket: {state.mcp_socket}")
     print(f"Log: {_log_hint(state, unit).removeprefix('See ')}")
+    _show_history(state)
     if running.outdated:
         print(_outdated_notice(state, running, unit))
     return 0
