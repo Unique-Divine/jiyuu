@@ -20032,11 +20032,11 @@ TEST(pipeline_new_source_moves_the_imports_of_its_package) {
         {"packages/gauge/package.json", "{\"name\": \"@acme/gauge\", \"main\": \"dist/index.js\"}"},
         {"packages/gauge/lib/gauge.ts", TWO("gauge")},
         {"packages/hue/package.json", "{\"name\": \"@acme/hue\", \"exports\": {\"./color\": "
-                                      "{\"types\": \"./dist/tint.d.ts\"}}}"},
+                                      "{\"default\": \"./dist/tint.js\"}}}"},
         {"packages/hue/src/base.ts", "export const base = 1;\n"},
-        {"app/dial.ts", USE("@acme/dial", "dial")},
-        {"app/gauge.ts", USE("@acme/gauge", "gauge")},
-        {"app/hue.ts", USE("@acme/hue/color", "tint")},
+        {"app/use_dial.ts", USE("@acme/dial", "dial")},
+        {"app/use_gauge.ts", USE("@acme/gauge", "gauge")},
+        {"app/use_hue.ts", USE("@acme/hue/color", "tint")},
     };
     static const char *const added[][2] = {
         {"packages/dial/src/main.ts", "export * from './dial';\n"},
@@ -20047,9 +20047,9 @@ TEST(pipeline_new_source_moves_the_imports_of_its_package) {
 #undef USE
     /* Where the import goes before and after the files are added. */
     static const char *const want[][3] = {
-        {".dial.ts.__file__", ".packages.dial.src", ".packages.dial.src.main"},
-        {".gauge.ts.__file__", ".packages.gauge", ".packages.gauge.src"},
-        {".hue.ts.__file__", NULL, ".packages.hue.src.tint"},
+        {".use_dial.ts.__file__", ".packages.dial.src", ".packages.dial.src.main"},
+        {".use_gauge.ts.__file__", ".packages.gauge", ".packages.gauge.src"},
+        {".use_hue.ts.__file__", NULL, ".packages.hue.src.tint"},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
