@@ -40,13 +40,19 @@ struct Place<'a> {
     star_imports: &'a [u8],
 }
 
-/// The Java and Kotlin classes by registered name, which leaves out the class around
-/// a nested one: `pets.Cat.Inner` is `pets.Inner`.
-struct Classes<'a>(HashMap<&'a [u8], Class<'a>>);
+struct Classes<'a> {
+    /// The Java and Kotlin classes by registered name, which leaves out the class around
+    /// a nested one: `pets.Cat.Inner` is `pets.Inner`.
+    named: HashMap<&'a [u8], Class<'a>>,
+    /// The registered names of the Kotlin classes in files without a package, by short name.
+    /// They start with the file, since such classes share no package name.
+    unpackaged: HashMap<&'a [u8], Vec<&'a [u8]>>,
+}
 
 impl<'a> Classes<'a> {
     unsafe fn of(defs: &[CrossDefinition]) -> Self {
         let mut classes = HashMap::<_, Class<'_>>::new();
+        let mut unpackaged = HashMap::<_, Vec<_>>::new();
         for def in defs
             .iter()
             .filter(|def| def.language == KOTLIN || def.language == JAVA)
@@ -57,6 +63,14 @@ impl<'a> Classes<'a> {
             };
             if !matches!(label, b"Class" | b"Interface" | b"Enum" | b"Type") {
                 continue;
+            }
+            // SAFETY: As above.
+            if def.language == KOTLIN
+                && unsafe { bytes(def.namespace) }.is_empty()
+                && !def.nested
+                && let Some((_, short)) = split_last(name)
+            {
+                unpackaged.entry(short).or_default().push(name);
             }
             let class = classes.entry(name).or_insert(Class {
                 nested: true,
@@ -72,11 +86,14 @@ impl<'a> Classes<'a> {
                 class.open = true;
             }
         }
-        Self(classes)
+        Self {
+            named: classes,
+            unpackaged,
+        }
     }
 
     fn get(&self, name: &[u8], place: &Place<'_>) -> Option<&Class<'a>> {
-        self.0.get(name).filter(|class| {
+        self.named.get(name).filter(|class| {
             !class.private || class.files.contains(&place.module)
         })
     }
@@ -93,6 +110,27 @@ impl<'a> Classes<'a> {
         self.get(&nested, place)?.nested.then_some(nested)
     }
 
+    /// The registered name of a class that two files without a package share. None if several
+    /// fit, unless one of them is in the file itself.
+    fn without_package(
+        &self,
+        name: &[u8],
+        place: &Place<'_>,
+    ) -> Option<Vec<u8>> {
+        let own = [place.module, b".", name].concat();
+        let seen: Vec<_> = self
+            .unpackaged
+            .get(name)?
+            .iter()
+            .filter(|class| self.get(class, place).is_some())
+            .collect();
+        let class = match seen[..] {
+            [only] => only,
+            _ => seen.into_iter().find(|&&class| class == own)?,
+        };
+        Some(class.to_vec())
+    }
+
     /// The full name of a type, without `?` and type arguments. None if the type is
     /// no plain name, or if no class of the project fits a short name.
     fn full_name(&self, ty: &[u8], place: &Place<'_>) -> Option<Vec<u8>> {
@@ -106,6 +144,11 @@ impl<'a> Classes<'a> {
             return Some(class.unwrap_or_else(|| path.to_vec()));
         }
         let first = name.split(|&byte| byte == b'.').next()?;
+        if place.package.is_empty()
+            && let Some(class) = self.without_package(name, place)
+        {
+            return Some(class);
+        }
         let within = |package: &[u8]| {
             // Another file has to name the class around a nested one.
             self.get(&[package, b".", first].concat(), place).filter(
@@ -251,8 +294,9 @@ mod tests {
             files: files.to_vec(),
         };
         let top = || class(false, false, true, &[]);
-        let classes = Classes(
-            [
+        let classes = Classes {
+            unpackaged: HashMap::new(),
+            named: [
                 ("app.Pet", top()),
                 ("app.Hid", class(false, true, false, &[b"A"])),
                 ("far.Hid", top()),
@@ -270,7 +314,7 @@ mod tests {
             ]
             .map(|(name, class)| (name.as_bytes(), class))
             .into(),
-        );
+        };
         let place = Place {
             module: b"B",
             package: b"app",
@@ -306,5 +350,51 @@ mod tests {
             classes.properties(b"open:.far.Cat|-hid:Pet|n:Int", &place),
             b"open:far.Cat|-hid:app.Pet|n:Int"
         );
+    }
+
+    #[test]
+    fn files_without_a_package_share_their_classes() {
+        let class = |private| Class {
+            nested: false,
+            private,
+            open: !private,
+            files: vec![b"p.a.A".as_slice()],
+        };
+        let classes = Classes {
+            named: [
+                (b"p.a.A.Pet".as_slice(), class(false)),
+                (b"p.a.A.Hid", class(true)),
+                (b"p.a.A.Two", class(false)),
+                (b"p.b.B.Two", class(false)),
+            ]
+            .into(),
+            unpackaged: [
+                (b"Pet".as_slice(), vec![b"p.a.A.Pet".as_slice()]),
+                (b"Hid", vec![b"p.a.A.Hid"]),
+                (b"Two", vec![b"p.a.A.Two", b"p.b.B.Two"]),
+            ]
+            .into(),
+        };
+        let name = |ty: &str, module: &'static [u8], package| {
+            let place = Place {
+                module,
+                package,
+                star_imports: b"",
+            };
+            classes
+                .full_name(ty.as_bytes(), &place)
+                .map(|name| String::from_utf8(name).unwrap())
+        };
+        for (ty, module, package, expected) in [
+            ("Pet?", b"p.b.B", b"".as_slice(), Some("p.a.A.Pet")),
+            ("Pet", b"p.b.B", b"app", None),
+            ("Hid", b"p.b.B", b"", None),
+            ("Hid", b"p.a.A", b"", Some("p.a.A.Hid")),
+            ("Two", b"p.b.B", b"", Some("p.b.B.Two")),
+            ("Two", b"p.c.C", b"", None),
+            ("String", b"p.c.C", b"", None),
+        ] {
+            assert_eq!(name(ty, module, package).as_deref(), expected, "{ty}");
+        }
     }
 }
