@@ -1191,6 +1191,13 @@ TEST(ktlsp_lambda_before_a_call) {
         {"k.add(k.speak()).add(k.speak()).hashCode()", 2, 2},
         {"k.add(k.let { it.speak() }.hashCode()).hashCode()", 1, 1},
         {"k.speak().hashCode()", 1, 0},
+        /* Links with the same text, each with its own type: Kennel, Pet, Kennel. */
+        {"k.next { it.speak() }.next { it.speak() }.next { it.speak() }", 2, 0},
+        {"k.next { it.speak() }; k.owner.next { it.speak() }.next { it.speak() }", 2, 0},
+        /* The type behind an unknown function is unknown, and no older type stands in. */
+        {"k.each { }.missing().each { it.speak() }.hashCode()", 0, 1},
+        /* A chain in the lambda of another one leaves the types of that one alone. */
+        {"k.each { it.owner.next { }.each { }.hashCode() }.each { it.speak() }", 1, 3},
         {"val h = k.let { it.speak() }.hashCode()", 1, 0},
         {"if (k.let { it.speak() }.hashCode() > 1) { }", 1, 0},
     };
@@ -1198,7 +1205,10 @@ TEST(ktlsp_lambda_before_a_call) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char source[1024];
         snprintf(source, sizeof(source),
-                 "class Kennel(val pets: List<Int>) {\n    fun speak(): Int = 9\n"
+                 "class Pet {\n    fun speak(): Int = 1\n"
+                 "    fun next(b: (Pet) -> Unit): Kennel = Kennel(listOf(), this)\n}\n"
+                 "class Kennel(val pets: List<Int>, val owner: Pet) {\n    fun speak(): Int = 9\n"
+                 "    fun next(b: (Kennel) -> Unit): Pet = owner\n"
                  "    fun add(n: Int): Kennel = this\n"
                  "    fun each(b: (Kennel) -> Unit): Kennel = this\n}\n"
                  "fun chained(k: Kennel) {\n    %s\n}\n",
