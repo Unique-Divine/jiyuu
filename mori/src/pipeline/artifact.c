@@ -1509,7 +1509,7 @@ int cbm_artifact_test_import_c(void *data, cbm_artifact_import_step_fn step) {
 /* ── Existence check ─────────────────────────────────────────────── */
 
 bool cbm_artifact_describes(const char *db_path, const char *repo_path, const char *project_name) {
-    artifact_shared_t shared;
+    artifact_shared_t shared = {0}; /* shared_open may not run */
     bool fits = read_metadata_version(repo_path) == CBM_ARTIFACT_SCHEMA_VERSION &&
                 shared_open(&shared, db_path, repo_path, project_name) &&
                 cbm_rust_shared_matches(&shared.paths);
