@@ -137,8 +137,7 @@ impl LambdaTypes {
             Self {
                 this: cbm_type_unknown(),
                 it: cbm_type_unknown(),
-                scoped: false,
-                known: false,
+                ..Self::OUTER
             }
         }
     }
