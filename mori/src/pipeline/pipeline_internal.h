@@ -1112,11 +1112,27 @@ CBMHashTable *cbm_pipeline_namespace_map_build(const char *project_name,
 CBMHashTable *cbm_pipeline_namespace_map_build_names(const char *project_name,
                                                      const char *const *namespaces,
                                                      const char *const *rels, int count);
+/* The `package` name of each folder with Go files (pkgmap/go_names.rs). */
+typedef struct mori_go_packages mori_go_packages_t;
+mori_go_packages_t *mori_go_packages_build(const char *project, const char *const *names,
+                                           const char *const *rels, int count);
+void mori_go_packages_free(mori_go_packages_t *packages);
+char *mori_go_import_name(const mori_go_packages_t *packages, const cbm_pipeline_ctx_t *ctx,
+                          const char *source, const CBMImport *import);
+void mori_go_import_name_free(char *name);
+
+/* Give each Go import without a name of its own the name of the imported
+ * package. Runs before the IMPORTS edges, which carry the name on. */
+void cbm_pipeline_name_go_imports(const cbm_pipeline_ctx_t *ctx,
+                                  const mori_go_packages_t *go_packages, const char *rel,
+                                  CBMFileResult *result, int slot);
+
 /* The map of the whole repository: `namespaces` are those of `files`, the files
  * this run extracted. A repair takes the other files' from ctx->package_names. */
 CBMHashTable *cbm_pipeline_namespace_map_for_run(const cbm_pipeline_ctx_t *ctx,
                                                  const char *const *namespaces,
-                                                 const cbm_file_info_t *files, int count);
+                                                 const cbm_file_info_t *files, int count,
+                                                 mori_go_packages_t **go_packages);
 void cbm_pipeline_namespace_map_free(CBMHashTable *map);
 
 /* Parse a manifest file and collect pkg entries. Returns true if basename matched. */

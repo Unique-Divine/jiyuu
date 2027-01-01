@@ -1677,18 +1677,21 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
      * binary and corpus (2026-09-18), differing in both directions. */
     const char **namespaces = cbm_calloc(CBM_MEM_CLASS_OTHER, (size_t)file_count * sizeof(char *));
     CBMHashTable *namespace_map = NULL;
+    mori_go_packages_t *go_packages = NULL;
     if (namespaces) {
         for (int i = 0; i < file_count; i++) {
             namespaces[i] = result_cache[i] ? result_cache[i]->namespace_name
                                             : cbm_result_spill_namespace(ctx->spill, i);
         }
-        namespace_map = cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count);
+        namespace_map =
+            cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count, &go_packages);
         cbm_free(CBM_MEM_CLASS_OTHER, namespaces);
     }
 
     for (int i = 0; i < file_count; i++) {
         if (cbm_pipeline_check_cancel(ctx)) {
             cbm_pipeline_namespace_map_free(namespace_map);
+            mori_go_packages_free(go_packages);
             return CBM_NOT_FOUND;
         }
 
@@ -1700,6 +1703,7 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
             if (!cbm_pipeline_test_extraction_ok(ctx, files[i].language, result)) {
                 cbm_pipeline_result_release(result, loaded);
                 cbm_pipeline_namespace_map_free(namespace_map);
+                mori_go_packages_free(go_packages);
                 return CBM_PIPELINE_ABORT_PRESERVE_DB;
             }
         }
@@ -1710,6 +1714,7 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
         if (!cbm_pipeline_test_result_ok(ctx, result)) {
             cbm_pipeline_result_release(result, loaded);
             cbm_pipeline_namespace_map_free(namespace_map);
+            mori_go_packages_free(go_packages);
             return CBM_PIPELINE_ABORT_PRESERVE_DB;
         }
 
@@ -1733,6 +1738,7 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
             }
         }
 
+        cbm_pipeline_name_go_imports(ctx, go_packages, rel, result, i);
         imports_edges += create_imports_edges(ctx, result, rel, namespace_map);
         create_channel_edges(ctx, result, rel);
         mori_pipeline_diagram_arrows(ctx->gbuf, result->diagram_arrows.items,
@@ -1742,6 +1748,8 @@ int cbm_build_registry_from_cache(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
             cbm_free_result(result);
         }
     }
+
+    mori_go_packages_free(go_packages);
 
     /* Publish instead of free: the call pass needs the same declared-package
      * set to tell an in-tree package path from a third-party one (#1355).
@@ -3778,7 +3786,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
         .imp_keys = imp_keys,
         .imp_vals = imp_vals,
         .imp_count = imp_count,
-        .package = result->namespace_name,
+        .package = lang == CBM_LANG_GO ? NULL : result->namespace_name,
     };
     if (result->calls.count > 0 && result->resolved_calls.count > 0) {
         uint32_t capacity = (uint32_t)result->resolved_calls.count * 2u + 16u;

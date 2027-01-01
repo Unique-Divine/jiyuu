@@ -45,6 +45,7 @@ type ImportSink = unsafe extern "C" fn(
     path_len: usize,
     name: *const c_char,
     name_len: usize,
+    from_path: bool,
 );
 
 #[unsafe(no_mangle)]
@@ -77,6 +78,7 @@ unsafe extern "C" fn mori_go_extract_imports(
                     module_path.len(),
                     local_name.as_ptr().cast(),
                     local_name.len(),
+                    alias.is_none(),
                 );
             }
         }
@@ -99,6 +101,36 @@ unsafe extern "C" fn mori_go_extract_imports(
             }
         }
     }
+}
+
+/// The name in the `package` line, as a slice of the source.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_go_package_name(
+    root: RawNode,
+    source: *const c_char,
+    source_len: usize,
+    name_len: *mut usize,
+) -> *const c_char {
+    // SAFETY: C lends the source bytes and the corresponding live tree.
+    let source =
+        unsafe { std::slice::from_raw_parts(source.cast::<u8>(), source_len) };
+    // SAFETY: The input node and source are valid for the call.
+    let root = unsafe { BorrowedNode::from_root(&root) };
+    let name = root
+        .children()
+        .find(|node| node.kind() == c"package_clause")
+        .and_then(|clause| {
+            clause
+                .children()
+                .find(|node| node.kind() == c"package_identifier")
+        })
+        .and_then(|node| node.text(source));
+    let Some(name) = name else {
+        return std::ptr::null();
+    };
+    // SAFETY: C gives a place for the length.
+    unsafe { *name_len = name.len() };
+    name.as_ptr().cast()
 }
 
 #[cfg(test)]

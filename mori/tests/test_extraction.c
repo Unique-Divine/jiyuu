@@ -15706,6 +15706,36 @@ TEST(extract_compact_is_idempotent_and_survives_empty_results) {
 
 /* ── Result spill (result_spill.c): park -> load is a faithful round trip ── */
 
+/* A name that the pipeline gives to an import of a parked result is there in
+ * every later load. */
+TEST(extract_spill_keeps_a_given_import_name) {
+    CBMFileResult *r = extract("package use\n\nimport (\n\t\"fmt\"\n\t\"example.com/shop/v2\"\n)\n",
+                               CBM_LANG_GO, "t", "use.go");
+    ASSERT_NOT_NULL(r);
+    ASSERT_STR_EQ(r->namespace_name, "use");
+    ASSERT_EQ(r->imports.count, 2);
+    ASSERT_TRUE(r->imports.items[1].local_name_from_path);
+    cbm_result_compact(r);
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/cbm_spill_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(dir));
+    cbm_result_spill_t *sp = cbm_result_spill_open(dir, 1, 2);
+    ASSERT_NOT_NULL(sp);
+    ASSERT_TRUE(cbm_result_spill_park(sp, 0, 1, r));
+    cbm_result_spill_name_import(sp, 0, 1, "ignored"); /* an empty slot */
+    cbm_result_spill_name_import(sp, 1, 1, "shop");
+    for (int i = 0; i < 2; i++) {
+        CBMFileResult *back = cbm_result_spill_load(sp, 1);
+        ASSERT_NOT_NULL(back);
+        ASSERT_STR_EQ(back->imports.items[0].local_name, "fmt");
+        ASSERT_STR_EQ(back->imports.items[1].local_name, "shop");
+        cbm_free_result(back);
+    }
+    cbm_result_spill_close(sp);
+    th_rmtree(dir);
+    PASS();
+}
+
 TEST(extract_spill_round_trip_keeps_every_field) {
     CBMFileResult *r = extract(COMPACT_PY_SRC, CBM_LANG_PYTHON, "t", "svc.py");
     CBMFileResult *ref = extract(COMPACT_PY_SRC, CBM_LANG_PYTHON, "t", "svc.py");
@@ -17444,6 +17474,7 @@ SUITE(extraction) {
     RUN_TEST(extract_compact_keeps_every_field_and_shrinks_the_arena);
     RUN_TEST(extract_compact_is_idempotent_and_survives_empty_results);
     RUN_TEST(extract_spill_round_trip_keeps_every_field);
+    RUN_TEST(extract_spill_keeps_a_given_import_name);
     RUN_TEST(extract_spill_refuses_below_the_free_disk_floor);
     RUN_TEST(extract_lsp_skipped_file_gets_no_walk);
     RUN_TEST(extract_walk_truncated_when_a_node_budget_is_set);
