@@ -397,6 +397,19 @@ fn first_argument(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
         .last()
 }
 
+/// Whether the walk is in a call that another call follows, or in the lambda of one.
+///
+/// # Safety
+/// The caller lends a live context.
+unsafe fn in_callee(ctx: *mut KotlinContext) -> bool {
+    // SAFETY: The caller lends the context, and the flag is put back at once.
+    unsafe {
+        let in_callee = cbm_kotlin_swap_in_callee(ctx, true);
+        cbm_kotlin_swap_in_callee(ctx, in_callee);
+        in_callee
+    }
+}
+
 // The call borrows the context's tree. The registry and arena stay live.
 unsafe fn lambda_types(
     ctx: *mut KotlinContext,
@@ -459,7 +472,12 @@ unsafe fn lambda_types(
                         }
                     }
                     b"apply" | b"run" => LambdaTypes {
-                        it: known_or_outer(outer),
+                        // They pass no `it`, so it stays the one around the call.
+                        it: if in_callee(ctx) {
+                            ptr::null()
+                        } else {
+                            known_or_outer(outer)
+                        },
                         ..value(outer)
                     },
                     _ => LambdaTypes {
@@ -470,7 +488,13 @@ unsafe fn lambda_types(
                         } else {
                             known_or_outer(outer)
                         },
-                        it: known_or_outer(outer),
+                        // The object before the dot is only a guess for `it`.
+                        it: if in_callee(ctx) && !known_or_outer(outer).is_null()
+                        {
+                            cbm_type_unknown()
+                        } else {
+                            known_or_outer(outer)
+                        },
                         known: is_library_type(class),
                         ..LambdaTypes::OUTER
                     },

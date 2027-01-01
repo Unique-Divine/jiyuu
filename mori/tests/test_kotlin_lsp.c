@@ -1266,6 +1266,28 @@ TEST(ktlsp_lambdas_in_a_long_chain) {
     PASS();
 }
 
+/* Inside a chain, `it` has a type only from a function that is known to pass one. */
+TEST(ktlsp_it_of_an_unknown_function_in_a_chain) {
+    CBMFileResult *r =
+        extract_kotlin("class Pet { fun speak(): Int = 1 }\n"
+                       "class Kennel { fun speak(): Int = 9 }\n"
+                       "fun unknown(k: Kennel) = k.later { it.speak() }.done()\n"
+                       "fun inner(k: Kennel) = k.let { a -> a.later { it.speak() } }.done()\n"
+                       "fun passed(k: Kennel) = k.let { it.speak() }.done()\n"
+                       "fun around(p: Pet, k: Kennel) = p.let { k.run { it.speak() }.done() }\n"
+                       "fun element(pets: List<Pet>) = pets.map { it.toString() }.done()\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(count_resolved(r, "unknown", "speak"), 0);
+    ASSERT_EQ(count_resolved(r, "inner", "speak"), 0);
+    ASSERT_EQ(count_resolved(r, "passed", "Kennel.speak"), 1);
+    ASSERT_EQ(count_resolved(r, "around", "Kennel.speak"), 0);
+    ASSERT_EQ(count_resolved(r, "around", "Pet.speak"), 1);
+    /* Not the list, whose `toString` would be that of `Any`. */
+    ASSERT_EQ(count_resolved(r, "element", "toString"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* ── 12. Scope functions ───────────────────────────────────── */
 
 TEST(ktlsp_scope_let) {
@@ -6861,6 +6883,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_lambda_it_object);
     RUN_TEST(ktlsp_lambda_before_a_call);
     RUN_TEST(ktlsp_lambdas_in_a_long_chain);
+    RUN_TEST(ktlsp_it_of_an_unknown_function_in_a_chain);
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
     RUN_TEST(ktlsp_lambda_receiver_from_declaration);
