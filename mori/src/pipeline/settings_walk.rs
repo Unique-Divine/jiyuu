@@ -38,7 +38,7 @@ pub(crate) trait Project {
     fn add(&mut self, path: &[u8], full: &[u8]) -> Result<(), i32>;
 }
 
-fn join(folder: &[u8], name: &[u8]) -> Result<Vec<u8>, i32> {
+pub(crate) fn join(folder: &[u8], name: &[u8]) -> Result<Vec<u8>, i32> {
     let path = [folder, b"/", name].concat();
     if path.len() < PATH_CAPACITY {
         Ok(path)
@@ -106,9 +106,8 @@ fn is_within(path: &[u8], folders: &[&[u8]]) -> bool {
 }
 
 #[cfg(feature = "native-engine-abi")]
-mod ffi {
+pub(crate) mod ffi {
     use super::{Entry, Kind, Project};
-    use crate::delta_rows_ffi::bytes;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::ptr::NonNull;
 
@@ -132,13 +131,6 @@ mod ffi {
         size: i64,
         mtime_ns: i64,
     }
-
-    /// Adds a file to the manifest in `context`.
-    type Add = unsafe extern "C" fn(
-        context: *mut c_void,
-        path: *const c_char,
-        full: *const c_char,
-    ) -> c_int;
 
     #[allow(clashing_extern_declarations)]
     unsafe extern "C" {
@@ -187,8 +179,7 @@ mod ffi {
         excluded: Vec<&'a [u8]>,
         /// Null in an ordinary run.
         frozen: *mut c_void,
-        add: Add,
-        context: *mut c_void,
+        add: &'a mut dyn FnMut(&CStr, &CStr) -> c_int,
     }
 
     impl Project for Native<'_> {
@@ -249,45 +240,30 @@ mod ffi {
         }
 
         fn add(&mut self, path: &[u8], full: &[u8]) -> Result<(), i32> {
-            let (path, full) = (c_text(path), c_text(full));
-            // SAFETY: C retains the context for this walk.
-            match unsafe {
-                (self.add)(self.context, path.as_ptr(), full.as_ptr())
-            } {
+            match (self.add)(&c_text(path), &c_text(full)) {
                 0 => Ok(()),
                 status => Err(status),
             }
         }
     }
 
-    /// Calls `add` for each settings file below `root`. Returns 0, or the
-    /// status that stopped the walk. `frozen` is null in an ordinary run.
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn cbm_rust_walk_settings(
-        root: *const c_char,
-        excluded: *const *const c_char,
-        excluded_count: c_int,
+    /// Calls `add` with the path in the project and the full path of each
+    /// settings file, until it does not return 0.
+    ///
+    /// # Safety
+    /// `frozen` is null, as in an ordinary run, or a live frozen run.
+    pub(crate) unsafe fn walk_settings(
+        root: &[u8],
+        excluded: Vec<&[u8]>,
         frozen: *mut c_void,
-        context: *mut c_void,
-        add: Add,
-    ) -> c_int {
-        let count = usize::try_from(excluded_count).unwrap_or(0);
-        let excluded = if excluded.is_null() {
-            &[][..]
-        } else {
-            // SAFETY: C lends this many paths for the call.
-            unsafe { std::slice::from_raw_parts(excluded, count) }
-        };
+        add: &mut dyn FnMut(&CStr, &CStr) -> c_int,
+    ) -> Result<(), c_int> {
         let mut project = Native {
-            // SAFETY: C lends the paths for the call. A null one is empty.
-            excluded: excluded.iter().map(|&p| unsafe { bytes(p) }).collect(),
+            excluded,
             frozen,
             add,
-            context,
         };
-        // SAFETY: C lends the root for the call.
-        let root = unsafe { bytes(root) };
-        super::walk(&mut project, root, b"", 0).err().unwrap_or(0)
+        super::walk(&mut project, root, b"", 0)
     }
 }
 

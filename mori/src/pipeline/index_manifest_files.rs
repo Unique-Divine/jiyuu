@@ -17,7 +17,7 @@ const VIRTUAL_PREFIX: &[u8] = b".codebase-memory/.semantic-input/";
 
 /// `cbm_file_info_t`, which only C reads.
 #[repr(C)]
-struct FileInfo {
+pub(super) struct FileInfo {
     _opaque: [u8; 0],
 }
 
@@ -31,7 +31,7 @@ unsafe extern "C" {
     fn cbm_log(level: c_int, message: *const c_char, ...);
 }
 
-struct Input<'a> {
+pub(super) struct Input<'a> {
     /// Relative to the project. A file without it has no row.
     path: &'a CStr,
     full: Option<&'a CStr>,
@@ -40,7 +40,7 @@ struct Input<'a> {
 impl<'a> Input<'a> {
     /// # Safety
     /// Each text is null or terminated, and lives for `'a`.
-    unsafe fn new(path: *const c_char, full: *const c_char) -> Self {
+    pub(super) unsafe fn new(path: *const c_char, full: *const c_char) -> Self {
         // SAFETY: as the caller promises.
         let text = |text: *const c_char| {
             (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) })
@@ -130,7 +130,7 @@ unsafe fn add_hashed(
 
 /// # Safety
 /// `project` is null or terminated, and `frozen` is null or a live build.
-unsafe fn add_file(
+pub(super) unsafe fn add_file(
     rows: &mut Manifest,
     project: *const c_char,
     file: &Input,
@@ -156,65 +156,50 @@ unsafe fn add_file(
     }
 }
 
-/// Adds the row of one file. `frozen` is null or a build that can be cancelled.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_manifest_add_file(
-    rows: *mut c_void,
-    project: *const c_char,
-    path: *const c_char,
-    full: *const c_char,
-    frozen: *mut c_void,
-) -> c_int {
-    // SAFETY: C lends the collector, the texts and the build for this call.
-    unsafe {
-        let file = Input::new(path, full);
-        add_file(&mut *rows.cast::<Manifest>(), project, &file, frozen)
-    }
-}
-
-/// Adds the rows of the files in their order, up to the first error.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_manifest_add_files(
-    rows: *mut c_void,
+/// Adds the rows of the files in their order, up to the first error. A frozen
+/// run has one worker.
+///
+/// # Safety
+/// `project` is null or terminated, `files` has `count` files, and `frozen` is
+/// null or a live build.
+pub(super) unsafe fn add_files(
+    rows: &mut Manifest,
     project: *const c_char,
     files: *const FileInfo,
     count: c_int,
-    workers: c_int,
+    workers: usize,
+    frozen: *mut c_void,
 ) -> c_int {
-    // SAFETY: C lends the collector and `count` files for this call.
-    let (rows, files) = unsafe {
-        let files: Vec<_> = (0..count)
-            .map(|index| {
-                let mut full = ptr::null();
+    let files: Vec<_> = (0..count)
+        .map(|index| {
+            let mut full = ptr::null();
+            // SAFETY: as the caller promises.
+            unsafe {
                 let path = cbm_pkgmap_file_at(files, index, &mut full);
                 Input::new(path, full)
-            })
-            .collect();
-        (&mut *rows.cast::<Manifest>(), files)
-    };
-    let workers = usize::try_from(workers).unwrap_or(0);
+            }
+        })
+        .collect();
     let first_error = |status: &c_int| *status != 0;
     if files.len() < PARALLEL_MIN_FILES || workers < 2 {
         return files
             .iter()
-            // SAFETY: C lends the text, and there is no frozen build.
-            .map(|file| unsafe {
-                add_file(rows, project, file, ptr::null_mut())
-            })
+            // SAFETY: as the caller promises.
+            .map(|file| unsafe { add_file(rows, project, file, frozen) })
             .find(first_error)
             .unwrap_or(0);
     }
     let digests = in_parallel(files.len(), workers, |index| {
         let file = &files[index];
         let full = file.full.filter(|_| !file.path.is_empty())?;
-        // SAFETY: there is no frozen build.
+        // SAFETY: only an ordinary run has several workers.
         unsafe { hash_input(full, ptr::null_mut()) }
     });
     files
         .iter()
         .zip(digests)
         .filter(|(file, _)| !file.path.is_empty())
-        // SAFETY: C lends the text.
+        // SAFETY: as the caller promises.
         .map(|(file, digest)| unsafe { add_hashed(rows, project, file, digest) })
         .find(first_error)
         .unwrap_or(0)
