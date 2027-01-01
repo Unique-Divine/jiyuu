@@ -44,11 +44,12 @@ unsafe extern "C" fn mori_passed_values_file(
     table: &mut PassedValues,
     scope: *const c_char,
     scope_len: usize,
+    path: *const c_char,
     passes_on: *const c_char,
 ) {
     // SAFETY: The caller lends the strings for this call.
     unsafe {
-        table.file(part(scope, scope_len), bytes(passes_on));
+        table.file(part(scope, scope_len), bytes(path), bytes(passes_on));
     }
 }
 
@@ -74,6 +75,7 @@ unsafe extern "C" fn mori_passed_values_import(
     local: *const c_char,
     target: *const c_char,
     target_len: usize,
+    path: *const c_char,
 ) {
     // SAFETY: The caller lends the strings for this call.
     unsafe {
@@ -81,6 +83,7 @@ unsafe extern "C" fn mori_passed_values_import(
             part(scope, scope_len),
             bytes(local),
             part(target, target_len),
+            bytes(path),
         );
     }
 }
@@ -124,7 +127,7 @@ fn seed(
         let text = |at| -> rusqlite::Result<&[u8]> { column(at) };
         let (qn, path) = (text(1)?, text(2)?);
         if row.get(0)? {
-            table.file(scope(project, path, qn), text(3)?);
+            table.file(scope(project, path, qn), path, text(3)?);
         } else {
             table.make(qn, text(4)?);
         }
@@ -132,7 +135,7 @@ fn seed(
     let mut edges = db.prepare(&format!(
         "SELECT s.qualified_name, s.file_path, \
          coalesce(json_extract(e.properties, '$.local_name'), ''), \
-         t.qualified_name, t.file_path, t.label = 'Module' \
+         t.qualified_name, t.file_path, t.label = 'Folder' \
          FROM edges e JOIN nodes s ON s.id = e.source_id \
          JOIN nodes t ON t.id = e.target_id \
          WHERE e.type = 'IMPORTS' AND s.id IN (SELECT id FROM nodes \
@@ -144,12 +147,14 @@ fn seed(
         let text = |at| -> rusqlite::Result<&[u8]> {
             row.get_ref(at)?.as_bytes().map_err(Into::into)
         };
+        let (qn, path) = (text(3)?, text(4)?);
         let target = if row.get(5)? {
-            scope(project, text(4)?, text(3)?)
+            qn
         } else {
-            text(3)?
+            scope(project, path, qn)
         };
-        table.import(scope(project, text(1)?, text(0)?), text(2)?, target);
+        let source = scope(project, text(1)?, text(0)?);
+        table.import(source, text(2)?, target, path);
     }
     Ok(())
 }
@@ -199,6 +204,7 @@ unsafe extern "C" fn mori_passed_values_find(
         match label {
             b"Function" | b"Method" => Some(Kind::Function),
             b"Class" => Some(Kind::Class),
+            b"Variable" => Some(Kind::Other),
             _ => None,
         }
     };

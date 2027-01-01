@@ -1033,7 +1033,7 @@ TEST(resolve_import_map_suffix_of_one_value) {
             import.is_default = form == 1;
             cbm_resolution_t res =
                 cbm_registry_resolve_call_scoped(r, rows[i].callee, "p.app.use", keys, vals, 1,
-                                                 CBM_LANG_TYPESCRIPT, NULL, false, &imports);
+                                                 CBM_LANG_TYPESCRIPT, NULL, false, &imports, false);
             bool below = res.strategy && strcmp(res.strategy, "import_map_suffix") == 0;
             ASSERT_EQ(below, form == 2 || rows[i].want != NULL);
             if (form < 2 && below) {
@@ -1042,16 +1042,18 @@ TEST(resolve_import_map_suffix_of_one_value) {
         }
         import.member = rows[i].local;
         import.is_default = false;
-        cbm_resolution_t res = cbm_registry_resolve_call_scoped(
-            r, rows[i].callee, "p.app.use", keys, vals, 1, CBM_LANG_PYTHON, NULL, false, &imports);
+        cbm_resolution_t res =
+            cbm_registry_resolve_call_scoped(r, rows[i].callee, "p.app.use", keys, vals, 1,
+                                             CBM_LANG_PYTHON, NULL, false, &imports, false);
         ASSERT_STR_EQ(res.strategy, "import_map_suffix");
     }
     /* `import { pick as hold }`: the file declares `pick`. */
     const char *keys[] = {"hold"};
     CBMImport import = {.local_name = "hold", .module_path = "./server", .member = "pick"};
     CBMImportArray imports = {.items = &import, .count = 1, .cap = 1};
-    cbm_resolution_t res = cbm_registry_resolve_call_scoped(
-        r, "hold.near", "p.app.use", keys, vals, 1, CBM_LANG_TYPESCRIPT, NULL, false, &imports);
+    cbm_resolution_t res =
+        cbm_registry_resolve_call_scoped(r, "hold.near", "p.app.use", keys, vals, 1,
+                                         CBM_LANG_TYPESCRIPT, NULL, false, &imports, false);
     ASSERT_STR_EQ(res.qualified_name, "p.server.in.one.near");
     cbm_registry_free(r);
     PASS();
@@ -1069,7 +1071,7 @@ TEST(resolve_unique_method_of_a_test_below_an_import) {
     for (int caller_test = 0; caller_test < 2; caller_test++) {
         cbm_resolution_t res = cbm_registry_resolve_call_scoped(
             r, "client.record", caller_test ? "p.app.use.test" : "p.app.use", keys, vals, 1,
-            CBM_LANG_TYPESCRIPT, NULL, caller_test, &imports);
+            CBM_LANG_TYPESCRIPT, NULL, caller_test, &imports, false);
         ASSERT_STR_EQ(res.qualified_name, "p.server.mocks.Tape.record");
         ASSERT_STR_EQ(res.strategy, "unique_name");
         ASSERT_EQ(res.confidence >= 0.6, caller_test);

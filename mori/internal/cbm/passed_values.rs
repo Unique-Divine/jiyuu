@@ -3,11 +3,12 @@
 //! Both are short texts that live with the file in the graph. A call on an
 //! imported value follows them to the file that has the function.
 
+use std::collections::HashSet;
 use std::ffi::c_char;
 use std::ptr::null;
 
 use crate::native_imports::{path_last, strip_quotes};
-use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::native_tree::{BorrowedNode as Node, RawNode, TreeCursor};
 use crate::native_type_registry::{Arena, cbm_arena_strndup};
 
 /// A longer text is left out: half a list would look like a whole one.
@@ -15,9 +16,9 @@ const LIMIT: usize = 4096;
 
 fn plain_name(text: &[u8]) -> bool {
     !text.is_empty()
-        && text
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+        && text.iter().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | 128..)
+        })
 }
 
 /// `name` or `object.name`, each part a plain name.
@@ -36,95 +37,384 @@ fn reference<'s>(node: Node<'_>, source: &'s [u8]) -> Option<&'s [u8]> {
     known.then_some(text)
 }
 
-/// `*@selectors;area=mail@post`: every name of `./selectors`, and `mail` of
-/// `./post` under the name `area`. `all=*@post` is the object of all names of
-/// `./post`. After the `@` is the local name that the
-/// import edge of this statement has. It is empty if the value is of this file:
-/// `area=mail@`, `default=new Mailer@`.
-fn passed_on(root: Node<'_>, source: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut own = Vec::new();
+/// The object in `object.name`, or the name itself.
+fn first_part(reference: &[u8]) -> &[u8] {
+    reference.split(|&b| b == b'.').next().unwrap_or(reference)
+}
+
+/// The fixed path after `from`.
+fn path_of<'s>(statement: Node<'_>, source: &'s [u8]) -> Option<&'s [u8]> {
+    let path = strip_quotes(statement.field(c"source")?.text(source)?);
+    (!path.is_empty() && !path.contains(&b';')).then_some(path)
+}
+
+/// One name that an `import` statement binds.
+struct Import<'s> {
+    local: &'s [u8],
+    /// `default` and `*` stand for the default export and for all names.
+    exported: &'s [u8],
+    path: &'s [u8],
+}
+
+fn imports<'s>(root: Node<'_>, source: &'s [u8]) -> Vec<Import<'s>> {
+    let mut found = Vec::new();
     for statement in root
         .children()
-        .filter(|node| node.kind() == c"export_statement")
+        .filter(|node| node.kind() == c"import_statement")
     {
-        let path = match statement.field(c"source") {
-            Some(path) => path
-                .text(source)
-                .map(|path| path_last(strip_quotes(path)))
-                .filter(|path| !path.is_empty() && !path.contains(&b';')),
-            None => Some(&b""[..]),
-        };
-        let Some(path) = path else {
+        let Some(path) = path_of(statement, source) else {
             continue;
         };
-        let out = if path.is_empty() { &mut own } else { &mut out };
-        let mut add = |parts: &[&[u8]]| {
-            if !out.is_empty() {
-                out.push(b';');
+        let mut add = |local: Option<Node<'_>>, exported: &'s [u8]| {
+            if let Some(local) = local.and_then(|name| name.text(source)) {
+                found.push(Import {
+                    local,
+                    exported,
+                    path,
+                });
             }
-            out.extend(parts.iter().flat_map(|part| part.iter()));
-            out.push(b'@');
-            out.extend(path);
         };
         let clause = statement
             .children()
-            .find(|node| node.kind() == c"export_clause");
-        let Some(clause) = clause else {
-            if path.is_empty() {
-                // Only `export default` has a value.
-                let value = statement.field(c"value").and_then(without_type);
-                let text = value.map(|value| {
-                    reference(value, source)
-                        .filter(|name| plain_name(name))
-                        .map_or_else(|| made_of(value, source), <[u8]>::to_vec)
-                });
-                if let Some(text) = text.filter(|text| !text.is_empty()) {
-                    add(&[b"default=", &text]);
-                }
-                continue;
-            }
-            // `export * as all from` makes an object of the file.
-            let object = statement
-                .children()
-                .find(|node| node.kind() == c"namespace_export");
-            match object {
-                Some(object) => {
-                    let name =
-                        object.named_child(0).and_then(|n| n.text(source));
-                    if let Some(name) = name.filter(|name| plain_name(name)) {
-                        add(&[name, b"=*"]);
+            .find(|node| node.kind() == c"import_clause");
+        for part in clause.iter().flat_map(|clause| clause.named_children()) {
+            match part.kind().to_bytes() {
+                b"identifier" => add(Some(part), b"default"),
+                b"namespace_import" => add(part.named_child(0), b"*"),
+                _ => {
+                    for name in part.named_children() {
+                        let exported =
+                            name.field(c"name").and_then(|n| n.text(source));
+                        let local = name.field(c"alias");
+                        if let Some(exported) = exported {
+                            add(
+                                local.or_else(|| name.field(c"name")),
+                                strip_quotes(exported),
+                            );
+                        }
                     }
                 }
-                None => add(&[b"*"]),
             }
-            continue;
-        };
+        }
+    }
+    found
+}
+
+/// What a file passes on, as `names@path;names@path`. The path is empty for
+/// what is in the file itself, and the names stand for:
+///
+/// - `*`: every name of the other file, and `all=*` the object of them.
+/// - `area=mail`: its `mail` under the name `area`.
+/// - `:put=insert`: the file imports `insert` as `put` and uses it for one of
+///   its values. `:put=default` and `:put=*` are the other kinds of an import.
+/// - `area=mail`, `default=new Mailer` without a path: a value of this file.
+/// - `default=~insert` without a path: a function or class of this file.
+/// - `!Toc`, `!Toc.insert`, `!Toc.*` without a path: the variable or its member
+///   gets another value later.
+/// - `?` without a path: the list is not complete.
+#[derive(Default)]
+struct PassedOn {
+    /// Paths with their names, in the order of the file.
+    paths: Vec<(Vec<u8>, Vec<u8>)>,
+    own: Vec<Vec<u8>>,
+}
+
+impl PassedOn {
+    fn add(&mut self, path: &[u8], name: &[u8]) {
+        if path.is_empty() {
+            self.own.push(name.to_vec());
+            return;
+        }
+        match self.paths.iter_mut().find(|(known, _)| known == path) {
+            Some((_, names)) => {
+                names.push(b',');
+                names.extend(name);
+            }
+            None => self.paths.push((path.to_vec(), name.to_vec())),
+        }
+    }
+
+    /// What does not fit is left out, the names of other files last.
+    fn text(mut self) -> Vec<u8> {
+        self.own.sort_by_key(|name| !name.starts_with(b"!"));
+        let paths = self.paths.into_iter();
+        let own = self.own.into_iter().map(|name| (Vec::new(), name));
+        let mut out = Vec::new();
+        let mut complete = true;
+        for (path, names) in paths.chain(own) {
+            if out.len() + names.len() + path.len() + 4 > LIMIT {
+                complete = false;
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(b';');
+            }
+            out.extend(names);
+            out.push(b'@');
+            out.extend(path);
+        }
+        if !complete {
+            out.extend(if out.is_empty() { &b"?@"[..] } else { b";?@" });
+        }
+        out
+    }
+}
+
+fn is_callable(declaration: Node<'_>) -> bool {
+    matches!(
+        declaration.kind().to_bytes(),
+        b"function_declaration"
+            | b"generator_function_declaration"
+            | b"class_declaration"
+            | b"abstract_class_declaration"
+    )
+}
+
+/// The declaration in `export const Toc = …`, or the statement itself.
+fn declaration(statement: Node<'_>) -> Node<'_> {
+    match statement.field(c"declaration") {
+        Some(inner) if statement.kind() == c"export_statement" => inner,
+        _ => statement,
+    }
+}
+
+/// The names of an `export` statement go to `out`, and the names of this file
+/// that they stand for to `used`.
+fn export<'s>(
+    statement: Node<'_>,
+    source: &'s [u8],
+    callables: &HashSet<&[u8]>,
+    out: &mut PassedOn,
+    used: &mut HashSet<&'s [u8]>,
+) {
+    let path = match statement.field(c"source") {
+        Some(_) => match path_of(statement, source) {
+            Some(path) => path,
+            None => return out.add(b"", b"?"),
+        },
+        None => b"",
+    };
+    let clause = statement
+        .children()
+        .find(|node| node.kind() == c"export_clause");
+    if let Some(clause) = clause {
         for specifier in clause
             .named_children()
             .filter(|node| node.kind() == c"export_specifier")
         {
             let name = specifier.field(c"name").and_then(|n| n.text(source));
-            let alias = specifier.field(c"alias").and_then(|n| n.text(source));
-            match (name, alias) {
-                (Some(name), Some(alias))
-                    if plain_name(name) && plain_name(alias) =>
-                {
-                    add(&[alias, b"=", name]);
+            let alias = specifier
+                .field(c"alias")
+                .map_or(name, |alias| alias.text(source));
+            if let (Some(name), Some(alias)) = (name, alias)
+                && plain_name(name)
+                && plain_name(alias)
+            {
+                if path.is_empty() {
+                    used.insert(name);
                 }
-                (Some(name), None) if plain_name(name) => add(&[name]),
-                _ => {}
+                if name == alias {
+                    out.add(path, name);
+                } else {
+                    out.add(path, &[alias, b"=", name].concat());
+                }
+            }
+        }
+        return;
+    }
+    if !path.is_empty() {
+        // `export * as all from` makes an object of the file.
+        let object = statement
+            .children()
+            .find(|node| node.kind() == c"namespace_export");
+        match object.map(|object| {
+            object.named_child(0).and_then(|name| name.text(source))
+        }) {
+            Some(Some(name)) if plain_name(name) => {
+                out.add(path, &[name, b"=*"].concat());
+            }
+            Some(_) => {}
+            None => out.add(path, b"*"),
+        }
+        return;
+    }
+    if !statement.children().any(|node| node.kind() == c"default") {
+        return;
+    }
+    let declared = statement
+        .field(c"declaration")
+        .filter(|declaration| is_callable(*declaration))
+        .and_then(|declaration| declaration.field(c"name")?.text(source));
+    let value = statement.field(c"value").and_then(without_type);
+    let text = match (declared, value) {
+        (Some(name), _) => [b"~", name].concat(),
+        (None, Some(value)) => match reference(value, source) {
+            Some(name) if callables.contains(name) => [b"~", name].concat(),
+            Some(name) if plain_name(name) => {
+                used.insert(name);
+                name.to_vec()
+            }
+            _ => made_of(value, source, used),
+        },
+        (None, None) => Vec::new(),
+    };
+    // Without a value it is known that there is a default, and no more.
+    out.add(b"", &[b"default=", text.as_slice()].concat());
+}
+
+fn passed_on(root: Node<'_>, source: &[u8]) -> Vec<u8> {
+    let mut out = PassedOn::default();
+    let mut used = HashSet::new();
+    let mut made = HashSet::new();
+    let mut callables = HashSet::new();
+    let declarations = || root.children().map(declaration);
+    for declaration in declarations() {
+        if is_callable(declaration) {
+            callables
+                .extend(declaration.field(c"name").and_then(|n| n.text(source)));
+            continue;
+        }
+        if !matches!(
+            declaration.kind().to_bytes(),
+            b"lexical_declaration" | b"variable_declaration"
+        ) {
+            continue;
+        }
+        for variable in declaration.named_children() {
+            let (Some(name), Some(value)) =
+                (variable.field(c"name"), variable.field(c"value"))
+            else {
+                continue;
+            };
+            let Some(name) = name.text(source).filter(|n| plain_name(n)) else {
+                continue;
+            };
+            if matches!(
+                value.kind().to_bytes(),
+                b"arrow_function" | b"function_expression"
+            ) {
+                callables.insert(name);
+            } else if !made_of(value, source, &mut used).is_empty() {
+                made.insert(name);
             }
         }
     }
-    // A long list of own names does not cost the names of other files.
-    if !own.is_empty() && out.len() + own.len() < LIMIT {
-        if !out.is_empty() {
-            out.push(b';');
-        }
-        out.extend(own);
+    for statement in root
+        .children()
+        .filter(|node| node.kind() == c"export_statement")
+    {
+        export(statement, source, &callables, &mut out, &mut used);
     }
-    out
+    let imports = imports(root, source);
+    for import in &imports {
+        if used.contains(import.local) && plain_name(import.local) {
+            let name = [b":", import.local, b"=", import.exported].concat();
+            out.add(import.path, &name);
+        }
+    }
+    // The edge of `export … from '@/kit'` has only the name `kit`. With an
+    // import of this name it is not clear which one an edge belongs to.
+    for (path, names) in &mut out.paths {
+        let last = path_last(path);
+        if !path.starts_with(b".")
+            && imports
+                .iter()
+                .any(|import| import.local == last && import.path != path)
+        {
+            *names = b"?".to_vec();
+        }
+    }
+    if !made.is_empty() {
+        changed_later(root, source, &made, &mut out);
+    }
+    out.text()
+}
+
+/// The variables of `made` that get another value after their declaration.
+fn changed_later(
+    root: Node<'_>,
+    source: &[u8],
+    made: &HashSet<&[u8]>,
+    out: &mut PassedOn,
+) {
+    let mut found = HashSet::new();
+    each_node(root, |node| {
+        let target = match node.kind().to_bytes() {
+            b"assignment_expression" | b"augmented_assignment_expression" => {
+                node.field(c"left")
+            }
+            b"for_in_statement" if node.field(c"kind").is_none() => {
+                node.field(c"left")
+            }
+            // `Object.assign(Toc, …)`, and `defineProperty`.
+            b"call_expression" => {
+                let object = node
+                    .field(c"function")
+                    .and_then(|function| function.text(source))
+                    .filter(|function| {
+                        *function == b"Object.assign"
+                            || function.starts_with(b"Object.define")
+                    })
+                    .and_then(|_| node.field(c"arguments")?.named_child(0))
+                    .and_then(|object| object.text(source))
+                    .filter(|object| made.contains(object));
+                if let Some(object) = object {
+                    found.insert([object, b".*"].concat());
+                }
+                None
+            }
+            _ => None,
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let object = target
+            .field(c"object")
+            .and_then(|object| object.text(source))
+            .filter(|object| made.contains(object));
+        if let Some(object) = object {
+            let member = target
+                .field(c"property")
+                .and_then(|member| member.text(source))
+                .filter(|member| plain_name(member))
+                .unwrap_or(b"*");
+            found.insert([object, b".", member].concat());
+        } else if target.kind() != c"member_expression"
+            && target.kind() != c"subscript_expression"
+        {
+            // One name, or several in `[Toc, other] = …`.
+            each_node(target, |name| {
+                if let Some(name) =
+                    name.text(source).filter(|name| made.contains(name))
+                {
+                    found.insert(name.to_vec());
+                }
+            });
+        }
+    });
+    let mut found: Vec<_> = found.into_iter().collect();
+    found.sort_unstable();
+    for name in found {
+        out.add(b"", &[b"!", name.as_slice()].concat());
+    }
+}
+
+fn each_node(root: Node<'_>, mut visit: impl FnMut(Node<'_>)) {
+    // SAFETY: The borrow of `root` keeps its tree live through this walk.
+    let mut cursor = unsafe { TreeCursor::new(*root.as_raw()) };
+    loop {
+        let raw = cursor.node();
+        // SAFETY: The cursor and its nodes borrow the live tree.
+        visit(unsafe { Node::from_root(&raw) });
+        if cursor.first_child() {
+            continue;
+        }
+        while !cursor.next_sibling() {
+            if !cursor.parent() {
+                return;
+            }
+        }
+    }
 }
 
 /// `load` in `load as Loader`, `load satisfies Loader` or `(load)`.
@@ -141,58 +431,90 @@ pub(crate) fn without_type(mut value: Node<'_>) -> Option<Node<'_>> {
     Some(value)
 }
 
-/// `new Mailer`, or `{...base,near,far=other.far,own=}` for an object. Nothing
-/// is known of the value of `own`, but it hides that of `base`. Empty if nothing
-/// leads to a function.
-fn made_of(value: Node<'_>, source: &[u8]) -> Vec<u8> {
+/// The name of a member: also in `'insert': …` and `['insert']: …`. `None` if
+/// it is known only at run time, and empty if no call can write it.
+fn member_name<'s>(key: Node<'_>, source: &'s [u8]) -> Option<&'s [u8]> {
+    let key = match key.kind().to_bytes() {
+        b"computed_property_name" => key
+            .named_child(0)
+            .filter(|inner| inner.kind() == c"string")?,
+        _ => key,
+    };
+    let name = strip_quotes(key.text(source)?);
+    Some(if plain_name(name) { name } else { b"" })
+}
+
+/// `new Mailer`, or `{...base,near,far=other.far,own=,?}` for an object.
+/// Nothing is known of the value of `own`, but it hides that of `base`. After
+/// `?` no member is known. Empty if nothing leads to a function. The names
+/// that it is made of go to `used`.
+fn made_of<'s>(
+    value: Node<'_>,
+    source: &'s [u8],
+    used: &mut HashSet<&'s [u8]>,
+) -> Vec<u8> {
     let Some(value) = without_type(value) else {
         return Vec::new();
     };
     if value.kind() == c"new_expression" {
-        return value
+        let class = value
             .field(c"constructor")
-            .and_then(|class| reference(class, source))
-            .map_or_else(Vec::new, |class| [b"new ", class].concat());
+            .and_then(|class| reference(class, source));
+        used.extend(class.map(first_part));
+        return class.map_or_else(Vec::new, |class| [b"new ", class].concat());
     }
     if value.kind() != c"object" {
         return Vec::new();
     }
     let mut parts: Vec<Vec<u8>> = Vec::new();
-    let mut leads = false;
+    let mut names = Vec::new();
     for member in value.named_children() {
-        let part = match member.kind().to_bytes() {
-            b"spread_element" => member
-                .named_child(0)
-                .and_then(|from| reference(from, source))
-                .map(|from| [b"...", from].concat()),
-            b"shorthand_property_identifier" => {
-                reference(member, source).map(<[u8]>::to_vec)
-            }
-            b"pair" => {
-                let key = member
-                    .field(c"key")
-                    .filter(|key| key.kind() == c"property_identifier")
-                    .and_then(|key| key.text(source))
-                    .filter(|key| plain_name(key));
+        let (key, from) = match member.kind().to_bytes() {
+            b"comment" => continue,
+            b"spread_element" => {
                 let from = member
-                    .field(c"value")
-                    .and_then(|from| reference(from, source))
-                    .unwrap_or_default();
-                key.map(|key| [key, b"=", from].concat())
+                    .named_child(0)
+                    .and_then(|from| reference(from, source));
+                parts.push(from.map_or_else(
+                    || b"?".to_vec(),
+                    |from| [b"...", from].concat(),
+                ));
+                names.extend(from);
+                continue;
             }
-            b"method_definition" => member
-                .field(c"name")
-                .and_then(|name| name.text(source))
-                .filter(|name| plain_name(name))
-                .map(|name| [name, b"="].concat()),
-            _ => None,
+            b"shorthand_property_identifier" => {
+                let name = reference(member, source);
+                (name, name)
+            }
+            b"pair" => (
+                member
+                    .field(c"key")
+                    .and_then(|key| member_name(key, source)),
+                member
+                    .field(c"value")
+                    .and_then(without_type)
+                    .and_then(|from| reference(from, source)),
+            ),
+            b"method_definition" => (
+                member
+                    .field(c"name")
+                    .and_then(|name| member_name(name, source)),
+                None,
+            ),
+            _ => (None, None),
         };
-        leads |= part.as_ref().is_some_and(|part| !part.ends_with(b"="));
-        parts.extend(part);
+        parts.push(match (key, from) {
+            (Some(b""), _) => continue,
+            (Some(key), Some(from)) if key == from => key.to_vec(),
+            (Some(key), from) => [key, b"=", from.unwrap_or_default()].concat(),
+            (None, _) => b"?".to_vec(),
+        });
+        names.extend(from);
     }
-    if !leads {
+    if names.is_empty() {
         return Vec::new();
     }
+    used.extend(names.into_iter().map(first_part));
     [b"{", parts.join(&b',').as_slice(), b"}"].concat()
 }
 
@@ -239,6 +561,6 @@ unsafe extern "C" fn cbm_rust_made_of(
         let value = Node::from_root(&value);
         let text =
             std::slice::from_raw_parts(source.cast::<u8>(), value.range().end);
-        in_arena(arena, &made_of(value, text))
+        in_arena(arena, &made_of(value, text, &mut HashSet::new()))
     }
 }

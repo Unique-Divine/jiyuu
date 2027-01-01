@@ -1445,6 +1445,9 @@ mod csharp_imports;
 #[path = "../internal/cbm/es_imports.rs"]
 mod es_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/hidden_names.rs"]
+mod hidden_names;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/java_imports.rs"]
 mod java_imports;
 #[cfg(feature = "native-engine-abi")]

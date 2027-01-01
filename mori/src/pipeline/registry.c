@@ -197,12 +197,12 @@ typedef struct mori_passed_values mori_passed_values_t;
 extern mori_passed_values_t *mori_passed_values_new(void);
 extern void mori_passed_values_free(mori_passed_values_t *table);
 extern void mori_passed_values_file(mori_passed_values_t *table, const char *scope,
-                                    size_t scope_len, const char *passes_on);
+                                    size_t scope_len, const char *path, const char *passes_on);
 extern void mori_passed_values_make(mori_passed_values_t *table, const char *variable,
                                     const char *made_of);
 extern void mori_passed_values_import(mori_passed_values_t *table, const char *scope,
                                       size_t scope_len, const char *local, const char *target,
-                                      size_t target_len);
+                                      size_t target_len, const char *path);
 extern bool mori_passed_values_seed(mori_passed_values_t *table, cbm_store_t *store,
                                     const char *project);
 typedef const char *(*mori_label_fn)(const void *registry, const char *qn);
@@ -2232,7 +2232,7 @@ bool cbm_registry_passed_file(cbm_registry_t *r, const char *project, const char
     if (!r->passed) {
         r->passed = mori_passed_values_new();
     }
-    mori_passed_values_file(r->passed, qn, len, passes_on);
+    mori_passed_values_file(r->passed, qn, len, rel, passes_on);
     for (int i = 0; i < result->defs.count; i++) {
         const CBMDefinition *def = &result->defs.items[i];
         const char *made_of = def_text(def, CBM_PROP_MADE_OF);
@@ -2247,12 +2247,12 @@ void cbm_registry_passed_import(cbm_registry_t *r, const char *project, const ch
                                 const char *file_qn, const char *local, const char *target_qn,
                                 const char *target_label, const char *target_file) {
     size_t len = strlen(target_qn);
-    if (target_label && strcmp(target_label, "Module") == 0) {
+    if (!target_label || strcmp(target_label, "Folder") != 0) {
         size_t scope = cbm_pipeline_fqn_symbol_prefix_len(project, target_file);
         len = scope > 0 && scope < len ? scope : len;
     }
     mori_passed_values_import(r->passed, file_qn, cbm_pipeline_fqn_symbol_prefix_len(project, rel),
-                              local, target_qn, len);
+                              local, target_qn, len, target_file);
 }
 
 bool cbm_registry_seed_passed(cbm_registry_t *r, cbm_store_t *store, const char *project) {
@@ -2264,18 +2264,6 @@ bool cbm_registry_seed_passed(cbm_registry_t *r, cbm_store_t *store, const char 
 
 static const char *passed_label(const void *registry, const char *qn) {
     return cbm_registry_label_of(registry, qn);
-}
-
-/* `Toc.insert()` with `import { Toc } from './toc'`: the function that `insert` is in the
- * object `Toc`, which can come from another file again. */
-static const char *passed_function(const cbm_registry_t *r, const char *from, const char *name,
-                                   const char *member) {
-    char found[CBM_SZ_512];
-    return r->passed && name && !strchr(member, '.') &&
-                   mori_passed_values_find(r->passed, from, name, member, passed_label, r, found,
-                                           sizeof(found))
-               ? cbm_ht_get_key(r->exact, found)
-               : NULL;
 }
 
 /* ── Lookup ──────────────────────────────────────────────────────── */
@@ -2893,10 +2881,6 @@ static cbm_resolution_t resolve_import_map(const cbm_registry_t *r, const char *
 
     if (!suffix || !suffix[0]) {
         return empty_result();
-    }
-    const char *passed = passed_function(r, resolved, value, suffix);
-    if (passed) {
-        return (cbm_resolution_t){passed, "import_map", CONF_IMPORT_MAP, REG_RESOLVED};
     }
     return resolve_below_import(r, resolved, suffix, value);
 }
@@ -6069,6 +6053,25 @@ cbm_resolution_t cbm_registry_resolve_lexical(const cbm_registry_t *r, const cha
     return empty_result();
 }
 
+/* `Toc.insert()` with `import { Toc } from './toc'`: the function that `insert` is in the
+ * object `Toc`, which can come from another file again. `value`: see imported_value. */
+static const char *passed_function(const cbm_registry_t *r, const char *callee, const char *value,
+                                   const char **keys, const char **vals, int count) {
+    const char *dot = strchr(callee, '.');
+    char name[CBM_SZ_256];
+    if (!r || !r->passed || !dot || strchr(dot + SKIP_ONE, '.') ||
+        (size_t)(dot - callee) >= sizeof(name) || !keys || !vals) {
+        return NULL;
+    }
+    snprintf(name, sizeof(name), "%.*s", (int)(dot - callee), callee);
+    const char *from = import_map_value(name, keys, vals, count);
+    char found[CBM_SZ_512];
+    return from && mori_passed_values_find(r->passed, from, value, dot + SKIP_ONE, passed_label, r,
+                                           found, sizeof(found))
+               ? cbm_ht_get_key(r->exact, found)
+               : NULL;
+}
+
 /* The registry step both call resolvers (pass_calls.c, pass_parallel.c) run
  * once the LSP has not answered: a Python bare name bound in an enclosing def
  * first (the LSP binds those locals itself; this covers the sites it did not
@@ -6077,7 +6080,8 @@ cbm_resolution_t cbm_registry_resolve_lexical(const cbm_registry_t *r, const cha
 cbm_resolution_t cbm_registry_resolve_call_scoped(
     const cbm_registry_t *r, const char *callee_name, const char *module_qn,
     const char **import_map_keys, const char **import_map_vals, int import_map_count,
-    CBMLanguage lang, const char *scope_qn, bool caller_test, const CBMImportArray *imports) {
+    CBMLanguage lang, const char *scope_qn, bool caller_test, const CBMImportArray *imports,
+    bool receiver_is_hidden) {
     if (lang == CBM_LANG_PYTHON) {
         cbm_resolution_t lexical =
             cbm_registry_resolve_lexical(r, callee_name, scope_qn, module_qn);
@@ -6085,9 +6089,16 @@ cbm_resolution_t cbm_registry_resolve_call_scoped(
             return lexical;
         }
     }
+    const char *value = imported_value(lang, callee_name, imports);
+    const char *passed = value && !receiver_is_hidden
+                             ? passed_function(r, callee_name, value, import_map_keys,
+                                               import_map_vals, import_map_count)
+                             : NULL;
+    if (passed) {
+        return (cbm_resolution_t){passed, "import_map", CONF_IMPORT_MAP, REG_RESOLVED};
+    }
     return resolve_call_lang(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                             import_map_count, lang, caller_test,
-                             imported_value(lang, callee_name, imports));
+                             import_map_count, lang, caller_test, value);
 }
 
 /* ── Fuzzy Resolve ──────────────────────────────────────────────── */

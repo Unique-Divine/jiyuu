@@ -463,6 +463,8 @@ typedef struct {
                                      // dependency (#1128). Not an import (no IMPORTS
                                      // edge): read by the same-module bound-receiver
                                      // guard. Default false.
+    bool receiver_is_hidden;         // JS/TS member call x.foo() where a parameter or a local
+                                     // variable hides the import x. Default false.
     bool receiver_is_self_attribute; // Python member call whose receiver is an attribute
                                      // chain rooted at self/cls but not self/cls itself
                                      // (self.compiler.apply_converters()). An object the

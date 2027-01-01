@@ -1252,7 +1252,7 @@ cbm_resolution_t cbm_pipeline_resolve_call_by_name(
     CBMLanguage lang, bool caller_test, const CBMImportArray *imports) {
     cbm_resolution_t res = cbm_registry_resolve_call_scoped(
         registry, call->callee_name, module_qn, imp_keys, imp_vals, imp_count, lang,
-        call->enclosing_func_qn, caller_test, imports);
+        call->enclosing_func_qn, caller_test, imports, call->receiver_is_hidden);
     if (lang != CBM_LANG_GO || !res.strategy || strcmp(res.strategy, "import_map") != 0 ||
         !cbm_pipeline_go_receiver_is_local(lsp_calls, call)) {
         return res;
@@ -1265,7 +1265,7 @@ cbm_resolution_t cbm_pipeline_resolve_call_by_name(
     }
     return cbm_registry_resolve_call_scoped(registry, method, module_qn, imp_keys, imp_vals,
                                             imp_count, lang, call->enclosing_func_qn, caller_test,
-                                            imports);
+                                            imports, false);
 }
 
 /* Vendor receivers, JVM library calls and cross-language name guesses

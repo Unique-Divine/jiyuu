@@ -1311,8 +1311,7 @@ static bool registry_seed_from_gbuf(cbm_registry_t *registry, const cbm_gbuf_t *
     }
     cbm_gbuf_foreach_node(gbuf, registry_visitor, &seed);
     cbm_registry_mark_script_locals(registry, gbuf);
-    bool ok = cbm_delta_shared_definitions(store, project, registry_shared_visitor, &seed) &&
-              cbm_registry_seed_passed(registry, store, project);
+    bool ok = cbm_delta_shared_definitions(store, project, registry_shared_visitor, &seed);
     if (seed.lang_by_path) {
         cbm_ht_free(seed.lang_by_path);
     }
@@ -6314,6 +6313,11 @@ static bool closure_snapshot_inbound(void *data) {
         }
         run->purged_definitions = run->purged_definitions || defines;
     }
+    /* The purge takes away the imports of a retained file that lead into a changed one. */
+    run->registry = cbm_registry_new();
+    if (!run->registry || !cbm_registry_seed_passed(run->registry, run->staging, run->project)) {
+        return false;
+    }
     return cbm_delta_snapshot_inbound(run->staging, run->project, run->purge_paths,
                                       run->purge_count, &run->snapshot, &run->snapshot_count) == 0;
 }
@@ -6514,12 +6518,10 @@ static bool closure_rehydrate_load_envjoin(closure_rehydrate_run_t *rehydrate) {
 static bool closure_rehydrate_seed_registry(closure_rehydrate_run_t *rehydrate) {
     closure_run_t *run = rehydrate->run;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (run->test_rehydrate_schedule.fault != 'R')
-#endif
-    {
-        run->registry = cbm_registry_new();
+    if (run->test_rehydrate_schedule.fault == 'R') {
+        cbm_registry_free(run->registry);
+        run->registry = NULL;
     }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_observe_rehydrate_step(run, 'R', run->registry ? 0 : -1);
 #endif
     if (!run->registry) {

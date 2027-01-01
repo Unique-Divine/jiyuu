@@ -481,12 +481,28 @@ const char *cbm_lsp_surface_package(CBMArena *arena, const char *json) {
     return name;
 }
 
+/* Is a default function or class of its own all that the file passes on? Who calls a member of
+ * it writes the name of a definition in this file. */
+static bool passes_own_default_only(yyjson_val *passed) {
+    size_t at;
+    size_t count;
+    yyjson_val *name;
+    yyjson_val *value;
+    yyjson_obj_foreach(passed, at, count, name, value) {
+        const char *text = yyjson_get_str(value);
+        return count == SKIP_ONE && text && strncmp(text, "default=~", 9) == 0 &&
+               !strchr(text, ';');
+    }
+    return false;
+}
+
 bool cbm_lsp_surface_passed_changed(const char *stored_json, const char *fresh_json) {
     yyjson_doc *stored = surface_head_value(stored_json, "\"pv\":");
     yyjson_doc *fresh = surface_head_value(fresh_json, "\"pv\":");
     bool same = stored && fresh
                     ? yyjson_equals(yyjson_doc_get_root(stored), yyjson_doc_get_root(fresh))
-                    : stored == fresh;
+                    : stored == fresh ||
+                          (!fresh_json && passes_own_default_only(yyjson_doc_get_root(stored)));
     yyjson_doc_free(stored);
     yyjson_doc_free(fresh);
     return !same;
