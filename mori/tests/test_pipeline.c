@@ -21500,6 +21500,26 @@ TEST(pipeline_call_on_a_passed_value_is_certain_or_none) {
          "import { Real as Mailer } from './insert';\nexport const Toc = new Mailer();\n",
          "export class Mailer {\n  insert() {}\n}\nexport class Real {\n  insert() {}\n}\n", NULL,
          NULL},
+        /* The import gives the default export, or all names of the file. */
+        {"default of the caller", ".toc.insert.insert",
+         "import Toc from './hub';\nexport function run() {\n  return Toc.insert(1);\n}\n",
+         "import { remove } from './toc/insert';\nexport const Toc = { insert: remove };\n"
+         "export { Toc as default } from './toc';\n",
+         NULL, NULL, NULL, NULL},
+        {"class and default class", ".toc.insert.Real.insert", CALL, HUB,
+         "import Mailer from './insert';\nexport const Toc = new Mailer();\n",
+         "export class Mailer {\n  insert() {}\n}\n"
+         "export default class Real {\n  insert() {}\n}\n",
+         NULL, NULL},
+        {"all names of a file", ".toc.insert.insert", CALL,
+         "import * as Toc from './kit';\nexport { Toc };\n", NULL, NULL, "kit.ts",
+         "import { remove } from './toc/insert';\nexport { insert } from './toc/insert';\n"
+         "export const Toc = { insert: remove };\n"},
+        {"member of all names", ".toc.insert.insert", CALL, HUB,
+         "import * as all from '../kit';\nexport const Toc = { insert: all.insert };\n", NULL,
+         "kit.ts",
+         "import { remove } from './toc/insert';\nexport { insert } from './toc/insert';\n"
+         "export const all = { insert: remove };\n"},
         /* Two paths that end alike. */
         {"same end", ".toc.insert.insert", CALL,
          "export { Toc } from './a/kit';\nexport { Toc as Two } from './toc/kit';\n", NULL, NULL,

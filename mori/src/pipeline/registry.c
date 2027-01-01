@@ -5794,11 +5794,9 @@ cbm_resolution_t cbm_registry_resolve_ref(const cbm_registry_t *r, const char *r
     return unpacked ? res : refuse_script_local(r, module_qn, res);
 }
 
-/* `import { x as y }` and `import x` in a script file give one value of the module:
- * its name there, for a call on it. NULL for `import * as x`, which gives all that
- * the module exports, also from other files. */
-static const char *imported_value(CBMLanguage lang, const char *callee_name,
-                                  const CBMImportArray *imports) {
+/* The import that gives a script file the `x` of a call `x.name`, or NULL. */
+static const CBMImport *receiver_import(CBMLanguage lang, const char *callee_name,
+                                        const CBMImportArray *imports) {
     const char *dot = callee_name ? strchr(callee_name, '.') : NULL;
     size_t len = dot ? (size_t)(dot - callee_name) : 0;
     for (int i = 0;
@@ -5806,13 +5804,26 @@ static const char *imported_value(CBMLanguage lang, const char *callee_name,
         const CBMImport *imp = &imports->items[i];
         if (imp->local_name && strlen(imp->local_name) == len &&
             strncmp(imp->local_name, callee_name, len) == 0) {
-            if (imp->member && strcmp(imp->member, "default") != 0) {
-                return imp->member;
-            }
-            return imp->member || imp->is_default ? imp->local_name : NULL;
+            return imp;
         }
     }
     return NULL;
+}
+
+/* The name that the other file exports it under. NULL for `import * as x`, which gives all
+ * that the module exports, also from other files. */
+static const char *exported_name(const CBMImport *imp) {
+    if (!imp || (!imp->member && !imp->is_default)) {
+        return NULL;
+    }
+    return imp->member ? imp->member : "default";
+}
+
+/* `import { x as y }` and `import x` give one value of the module: its name there, for a call
+ * on it. A default export has no name, so that of the importing file has to do. */
+static const char *imported_value(const CBMImport *imp) {
+    const char *name = exported_name(imp);
+    return name && strcmp(name, "default") == 0 ? imp->local_name : name;
 }
 
 static cbm_resolution_t resolve_call_lang(const cbm_registry_t *r, const char *callee_name,
@@ -6054,9 +6065,10 @@ cbm_resolution_t cbm_registry_resolve_lexical(const cbm_registry_t *r, const cha
 }
 
 /* `Toc.insert()` with `import { Toc } from './toc'`: the function that `insert` is in the
- * object `Toc`, which can come from another file again. `value`: see imported_value. */
-static const char *passed_function(const cbm_registry_t *r, const char *callee, const char *value,
-                                   const char **keys, const char **vals, int count) {
+ * object `Toc`, which can come from another file again. `exported`: see exported_name. */
+static const char *passed_function(const cbm_registry_t *r, const char *callee,
+                                   const char *exported, const char **keys, const char **vals,
+                                   int count) {
     const char *dot = strchr(callee, '.');
     char name[CBM_SZ_256];
     if (!r || !r->passed || !dot || strchr(dot + SKIP_ONE, '.') ||
@@ -6066,8 +6078,8 @@ static const char *passed_function(const cbm_registry_t *r, const char *callee, 
     snprintf(name, sizeof(name), "%.*s", (int)(dot - callee), callee);
     const char *from = import_map_value(name, keys, vals, count);
     char found[CBM_SZ_512];
-    return from && mori_passed_values_find(r->passed, from, value, dot + SKIP_ONE, passed_label, r,
-                                           found, sizeof(found))
+    return from && mori_passed_values_find(r->passed, from, exported, dot + SKIP_ONE, passed_label,
+                                           r, found, sizeof(found))
                ? cbm_ht_get_key(r->exact, found)
                : NULL;
 }
@@ -6089,16 +6101,17 @@ cbm_resolution_t cbm_registry_resolve_call_scoped(
             return lexical;
         }
     }
-    const char *value = imported_value(lang, callee_name, imports);
-    const char *passed = value && !receiver_is_hidden
-                             ? passed_function(r, callee_name, value, import_map_keys,
+    const CBMImport *import = receiver_import(lang, callee_name, imports);
+    const char *name = exported_name(import);
+    const char *passed = name && !receiver_is_hidden
+                             ? passed_function(r, callee_name, name, import_map_keys,
                                                import_map_vals, import_map_count)
                              : NULL;
     if (passed) {
         return (cbm_resolution_t){passed, "import_map", CONF_IMPORT_MAP, REG_RESOLVED};
     }
     return resolve_call_lang(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                             import_map_count, lang, caller_test, value);
+                             import_map_count, lang, caller_test, imported_value(import));
 }
 
 /* ── Fuzzy Resolve ──────────────────────────────────────────────── */
