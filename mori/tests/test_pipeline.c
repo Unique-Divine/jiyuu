@@ -20435,8 +20435,401 @@ static int count_edges_with(cbm_store_t *s, const char *project, const char *typ
                             const char *caller_suffix, const char *callee_suffix,
                             const char *fragment);
 
+/* An index file passes on a value: a call on it reaches the file that declares the value. */
+TEST(pipeline_call_on_a_value_that_an_index_file_passes_on) {
+#define USE(name, import, call) \
+    { "app/" name ".ts", import "\nexport function use_" name "() {\n  return " call ";\n}\n" }
+    static const char object[] = "const near = (a: number) => a;\nexport const pick = { near };\n";
+    static const char bare[] = "const near = (a: number) => a;\nexport const other = { near };\n";
+    static const char *const files[][2] = {
+        {"sel/one.ts", object},
+        {"sel/index.ts", "export * from './one';\n"},
+        {"named/one.ts", "const dim = (a: number) => a;\nexport const lamp = { dim };\n"},
+        {"named/index.ts", "export { lamp } from './one';\n"},
+        {"two/in/one.ts", "const spin = (a: number) => a;\nexport const wheel = { spin };\n"},
+        {"two/in/index.ts", "export * from './one';\n"},
+        {"two/index.ts", "export * from './in';\n"},
+        {"made/one.ts", "export class Act {\n  turn(a: number) {\n    return a;\n  }\n}\n"
+                        "export const lever = new Act();\n"},
+        {"made/index.ts", "export * from './one';\n"},
+        {"side/one.ts", "const lift = (a: number) => a;\nexport const crane = { lift };\n"},
+        {"side.ts", "export * from './side/one';\n"},
+        {"log/store.ts",
+         "export class StoreLogger {\n  error(a: string) {\n    return a;\n  }\n}\n"},
+        {"log/index.ts", "export * from './store';\nexport const logger = make();\n"},
+        {"far/away.ts", "export class Zed {\n  near() {}\n  dim() {}\n  spin() {}\n  turn() {}\n"
+                        "  lift() {}\n  error() {}\n}\n"},
+        USE("star", "import { pick } from '../sel';", "pick.near(1)"),
+        USE("renamed", "import { pick as hold } from '../sel';", "hold.near(1)"),
+        USE("named", "import { lamp } from '../named';", "lamp.dim(1)"),
+        USE("twice", "import { wheel } from '../two';", "wheel.spin(1)"),
+        USE("made", "import { lever } from '../made';", "lever.turn(1)"),
+        USE("side", "import { crane } from '../side';", "crane.lift(1)"),
+        USE("log", "import { logger } from '../log';", "logger.error('a')"),
+    };
+#undef USE
+    /* How many calls before, with and without `pick` in its file. */
+    static const struct {
+        const char *from;
+        const char *to;
+        int count[3];
+    } want[] = {
+        {".star.use_star", ".sel.one.near", {1, 0, 1}},
+        {".renamed.use_renamed", ".sel.one.near", {1, 0, 1}},
+        {".named.use_named", ".named.one.dim", {1, 1, 1}},
+        {".twice.use_twice", ".two.in.one.spin", {1, 1, 1}},
+        {".made.use_made", ".made.one.Act.turn", {1, 1, 1}},
+        {".side.use_side", ".side.one.lift", {1, 1, 1}},
+        {".log.use_log", ".StoreLogger.error", {0, 0, 0}},
+    };
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        /* Each state as an update, then as a fresh index. */
+        for (int run = 0; run < 6; run++) {
+            int state = run / 2;
+            write_temp_file(tmp, "sel/one.ts", state == 1 ? bare : object);
+            char db_path[512];
+            if (run % 2) {
+                snprintf(db_path, sizeof(db_path), "%s/fresh%d.db", tmp, state);
+            } else {
+                snprintf(db_path, sizeof(db_path), "%s/updated.db", tmp);
+            }
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                int count = count_edges_with(s, project, "CALLS", want[i].from, want[i].to, NULL);
+                if (count != want[i].count[state]) {
+                    printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from,
+                           want[i].to, count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A name that an import takes is no symbol with the name of a part of its path (jiyuu#2161). If the
  * symbol lies in the file that the path names, the import goes to the module of this file. */
+/* A path below a package names a file in the folder of the package, not below its entry
+ * (jiyuu#2173). */
+TEST(pipeline_import_of_a_file_below_a_package) {
+#define WORDS(name) "export function " name "(a) {\n  return a;\n}\n"
+#define USE(path, from, name)                                                            \
+    "import { " name " } from '" path "';\nexport function " from "() {\n  return " name \
+    "('a');\n}\n"
+#define AS(path, from, what, name) \
+    "import " what " from '" path "';\nexport function " from "() {\n  return " name "('a');\n}\n"
+    static const char *const files[][2] = {
+        {"packages/kit/package.json", "{\"name\": \"@acme/kit\", \"main\": \"./index.ts\"}"},
+        {"packages/kit/index.ts", "export {};\n"},
+        {"packages/kit/locale/words.ts", WORDS("pick")},
+        {"packages/kit/menu/index.ts", WORDS("open")},
+        {"packages/kit/tool.config.ts", WORDS("setup")},
+        {"other/words.ts", WORDS("pick") WORDS("open") WORDS("setup") WORDS("gone")},
+        {"app/file.ts", USE("@acme/kit/locale/words", "file", "pick")},
+        {"app/ending.ts", USE("@acme/kit/locale/words.js", "ending", "pick")},
+        {"app/folder.ts", USE("@acme/kit/menu", "folder", "open")},
+        {"app/dotted.ts", USE("@acme/kit/tool.config", "dotted", "setup")},
+        {"app/missing.ts", USE("@acme/kit/generated/words", "missing", "gone")},
+        /* No main, and the sources are below src/. */
+        {"packages/plain/package.json", "{\"name\": \"plain\"}"},
+        {"packages/plain/src/deep/hue.ts", WORDS("tint")},
+        {"other/hue.ts", WORDS("tint") WORDS("shade") WORDS("fade")},
+        {"app/short.ts", USE("plain/deep/hue", "short_path", "tint")},
+        /* exports: a name of its own, and a pattern to files that are built. */
+        {"packages/ex/package.json",
+         "{\"name\": \"@acme/ex\", \"exports\": {\".\": \"./dist/index.js\", "
+         "\"./color\": {\"types\": \"./dist/hue.d.ts\", \"import\": {\"default\": "
+         "\"./dist/hue.js\"}}, \"./x/*\": \"./dist/parts/*.js\"}}"},
+        {"packages/ex/src/hue.ts", WORDS("shade")},
+        {"packages/ex/src/parts/low.ts", WORDS("fade")},
+        /* A second package with the name, further down: its exports do not count. */
+        {"packages/old/ex/package.json", "{\"name\": \"@acme/ex\", \"exports\": "
+                                         "{\"./tone\": \"./src/parts/low.js\"}}"},
+        {"app/tone.ts", USE("@acme/ex/tone", "tone", "fade")},
+        {"app/named.ts", USE("@acme/ex/color", "named", "shade")},
+        {"app/pattern.ts", USE("@acme/ex/x/low", "pattern", "fade")},
+        /* The local name differs from the function, which has the name of its file. */
+        {"packages/kit/within.ts", WORDS("within") WORDS("beside")},
+        {"packages/kit/blend.ts", "export default function blend(a) {\n  return a;\n}\n"},
+        {"packages/kit/later.ts", "const later = (a) => a;\nexport default later;\n"},
+        {"packages/kit/plain.ts", "export default 1;\n" WORDS("other")},
+        {"other/local.ts", WORDS("near") WORDS("far") WORDS("mix") WORDS("soon") WORDS("none")},
+        {"packages/kit/screen.ts",
+         WORDS("screen") "export default function panel(a) {\n  return a;\n}\n"},
+        {"app/own.ts", AS("@acme/kit/screen", "own", "panel", "panel")},
+        {"app/renamed.ts", AS("@acme/kit/within", "renamed", "{ within as near }", "near")},
+        {"app/second.ts", AS("@acme/kit/within", "second", "{ beside as far }", "far")},
+        {"app/default.ts", AS("@acme/kit/blend", "by_default", "mix", "mix")},
+        {"app/as_default.ts", AS("@acme/kit/blend", "as_default", "{ default as mix }", "mix")},
+        {"packages/kit/Panel.tsx", "export const Panel = (p) => <p>{p.a}</p>;\n"},
+        {"packages/kit/Card.tsx", "export default function Card(p) {\n  return <p>{p.a}</p>;\n}\n"},
+        {"app/element.tsx",
+         "import { Panel as Inner } from '@acme/kit/Panel';\n"
+         "import Box from '../packages/kit/Card';\n"
+         "export function element() {\n  return <Inner a={<Box a={1} />} />;\n}\n"},
+        /* A component of an outside package is no function of the project. */
+        {"other/away.ts", WORDS("link")},
+        {"app/outside.tsx", "import Link from 'next/link';\nexport function outside() {\n"
+                            "  return <Link href=\"/\" />;\n}\n"},
+        {"app/part.vue",
+         "<script setup lang=\"ts\">\n" AS("@acme/kit/within", "part", "{ within as near }",
+                                           "near") "</script>\n"},
+        {"app/constant.ts", AS("@acme/kit/later", "constant", "soon", "soon")},
+        {"app/value.ts", AS("@acme/kit/plain", "value", "none", "none")},
+        {"app/rel_renamed.ts",
+         AS("../packages/kit/within", "rel_renamed", "{ within as near }", "near")},
+        {"app/rel_default.ts", AS("../packages/kit/blend", "rel_default", "mix", "mix")},
+        /* A default export that is an object of functions, one with the name of the file. */
+        {"packages/kit/color.ts",
+         WORDS("color") WORDS("shade_of") "export default { color, shade_of };\n"},
+        {"app/object.ts", AS("@acme/kit/color", "object", "paint", "paint.shade_of")},
+        {"app/rel_object.js", AS("../packages/kit/color", "rel_object", "paint", "paint.shade_of")},
+        {"app/vue_object.vue", "<script>\n" AS("../packages/kit/color", "vue_object", "paint",
+                                               "paint.shade_of") "</script>\n"},
+        /* A class: its static methods, their results, and another local name. */
+        {"packages/kit/Maker.ts",
+         "export class Maker {\n  static make(a: number): Maker {\n    return new Maker();\n  }\n"
+         "  static async later(a: number): Promise<Maker> {\n    return new Maker();\n  }\n  "
+         "build() {\n    return 1;\n  }\n}\n"},
+        {"packages/kit/tools.ts",
+         "export class Forge {\n  static make(a: number): Forge {\n    return new Forge();\n  }\n"
+         "  static async later(a: number): Promise<Forge> {\n    return new Forge();\n  }\n  "
+         "build() {\n    return 1;\n  }\n}\n"},
+        {"packages/kit/Press.ts", "export default class Press {\n  static make(a: number): Press "
+                                  "{\n    return new Press();\n  }\n"
+                                  "  static async later(a: number): Promise<Press> {\n    return "
+                                  "new Press();\n  }\n  build() {\n    return 1;\n  }\n}\n"},
+        {"other/Maker.ts",
+         "export class Decoy {\n  static make(a: number): Decoy {\n    return new Decoy();\n  }\n"
+         "  static async later(a: number): Promise<Decoy> {\n    return new Decoy();\n  }\n  "
+         "build() {\n    return 1;\n  }\n}\n"},
+        {"app/chain.ts", "import { Maker } from '@acme/kit/Maker';\nexport async function chain() "
+                         "{\n  return Maker.make(1).build();\n}\n"},
+        {"app/chain_rel.ts", "import { Maker } from '../packages/kit/Maker';\nexport async "
+                             "function chain_rel() {\n  return Maker.make(1).build();\n}\n"},
+        {"app/chain_later.ts",
+         "import { Maker } from '@acme/kit/Maker';\nexport async function chain_later() {\n"
+         "  return (await Maker.later(1)).build();\n}\n"},
+        {"app/chain_tools.ts", "import { Forge } from '@acme/kit/tools';\nexport async function "
+                               "chain_tools() {\n  return Forge.make(1).build();\n}\n"},
+        {"app/chain_as.ts", "import { Forge as Smithy } from '../packages/kit/tools';\nexport "
+                            "async function chain_as() {\n  return Smithy.make(1).build();\n}\n"},
+        {"app/made.ts", "import { Maker as Builder } from '@acme/kit/Maker';\nexport async "
+                        "function made() {\n  return new Builder();\n}\n"},
+        {"app/made_rel.ts", "import { Forge as Builder } from '../packages/kit/tools';\nexport "
+                            "async function made_rel() {\n  return new Builder().build();\n}\n"},
+        {"app/pressed.ts", "import Stamp from '@acme/kit/Press';\nexport async function pressed() "
+                           "{\n  return Stamp.make(1).build();\n}\n"},
+        /* A folder with the name of a package that has no such file, and another language. */
+        {"packages/parts/package.json", "{\"name\": \"parts\"}"},
+        {"web/parts/util.ts", WORDS("fit")},
+        {"web/use_parts.ts", USE("parts/util", "use_parts", "fit")},
+        {"contracts/plain/Words.sol", "contract Words {}\n"},
+        {"app/use.sol", "import \"plain/Words.sol\";\ncontract Use {}\n"},
+    };
+#undef WORDS
+#undef AS
+#undef USE
+    static const struct {
+        const char *type;
+        const char *from;
+        const char *to;
+        int count;
+    } want[] = {
+        {"CALLS", ".file.file", ".locale.words.pick", 1},
+        {"IMPORTS", ".file.ts.__file__", ".locale.words", 1},
+        {"CALLS", ".ending.ending", ".locale.words.pick", 1},
+        {"CALLS", ".folder.folder", ".kit.menu.open", 1},
+        {"IMPORTS", ".folder.ts.__file__", ".kit.menu", 1},
+        {"CALLS", ".dotted.dotted", "config.setup", 1},
+        {"IMPORTS", ".missing.ts.__file__", ".packages", 0},
+        {"CALLS", ".short.short_path", ".src.deep.hue.tint", 1},
+        {"CALLS", ".named.named", ".ex.src.hue.shade", 1},
+        {"CALLS", ".pattern.pattern", ".src.parts.low.fade", 1},
+        {"CALLS", ".own.own", ".kit.screen.panel", 1},
+        {"CALLS", ".own.own", ".kit.screen.screen", 0},
+        {"CALLS", ".renamed.renamed", ".kit.within.within", 1},
+        {"CALLS", ".second.second", ".kit.within.beside", 1},
+        {"CALLS", ".default.by_default", ".kit.blend.blend", 1},
+        {"CALLS", ".as_default.as_default", ".kit.blend.blend", 1},
+        {"CALLS", ".outside.outside", ".other.away.link", 0},
+        {"CALLS", ".element.element", ".kit.Panel.Panel", 1},
+        {"CALLS", ".element.element", ".kit.Card.Card", 1},
+        {"CALLS", ".part.part", ".kit.within.within", 1},
+        {"CALLS", ".constant.constant", ".kit.later.later", 1},
+        {"CALLS", ".value.value", ".kit.plain", 0},
+        {"CALLS", ".rel_renamed.rel_renamed", ".kit.within.within", 1},
+        {"CALLS", ".rel_default.rel_default", ".kit.blend.blend", 1},
+        {"CALLS", ".object.object", ".kit.color.shade_of", 1},
+        {"CALLS", ".rel_object.rel_object", ".kit.color.shade_of", 1},
+        {"CALLS", ".vue_object.vue_object", ".kit.color.shade_of", 1},
+        {"CALLS", ".chain.chain", ".kit.Maker.Maker.make", 1},
+        {"CALLS", ".chain.chain", ".kit.Maker.Maker.build", 1},
+        {"CALLS", ".chain_rel.chain_rel", ".kit.Maker.Maker.make", 1},
+        {"CALLS", ".chain_rel.chain_rel", ".kit.Maker.Maker.build", 1},
+        {"CALLS", ".chain_later.chain_later", ".kit.Maker.Maker.later", 1},
+        {"CALLS", ".chain_later.chain_later", ".kit.Maker.Maker.build", 1},
+        {"CALLS", ".chain_tools.chain_tools", ".kit.tools.Forge.make", 1},
+        {"CALLS", ".chain_tools.chain_tools", ".kit.tools.Forge.build", 1},
+        {"CALLS", ".chain_as.chain_as", ".kit.tools.Forge.make", 1},
+        {"CALLS", ".chain_as.chain_as", ".kit.tools.Forge.build", 1},
+        {"CALLS", ".made.made", ".kit.Maker.Maker", 1},
+        {"CALLS", ".made_rel.made_rel", ".kit.tools.Forge", 1},
+        {"CALLS", ".made_rel.made_rel", ".kit.tools.Forge.build", 1},
+        {"CALLS", ".pressed.pressed", ".kit.Press.Press.make", 1},
+        {"CALLS", ".pressed.pressed", ".kit.Press.Press.build", 1},
+        {"IMPORTS", ".use_parts.ts.__file__", ".web.parts.util", 1},
+        {"IMPORTS", ".use.sol.__file__", ".contracts.plain.Words.Words", 1},
+        {"IMPORTS", ".tone.ts.__file__", ".ex.src", 0},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/imports.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int count = count_edges_with(s, project, want[i].type, want[i].from, want[i].to, NULL);
+            if (count != want[i].count) {
+                printf("  %d fillers: %s %s -> %s: %d\n", fillers, want[i].type, want[i].from,
+                       want[i].to, count);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
+/* A new file below src/ can be what the name of its package stands for, though
+ * package.json lists only the built file. The update must find the importers. */
+TEST(pipeline_new_source_moves_the_imports_of_its_package) {
+#define TWO(name)                                                           \
+    "export function " name "() {\n  return 1;\n}\nexport function of" name \
+    "(a) {\n  return a;\n}\n"
+#define USE(path, name)                                                                         \
+    "import { of" name " } from '" path "';\nexport function use" name "() {\n  return of" name \
+    "(1);\n}\n"
+    static const char *const files[][2] = {
+        {"packages/dial/package.json", "{\"name\": \"@acme/dial\", \"main\": \"dist/main.js\"}"},
+        {"packages/dial/src/dial.ts", TWO("dial")},
+        {"packages/gauge/package.json", "{\"name\": \"@acme/gauge\", \"main\": \"dist/index.js\"}"},
+        {"packages/gauge/lib/gauge.ts", TWO("gauge")},
+        {"packages/hue/package.json", "{\"name\": \"@acme/hue\", \"exports\": {\"./color\": "
+                                      "{\"default\": \"./dist/tint.js\"}}}"},
+        {"packages/hue/src/base.ts", "export const base = 1;\n"},
+        {"app/use_dial.ts", USE("@acme/dial", "dial")},
+        {"app/use_gauge.ts", USE("@acme/gauge", "gauge")},
+        {"app/use_hue.ts", USE("@acme/hue/color", "tint")},
+    };
+    static const char *const added[][2] = {
+        {"packages/dial/src/main.ts", "export * from './dial';\n"},
+        {"packages/gauge/src/extra.ts", "export const extra = 1;\n"},
+        {"packages/hue/src/tint.ts", TWO("tint")},
+    };
+#undef TWO
+#undef USE
+    /* Where the import goes before and after the files are added. */
+    static const char *const want[][3] = {
+        {".use_dial.ts.__file__", ".packages.dial.src", ".packages.dial.src.main"},
+        {".use_gauge.ts.__file__", ".packages.gauge", ".packages.gauge.src"},
+        {".use_hue.ts.__file__", NULL, ".packages.hue.src.tint"},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    for (int i = 0; i < 60; i++) {
+        char name[64];
+        char body[64];
+        snprintf(name, sizeof(name), "pad/filler%d.js", i);
+        snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+        write_temp_file(tmp, name, body);
+    }
+    /* A full index, its update, and a fresh index of the same files. */
+    static const char *const routes[] = {NULL, "repair", NULL};
+    int wrong = 0;
+    for (int run = 0; run < 3; run++) {
+        if (run == 1) {
+            for (size_t i = 0; i < sizeof(added) / sizeof(added[0]); i++) {
+                write_temp_file(tmp, added[i][0], added[i][1]);
+            }
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/%s.db", tmp, run == 2 ? "fresh" : "updated");
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        if (routes[run]) {
+            const char *reason = NULL;
+            ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), routes[run]);
+        }
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            const char *to = want[i][run ? 2 : 1];
+            int count = count_edges_with(s, project, "IMPORTS", want[i][0], to ? to : "", NULL);
+            if (count != (to ? 1 : 0)) {
+                printf("  run %d: %s -> %s: %d\n", run, want[i][0], to ? to : "anything", count);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+    }
+    th_rmtree(tmp);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 TEST(pipeline_import_names_no_symbol_of_its_path) {
 #define USE(import, name, call) import "\nexport function " name "() {\n  return " call ";\n}\n"
 #define TWO(name)                                                           \
@@ -20485,9 +20878,19 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"packages/crank/src/a.test.ts", TWO("crank")},
         {"packages/app/crank_use.ts",
          USE("import { ofcrank } from '@acme/crank';", "crank_use", "ofcrank(1)")},
+        /* The entry itself has a function with the name of the package. */
+        {"packages/valve/package.json", "{\"name\": \"@acme/valve\", \"main\": \"src/main.ts\"}"},
+        {"packages/valve/src/main.ts", TWO("valve")},
+        {"packages/app/valve_use.ts",
+         USE("import { ofvalve } from '@acme/valve';", "valve_use", "ofvalve(1)")},
+        {"packages/app/valve_whole.ts",
+         USE("import turn from '@acme/valve';", "valve_whole", "turn()")},
+        {"packages/app/valve_named.ts",
+         USE("import { valve } from '@acme/valve';", "valve_named", "valve()")},
         {"site/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \"src\"}}"},
         {"site/src/knob.ts", TWO("knob")},
         {"site/src/user/base.ts", USE("import { ofknob } from 'knob';", "base", "ofknob(1)")},
+        {"pkg/package.json", "{\"name\": \"@acme/pkg\"}"},
         {"pkg/src/user/sub.ts",
          USE("import { ofgauge } from '@acme/pkg/shared/gauge';", "sub", "ofgauge(1)")},
     };
@@ -20526,6 +20929,11 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"CALLS", ".relay_use.relay_use", ".create.ofcreate", 1},
         {"IMPORTS", ".crank_use.ts.__file__", ".crank.src.main", 1},
         {"CALLS", ".crank_use.crank_use", ".src.main.ofcrank", 1},
+        {"CALLS", ".valve_use.valve_use", ".src.main.ofvalve", 1},
+        {"CALLS", ".valve_use.valve_use", ".src.main.valve", 0},
+        {"IMPORTS", ".valve_use.ts.__file__", ".valve.src.main", 1},
+        {"CALLS", ".valve_whole.valve_whole", ".src.main.valve", 1},
+        {"CALLS", ".valve_named.valve_named", ".src.main.valve", 1},
         {"CALLS", ".base.base", ".src.knob.ofknob", 1},
         {"CALLS", ".base.base", ".src.knob.knob", 0},
         {"IMPORTS", ".base.ts.__file__", ".src.knob", 1},
@@ -48903,6 +49311,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
+    RUN_TEST(pipeline_call_on_a_value_that_an_index_file_passes_on);
+    RUN_TEST(pipeline_import_of_a_file_below_a_package);
+    RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);

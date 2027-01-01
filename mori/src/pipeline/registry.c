@@ -1306,6 +1306,35 @@ static bool same_module_receiver_guard_lang(CBMLanguage lang) {
            lang == CBM_LANG_SVELTE || lang == CBM_LANG_ASTRO;
 }
 
+static bool registered_in_test(const cbm_registry_t *r, const char *qn) {
+    const qn_array_t *arr = cbm_ht_get(r->by_name, simple_name(qn));
+    for (int i = 0; arr && i < arr->count; i++) {
+        if (strcmp(arr->items[i], qn) == 0) {
+            return qn_test_flags(arr)[i] != 0;
+        }
+    }
+    return false;
+}
+
+void cbm_script_trust_imported_name(const cbm_registry_t *r, CBMLanguage lang,
+                                    const char *callee_name, const CBMImportArray *imports,
+                                    bool caller_test, cbm_resolution_t *res) {
+    if (!same_module_receiver_guard_lang(lang) || !callee_name || !imports || !res->strategy ||
+        strcmp(res->strategy, "unique_name") != 0 ||
+        (!caller_test && registered_in_test(r, res->qualified_name))) {
+        return;
+    }
+    for (int i = 0; i < imports->count; i++) {
+        const CBMImport *imp = &imports->items[i];
+        /* `{ within as near }`: a project function called `near` is another one. */
+        if (imp->local_name && strcmp(imp->local_name, callee_name) == 0 &&
+            (!imp->member || strcmp(imp->member, callee_name) == 0)) {
+            res->confidence = CONF_UNIQUE_NAME;
+            return;
+        }
+    }
+}
+
 /* Builtin globals of the JS runtime (ECMAScript, browser, Node/CommonJS). Like
  * PERL_BUILTINS a fact about the language, not about corpus fashion. MUST stay
  * sorted ASCII-ascending for bsearch. */
@@ -1916,7 +1945,7 @@ static bool registry_label_is_callable(const char *label) {
  * (cbm_pipeline_fqn_module), minus the trailing `__init__` / `index` segment
  * that symbol QNs drop (pkg/__init__.py defines proj.pkg.f). 0 when there is
  * no module QN or `qualified_name` does not extend that prefix. */
-static size_t python_def_prefix_len(const char *module_qn, const char *qualified_name) {
+static size_t file_def_prefix_len(const char *module_qn, const char *qualified_name) {
     static const char *const dropped[] = {".__init__", ".index"};
     size_t n = module_qn ? strlen(module_qn) : 0;
     for (size_t i = 0; i < sizeof(dropped) / sizeof(dropped[0]); i++) {
@@ -2553,27 +2582,186 @@ int cbm_registry_size(const cbm_registry_t *r) {
 /* ── Resolution ──────────────────────────────────────────────────── */
 
 /* Callback context for import_map_suffix scan */
+/* How well `local.suffix()` fits `qn`, a name below the file that the one value
+ * `local` comes from. Such a call says nothing about a class that is not named:
+ * `logger.error()` is no proof for `ClickHouseLogger.error` in some file of the
+ * same folder, and `schema.parse()` none for `parse` in `schema.test.ts`. */
+typedef enum { BELOW_NO, BELOW_ONE_CLASS, BELOW_NAMED } below_fit_t;
+
+/* The length of the segment that starts at `part`, without its dot. */
+static size_t segment_len(const char *part, const char *end) {
+    const char *dot = memchr(part, '.', (size_t)(end - part));
+    return (size_t)((dot ? dot : end) - part);
+}
+
+/* `media.ts` has its code in `media.web.ts` or `media/index.ios.ts` too. Gives
+ * the part of the path after such an ending. */
+static const char *skip_platform(const char *part, const char *end) {
+    static const char *const names[] = {"web", "ios", "android", "native"};
+    const char *at = part;
+    if (segment_len(at, end) == strlen("index") && strncmp(at, "index.", strlen("index.")) == 0) {
+        at += strlen("index.");
+    }
+    size_t len = at < end ? segment_len(at, end) : 0;
+    for (size_t i = 0; len > 0 && i < sizeof(names) / sizeof(names[0]); i++) {
+        if (len == strlen(names[i]) && strncmp(at, names[i], len) == 0) {
+            return at[len] == '.' ? at + len + SKIP_ONE : at + len;
+        }
+    }
+    return part;
+}
+
+/* Is there a variable `value` beside the symbol that `qn` names up to `end`? */
+static bool variable_beside(const cbm_registry_t *r, const char *qn, const char *end,
+                            const char *value) {
+    char beside[CBM_SZ_512];
+    int len = snprintf(beside, sizeof(beside), "%.*s.%s", (int)(end - qn), qn, value);
+    const char *label =
+        len > 0 && (size_t)len < sizeof(beside) ? cbm_registry_label_of(r, beside) : NULL;
+    return label && strcmp(label, "Variable") == 0;
+}
+
+/* Is a part of `part` up to `end` called `value`, in any case? */
+static bool has_segment(const char *part, const char *end, const char *value) {
+    size_t value_len = strlen(value);
+    while (part < end) {
+        size_t len = segment_len(part, end);
+        if (len == value_len && strncasecmp(part, value, len) == 0) {
+            return true;
+        }
+        part += len + SKIP_ONE;
+    }
+    return false;
+}
+
+static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, bool is_test,
+                                 size_t base_len, const char *value, size_t suffix_len) {
+    const char *label = cbm_registry_label_of(r, qn);
+    const char *end = qn + strlen(qn) - suffix_len;
+    const char *below = qn + base_len;
+    /* An index file passes `pick` on from the file of `export const pick = { near }`. */
+    if (variable_beside(r, qn, end, value)) {
+        return BELOW_NAMED;
+    }
+    const char *in_file = skip_platform(below, end);
+    /* In a test only what the import names itself counts. */
+    if (!is_test) {
+        const char *part = below - SKIP_ONE;
+        while (part > qn && part[-SKIP_ONE] != '.') {
+            part--; /* the last segment of the import itself: `client` in `./client` */
+        }
+        if (cbm_label_is_type_like(label) || has_segment(part, end, value) ||
+            (in_file >= end && in_file > below)) {
+            return BELOW_NAMED;
+        }
+    }
+    if (in_file >= end || !label || strcmp(label, "Method") != 0) {
+        return BELOW_NO;
+    }
+    /* A class of the imported file, or of the file of `export const pick = new Act()`. */
+    const char *class_dot = end - SKIP_ONE;
+    while (*class_dot != '.') {
+        class_dot--; /* at the latest the dot before `below` */
+    }
+    bool one_part = segment_len(in_file, end) == (size_t)(end - in_file);
+    return (one_part && !is_test) || variable_beside(r, qn, class_dot, value) ? BELOW_ONE_CLASS
+                                                                              : BELOW_NO;
+}
+
+/* import_map_suffix fallback: a QN that starts with resolved+"." and ends with
+ * "."+suffix. Its last segment equals the last segment of suffix, so probe the
+ * by_name index and tail-check the (few) candidates instead of cbm_ht_foreach
+ * over the WHOLE exact table — that scan ran per unresolved call and dominated
+ * elasticsearch's resolve phase (94% of samples: 700k-entry foreach + strlen per
+ * entry). `value`: see imported_value. Then a file or class with this name decides, or
+ * a function beside a variable with this name, or else the only class with the method in
+ * the imported file or beside such a variable. */
+static cbm_resolution_t resolve_below_import(const cbm_registry_t *r, const char *resolved,
+                                             const char *suffix, const char *value) {
+    char base[CBM_SZ_512];
+    char tail[CBM_SZ_256];
+    snprintf(base, sizeof(base), "%s.", resolved);
+    snprintf(tail, sizeof(tail), ".%s", suffix);
+    size_t base_len = strlen(base);
+    size_t tail_len = strlen(tail);
+    const qn_array_t *arr = cbm_ht_get(r->by_name, simple_name(suffix));
+    const uint8_t *is_test = arr ? qn_test_flags(arr) : NULL;
+    const char *only = NULL;
+    int classes = 0;
+    for (int i = 0; arr && i < arr->count; i++) {
+        const char *qn = arr->items[i];
+        size_t len = strlen(qn);
+        if (len < base_len + tail_len || strncmp(qn, base, base_len) != 0 ||
+            strcmp(qn + len - tail_len, tail) != 0) {
+            continue;
+        }
+        below_fit_t fit = BELOW_NAMED;
+        if (value) {
+            fit = one_value_fit(r, qn, is_test[i], base_len, value, tail_len);
+        }
+        if (fit == BELOW_NAMED) {
+            only = qn;
+            classes = SKIP_ONE;
+            break;
+        }
+        if (fit == BELOW_ONE_CLASS) {
+            only = qn;
+            classes++;
+        }
+    }
+    return classes == SKIP_ONE
+               ? (cbm_resolution_t){only, "import_map_suffix", CONF_IMPORT_MAP_SUFFIX, REG_RESOLVED}
+               : empty_result();
+}
+
+/* What the import map has for a local name. Prefers the per-file TLS hash
+ * cache (O(1)) over the linear scan when available. */
+static const char *import_map_value(const char *local, const char **keys, const char **vals,
+                                    int map_count) {
+    if (_import_map_cache) {
+        return (const char *)cbm_ht_get(_import_map_cache, local);
+    }
+    for (int i = 0; keys && vals && i < map_count; i++) {
+        if (strcmp(keys[i], local) == 0) {
+            return vals[i];
+        }
+    }
+    return NULL;
+}
+
+/* `import paint from './color'` stands for the function `color` there, so that
+ * `paint()` finds it. With `export default { color, other }` it is an object of
+ * functions of the file: `paint.other` is `other` beside `color`. */
+static cbm_resolution_t resolve_beside_default(const cbm_registry_t *r, const char *value,
+                                               const char *suffix) {
+    const char *leaf = value ? strrchr(value, '.') : NULL;
+    size_t leaf_len = leaf ? strlen(leaf) : 0;
+    size_t module_len = leaf ? (size_t)(leaf - value) : 0;
+    if (!suffix || !suffix[0] || module_len <= leaf_len ||
+        strncmp(leaf - leaf_len, leaf, leaf_len) != 0) {
+        return empty_result();
+    }
+    const char *label = cbm_registry_label_of(r, value);
+    if (!label || strcmp(label, "Function") != 0) {
+        return empty_result();
+    }
+    char candidate[CBM_SZ_512];
+    int len = snprintf(candidate, sizeof(candidate), "%.*s.%s", (int)module_len, value, suffix);
+    const char *stored =
+        len > 0 && (size_t)len < sizeof(candidate) ? cbm_ht_get_key(r->exact, candidate) : NULL;
+    return stored ? (cbm_resolution_t){stored, "import_map", CONF_IMPORT_MAP, REG_RESOLVED}
+                  : empty_result();
+}
+
 /* Strategy 1: Import map lookup (exact → suffix fallback) */
 static cbm_resolution_t resolve_import_map(const cbm_registry_t *r, const char *prefix,
                                            const char *suffix, const char **keys, const char **vals,
-                                           int map_count) {
+                                           int map_count, const char *value) {
     if (!keys || !vals || map_count <= 0) {
         return empty_result();
     }
 
-    /* Find prefix in import map keys. Prefer the per-file TLS hash
-     * cache (O(1)) over the linear scan when available. */
-    const char *resolved = NULL;
-    if (_import_map_cache) {
-        resolved = (const char *)cbm_ht_get(_import_map_cache, prefix);
-    } else {
-        for (int i = 0; i < map_count; i++) {
-            if (strcmp(keys[i], prefix) == 0) {
-                resolved = vals[i];
-                break;
-            }
-        }
-    }
+    const char *resolved = import_map_value(prefix, keys, vals, map_count);
     if (!resolved) {
         return empty_result();
     }
@@ -2612,33 +2800,7 @@ static cbm_resolution_t resolve_import_map(const cbm_registry_t *r, const char *
         return (cbm_resolution_t){stored_key, "import_map", CONF_IMPORT_MAP, REG_RESOLVED};
     }
 
-    /* import_map_suffix fallback: find a QN starting with resolved+"." and
-     * ending with "."+suffix. Any such QN's last segment equals the last
-     * segment of suffix, so probe the by_name index and tail-check the (few)
-     * candidates instead of cbm_ht_foreach over the WHOLE exact table — that
-     * scan ran per unresolved call and dominated elasticsearch's resolve
-     * phase (94% of samples: 700k-entry foreach + strlen per entry). */
-    if (suffix && suffix[0]) {
-        char resolved_dot[CBM_SZ_512];
-        char dot_suffix[CBM_SZ_256];
-        snprintf(resolved_dot, sizeof(resolved_dot), "%s.", resolved);
-        snprintf(dot_suffix, sizeof(dot_suffix), ".%s", suffix);
-        qn_array_t *arr = cbm_ht_get(r->by_name, simple_name(suffix));
-        if (arr) {
-            size_t rd_len = strlen(resolved_dot);
-            size_t ds_len = strlen(dot_suffix);
-            for (int i = 0; i < arr->count; i++) {
-                const char *qn = arr->items[i];
-                size_t klen = strlen(qn);
-                if (klen >= rd_len + ds_len && strncmp(qn, resolved_dot, rd_len) == 0 &&
-                    strcmp(qn + klen - ds_len, dot_suffix) == 0) {
-                    return (cbm_resolution_t){qn, "import_map_suffix", CONF_IMPORT_MAP_SUFFIX,
-                                              REG_RESOLVED};
-                }
-            }
-        }
-    }
-    return empty_result();
+    return suffix && suffix[0] ? resolve_below_import(r, resolved, suffix, value) : empty_result();
 }
 
 /* Exact same-module lookup without ever hashing a truncated candidate. The
@@ -3467,6 +3629,22 @@ static void candidates_in_reach(const cbm_registry_t *r, const qn_array_t *arr, 
         .items = items, .count = n, .cap = n, .is_test = is_test, .is_test_cap = n, .lang = lang};
 }
 
+/* Is `qn` a top-level symbol of the caller's file, or a member of one? For
+ * `app/index.ts`, whose symbols are `app.name`, `app.other.name` can also be of
+ * the file `app/other.ts`. So the owner must be a symbol too. */
+static bool declared_in_file(const cbm_registry_t *r, const char *qn, const char *module_qn) {
+    size_t len = file_def_prefix_len(module_qn, qn);
+    const char *last = strrchr(qn, '.');
+    if (len == 0 || last == qn + len) {
+        return len != 0;
+    }
+    char owner[CBM_SZ_512];
+    int n = snprintf(owner, sizeof(owner), "%.*s", (int)(last - qn), qn);
+    return n > 0 && (size_t)n < sizeof(owner) &&
+           !memchr(qn + len + SKIP_ONE, '.', (size_t)(last - qn) - len - SKIP_ONE) &&
+           cbm_registry_label_of(r, owner) != NULL;
+}
+
 /* Strategies 3.5, 3 and 4 over one same-name candidate set. `lang` reaches
  * receiver_chain_admits and value_receiver_blind only (see there): it is the
  * calling file's language on the CALLS path and CBM_LANG_COUNT on every other
@@ -3496,8 +3674,13 @@ static cbm_resolution_t resolve_name_candidates(const cbm_registry_t *r, const q
             return empty_result();
         }
         double conf = CONF_UNIQUE_NAME;
+        /* A mock below an imported folder is not what product code calls. */
+        bool mock = same_module_receiver_guard_lang(lang) && !caller_test &&
+                    qn_test_flags(arr)[0] && strchr(callee_name, '.');
         if (import_vals && import_count > 0 &&
-            !is_import_reachable(arr->items[0], import_vals, import_count)) {
+            (mock || !is_import_reachable(arr->items[0], import_vals, import_count)) &&
+            !(same_module_receiver_guard_lang(lang) &&
+              declared_in_file(r, arr->items[0], module_qn))) {
             conf *= DEFAULT_CONFIDENCE;
         }
         return (cbm_resolution_t){arr->items[0], "unique_name", conf, REG_RESOLVED};
@@ -3581,7 +3764,8 @@ static cbm_resolution_t registry_resolve_chain(const cbm_registry_t *r, const ch
                                                const char *module_qn, const char **import_map_keys,
                                                const char **import_map_vals, int import_map_count,
                                                size_t scope_len, bool skip_members,
-                                               CBMLanguage lang, bool caller_test) {
+                                               CBMLanguage lang, bool caller_test,
+                                               const char *value) {
     /* Split callee at the first path separator: "pkg.Func" → prefix="pkg",
      * suffix="Func".  Rust/C++ use "::" rather than ".", so honor whichever
      * separator appears first ("lib::square" → prefix="lib", suffix="square").
@@ -3610,8 +3794,13 @@ static cbm_resolution_t registry_resolve_chain(const cbm_registry_t *r, const ch
     }
 
     /* Strategy 1: import map */
-    cbm_resolution_t res =
-        resolve_import_map(r, prefix, suffix, import_map_keys, import_map_vals, import_map_count);
+    cbm_resolution_t res = resolve_import_map(r, prefix, suffix, import_map_keys, import_map_vals,
+                                              import_map_count, value);
+    if (!(res.qualified_name && res.qualified_name[0]) && same_module_receiver_guard_lang(lang)) {
+        res = resolve_beside_default(
+            r, import_map_value(prefix, import_map_keys, import_map_vals, import_map_count),
+            suffix);
+    }
     if (!(res.qualified_name && res.qualified_name[0])) {
         /* Strategy 2: same module */
         res = resolve_same_module(r, callee_name, suffix, module_qn, scope_len);
@@ -3689,7 +3878,8 @@ static cbm_resolution_t registry_resolve_scoped(const cbm_registry_t *r, const c
                                                 const char *module_qn, const char **import_map_keys,
                                                 const char **import_map_vals, int import_map_count,
                                                 size_t scope_len, bool skip_members,
-                                                CBMLanguage call_lang, bool caller_test) {
+                                                CBMLanguage call_lang, bool caller_test,
+                                                const char *value) {
     if (!r || !callee_name) {
         return empty_result();
     }
@@ -3711,9 +3901,9 @@ static cbm_resolution_t registry_resolve_scoped(const cbm_registry_t *r, const c
         cached->caller_test == caller_test)
         return cached->res;
 
-    cbm_resolution_t res =
-        registry_resolve_chain(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                               import_map_count, scope_len, skip_members, call_lang, caller_test);
+    cbm_resolution_t res = registry_resolve_chain(r, callee_name, module_qn, import_map_keys,
+                                                  import_map_vals, import_map_count, scope_len,
+                                                  skip_members, call_lang, caller_test, value);
 
     /* Data relations (Table/View) are lineage-only registry members: common
      * table names (users, orders, config) collide with code identifiers across
@@ -5493,7 +5683,7 @@ cbm_resolution_t cbm_registry_resolve(const cbm_registry_t *r, const char *calle
                                       const char **import_map_vals, int import_map_count) {
     cbm_resolution_t res = registry_resolve_scoped(
         r, callee_name, module_qn, import_map_keys, import_map_vals, import_map_count,
-        module_qn ? strlen(module_qn) : 0, false, CBM_LANG_COUNT, false);
+        module_qn ? strlen(module_qn) : 0, false, CBM_LANG_COUNT, false, NULL);
     return refuse_script_local(r, module_qn, res);
 }
 
@@ -5508,7 +5698,7 @@ cbm_resolution_t cbm_registry_resolve_lang(const cbm_registry_t *r, const char *
                                            CBMLanguage lang) {
     cbm_resolution_t res = registry_resolve_scoped(
         r, callee_name, module_qn, import_map_keys, import_map_vals, import_map_count,
-        lang_scope_len(module_qn, lang), false, CBM_LANG_COUNT, false);
+        lang_scope_len(module_qn, lang), false, CBM_LANG_COUNT, false, NULL);
     return refuse_script_local(r, module_qn, res);
 }
 
@@ -5518,14 +5708,35 @@ cbm_resolution_t cbm_registry_resolve_ref(const cbm_registry_t *r, const char *r
                                           CBMLanguage lang, bool caller_test, bool unpacked) {
     cbm_resolution_t res = registry_resolve_scoped(
         r, ref_name, module_qn, import_map_keys, import_map_vals, import_map_count,
-        lang_scope_len(module_qn, lang), false, CBM_LANG_COUNT, caller_test);
+        lang_scope_len(module_qn, lang), false, CBM_LANG_COUNT, caller_test, NULL);
     return unpacked ? res : refuse_script_local(r, module_qn, res);
+}
+
+/* `import { x as y }` and `import x` in a script file give one value of the module:
+ * its name there, for a call on it. NULL for `import * as x`, which gives all that
+ * the module exports, also from other files. */
+static const char *imported_value(CBMLanguage lang, const char *callee_name,
+                                  const CBMImportArray *imports) {
+    const char *dot = callee_name ? strchr(callee_name, '.') : NULL;
+    size_t len = dot ? (size_t)(dot - callee_name) : 0;
+    for (int i = 0;
+         len > 0 && imports && same_module_receiver_guard_lang(lang) && i < imports->count; i++) {
+        const CBMImport *imp = &imports->items[i];
+        if (imp->local_name && strlen(imp->local_name) == len &&
+            strncmp(imp->local_name, callee_name, len) == 0) {
+            if (imp->member && strcmp(imp->member, "default") != 0) {
+                return imp->member;
+            }
+            return imp->member || imp->is_default ? imp->local_name : NULL;
+        }
+    }
+    return NULL;
 }
 
 static cbm_resolution_t resolve_call_lang(const cbm_registry_t *r, const char *callee_name,
                                           const char *module_qn, const char **import_map_keys,
                                           const char **import_map_vals, int import_map_count,
-                                          CBMLanguage lang, bool caller_test) {
+                                          CBMLanguage lang, bool caller_test, const char *value) {
     /* A bare C call never names a member: a struct member is reached through
      * its object (cbm_call_onto_field_policy refuses every Field it lands on)
      * and C has no methods. So its Field and Method namesakes do not compete
@@ -5534,7 +5745,7 @@ static cbm_resolution_t resolve_call_lang(const cbm_registry_t *r, const char *c
                         !strstr(callee_name, "->");
     return registry_resolve_scoped(r, callee_name, module_qn, import_map_keys, import_map_vals,
                                    import_map_count, lang_scope_len(module_qn, lang), skip_members,
-                                   lang, caller_test);
+                                   lang, caller_test, value);
 }
 
 cbm_resolution_t cbm_registry_resolve_call_lang(const cbm_registry_t *r, const char *callee_name,
@@ -5542,7 +5753,7 @@ cbm_resolution_t cbm_registry_resolve_call_lang(const cbm_registry_t *r, const c
                                                 const char **import_map_vals, int import_map_count,
                                                 CBMLanguage lang) {
     return resolve_call_lang(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                             import_map_count, lang, false);
+                             import_map_count, lang, false, NULL);
 }
 
 /* ── Class-qualified route handlers (PHP, #1146) ─────────────────── */
@@ -5711,7 +5922,7 @@ cbm_resolution_t cbm_registry_resolve_lineage(const cbm_registry_t *r, const cha
      * few distinct relation refs, so the chain walk stays cheap. */
     cbm_resolution_t res = registry_resolve_chain(
         r, callee_name, module_qn, import_map_keys, import_map_vals, import_map_count,
-        module_qn ? strlen(module_qn) : 0, false, CBM_LANG_COUNT, false);
+        module_qn ? strlen(module_qn) : 0, false, CBM_LANG_COUNT, false, NULL);
     return refuse_script_local(r, module_qn, res);
 }
 
@@ -5731,7 +5942,7 @@ cbm_resolution_t cbm_registry_resolve_lexical(const cbm_registry_t *r, const cha
     char scope[CBM_SZ_512];
     char candidate[CBM_SZ_512];
     size_t len = scope_qn ? strlen(scope_qn) : 0;
-    size_t floor = python_def_prefix_len(module_qn, scope_qn);
+    size_t floor = file_def_prefix_len(module_qn, scope_qn);
     if (!r || !callee_name || !callee_name[0] || strchr(callee_name, '.') ||
         strstr(callee_name, "::") || len == 0 || len >= sizeof(scope) || floor == 0) {
         return empty_result();
@@ -5765,12 +5976,10 @@ cbm_resolution_t cbm_registry_resolve_lexical(const cbm_registry_t *r, const cha
  * first (the LSP binds those locals itself; this covers the sites it did not
  * resolve), then the language-aware chain. One entry point, so the two
  * resolvers cannot diverge on the rule. */
-cbm_resolution_t cbm_registry_resolve_call_scoped(const cbm_registry_t *r, const char *callee_name,
-                                                  const char *module_qn,
-                                                  const char **import_map_keys,
-                                                  const char **import_map_vals,
-                                                  int import_map_count, CBMLanguage lang,
-                                                  const char *scope_qn, bool caller_test) {
+cbm_resolution_t cbm_registry_resolve_call_scoped(
+    const cbm_registry_t *r, const char *callee_name, const char *module_qn,
+    const char **import_map_keys, const char **import_map_vals, int import_map_count,
+    CBMLanguage lang, const char *scope_qn, bool caller_test, const CBMImportArray *imports) {
     if (lang == CBM_LANG_PYTHON) {
         cbm_resolution_t lexical =
             cbm_registry_resolve_lexical(r, callee_name, scope_qn, module_qn);
@@ -5779,7 +5988,8 @@ cbm_resolution_t cbm_registry_resolve_call_scoped(const cbm_registry_t *r, const
         }
     }
     return resolve_call_lang(r, callee_name, module_qn, import_map_keys, import_map_vals,
-                             import_map_count, lang, caller_test);
+                             import_map_count, lang, caller_test,
+                             imported_value(lang, callee_name, imports));
 }
 
 /* ── Fuzzy Resolve ──────────────────────────────────────────────── */
