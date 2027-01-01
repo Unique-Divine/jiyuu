@@ -2621,35 +2621,41 @@ static bool variable_beside(const cbm_registry_t *r, const char *qn, const char 
     return label && strcmp(label, "Variable") == 0;
 }
 
-static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, size_t base_len,
-                                 const char *value, size_t suffix_len) {
-    const char *label = cbm_registry_label_of(r, qn);
-    if (label && cbm_label_is_type_like(label)) {
-        return BELOW_NAMED;
-    }
-    const char *end = qn + strlen(qn) - suffix_len;
-    /* An index file passes `pick` on from the file of `export const pick = { near }`. */
-    if (variable_beside(r, qn, end, value)) {
-        return BELOW_NAMED;
-    }
-    const char *below = qn + base_len;
-    const char *part = below - SKIP_ONE;
-    while (part > qn && part[-SKIP_ONE] != '.') {
-        part--; /* the last segment of the import itself: `client` in `./client` */
-    }
+/* Is a part of `part` up to `end` called `value`, in any case? */
+static bool has_segment(const char *part, const char *end, const char *value) {
     size_t value_len = strlen(value);
     while (part < end) {
         size_t len = segment_len(part, end);
         if (len == value_len && strncasecmp(part, value, len) == 0) {
-            return BELOW_NAMED;
+            return true;
         }
         part += len + SKIP_ONE;
     }
-    const char *in_file = skip_platform(below, end);
-    if (in_file >= end) {
-        return in_file > below ? BELOW_NAMED : BELOW_NO;
+    return false;
+}
+
+static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, bool is_test,
+                                 size_t base_len, const char *value, size_t suffix_len) {
+    const char *label = cbm_registry_label_of(r, qn);
+    const char *end = qn + strlen(qn) - suffix_len;
+    const char *below = qn + base_len;
+    /* An index file passes `pick` on from the file of `export const pick = { near }`. */
+    if (variable_beside(r, qn, end, value)) {
+        return BELOW_NAMED;
     }
-    if (!label || strcmp(label, "Method") != 0) {
+    const char *in_file = skip_platform(below, end);
+    /* In a test only what the import names itself counts. */
+    if (!is_test) {
+        const char *part = below - SKIP_ONE;
+        while (part > qn && part[-SKIP_ONE] != '.') {
+            part--; /* the last segment of the import itself: `client` in `./client` */
+        }
+        if (cbm_label_is_type_like(label) || has_segment(part, end, value) ||
+            (in_file >= end && in_file > below)) {
+            return BELOW_NAMED;
+        }
+    }
+    if (in_file >= end || !label || strcmp(label, "Method") != 0) {
         return BELOW_NO;
     }
     /* A class of the imported file, or of the file of `export const pick = new Act()`. */
@@ -2658,7 +2664,7 @@ static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, size_t
         class_dot--;
     }
     bool one_part = segment_len(in_file, end) == (size_t)(end - in_file);
-    return one_part || (*class_dot == '.' && variable_beside(r, qn, class_dot, value))
+    return (one_part && !is_test) || (class_dot > below && variable_beside(r, qn, class_dot, value))
                ? BELOW_ONE_CLASS
                : BELOW_NO;
 }
@@ -2692,7 +2698,7 @@ static cbm_resolution_t resolve_below_import(const cbm_registry_t *r, const char
         }
         below_fit_t fit = BELOW_NAMED;
         if (value) {
-            fit = is_test[i] ? BELOW_NO : one_value_fit(r, qn, base_len, value, tail_len);
+            fit = one_value_fit(r, qn, is_test[i], base_len, value, tail_len);
         }
         if (fit == BELOW_NAMED) {
             only = qn;
