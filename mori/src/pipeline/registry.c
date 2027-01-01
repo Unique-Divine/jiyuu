@@ -5310,6 +5310,85 @@ static bool swift_keeps_label_match(const swift_inference_t *context, swift_orig
     return origin == SWIFT_ORIGIN_CONSTRUCTED || origin == SWIFT_ORIGIN_INFERRED;
 }
 
+/* The property of this class. The graph files it under the module and names its class only in
+ * `parent_class`. */
+static const char *swift_property(const cbm_gbuf_t *graph, const char *class_qn, const char *name) {
+    const cbm_gbuf_node_t **nodes = NULL;
+    int count = 0;
+    if (cbm_gbuf_find_by_name(graph, name, &nodes, &count) != 0) {
+        return NULL;
+    }
+    char parent[CBM_SZ_4K];
+    int n = snprintf(parent, sizeof(parent), "\"parent_class\":\"%s\"", class_qn);
+    if (n < 0 || (size_t)n >= sizeof(parent)) {
+        return NULL;
+    }
+    for (int i = 0; i < count; i++) {
+        if (strcmp(nodes[i]->label, "Variable") == 0 && nodes[i]->properties_json &&
+            strstr(nodes[i]->properties_json, parent)) {
+            return nodes[i]->qualified_name;
+        }
+    }
+    return NULL;
+}
+
+/* A call without a receiver can run the closure in a local value, a parameter or a property.
+ * Swift takes a local name first, then the members of the class. Among those, a method that
+ * fits wins. The result is the property in `out`, no target for another value, or 0 if the
+ * call runs none. */
+static int swift_value_candidates(const swift_inference_t *context, const CBMCall *call,
+                                  const char **out, int out_cap) {
+    const CBMFileResult *file = context->file;
+    const char *name = call->callee_name;
+    if (!file || !context->graph || strchr(name, '.')) {
+        return 0;
+    }
+    char class_qn[CBM_SZ_4K];
+    swift_enclosing_class(call, class_qn);
+    bool in_class = false;
+    for (int i = 0; i < file->type_assigns.count; i++) {
+        const CBMTypeAssign *a = &file->type_assigns.items[i];
+        int rank = swift_assignment_rank(a, name, call, class_qn, NULL, false);
+        if (rank == SWIFT_SCOPE_LOCAL && a->scope_end_byte) {
+            return SWIFT_INCOMPATIBLE;
+        }
+        in_class = in_class || rank == SWIFT_SCOPE_CLASS;
+    }
+    if (!class_qn[0] || (context->module_qn && strcmp(class_qn, context->module_qn) == 0)) {
+        return 0;
+    }
+    const char *types[SWIFT_MAX_ANCESTORS] = {class_qn};
+    const char *property = NULL;
+    int count = SKIP_ONE;
+    for (int i = 0; i < count; i++) {
+        const char *owner = types[i];
+        if (swift_owner_candidates(context->registry, context->graph, file, context->module_qn,
+                                   call, name, out, out_cap, &owner) != 0) {
+            return 0;
+        }
+        if (!property) {
+            property = swift_property(context->graph, types[i], name);
+        }
+        if (!property) {
+            property = swift_property(context->graph, owner, name);
+        }
+        swift_parent_types(context->registry, context->graph, owner, types, &count);
+    }
+    if (!property && in_class && context->module_qn) {
+        /* Properties of one name in two classes of a file share a node, which names one class. */
+        char qn[CBM_SZ_4K];
+        int n = snprintf(qn, sizeof(qn), "%s.%s", context->module_qn, name);
+        const cbm_gbuf_node_t *node =
+            n > 0 && (size_t)n < sizeof(qn) ? cbm_gbuf_find_by_qn(context->graph, qn) : NULL;
+        property = node && strcmp(node->label, "Variable") == 0 ? node->qualified_name : NULL;
+    }
+    if (property) {
+        out[0] = property;
+        return SKIP_ONE;
+    }
+    return in_class ? SWIFT_INCOMPATIBLE : 0;
+}
+
 static int swift_candidates_for_file(const swift_inference_t *context, swift_binding_work_t *work,
                                      const CBMCall *call, const char **out, int out_cap) {
     const cbm_registry_t *r = context->registry;
@@ -5319,6 +5398,10 @@ static int swift_candidates_for_file(const swift_inference_t *context, swift_bin
     int import_count = context->import_count;
     if (!r || !call || !call->callee_name || !out || out_cap < SKIP_ONE) {
         return 0;
+    }
+    int value = swift_value_candidates(context, call, out, out_cap);
+    if (value != 0) {
+        return value;
     }
     if (swift_call_uses_named_receiver(file, call)) {
         const cbm_gbuf_t *graph = context->graph;
