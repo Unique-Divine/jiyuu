@@ -2,6 +2,10 @@
 
 use std::ffi::CStr;
 
+/// Why a call on a local variable has no target yet. The Go walk writes
+/// it. `rows` and `cbm_pipeline_go_receiver_is_local` read it.
+pub(crate) const UNKNOWN_LOCAL_TYPE: &CStr = c"unknown_local_type";
+
 /// Resolve the original spelling first, then consult the file's import aliases
 /// or its own package. A missing package or binding leaves the call unresolved.
 fn resolve<'a, T>(

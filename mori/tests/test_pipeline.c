@@ -7627,6 +7627,194 @@ static void rank_probe_parallel(const char *tmp, const char *source, const char 
     *other = rank_probe_count(db, project, source, target, other_file);
 }
 
+/* A Go import without a name is known by the `package` line of the imported
+ * folder, not by the last part of its path. Another package has a function of
+ * the same name, so a guess by name finds no single target. */
+TEST(pipeline_go_import_has_the_name_of_its_package) {
+    static const struct {
+        const char *module;
+        const char *file;
+        const char *package;
+        const char *import;
+        const char *beside; /* a file whose package line must not count */
+        const char *other;  /* the folder of the other package */
+    } cases[] = {
+        {"example.com/shop/v2", "open.go", "shop", "example.com/shop/v2", NULL, "other"},
+        {"gopkg.in/shop.v2", "open.go", "shop", "gopkg.in/shop.v2", NULL, "other"},
+        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box", "package box_test\n",
+         "other"},
+        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box",
+         "//go:build ignore\n\npackage main\n", "other"},
+        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box",
+         "//go:build tools\n\npackage tools\n", "other"},
+        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box",
+         "package documentation\n", "other"},
+        {"example.com/m", "api/v1/open.go", "v1", "example.com/m/api/v1", NULL, "other"},
+        {"example.com/m", "a/box/open.go", "red", "example.com/m/a/box", NULL, "b/box"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_package_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        char text[256];
+        snprintf(text, sizeof(text), "module %s\n\ngo 1.22\n", cases[i].module);
+        write_temp_file(tmp, "go.mod", text);
+        snprintf(text, sizeof(text), "package %s\n\nfunc Open() int { return 1 }\n",
+                 cases[i].package);
+        write_temp_file(tmp, cases[i].file, text);
+        char other_file[64];
+        snprintf(other_file, sizeof(other_file), "%s/open.go", cases[i].other);
+        write_temp_file(tmp, other_file, "package other\n\nfunc Open() int { return 2 }\n");
+        if (cases[i].beside) {
+            bool is_test = strstr(cases[i].beside, "_test") != NULL;
+            write_temp_file(tmp, is_test ? "go-box/a_test.go" : "go-box/a.go", cases[i].beside);
+        }
+        char caller[256];
+        snprintf(caller, sizeof(caller),
+                 "package use\n\nimport \"%s\"\n\nfunc Run() int { return %s.Open() }\n",
+                 cases[i].import, cases[i].package);
+        write_temp_file(tmp, "use/run.go", caller);
+        rank_probe_t r;
+        rank_probe(tmp, "use/run.go", caller, "Run", "Open", cases[i].file, other_file, &r);
+        int want = -1;
+        int other = -1;
+        rank_probe_parallel(tmp, "Run", "Open", cases[i].file, other_file, &want, &other);
+        th_rmtree(tmp);
+        if (r.want[0] != 1 || r.want[1] != 1 || r.want[2] != 1 || want != 1) {
+            printf("  %s: full %d, updates %d %d, parallel %d\n", cases[i].import, r.want[0],
+                   r.want[1], r.want[2], want);
+        }
+        ASSERT_EQ(r.want[0], 1);
+        ASSERT_EQ(r.want[1], 1);
+        ASSERT_EQ(r.want[2], 1);
+        ASSERT_EQ(want, 1);
+        ASSERT_EQ(r.other[0] + r.other[1] + r.other[2] + other, 0);
+    }
+    PASS();
+}
+
+/* An index from before the package names were stored has none for an unchanged folder. A
+ * deleted file makes the update read its importers again. They keep the links they had. */
+TEST(pipeline_go_import_keeps_its_name_on_an_older_index) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_older_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "go.mod", "module example.com/m\n\ngo 1.22\n");
+    write_temp_file(tmp, "api/v1/open.go",
+                    "package v1\n\ntype Ctx struct{}\n\nfunc (c Ctx) Put() int { return 1 "
+                    "}\n\nfunc Get() Ctx { return Ctx{} }\n");
+    write_temp_file(tmp, "other/open.go",
+                    "package other\n\ntype Box struct{}\n\nfunc (b Box) Put() int { return 2 }\n");
+    write_temp_file(tmp, "gone/gone.go", "package gone\n\nfunc Gone() int { return 3 }\n");
+    write_temp_file(tmp, "use/run.go",
+                    "package use\n\nimport (\n\t\"example.com/m/api/v1\"\n"
+                    "\t\"example.com/m/gone\"\n)\n\n"
+                    "func Run() int { return v1.Get().Put() + gone.Gone() }\n");
+    for (int i = 0; i < 55; i++) {
+        char path[64];
+        char body[96];
+        snprintf(path, sizeof(path), "pad/older_pad_%02d.js", i);
+        snprintf(body, sizeof(body), "function olderPad%02d() { return %d; }\n", i, i);
+        write_temp_file(tmp, path, body);
+    }
+    char db[512];
+    snprintf(db, sizeof(db), "%s/older.db", tmp);
+    int links[2] = {-1, -1};
+    cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
+    for (int run = 0; run < 2; run++) {
+        if (run == 1) {
+            sqlite3 *raw = NULL;
+            ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+            int rc = sqlite3_exec(
+                raw, "UPDATE lsp_surface SET defs_json = json_remove(defs_json, '$.pkg')", NULL,
+                NULL, NULL);
+            int changed = sqlite3_changes(raw);
+            sqlite3_close(raw);
+            ASSERT_EQ(rc, SQLITE_OK);
+            ASSERT_GT(changed, 0);
+            char gone[512];
+            snprintf(gone, sizeof(gone), "%s/gone/gone.go", tmp);
+            ASSERT_EQ(remove(gone), 0);
+        }
+        cbm_pipeline_incremental_test_reset_faults();
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        int rc = cbm_pipeline_run(p);
+        route = cbm_pipeline_incremental_test_last_route();
+        char project[256];
+        snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p));
+        cbm_pipeline_free(p);
+        ASSERT_EQ(rc, 0);
+        links[run] = rank_probe_count(db, project, "Run", "Put", "api/v1/open.go");
+    }
+    th_rmtree(tmp);
+    ASSERT_EQ(links[0], 1);
+    ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(links[1], 1);
+    PASS();
+}
+
+/* A local variable hides the package of its name, also when only another file tells its
+ * type. A call before the declaration still means the package. */
+TEST(pipeline_go_local_hides_the_package_of_its_name) {
+    static const struct {
+        const char *body;
+        bool package;
+        int links;
+    } cases[] = {
+        {"box := other.Get(); return box.Open()", false, 1},
+        {"box, _ := other.Two(); return func() int { return box.Open() }()", false, 1},
+        {"for _, box := range other.All() { return box.Open() }; return 0", false, 1},
+        {"n := box.Open(); box := other.Get(); _ = box; return n", true, 1},
+        /* No file tells this type. Two packages have an Open, so the name is no help. */
+        {"box := outside.New(); return box.Open()", false, 0},
+    };
+    static const char *const folders[] = {"go-box", "box"};
+    for (size_t i = 0; i < 2 * sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *folder = folders[i % 2];
+        bool package = cases[i / 2].package;
+        int links = cases[i / 2].links;
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_hidden_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        write_temp_file(tmp, "go.mod", "module example.com/m\n\ngo 1.22\n");
+        char box_file[64];
+        snprintf(box_file, sizeof(box_file), "%s/open.go", folder);
+        write_temp_file(tmp, box_file, "package box\n\nfunc Open() int { return 1 }\n");
+        write_temp_file(tmp, "other/open.go",
+                        "package other\n\ntype Ctx struct{}\n\n"
+                        "func (c Ctx) Open() int { return 2 }\n\n"
+                        "func Get() Ctx { return Ctx{} }\n\n"
+                        "func Two() (Ctx, error) { return Ctx{}, nil }\n\n"
+                        "func All() []Ctx { return nil }\n");
+        char caller[512];
+        snprintf(caller, sizeof(caller),
+                 "package use\n\nimport (\n\t\"example.com/m/%s\"\n\t\"example.com/m/other\"\n"
+                 "\t\"example.com/outside\"\n)\n\n"
+                 "var _, _, _ = box.Open, other.Get, outside.New\n\nfunc Run() int { %s }\n",
+                 folder, cases[i / 2].body);
+        write_temp_file(tmp, "use/run.go", caller);
+        const char *right = package ? box_file : "other/open.go";
+        const char *wrong = package ? "other/open.go" : box_file;
+        rank_probe_t r;
+        rank_probe(tmp, "use/run.go", caller, "Run", "Open", right, wrong, &r);
+        int want = -1;
+        int other = -1;
+        rank_probe_parallel(tmp, "Run", "Open", right, wrong, &want, &other);
+        th_rmtree(tmp);
+        if (r.want[0] != links || r.other[0] != 0 || want != links || other != 0) {
+            printf("  %s, %s: right %d, wrong %d, parallel %d %d\n", folder, cases[i / 2].body,
+                   r.want[0], r.other[0], want, other);
+        }
+        ASSERT_EQ(r.want[0], links);
+        ASSERT_EQ(r.want[1], links);
+        ASSERT_EQ(r.want[2], links);
+        ASSERT_EQ(want, links);
+        ASSERT_EQ(r.other[0] + r.other[1] + r.other[2] + other, 0);
+    }
+    PASS();
+}
+
 /* Every definition in a test file ranks as test, not only its callables. The
  * extractor gives a definition the file's test verdict only for functions,
  * methods and the module, so a package-level variable in a _test.go file
@@ -21016,6 +21204,508 @@ TEST(pipeline_new_source_moves_the_imports_of_its_package) {
     PASS();
 }
 
+/* `@/x/tool` is the file `x/tool` in the one folder above the importing file that has it, unless
+ * the settings know the alias. The project has no package.json, so the search ends at its folder.
+ */
+TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
+#define ONE(name) "export function " name "(a) {\n  return a;\n}\n"
+#define USE(path, name) \
+    "import { act } from '" path "';\nexport function " name "() {\n  return act(1);\n}\n"
+    static const char *const files[][2] = {
+        {"free/src/x/tool.ts", ONE("act")},
+        {"free/src/deep/use.ts", USE("@/x/tool", "by_free")},
+        {"top/tool.ts", ONE("act")},
+        {"free/src/deep/high.ts", USE("~/top/tool", "by_top")},
+        {"free/src/deep/hash.ts", USE("#/x/tool", "by_hash")},
+        {"free/src/deep/none.ts", USE("@/missing/tool", "by_none")},
+        /* A package in another one: nothing above its package.json counts. */
+        {"outer/package.json", "{\"name\": \"outer\"}"},
+        {"outer/lib/kit.ts", ONE("act")},
+        {"outer/apps/a/package.json", "{}"},
+        {"outer/apps/a/src/feat/inner_none.ts", USE("@/lib/kit", "by_inner_none")},
+        {"outer/apps/b/package.json", "{\"private\": true}"},
+        {"outer/apps/b/src/lib/kit.ts", ONE("act")},
+        {"outer/apps/b/src/feat/inner_own.ts", USE("@/lib/kit", "by_inner_own")},
+        {"grow/lib/kit.ts", ONE("act")},
+        {"grow/app/src/grown.ts", USE("@/lib/kit", "by_grown")},
+        /* A known alias leads to src, although a nearer folder has the path too. */
+        {"known/tsconfig.json", "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"./src/*\"]}}}"},
+        {"known/src/x/tool.ts", ONE("act")},
+        {"known/src/x/piece.part.ts", ONE("act")},
+        {"known/src/deep/x/tool.ts", ONE("act")},
+        {"known/src/deep/x/piece.part.ts", ONE("act")},
+        {"known/src/deep/use.ts", USE("@/x/tool", "by_known")},
+        {"known/src/deep/dotted.ts", USE("@/x/piece.part", "by_dotted")},
+        {"known/src/deep/gone/tool.ts", ONE("act")},
+        {"known/src/deep/lost.ts", USE("@/gone/tool", "by_lost")},
+        /* A baseUrl does not say what the alias is. */
+        {"base/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \".\"}}"},
+        {"base/src/x/tool.ts", ONE("act")},
+        {"base/src/deep/use.ts", USE("@/x/tool", "by_base")},
+    };
+    /* A second file for the alias. It appears, and goes again. */
+    static const char second[] = "free/src/deep/x/tool.ts";
+    /* So does this package.json. */
+    static const char package[] = "grow/app/package.json";
+    static const struct {
+        const char *from;
+        const char *to;
+        int count[2];
+    } want[] = {
+        {".free.src.deep.use.ts.__file__", ".free.src.x.tool", {1, 0}},
+        {".free.src.deep.use.ts.__file__", ".free.src.deep.x.tool", {0, 0}},
+        {".hash.ts.__file__", "tool", {0, 0}},
+        {".high.ts.__file__", ".top.tool", {1, 1}},
+        {".inner_none.ts.__file__", "kit", {0, 0}},
+        {".inner_own.ts.__file__", ".apps.b.src.lib.kit", {1, 1}},
+        {".inner_own.ts.__file__", ".outer.lib.kit", {0, 0}},
+        {".grown.ts.__file__", ".grow.lib.kit", {1, 0}},
+        {".none.ts.__file__", "tool", {0, 0}},
+        {".known.src.deep.use.ts.__file__", ".known.src.x.tool", {1, 1}},
+        {".known.src.deep.use.ts.__file__", ".known.src.deep.x.tool", {0, 0}},
+        {".dotted.ts.__file__", ".known.src.x.piece.part", {1, 1}},
+        {".dotted.ts.__file__", ".known.src.deep.x.piece.part", {0, 0}},
+        {".lost.ts.__file__", "tool", {0, 0}},
+        {".base.src.deep.use.ts.__file__", ".base.src.x.tool", {1, 1}},
+    };
+    int wrong = 0;
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_unknown_alias_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        for (int run = 0; run < 3; run++) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/%s", tmp, second);
+            if (run == 1) {
+                write_temp_file(tmp, second, ONE("act"));
+                write_temp_file(tmp, package, "{}");
+            } else if (run == 2) {
+                ASSERT_EQ(remove(path), 0);
+                snprintf(path, sizeof(path), "%s/%s", tmp, package);
+                ASSERT_EQ(remove(path), 0);
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/updated.db", tmp);
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                int count = count_edges_with(s, project, "IMPORTS", want[i].from, want[i].to, NULL);
+                if (count != want[i].count[run == 1]) {
+                    printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from,
+                           want[i].to, count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+#undef ONE
+#undef USE
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* `kit` is a package, but TypeScript first looks for `kit.ts` or `kit/index.ts` at the
+ * `baseUrl` of the settings in force. */
+TEST(pipeline_import_of_a_single_name_below_base_url) {
+#define FN(name) "export function " name "(a) {\n  return a;\n}\n"
+#define USE(import, path, call) \
+    "import " import " from '" path "';\nexport function run() {\n  return " call "(1);\n}\n"
+#define BASE(base) "{\"compilerOptions\": {\"baseUrl\": \"" base "\"}}"
+#define LISTED \
+    "{\"dependencies\": {\"kit\": \"1\", \"@else/kit\": \"1\", \"gear\": \"1\", \"none\": \"1\"}}"
+    static const char *const files[][2] = {
+        /* The project folder itself. A file beside the importing one does not count. */
+        {"package.json", LISTED},
+        {"tsconfig.json", BASE(".")},
+        {"kit.ts", FN("kit") FN("turn")},
+        {"gear/index.ts", FN("gear")},
+        {"app/kit.ts", FN("kit") FN("turn")},
+        {"app/none.ts", FN("none")},
+        {"app/named.ts", USE("{ kit }", "kit", "kit")},
+        {"app/other.ts", USE("{ turn }", "kit", "turn")},
+        {"app/whole.ts", USE("* as all", "kit", "all.turn")},
+        {"app/Part.vue", "<script>\n" USE("{ kit }", "kit", "kit") "</script>\n"},
+        {"app/taken.js", "const { kit } = require('kit');\nexport function run() {\n"
+                         "  return kit(1);\n}\n"},
+        {"app/index_file.ts", USE("{ gear }", "gear", "gear")},
+        {"app/no_file.ts", USE("{ none }", "none", "none")},
+        {"app/scoped.ts", USE("{ kit }", "@else/kit", "kit")},
+        {"app/builtin.ts", USE("{ kit }", "node:kit", "kit")},
+        /* A module of Node comes before a file of the project. `test` is one only as
+         * `node:test`, and `types` is none. */
+        {"node/tsconfig.json", BASE("src")},
+        {"node/src/events.ts", FN("on")},
+        {"node/src/constants/index.ts", FN("limit")},
+        {"node/src/test.ts", FN("check")},
+        {"node/src/types.ts", FN("shape")},
+        {"node/app/node_named.ts", USE("{ on }", "events", "on")},
+        {"node/app/node_whole.ts", USE("* as all", "events", "all.on")},
+        {"node/app/node_prefix.ts", USE("{ on }", "node:events", "on")},
+        {"node/app/node_index.ts", USE("{ limit }", "constants", "limit")},
+        {"node/app/node_path.ts", USE("{ on }", "../src/events", "on")},
+        {"node/app/node_test.ts", USE("{ check }", "test", "check")},
+        {"node/app/node_types.ts", USE("{ shape }", "types", "shape")},
+        /* The folder of the importing file, listed or not. */
+        {"beside/tsconfig.json", BASE("./src")},
+        {"beside/src/kit.ts", FN("turn")},
+        {"beside/src/free.ts", FN("spin")},
+        {"beside/src/listed.ts", USE("{ turn }", "kit", "turn")},
+        {"beside/src/unlisted.ts", USE("{ spin }", "free", "spin")},
+        /* `paths` come first. */
+        {"exact/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \"src\", \"paths\": "
+                                "{\"kit\": [\"own/real\"], \"events\": [\"own/bus\"]}}}"},
+        {"exact/src/kit.ts", FN("kit")},
+        {"exact/own/real.ts", FN("kit")},
+        {"exact/own/bus.ts", FN("on")},
+        {"exact/src/node_mapped.ts", USE("{ on }", "events", "on")},
+        {"exact/src/first.ts", USE("{ kit }", "kit", "kit")},
+        /* Without a `baseUrl`, and a file of another language at the place. */
+        {"plain/tsconfig.json", "{\"compilerOptions\": {\"paths\": {\"x\": [\"./x\"]}}}"},
+        {"plain/kit.ts", FN("kit")},
+        {"plain/without.ts", USE("{ kit }", "kit", "kit")},
+        {"snake/tsconfig.json", BASE("src")},
+        {"snake/src/kit.py", "def kit(a):\n    return a\n"},
+        {"snake/python.ts", USE("{ kit }", "kit", "kit")},
+    };
+#undef FN
+#undef USE
+#undef BASE
+#undef LISTED
+    /* How many calls there are with /kit.ts, without it, and with it again. */
+    static const struct {
+        const char *from;
+        const char *to;
+        int count[2];
+    } want[] = {
+        {".app.named.run", "P.kit.kit", {1, 0}},
+        {".app.other.run", "P.kit.turn", {1, 0}},
+        {".app.whole.run", "P.kit.turn", {1, 0}},
+        {".app.Part.run", "P.kit.kit", {1, 0}},
+        {".app.taken.run", "P.kit.kit", {1, 0}},
+        {".app.index_file.run", "P.gear.gear", {1, 1}},
+        {"", ".app.kit.kit", {0, 0}},
+        {"", ".app.kit.turn", {0, 0}},
+        {".no_file.run", ".none", {0, 0}},
+        {".scoped.run", ".kit", {0, 0}},
+        {".builtin.run", ".kit", {0, 0}},
+        {".node_named.run", ".on", {0, 0}},
+        {".node_whole.run", ".on", {0, 0}},
+        {".node_prefix.run", ".on", {0, 0}},
+        {".node_index.run", ".limit", {0, 0}},
+        {".node_path.run", ".node.src.events.on", {1, 1}},
+        {".node_test.run", ".node.src.test.check", {1, 1}},
+        {".node_types.run", ".node.src.types.shape", {1, 1}},
+        {".listed.run", ".beside.src.kit.turn", {1, 1}},
+        {".unlisted.run", ".src.free.spin", {1, 1}},
+        {".first.run", ".own.real.kit", {1, 1}},
+        {".node_mapped.run", ".own.bus.on", {1, 1}},
+        {".first.run", ".exact.src.kit.kit", {0, 0}},
+        {".without.run", ".kit", {0, 0}},
+        {".python.run", ".kit", {0, 0}},
+    };
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_base_url_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char kit[512];
+        snprintf(kit, sizeof(kit), "%s/kit.ts", tmp);
+        /* Updates of one index, and a fresh index at each step. */
+        for (int run = 0; run < 6; run++) {
+            bool without = run / 2 == 1;
+            if (run == 2) {
+                ASSERT_EQ(cbm_unlink(kit), 0);
+            } else if (run == 4) {
+                write_temp_file(tmp, "kit.ts", files[2][1]);
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/%s%d.db", tmp, run % 2 ? "fresh" : "updated",
+                     run % 2 ? run : 0);
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                char to[512];
+                bool at_root = want[i].to[0] == 'P';
+                snprintf(to, sizeof(to), "%s%s", at_root ? project : "",
+                         want[i].to + (at_root ? 1 : 0));
+                bool wanted = want[i].count[0] > 0;
+                int count = count_edges_with(s, project, "CALLS", want[i].from, to,
+                                             wanted ? "\"confidence\":0.95" : NULL);
+                /* A guess by name is no answer to these imports. */
+                if (!wanted && count > 0) {
+                    count -= count_edges_with(s, project, "CALLS", want[i].from, to,
+                                              "\"strategy\":\"unique_name\"") +
+                             count_edges_with(s, project, "CALLS", want[i].from, to,
+                                              "\"strategy\":\"suffix_match\"");
+                }
+                if (count != want[i].count[without]) {
+                    printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from, to,
+                           count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* Only a file that `tsconfig.json` extends changes. An update gives what a new index has. */
+TEST(pipeline_update_of_an_extended_config) {
+#define BASE(base) "{\"compilerOptions\": {\"baseUrl\": \"" base "\"}}"
+#define CALLS                                                                                  \
+    "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = "  \
+    "e.target_id WHERE e.type = 'CALLS' AND s.name = 'run' AND t.file_path = '%s/kit.ts' AND " \
+    "e.properties LIKE '%%\"confidence\":0.95%%'"
+    /* Each step writes one file, NULL deletes it. `to` is the folder of `kit`. */
+    static const struct {
+        const char *file;
+        const char *text;
+        const char *to;
+    } steps[] = {
+        {"web/tsconfig.json", "{\"extends\": \"../conf/web.json\"}", "one"},
+        {"conf/base.json", BASE("../two"), "two"},
+        {"conf/base.json", NULL, NULL},
+        {"conf/base.json", BASE("../one"), "one"},
+        {"conf/base.json", "{\"compilerOptions\": {", NULL},
+        {"conf/base.json", BASE("../one"), "one"},
+        {"conf/web.json", BASE("../two"), "two"},
+        {"conf/web.json", "{\"extends\": \"./base.json\"}", "one"},
+        {"web/tsconfig.json", "{}", NULL},
+        {"web/tsconfig.json", "{\"extends\": \"../conf/web.json\"}", "one"},
+    };
+    static const char kit[] = "export function kit(a) {\n  return a;\n}\n";
+    static const char *const folders[] = {"one", "two"};
+    char tmp[256], db[512], path[512], sql[512];
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 60; fillers += 60) {
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_extends_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        snprintf(db, sizeof(db), "%s/updated.db", tmp);
+        write_temp_file(tmp, "package.json", "{\"dependencies\": {\"kit\": \"1\"}}");
+        write_temp_file(tmp, "one/kit.ts", kit);
+        write_temp_file(tmp, "two/kit.ts", kit);
+        write_temp_file(tmp, "conf/base.json", BASE("../one"));
+        write_temp_file(tmp, "conf/web.json", "{\"extends\": \"./base.json\"}");
+        write_temp_file(
+            tmp, "web/use.ts",
+            "import { kit } from 'kit';\nexport function run() {\n  return kit(1);\n}\n");
+        for (int i = 0; i < fillers; i++) {
+            snprintf(path, sizeof(path), "pad/filler%d.js", i);
+            write_temp_file(tmp, path, "function pad() {}\n");
+        }
+        for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+            if (steps[i].text) {
+                write_temp_file(tmp, steps[i].file, steps[i].text);
+            } else {
+                snprintf(path, sizeof(path), "%s/%s", tmp, steps[i].file);
+                ASSERT_EQ(cbm_unlink(path), 0);
+            }
+            char fresh[512];
+            snprintf(fresh, sizeof(fresh), "%s/fresh%d.db", tmp, (int)i);
+            ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+            ASSERT_EQ(k8s_inc_index(tmp, fresh), 0);
+            for (int f = 0; f < 2; f++) {
+                snprintf(sql, sizeof(sql), CALLS, folders[f]);
+                int want = steps[i].to && strcmp(steps[i].to, folders[f]) == 0;
+                int updated = k8s_inc_count(db, sql);
+                int made = k8s_inc_count(fresh, sql);
+                if (updated != want || made != want) {
+                    printf("  %d fillers, step %d, %s: %d updated, %d fresh\n", fillers, (int)i,
+                           folders[f], updated, made);
+                    wrong++;
+                }
+            }
+            /* Nothing changed, so there is nothing to do. */
+            ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+            wrong += cbm_pipeline_incremental_test_last_route() != CBM_INCREMENTAL_ROUTE_NOOP;
+        }
+        th_rmtree(tmp);
+    }
+#undef BASE
+#undef CALLS
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A package that package.json asks for is none of the project's files, though one has its name.
+ * Packages of the project and aliases can be asked for too, and keep their files. */
+TEST(pipeline_import_of_a_dependency) {
+#define TWO(name)                                                           \
+    "export function " name "() {\n  return 1;\n}\nexport function of" name \
+    "(a) {\n  return a;\n}\n"
+#define USE(path, name)                                                                          \
+    "import { of" name " } from '" path "';\nexport function use_" name "() {\n  return of" name \
+    "(1);\n}\n"
+#define ASKED                                                                                    \
+    "\"@acme/dial\": \"1.0.0\", \"@acme/relay\": \"workspace:*\", \"valve\": "                   \
+    "\"file:./kits/valve\", "                                                                    \
+    "\"crank\": \"link:./bare/crank\", \"spool\": \"./bare/spool\", \"tint\": \"^2\", \"zod\": " \
+    "\"^3\""
+    static const char before[] = "{\"dependencies\": {" ASKED ", \"chalk\": \"^5\"}, "
+                                 "\"devDependencies\": {\"@out/meter\": \"^1\"}}";
+    static const char after[] = "{\"dependencies\": {" ASKED "}, \"peerDependencies\": "
+                                "{\"hinge\": \"*\"}, \"optionalDependencies\": "
+                                "{\"@out/meter\": \"^1\"}}";
+    static const char *const files[][2] = {
+        {"shop/package.json", before},
+        {"shop/src/chalk/paint.ts", TWO("paint")},
+        {"shop/src/hinge/pin.ts", TWO("hinge")},
+        {"shop/src/meter.ts", TWO("meter")},
+        {"shop/src/app/named.ts", USE("chalk/paint", "paint")},
+        {"shop/src/app/whole.ts", "import chalk from 'chalk/paint';\nexport const a = chalk();\n"},
+        {"shop/src/app/space.ts",
+         "import * as chalk from 'chalk/paint';\nexport const a = chalk;\n"},
+        {"shop/src/app/taken.js", "const { ofpaint } = require('chalk/paint');\nofpaint(1);\n"},
+        {"shop/src/app/required.js", "const chalk = require('chalk/paint');\nchalk(1);\n"},
+        {"shop/src/app/Part.vue",
+         "<script>\nimport { ofpaint } from 'chalk/paint';\nofpaint(1);\n</script>\n"},
+        {"shop/src/app/Piece.svelte",
+         "<script>\nimport { ofpaint } from 'chalk/paint';\nofpaint(1);\n</script>\n"},
+        {"shop/src/app/later.ts", USE("hinge/pin", "hinge")},
+        {"shop/src/app/below.ts", USE("@out/meter/src/meter", "meter")},
+        {"shop/src/app/builtin.ts", USE("node:chalk/paint", "chalk")},
+        /* Not asked for, so it may be a path of the project. */
+        {"shop/src/parts/lever.ts", TWO("lever")},
+        {"shop/src/app/path.ts", USE("parts/lever", "lever")},
+        /* Packages of the project: a plain version, a workspace, a folder and a copy. */
+        {"packages/dial/package.json", "{\"name\": \"@acme/dial\", \"main\": \"src/index.ts\"}"},
+        {"packages/dial/src/index.ts", TWO("dial")},
+        {"shop/src/app/plain.ts", USE("@acme/dial", "dial")},
+        {"packages/relay/package.json", "{\"name\": \"@acme/relay\", \"main\": \"src/index.ts\"}"},
+        {"packages/relay/src/index.ts", TWO("relay")},
+        {"shop/src/app/workspace.ts", USE("@acme/relay", "relay")},
+        {"shop/kits/valve/package.json", "{\"name\": \"valve\", \"main\": \"index.ts\"}"},
+        {"shop/kits/valve/index.ts", TWO("valve")},
+        {"shop/src/app/folder.ts", USE("valve", "valve")},
+        {"third/tint/package.json", "{\"name\": \"tint\", \"main\": \"index.ts\"}"},
+        {"third/tint/index.ts", TWO("tint")},
+        {"shop/src/app/copy.ts", USE("tint", "tint")},
+        /* A linked folder without a package.json. */
+        {"shop/bare/crank/arm.ts", TWO("crank")},
+        {"shop/src/app/linked.ts", USE("crank/arm", "crank")},
+        {"shop/bare/spool/wire.ts", TWO("spool")},
+        {"shop/src/app/bare_path.ts", USE("spool/wire", "spool")},
+        {"shop/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \".\", \"paths\": {\"zod\": "
+                               "[\"./src/own/zod.ts\"]}}}"},
+        {"shop/src/own/zod.ts", TWO("zod")},
+        {"shop/src/app/alias.ts", USE("zod", "zod")},
+    };
+#undef ASKED
+#undef TWO
+#undef USE
+    /* How many edges there are before and after package.json changes. */
+    static const struct {
+        const char *type;
+        const char *from;
+        const char *to;
+        int count[2];
+    } want[] = {
+        {"IMPORTS", ".named.ts.__file__", ".chalk.paint", {0, 1}},
+        {"CALLS", ".named.use_paint", ".paint.ofpaint", {0, 1}},
+        {"IMPORTS", ".whole.ts.__file__", ".paint", {0, 1}},
+        {"IMPORTS", ".space.ts.__file__", ".paint", {0, 1}},
+        {"IMPORTS", ".taken.js.__file__", ".chalk.paint", {0, 1}},
+        {"IMPORTS", ".required.js.__file__", ".paint", {0, 1}},
+        {"IMPORTS", ".Part.vue.__file__", ".chalk.paint", {0, 1}},
+        {"IMPORTS", ".Piece.svelte.__file__", ".chalk.paint", {0, 1}},
+        {"IMPORTS", ".later.ts.__file__", ".hinge.pin", {1, 0}},
+        {"CALLS", ".later.use_hinge", ".pin.ofhinge", {1, 0}},
+        {"IMPORTS", ".below.ts.__file__", "meter", {0, 0}},
+        {"IMPORTS", ".builtin.ts.__file__", ".paint", {0, 0}},
+        {"IMPORTS", ".path.ts.__file__", ".parts.lever", {1, 1}},
+        {"CALLS", ".path.use_lever", ".lever.oflever", {1, 1}},
+        {"CALLS", ".plain.use_dial", ".dial.src.ofdial", {1, 1}},
+        {"CALLS", ".workspace.use_relay", ".relay.src.ofrelay", {1, 1}},
+        {"CALLS", ".folder.use_valve", ".kits.valve.ofvalve", {1, 1}},
+        {"CALLS", ".copy.use_tint", ".third.tint.oftint", {1, 1}},
+        {"CALLS", ".linked.use_crank", ".crank.arm.ofcrank", {1, 1}},
+        {"CALLS", ".bare_path.use_spool", ".spool.wire.ofspool", {1, 1}},
+        {"CALLS", ".alias.use_zod", ".own.zod.ofzod", {1, 1}},
+    };
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        /* A full index, its update, and a fresh index of the same files. */
+        for (int run = 0; run < 3; run++) {
+            if (run == 1) {
+                write_temp_file(tmp, "shop/package.json", after);
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/%s.db", tmp, run == 2 ? "fresh" : "updated");
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                int count =
+                    count_edges_with(s, project, want[i].type, want[i].from, want[i].to, NULL);
+                if (count != want[i].count[run > 0]) {
+                    printf("  %d fillers, run %d: %s %s -> %s: %d\n", fillers, run, want[i].type,
+                           want[i].from, want[i].to, count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 TEST(pipeline_import_names_no_symbol_of_its_path) {
 #define USE(import, name, call) import "\nexport function " name "() {\n  return " call ";\n}\n"
 #define TWO(name)                                                           \
@@ -21028,9 +21718,24 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"app/pkg.ts", USE("import { start } from 'signal-kit/signal';", "pkg", "start(0)")},
         {"app/scoped.ts", USE("import { start } from '@acme/signal';", "scoped", "start(0)")},
         {"app/builtin.ts", USE("import { start } from 'node:signal';", "builtin", "start(0)")},
-        /* The name itself, a default import and a namespace stay as they were. */
+        /* A module of Node, or the symbol must lie at the path. */
         {"app/itself.ts", USE("import { signal } from 'node:signal';", "itself", "signal()")},
         {"app/whole.ts", USE("import signal from 'node:signal';", "whole", "signal()")},
+        {"app/as_other.ts",
+         USE("import { default as signal } from 'signal';", "as_other", "signal()")},
+        {"app/space.ts", USE("import * as signal from 'signal-kit/signal';", "space", "signal()")},
+        {"app/plain.ts", USE("import signal from '@/lib/signal';", "plain", "signal()")},
+        /* A package is not the file with its name beside the importing file. */
+        {"app/cog.js", "function ofcog(a) {\n  return a;\n}\nmodule.exports = { ofcog };\n"},
+        {"app/bare.ts", USE("import { ofcog } from 'cog';", "bare", "ofcog(1)")},
+        {"app/bare_taken.js", USE("const { ofcog } = require('cog');", "bare_taken", "ofcog(1)")},
+        {"app/near_taken.js", USE("const { ofcog } = require('./cog');", "near_taken", "ofcog(1)")},
+        /* A file with the name of the path is not its own import, nor is its neighbor. */
+        {"app/dial.ts", USE("import { ofdial } from '@acme/dial';", "own_name", "ofdial(1)")},
+        {"run.config.ts", USE("import { start } from 'run/config';", "own_config", "start(0)")},
+        {"lib/beside.ts", USE("import whole from 'lodash/signal';", "beside", "whole()")},
+        {"lib/beside_alias.ts",
+         USE("import { ofsignal } from '@/lib/signal';", "beside_alias", "ofsignal(1)")},
         /* Files that only their symbol shows: the folder has a dot, or an alias is not declared. */
         {".tool/release.ts", TWO("release")},
         {".tool/test/near.ts",
@@ -21079,6 +21784,30 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"pkg/package.json", "{\"name\": \"@acme/pkg\"}"},
         {"pkg/src/user/sub.ts",
          USE("import { ofgauge } from '@acme/pkg/shared/gauge';", "sub", "ofgauge(1)")},
+        /* The path names the folder of the importing file. */
+        {"pkg/src/parts/wheel.ts", "export function roll(a) {\n  return a;\n}\n"},
+        {"pkg/src/parts/same_folder.ts",
+         USE("import { roll } from 'parts/wheel';", "same_folder", "roll(1)")},
+        /* The settings do not say where the alias leads, and no symbol has the file's name. */
+        {"pkg/src/focus/tools.ts", "export function spin(a) {\n  return a;\n}\n"},
+        {"pkg/src/drawer/tools.ts", "export function slide(a) {\n  return a;\n}\n"},
+        {"pkg/src/drawer/by_path.ts",
+         USE("import { spin } from '@/focus/tools';", "by_path", "spin(1)")},
+        {"pkg/src/lib/layout.shared.ts", "export function spread(a) {\n  return a;\n}\n"},
+        {"pkg/src/user/dotted.ts",
+         USE("import { spread } from '@/lib/layout.shared';", "dotted", "spread(1)")},
+        /* Two packages have a file at the path, and the nearer one only passes the name on. */
+        {"one/package.json", "{\"name\": \"one\"}"},
+        {"one/src/pair/part.ts", "export function twin(a) {\n  return a;\n}\n"},
+        {"one/src/pair/tools.ts", "export * from './part';\n"},
+        {"one/src/user/closer.ts",
+         USE("import { twin } from '@/pair/tools';", "closer", "twin(1)")},
+        {"two/package.json", "{\"name\": \"two\"}"},
+        {"two/src/pair/tools.ts", "export function twin(a) {\n  return a;\n}\n"},
+        {"pair/tools.ts", "export function twin(a) {\n  return a;\n}\n"},
+        {"three/package.json", "{\"name\": \"three\"}"},
+        {"three/src/apart.ts", USE("import { twin } from '@/pair/tools';", "apart", "twin(1)")},
+        {"three/src/whole.ts", USE("import twin from '~/pair/tools';", "apart_whole", "twin(1)")},
     };
 #undef TWO
 #undef USE
@@ -21092,8 +21821,23 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"CALLS", ".scoped.scoped", ".signal", 0},
         {"CALLS", ".builtin.builtin", ".signal", 0},
         {"IMPORTS", ".builtin.ts.__file__", ".signal", 0},
-        {"CALLS", ".itself.itself", ".lib.signal.signal", 1},
-        {"CALLS", ".whole.whole", ".lib.signal.signal", 1},
+        {"CALLS", ".itself.itself", ".lib.signal.signal", 0},
+        {"CALLS", ".whole.whole", ".lib.signal.signal", 0},
+        {"IMPORTS", ".whole.ts.__file__", ".signal", 0},
+        {"CALLS", ".as_other.as_other", ".lib.signal.signal", 0},
+        {"CALLS", ".space.space", ".lib.signal.signal", 0},
+        {"CALLS", ".plain.plain", ".lib.signal.signal", 1},
+        {"IMPORTS", ".dial.ts.__file__", ".app.dial", 0},
+        {"IMPORTS", ".dial.ts.__file__", ".packages.dial.src", 1},
+        {"CALLS", ".dial.own_name", ".dial.src.ofdial", 1},
+        {"IMPORTS", ".bare.ts.__file__", ".app.cog", 0},
+        {"IMPORTS", ".bare_taken.js.__file__", ".app.cog", 0},
+        {"IMPORTS", ".near_taken.js.__file__", ".app.cog", 2},
+        {"CALLS", ".near_taken.near_taken", ".app.cog.ofcog", 1},
+        {"IMPORTS", ".run.config.ts.__file__", ".run.config", 0},
+        {"IMPORTS", ".beside.ts.__file__", ".signal", 0},
+        {"IMPORTS", ".beside_alias.ts.__file__", ".lib.signal", 1},
+        {"CALLS", ".beside_alias.beside_alias", ".lib.signal.ofsignal", 1},
         {"CALLS", ".near.near", "release.ofrelease", 1},
         {"CALLS", ".near.near", "release.release", 0},
         {"IMPORTS", ".near.ts.__file__", "release.release", 0},
@@ -21103,6 +21847,19 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"IMPORTS", ".alias.ts.__file__", ".shared.gauge", 1},
         {"CALLS", ".as_default.as_default", ".shared.gauge.gauge", 1},
         {"CALLS", ".sub.sub", ".shared.gauge.ofgauge", 1},
+        {"IMPORTS", ".same_folder.ts.__file__", ".parts.wheel", 1},
+        {"CALLS", ".same_folder.same_folder", ".parts.wheel.roll", 1},
+        {"IMPORTS", ".by_path.ts.__file__", ".focus.tools", 1},
+        {"IMPORTS", ".by_path.ts.__file__", ".drawer.tools", 0},
+        {"CALLS", ".by_path.by_path", ".focus.tools.spin", 1},
+        {"IMPORTS", ".dotted.ts.__file__", ".lib.layout.shared", 1},
+        {"CALLS", ".dotted.dotted", ".lib.layout.shared.spread", 1},
+        {"IMPORTS", ".closer.ts.__file__", ".one.src.pair.tools", 1},
+        {"CALLS", ".closer.closer", ".two.src.pair.tools.twin", 0},
+        {"IMPORTS", ".apart.ts.__file__", ".pair.tools", 0},
+        {"CALLS", ".apart.apart", ".two.src.pair.tools.twin", 0},
+        {"IMPORTS", ".three.src.whole.ts.__file__", ".pair.tools", 0},
+        {"CALLS", ".apart_whole", ".two.src.pair.tools.twin", 0},
         {"CALLS", ".index_file.index_file", ".lever.oflever", 1},
         {"CALLS", ".index_file.index_file", ".lever.lever", 0},
         {"IMPORTS", ".index_file.ts.__file__", ".src.lever", 1},
@@ -50353,6 +51110,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_incremental_cross_file_call_reference_matches_fresh_full);
     RUN_TEST(pipeline_registry_ranks_by_extractor_verdict_full_and_incremental);
     RUN_TEST(pipeline_registry_ranks_test_doubles_last_full_and_incremental);
+    RUN_TEST(pipeline_go_import_has_the_name_of_its_package);
+    RUN_TEST(pipeline_go_import_keeps_its_name_on_an_older_index);
+    RUN_TEST(pipeline_go_local_hides_the_package_of_its_name);
     RUN_TEST(pipeline_registry_ranks_test_file_variable_last_full_and_incremental);
     RUN_TEST(pipeline_registry_ranks_test_file_class_last_full_and_incremental);
     RUN_TEST(pipeline_registry_test_caller_ranks_test_helpers_full_and_incremental);
@@ -50386,6 +51146,10 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_call_on_a_value_that_an_index_file_passes_on);
     RUN_TEST(pipeline_import_of_a_file_below_a_package);
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
+    RUN_TEST(pipeline_import_of_a_dependency);
+    RUN_TEST(pipeline_import_of_a_single_name_below_base_url);
+    RUN_TEST(pipeline_update_of_an_extended_config);
+    RUN_TEST(pipeline_import_by_an_alias_that_no_setting_knows);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
