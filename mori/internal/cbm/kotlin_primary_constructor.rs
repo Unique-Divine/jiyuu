@@ -83,13 +83,18 @@ fn has_secondary_constructor(class: BorrowedNode<'_>) -> bool {
 }
 
 /// The parameters of the primary constructor in order, joined by `|`. Empty when it takes
-/// none, also for a class that names no constructor. None for a class with only secondary
-/// constructors. Another file needs the imports of this one to read the types.
+/// none, also for a class that names no constructor. None for an object and for a class with
+/// only secondary constructors. Another file needs the imports of this one to read the types.
 pub(crate) fn primary_constructor(
     class: BorrowedNode<'_>,
     source: &[u8],
     imports: Option<&Imports<'_>>,
 ) -> Option<Vec<u8>> {
+    if class.kind() == c"object_declaration"
+        || class.kind() == c"companion_object"
+    {
+        return None;
+    }
     // Without text it comes from a repair of the tree, and the class names no constructor.
     let constructor = child_kind(class, c"primary_constructor")
         .filter(|constructor| !constructor.range().is_empty());

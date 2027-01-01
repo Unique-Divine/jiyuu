@@ -418,6 +418,7 @@ TEST(es_import_reexport_and_dynamic_rows) {
     static const CBMImport expected[] = {
         {.module_path = "./one", .local_name = "one", .local_name_synthesized = true},
         {.module_path = "./two", .local_name = "two", .local_name_synthesized = true},
+        {.module_path = "./dynamic", .local_name = "", .local_name_synthesized = true},
         {.module_path = "./three", .local_name = "loader"},
     };
     ASSERT_TRUE(es_import_rows("export { view as screen } from './one';\n"
@@ -456,6 +457,143 @@ TEST(es_import_commonjs_rows) {
                                "loader.require('ignored'); require(name); require('');\n",
                                CBM_LANG_JAVASCRIPT, "commonjs.cjs", expected,
                                (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+/* `await import()` gives names as `require()` does (jiyuu#2203). */
+TEST(es_import_awaited_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./first", .local_name = "whole"},
+        {.module_path = "./second", .local_name = "within", .member = "within"},
+        {.module_path = "./third", .local_name = "taken", .member = "name"},
+        /* A promise, not the module. */
+        {.module_path = "./fourth", .local_name = "", .local_name_synthesized = true},
+        {.module_path = "./fifth", .local_name = "", .local_name_synthesized = true},
+        {.module_path = "./sixth", .local_name = "", .local_name_synthesized = true},
+    };
+    static const char source[] = "async function load(name) {\n"
+                                 "  const whole = await import('./first');\n"
+                                 "  const { within } = await import('./second');\n"
+                                 "  const taken = (await import('./third')).name;\n"
+                                 "  const later = import('./fourth');\n"
+                                 "  const { then } = import('./fifth');\n"
+                                 "  import('./sixth').then((m) => m.within(1));\n"
+                                 "  await import(name); await import(`./${name}`);\n"
+                                 "  await import('./' + name); await import('');\n"
+                                 "}\n";
+    const int count = (int)(sizeof(expected) / sizeof(expected[0]));
+    ASSERT_TRUE(es_import_rows(source, CBM_LANG_JAVASCRIPT, "awaited.js", expected, count));
+    ASSERT_TRUE(es_import_rows(source, CBM_LANG_TYPESCRIPT, "awaited.ts", expected, count));
+    /* A type. */
+    ASSERT_TRUE(es_import_rows("let kit: typeof import('./kit');\n"
+                               "let part: typeof import('./kit').part;\n"
+                               "load<typeof import('./kit')>('./kit');\n",
+                               CBM_LANG_TYPESCRIPT, "types.ts", NULL, 0));
+    PASS();
+}
+
+/* A name from `await import()` counts for the whole file, so nothing else may bind it there. */
+TEST(es_import_awaited_names_are_unique) {
+#define KIT "async function one() { const { body } = await import('./kit'); body(1); }\n"
+#define WHOLE "async function one() { const body = await import('./kit'); body.a(1); }\n"
+#define IN(text) "async function two(x) { " text " }\n"
+    static const struct {
+        const char *source;
+        int rows; /* of `body` from ./kit */
+        bool only_ts;
+    } cases[] = {
+        {KIT, 1, false},
+        {WHOLE, 1, false},
+        /* Another meaning. */
+        {"import { body } from './other';\n" KIT, 0, false},
+        {"import { x as body } from './other';\n" KIT, 0, false},
+        {"import body from './other';\n" KIT, 0, false},
+        {"import * as body from './other';\n" KIT, 0, false},
+        {KIT "function two(body) { body(1); }\n", 0, false},
+        {KIT "const two = body => body(1);\n", 0, false},
+        {KIT "function two({ body }) { body(1); }\n", 0, false},
+        {KIT "function two({ y: body = 1 }) { body(1); }\n", 0, false},
+        {KIT "function two(...body) { body(1); }\n", 0, false},
+        {KIT IN("const body = x.y;"), 0, false},
+        {KIT IN("let body;"), 0, false},
+        {KIT IN("const [body] = x;"), 0, false},
+        {KIT IN("const { y: body } = x;"), 0, false},
+        {KIT IN("for (const body of x) body(1);"), 0, false},
+        {KIT IN("try { x(); } catch (body) { body(1); }"), 0, false},
+        {KIT IN("class body {}"), 0, false},
+        {KIT IN("function body() {}"), 0, false},
+        {KIT IN("body = x;"), 0, false},
+        /* A name from require() stays. */
+        {KIT IN("const { body } = require('./other');"), 0, false},
+        {KIT IN("const { body } = await import('./third');")
+             IN("const { body } = require('./other');"),
+         0, false},
+        {KIT IN("const { body } = await import('./other');"), 0, false},
+        {KIT IN("const { part: body } = await import('./kit');"), 0, false},
+        {WHOLE IN("const body = await import('./other'); body.a(1);"), 0, false},
+        {"async function one() { let body = await import('./kit'); body = await import('./other'); "
+         "}\n",
+         0, false},
+        /* The same file again. */
+        {"import { body } from './kit';\n" KIT, 2, false},
+        {KIT IN("const { body } = await import('./kit');"), 2, false},
+        {KIT IN("const { body } = (await import(/* again */ \"./kit\"));"), 2, false},
+        {KIT IN("const { body } = require('./kit');"), 2, false},
+        {"import * as body from './kit';\n" WHOLE, 2, false},
+        {KIT IN("const m = await import('./kit'); m.body(1);"), 1, false},
+        /* Another name of the same file: only the row of the statement. */
+        {"import { part as body } from './kit';\n" KIT, 1, false},
+        {"import body from './kit';\n" KIT, 1, false},
+        {"import * as body from './kit';\n" KIT, 1, false},
+        {"import { body } from './kit';\n" WHOLE, 1, false},
+        {WHOLE IN("const body = await import('./kit'); body.a(1);"), 2, false},
+        /* No binding. */
+        {KIT IN("x.body; x({ body: x });"), 1, false},
+        {KIT "class Kit { body() {} }\n", 1, false},
+        {KIT "type Part = { body: string };\ntype Call = (body: string) => void;\n"
+             "interface Kit { call(body: string): void; }\n",
+         1, true},
+        /* Other forms of the import. */
+        {"async function one() { const { body } = await import(`./kit`); }\n", 1, false},
+        {"async function one() { const { body } = await import (\n'./kit'); }\n", 1, false},
+        {"async function one() { const { body } = (await import('./kit')) as any; }\n", 1, true},
+        {"async function one() { const { body } = (await import('./kit')) as typeof "
+         "import('./kit'); }\n",
+         1, true},
+        {"async function one() { const { body } = (await import('./kit'))!; }\n", 1, true},
+    };
+#undef KIT
+#undef WHOLE
+#undef IN
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (int ts = cases[i].only_ts; ts < 2; ts++) {
+            CBMFileResult *r =
+                do_extract(cases[i].source, ts ? CBM_LANG_TYPESCRIPT : CBM_LANG_JAVASCRIPT,
+                           ts ? "names.ts" : "names.js");
+            ASSERT_NOT_NULL(r);
+            int rows = 0;
+            int others = 0;
+            int files = 0;
+            for (int k = 0; k < r->imports.count; k++) {
+                const CBMImport *imp = &r->imports.items[k];
+                bool kit = strcmp(imp->module_path, "./kit") == 0;
+                others += strcmp(imp->module_path, "./other") == 0 &&
+                          strcmp(imp->local_name, "body") == 0;
+                files += kit;
+                rows += kit && strcmp(imp->local_name, "body") == 0;
+            }
+            /* The file is imported in every case. */
+            if (rows != cases[i].rows || files == 0 ||
+                others != (strstr(cases[i].source, "body } = require('./other')") ? 1 : others)) {
+                printf("  %s: %d rows, %d of the file:\n%s", ts ? "ts" : "js", rows, files,
+                       cases[i].source);
+                wrong++;
+            }
+            cbm_free_result(r);
+        }
+    }
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
@@ -2086,6 +2224,8 @@ SUITE(extraction_imports) {
     RUN_TEST(es_import_static_rows);
     RUN_TEST(es_import_reexport_and_dynamic_rows);
     RUN_TEST(es_import_commonjs_rows);
+    RUN_TEST(es_import_awaited_rows);
+    RUN_TEST(es_import_awaited_names_are_unique);
     RUN_TEST(es_import_ts_and_tsx_ordered_rows);
     RUN_TEST(es_import_arkts_rows);
     RUN_TEST(es_import_embedded_rows);

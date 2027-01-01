@@ -508,6 +508,12 @@ typedef struct {
     CBMImportKind kind;      // CBM_IMPORT_KIND_DEFAULT unless the syntax names a member kind
 } CBMImport;
 
+/* `import('./a')` whose value no variable takes. In the import map it supports a guess by name
+ * into that file. It is there only beside a named import: alone it checks no guess. */
+static inline bool cbm_import_is_nameless(const CBMImport *imp) {
+    return imp->local_name_synthesized && imp->local_name && !imp->local_name[0];
+}
+
 /* True when an import binds its local name at runtime. A Python import under
  * `if TYPE_CHECKING:` exists for annotations only: a call through that name
  * cannot happen, so no CALLS import map may bind it (an import_map edge
