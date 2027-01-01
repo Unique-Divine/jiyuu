@@ -2,3 +2,6 @@
 {"layer": "counts", "key": "token_vectors.count", "group": "-", "repos": ["fx-polyglot"], "reason": "Issue #222 removes the checkout-derived project prefix from semantic tokens"}
 {"layer": "L4", "key": "check_index_coverage:$.out{coverage_version}", "group": "call:f70b6776e093", "repos": ["fx-lib"], "reason": "The fixture response reports the new index version instead of the pinned release version"}
 {"layer": "L2", "key": "nodes.properties.method", "group": "Route", "repos": ["fx-polyglot"], "reason": "A route without a method names ANY in its properties, as its qualified name does, so a repaired index equals a full build"}
+{"layer": "L3", "key": "lsp_surface.defs_json.pkg", "group": "{{project}}|*.go", "repos": ["fx-polyglot"], "reason": "Issue #2231 stores the name in the package line of a Go file"}
+{"layer": "L3", "key": "lsp_surface.defs_json.lsp", "group": "{{project}}|*.go", "repos": ["fx-polyglot"], "reason": "Issue #2231: each definition of a Go file repeats the package name in its ns field"}
+{"layer": "L3", "key": "lsp_surface.surface_sha", "group": "{{project}}|*.go", "repos": ["fx-polyglot"], "reason": "Issue #2231: the hash of a Go row covers the new pkg and ns fields"}
