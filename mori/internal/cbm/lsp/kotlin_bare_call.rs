@@ -20,7 +20,7 @@ use crate::kotlin_names::{
     Around, call_return, called_function, callee, cannot_take,
     function_confidence, imports_other, is_class, is_extension_of,
     is_function_like_class, is_plain_function_as_likely,
-    needs_no_other_receiver, reject, reject_methods,
+    needs_no_other_receiver, reject, reject_methods, surely_takes,
 };
 use crate::kotlin_trailing_lambda::{
     KnownBlock, UNDECIDED, argument_count, around_library_builders,
@@ -36,6 +36,13 @@ use crate::native_type_registry::{
 };
 
 type Name = *const c_char;
+
+/// Whether the class is one of the libraries that every file sees, such as `kotlin.String`.
+/// Mori does not know the constructors of these.
+fn is_built_in(class: &CStr) -> bool {
+    let class = class.to_bytes();
+    class.starts_with(b"kotlin.") || class.starts_with(b"java.")
+}
 
 /// The confidence in a function with the name of a class. It is above that of the pass over one
 /// file, which may see only the class.
@@ -527,7 +534,10 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
                 arguments,
                 function,
                 &around,
-            );
+            )
+            && (!is_class
+                || !is_built_in(CStr::from_ptr(class))
+                || surely_takes(ctx, function, site));
         if is_class && !takes_function {
             let call = BorrowedNode::from_root(site);
             let target = constructor_target(ctx, class, call);

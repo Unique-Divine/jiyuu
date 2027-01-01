@@ -1130,6 +1130,24 @@ pub(crate) unsafe fn cannot_take(
     }
 }
 
+/// Whether a function with this name takes the arguments of the call for certain.
+///
+/// # Safety
+///
+/// The context is live, the function is a C string and the call belongs to its tree.
+pub(crate) unsafe fn surely_takes(
+    ctx: *mut KotlinContext,
+    function: *const c_char,
+    site: &RawNode,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let types = KnownArguments::new(ctx, BorrowedNode::from_root(site));
+        cbm_kotlin_name_context(ctx)
+            .has_row(function, |row| types.surely_fit(row.function))
+    }
+}
+
 /// Whether a library function with this name can take this many arguments.
 /// The registry does not know the parameters of library functions, so the ones
 /// with a fixed number are listed here.

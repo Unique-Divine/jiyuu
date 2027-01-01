@@ -38404,6 +38404,48 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
     PASS();
 }
 
+/* Mori does not know the constructors of `kotlin.String`. A function of this name is the target
+ * only if the arguments surely fit. */
+TEST(pipeline_kotlin_function_named_like_built_in_class) {
+    static const struct {
+        const char *use;
+        const char *callee;
+        int count;
+    } cases[] = {{"fun use(chars: CharArray) { String(chars) }\n", "lib.Text.String", 0},
+                 {"fun use() { String(CharArray(3)) }\n", "lib.Text.String", 0},
+                 {"fun use() { String(1, 2) }\n", "lib.Text.String", 1},
+                 {"fun use() { Exception(\"x\") }\n", "lib.Text.Exception", 0},
+                 {"fun use() { Exception(1) }\n", "lib.Text.Exception", 1},
+                 {"class String(val n: Int)\nfun use() { String(1) }\n", "lib.Text.String", 0},
+                 {"class String(val n: Int)\nfun use() { String(1) }\n", "own.Use.String", 1}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char use[256];
+        snprintf(use, sizeof(use), "package own\nimport lib.*\n%s", cases[i].use);
+        const char *files[] = {"lib/Text.kt", "own/Use.kt"};
+        const char *contents[] = {
+            "package lib\nfun String(vararg codes: Int) {}\nfun Exception(code: Int) {}\n", use};
+        ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        int found = count_calls_with(s, cbm_pipeline_project_name(p), ".use", cases[i].callee, "");
+        if (found != cases[i].count) {
+            printf("  %s: %d edges to %s\n", cases[i].use, found, cases[i].callee);
+            wrong++;
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* With several star imports, each package still gives its types. A type that is
  * imported by name comes before one from a star import. The padding files make
  * the second run a parallel one. */
@@ -50538,6 +50580,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_type_tests_across_files);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_chain_keeps_right_targets);
+    RUN_TEST(pipeline_kotlin_function_named_like_built_in_class);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
     RUN_TEST(pipeline_kotlin_companion_calls);

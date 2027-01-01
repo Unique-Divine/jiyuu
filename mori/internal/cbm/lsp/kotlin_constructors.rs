@@ -1056,6 +1056,22 @@ impl KnownArguments {
             fit(function, &self.arguments, &|ty| self.class(ty)).0 >= Fit::Types
         }
     }
+
+    /// Whether every argument has the type of its parameter for certain.
+    ///
+    /// # Safety
+    ///
+    /// The registry owns the row.
+    pub(crate) unsafe fn surely_fit(
+        &self,
+        function: *const RegisteredFunc,
+    ) -> bool {
+        // SAFETY: The caller lends the row.
+        let (fit, same) =
+            unsafe { fit(function, &self.arguments, &|ty| self.class(ty)) };
+        fit >= Fit::Types
+            && usize::try_from(same).is_ok_and(|n| n == self.arguments.len())
+    }
 }
 
 #[cfg(test)]
