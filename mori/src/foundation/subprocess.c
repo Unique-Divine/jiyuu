@@ -1827,7 +1827,7 @@ static void cbm_posix_reset_child_signals(void) {
 static bool g_force_close_range_enosys = false;
 #endif
 
-static cbm_fd_close_strategy_t cbm_posix_close_fds_from(int lowfd, long max_fd) {
+cbm_fd_close_strategy_t cbm_posix_close_fds_from(int lowfd, long max_fd) {
 #if defined(__linux__) && defined(SYS_close_range)
     bool range_unavailable = false;
 #ifdef CBM_ENABLE_TEST_SEAMS
