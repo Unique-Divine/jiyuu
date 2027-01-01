@@ -5332,6 +5332,17 @@ static const char *swift_property(const cbm_gbuf_t *graph, const char *class_qn,
     return NULL;
 }
 
+static bool swift_class_binds(const CBMFileResult *file, const CBMCall *call, const char *class_qn,
+                              const char *name) {
+    for (int i = 0; i < file->type_assigns.count; i++) {
+        if (swift_assignment_rank(&file->type_assigns.items[i], name, call, class_qn, NULL,
+                                  false) == SWIFT_SCOPE_CLASS) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* A call without a receiver can run the closure in a local value, a parameter or a property.
  * Swift takes a local name first, then the members of the class. Among those, a method that
  * fits wins. The result is the property in `out`, no target for another value, or 0 if the
@@ -5343,27 +5354,27 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
     if (!file || !context->graph || strchr(name, '.')) {
         return 0;
     }
+    /* A local name that holds the property of the class calls that property, and no method. */
+    bool holds_property = call->callee_holds_own_member;
+    if (call->callee_is_locally_bound && !holds_property) {
+        return SWIFT_INCOMPATIBLE;
+    }
     char class_qn[CBM_SZ_4K];
     swift_enclosing_class(call, class_qn);
-    bool in_class = false;
-    for (int i = 0; i < file->type_assigns.count; i++) {
-        const CBMTypeAssign *a = &file->type_assigns.items[i];
-        int rank = swift_assignment_rank(a, name, call, class_qn, NULL, false);
-        if (rank == SWIFT_SCOPE_LOCAL && a->scope_end_byte) {
-            return SWIFT_INCOMPATIBLE;
-        }
-        in_class = in_class || rank == SWIFT_SCOPE_CLASS;
-    }
-    if (!class_qn[0] || (context->module_qn && strcmp(class_qn, context->module_qn) == 0)) {
-        return 0;
-    }
+    /* In a global function the name around it is the module. In a computed property the module
+     * itself is the caller. Neither names a class. */
+    const char *module_qn = context->module_qn;
+    bool has_class =
+        class_qn[0] && !(module_qn && (strcmp(class_qn, module_qn) == 0 ||
+                                       strcmp(call->enclosing_func_qn, module_qn) == 0));
     const char *types[SWIFT_MAX_ANCESTORS] = {class_qn};
     const char *property = NULL;
-    int count = SKIP_ONE;
+    int count = has_class ? SKIP_ONE : 0;
     for (int i = 0; i < count; i++) {
         const char *owner = types[i];
         if (swift_owner_candidates(context->registry, context->graph, file, context->module_qn,
-                                   call, name, out, out_cap, &owner) != 0) {
+                                   call, name, out, out_cap, &owner) != 0 &&
+            !holds_property) {
             return 0;
         }
         if (!property) {
@@ -5374,19 +5385,28 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
         }
         swift_parent_types(context->registry, context->graph, owner, types, &count);
     }
-    if (!property && in_class && context->module_qn) {
-        /* Properties of one name in two classes of a file share a node, which names one class. */
+    if (!property && context->module_qn) {
+        /* A value at the top of the file has no class. Properties of one name in two classes of
+         * a file share a node, which names one of them. */
         char qn[CBM_SZ_4K];
         int n = snprintf(qn, sizeof(qn), "%s.%s", context->module_qn, name);
         const cbm_gbuf_node_t *node =
             n > 0 && (size_t)n < sizeof(qn) ? cbm_gbuf_find_by_qn(context->graph, qn) : NULL;
-        property = node && strcmp(node->label, "Variable") == 0 ? node->qualified_name : NULL;
+        bool found = node && strcmp(node->label, "Variable") == 0;
+        bool in_class =
+            found && node->properties_json && strstr(node->properties_json, "\"parent_class\":");
+        /* Without a known class, a local name that holds the property takes the one of this file.
+         */
+        if (holds_property ? has_class : in_class) {
+            found = in_class && has_class && swift_class_binds(file, call, class_qn, name);
+        }
+        property = found ? node->qualified_name : NULL;
     }
-    if (property) {
-        out[0] = property;
-        return SKIP_ONE;
+    out[0] = property;
+    if (!property) {
+        return holds_property ? SWIFT_INCOMPATIBLE : 0;
     }
-    return in_class ? SWIFT_INCOMPATIBLE : 0;
+    return SKIP_ONE;
 }
 
 static int swift_candidates_for_file(const swift_inference_t *context, swift_binding_work_t *work,
