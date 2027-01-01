@@ -1858,6 +1858,9 @@ mod resolver_driver;
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/settings_walk.rs"]
+mod settings_walk;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/settled_manifest.rs"]
 mod settled_manifest;
 #[cfg(any(feature = "native-engine-abi", test))]
