@@ -297,18 +297,20 @@ impl GoTypeFacts {
 pub(crate) fn result_types<N: TypeTree>(list: N) -> impl Iterator<Item = N> {
     list.children()
         .filter(|child| child.kind() != b"comment")
-        .flat_map(|child| {
-            let names = child
-                .children()
-                .filter(|part| part.kind() == b"identifier")
-                .count();
-            let declaration = child.kind() == b"parameter_declaration";
-            let ty = child.field(c"type").filter(|_| declaration);
-            std::iter::repeat_n(
-                ty.unwrap_or(child),
-                if declaration { names.max(1) } else { 1 },
-            )
+        .filter_map(|child| {
+            if child.kind() != b"parameter_declaration" {
+                return Some(std::iter::repeat_n(child, 1));
+            }
+            let parts = || child.children().map(N::kind);
+            // In `(c, d *, s *Shelf)`, `*Shelf` is not the type of all three.
+            let names = if parts().any(|kind| kind == b"ERROR") {
+                1
+            } else {
+                parts().filter(|kind| *kind == b"identifier").count()
+            };
+            Some(std::iter::repeat_n(child.field(c"type")?, names.max(1)))
         })
+        .flatten()
 }
 
 fn signature_children<N: TypeTree>(

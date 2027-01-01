@@ -383,6 +383,10 @@ TEST(golsp_package_variable_types) {
         {"func Two[T any](v T) (*Shelf, /* x */ T) { panic(1) }\n\nfunc Run() { _, b := "
          "Two(MakeCart()); b.Add() }",
          "Cart.Add", "Shelf.Add"},
+        {"func Two() (c, d *, s *Shelf) { panic(1) }\n\nfunc Run() { _, b, _ := Two(); b.Add() }",
+         NULL, "Shelf.Add"},
+        {"func Run() { f := func() (c, d *, s *Shelf) { panic(1) }; _, b, _ := f(); b.Add() }",
+         NULL, "Shelf.Add"},
         {"var v, ok = map[int]*Shelf{}[1]\n\nfunc Run() { v.Add() }", "Shelf.Add", "Cart.Add"},
         {"func Run() { var a, b = MakeCart(), Make(); b.Add() }", "Shelf.Add", "Cart.Add"},
         {"var (\n\ta, b *Shelf\n)\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
@@ -411,7 +415,7 @@ TEST(golsp_package_variable_types) {
                  cases[i].code);
         CBMFileResult *r = extract_go(source);
         ASSERT_NOT_NULL(r);
-        int right = count_resolved(r, "Run", cases[i].right);
+        int right = cases[i].right ? count_resolved(r, "Run", cases[i].right) : 1;
         int wrong = count_resolved(r, "Run", cases[i].wrong);
         if (right != 1 || wrong != 0) {
             printf("  %s: right %d, wrong %d\n", cases[i].code, right, wrong);

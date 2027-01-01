@@ -5299,8 +5299,9 @@ static void extract_go_multi_return(CBMArena *a, TSNode rt_node, const char *sou
             if (ts_node_is_null(tn)) {
                 continue;
             }
-            /* `(c, d *Cart)` has a result for each name. */
-            uint32_t parts = ts_node_named_child_count(child);
+            /* `(c, d *Cart)` has a result for each name. In `(c, d *, s *Shelf)`, `*Shelf` is
+             * not the type of all three. */
+            uint32_t parts = ts_node_has_error(child) ? 0 : ts_node_named_child_count(child);
             int names = 0;
             for (uint32_t part = 0; part < parts; part++) {
                 names += strcmp(ts_node_type(ts_node_named_child(child, part)), "identifier") == 0;
