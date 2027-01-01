@@ -48684,6 +48684,14 @@ TEST(pipeline_changed_definitions_match_c) {
         {"zsh/.zshrc", "zone() {\n  echo 1\n}\nztwo() {\n  echo 2\n}\n"},
         {"sh/cpp_base_test.sh", "PAIRED=3\n", "cpp/cpp_base.cpp"},
         {"sh/cpp_base_test.sh", NULL, "cpp/cpp_base.cpp"},
+        /* A name with another type, and one that only an import makes. The files that write
+         * them have no stored link. */
+        {"kt/kview.kt", "package shop\n\nfun kview() = 2 // typedkt\n"},
+        {"kt/typed.kt", "package shop\n\nval typedkt: Int = 1\n"},
+        {"kt/typed.kt", "package shop\n\nval typedkt: Long = 1\n"},
+        {"py/pview.py", "def pview():\n    return boundpy.dumps(1)\n"},
+        {"py/binds.py", "import json as boundpy\n"},
+        {"py/binds.py", NULL},
     };
     /* What the sorting of the files can decline, apart from damaged rows. */
     static const char *const reasons[] = {"python_namespace_changed", "package_changed",
@@ -48722,7 +48730,7 @@ TEST(pipeline_changed_definitions_match_c) {
     ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
     char old_db[CBM_SZ_1K];
     snprintf(old_db, sizeof(old_db), "%s.c", f.db);
-    int different = 0, strays = 0, repaired = 0, users = 0, paired = 0;
+    int different = 0, strays = 0, repaired = 0, users = 0, paired = 0, typed = 0, bound = 0;
     for (int i = 0; i < LANGUAGES * STEPS + MORE; i++) {
         int language = i < LANGUAGES * STEPS ? i / STEPS : LANGUAGES;
         int step = i % STEPS;
@@ -48800,6 +48808,8 @@ TEST(pipeline_changed_definitions_match_c) {
             printf("  C: %s\n%s  Rust: %s\n%s", plan[0], c_facts ? c_facts : "", plan[1],
                    facts ? facts : "");
         }
+        typed += repair && facts && strstr(facts, "= named kt/kview.kt\n=   by typedkt 1\n");
+        bound += repair && facts && strstr(facts, "= named py/pview.py\n=   by boundpy 1\n");
         for (int reason = 0; reason < REASONS; reason++) {
             declined[reason] += !repair && strstr(plan[1], reasons[reason]) != NULL;
         }
@@ -48809,6 +48819,7 @@ TEST(pipeline_changed_definitions_match_c) {
         users += user;
     }
     printf("  repaired %d, with the user %d\n", repaired, users);
+    printf("  typed %d, bound %d\n", typed, bound);
     int missing = 0;
     for (int reason = 0; reason < REASONS; reason++) {
         printf("  %s: %d\n", reasons[reason], declined[reason]);
@@ -48818,6 +48829,8 @@ TEST(pipeline_changed_definitions_match_c) {
     ASSERT_EQ(strays, 0);
     ASSERT_EQ(missing, 0);
     ASSERT_EQ(paired, 2);
+    ASSERT_EQ(typed, 1);
+    ASSERT_EQ(bound, 2);
     ASSERT_GT(repaired, 40);
     ASSERT_GT(users, 20);
     th_rmtree(f.root);
