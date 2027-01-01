@@ -35992,6 +35992,66 @@ TEST(pipeline_kotlin_known_block_objects) {
     PASS();
 }
 
+/* Type tests on classes of another file. The padding files make the second run a parallel one. */
+TEST(pipeline_kotlin_type_tests_across_files) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/Pets.kt", "app/Use.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app\n"
+        "open class Pet {\n    open fun speak(): Int = 1\n}\n"
+        "class Dog : Pet() {\n    override fun speak(): Int = 2\n}\n"
+        "class Cat : Pet() {\n    override fun speak(): Int = 3\n}\n"
+        "interface Tag {\n    fun label(): Int\n}\n"
+        "fun next(p: Pet): Pet = p\n",
+        "package app\n"
+        "fun any(o: Any) {\n    when (o) { is Dog, is Cat -> o.speak() }\n}\n"
+        "fun nullable(o: Any?) {\n    when (o) { is Dog, is Cat -> o.speak() }\n}\n"
+        "fun tag(t: Tag) {\n    when (t) { is Dog, is Cat -> t.speak() }\n}\n"
+        "fun assigned(x: Pet) {\n    var p = x\n    if (p is Dog) {\n"
+        "        p = next(p)\n        p.speak()\n    }\n}\n"
+        "fun returned(p: Pet) {\n    if (p !is Dog) return\n    p.speak()\n}\n"
+        "fun both(p: Pet): Boolean = p is Dog && p.speak() > 1\n"
+        "fun value(p: Pet): Int = if (p !is Dog) 0 else p.speak()\n"
+        "fun entry(p: Pet) {\n    val n = when (p) { !is Dog -> 0\n else -> p.speak() }\n}\n"};
+    static const char *const calls[][2] = {{".any", ".Pet.speak"},      {".nullable", ".Pet.speak"},
+                                           {".tag", ".Pet.speak"},      {".assigned", ".Pet.speak"},
+                                           {".returned", ".Dog.speak"}, {".both", ".Dog.speak"},
+                                           {".value", ".Dog.speak"},    {".entry", ".Dog.speak"}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int right = count_lsp_calls(s, project, calls[i][0], calls[i][1]);
+            int all = count_calls_with(s, project, calls[i][0], ".speak", "");
+            if (right != 1 || all != 1) {
+                printf("  %s with %d files: %d of %d edges to %s\n", calls[i][0], counts[c], right,
+                       all, calls[i][1]);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The lambda of `forEach` or `map` on a collection has no receiver, so a call without one
  * goes to the object around it. No edge goes to a class that only has the same method, not
  * even a guess. A class of the project can have the name of a collection. The padding files make
@@ -48388,6 +48448,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_several_functions_fit);
     RUN_TEST(pipeline_kotlin_library_lambda_keeps_receiver);
     RUN_TEST(pipeline_kotlin_known_block_objects);
+    RUN_TEST(pipeline_kotlin_type_tests_across_files);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
