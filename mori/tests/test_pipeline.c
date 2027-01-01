@@ -27782,6 +27782,8 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         "    func put(_ a: Int) {}\n"
         "    func push(_ a: Int) {}\n"
         "    func fire(_ a: Int) {}\n"
+        "    func show(_ a: Int) {}\n"
+        "    func hide(_ a: Int) {}\n"
         "}\n",
         "Calls.swift",
         "let push: (Int) -> Void = { _ in }\n"
@@ -27927,6 +27929,14 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         "        guard let fire else { return }\n"
         "        fire(1)\n"
         "    }\n"
+        "    func weakSelf() {\n"
+        "        run { [weak self] in if let fire = self?.fire { fire(1) } }\n"
+        "    }\n"
+        "    func run(_ a: () -> Void) {}\n"
+        "    func unwrapped() {\n"
+        "        let fire = self.fire!\n"
+        "        fire(1)\n"
+        "    }\n"
         "    func afterCondition(flag: Int?) {\n"
         "        if let flag, let fire = self.fire { fire(flag) }\n"
         "    }\n"
@@ -27939,6 +27949,17 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         "    }\n"
         "    func parameter(fire: ((Int) -> Void)?) {\n"
         "        if let fire { fire(1) }\n"
+        "    }\n"
+        "}\n"
+        "struct Panel {\n"
+        "    var show: ((Int) -> Void)?\n"
+        "    var body: Int {\n"
+        "        if let show = self.show { show(1) }\n"
+        "        return 1\n"
+        "    }\n"
+        "    var other: Int {\n"
+        "        if let hide = Near.maybe { hide(1) }\n"
+        "        return 1\n"
         "    }\n"
         "}\n"
         "class Heir: Own {\n"
@@ -27991,6 +28012,13 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         {"Own.Own.plain()", "Own.Own.fire(_:Int)", 0},
         {"Own.Heir.inherited()", "Own.fire", 1},
         {"Own.Heir.inherited()", "Own.Own.fire(_:Int)", 0},
+        {"Own.swift.__file__", "Own.show", 1},
+        {"Own.swift.__file__", "Types.Out.show(_:Int)", 0},
+        {"Own.swift.__file__", "Types.Out.hide(_:Int)", 0},
+        {"Own.Own.weakSelf()", "Own.fire", 1},
+        {"Own.Own.weakSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.unwrapped()", "Own.fire", 1},
+        {"Own.Own.unwrapped()", "Own.Own.fire(_:Int)", 0},
         {"Own.Own.plainSelf()", "Own.fire", 1},
         {"Own.Own.plainSelf()", "Own.Own.fire(_:Int)", 0},
         {"Own.Own.guardSame()", "Own.fire", 1},

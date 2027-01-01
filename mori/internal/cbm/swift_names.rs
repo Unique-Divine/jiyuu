@@ -69,9 +69,16 @@ impl<Store: FnMut(&[u8], usize, usize, Value, u32)> Names<'_, Store> {
     ) -> Value {
         let name = name.text(self.source);
         let value = value.and_then(|value| value.text(self.source));
+        // `self?` is the own object in a closure with `[weak self]`.
+        let member = value.and_then(|value| {
+            let member = value
+                .strip_prefix(b"self.")
+                .or_else(|| value.strip_prefix(b"self?."))?;
+            Some(member.strip_suffix(b"!").unwrap_or(member))
+        });
         if value == name {
             Value::Outer
-        } else if value.and_then(|value| value.strip_prefix(b"self.")) == name {
+        } else if member == name {
             Value::OwnMember
         } else {
             Value::Other

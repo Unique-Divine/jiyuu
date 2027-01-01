@@ -5391,7 +5391,9 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
         bool found = node && strcmp(node->label, "Variable") == 0;
         bool in_class =
             found && node->properties_json && strstr(node->properties_json, "\"parent_class\":");
-        if (in_class || holds_property) {
+        /* The body of a computed property has no class here. A local name that holds the property
+         * then takes the one of this file. */
+        if (holds_property ? has_class : in_class) {
             found = in_class && has_class && swift_class_binds(file, call, class_qn, name);
         }
         property = found ? node->qualified_name : NULL;
