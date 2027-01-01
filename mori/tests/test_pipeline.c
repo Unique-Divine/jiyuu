@@ -7643,8 +7643,12 @@ TEST(pipeline_go_import_has_the_name_of_its_package) {
         {"gopkg.in/shop.v2", "open.go", "shop", "gopkg.in/shop.v2", NULL, "other"},
         {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box", "package box_test\n",
          "other"},
-        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box", "package main\n",
-         "other"},
+        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box",
+         "//go:build ignore\n\npackage main\n", "other"},
+        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box",
+         "//go:build tools\n\npackage tools\n", "other"},
+        {"example.com/m", "go-box/open.go", "box", "example.com/m/go-box",
+         "package documentation\n", "other"},
         {"example.com/m", "api/v1/open.go", "v1", "example.com/m/api/v1", NULL, "other"},
         {"example.com/m", "a/box/open.go", "red", "example.com/m/a/box", NULL, "b/box"},
     };
@@ -7679,6 +7683,62 @@ TEST(pipeline_go_import_has_the_name_of_its_package) {
         if (r.want[0] != 1 || r.want[1] != 1 || r.want[2] != 1 || want != 1) {
             printf("  %s: full %d, updates %d %d, parallel %d\n", cases[i].import, r.want[0],
                    r.want[1], r.want[2], want);
+        }
+        ASSERT_EQ(r.want[0], 1);
+        ASSERT_EQ(r.want[1], 1);
+        ASSERT_EQ(r.want[2], 1);
+        ASSERT_EQ(want, 1);
+        ASSERT_EQ(r.other[0] + r.other[1] + r.other[2] + other, 0);
+    }
+    PASS();
+}
+
+/* A local variable hides the package of its name, also when only another file tells its
+ * type. A call before the declaration still means the package. */
+TEST(pipeline_go_local_hides_the_package_of_its_name) {
+    static const struct {
+        const char *body;
+        bool package;
+    } cases[] = {
+        {"box := other.Get(); return box.Open()", false},
+        {"box, _ := other.Two(); return func() int { return box.Open() }()", false},
+        {"for _, box := range other.All() { return box.Open() }; return 0", false},
+        {"n := box.Open(); box := other.Get(); _ = box; return n", true},
+    };
+    static const char *const folders[] = {"go-box", "box"};
+    for (size_t i = 0; i < 2 * sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *folder = folders[i % 2];
+        bool package = cases[i / 2].package;
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_go_hidden_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        write_temp_file(tmp, "go.mod", "module example.com/m\n\ngo 1.22\n");
+        char box_file[64];
+        snprintf(box_file, sizeof(box_file), "%s/open.go", folder);
+        write_temp_file(tmp, box_file, "package box\n\nfunc Open() int { return 1 }\n");
+        write_temp_file(tmp, "other/open.go",
+                        "package other\n\ntype Ctx struct{}\n\n"
+                        "func (c Ctx) Open() int { return 2 }\n\n"
+                        "func Get() Ctx { return Ctx{} }\n\n"
+                        "func Two() (Ctx, error) { return Ctx{}, nil }\n\n"
+                        "func All() []Ctx { return nil }\n");
+        char caller[512];
+        snprintf(caller, sizeof(caller),
+                 "package use\n\nimport (\n\t\"example.com/m/%s\"\n\t\"example.com/m/other\"\n)\n\n"
+                 "var _ = box.Open\n\nfunc Run() int { %s }\n",
+                 folder, cases[i / 2].body);
+        write_temp_file(tmp, "use/run.go", caller);
+        const char *right = package ? box_file : "other/open.go";
+        const char *wrong = package ? "other/open.go" : box_file;
+        rank_probe_t r;
+        rank_probe(tmp, "use/run.go", caller, "Run", "Open", right, wrong, &r);
+        int want = -1;
+        int other = -1;
+        rank_probe_parallel(tmp, "Run", "Open", right, wrong, &want, &other);
+        th_rmtree(tmp);
+        if (r.want[0] != 1 || r.other[0] != 0 || want != 1 || other != 0) {
+            printf("  %s, %s: right %d, wrong %d, parallel %d %d\n", folder, cases[i / 2].body,
+                   r.want[0], r.other[0], want, other);
         }
         ASSERT_EQ(r.want[0], 1);
         ASSERT_EQ(r.want[1], 1);
@@ -50016,6 +50076,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_registry_ranks_by_extractor_verdict_full_and_incremental);
     RUN_TEST(pipeline_registry_ranks_test_doubles_last_full_and_incremental);
     RUN_TEST(pipeline_go_import_has_the_name_of_its_package);
+    RUN_TEST(pipeline_go_local_hides_the_package_of_its_name);
     RUN_TEST(pipeline_registry_ranks_test_file_variable_last_full_and_incremental);
     RUN_TEST(pipeline_registry_ranks_test_file_class_last_full_and_incremental);
     RUN_TEST(pipeline_registry_test_caller_ranks_test_helpers_full_and_incremental);

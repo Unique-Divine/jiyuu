@@ -10,8 +10,7 @@ use std::ptr::null_mut;
 /// The package name of each folder with Go files, by the folder's module QN.
 pub(crate) struct GoPackages(HashMap<Vec<u8>, CString>);
 
-/// A test file can declare `shop_test` beside `shop`, and a file that the build
-/// leaves out is often `package main`. Neither is what an importer gets.
+/// A test file can declare `shop_test` beside `shop`, which no file imports.
 fn declares_import(path: &[u8]) -> bool {
     path.ends_with(b".go") && !path.ends_with(b"_test.go")
 }
@@ -55,15 +54,9 @@ pub(crate) unsafe extern "C" fn mori_go_packages_build(
         }) else {
             continue;
         };
-        let name = CString::new(text).unwrap_or_default();
         packages
             .entry(folder.bytes().to_vec())
-            .and_modify(|known: &mut CString| {
-                if known.as_bytes() == b"main" {
-                    known.clone_from(&name);
-                }
-            })
-            .or_insert(name);
+            .or_insert_with(|| CString::new(text).unwrap_or_default());
     }
     Box::into_raw(Box::new(GoPackages(packages)))
 }

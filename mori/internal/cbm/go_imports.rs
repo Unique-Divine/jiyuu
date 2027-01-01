@@ -2,6 +2,7 @@
 
 use std::ffi::{c_char, c_void};
 
+use crate::go_build_constraint::can_build;
 use crate::native_tree::{BorrowedNode, RawNode};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,7 +104,8 @@ unsafe extern "C" fn mori_go_extract_imports(
     }
 }
 
-/// The name in the `package` line, as a slice of the source.
+/// The name in the `package` line, as a slice of the source. A file that the
+/// build leaves out has no name, because it can name another package.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_go_package_name(
     root: RawNode,
@@ -119,12 +121,14 @@ unsafe extern "C" fn mori_go_package_name(
     let name = root
         .children()
         .find(|node| node.kind() == c"package_clause")
+        .filter(|clause| can_build(&source[..clause.range().start]))
         .and_then(|clause| {
             clause
                 .children()
                 .find(|node| node.kind() == c"package_identifier")
         })
-        .and_then(|node| node.text(source));
+        .and_then(|node| node.text(source))
+        .filter(|name| *name != b"documentation");
     let Some(name) = name else {
         return std::ptr::null();
     };

@@ -322,6 +322,15 @@ cbm_resolution_t cbm_registry_resolve_call_lang(const cbm_registry_t *r, const c
  * when there is no such local, cbm_registry_resolve_call_lang. `caller_test`:
  * the calling definition's test verdict, as for cbm_registry_resolve_ref.
  * `imports`: of the calling file, or NULL. */
+/* cbm_registry_resolve_call_scoped for one call of a file. In Go, a local variable hides an
+ * import of its name. */
+cbm_resolution_t cbm_pipeline_resolve_call_by_name(const cbm_registry_t *registry,
+                                                   const CBMResolvedCallArray *lsp_calls,
+                                                   const CBMCall *call, const char *module_qn,
+                                                   const char **imp_keys, const char **imp_vals,
+                                                   int imp_count, CBMLanguage lang,
+                                                   bool caller_test, const CBMImportArray *imports);
+
 cbm_resolution_t cbm_registry_resolve_call_scoped(
     const cbm_registry_t *r, const char *callee_name, const char *module_qn,
     const char **import_map_keys, const char **import_map_vals, int import_map_count,

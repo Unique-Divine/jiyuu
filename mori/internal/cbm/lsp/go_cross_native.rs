@@ -1,5 +1,6 @@
 //! Scoped adapter for Go's cross-file registry and staged result sink.
 
+use crate::go_eval::native::UNKNOWN_LOCAL_TYPE;
 use crate::native_calls::NativeCall;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
@@ -109,7 +110,9 @@ impl ProjectContext<'_> {
         }) else {
             return Ok(None);
         };
-        if strategy != c"lsp_unresolved" {
+        // SAFETY: The reason is optional and lives as long as the row.
+        let reason = unsafe { optional_cstr(row.reason) };
+        if strategy != c"lsp_unresolved" || reason == Some(UNKNOWN_LOCAL_TYPE) {
             return Ok(None);
         }
         let fact = CallFact {
