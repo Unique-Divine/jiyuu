@@ -7,9 +7,21 @@ use std::ffi::c_void;
 
 use crate::native_tree::{BorrowedNode, RawNode};
 
-/// Takes a name, the bytes of its scope and, for a function, the line of its declaration.
+/// What a local name holds. C has the same values in `SwiftNameValue`.
+#[derive(Clone, Copy)]
+#[repr(C)]
+enum Value {
+    Other,
+    /// What the same name means outside: `if let put`, `let put = put`.
+    Outer,
+    /// `let put = self.put`
+    OwnMember,
+}
+
+/// Takes a name, the bytes of its scope, its value and, for a function, the line of its
+/// declaration.
 type StoreName =
-    unsafe extern "C" fn(*mut c_void, *const u8, usize, u32, u32, u32);
+    unsafe extern "C" fn(*mut c_void, *const u8, usize, u32, u32, Value, u32);
 
 fn end(node: BorrowedNode<'_>) -> usize {
     node.range().end
@@ -33,10 +45,36 @@ struct Names<'source, Store> {
     store: Store,
 }
 
-impl<Store: FnMut(&[u8], usize, usize, u32)> Names<'_, Store> {
+impl<Store: FnMut(&[u8], usize, usize, Value, u32)> Names<'_, Store> {
     fn put(&mut self, name: BorrowedNode<'_>, start: usize, end: usize) {
+        self.put_value(name, start, end, Value::Other);
+    }
+
+    fn put_value(
+        &mut self,
+        name: BorrowedNode<'_>,
+        start: usize,
+        end: usize,
+        value: Value,
+    ) {
         if let Some(name) = name.text(self.source) {
-            (self.store)(name, start, end, 0);
+            (self.store)(name, start, end, value, 0);
+        }
+    }
+
+    fn value(
+        &self,
+        name: BorrowedNode<'_>,
+        value: Option<BorrowedNode<'_>>,
+    ) -> Value {
+        let name = name.text(self.source);
+        let value = value.and_then(|value| value.text(self.source));
+        if value == name {
+            Value::Outer
+        } else if value.and_then(|value| value.strip_prefix(b"self.")) == name {
+            Value::OwnMember
+        } else {
+            Value::Other
         }
     }
 
@@ -82,7 +120,8 @@ impl<Store: FnMut(&[u8], usize, usize, u32)> Names<'_, Store> {
                 .and_then(|_| rest.next());
             let start = self::end(value.unwrap_or(part));
             if field == Some(c"bound_identifier") {
-                self.put(part, start, end);
+                let value = self.value(part, value.or(Some(part)));
+                self.put_value(part, start, end, value);
             } else if part.kind() == c"pattern" {
                 self.pattern(part, false, start, end);
             }
@@ -95,11 +134,32 @@ impl<Store: FnMut(&[u8], usize, usize, u32)> Names<'_, Store> {
         for statement in block.children() {
             match statement.kind().to_bytes() {
                 b"property_declaration" => {
-                    for (pattern, _) in statement
-                        .child_fields()
-                        .filter(|(_, field)| *field == Some(c"name"))
-                    {
-                        self.pattern(pattern, true, end(statement), close);
+                    let mut parts = statement.child_fields().peekable();
+                    while let Some((part, field)) = parts.next() {
+                        if field != Some(c"name") {
+                            continue;
+                        }
+                        let mut value = None;
+                        while let Some((part, field)) =
+                            parts.next_if(|(_, field)| *field != Some(c"name"))
+                        {
+                            if field == Some(c"value") {
+                                value = Some(part);
+                            }
+                        }
+                        match self.value(part, value) {
+                            Value::Other => {
+                                self.pattern(part, true, end(statement), close);
+                            }
+                            same => {
+                                self.put_value(
+                                    part,
+                                    end(statement),
+                                    close,
+                                    same,
+                                );
+                            }
+                        }
                     }
                 }
                 b"guard_statement" => self.conditions(statement, close),
@@ -109,7 +169,13 @@ impl<Store: FnMut(&[u8], usize, usize, u32)> Names<'_, Store> {
                         .and_then(|name| name.text(self.source))
                     {
                         let line = statement.rows().0 + 1;
-                        (self.store)(name, block.range().start, close, line);
+                        (self.store)(
+                            name,
+                            block.range().start,
+                            close,
+                            Value::Other,
+                            line,
+                        );
                     }
                 }
                 _ => {}
@@ -197,10 +263,12 @@ unsafe extern "C" fn mori_extract_swift_names(
     // SAFETY: C keeps the node, tree and source live during the call.
     let node = unsafe { BorrowedNode::from_root(node) };
     let source = unsafe { std::slice::from_raw_parts(source, source_len) };
-    let store = |name: &[u8], start: usize, end: usize, line: u32| {
+    let store = |name: &[u8], start: usize, end: usize, value, line| {
         let (start, end) = (start as u32, end as u32);
         // SAFETY: The name is a span of the source.
-        unsafe { store(context, name.as_ptr(), name.len(), start, end, line) };
+        unsafe {
+            store(context, name.as_ptr(), name.len(), start, end, value, line);
+        };
     };
     Names { source, store }.collect(node);
 }

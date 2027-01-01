@@ -5354,7 +5354,9 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
     if (!file || !context->graph || strchr(name, '.')) {
         return 0;
     }
-    if (call->callee_is_locally_bound) {
+    /* A local name that holds the property of the class calls that property, and no method. */
+    bool holds_property = call->callee_holds_own_member;
+    if (call->callee_is_locally_bound && !holds_property) {
         return SWIFT_INCOMPATIBLE;
     }
     char class_qn[CBM_SZ_4K];
@@ -5367,7 +5369,8 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
     for (int i = 0; i < count; i++) {
         const char *owner = types[i];
         if (swift_owner_candidates(context->registry, context->graph, file, context->module_qn,
-                                   call, name, out, out_cap, &owner) != 0) {
+                                   call, name, out, out_cap, &owner) != 0 &&
+            !holds_property) {
             return 0;
         }
         if (!property) {
@@ -5386,13 +5389,18 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
         const cbm_gbuf_node_t *node =
             n > 0 && (size_t)n < sizeof(qn) ? cbm_gbuf_find_by_qn(context->graph, qn) : NULL;
         bool found = node && strcmp(node->label, "Variable") == 0;
-        if (found && node->properties_json && strstr(node->properties_json, "\"parent_class\":")) {
-            found = has_class && swift_class_binds(file, call, class_qn, name);
+        bool in_class =
+            found && node->properties_json && strstr(node->properties_json, "\"parent_class\":");
+        if (in_class || holds_property) {
+            found = in_class && has_class && swift_class_binds(file, call, class_qn, name);
         }
         property = found ? node->qualified_name : NULL;
     }
     out[0] = property;
-    return property ? SKIP_ONE : 0;
+    if (!property) {
+        return holds_property ? SWIFT_INCOMPATIBLE : 0;
+    }
+    return SKIP_ONE;
 }
 
 static int swift_candidates_for_file(const swift_inference_t *context, swift_binding_work_t *work,

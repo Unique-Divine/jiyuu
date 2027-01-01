@@ -27885,6 +27885,45 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         "        }\n"
         "    }\n"
         "}\n",
+        "Own.swift",
+        "class Own {\n"
+        "    var put: ((Int) -> Void)?\n"
+        "    func put(_ a: Int) {}\n"
+        "    func ifSelf() {\n"
+        "        if let put = self.put { put(1) }\n"
+        "    }\n"
+        "    func ifShort() {\n"
+        "        if let put { put(1) }\n"
+        "    }\n"
+        "    func guardSelf() {\n"
+        "        guard let put = self.put else { return }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func plain() {\n"
+        "        let put = put\n"
+        "        put?(1)\n"
+        "    }\n"
+        "    func otherValue() {\n"
+        "        if let put = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func withDefault() {\n"
+        "        let put = self.put ?? Near.one\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func parameter(put: ((Int) -> Void)?) {\n"
+        "        if let put { put(1) }\n"
+        "    }\n"
+        "}\n"
+        "class Heir: Own {\n"
+        "    func inherited() {\n"
+        "        if let put = self.put { put(1) }\n"
+        "    }\n"
+        "}\n"
+        "class Without {\n"
+        "    func noProperty() {\n"
+        "        if let put = self.put { put(1) }\n"
+        "    }\n"
+        "}\n",
     };
     const swift_call_pair_t pairs[] = {
         {"Calls.global()", "Types.Out.push(_:Int)", 0},
@@ -27912,8 +27951,30 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         {"Calls.Near.afterBlock()", "Types.Out.put(_:Int)", 1},
         {"Calls.Near.otherCase()", "Types.Out.put(_:Int)", 1},
         {"Calls.Near.compared()", "Types.Out.put(_:Int)", 1},
+        {"Own.Own.ifSelf()", "Own.put", 1},
+        {"Own.Own.ifSelf()", "Own.Own.put(_:Int)", 0},
+        {"Own.Own.ifShort()", "Own.put", 1},
+        {"Own.Own.ifShort()", "Own.Own.put(_:Int)", 0},
+        {"Own.Own.guardSelf()", "Own.put", 1},
+        {"Own.Own.guardSelf()", "Own.Own.put(_:Int)", 0},
+        {"Own.Own.plain()", "Own.put", 1},
+        {"Own.Own.plain()", "Own.Own.put(_:Int)", 0},
+        {"Own.Heir.inherited()", "Own.put", 1},
+        {"Own.Heir.inherited()", "Own.Own.put(_:Int)", 0},
+        {"Own.Own.otherValue()", "Own.put", 0},
+        {"Own.Own.otherValue()", "Own.Own.put(_:Int)", 0},
+        {"Own.Own.otherValue()", "Types.Out.put(_:Int)", 0},
+        {"Own.Own.withDefault()", "Own.put", 0},
+        {"Own.Own.withDefault()", "Own.Own.put(_:Int)", 0},
+        {"Own.Own.withDefault()", "Types.Out.put(_:Int)", 0},
+        {"Own.Own.parameter(put:((Int)=>Void)?)", "Own.put", 0},
+        {"Own.Own.parameter(put:((Int)=>Void)?)", "Own.Own.put(_:Int)", 0},
+        {"Own.Own.parameter(put:((Int)=>Void)?)", "Types.Out.put(_:Int)", 0},
+        {"Own.Without.noProperty()", "Own.put", 0},
+        {"Own.Without.noProperty()", "Own.Own.put(_:Int)", 0},
+        {"Own.Without.noProperty()", "Types.Out.put(_:Int)", 0},
     };
-    return swift_call_pairs_case(files, 2, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
+    return swift_call_pairs_case(files, 3, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
 }
 
 TEST(pipeline_swift_return_identity_issue2061) {
