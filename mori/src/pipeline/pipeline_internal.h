@@ -320,13 +320,12 @@ cbm_resolution_t cbm_registry_resolve_call_lang(const cbm_registry_t *r, const c
  * for Python, the def or class `callee_name` binds in the nearest def enclosing
  * `scope_qn` (cbm_registry_resolve_lexical, "lexical_scope"); otherwise, or
  * when there is no such local, cbm_registry_resolve_call_lang. `caller_test`:
- * the calling definition's test verdict, as for cbm_registry_resolve_ref. */
-cbm_resolution_t cbm_registry_resolve_call_scoped(const cbm_registry_t *r, const char *callee_name,
-                                                  const char *module_qn,
-                                                  const char **import_map_keys,
-                                                  const char **import_map_vals,
-                                                  int import_map_count, CBMLanguage lang,
-                                                  const char *scope_qn, bool caller_test);
+ * the calling definition's test verdict, as for cbm_registry_resolve_ref.
+ * `imports`: of the calling file, or NULL. */
+cbm_resolution_t cbm_registry_resolve_call_scoped(
+    const cbm_registry_t *r, const char *callee_name, const char *module_qn,
+    const char **import_map_keys, const char **import_map_vals, int import_map_count,
+    CBMLanguage lang, const char *scope_qn, bool caller_test, const CBMImportArray *imports);
 /* The test verdict of the code making a reference, by the same three rules the
  * registry ranks candidates with: the extractor's verdict stored on the
  * caller's node (cbm_node_is_test), the extractor's file rule
@@ -758,6 +757,15 @@ bool cbm_go_is_std_path(const char *path);
 /* Can the Go package of this import path have a function in `file_path`? The folder
  * of a package has the name of the last part of its path. This holds without a go.mod. */
 bool cbm_go_import_can_hold(const char *import_path, const char *file_path);
+
+/* A guess by unique name has half its confidence if no known import reaches the target. In a script
+ * file that imports the called name itself, the guess is right, so this gives the full confidence
+ * back. Not if the target is test code and the caller is not (`caller_test`): then the import means
+ * something else. The caller drops a name from outside of the project
+ * (cbm_suppress_external_import_call). */
+void cbm_script_trust_imported_name(const cbm_registry_t *r, CBMLanguage lang,
+                                    const char *callee_name, const CBMImportArray *imports,
+                                    bool caller_test, cbm_resolution_t *res);
 
 /* Does the file import the callee, or the Go package in front of it, from outside of
  * the project, so that this guess at a project function is wrong? */
