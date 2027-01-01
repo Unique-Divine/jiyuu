@@ -10,6 +10,8 @@ use super::{
 use std::ffi::{CStr, c_char, c_uint};
 use std::ptr::null;
 
+const COMPANION: &[u8] = b"Companion";
+
 pub(super) fn module_qn(res: &ModuleContext<'_>, path: &[u8]) -> *mut c_char {
     if let Some(relative) = res.relative(path) {
         // The relative resolver already stripped an explicit JS/TS extension.
@@ -394,6 +396,50 @@ fn namespace_target<'a>(
     }
 }
 
+/// Whether the node is an unnamed Kotlin companion object, `Plain.Companion`, or in one.
+fn in_companion(node: &Node) -> bool {
+    node.path()
+        .is_some_and(|path| with_extension(path, &[b".kt", b".kts"]))
+        && node.qn().is_some_and(|qn| {
+            qn.rsplit(|&byte| byte == b'.')
+                .take(2)
+                .any(|part| part == COMPANION)
+        })
+}
+
+/// The target of `import app.Plain.Companion.make` or `import app.Plain.Companion`: the
+/// definition with exactly this class around it, in a file of the package.
+fn companion_target<'a>(
+    res: &Resolution<'a>,
+    path: &[u8],
+    map: &HashTable,
+) -> Option<&'a Node> {
+    let key = namespace_key(decorate_free(path));
+    let key = trim_end(&key, |byte| matches!(byte, b'*' | b'.' | b' '));
+    let (class, name) = split_last(key, b'.')?;
+    let class = if name == COMPANION {
+        class
+    } else {
+        class.strip_suffix(COMPANION)?.strip_suffix(b".")?
+    };
+    let mut package = split_last(class, b'.')?.0;
+    let tail = &key[package.len()..];
+    let files = loop {
+        if let Some(files) = lookup(map, package) {
+            break files;
+        }
+        package = split_last(package, b'.')?.0;
+    };
+    nodes(res.graph.name(name))
+        .filter(|node| {
+            in_companion(node)
+                && node.qn().is_some_and(|qn| qn.ends_with(tail))
+                && namespace_nodes(res.graph, Some(files))
+                    .any(|file| file.path() == node.path())
+        })
+        .reduce(|best, node| if qn_before(node, best) { node } else { best })
+}
+
 pub(super) fn module_prefixes<'a>(
     res: &Resolution<'a>,
     mut work: &[u8],
@@ -455,13 +501,17 @@ fn symbol_fallback<'a>(
     for (index, name) in names.into_iter().enumerate() {
         // `useState` of `react` is no method `react` of the project. A symbol
         // with another name can only show the file that the path names.
-        let other_name = imp.member().is_some_and(|member| member != name);
+        let other_name = imp
+            .member()
+            .is_some_and(|member| member != name && member != b"default");
         let mut best: Option<(u8, &Node, &Node)> = None;
         for node in nodes(res.graph.name(name)) {
             if (php && !node.php())
                 || !targetable(node)
                 || super::python::local_definition(res.graph, node)
                 || node.generated()
+                // Only its class or an import of its own leads there.
+                || in_companion(node)
                 || !node.other_than(res.source_qn)
                 || (py_external
                     && super::python::reject_external_hit(
@@ -503,6 +553,14 @@ fn generic<'a>(
     lang: Language,
     php: bool,
 ) -> Option<&'a Node> {
+    // Some callers have no map at hand, although this run has one.
+    if let Some(target) = namespaces
+        .or_else(|| unsafe { nsmap() })
+        .and_then(|map| companion_target(res, path, map))
+    {
+        return Some(target);
+    }
+
     if let Some(target) = res.module(path).filter(|node| !php || node.php()) {
         if module_file(target)
             && let (Some(qn), Some(sym)) =
@@ -523,6 +581,12 @@ fn generic<'a>(
             }
         }
         return Some(target);
+    }
+
+    if lang == Language::Other
+        && let Some(target) = super::package_file::below_package(res, path)
+    {
+        return target;
     }
 
     if lang == Language::Rust

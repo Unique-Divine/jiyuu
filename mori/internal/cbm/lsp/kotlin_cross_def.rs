@@ -5,6 +5,7 @@ use std::ptr;
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_named};
+use crate::kotlin_companion::companion_alias;
 use crate::kotlin_constructors::register_primary;
 use crate::kotlin_member_lookup::kt_join_dot;
 use crate::kotlin_signature_types::{
@@ -43,6 +44,7 @@ pub(crate) struct Definition {
     parameter_names: Name,
     member_args: u32,
     private: bool,
+    companion_of: Name,
 }
 
 unsafe extern "C" {
@@ -181,6 +183,23 @@ unsafe fn register_cross_def(
                     bases,
                     field_map,
                 );
+                if !def.companion_of.is_null()
+                    && let Some(alias) =
+                        companion_alias(arena.cast(), def.qualified)
+                {
+                    let bases = parents(arena, def.qualified);
+                    let short = c"Companion".as_ptr();
+                    cbm_kotlin_add_cross_type(
+                        reg,
+                        short,
+                        alias,
+                        false,
+                        true,
+                        false,
+                        bases,
+                        ptr::null(),
+                    );
+                }
                 if !def.primary.is_null() {
                     register_primary(
                         reg,

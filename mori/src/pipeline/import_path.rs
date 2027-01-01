@@ -23,13 +23,43 @@ pub(crate) fn stem(path: &[u8]) -> &[u8] {
     path.strip_suffix(b"/index").unwrap_or(path)
 }
 
-/// What follows an alias or a scoped package: `data/encode` for
+/// The package name and the path below it: `@acme/kit` and `locale/words` for
+/// `@acme/kit/locale/words`.
+pub(crate) fn split_package(path: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (first, rest) = split_first(path)?;
+    let (name, rest) = if first.starts_with(b"@") {
+        let (package, rest) = split_first(rest)?;
+        (&path[..first.len() + 1 + package.len()], rest)
+    } else {
+        (first, rest)
+    };
+    (!matches!(name, b"" | b"." | b"..") && !rest.is_empty())
+        .then_some((name, rest))
+}
+
+/// Where the source of `file` may lie in its package. `dist/locale/words.js`
+/// is built from `src/locale/words.ts`, and `locale/words` may be short for
+/// a file below `src`.
+pub(crate) fn sources(file: &[u8]) -> Vec<Vec<u8>> {
+    let below_src = |file: &[u8]| [b"src/", file].concat();
+    let mut paths = vec![file.to_vec(), below_src(file)];
+    if let Some((b"dist" | b"build" | b"lib" | b"out", rest)) = split_first(file)
+    {
+        paths.extend([below_src(rest), rest.to_vec()]);
+        if let Some((b"esm" | b"cjs" | b"types", rest)) = split_first(rest) {
+            paths.push(below_src(rest));
+        }
+    }
+    paths
+}
+
+/// What follows an alias or a scope: `app/data/encode` for
 /// `@acme/app/data/encode`, `shared/tool` for `@/shared/tool`.
 fn below_alias(path: &[u8]) -> Option<&[u8]> {
     let (first, rest) = split_first(path)?;
     match first {
-        b"@" | b"~" | b"#" | [b'$', ..] => Some(rest),
-        [b'@', ..] => split_first(rest).map(|(_, rest)| rest),
+        b"@" | b"~" | b"#" | b"@@" | b"~~" | [b'$', ..] => Some(rest),
+        [b'@', ..] => Some(rest).filter(|rest| rest.contains(&b'/')),
         _ => None,
     }
 }
@@ -57,7 +87,7 @@ pub(crate) fn ends_with_import(file: &[u8], path: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ends_with_import, stem};
+    use super::{ends_with_import, sources, split_package, stem};
 
     #[test]
     fn packages_and_aliases() {
@@ -65,10 +95,14 @@ mod tests {
             ("@/shared/tool", "pkg/src/shared/tool", true),
             ("@/shared/tool", "pkg/src/other/tool", false),
             ("~/tool", "src/tool", true),
+            ("~~/server/tool", "server/tool", true),
+            ("@@/server/tool", "server/tool", true),
+            ("@@/server/tool", "web/tool", false),
             ("$lib/tool", "src/lib/tool", true),
             ("@shared/tool", "src/shared/tool", true),
             ("@acme/tool", "src/tool", false),
             ("@acme/app/data/encode", "packages/app/data/encode", true),
+            ("@mui/material/Button", "src/components/Button", false),
             ("react", "src/react", false),
             ("lodash/debounce", "src/debounce", false),
             ("lib/tool", "src/lib/tool", true),
@@ -81,6 +115,46 @@ mod tests {
                 "{path} {file}"
             );
         }
+    }
+
+    #[test]
+    fn packages() {
+        for (path, want) in [
+            (
+                "@acme/kit/locale/words",
+                Some(("@acme/kit", "locale/words")),
+            ),
+            ("kit/words", Some(("kit", "words"))),
+            ("@acme/kit", None),
+            ("kit", None),
+            ("kit/", None),
+            ("../words", None),
+        ] {
+            let want =
+                want.map(|(a, b): (&str, &str)| (a.as_bytes(), b.as_bytes()));
+            assert_eq!(split_package(path.as_bytes()), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn built_files() {
+        let paths = |file: &str| -> Vec<String> {
+            sources(file.as_bytes())
+                .into_iter()
+                .map(|path| String::from_utf8(path).unwrap())
+                .collect()
+        };
+        assert_eq!(paths("a/b"), ["a/b", "src/a/b"]);
+        assert_eq!(
+            paths("dist/esm/b.js"),
+            [
+                "dist/esm/b.js",
+                "src/dist/esm/b.js",
+                "src/esm/b.js",
+                "esm/b.js",
+                "src/b.js"
+            ]
+        );
     }
 
     #[test]

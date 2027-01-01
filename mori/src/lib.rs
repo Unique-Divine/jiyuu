@@ -675,6 +675,10 @@ mod kotlin_class_fields;
 mod kotlin_class_registration;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_companion.rs"]
+mod kotlin_companion;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_type_declaration.rs"]
 mod kotlin_type_declaration;
 
@@ -1833,6 +1837,9 @@ mod resolver_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/settled_manifest.rs"]
+mod settled_manifest;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;

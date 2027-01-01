@@ -6,26 +6,36 @@ use super::resolve::{module_file, split_last};
 use super::{dirname, join};
 use crate::import_path::{ends_with_import, stem};
 
-/// Is `file` part of the package of this project with the name `path`? Its
-/// entry, such as `dist/index.js`, may not be in the index, but its folder is.
-/// A path below the package names a file itself.
-fn in_package(res: &Resolution<'_>, path: &[u8], file: &[u8]) -> bool {
+/// The entry of the package of this project with the name `path`, if `file` is
+/// part of that package. An entry that is built, such as `dist/main.js`, is not
+/// in the index, but its source `src/main.ts` or the folder is. A path below
+/// the package names a file itself.
+fn package_entry<'a>(
+    res: &Resolution<'a>,
+    path: &[u8],
+    file: &[u8],
+) -> Option<&'a Node> {
     // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
-    let entry = unsafe { pkgmap() }.and_then(|map| lookup(map, path));
-    let Some(mut qn) = entry else {
-        return false;
-    };
-    while let Some((outer, _)) = split_last(qn, b'.') {
-        if let Some(node) = res.graph.qn(outer) {
-            return node.label() == Some(b"Folder")
-                && node
-                    .path()
-                    .and_then(|folder| file.strip_prefix(folder))
-                    .is_some_and(|rest| rest.starts_with(b"/"));
+    let entry = lookup(unsafe { pkgmap() }?, path)?;
+    let mut qn = entry;
+    let folder = loop {
+        qn = split_last(qn, b'.')?.0;
+        if let Some(node) = res.graph.qn(qn) {
+            break node;
         }
-        qn = outer;
+    };
+    if folder.label() != Some(b"Folder")
+        || !file.strip_prefix(folder.path()?)?.starts_with(b"/")
+    {
+        return None;
     }
-    false
+    let source = [qn, b".src"].concat();
+    let name = split_last(entry, b'.')?.1;
+    res.graph
+        .qn(&[source.as_slice(), b".", name].concat())
+        .filter(|node| module_file(node) && name != b"index")
+        .or_else(|| res.graph.qn(&source))
+        .or(Some(folder))
 }
 
 /// The node to which an import of the file of `symbol` goes: its module, or
@@ -80,5 +90,5 @@ pub(super) fn target_at<'a>(
         }
         folder = dirname(folder);
     }
-    in_package(res, path, file).then(|| (2, home(res, symbol, file)))
+    package_entry(res, path, file).map(|node| (2, node))
 }
