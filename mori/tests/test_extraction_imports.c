@@ -435,10 +435,12 @@ TEST(es_import_commonjs_rows) {
     static const CBMImport expected[] = {
         {.module_path = "./first", .local_name = "direct"},
         {.module_path = "node:path", .local_name = "path", .local_name_synthesized = true},
+        {.module_path = "node:path", .local_name = "join", .member = "join"},
         {.module_path = "./lazy", .local_name = "lazy"},
         {.module_path = "./other", .local_name = "other", .local_name_synthesized = true},
-        {.module_path = "dns", .local_name = "dns"},
+        {.module_path = "dns", .local_name = "dns", .member = "promises"},
         {.module_path = "net", .local_name = "net", .local_name_synthesized = true},
+        {.module_path = "net", .local_name = "connect", .member = "connect"},
         {.module_path = "`templates`", .local_name = "`templates`", .local_name_synthesized = true},
         {.module_path = "nested", .local_name = "nested", .local_name_synthesized = true},
         {.module_path = "outer", .local_name = "outer", .local_name_synthesized = true},

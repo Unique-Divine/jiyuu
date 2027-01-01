@@ -1468,6 +1468,9 @@ mod python_namespace_facts;
 #[path = "../internal/cbm/r_imports.rs"]
 mod r_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/require_names.rs"]
+mod require_names;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/ruby_imports.rs"]
 mod ruby_imports;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -1822,6 +1825,9 @@ mod generation_dump;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/githistory_driver.rs"]
 mod githistory_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/go_value_files.rs"]
+mod go_value_files;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/incremental_absence.rs"]
 mod incremental_absence;
