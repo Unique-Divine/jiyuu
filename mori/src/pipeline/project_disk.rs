@@ -191,3 +191,55 @@ unsafe extern "C" fn cbm_rust_refusal_ask(
     let (repo, text) = unsafe { (bytes(repo), bytes(text)) };
     ProjectDisk::new(repo).ask(what, text)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::test_dir::TestDir;
+
+    #[test]
+    fn answers_come_from_the_files() {
+        let folder = TestDir::new("project-disk");
+        let root = folder.path();
+        for (path, text) in [
+            ("app/werf.yaml", "project: shop\n"),
+            ("app/.helm/values.yaml", "a: 1\n"),
+            ("both/werf.yaml", "project: shop\n"),
+            ("both/.helm/Chart.yaml", "name: shop\n"),
+            ("run/compose.yaml", "services: {}\n"),
+            ("run/.env", "A=1\n"),
+            ("pod.yaml", "apiVersion: v1\nkind: Pod\n"),
+            ("late.yaml", "a: 1\n\0apiVersion: v1\n"),
+            ("tasks.yml", "- name: copy\n"),
+            ("one.graphql", "type A { b: Int }\n"),
+            ("two.graphql", "query { a }\n"),
+            ("a.go", "package a\n\nfunc (r *queryResolver) A() {}\n"),
+            ("b.go", "package a\n\nfunc (s *Server) A() {}\n"),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let disk = ProjectDisk::new(root.as_os_str().as_encoded_bytes());
+        for (what, yes, no) in [
+            (Ask::Exists, "pod.yaml", "gone.yaml"),
+            (Ask::WerfChart, "app/.helm", "both/.helm"),
+            (Ask::WerfChart, "app/.helm", "run/.helm"),
+            (Ask::ComposeBeside, "run/.env", "app/.env"),
+            (Ask::Manifest, "pod.yaml", "late.yaml"),
+            (Ask::TaskList, "tasks.yml", "pod.yaml"),
+            (Ask::GraphqlFile, "one.graphql", "a.go"),
+            (Ask::GoFile, "a.go", "one.graphql"),
+            (Ask::Schema, "one.graphql", "two.graphql"),
+            (Ask::Method, "b.go", "gone.go"),
+            (Ask::ResolverMethod, "a.go", "b.go"),
+        ] {
+            assert!(disk.ask(what, yes.as_bytes()), "{yes}");
+            assert!(!disk.ask(what, no.as_bytes()), "{no}");
+        }
+        // A path that C cannot hold may have a compose file beside it.
+        let long = "a".repeat(PATH_SIZE) + "/.env";
+        assert!(disk.ask(Ask::ComposeBeside, long.as_bytes()));
+        assert!(!disk.ask(Ask::Exists, long.as_bytes()));
+    }
+}
