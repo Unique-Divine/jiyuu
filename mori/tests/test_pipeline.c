@@ -47298,6 +47298,8 @@ TEST(pipeline_go_method_values_repair) {
         {{"api/api.go", GO_API("a /* b, c */ int")}, .edges = 1},
         {{"disk/read.go", GO_READ("a int", "(n int, err error)")}, .edges = 0},
         {{"disk/read.go", GO_READ("größe int", "(int /* a, b */)")}, .edges = 1},
+        {{"disk/read.go", GO_READ("größe, b int", "int")}, .edges = 0},
+        {{"disk/read.go", GO_READ("größe int", "int")}, .edges = 1},
         /* No type fits the interface, then one does. */
         {{"api/api.go", GO_API("a, b, c int")}, .edges = 0},
         {{"api/api.go", GO_API("a int")}, .edges = 1},
