@@ -47554,7 +47554,8 @@ TEST(pipeline_changed_definitions_match_c) {
         }
         bool repair = strncmp(plan[1], "repair", 6) == 0;
         bool user = repair && language < LANGUAGES && strstr(plan[1], "/use.") != NULL;
-        /* The unrelated file, or one of another language. */
+        /* The unrelated file, or one of another language without a stored link. The low
+         * threshold of commit_index links functions that are alike. */
         bool stray = repair && language < LANGUAGES && languages[language].by_name &&
                      strstr(plan[1], "/lone.") != NULL;
         size_t folder = (size_t)(strchr(changed, '/') - changed) + 1;
@@ -47562,7 +47563,9 @@ TEST(pipeline_changed_definitions_match_c) {
         for (const char *at = plan[1]; repair && (at = strchr(at, '\n')) != NULL; at++) {
             if (at[1]) {
                 files++;
-                stray |= strncmp(at + 1, changed, folder) != 0;
+                char link[CBM_SZ_256];
+                snprintf(link, sizeof(link), "= linked %.*s\n", (int)strcspn(at + 1, "\n"), at + 1);
+                stray |= strncmp(at + 1, changed, folder) != 0 && (!facts || !strstr(facts, link));
             }
         }
         printf("  %s step %d: route %d %d, %s, files %d, user %d\n", changed, step, (int)route[0],
