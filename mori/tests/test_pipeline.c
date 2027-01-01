@@ -21276,6 +21276,85 @@ TEST(pipeline_import_of_a_single_name_below_base_url) {
     PASS();
 }
 
+/* Only a file that `tsconfig.json` extends changes. An update gives what a new index has. */
+TEST(pipeline_update_of_an_extended_config) {
+#define BASE(base) "{\"compilerOptions\": {\"baseUrl\": \"" base "\"}}"
+#define CALLS                                                                                  \
+    "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = "  \
+    "e.target_id WHERE e.type = 'CALLS' AND s.name = 'run' AND t.file_path = '%s/kit.ts' AND " \
+    "e.properties LIKE '%%\"confidence\":0.95%%'"
+    /* Each step writes one file, NULL deletes it. `to` is the folder of `kit`. */
+    static const struct {
+        const char *file;
+        const char *text;
+        const char *to;
+    } steps[] = {
+        {"web/tsconfig.json", "{\"extends\": \"../conf/web.json\"}", "one"},
+        {"conf/base.json", BASE("../two"), "two"},
+        {"conf/base.json", NULL, NULL},
+        {"conf/base.json", BASE("../one"), "one"},
+        {"conf/base.json", "{\"compilerOptions\": {", NULL},
+        {"conf/base.json", BASE("../one"), "one"},
+        {"conf/web.json", BASE("../two"), "two"},
+        {"conf/web.json", "{\"extends\": \"./base.json\"}", "one"},
+        {"web/tsconfig.json", "{}", NULL},
+        {"web/tsconfig.json", "{\"extends\": \"../conf/web.json\"}", "one"},
+    };
+    static const char kit[] = "export function kit(a) {\n  return a;\n}\n";
+    static const char *const folders[] = {"one", "two"};
+    char tmp[256], db[512], path[512], sql[512];
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 60; fillers += 60) {
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_extends_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        snprintf(db, sizeof(db), "%s/updated.db", tmp);
+        write_temp_file(tmp, "package.json", "{\"dependencies\": {\"kit\": \"1\"}}");
+        write_temp_file(tmp, "one/kit.ts", kit);
+        write_temp_file(tmp, "two/kit.ts", kit);
+        write_temp_file(tmp, "conf/base.json", BASE("../one"));
+        write_temp_file(tmp, "conf/web.json", "{\"extends\": \"./base.json\"}");
+        write_temp_file(
+            tmp, "web/use.ts",
+            "import { kit } from 'kit';\nexport function run() {\n  return kit(1);\n}\n");
+        for (int i = 0; i < fillers; i++) {
+            snprintf(path, sizeof(path), "pad/filler%d.js", i);
+            write_temp_file(tmp, path, "function pad() {}\n");
+        }
+        for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+            if (steps[i].text) {
+                write_temp_file(tmp, steps[i].file, steps[i].text);
+            } else {
+                snprintf(path, sizeof(path), "%s/%s", tmp, steps[i].file);
+                ASSERT_EQ(cbm_unlink(path), 0);
+            }
+            char fresh[512];
+            snprintf(fresh, sizeof(fresh), "%s/fresh%d.db", tmp, (int)i);
+            ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+            ASSERT_EQ(k8s_inc_index(tmp, fresh), 0);
+            for (int f = 0; f < 2; f++) {
+                snprintf(sql, sizeof(sql), CALLS, folders[f]);
+                int want = steps[i].to && strcmp(steps[i].to, folders[f]) == 0;
+                int updated = k8s_inc_count(db, sql);
+                int made = k8s_inc_count(fresh, sql);
+                if (updated != want || made != want) {
+                    printf("  %d fillers, step %d, %s: %d updated, %d fresh\n", fillers, (int)i,
+                           folders[f], updated, made);
+                    wrong++;
+                }
+            }
+            /* Nothing changed, so there is nothing to do. */
+            ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+            wrong += cbm_pipeline_incremental_test_last_route() != CBM_INCREMENTAL_ROUTE_NOOP;
+        }
+        th_rmtree(tmp);
+    }
+#undef BASE
+#undef CALLS
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A package that package.json asks for is none of the project's files, though one has its name.
  * Packages of the project and aliases can be asked for too, and keep their files. */
 TEST(pipeline_import_of_a_dependency) {
@@ -50703,6 +50782,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
     RUN_TEST(pipeline_import_of_a_dependency);
     RUN_TEST(pipeline_import_of_a_single_name_below_base_url);
+    RUN_TEST(pipeline_update_of_an_extended_config);
     RUN_TEST(pipeline_import_by_an_alias_that_no_setting_knows);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);

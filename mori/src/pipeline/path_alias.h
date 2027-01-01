@@ -66,6 +66,7 @@ typedef struct {
 typedef struct {
     cbm_path_alias_scope_t *scopes;
     int count;
+    char *extended; /* digest of all files that a config extends; NULL if none */
 } cbm_path_alias_collection_t;
 
 /* Walk repo_path for known build-config files and build a collection of
