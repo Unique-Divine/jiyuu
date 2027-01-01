@@ -7,6 +7,7 @@ use super::{
     HashTable, PATH_LIMIT, c_bytes, cbm_pipeline_fqn_module, dirname, duplicate,
     join, limit,
 };
+use crate::import_path::is_script;
 use std::ffi::{CStr, c_char, c_uint};
 use std::ptr::null;
 
@@ -505,10 +506,13 @@ fn symbol_fallback<'a>(
     let py_external =
         lang == Language::Python && !super::python::module_in_project(res, path);
     let source = res.modules.source.map_or(b"".as_slice(), CStr::to_bytes);
+    let script = is_script(source);
     for (index, name) in names.into_iter().enumerate() {
         // `useState` of `react` is no method `react` of the project. A symbol
         // with another name can only show the file that the path names.
+        // The name of a default import is free, so only the path counts.
         let other_name = other_member(imp, name);
+        let check_place = other_name || (script && imp.member() != Some(name));
         let mut best: Option<(u8, &Node, &Node)> = None;
         for node in nodes(res.graph.name(name)) {
             if (php && !node.php())
@@ -528,8 +532,10 @@ fn symbol_fallback<'a>(
             {
                 continue;
             }
-            let hit = if other_name {
-                target_at(res, source, path, node)
+            let hit = if check_place {
+                target_at(res, source, path, node).map(|(rank, file)| {
+                    (rank, if other_name { file } else { node })
+                })
             } else {
                 Some((0, node))
             };

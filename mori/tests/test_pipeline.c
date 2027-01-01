@@ -20113,9 +20113,13 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"app/pkg.ts", USE("import { start } from 'signal-kit/signal';", "pkg", "start(0)")},
         {"app/scoped.ts", USE("import { start } from '@acme/signal';", "scoped", "start(0)")},
         {"app/builtin.ts", USE("import { start } from 'node:signal';", "builtin", "start(0)")},
-        /* The name itself, a default import and a namespace stay as they were. */
+        /* The name itself stays as it was. Else the symbol must lie at the path. */
         {"app/itself.ts", USE("import { signal } from 'node:signal';", "itself", "signal()")},
         {"app/whole.ts", USE("import signal from 'node:signal';", "whole", "signal()")},
+        {"app/as_other.ts",
+         USE("import { default as signal } from 'signal';", "as_other", "signal()")},
+        {"app/space.ts", USE("import * as signal from 'signal-kit/signal';", "space", "signal()")},
+        {"app/plain.ts", USE("import signal from '@/lib/signal';", "plain", "signal()")},
         /* Files that only their symbol shows: the folder has a dot, or an alias is not declared. */
         {".tool/release.ts", TWO("release")},
         {".tool/test/near.ts",
@@ -20178,7 +20182,11 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"CALLS", ".builtin.builtin", ".signal", 0},
         {"IMPORTS", ".builtin.ts.__file__", ".signal", 0},
         {"CALLS", ".itself.itself", ".lib.signal.signal", 1},
-        {"CALLS", ".whole.whole", ".lib.signal.signal", 1},
+        {"CALLS", ".whole.whole", ".lib.signal.signal", 0},
+        {"IMPORTS", ".whole.ts.__file__", ".signal", 0},
+        {"CALLS", ".as_other.as_other", ".lib.signal.signal", 0},
+        {"CALLS", ".space.space", ".lib.signal.signal", 0},
+        {"CALLS", ".plain.plain", ".lib.signal.signal", 1},
         {"CALLS", ".near.near", "release.ofrelease", 1},
         {"CALLS", ".near.near", "release.release", 0},
         {"IMPORTS", ".near.ts.__file__", "release.release", 0},

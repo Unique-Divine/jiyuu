@@ -4,6 +4,12 @@ const SCRIPTS: [&[u8]; 8] = [
     b".ts", b".tsx", b".js", b".jsx", b".mjs", b".cjs", b".mts", b".cts",
 ];
 
+/// Is the file JS or TS, or does it have a part in such a language?
+pub(crate) fn is_script(file: &[u8]) -> bool {
+    let parts: [&[u8]; 3] = [b".vue", b".svelte", b".astro"];
+    SCRIPTS.iter().chain(&parts).any(|end| file.ends_with(end))
+}
+
 fn without_script_extension(path: &[u8]) -> &[u8] {
     let path = SCRIPTS
         .iter()
