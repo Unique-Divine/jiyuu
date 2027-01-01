@@ -38305,10 +38305,11 @@ TEST(pipeline_kotlin_same_class_in_packages) {
  * which takes the class of this name in a parallel run. With a type, and where no call follows, the
  * target stays `Any`. */
 TEST(pipeline_kotlin_chain_keeps_right_targets) {
-    enum { FILES = 7, PADDING = 60 };
+    enum { FILES = 10, PADDING = 60 };
     const char *files[FILES + PADDING] = {
         "screen/Screen.kt", "track/Track.kt",   "net/Request.kt", "net/RequestTest.kt",
-        "net/late/Late.kt", "net/plug/Plug.kt", "use/Use.kt"};
+        "net/late/Late.kt", "net/plug/Plug.kt", "use/Use.kt",     "desk/Ticket.kt",
+        "hall/Hall.kt",     "shop/Shop.kt"};
     const char *contents[FILES + PADDING] = {
         "package screen\nfun inChain() { listOf(Entry(\"a\", 1)).size.hashCode() }\n"
         "fun inLambda(l: List<String>) { l.map { Entry(it, 1) }.size.hashCode() }\n"
@@ -38332,7 +38333,10 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
         "package net.plug\nimport net.Request\nimport net.late.*\n"
         "fun Late(request: Request, cause: Throwable?): Late = Late(\"late\", cause)\n",
         "package use\nimport net.Request\nimport net.late.*\nimport net.plug.*\n"
-        "fun imported(r: Request) { throw Late(r, null) }\n"};
+        "fun imported(r: Request) { throw Late(r, null) }\n",
+        "package desk\nclass Ticket(val n: Int)\n",
+        "package hall\nprivate fun Ticket(n: Int) {}\n",
+        "package shop\nimport desk.Ticket\nfun sell() { Ticket(1) }\n"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -38357,6 +38361,9 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
         }
         ASSERT_EQ(1, count_calls_with(s, project, ".show", "track.Track.Entry", ""));
         ASSERT_EQ(1, count_calls_with(s, project, ".imported", "plug.Plug.Late", ""));
+        /* Open, jiyuu#2281: no other file can call the private function. The graph does not say
+         * that it is private. */
+        ASSERT_EQ(1, count_calls_with(s, project, ".sell", "hall.Hall.Ticket", ""));
         int hinted = counts[c] > FILES ? 1 : 0;
         const char *hint = "\"strategy\":\"field_type_hint\"";
         ASSERT_EQ(hinted, count_calls_with(s, project, ".untyped", "Request.toString", hint));
