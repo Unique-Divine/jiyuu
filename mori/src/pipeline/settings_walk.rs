@@ -96,7 +96,7 @@ pub(crate) fn walk<P: Project>(
 }
 
 /// Whether the path is one of these folders or lies in one.
-fn is_within(path: &[u8], folders: &[&[u8]]) -> bool {
+pub(crate) fn is_within(path: &[u8], folders: &[&[u8]]) -> bool {
     folders.iter().any(|folder| {
         !folder.is_empty()
             && path
@@ -115,9 +115,9 @@ pub(crate) mod ffi {
 
     /// `cbm_dirent_t`.
     #[repr(C)]
-    struct NativeEntry {
+    pub(crate) struct NativeEntry {
         name: [c_char; 1024],
-        is_folder: bool,
+        pub(crate) is_folder: bool,
         kind: u8,
     }
 
@@ -146,25 +146,57 @@ pub(crate) mod ffi {
         CString::new(text).expect("a C path holds no interior NUL")
     }
 
-    struct Folder(NonNull<c_void>);
+    impl NativeEntry {
+        pub(crate) fn name(&self) -> &[u8] {
+            // SAFETY: C terminates the name.
+            unsafe { CStr::from_ptr(self.name.as_ptr()) }.to_bytes()
+        }
+    }
+
+    pub(crate) struct Folder(NonNull<c_void>);
+
+    impl Folder {
+        pub(crate) fn open(path: &[u8]) -> Option<Self> {
+            // SAFETY: The path is terminated.
+            let folder = unsafe { cbm_opendir(c_text(path).as_ptr()) };
+            NonNull::new(folder).map(Folder)
+        }
+
+        pub(crate) fn read(&mut self) -> Option<&NativeEntry> {
+            // SAFETY: The folder is open, and the entry lives until the next
+            // read.
+            unsafe { cbm_readdir(self.0.as_ptr()).as_ref() }
+        }
+    }
+
+    /// `None` if nobody can tell.
+    pub(crate) fn kind(path: &[u8]) -> Option<Kind> {
+        let mut info = PathInfo::default();
+        // SAFETY: The path is terminated and `info` is writable.
+        let status =
+            unsafe { cbm_path_info_utf8(c_text(path).as_ptr(), &mut info) };
+        (status == 0).then_some(if info.is_link {
+            Kind::Other
+        } else if info.is_folder {
+            Kind::Folder
+        } else if info.is_regular {
+            Kind::File
+        } else {
+            Kind::Other
+        })
+    }
 
     impl Iterator for Folder {
         type Item = Entry;
 
         fn next(&mut self) -> Option<Entry> {
-            // SAFETY: The folder is open. The entry lives until the next read,
-            // and C terminates its name.
-            unsafe {
-                let entry = cbm_readdir(self.0.as_ptr()).as_ref()?;
-                // On Unix, kind 0 says that the listing does not know.
-                let is_known = cfg!(windows) || entry.kind != 0;
-                Some(Entry {
-                    name: CStr::from_ptr(entry.name.as_ptr())
-                        .to_bytes()
-                        .to_vec(),
-                    is_surely_no_folder: is_known && !entry.is_folder,
-                })
-            }
+            let entry = self.read()?;
+            // On Unix, kind 0 says that the listing does not know.
+            let is_known = cfg!(windows) || entry.kind != 0;
+            Some(Entry {
+                name: entry.name().to_vec(),
+                is_surely_no_folder: is_known && !entry.is_folder,
+            })
         }
     }
 
@@ -186,25 +218,11 @@ pub(crate) mod ffi {
         type Folder = Folder;
 
         fn open(&self, path: &[u8]) -> Option<Folder> {
-            // SAFETY: The path is terminated.
-            let folder = unsafe { cbm_opendir(c_text(path).as_ptr()) };
-            NonNull::new(folder).map(Folder)
+            Folder::open(path)
         }
 
         fn kind(&self, path: &[u8]) -> Option<Kind> {
-            let mut info = PathInfo::default();
-            // SAFETY: The path is terminated and `info` is writable.
-            let status =
-                unsafe { cbm_path_info_utf8(c_text(path).as_ptr(), &mut info) };
-            (status == 0).then_some(if info.is_link {
-                Kind::Other
-            } else if info.is_folder {
-                Kind::Folder
-            } else if info.is_regular {
-                Kind::File
-            } else {
-                Kind::Other
-            })
+            kind(path)
         }
 
         fn checkpoint(&self) -> Result<(), i32> {
