@@ -2673,6 +2673,17 @@ int cbm_delta_write_related(cbm_store_t *store, const char *project, const cbm_g
 int cbm_delta_write_routes(cbm_store_t *store, const char *project, const cbm_gbuf_t *gbuf,
                            int64_t first_new_id);
 bool cbm_pipeline_may_declare_route(const char *repo_path, const char *rel);
+/* Whether this text of a configuration file names an endpoint. Another file can
+ * still rule its URL out. */
+bool cbm_pipeline_names_infra_route(const CBMStringRef *sr);
+/* Create the Routes that the results of `files` give together. */
+void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
+                                       const cbm_file_info_t *files, CBMFileResult **result_cache,
+                                       int file_count);
+/* The Routes and links of subscriptions, after the Routes above. */
+void cbm_pipeline_process_infra_bindings(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
+                                         const cbm_file_info_t *files, CBMFileResult **result_cache,
+                                         int file_count);
 /* infra_routes.rs: which URLs in configuration files are routes. */
 bool cbm_rust_infra_values_file(const char *rel);
 bool cbm_rust_infra_route_file(const char *rel);
