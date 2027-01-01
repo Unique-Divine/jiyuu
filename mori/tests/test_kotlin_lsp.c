@@ -1379,6 +1379,69 @@ TEST(ktlsp_lambda_receiver_from_declaration) {
     PASS();
 }
 
+/* The block of an extension function has the receiver that its declaration names. */
+TEST(ktlsp_extension_block_has_its_receiver) {
+    static const char *types = "package app\n"
+                               "open class Beast { fun roar() {} }\n"
+                               "class Dog : Beast() { fun speak() {} }\n"
+                               "class Fox { fun speak() {}\n fun yip() {} }\n"
+                               "class Client\n"
+                               "fun Dog.note() {}\nfun Beast.mark() {}\nfun Fox.mark() {}\n"
+                               "fun note(a: Int) {}\nfun alone() {}\n"
+                               "typealias DogBlock = Dog.() -> Unit\n"
+                               "fun Client.get(url: String, block: Dog.() -> Unit) {}\n"
+                               "fun Client.get(block: Dog.() -> Unit) {}\n"
+                               "fun Client.typed(block: DogBlock) {}\n"
+                               "fun Client.fox(block: Fox.() -> Unit) {}\n"
+                               "fun Client.each(block: (Dog) -> Unit) {}\n"
+                               "fun Client.plain(block: () -> Unit) {}\n"
+                               "fun <T> Client.any(value: T, block: T.() -> Unit) {}\n";
+    static const struct {
+        const char *code;
+        const char *name;
+        const char *right; /* NULL: no strong call at all */
+    } cases[] = {
+        {"fun run(c: Client) { c.get(\"/\") { speak() } }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.get { speak() } }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.get(\"/\") { roar() } }", ".roar", "Beast.roar"},
+        {"fun run(c: Client) { c.get(\"/\") { note() } }", ".note", "app.note"},
+        {"fun run(c: Client) { c.get(\"/\") { speak() }.hashCode() }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.get(\"/\", { speak() }) }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.get(\"/\", block = { speak() }) }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.typed { speak() } }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.get { this.speak() } }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.get { c.fox { this@get.speak() } } }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.fox { c.get { speak() } } }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.fox { c.get { yip() } } }", ".yip", "Fox.yip"},
+        {"fun run(c: Client) { c.each { it.speak() } }", ".speak", "Dog.speak"},
+        {"fun run(c: Client) { c.each { speak() } }", ".speak", NULL},
+        {"fun run(c: Client) { c.any(1) { speak() } }", ".speak", NULL},
+        {"fun run(c: Client) { c.get { alone() } }", ".alone", "app.alone"},
+        {"fun Fox.run(c: Client) { c.plain { speak() } }", ".speak", "Fox.speak"},
+        {"fun Fox.run(c: Client) { c.get { speak() } }", ".speak", "Dog.speak"},
+        {"class Use { fun speak() {}\n fun run(c: Client) { c.get { speak() } } }", ".speak",
+         "Dog.speak"},
+        {"class Use { fun roam() {}\n fun run(c: Client) { c.get { roam() } } }", ".roam",
+         "Use.roam"},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[2048];
+        snprintf(source, sizeof(source), "%s%s\n", types, cases[i].code);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int all = count_resolved(r, "run", cases[i].name);
+        int right = cases[i].right ? count_resolved(r, "run", cases[i].right) : 0;
+        if (all != right || right != (cases[i].right ? 1 : 0)) {
+            printf("  %s: %d right of %d\n", cases[i].code, right, all);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* The block of an unknown function hides only the receiver that a builder gave. That of
  * the function around the call stays, also for a method beside a property of its name. */
 TEST(ktlsp_lambda_unknown_block_keeps_own_receiver) {
@@ -6917,6 +6980,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
     RUN_TEST(ktlsp_lambda_receiver_from_declaration);
+    RUN_TEST(ktlsp_extension_block_has_its_receiver);
     RUN_TEST(ktlsp_lambda_builder_without_object);
     RUN_TEST(ktlsp_lambda_unknown_block_keeps_own_receiver);
     RUN_TEST(ktlsp_lambda_hides_outer_types);

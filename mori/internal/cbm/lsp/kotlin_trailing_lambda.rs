@@ -17,7 +17,7 @@ use crate::kotlin_expression_nodes::{
 };
 use crate::kotlin_lambda::cbm_kotlin_process_lambda;
 use crate::kotlin_member_lookup::ancestors;
-use crate::kotlin_names::is_class;
+use crate::kotlin_names::{is_class, own_extension};
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
@@ -444,6 +444,20 @@ unsafe fn lambda_types(
                     if !types.this.is_null() && cbm_type_is_unknown(types.this) {
                         types.this = undecided_type(arena, class);
                     }
+                    return types;
+                }
+                if !class.is_null()
+                    && let Some(arguments) = argument_count(call)
+                    && let Some(types) = declared_types(
+                        arena,
+                        own_extension(
+                            ctx,
+                            CStr::from_ptr(class),
+                            CStr::from_ptr(member),
+                            arguments,
+                        ),
+                    )
+                {
                     return types;
                 }
                 match CStr::from_ptr(member).to_bytes() {
