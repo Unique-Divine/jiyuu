@@ -79,7 +79,7 @@ pub(crate) mod ffi {
     use std::fs::File;
     use std::io::Read;
     use std::path::PathBuf;
-    use std::ptr::{self, null, null_mut};
+    use std::ptr::{null, null_mut};
     use std::slice::from_raw_parts;
 
     const MAX_ALIASES: usize = 256;
@@ -328,9 +328,12 @@ pub(crate) mod ffi {
     }
 
     /// The configuration and all that it extends. The first one with an option
-    /// counts, so the last file of a list comes before the others.
-    fn read(root: &[u8], config: &Config) -> Vec<Part> {
+    /// counts, so the last file of a list comes before the others. Also returns
+    /// whether these are all settings of its folder. They are not if it extends
+    /// a file that is not read, or refers to other configurations.
+    fn read(root: &[u8], config: &Config) -> (Vec<Part>, bool) {
         let mut parts: Vec<Part> = Vec::new();
+        let mut is_whole = true;
         let mut rest = vec![(config.text.clone(), config.folder.clone())];
         while parts.len() < MAX_DEPTH
             && let Some((full, folder)) = rest.pop()
@@ -338,19 +341,24 @@ pub(crate) mod ffi {
             if parts.iter().any(|part| part.full == full) {
                 continue;
             }
-            let Some(text) = read_text(&full) else {
+            let document = read_text(&full)
+                .and_then(|text| Some((Document::read_config(&text)?, text)));
+            let Some((document, text)) = document else {
+                is_whole = false;
                 continue;
             };
-            let Some(document) = Document::read_config(&text) else {
-                continue;
-            };
+            is_whole &= !parts.is_empty()
+                || document.root().get(c"references").is_missing();
             let extends = document.root().get(c"extends");
             let names = extends.array().into_iter().flatten().chain([extends]);
-            rest.extend(names.filter_map(|name| {
-                let file = extended(root, &folder, name.string()?)?;
+            for name in names.filter_map(|name| name.string()) {
+                let Some(file) = extended(root, &folder, name) else {
+                    is_whole = false;
+                    continue;
+                };
                 let end = file.iter().rposition(|&b| b == b'/').unwrap_or(0);
-                Some(([root, b"/", &file].concat(), file[..end].to_vec()))
-            }));
+                rest.push(([root, b"/", &file].concat(), file[..end].to_vec()));
+            }
             parts.push(Part {
                 full,
                 folder,
@@ -358,12 +366,13 @@ pub(crate) mod ffi {
                 document,
             });
         }
-        parts
+        (parts, is_whole && rest.is_empty())
     }
 
-    /// `None` if there are neither aliases nor a base folder. All targets after
-    /// the first one do not count.
-    fn map(config: &Config, parts: &[Part]) -> Option<Map> {
+    /// Without aliases and a base folder, the map is empty: then those of a
+    /// folder above do not count. `None` if that is not certain. All targets
+    /// after the first one do not count.
+    fn map(config: &Config, parts: &[Part], is_whole: bool) -> Option<Map> {
         let option = |key| {
             parts.iter().find_map(|part| {
                 let options = part.document.root().get(c"compilerOptions");
@@ -374,7 +383,7 @@ pub(crate) mod ffi {
         let base = option(c"baseUrl")
             .and_then(|(part, base)| Some((&part.folder[..], base.string()?)));
         let paths = option(c"paths");
-        if paths.is_none() && base.is_none() {
+        if paths.is_none() && base.is_none() && !is_whole {
             return None;
         }
         // `${configDir}` is the folder of the configuration itself.
@@ -389,10 +398,9 @@ pub(crate) mod ffi {
             .map(|(folder, base)| join(folder, base));
         let base_is_root = base.as_ref().is_some_and(Vec::is_empty);
         let base = base.filter(|base| !base.is_empty());
-        // Like in TypeScript, `paths` that come through `extends` count from the
-        // `baseUrl`. Those of the file itself count from its folder.
+        // Like in TypeScript, `paths` count from the `baseUrl`, or without one
+        // from the folder of their file.
         let folder = match (paths, &base) {
-            (Some((part, _)), _) if ptr::eq(part, &parts[0]) => &part.folder,
             (_, Some(base)) => base,
             (Some((part, _)), None) if !base_is_root => &part.folder,
             _ => &b""[..],
@@ -453,14 +461,17 @@ pub(crate) mod ffi {
         let mut maps: Vec<_> = configs
             .into_iter()
             .filter_map(|config| {
-                let parts = read(root, &config);
-                let map = map(&config, &parts);
+                let (parts, is_whole) = read(root, &config);
+                let map = map(&config, &parts, is_whole);
                 let others = parts.into_iter().skip(1);
                 extended.extend(others.map(|part| (part.full, part.text)));
                 Some((map?, config))
             })
             .collect();
-        if maps.is_empty() {
+        let is_empty = |map: &Map| {
+            map.count == 0 && map.base_url.is_null() && !map.base_is_root
+        };
+        if maps.iter().all(|(map, _)| is_empty(map)) {
             return null();
         }
         maps.sort_by_key(|(_, config)| Reverse(config.folder.len()));
