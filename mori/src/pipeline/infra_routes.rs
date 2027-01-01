@@ -360,4 +360,60 @@ mod tests {
         assert!(!may_declare_route(b"url: https://shop.example"));
         assert!(!may_declare_route(b"webhook: shop.example"));
     }
+
+    /// A subscription gave `/bound` in `a.yaml`, and a webhook `/in`.
+    fn index() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE nodes(project, label, qualified_name, file_path, properties);
+            INSERT INTO nodes VALUES
+              ('p', 'Route', '__route__infra__/bound', 'a.yaml', '{"source":"infra"}'),
+              ('p', 'Route', '__route__infra__/in', 'b.yaml',
+               '{"source":"infra","key_path":"webhook"}'),
+              ('p', 'Route', '__route__/x', 'c.py', '{"source":"code"}'),
+              ('far', 'Route', '__route__infra__/far', 'd.yaml',
+               '{"source":"infra","key_path":"webhook"}');"#,
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn a_file_with_a_route_before_or_now_touches_them() {
+        let db = index();
+        let touches = |path: &str, present| {
+            let may_declare = |path: &[u8]| path == b"new.yaml";
+            let paths = [path.as_bytes()];
+            touches_routes(Some(&db), b"p", &may_declare, &paths, present)
+        };
+        assert!(touches("a.yaml", 1) && touches("a.yaml", 0));
+        assert!(touches("new.yaml", 1) && !touches("new.yaml", 0));
+        assert!(!touches("c.py", 1) && !touches("d.yaml", 1));
+        assert!(touches_routes(None, b"p", &|_| false, &[b"c.py"], 1));
+    }
+
+    #[test]
+    fn a_route_differs_by_name_file_and_kind_of_key() {
+        let db = index();
+        let differ = |routes: &[(&str, &str, bool)]| {
+            let fresh: Vec<_> = routes
+                .iter()
+                .map(|(name, file, has_key)| FreshRoute {
+                    name: name.as_bytes(),
+                    file: Some(file.as_bytes()),
+                    has_key: *has_key,
+                })
+                .collect();
+            routes_differ(&db, b"p", &fresh).unwrap()
+        };
+        let hook = ("__route__infra__/in", "b.yaml", true);
+        let bound = ("__route__infra__/bound", "a.yaml", false);
+        assert!(!differ(&[hook, bound]));
+        // The file of a subscription may not be among those read.
+        assert!(!differ(&[hook]));
+        assert!(differ(&[bound]));
+        assert!(differ(&[hook, ("__route__infra__/new", "a.yaml", true)]));
+        assert!(differ(&[(hook.0, "a.yaml", true)]));
+        assert!(differ(&[(hook.0, hook.1, false)]));
+    }
 }
