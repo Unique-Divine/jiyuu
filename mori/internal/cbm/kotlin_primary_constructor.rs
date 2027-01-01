@@ -90,7 +90,10 @@ pub(crate) fn primary_constructor(
     source: &[u8],
     imports: Option<&Imports<'_>>,
 ) -> Option<Vec<u8>> {
-    let Some(constructor) = child_kind(class, c"primary_constructor") else {
+    // Without text it comes from a repair of the tree, and the class names no constructor.
+    let constructor = child_kind(class, c"primary_constructor")
+        .filter(|constructor| !constructor.range().is_empty());
+    let Some(constructor) = constructor else {
         return (!has_secondary_constructor(class)).then(Vec::new);
     };
     let entries: Vec<_> = constructor
