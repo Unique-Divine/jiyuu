@@ -2843,7 +2843,7 @@ static void log_result_census(const char *tag, CBMFileResult **cache, int file_c
                             census_len(def->alias_target) + census_len(def->usings) +
                             census_len(def->lambda_receiver) + census_len(def->lambda_it) +
                             census_len(def->declared_type) + census_len(def->parent_types) +
-                            census_len(def->constructor_parameters);
+                            census_len(def->constructor_parameters) + census_len(def->companion_of);
         }
         for (int c = 0; c < r->calls.count; c++) {
             const CBMCall *call = &r->calls.items[c];

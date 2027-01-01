@@ -2703,9 +2703,13 @@ static void jv_kotlin_type(jv_scan_t *s, TSNode decl, const jv_frame_t *outer, i
     TSNode name_node = jv_child(decl, "type_identifier");
     const char *raw = NULL;
     size_t raw_len = 0;
-    const char *name = (kind == 'C' && ts_node_is_null(name_node))
-                           ? "Companion"
-                           : jv_name_of(s, name_node, &raw, &raw_len);
+    const char *name = NULL;
+    if (kind == 'C' && ts_node_is_null(name_node)) {
+        name = raw = "Companion";
+        raw_len = strlen(raw);
+    } else {
+        name = jv_name_of(s, name_node, &raw, &raw_len);
+    }
     if (!name) {
         return;
     }

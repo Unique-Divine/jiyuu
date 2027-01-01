@@ -859,6 +859,50 @@ TEST(cv_incremental_kotlin_default_argument) {
     PASS();
 }
 
+/* A companion that comes, gets a name, loses it, changes for Java or goes: each update has
+ * the edges of a fresh index, and no function under its old name is left. */
+TEST(cv_incremental_kotlin_companion) {
+    char repo[300];
+    char dbdir[300];
+#define PLAIN(companion) "package cfg\nclass Plain {\n    fun own(): Int = 1\n" companion "}\n"
+#define COMPANION(name, mark) \
+    "    companion object" name " {\n        " mark "fun make(): Int = 1\n    }\n"
+    static const cv_file_t files[] = {
+        {"cfg/Plain.kt", PLAIN("")},
+        {"use/Use.kt", "package use\nimport cfg.Plain\nfun byClass(): Int = Plain.make()\n"
+                       "fun byName(): Int = Plain.Factory.make()\n"},
+        {"use/Call.java", "package use;\nimport cfg.Plain;\nclass Call {\n"
+                          "    int viaCompanion() { return Plain.Companion.make(); }\n}\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *content, *call, *gone;
+    } edits[] = {
+        {PLAIN(COMPANION("", "")), ".byClass>cvinc.cfg.Plain.Plain.Companion.make\n",
+         ".Factory.make"},
+        {PLAIN(COMPANION(" Factory", "")), ".byName>cvinc.cfg.Plain.Plain.Factory.make\n",
+         ".Companion.make"},
+        {PLAIN(COMPANION("", "")), ".viaCompanion>cvinc.cfg.Plain.Plain.Companion.make\n",
+         ".Factory.make"},
+        {PLAIN(COMPANION("", "@JvmStatic ")), ".byClass>cvinc.cfg.Plain.Plain.Companion.make\n",
+         ".Factory.make"},
+        {PLAIN(""), NULL, ".make"},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "cfg/Plain.kt", edits[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_TRUE(!edits[i].call || strstr(sig, edits[i].call));
+        ASSERT_NULL(strstr(sig, edits[i].gone));
+    }
+#undef PLAIN
+#undef COMPANION
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
 /* `find().mate.eat()` depends on the type of `mate`, in a file that the caller neither
  * imports nor has an edge to. */
 TEST(cv_incremental_kotlin_property_type) {
@@ -1496,6 +1540,7 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_incremental_variant_partners);
     RUN_TEST(cv_incremental_kotlin_builder_receiver);
     RUN_TEST(cv_incremental_kotlin_default_argument);
+    RUN_TEST(cv_incremental_kotlin_companion);
     RUN_TEST(cv_incremental_kotlin_property_type);
     RUN_TEST(cv_incremental_kotlin_class_visibility);
     RUN_TEST(cv_incremental_csharp_folder_with_dot);

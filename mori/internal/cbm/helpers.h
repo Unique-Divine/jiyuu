@@ -152,6 +152,17 @@ bool cbm_nix_binding_is_attrset_scope(TSNode node);
 // mismatch (which silently drops the CALLS edge) structurally impossible.
 const char *cbm_nix_binding_scope_qn(CBMExtractCtx *ctx, TSNode node, const char *saved_enclosing);
 
+/* The name of a Kotlin companion object, "Companion" if the source gives none. NULL if `node` is no
+ * companion object. */
+char *cbm_kotlin_companion_name(CBMExtractCtx *ctx, TSNode node);
+
+/* The qualified name of a Kotlin companion object, `<class>.Companion` or `<class>.<name>`, or NULL
+ * if `node` is none. Definitions and call scopes both use it, so that they cannot differ. */
+const char *cbm_kotlin_companion_qn(CBMExtractCtx *ctx, TSNode node);
+
+/* The simple name of the class whose companion `node` is or is declared in directly, or NULL. */
+const char *cbm_kotlin_companion_of(CBMExtractCtx *ctx, TSNode node);
+
 // The QN-relative name of a Nix binding — its attrpath scope joined to `name`.
 // Callers prepend the enclosing attrset scope (or the module QN), so a dotted
 // attrpath and an enclosing attrset compose into one qualified name.

@@ -8,6 +8,7 @@ use crate::kotlin_ast_signature::{
     argument_range, cbm_kotlin_ast_signature, child_kind,
 };
 use crate::kotlin_class_fields::class_fields;
+use crate::kotlin_companion::companion_alias;
 use crate::kotlin_constructors::{SECONDARY, register_source_primary};
 use crate::kotlin_declarations::{Declaration, name_child};
 use crate::kotlin_destructuring::cbm_kotlin_bind_destructuring;
@@ -23,7 +24,7 @@ use crate::kotlin_type_declaration::{
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_type_node_text};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_registry_lookup_method,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_method,
 };
 
 type Name = *const c_char;
@@ -163,6 +164,30 @@ impl DeclarationView {
                 }
             }
             cbm_kotlin_add_ast_type(ctx, &row);
+            if companion
+                && !qualified.is_null()
+                && let Some(alias) =
+                    companion_alias(self.arena.cast(), qualified)
+            {
+                let bases = cbm_arena_alloc(self.arena, 2 * size_of::<Name>())
+                    .cast::<Name>();
+                if !bases.is_null() {
+                    bases.write(qualified);
+                    bases.add(1).write(ptr::null());
+                }
+                cbm_kotlin_add_ast_type(
+                    ctx,
+                    &ClassRow {
+                        qualified: alias,
+                        short: short_name(alias),
+                        bases,
+                        fields: ptr::null_mut(),
+                        field_types: ptr::null_mut(),
+                        interface: false,
+                        object: true,
+                    },
+                );
+            }
             if is_class && !row.interface {
                 register_source_primary(ctx, qualified, node);
             }
