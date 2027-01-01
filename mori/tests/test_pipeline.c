@@ -4925,6 +4925,55 @@ TEST(incremental_shell_deploy_edit_keeps_its_edges) {
     PASS();
 }
 
+#ifndef _WIN32
+/* A file that cannot be checked keeps its nodes. They must go once the file is
+ * surely gone, so the update has to remember the file. */
+TEST(incremental_unchecked_file_goes_once_it_is_deleted) {
+    static const char nodes[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'lib/x.py'";
+    static const char rows[] = "SELECT COUNT(*) FROM file_hashes WHERE rel_path = 'lib/x.py'";
+    static const char text[] = "def x():\n    return 1\n";
+    for (int back = 0; back < 2; back++) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_unchecked_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        write_temp_file(tmp, "lib/x.py", text);
+        write_temp_file(tmp, "lib/y.py", "def y():\n    return 2\n");
+        write_temp_file(tmp, "app.py", "def run():\n    return 3\n");
+        char db[512];
+        char path[512];
+        snprintf(db, sizeof(db), "%s/unchecked.db", tmp);
+        snprintf(path, sizeof(path), "%s/lib/x.py", tmp);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_GT(k8s_inc_count(db, nodes), 0);
+        /* A link to itself: no one can say whether the file is there. */
+        ASSERT_EQ(remove(path), 0);
+        ASSERT_EQ(symlink("x.py", path), 0);
+        for (int run = 0; run < 2; run++) {
+            ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+            printf("    back %d, run %d: nodes %d, rows %d, route %d\n", back, run,
+                   k8s_inc_count(db, nodes), k8s_inc_count(db, rows),
+                   (int)cbm_pipeline_incremental_test_last_route());
+            ASSERT_GT(k8s_inc_count(db, nodes), 0);
+            ASSERT_EQ(k8s_inc_count(db, rows), 1);
+            ASSERT_EQ(cbm_pipeline_incremental_test_last_route(),
+                      CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        }
+        ASSERT_EQ(remove(path), 0);
+        if (back) {
+            write_temp_file(tmp, "lib/x.py", text);
+        }
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(k8s_inc_count(db, nodes) > 0, back);
+        ASSERT_EQ(k8s_inc_count(db, rows), back);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_NOOP);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+#endif
+
 /* Deleting the only file that starts a program leaves no Process node
  * behind -- a full index never makes one without a SPAWNS edge. One script
  * (pass_shell.c) and one Python call (pass_spawns.c) start programs; the
@@ -47495,6 +47544,9 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incr_purge_reports_bounded_progress_issue1300);
     RUN_TEST(incremental_k8s_edits_reach_other_files);
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
+#ifndef _WIN32
+    RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
+#endif
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);
     RUN_TEST(incremental_script_request_to_compose_service_keeps_host);
