@@ -25,4 +25,11 @@ impl Import {
         (!self.local_name.is_null())
             .then(|| unsafe { CStr::from_ptr(self.local_name).to_bytes() })
     }
+
+    /// The exported name that a named ES import takes.
+    pub fn member(&self) -> Option<&[u8]> {
+        // SAFETY: C lends a live member name for the lifetime of this row.
+        (!self.member.is_null())
+            .then(|| unsafe { CStr::from_ptr(self.member).to_bytes() })
+    }
 }
