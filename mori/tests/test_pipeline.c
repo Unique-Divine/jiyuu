@@ -20766,10 +20766,11 @@ TEST(pipeline_import_of_a_dependency) {
 #define USE(path, name)                                                                          \
     "import { of" name " } from '" path "';\nexport function use_" name "() {\n  return of" name \
     "(1);\n}\n"
-#define ASKED                                                                  \
-    "\"@acme/dial\": \"1.0.0\", \"@acme/relay\": \"workspace:*\", \"valve\": " \
-    "\"file:./kits/valve\", "                                                  \
-    "\"crank\": \"link:./bare/crank\", \"tint\": \"^2\", \"zod\": \"^3\""
+#define ASKED                                                                                    \
+    "\"@acme/dial\": \"1.0.0\", \"@acme/relay\": \"workspace:*\", \"valve\": "                   \
+    "\"file:./kits/valve\", "                                                                    \
+    "\"crank\": \"link:./bare/crank\", \"spool\": \"./bare/spool\", \"tint\": \"^2\", \"zod\": " \
+    "\"^3\""
     static const char before[] = "{\"dependencies\": {" ASKED ", \"chalk\": \"^5\"}, "
                                  "\"devDependencies\": {\"@out/meter\": \"^1\"}}";
     static const char after[] = "{\"dependencies\": {" ASKED "}, \"peerDependencies\": "
@@ -20812,6 +20813,8 @@ TEST(pipeline_import_of_a_dependency) {
         /* A linked folder without a package.json. */
         {"shop/bare/crank/arm.ts", TWO("crank")},
         {"shop/src/app/linked.ts", USE("crank/arm", "crank")},
+        {"shop/bare/spool/wire.ts", TWO("spool")},
+        {"shop/src/app/bare_path.ts", USE("spool/wire", "spool")},
         {"shop/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \".\", \"paths\": {\"zod\": "
                                "[\"./src/own/zod.ts\"]}}}"},
         {"shop/src/own/zod.ts", TWO("zod")},
@@ -20846,6 +20849,7 @@ TEST(pipeline_import_of_a_dependency) {
         {"CALLS", ".folder.use_valve", ".kits.valve.ofvalve", {1, 1}},
         {"CALLS", ".copy.use_tint", ".third.tint.oftint", {1, 1}},
         {"CALLS", ".linked.use_crank", ".crank.arm.ofcrank", {1, 1}},
+        {"CALLS", ".bare_path.use_spool", ".spool.wire.ofspool", {1, 1}},
         {"CALLS", ".alias.use_zod", ".own.zod.ofzod", {1, 1}},
     };
     int wrong = 0;
@@ -20981,6 +20985,14 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"pkg/src/lib/layout.shared.ts", "export function spread(a) {\n  return a;\n}\n"},
         {"pkg/src/user/dotted.ts",
          USE("import { spread } from '@/lib/layout.shared';", "dotted", "spread(1)")},
+        /* `@tools` is no package, so it can be an alias of this folder. */
+        {"pkg/src/drawer/grip.ts", "export function clasp(a) {\n  return a;\n}\n"},
+        {"pkg/src/drawer/by_folder.ts",
+         USE("import { clasp } from '@tools/grip';", "by_folder", "clasp(1)")},
+        {"pkg/src/drawer/by_default.ts",
+         USE("import clasp from 'tools/grip';", "by_default", "clasp(1)")},
+        {"pkg/src/drawer/no_member.ts",
+         USE("import { start } from '@tools/grip';", "no_member", "start(1)")},
         /* Of two such files the closer one counts, and none if both are as close. */
         {"one/src/pair/tools.ts", "export function twin(a) {\n  return a;\n}\n"},
         {"two/src/pair/tools.ts", "export function twin(a) {\n  return a;\n}\n"},
@@ -21029,6 +21041,10 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"IMPORTS", ".by_member.ts.__file__", ".focus.tools", 1},
         {"IMPORTS", ".by_member.ts.__file__", ".drawer.tools", 0},
         {"CALLS", ".by_member.by_member", ".focus.tools.spin", 1},
+        {"IMPORTS", ".by_folder.ts.__file__", ".drawer.grip", 1},
+        {"CALLS", ".by_folder.by_folder", ".drawer.grip.clasp", 1},
+        {"CALLS", ".by_default.by_default", ".drawer.grip.clasp", 1},
+        {"IMPORTS", ".no_member.ts.__file__", ".drawer.grip", 0},
         {"IMPORTS", ".dotted.ts.__file__", ".lib.layout.shared", 1},
         {"CALLS", ".dotted.dotted", ".lib.layout.shared.spread", 1},
         {"IMPORTS", ".closer.ts.__file__", ".one.src.pair.tools", 1},

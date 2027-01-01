@@ -2,8 +2,8 @@
 //! producer's path and symbol buffers so fallback targets stay deterministic.
 
 use super::graph::*;
-use super::import_file::target_at;
-use super::package_file::outside;
+use super::import_file::{home, target_at};
+use super::package_file::{in_project, outside};
 use super::{
     HashTable, PATH_LIMIT, c_bytes, cbm_pipeline_fqn_module, dirname, duplicate,
     join, limit,
@@ -581,6 +581,8 @@ fn symbol_fallback<'a>(
 /// The file that defines the imported name and lies where the path points. An
 /// alias that only the build knows, such as `@/focus/tools`, is found this way.
 /// The file closest to the importing one counts, and none if two are as close.
+/// `@app/kit` can also be `kit.ts` beside the importing file, if no package has
+/// this name.
 fn member_file<'a>(
     res: &Resolution<'a>,
     imp: &Import,
@@ -589,7 +591,23 @@ fn member_file<'a>(
 ) -> Option<&'a Node> {
     let member = imp
         .member()
-        .filter(|name| valid_symbol(name) && *name != b"default")?;
+        .filter(|name| *name != b"default")
+        .or_else(|| imp.local())
+        .filter(|name| valid_symbol(name))?;
+    let beside = split_last(path, b'/')
+        .filter(|(start, _)| {
+            !start.starts_with(b".")
+                && !start.contains(&b'/')
+                && !in_project(path)
+        })
+        .map(|(_, name)| join(dirname(source), name));
+    let target = |node: &'a Node| {
+        target_at(res, source, path, node).or_else(|| {
+            let file = node.path()?;
+            (stem(file) == beside.as_deref()?)
+                .then(|| (3, home(res, node, file)))
+        })
+    };
     let apart = |file: &[u8]| {
         let shared = dirname(source)
             .split(|&byte| byte == b'/')
@@ -607,7 +625,7 @@ fn member_file<'a>(
         {
             continue;
         }
-        let Some((rank, file)) = target_at(res, source, path, node) else {
+        let Some((rank, file)) = target(node) else {
             continue;
         };
         let place = (rank, apart(node.path().unwrap_or_default()));

@@ -31,7 +31,8 @@ pub(super) const DEPENDENCY_KEY: &[u8] = b"=-";
 
 /// Does the version stand for a package from outside, not for a folder?
 fn from_outside(version: &[u8]) -> bool {
-    let folders: [&[u8]; 4] = [b"workspace:", b"file:", b"link:", b"portal:"];
+    let folders: [&[u8]; 6] =
+        [b"workspace:", b"file:", b"link:", b"portal:", b"./", b"../"];
     !folders.iter().any(|start| version.starts_with(start))
 }
 

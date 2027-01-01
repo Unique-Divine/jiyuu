@@ -33,6 +33,16 @@ pub(super) fn outside(source: &[u8], path: &[u8]) -> bool {
     asked && lookup(map, &[FOLDER_KEY, name].concat()).is_none()
 }
 
+/// Is the package of this import one of the project?
+pub(super) fn in_project(path: &[u8]) -> bool {
+    // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
+    package_name(path)
+        .zip(unsafe { pkgmap() })
+        .is_some_and(|(name, map)| {
+            lookup(map, &[FOLDER_KEY, name].concat()).is_some()
+        })
+}
+
 /// The module at `path`, or the folder if `path` names one with an `index`
 /// file. A file without a module, as in a hidden folder, gives its File node.
 fn at<'a>(res: &Resolution<'a>, path: &[u8]) -> Option<&'a Node> {
