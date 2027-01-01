@@ -38315,12 +38315,13 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
         "package track\nprivate fun Entry(route: String, n: Int) {}\n"
         "fun show() { Entry(\"a\", 1) }\n",
         "package net\nclass Request { override fun toString(): String = \"r\" }\n"
-        "class Reply { override fun toString(): String = \"o\" }\n",
+        "class Reply { override fun toString(): String = \"o\" }\nclass Plain\n",
         "package net\nfun untyped() {\n    val request = lib.make()\n"
         "    assertThat(request.toString()).isEqualTo(\"a\")\n}\n"
         "fun untypedAlone() {\n    val request = lib.make()\n"
         "    val text = request.toString()\n}\n"
         "fun typed(request: String) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
+        "fun plain(request: Plain) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
         "fun own(reply: Reply) { assertThat(reply.toString()).isEqualTo(\"a\") }\n"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
@@ -38350,6 +38351,7 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
         ASSERT_EQ(hinted, count_calls_with(s, project, ".untyped", "Request.toString", hint));
         ASSERT_EQ(hinted, count_calls_with(s, project, ".untypedAlone", "Request.toString", hint));
         ASSERT_EQ(0, count_calls_with(s, project, ".typed", "Request.toString", ""));
+        ASSERT_EQ(0, count_calls_with(s, project, ".plain", "Request.toString", ""));
         ASSERT_EQ(1, count_lsp_calls(s, project, ".own", "Reply.toString"));
         cbm_store_close(s);
         cbm_pipeline_free(p);

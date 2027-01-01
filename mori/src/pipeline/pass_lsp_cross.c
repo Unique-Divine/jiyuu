@@ -2007,8 +2007,14 @@ static void pxc_supersede_occurrence(CBMArena *dst_arena, CBMResolvedCallArray *
  * `equals()` on a receiver the resolver could not type is emitted on kotlin.Any
  * (strategy lsp_kt_any, reduced confidence) -- the "no narrower receiver known"
  * answer. */
-static bool pxc_is_kt_any_placeholder(const CBMResolvedCall *rc) {
+static bool pxc_is_kt_untyped_any(const CBMResolvedCall *rc) {
     return rc->strategy && strcmp(rc->strategy, "lsp_kt_any") == 0;
+}
+
+/* The same target for a receiver with a type that declares no such member here. */
+static bool pxc_is_kt_any_placeholder(const CBMResolvedCall *rc) {
+    return pxc_is_kt_untyped_any(rc) ||
+           (rc->strategy && strcmp(rc->strategy, "lsp_kt_any_member") == 0);
 }
 
 static char *pxc_occurrence_key(CBMArena *keys, const CBMResolvedCall *rc) {
@@ -2038,7 +2044,7 @@ static void pxc_drop_superseded_kt_any(CBMArena *keys, CBMResolvedCallArray *dst
     CBMHashTable *resolved = cbm_ht_create((uint32_t)src_out->count + 1);
     for (int j = 0; j < src_out->count; j++) {
         const CBMResolvedCall *src = &src_out->items[j];
-        if (!src->caller_qn || !src->callee_qn || pxc_is_kt_any_placeholder(src) ||
+        if (!src->caller_qn || !src->callee_qn || pxc_is_kt_untyped_any(src) ||
             cbm_pipeline_lsp_rejected(src) || src->site_end_byte <= src->site_start_byte) {
             continue;
         }
