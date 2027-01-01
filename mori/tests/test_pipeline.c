@@ -38299,6 +38299,65 @@ TEST(pipeline_kotlin_same_class_in_packages) {
     PASS();
 }
 
+/* A call is read in more places when another call follows. There it keeps the target that the
+ * lookup by name has right. A class of the file comes before a private function of another
+ * package. `request` without a type is a guess: the class of this name is better than `Any`.
+ * With a type, `Any` stays. Only the parallel run knows the guess by the receiver's name. */
+TEST(pipeline_kotlin_chain_keeps_right_targets) {
+    enum { FILES = 4, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"screen/Screen.kt", "track/Track.kt", "net/Request.kt",
+                                          "net/RequestTest.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package screen\nfun inChain() { listOf(Entry(\"a\", 1)).size.hashCode() }\n"
+        "fun inLambda(l: List<String>) { l.map { Entry(it, 1) }.size.hashCode() }\n"
+        "fun alone() { val x = Entry(\"a\", 1) }\n"
+        "private data class Entry(val route: String, val n: Int)\n",
+        "package track\nprivate fun Entry(route: String, n: Int) {}\n"
+        "fun show() { Entry(\"a\", 1) }\n",
+        "package net\nclass Request { override fun toString(): String = \"r\" }\n"
+        "class Reply { override fun toString(): String = \"o\" }\n",
+        "package net\nfun untyped() {\n    val request = lib.make()\n"
+        "    assertThat(request.toString()).isEqualTo(\"a\")\n}\n"
+        "fun untypedAlone() {\n    val request = lib.make()\n"
+        "    val text = request.toString()\n}\n"
+        "fun typed(request: String) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
+        "fun own(reply: Reply) { assertThat(reply.toString()).isEqualTo(\"a\") }\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        static const char *const makers[] = {".inChain", ".inLambda", ".alone"};
+        for (int i = 0; i < 3; i++) {
+            ASSERT_EQ(1, count_calls_with(s, project, makers[i], "screen.Screen.Entry", ""));
+            ASSERT_EQ(0, count_calls_with(s, project, makers[i], "track.Track.Entry", ""));
+        }
+        ASSERT_EQ(1, count_calls_with(s, project, ".show", "track.Track.Entry", ""));
+        int hinted = counts[c] > FILES ? 1 : 0;
+        const char *hint = "\"strategy\":\"field_type_hint\"";
+        ASSERT_EQ(hinted, count_calls_with(s, project, ".untyped", "Request.toString", hint));
+        ASSERT_EQ(hinted, count_calls_with(s, project, ".untypedAlone", "Request.toString", hint));
+        ASSERT_EQ(0, count_calls_with(s, project, ".typed", "Request.toString", ""));
+        ASSERT_EQ(1, count_lsp_calls(s, project, ".own", "Reply.toString"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* With several star imports, each package still gives its types. A type that is
  * imported by name comes before one from a star import. The padding files make
  * the second run a parallel one. */
@@ -50179,6 +50238,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_known_block_objects);
     RUN_TEST(pipeline_kotlin_type_tests_across_files);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
+    RUN_TEST(pipeline_kotlin_chain_keeps_right_targets);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
     RUN_TEST(pipeline_kotlin_companion_calls);
