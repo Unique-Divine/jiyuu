@@ -16568,6 +16568,8 @@ static cbm_file_hash_t *settle_rows(const char *const *paths, int paths_count,
     return rows;
 }
 
+#define CBM_TEST_DIGEST "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 /* Rust finds the same settings files as the C code that it replaces. */
 TEST(pipeline_settings_walk_matches_c) {
     char tmp[256];
@@ -16635,8 +16637,14 @@ TEST(pipeline_settings_walk_matches_c) {
             int count[2] = {0, 0};
             int rc[2];
             for (int rust = 0; rust < 2; rust++) {
-                rc[rust] = cbm_pipeline_test_walk_settings(rust, roots[i], excluded, i == 1 ? 2 : 0,
-                                                           &rows[rust], &count[rust]);
+                const cbm_manifest_inputs_t inputs = {
+                    .project = "settings",
+                    .root = roots[i],
+                    .excluded = excluded,
+                    .excluded_count = i == 1 ? 2 : 0,
+                    .git_digest = CBM_TEST_DIGEST,
+                };
+                rc[rust] = cbm_pipeline_test_manifest(rust, &inputs, &rows[rust], &count[rust]);
             }
             bool equal = rc[0] == rc[1] && count[0] == count[1];
             for (int k = 0; equal && k < count[0]; k++) {
@@ -16661,8 +16669,9 @@ TEST(pipeline_settings_walk_matches_c) {
     ASSERT_EQ(chmod(path, 0755), 0);
 #endif
     th_rmtree(tmp);
-    ASSERT_EQ(found[0], 9);
-    ASSERT_EQ(found[1], 8);
+    /* Three rows are not files. */
+    ASSERT_EQ(found[0], 3 + 9);
+    ASSERT_EQ(found[1], 3 + 8);
     ASSERT_EQ(found[2], -1);
     ASSERT_EQ(found[3], -1);
     PASS();
@@ -16778,7 +16787,7 @@ static void manifest_files_sink(const char *line) {
 }
 
 /* Runs both versions, and returns whether they differ. `result` is that of C. */
-static bool manifest_files_differ(const cbm_file_info_t *files, int count, int workers, int *result,
+static bool manifest_files_differ(const cbm_manifest_inputs_t *inputs, int *result,
                                   int *row_count) {
     cbm_file_hash_t *rows[2] = {NULL, NULL};
     int counts[2] = {0, 0};
@@ -16787,8 +16796,7 @@ static bool manifest_files_differ(const cbm_file_info_t *files, int count, int w
     for (int rust = 0; rust < 2; rust++) {
         manifest_files_log[0] = '\0';
         cbm_log_set_sink(manifest_files_sink);
-        rc[rust] = cbm_pipeline_test_manifest_files(rust, files, count, workers, &rows[rust],
-                                                    &counts[rust]);
+        rc[rust] = cbm_pipeline_test_manifest(rust, inputs, &rows[rust], &counts[rust]);
         cbm_log_set_sink(NULL);
         memcpy(logs[rust], manifest_files_log, sizeof(manifest_files_log));
     }
@@ -16854,7 +16862,15 @@ TEST(pipeline_manifest_files_match_c) {
                 if (kind & 16)
                     files[NO_PATH].path = NULL;
                 int result = 0, rows = 0;
-                if (manifest_files_differ(files, counts[c], workers[w], &result, &rows)) {
+                const cbm_manifest_inputs_t inputs = {
+                    .project = "files",
+                    .root = tmp,
+                    .files = files,
+                    .file_count = counts[c],
+                    .workers = workers[w],
+                    .git_digest = CBM_TEST_DIGEST,
+                };
+                if (manifest_files_differ(&inputs, &result, &rows)) {
                     printf("differ: %d files, %d workers, kind %d\n", counts[c], workers[w], kind);
                     FAIL("Rust and C differ");
                 }

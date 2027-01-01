@@ -133,7 +133,7 @@ fn bound_names(surface: &[u8], put: Put) {
 }
 
 #[cfg(feature = "native-engine-abi")]
-mod ffi {
+pub(crate) mod ffi {
     use super::{Change, Language, bound_names, path_names};
     use crate::delta_rows_ffi::{bytes, list};
     use crate::settings::ffi::path;
@@ -167,17 +167,17 @@ mod ffi {
 
     /// Layout of `cbm_path_alias_scope_t`.
     #[repr(C)]
-    struct Scope {
+    pub(crate) struct Scope {
         dir_prefix: *const c_char,
-        source_rel_path: *const c_char,
+        pub(crate) source_rel_path: *const c_char,
         map: *const Map,
     }
 
     /// Layout of `cbm_path_alias_collection_t`.
     #[repr(C)]
-    struct Aliases {
-        scopes: *const Scope,
-        count: c_int,
+    pub(crate) struct Aliases {
+        pub(crate) scopes: *const Scope,
+        pub(crate) count: c_int,
     }
 
     #[repr(C)]
@@ -196,7 +196,7 @@ mod ffi {
 
     /// # Safety
     /// `rows` points to `count` rows that live as long as the result.
-    unsafe fn rows<'a, T>(rows: *const T, count: c_int) -> &'a [T] {
+    pub(crate) unsafe fn rows<'a, T>(rows: *const T, count: c_int) -> &'a [T] {
         if rows.is_null() || count <= 0 {
             return &[];
         }
