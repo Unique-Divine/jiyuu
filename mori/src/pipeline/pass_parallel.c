@@ -3923,7 +3923,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
         /* The receiver of `request.toString()` has no type, so the target is only the
          * placeholder on kotlin.Any. A class with the name of the receiver is better. */
         if (lsp_target && lang == CBM_LANG_KOTLIN && lsp->strategy &&
-            strcmp(lsp->strategy, "lsp_kt_any") == 0) {
+            strcmp(lsp->strategy, "lsp_kt_any_untyped") == 0) {
             cbm_resolution_t hint = cbm_registry_resolve_call_scoped(
                 rc->registry, call->callee_name, module_qn, imp_keys, imp_vals, imp_count, lang,
                 call->enclosing_func_qn, cbm_pipeline_caller_is_test(source_node, rel, lang),

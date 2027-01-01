@@ -197,13 +197,11 @@ static const char *kt_external_any_member(KotlinLSPContext *ctx, const char *cal
 /* Append a typed resolution result to the output array. */
 static void kt_emit_resolved_kind(KotlinLSPContext *ctx, const char *callee_qn,
                                   const char *strategy, float confidence, CBMResolvedKind kind) {
-    /* A receiver without a type keeps lsp_kt_any. A better guess can take its place. */
-    if (kind == CBM_RESOLVED_INVOCATION && callee_qn &&
-        !(strategy && strcmp(strategy, "lsp_kt_any") == 0)) {
+    if (kind == CBM_RESOLVED_INVOCATION && callee_qn) {
         const char *any_qn = kt_external_any_member(ctx, callee_qn);
         if (any_qn) {
             callee_qn = any_qn;
-            strategy = "lsp_kt_any_member";
+            strategy = "lsp_kt_any";
             confidence = confidence < KT_CONF_PARTIAL ? confidence : KT_CONF_PARTIAL;
         }
     }

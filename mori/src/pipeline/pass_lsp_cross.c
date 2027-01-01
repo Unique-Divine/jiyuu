@@ -2005,16 +2005,15 @@ static void pxc_supersede_occurrence(CBMArena *dst_arena, CBMResolvedCallArray *
 
 /* The Kotlin universal-member placeholder: `x.hashCode()` / `toString()` /
  * `equals()` on a receiver the resolver could not type is emitted on kotlin.Any
- * (strategy lsp_kt_any, reduced confidence) -- the "no narrower receiver known"
+ * (strategy lsp_kt_any_untyped, reduced confidence) -- the "no narrower receiver known"
  * answer. */
 static bool pxc_is_kt_untyped_any(const CBMResolvedCall *rc) {
-    return rc->strategy && strcmp(rc->strategy, "lsp_kt_any") == 0;
+    return rc->strategy && strcmp(rc->strategy, "lsp_kt_any_untyped") == 0;
 }
 
 /* The same target for a receiver with a type that declares no such member here. */
 static bool pxc_is_kt_any_placeholder(const CBMResolvedCall *rc) {
-    return pxc_is_kt_untyped_any(rc) ||
-           (rc->strategy && strcmp(rc->strategy, "lsp_kt_any_member") == 0);
+    return pxc_is_kt_untyped_any(rc) || (rc->strategy && strcmp(rc->strategy, "lsp_kt_any") == 0);
 }
 
 static char *pxc_occurrence_key(CBMArena *keys, const CBMResolvedCall *rc) {

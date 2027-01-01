@@ -436,9 +436,9 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                 kt_join_dot(view.arena.cast(), c_str(c"kotlin.Any"), member);
             // Without a type, a name guess of the pipeline can be better.
             let strategy = if owner.is_null() {
-                c"lsp_kt_any"
+                c"lsp_kt_any_untyped"
             } else {
-                c"lsp_kt_any_member"
+                c"lsp_kt_any"
             };
             emit(ctx, site, target, strategy, 0.65);
         }
