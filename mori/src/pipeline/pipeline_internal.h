@@ -320,13 +320,12 @@ cbm_resolution_t cbm_registry_resolve_call_lang(const cbm_registry_t *r, const c
  * for Python, the def or class `callee_name` binds in the nearest def enclosing
  * `scope_qn` (cbm_registry_resolve_lexical, "lexical_scope"); otherwise, or
  * when there is no such local, cbm_registry_resolve_call_lang. `caller_test`:
- * the calling definition's test verdict, as for cbm_registry_resolve_ref. */
-cbm_resolution_t cbm_registry_resolve_call_scoped(const cbm_registry_t *r, const char *callee_name,
-                                                  const char *module_qn,
-                                                  const char **import_map_keys,
-                                                  const char **import_map_vals,
-                                                  int import_map_count, CBMLanguage lang,
-                                                  const char *scope_qn, bool caller_test);
+ * the calling definition's test verdict, as for cbm_registry_resolve_ref.
+ * `imports`: of the calling file, or NULL. */
+cbm_resolution_t cbm_registry_resolve_call_scoped(
+    const cbm_registry_t *r, const char *callee_name, const char *module_qn,
+    const char **import_map_keys, const char **import_map_vals, int import_map_count,
+    CBMLanguage lang, const char *scope_qn, bool caller_test, const CBMImportArray *imports);
 /* The test verdict of the code making a reference, by the same three rules the
  * registry ranks candidates with: the extractor's verdict stored on the
  * caller's node (cbm_node_is_test), the extractor's file rule
@@ -758,6 +757,12 @@ bool cbm_go_is_std_path(const char *path);
 /* Can the Go package of this import path have a function in `file_path`? The folder
  * of a package has the name of the last part of its path. This holds without a go.mod. */
 bool cbm_go_import_can_hold(const char *import_path, const char *file_path);
+
+/* A guess by unique name has half its confidence if no known import reaches the target. In a script
+ * file that imports the called name itself, the guess is right, so this gives the full confidence
+ * back. The caller drops a name from outside of the project (cbm_suppress_external_import_call). */
+void cbm_script_trust_imported_name(CBMLanguage lang, const char *callee_name,
+                                    const CBMImportArray *imports, cbm_resolution_t *res);
 
 /* Does the file import the callee, or the Go package in front of it, from outside of
  * the project, so that this guess at a project function is wrong? */
@@ -2025,6 +2030,9 @@ int cbm_rust_stage_write_fts(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *
 
 typedef bool (*cbm_stage_doc_links_replace_fn)(cbm_stage_write_t *, const cbm_doc_link_row_t *,
                                                int count);
+/* The rows of files that may not be read, from the index that a build replaces. */
+int cbm_rust_keep_closed_files(cbm_store_t *old, cbm_store_t *stage, const char *project,
+                               const char *const *paths, size_t count, int version);
 bool cbm_rust_stage_write_doc_links(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows,
                                     int count, bool layer_failed,
                                     cbm_stage_doc_links_replace_fn replace);
@@ -2208,9 +2216,10 @@ void cbm_pipeline_test_git_digest(bool rust, const cbm_git_context_t *git, char 
  * inputs moved. `rel_dir` can be NULL. */
 bool cbm_rust_manifest_control_name(const char *rel_dir, const char *name);
 bool cbm_rust_is_setting(const char *rel_path);
-/* file_access.rs: whether Mori may not read the file, and whether a file says
+/* file_access.rs: whether Mori may not read the file or folder, and whether a file says
  * which other files stay out of the index. */
 bool cbm_rust_file_denied(const char *path);
+bool cbm_rust_folder_denied(const char *path);
 bool cbm_rust_is_ignore_file(const char *name);
 /* The number of inputs that moved, with their rows in `fresh`, or -1. */
 int cbm_rust_settle_manifest(const char *root, const cbm_file_hash_t *baseline, int baseline_count,
@@ -2363,6 +2372,8 @@ typedef struct {
      * candidates: a repair that touched no definition keeps the rows of
      * every unchanged section (cbm_delta_merge_doc_candidates). */
     bool doc_candidates_in_place;
+    /* The full build that made the generation, else NULL. */
+    cbm_pipeline_t *built_by;
 } cbm_pipeline_generation_t;
 
 typedef struct {

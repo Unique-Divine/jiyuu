@@ -747,6 +747,9 @@ void cbm_store_clear_file_hash(cbm_file_hash_t *hash);
  * is gone. No content has it either, but no input moved: unlike the digest
  * above, it must not make a watcher start one more run. */
 #define CBM_FILE_HASH_KEPT "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+/* The same for a file whose rows a full build took over. The build linked the
+ * other files without it, so the run that can read it again builds in full. */
+#define CBM_FILE_HASH_TAKEN_OVER "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
 /* Did an input move during the run that wrote this index? */
 bool cbm_store_inputs_moved(cbm_store_t *s, const char *project);

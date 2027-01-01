@@ -5,10 +5,11 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::kotlin_expression_nodes::kt_type_qn_of;
 use crate::kotlin_names::{cbm_kotlin_function_name, cbm_kotlin_function_takes};
 use crate::native_type_registry::{
-    RegisteredFunc, RegisteredType, TypeRegistry, cbm_registry_lookup_func,
-    cbm_registry_lookup_type,
+    Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_strndup,
+    cbm_registry_lookup_func, cbm_registry_lookup_type,
 };
 use crate::registry_overloads::{
     cbm_registry_fallback, cbm_registry_visit_overloads,
@@ -140,6 +141,30 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
         }
     }
     ptr::null()
+}
+
+/// The nearest class or interface that all of these are or extend.
+///
+/// # Safety
+///
+/// The registry is live or null and owns the names of the result.
+pub(crate) unsafe fn common_parent<'a>(
+    registry: *const TypeRegistry,
+    classes: &[&'a CStr],
+) -> Option<&'a CStr> {
+    let (&first, others) = classes.split_first()?;
+    if others.iter().all(|&other| other == first) {
+        return Some(first);
+    }
+    // SAFETY: The caller lends the registry.
+    unsafe {
+        let mut common = ancestors(registry, first);
+        for other in others {
+            let shared = ancestors(registry, other);
+            common.retain(|class| shared.contains(class));
+        }
+        common.first().copied()
+    }
 }
 
 struct ArgumentFit<'a> {
@@ -283,6 +308,19 @@ pub(crate) unsafe fn property_type(
     class: &CStr,
     property: &CStr,
 ) -> Option<Type> {
+    // SAFETY: The row is one of the list of types.
+    unsafe {
+        property_row(registry, class, property)
+            .map(|(members, row)| *members.field_types.add(row))
+    }
+}
+
+/// The members of the nearest class that has the property, and its place among them.
+unsafe fn property_row(
+    registry: *const TypeRegistry,
+    class: &CStr,
+    property: &CStr,
+) -> Option<(TypeMembers, usize)> {
     // SAFETY: The registry owns the rows, whose lists of names and types are parallel.
     unsafe {
         ancestors(registry, class).into_iter().find_map(|class| {
@@ -293,9 +331,47 @@ pub(crate) unsafe fn property_type(
             let members = cbm_kotlin_type_members(row);
             let field =
                 names(members.field_names).position(|name| name == property)?;
-            (!members.field_types.is_null())
-                .then(|| *members.field_types.add(field))
+            (!members.field_types.is_null()).then_some((members, field))
         })
+    }
+}
+
+/// The entry of a class that keeps the parameters of the function in a property. No property
+/// has such a name.
+///
+/// # Safety
+///
+/// The arena is live, and the name is a C string.
+pub(crate) unsafe fn parameters_name(
+    arena: *mut Arena,
+    property: *const c_char,
+) -> *const c_char {
+    // SAFETY: The caller lends the name, and the arena copies the text.
+    unsafe {
+        let name = [CStr::from_ptr(property).to_bytes(), b"()"].concat();
+        cbm_arena_strndup(arena, name.as_ptr().cast(), name.len())
+    }
+}
+
+/// What the function in a property takes, as `(Int,?)`. None if the property holds none or
+/// if Mori does not know it.
+///
+/// # Safety
+///
+/// The registry is live and owns the text. The names are C strings.
+pub(crate) unsafe fn function_parameters_of<'a>(
+    registry: *const TypeRegistry,
+    class: &CStr,
+    property: &CStr,
+) -> Option<&'a [u8]> {
+    let entry = [property.to_bytes(), b"()\0"].concat();
+    // SAFETY: The registry owns the rows, whose lists of names and types are parallel.
+    unsafe {
+        let (members, _) = property_row(registry, class, property)?;
+        let row = names(members.field_names)
+            .position(|name| name.to_bytes_with_nul() == entry)?;
+        let text = kt_type_qn_of(*members.field_types.add(row));
+        (!text.is_null()).then(|| CStr::from_ptr(text).to_bytes())
     }
 }
 

@@ -8,8 +8,10 @@ use crate::go_eval::native::Type;
 use crate::kotlin_expression_nodes::cbm_kotlin_identifier_is_value_occurrence;
 use crate::kotlin_for_statement::cbm_kotlin_process_for_statement;
 use crate::kotlin_if_smart_cast::cbm_kotlin_process_if_expression;
+use crate::kotlin_lambda::cbm_kotlin_visit_lambda_statement;
 use crate::kotlin_trailing_lambda::cbm_kotlin_process_call_with_lambda;
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_eval_expression_type};
+use crate::kotlin_type_tests::TypeTests;
 use crate::kotlin_when_smart_cast::cbm_kotlin_process_when_expression;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, TypeRegistry};
@@ -18,6 +20,7 @@ const CALL_REFERENCE: u32 = 1;
 
 unsafe extern "C" {
     fn cbm_kotlin_visit_navigation(ctx: *mut KotlinContext, node: &RawNode);
+    fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
     fn cbm_kotlin_walk_bind_property(ctx: *mut KotlinContext, node: &RawNode);
 }
 
@@ -70,6 +73,10 @@ impl Walk {
     }
 
     unsafe fn visit_node(&self, node: BorrowedNode<'_>) {
+        let tests = TypeTests {
+            ctx: self.ctx,
+            arena: self.arena,
+        };
         // SAFETY: The handlers borrow the live resolver context and tree.
         unsafe {
             match node.kind().to_bytes() {
@@ -77,7 +84,68 @@ impl Walk {
                 | b"class_declaration"
                 | b"object_declaration"
                 | b"lambda_literal"
-                | b"anonymous_function" => return,
+                | b"anonymous_function" => {
+                    tests.end_casts(*self.scope, node);
+                    return;
+                }
+                b"assignment" => {
+                    self.visit_children(node);
+                    tests.assign(*self.scope, node);
+                    return;
+                }
+                // The right side is only evaluated if the left one is true, or false.
+                kind @ (b"conjunction_expression"
+                | b"disjunction_expression") => {
+                    let outer = *self.scope;
+                    let mut left = None;
+                    for part in node.named_children() {
+                        if let Some(left) = left.replace(part) {
+                            *self.scope =
+                                cbm_scope_push(self.arena, *self.scope);
+                            let holds = kind == b"conjunction_expression";
+                            tests.bind(*self.scope, &tests.facts(left, holds));
+                        }
+                        self.visit(part.as_raw());
+                    }
+                    *self.scope = outer;
+                    return;
+                }
+                b"while_statement" => {
+                    // A later round sees what the body assigns.
+                    tests.end_casts(*self.scope, node);
+                    let outer = *self.scope;
+                    let mut parts = node.named_children();
+                    if let Some(condition) = parts.next() {
+                        self.visit(condition.as_raw());
+                        *self.scope = cbm_scope_push(self.arena, outer);
+                        tests.bind(*self.scope, &tests.facts(condition, true));
+                    }
+                    for body in parts {
+                        self.visit(body.as_raw());
+                    }
+                    *self.scope = outer;
+                    return;
+                }
+                b"do_while_statement" => tests.end_casts(*self.scope, node),
+                b"try_expression" => {
+                    for part in node.named_children() {
+                        self.visit(part.as_raw());
+                        tests.end_casts(*self.scope, part);
+                    }
+                    return;
+                }
+                b"block" | b"statements" => {
+                    let outer = *self.scope;
+                    *self.scope = cbm_scope_push(self.arena, outer);
+                    for statement in node.named_children() {
+                        cbm_kotlin_visit_lambda_statement(
+                            self.ctx,
+                            statement.as_raw(),
+                        );
+                    }
+                    *self.scope = outer;
+                    return;
+                }
                 b"callable_reference" => {
                     // Property binding may already have emitted this occurrence.
                     if !self.has_reference_at(node) {
@@ -140,9 +208,14 @@ impl Walk {
                 }
                 _ => {}
             }
-            for child in node.indexed_children() {
-                self.visit(child.as_raw());
-            }
+            self.visit_children(node);
+        }
+    }
+
+    unsafe fn visit_children(&self, node: BorrowedNode<'_>) {
+        for child in node.indexed_children() {
+            // SAFETY: The child belongs to the same live tree.
+            unsafe { self.visit(child.as_raw()) };
         }
     }
 }

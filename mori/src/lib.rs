@@ -54,6 +54,9 @@ mod artifact_reuse;
 #[path = "pipeline/artifact_snapshot.rs"]
 mod artifact_snapshot;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/closed_files.rs"]
+mod closed_files;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/closure_kotlin_types.rs"]
 mod closure_kotlin_types;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -659,6 +662,14 @@ mod kotlin_method_returns;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_names.rs"]
 mod kotlin_names;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_cast_end.rs"]
+mod kotlin_cast_end;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_tests.rs"]
+mod kotlin_type_tests;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_ast_signature.rs"]

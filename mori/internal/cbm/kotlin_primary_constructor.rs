@@ -4,7 +4,8 @@ use std::ffi::c_char;
 
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_type_imports::{
-    Imports, declared_type, is_type_parameter, named_type, type_parts,
+    Imports, declared_type, function_parameters, is_type_parameter, named_type,
+    type_parts,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, cbm_arena_strndup};
@@ -33,7 +34,8 @@ fn type_name(
 
 /// One parameter as marks, name, `:` and type, as in `-=size:Int`. The marks are `~` for
 /// a plain parameter or `-` for a private property, `=` for a default value and `*` for
-/// a `vararg`. The type is `?` when it has no name.
+/// a `vararg`. The type is `?` when it has no name, and `?(Int)` for a property that other
+/// files see and that holds a function with this parameter.
 fn entry(
     parameter: BorrowedNode<'_>,
     source: &[u8],
@@ -63,6 +65,12 @@ fn entry(
     out.push(b':');
     let ty = type_name(parameter, source, imports);
     out.extend_from_slice(ty.as_deref().unwrap_or(b"?"));
+    if ty.is_none()
+        && !matches!(out[0], b'~' | b'-')
+        && let Some(parameters) = function_parameters(parameter, source)
+    {
+        out.extend(parameters);
+    }
     Some(out)
 }
 

@@ -4,6 +4,7 @@
 use std::ffi::{c_char, c_int};
 
 use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_constructors::is_final;
 use crate::kotlin_dsl_receiver::{function_type, only_parameter};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, cbm_arena_strndup};
@@ -134,6 +135,43 @@ pub(crate) fn declared_type(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> 
                 | b"function_type"
         )
     })
+}
+
+/// What the function in a property takes, as `(Int,?)`. Only a library type that nothing
+/// extends keeps its name, since any other can take more than its name says. `(*)` takes
+/// anything. None for a property of another type, and for one whose type is not clear.
+pub(crate) fn function_parameters(
+    property: BorrowedNode<'_>,
+    source: &[u8],
+) -> Option<Vec<u8>> {
+    let declared = child_kind(property, c"variable_declaration");
+    let Some(mut ty) = declared_type(declared.unwrap_or(property)) else {
+        return child_kind(property, c"lambda_literal").map(|_| b"(*)".to_vec());
+    };
+    while ty.kind() == c"parenthesized_type" {
+        ty = declared_type(ty)?;
+    }
+    if ty.kind() != c"function_type" {
+        return None;
+    }
+    if child_kind(ty, c"receiver_type").is_some() {
+        return Some(b"(*)".to_vec());
+    }
+    let names: Vec<_> = child_kind(ty, c"function_type_parameters")?
+        .named_children()
+        .filter_map(|child| match child.kind().to_bytes() {
+            b"parameter" => declared_type(child),
+            kind if kind.ends_with(b"_type") => Some(child),
+            _ => None,
+        })
+        .map(|ty| {
+            named_type(ty)
+                .and_then(|ty| ty.text(source))
+                .filter(|name| is_final(name))
+                .unwrap_or(UNKNOWN)
+        })
+        .collect();
+    Some([b"(", &names.join(&b',')[..], b")"].concat())
 }
 
 /// The function type of the last parameter, also through a `typealias` of this file.
@@ -381,6 +419,7 @@ unsafe extern "C" fn mori_kotlin_parents(
 
 /// The declared type of a property or function, and the receiver of an extension, both
 /// by their outer names as written. Neither is a guess: without a written type both stay null.
+/// A property that holds a function has `?` and its [`function_parameters`].
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_kotlin_declared_type(
     arena: *mut Arena,
@@ -409,8 +448,16 @@ unsafe extern "C" fn mori_kotlin_declared_type(
             _ => std::ptr::null(),
         }
     };
-    *type_out = copy(declared_type(
-        child_kind(declaration, c"variable_declaration").unwrap_or(declaration),
-    ));
+    let variable = child_kind(declaration, c"variable_declaration");
+    *type_out = copy(declared_type(variable.unwrap_or(declaration)));
+    if variable.is_some()
+        && let Some(parameters) = function_parameters(declaration, source)
+    {
+        let text = [UNKNOWN, &parameters].concat();
+        // SAFETY: The arena copies the text.
+        *type_out = unsafe {
+            cbm_arena_strndup(arena, text.as_ptr().cast(), text.len())
+        };
+    }
     *receiver_out = copy(receiver(declaration));
 }

@@ -7,16 +7,18 @@ use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::is_extension;
 use crate::kotlin_companion::visible_companions;
-use crate::kotlin_constructors::constructor_target;
+use crate::kotlin_constructors::{KnownArguments, constructor_target};
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
-use crate::kotlin_member_lookup::property_type;
+use crate::kotlin_member_lookup::{
+    function_parameters_of, kt_join_dot, property_type,
+};
 use crate::kotlin_names::{
     Around, call_return, called_function, callee, cannot_take,
     function_confidence, imports_other, is_class, is_extension_of,
     is_function_like_class, is_plain_function_as_likely,
-    needs_no_other_receiver,
+    needs_no_other_receiver, reject, reject_methods,
 };
 use crate::kotlin_trailing_lambda::{
     KnownBlock, UNDECIDED, argument_count, around_library_builders,
@@ -129,33 +131,55 @@ unsafe fn yields_to_member(
     }
 }
 
-/// Whether a property of the object takes a call of its name, so that Kotlin looks no
-/// further. A value of a known type without `invoke` cannot be called.
-unsafe fn has_callable_property(
+/// What a call of its name does to a property of an object.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PropertyCall {
+    /// There is no such property, or it cannot take the call. Kotlin looks further.
+    No,
+    /// The property may take it, but its type is not known.
+    Open,
+    Yes,
+}
+
+/// Whether the call at `site` runs the function in a property of the object, so that Kotlin
+/// looks no further. A value of a known type without `invoke` cannot be called.
+pub(crate) unsafe fn property_call(
     ctx: *mut KotlinContext,
     registry: *const TypeRegistry,
     object: Name,
     name: Name,
-) -> bool {
+    site: &RawNode,
+) -> PropertyCall {
     if registry.is_null() || object.is_null() {
-        return false;
+        return PropertyCall::No;
     }
     // SAFETY: The registry owns its rows, and the names are live.
     unsafe {
-        let Some(ty) = property_type(
-            registry,
-            CStr::from_ptr(object),
-            CStr::from_ptr(name),
-        ) else {
-            return false;
+        let (class, property) = (CStr::from_ptr(object), CStr::from_ptr(name));
+        let Some(ty) = property_type(registry, class, property) else {
+            return PropertyCall::No;
         };
         let value = known_qn(ty);
-        value.is_null()
-            // From another file, a type that is no plain name comes as `Any`.
-            || CStr::from_ptr(value) == c"kotlin.Any"
-            || cbm_kotlin_type_is_alias(registry, value)
-            || !kotlin_lookup_method(ctx, value, ffi_output::c_str(c"invoke"))
-                .is_null()
+        let takes = if let Some(parameters) =
+            function_parameters_of(registry, class, property)
+        {
+            KnownArguments::new(ctx, BorrowedNode::from_root(site))
+                .fit_property(parameters)
+        } else if value.is_null() || CStr::from_ptr(value) == c"kotlin.Any" {
+            // From another file, a property without a written type comes as `Any`.
+            return PropertyCall::Open;
+        } else {
+            let invoke = ffi_output::c_str(c"invoke");
+            cbm_kotlin_type_is_alias(registry, value)
+                || !kotlin_lookup_method(ctx, value, invoke).is_null()
+                    && !KnownArguments::new(ctx, BorrowedNode::from_root(site))
+                        .rule_out(value, invoke)
+        };
+        if takes {
+            PropertyCall::Yes
+        } else {
+            PropertyCall::No
+        }
     }
 }
 
@@ -417,17 +441,27 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             let function =
                 called_function(ctx, CStr::from_ptr(name), arguments, &around);
             if !is_extension_of(ctx, CStr::from_ptr(name), function, this_qn) {
-                if has_callable_property(ctx, view.registry, this_qn, name) {
+                let calls_property = |object| {
+                    let call =
+                        property_call(ctx, view.registry, object, name, site);
+                    if call == PropertyCall::Yes {
+                        let property =
+                            kt_join_dot(view.arena.cast(), object, name);
+                        reject_methods(ctx, site, property);
+                    }
+                    call != PropertyCall::No
+                };
+                if calls_property(this_qn) {
                     return cbm_type_unknown();
                 }
                 for &object in &outer {
                     let row = method_on(ctx, site, object, name);
-                    if !is_hidden(row, view.enclosing_class)
-                        && let Some(result) = call_method(ctx, site, row)
-                    {
+                    if is_hidden(row, view.enclosing_class) {
+                        reject(ctx, site, row);
+                    } else if let Some(result) = call_method(ctx, site, row) {
                         return result;
                     }
-                    if has_callable_property(ctx, view.registry, object, name) {
+                    if calls_property(object) {
                         return cbm_type_unknown();
                     }
                 }

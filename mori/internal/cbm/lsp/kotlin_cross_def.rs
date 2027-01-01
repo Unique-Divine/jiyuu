@@ -9,7 +9,7 @@ use crate::go_eval::native::{
 };
 use crate::kotlin_companion::companion_alias;
 use crate::kotlin_constructors::register_primary;
-use crate::kotlin_member_lookup::kt_join_dot;
+use crate::kotlin_member_lookup::{kt_join_dot, parameters_name};
 use crate::kotlin_signature_types::{
     cbm_kotlin_cross_return_type, cbm_kotlin_signature_parse_type,
 };
@@ -290,6 +290,22 @@ impl FieldList {
             ffi_output::write(self.qns.add(i + 1), ptr::null());
         }
     }
+
+    /// Keep what the function in a property takes. A call looks it up with
+    /// [`function_parameters_of`](crate::kotlin_member_lookup::function_parameters_of).
+    unsafe fn append_parameters(
+        &mut self,
+        arena: *mut Arena,
+        name: Name,
+        parameters: Name,
+    ) {
+        // SAFETY: The arena is live and owns both strings.
+        unsafe {
+            let name = parameters_name(arena, name);
+            let ty = cbm_type_named(arena.cast(), parameters);
+            self.append(arena, name, ty, name);
+        }
+    }
 }
 
 /// The fields of a class, with a new list at its first field.
@@ -352,7 +368,8 @@ unsafe fn add_constructor_properties(
                 return;
             };
             // A type that is no plain name, such as that of a function, is unknown.
-            let ty = if ty == b"?" {
+            let function = ty.strip_prefix(b"?");
+            let ty = if function.is_some() {
                 cbm_type_unknown()
             } else {
                 cbm_kotlin_cross_return_type(
@@ -363,6 +380,9 @@ unsafe fn add_constructor_properties(
             };
             let qualified = kt_join_dot(arena.cast(), def.qualified, name);
             fields.append(arena, name, ty, qualified);
+            if let Some(parameters @ [b'(', ..]) = function {
+                fields.append_parameters(arena, name, copy(parameters));
+            }
         }
     }
 }
@@ -398,15 +418,28 @@ unsafe fn bucket_fields(
             {
                 continue;
             }
-            let ty = cbm_kotlin_cross_return_type(
-                arena.cast(),
-                def.returns,
-                def.namespace,
-            );
+            let function =
+                !def.returns.is_null() && *def.returns == b'?' as c_char;
+            let ty = if function {
+                ptr::null()
+            } else {
+                cbm_kotlin_cross_return_type(
+                    arena.cast(),
+                    def.returns,
+                    def.namespace,
+                )
+            };
             // The definition row has the name, since a property can have a
             // module-level QN even when its receiver is a class.
             if let Some(fields) = fields_of(map, arena, def.receiver) {
                 fields.append(arena, def.name, ty, def.qualified);
+                if function {
+                    fields.append_parameters(
+                        arena,
+                        def.name,
+                        def.returns.add(1),
+                    );
+                }
             }
         }
         map
