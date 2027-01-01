@@ -365,6 +365,11 @@ unsafe extern "C" {
     pub(super) fn cbm_pkgmap_namespace(
         result: *const FileResult,
     ) -> *const c_char;
+    pub(super) fn cbm_pipeline_fqn_module_dir(
+        project: *const c_char,
+        rel_path: *const c_char,
+        module_is_dir: bool,
+    ) -> *mut c_char;
     pub(super) fn cbm_pipeline_fqn_compute(
         project: *const c_char,
         path: *const c_char,

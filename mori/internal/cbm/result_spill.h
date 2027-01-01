@@ -41,6 +41,10 @@ bool cbm_result_spill_has(const cbm_result_spill_t *sp, int slot);
  * several threads for different slots. */
 CBMFileResult *cbm_result_spill_load(const cbm_result_spill_t *sp, int slot);
 
+/* Give an import of a parked result a new local name. Every later load has it.
+ * Does nothing if the slot is empty. Not for use beside other threads. */
+void cbm_result_spill_name_import(cbm_result_spill_t *sp, int slot, int import, const char *name);
+
 /* Read only the parked header of slot `slot` into *out: every count in it
  * is valid, every pointer meaningless. False when the slot is empty or the
  * read fails. Lets a consumer skip the load when there is nothing to read.
