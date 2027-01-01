@@ -11,6 +11,8 @@ use std::ptr;
 mod abi;
 pub(crate) use abi::{FileHash, cbm_pipeline_free_semantic_manifest};
 
+#[path = "index_manifest_collect.rs"]
+mod collect;
 #[path = "index_manifest_files.rs"]
 mod files;
 
@@ -117,6 +119,7 @@ unsafe extern "C" {
     fn cbm_pipeline_frozen_checkpoint(pipeline: *mut c_void) -> c_int;
 }
 
+/// Builds the rows that C collects, for the comparison with C.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_manifest_build(
     context: *mut c_void,
@@ -125,14 +128,33 @@ unsafe extern "C" fn mori_manifest_build(
     out: *mut *mut FileHash,
     count: *mut c_int,
 ) -> c_int {
+    // SAFETY: C retains the pipeline, the context and the outputs. The callback
+    // borrows our collector and cannot retain it.
+    unsafe {
+        build(
+            |rows| collect(context, ptr::from_mut(rows).cast()),
+            frozen,
+            out,
+            count,
+        )
+    }
+}
+
+/// Sorts the collected rows and hands them to C. An error leaves the outputs.
+///
+/// # Safety
+/// `frozen` is null or a live run, and both outputs are null or writable.
+unsafe fn build(
+    collect: impl FnOnce(&mut Manifest) -> c_int,
+    frozen: *mut c_void,
+    out: *mut *mut FileHash,
+    count: *mut c_int,
+) -> c_int {
     let mut manifest = Manifest {
         seen: HashSet::new(),
         rows: Rows::new(cbm_pipeline_free_semantic_manifest),
     };
-    // SAFETY: C retains the pipeline and context through the synchronous
-    // collection. The callback borrows our collector and cannot retain it.
-    let status =
-        unsafe { collect(context, ptr::from_mut(&mut manifest).cast()) };
+    let status = collect(&mut manifest);
     if status != 0 {
         return status;
     }
