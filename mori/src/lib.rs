@@ -1742,6 +1742,9 @@ mod store_vector;
 mod store_vector_ffi;
 
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/changed_definitions.rs"]
+mod changed_definitions;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/changed_names.rs"]
 mod changed_names;
 #[cfg(feature = "native-engine-abi")]

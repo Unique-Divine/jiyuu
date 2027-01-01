@@ -2680,6 +2680,10 @@ void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
                                   const char *const *paths, int path_count,
                                   void (*put)(void *data, const char *rel), void *data);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* Whether later runs find changed definitions with the C code. */
+void cbm_pipeline_test_definitions_in_c(bool in_c);
+/* Why the last plan declined, or the files that it reads again, one per line. */
+const char *cbm_pipeline_test_last_plan(void);
 /* The names that path_names.rs or the C code finds, one per line. */
 const char *cbm_pipeline_test_path_names(bool rust, cbm_pipeline_t *pipeline, const char *path,
                                          bool deleted, cbm_file_info_t *files, int file_count,

@@ -2390,6 +2390,10 @@ static void closure_names_add(closure_names_t *names, const char *text, int kind
     }
 }
 
+static void closure_names_put(void *data, const char *name, size_t len, int kind) {
+    closure_names_add_n(data, name, len, kind);
+}
+
 /* Languages in which a file can use a definition or a file only by writing its
  * name. Others also bind without a name, for example every file of a Java
  * package or a C# project.
@@ -2433,6 +2437,19 @@ static bool closure_file_is_traceable(const char *rel_path) {
     return closure_language_writes_names(language) || closure_language_is_data(language);
 }
 
+extern void *cbm_rust_definitions_open(cbm_store_t *store, const char *project, char *const *paths,
+                                       int count);
+extern bool cbm_rust_definitions_fresh(void *all, const cbm_gbuf_t *graph, void *names,
+                                       void *go_methods,
+                                       void (*put)(void *data, const char *name, size_t len,
+                                                   int kind));
+extern void cbm_rust_definitions_gone(const void *all, void *names,
+                                      void (*put)(void *data, const char *name, size_t len,
+                                                  int kind));
+extern void cbm_rust_definitions_close(void *all);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that changed_definitions.rs replaces, for comparison. */
 /* Nodes that no reference names, or that are found by their path instead. */
 static bool closure_label_has_name(const char *label) {
     static const char *const unnamed[] = {"File",    "Folder",         "Module", "Project",
@@ -2542,15 +2559,167 @@ static void closure_names_visit_fresh(const cbm_gbuf_node_t *node, void *userdat
     }
 }
 
+typedef struct {
+    closure_name_walk_t walk;
+    char *const *paths;
+    cbm_node_t **nodes;
+    int *counts;
+    int lists;
+} closure_definitions_c_t;
+
+static void closure_definitions_close_c(closure_definitions_c_t *all) {
+    for (int i = 0; all->nodes && all->counts && i < all->lists; i++) {
+        cbm_store_free_nodes(all->nodes[i], all->counts[i]);
+    }
+    free(all->nodes);
+    free(all->counts);
+    cbm_ht_free(all->walk.stored);
+    cbm_ht_free(all->walk.stored_locals);
+    cbm_ht_free(all->walk.stored_go_methods);
+    surface_name_set_free(all->walk.fresh);
+    free(all);
+}
+
+static void *closure_definitions_open_c(cbm_store_t *store, const char *project, char *const *paths,
+                                        int count) {
+    closure_definitions_c_t *all = calloc(1, sizeof(*all));
+    if (!all) {
+        return NULL;
+    }
+    closure_name_walk_t *walk = &all->walk;
+    *walk = (closure_name_walk_t){
+        .stored = cbm_ht_create(CBM_SZ_256),
+        .fresh = cbm_ht_create(CBM_SZ_256),
+        .stored_go_methods = cbm_ht_create(CBM_SZ_256),
+        .store = store,
+        .project = project,
+    };
+    all->paths = paths;
+    /* For each file its own nodes, then its places in all nodes: `shop.js` beside
+     * `shop.ts` shares them, and only one of the files owns a node. */
+    all->lists = count * PAIR_LEN;
+    cbm_node_t **nodes = all->nodes = calloc((size_t)all->lists + SKIP_ONE, sizeof(*nodes));
+    int *node_counts = all->counts = calloc((size_t)all->lists + SKIP_ONE, sizeof(*node_counts));
+    cbm_script_spans_t spans = {0};
+    bool ready = walk->stored && walk->fresh && walk->stored_go_methods && nodes && node_counts;
+    for (int i = 0; ready && i < all->lists; i++) {
+        const char *path = paths[i / PAIR_LEN];
+        ready = (i % PAIR_LEN == 0 ? cbm_store_find_nodes_by_file
+                                   : cbm_store_find_variant_spans_by_file)(
+                    store, project, path, &nodes[i], &node_counts[i]) == CBM_STORE_OK;
+        for (int j = 0; ready && j < node_counts[i]; j++) {
+            const cbm_node_t *n = &nodes[i][j];
+            if (n->qualified_name) {
+                cbm_ht_set(walk->stored, n->qualified_name, (void *)n->qualified_name);
+                if (n->label && strcmp(n->label, "Method") == 0 && n->properties_json) {
+                    cbm_ht_set(walk->stored_go_methods, n->qualified_name,
+                               (void *)n->properties_json);
+                }
+            }
+            const cbm_gbuf_node_t node = {.label = (char *)n->label,
+                                          .qualified_name = (char *)n->qualified_name,
+                                          .file_path = (char *)path,
+                                          .start_line = n->start_line,
+                                          .end_line = n->end_line};
+            cbm_script_spans_add(&spans, NULL, &node);
+        }
+    }
+    walk->stored_locals = cbm_script_locals_finish(&spans);
+    ready = ready && walk->stored_locals;
+    if (!ready) {
+        closure_definitions_close_c(all);
+        return NULL;
+    }
+    return all;
+}
+
+static bool closure_definitions_fresh_c(closure_definitions_c_t *all, const cbm_gbuf_t *graph,
+                                        closure_names_t *names, closure_names_t *go_methods) {
+    closure_name_walk_t *walk = &all->walk;
+    walk->names = names;
+    walk->go_methods = go_methods;
+    walk->fresh_locals = cbm_script_locals_of_gbuf(graph);
+    bool ok = walk->fresh_locals != NULL;
+    cbm_gbuf_foreach_node(graph, closure_names_visit_fresh, walk);
+    cbm_ht_free(walk->fresh_locals); /* borrows the names of the graph */
+    walk->fresh_locals = NULL;
+    return ok && !names->failed;
+}
+
+static void closure_definitions_gone_c(const closure_definitions_c_t *all, closure_names_t *names) {
+    for (int i = 0; i < all->lists; i++) {
+        const char *path = all->paths[i / PAIR_LEN];
+        for (int j = 0; j < all->counts[i]; j++) {
+            const cbm_node_t *n = &all->nodes[i][j];
+            /* The name stays if another file has it too, but it can be nested there, or
+             * the callers in the language of this file lose it. The name of a file does
+             * not always tell its language. */
+            CBMLanguage lang = cbm_path_language(path);
+            CBMLanguage other = n->file_path ? cbm_path_language(n->file_path) : CBM_LANG_COUNT;
+            bool matters = i % PAIR_LEN == 0 || cbm_path_is_script(path) ||
+                           lang == CBM_LANG_COUNT || other == CBM_LANG_COUNT ||
+                           !cbm_lang_resolution_compatible(lang, other);
+            if (matters && n->qualified_name && closure_label_has_name(n->label) &&
+                !cbm_ht_get(all->walk.fresh, n->qualified_name)) {
+                closure_names_add_definition(names, n->label, n->name, n->qualified_name);
+            }
+        }
+    }
+}
+
+/* Runs of this process use the C code. */
+static atomic_bool closure_definitions_in_c;
+
+void cbm_pipeline_test_definitions_in_c(bool in_c) {
+    atomic_store(&closure_definitions_in_c, in_c);
+}
+
+static void *definitions_open(cbm_store_t *store, const char *project, char *const *paths,
+                              int count) {
+    return atomic_load(&closure_definitions_in_c)
+               ? closure_definitions_open_c(store, project, paths, count)
+               : cbm_rust_definitions_open(store, project, paths, count);
+}
+
+static bool definitions_fresh(void *all, const cbm_gbuf_t *graph, closure_names_t *names,
+                              closure_names_t *go_methods) {
+    return atomic_load(&closure_definitions_in_c)
+               ? closure_definitions_fresh_c(all, graph, names, go_methods)
+               : cbm_rust_definitions_fresh(all, graph, names, go_methods, closure_names_put);
+}
+
+static void definitions_gone(const void *all, closure_names_t *names) {
+    if (atomic_load(&closure_definitions_in_c)) {
+        closure_definitions_gone_c(all, names);
+    } else {
+        cbm_rust_definitions_gone(all, names, closure_names_put);
+    }
+}
+
+static void definitions_close(void *all) {
+    if (all && atomic_load(&closure_definitions_in_c)) {
+        closure_definitions_close_c(all);
+    } else {
+        cbm_rust_definitions_close(all);
+    }
+}
+#else
+#define definitions_open cbm_rust_definitions_open
+#define definitions_fresh(all, graph, names, go_methods) \
+    cbm_rust_definitions_fresh(all, graph, names, go_methods, closure_names_put)
+#define definitions_gone(all, names) cbm_rust_definitions_gone(all, names, closure_names_put)
+#define definitions_close cbm_rust_definitions_close
+#endif
+
 /* Probe-extract a set of files into a throwaway graph to compute their
  * FRESH surfaces without touching the real state. Parses the changed files
  * once more than strictly necessary (the executor re-extracts them into the
  * real graph after the purge); the changed set is small by construction and
  * correctness stays trivially reasoned. Returns heap rows via out. */
 static int closure_probe_surfaces(cbm_pipeline_t *p, const char *project,
-                                  cbm_file_info_t *probe_files, int probe_count,
-                                  closure_name_walk_t *walk, cbm_lsp_surface_row_t **out_rows,
-                                  int *out_count) {
+                                  cbm_file_info_t *probe_files, int probe_count, void *definitions,
+                                  closure_names_t *names, closure_names_t *go_methods,
+                                  cbm_lsp_surface_row_t **out_rows, int *out_count) {
     *out_rows = NULL;
     *out_count = 0;
     cbm_gbuf_t *probe_gbuf = cbm_gbuf_new(project, cbm_pipeline_repo_path(p));
@@ -2587,11 +2756,7 @@ static int closure_probe_surfaces(cbm_pipeline_t *p, const char *project,
                                   cbm_pipeline_worker_count(p));
     }
     if (rc == 0) {
-        walk->fresh_locals = cbm_script_locals_of_gbuf(probe_gbuf);
-        walk->names->failed |= !walk->fresh_locals;
-        cbm_gbuf_foreach_node(probe_gbuf, closure_names_visit_fresh, walk);
-        cbm_ht_free(walk->fresh_locals); /* borrows the probe's names */
-        walk->fresh_locals = NULL;
+        names->failed |= !definitions_fresh(definitions, probe_gbuf, names, go_methods);
         char **def_modules =
             (char **)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)probe_count * sizeof(char *));
         int *def_starts =
@@ -4336,78 +4501,19 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
         }
         run->probe_files[i] = *info;
     }
-    closure_name_walk_t walk = {
-        .stored = cbm_ht_create(CBM_SZ_256),
-        .fresh = cbm_ht_create(CBM_SZ_256),
-        .stored_go_methods = cbm_ht_create(CBM_SZ_256),
-        .names = &run->names,
-        .go_methods = &run->go_methods,
-        .store = run->store,
-        .project = run->project,
-    };
     int delta = run->n_changed + run->n_deleted;
-    /* For each file its own nodes, then its places in all nodes: `shop.js` beside
-     * `shop.ts` shares them, and only one of the files owns a node. */
-    int lists = delta * PAIR_LEN;
-    cbm_node_t **nodes = calloc((size_t)lists + SKIP_ONE, sizeof(*nodes));
-    int *node_counts = calloc((size_t)lists + SKIP_ONE, sizeof(*node_counts));
-    cbm_script_spans_t spans = {0};
-    bool ready = walk.stored && walk.fresh && walk.stored_go_methods && nodes && node_counts;
-    for (int i = 0; ready && i < lists; i++) {
-        const char *path = run->changed_paths[i / PAIR_LEN];
-        ready = (i % PAIR_LEN == 0 ? cbm_store_find_nodes_by_file
-                                   : cbm_store_find_variant_spans_by_file)(
-                    run->store, run->project, path, &nodes[i], &node_counts[i]) == CBM_STORE_OK;
-        for (int j = 0; ready && j < node_counts[i]; j++) {
-            const cbm_node_t *n = &nodes[i][j];
-            if (n->qualified_name) {
-                cbm_ht_set(walk.stored, n->qualified_name, (void *)n->qualified_name);
-                if (n->label && strcmp(n->label, "Method") == 0 && n->properties_json) {
-                    cbm_ht_set(walk.stored_go_methods, n->qualified_name,
-                               (void *)n->properties_json);
-                }
-            }
-            const cbm_gbuf_node_t node = {.label = (char *)n->label,
-                                          .qualified_name = (char *)n->qualified_name,
-                                          .file_path = (char *)path,
-                                          .start_line = n->start_line,
-                                          .end_line = n->end_line};
-            cbm_script_spans_add(&spans, NULL, &node);
-        }
-    }
-    walk.stored_locals = cbm_script_locals_finish(&spans);
-    ready = ready && walk.stored_locals;
+    void *definitions = definitions_open(run->store, run->project, run->changed_paths, delta);
     int probe_rc =
-        !ready ? CBM_NOT_FOUND
+        !definitions ? CBM_NOT_FOUND
         : run->n_changed > 0
             ? closure_probe_surfaces(run->pipeline, run->project, run->probe_files, run->n_changed,
-                                     &walk, &run->probe_rows, &run->probe_count)
+                                     definitions, &run->names, &run->go_methods, &run->probe_rows,
+                                     &run->probe_count)
             : 0;
-    for (int i = 0; nodes && node_counts && i < lists; i++) {
-        const char *path = run->changed_paths[i / PAIR_LEN];
-        for (int j = 0; probe_rc == 0 && j < node_counts[i]; j++) {
-            const cbm_node_t *n = &nodes[i][j];
-            /* The name stays if another file has it too, but it can be nested there, or
-             * the callers in the language of this file lose it. The name of a file does
-             * not always tell its language. */
-            CBMLanguage lang = cbm_path_language(path);
-            CBMLanguage other = n->file_path ? cbm_path_language(n->file_path) : CBM_LANG_COUNT;
-            bool matters = i % PAIR_LEN == 0 || cbm_path_is_script(path) ||
-                           lang == CBM_LANG_COUNT || other == CBM_LANG_COUNT ||
-                           !cbm_lang_resolution_compatible(lang, other);
-            if (matters && n->qualified_name && closure_label_has_name(n->label) &&
-                !cbm_ht_get(walk.fresh, n->qualified_name)) {
-                closure_names_add_definition(&run->names, n->label, n->name, n->qualified_name);
-            }
-        }
-        cbm_store_free_nodes(nodes[i], node_counts[i]);
+    if (probe_rc == 0) {
+        definitions_gone(definitions, &run->names);
     }
-    free(nodes);
-    free(node_counts);
-    cbm_ht_free(walk.stored);
-    cbm_ht_free(walk.stored_locals);
-    cbm_ht_free(walk.stored_go_methods);
-    surface_name_set_free(walk.fresh);
+    definitions_close(definitions);
     if (probe_rc != 0) {
         if (probe_rc == CBM_PIPELINE_ABORT_PRESERVE_DB) {
             run->plan->fatal_rc = probe_rc;
@@ -4739,10 +4845,6 @@ static cbm_path_language_t closure_path_language(const char *rel) {
                : closure_language_is_data(language)    ? CBM_PATH_LANGUAGE_DATA
                                                        : CBM_PATH_LANGUAGE_UNKNOWN;
     }
-}
-
-static void closure_names_put(void *data, const char *name, size_t len, int kind) {
-    closure_names_add_n(data, name, len, kind);
 }
 
 /* Names that the path of a new or deleted file gives or takes away. Returns a
@@ -5527,7 +5629,28 @@ static const char *closure_plan_check_graphql_plan(closure_plan_run_t *run) {
         run->stored_count, run->files, run->file_count);
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* Why the last plan declined, or the files that it reads again, one per line. */
+static char closure_last_plan[CBM_SZ_64K];
+
+const char *cbm_pipeline_test_last_plan(void) {
+    return closure_last_plan;
+}
+
+static void closure_plan_note(const closure_plan_t *plan, const char *decline) {
+    size_t used = (size_t)snprintf(closure_last_plan, sizeof(closure_last_plan), "%s\n",
+                                   decline ? decline : "repair");
+    for (int i = 0; !decline && i < plan->count && used < sizeof(closure_last_plan); i++) {
+        used += (size_t)snprintf(closure_last_plan + used, sizeof(closure_last_plan) - used, "%s\n",
+                                 plan->files[i].rel_path);
+    }
+}
+#else
+#define closure_plan_note(plan, decline) ((void)0)
+#endif
+
 static int closure_plan_finish(closure_plan_run_t *run, const char *decline) {
+    closure_plan_note(run->plan, decline);
     if (!decline) {
         run->plan->n_changed = run->n_changed;
         run->plan->n_dependents = run->dependent_count;
