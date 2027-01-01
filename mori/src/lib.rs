@@ -532,6 +532,10 @@ mod nextjs;
 mod type_assigns;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/swift_names.rs"]
+mod swift_names;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/url_fold.rs"]
 mod url_fold;
 
