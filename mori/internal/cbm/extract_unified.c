@@ -3155,14 +3155,30 @@ typedef struct SwiftScope {
 
 typedef struct {
     CBMArena *arena;
-    CBMHashTable *names; /* name -> SwiftScope list */
+    const CBMDefArray *defs;
+    uint32_t function_line; /* of a function declaration, otherwise 0 */
+    CBMHashTable *names;    /* name -> SwiftScope list */
 } SwiftNames;
+
+/* Some local functions are in the graph. A call can then go to that definition. */
+static bool swift_function_is_defined(const SwiftNames *found, const char *name) {
+    for (int i = 0; found->function_line && i < found->defs->count; i++) {
+        const CBMDefinition *def = &found->defs->items[i];
+        if (def->start_line == found->function_line && def->name && strcmp(def->name, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 static void store_swift_name(void *context, const char *name, size_t len, uint32_t start,
                              uint32_t end) {
     SwiftNames *found = context;
     CBM_MSAN_WRITTEN(name, len);
     const char *key = cbm_arena_strndup(found->arena, name, len);
+    if (key && swift_function_is_defined(found, key)) {
+        return;
+    }
     SwiftScope *scope = cbm_arena_alloc(found->arena, sizeof(*scope));
     if (key && scope) {
         *scope = (SwiftScope){start, end, cbm_ht_get(found->names, key)};
@@ -3178,7 +3194,9 @@ static void handle_swift_names(const CBMExtractCtx *ctx, TSNode node, CBMHashTab
     const char *kind = ts_node_type(node);
     for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
         if (strcmp(kind, kinds[i]) == 0) {
-            SwiftNames found = {ctx->arena, names};
+            const bool function = strcmp(kind, "function_declaration") == 0;
+            SwiftNames found = {ctx->arena, &ctx->result->defs,
+                                function ? ts_node_start_point(node).row + 1 : 0, names};
             mori_extract_swift_names(&node, ctx->source, (size_t)ctx->source_len, &found,
                                      store_swift_name);
             return;
