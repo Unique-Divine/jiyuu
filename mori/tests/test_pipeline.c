@@ -5240,8 +5240,17 @@ TEST(full_build_keeps_a_file_that_may_not_be_read) {
         ASSERT_EQ(k8s_inc_count(db, named), 1);
     }
 
+    /* A partial update must not forget that the other files were linked without
+     * this one. The run that can read it again links them anew. */
+    write_temp_file(tmp, "y.py", "from lib.x import x\n\n\ndef y():\n    a = x()\n    return a\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, calls), called);
+
     ASSERT_EQ(chmod(path, 0600), 0);
     ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
     ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
     ASSERT_EQ(k8s_inc_count(db, links), edges);
     ASSERT_EQ(k8s_inc_count(db, named), 0);

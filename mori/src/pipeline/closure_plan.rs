@@ -1,5 +1,6 @@
 //! Plan an incremental closure repair against the previous generation.
 
+use crate::closed_files::TAKEN_OVER;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::slice;
@@ -92,6 +93,9 @@ unsafe extern "C" fn mori_closure_classify_manifest(
         let old_digest = old_digests.get(path).copied();
         if old_digest == Some(digest) {
             continue;
+        }
+        if old_digest == Some(TAKEN_OVER.as_bytes()) {
+            return c"closed_file_opened".as_ptr();
         }
         // A commit or a branch switch changes no file by itself. The repair
         // refreshes the Branch node and the file history from Git.

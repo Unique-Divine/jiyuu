@@ -5785,7 +5785,9 @@ static int closure_install_stage(const closure_publish_t *run, char *stage,
             cbm_file_hash_t *row = &rows[generation.manifest_count++];
             *row = run->kept[i];
             row->project = generation.project;
-            row->sha256 = CBM_FILE_HASH_KEPT;
+            if (!row->sha256 || strcmp(row->sha256, CBM_FILE_HASH_TAKEN_OVER) != 0) {
+                row->sha256 = CBM_FILE_HASH_KEPT;
+            }
         }
         generation.manifest = rows;
     }

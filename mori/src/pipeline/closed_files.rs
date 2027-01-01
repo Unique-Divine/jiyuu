@@ -6,10 +6,11 @@
 use crate::delta_rows::Text;
 use rusqlite::{Connection, Result, ToSql, types::ToSqlOutput, types::ValueRef};
 
-/// No file has this digest, so the next run looks at the file again. It is
-/// `CBM_FILE_HASH_KEPT` in `store.h`.
-const KEPT: &str =
-    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+/// No file has this digest. The build linked the other files without this one,
+/// so the run that can read it again builds in full. It is
+/// `CBM_FILE_HASH_TAKEN_OVER` in `store.h`.
+pub(crate) const TAKEN_OVER: &str =
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
 /// Other rows of the file.
 const BY_FILE: [(&str, &str); 3] = [
@@ -155,7 +156,7 @@ pub(crate) fn keep(
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             ],
             file,
-            &[KEPT],
+            &[TAKEN_OVER],
         )?;
         known.push(path);
         copy(
@@ -189,7 +190,7 @@ pub(crate) fn keep(
     // Two such files can link to each other, so all nodes come first.
     for &path in &known {
         let file = [project, path];
-        copy(old, new, [EDGES, LINK], file, &[KEPT])?;
+        copy(old, new, [EDGES, LINK], file, &[TAKEN_OVER])?;
         for (select, insert) in BY_FILE {
             copy(old, new, [select, insert], file, &[])?;
         }
@@ -353,7 +354,7 @@ mod tests {
         assert_eq!(
             one("SELECT sha256 || size FROM file_hashes
                  WHERE rel_path = 'd/a.py'"),
-            format!("{KEPT}6")
+            format!("{TAKEN_OVER}6")
         );
         assert_eq!(
             one("SELECT name || hex(vector) FROM node_vectors
