@@ -26,7 +26,7 @@ const MAX_FOLDER: usize = 4096;
 
 /// Whether the file is a setting that the manifest lists even if it is not
 /// indexed. An ignore file of an image decides which files the image holds.
-fn is_control(folder: &[u8], name: &[u8]) -> bool {
+pub(crate) fn is_control(folder: &[u8], name: &[u8]) -> bool {
     let of_project: [&[u8]; 2] = [b".cbmignore", b".codebase-memory.json"];
     name == b".gitignore"
         || folder.is_empty() && of_project.contains(&name)
