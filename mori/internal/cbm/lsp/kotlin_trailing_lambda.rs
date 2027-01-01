@@ -33,6 +33,10 @@ unsafe extern "C" {
     fn cbm_scope_pop(scope: *mut c_void) -> *mut c_void;
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
     fn cbm_type_is_unknown(ty: Type) -> bool;
+    fn cbm_kotlin_swap_in_callee(
+        ctx: *mut KotlinContext,
+        in_callee: bool,
+    ) -> bool;
     fn cbm_kotlin_swap_known_blocks(
         ctx: *mut KotlinContext,
         blocks: *const KnownBlock,
@@ -604,11 +608,18 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
             this_type,
         };
         let mut before = None;
+        let outer = call;
         for call in chain.into_iter().rev() {
             let ty = with_typed_call(ctx, before.as_ref(), || {
                 cbm_kotlin_eval_call_expression(ctx, call.as_raw())
             });
-            walk.arguments(before.as_ref(), call);
+            if call.same_as(outer) {
+                walk.arguments(before.as_ref(), call);
+            } else {
+                let around = cbm_kotlin_swap_in_callee(ctx, true);
+                walk.arguments(before.as_ref(), call);
+                cbm_kotlin_swap_in_callee(ctx, around);
+            }
             before = Some(TypedCall { call, ty });
         }
     }

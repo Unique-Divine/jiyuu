@@ -1005,6 +1005,14 @@ const void *cbm_kotlin_swap_typed_call(KotlinLSPContext *ctx, const void *call) 
     return previous;
 }
 
+bool cbm_kotlin_swap_in_callee(KotlinLSPContext *ctx, bool in_callee);
+
+bool cbm_kotlin_swap_in_callee(KotlinLSPContext *ctx, bool in_callee) {
+    bool previous = ctx->in_callee;
+    ctx->in_callee = in_callee;
+    return previous;
+}
+
 typedef struct {
     const CBMType *returns;
     bool callable;
@@ -1092,6 +1100,7 @@ typedef struct {
     const char *super_qn;
     const CBMType *const *it_type;
     const CBMScope *scope;
+    bool in_callee;
 } KotlinNavigationView;
 
 extern const CBMType *cbm_kotlin_evaluate_navigation(KotlinLSPContext *ctx,
@@ -1138,6 +1147,7 @@ static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ct
         ctx->enclosing_super_qn,
         &ctx->it_type,
         ctx->current_scope,
+        ctx->in_callee,
     };
     return cbm_kotlin_evaluate_navigation(ctx, &view, &node, &site);
 }

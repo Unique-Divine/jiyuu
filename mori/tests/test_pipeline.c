@@ -38301,8 +38301,8 @@ TEST(pipeline_kotlin_same_class_in_packages) {
 
 /* A call is read in more places when another call follows. There it keeps the target that the
  * lookup by name has right. A class of the file comes before a private function of another
- * package. `request` without a type is a guess: the class of this name is better than `Any`.
- * With a type, `Any` stays. Only the parallel run knows the guess by the receiver's name. */
+ * package. `request` without a type is left to the lookup by name, which takes the class of this
+ * name in a parallel run. With a type, and where no call follows, the target stays `Any`. */
 TEST(pipeline_kotlin_chain_keeps_right_targets) {
     enum { FILES = 4, PADDING = 60 };
     const char *files[FILES + PADDING] = {"screen/Screen.kt", "track/Track.kt", "net/Request.kt",
@@ -38318,6 +38318,8 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
         "class Reply { override fun toString(): String = \"o\" }\nclass Plain\n",
         "package net\nfun untyped() {\n    val request = lib.make()\n"
         "    assertThat(request.toString()).isEqualTo(\"a\")\n}\n"
+        "fun untypedLambda(l: List<String>) {\n    val request = lib.make()\n"
+        "    l.map { request.toString() }.size.hashCode()\n}\n"
         "fun untypedAlone() {\n    val request = lib.make()\n"
         "    val text = request.toString()\n}\n"
         "fun typed(request: String) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
@@ -38349,7 +38351,11 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
         int hinted = counts[c] > FILES ? 1 : 0;
         const char *hint = "\"strategy\":\"field_type_hint\"";
         ASSERT_EQ(hinted, count_calls_with(s, project, ".untyped", "Request.toString", hint));
-        ASSERT_EQ(hinted, count_calls_with(s, project, ".untypedAlone", "Request.toString", hint));
+        ASSERT_EQ(hinted, count_calls_with(s, project, ".untypedLambda", "Request.toString", hint));
+        ASSERT_EQ(0, count_calls_with(s, project, ".untyped", "kotlin.Any.toString", ""));
+        const char *any = "\"strategy\":\"lsp_kt_any\"";
+        ASSERT_EQ(1, count_calls_with(s, project, ".untypedAlone", "Any.toString", any));
+        ASSERT_EQ(1, count_calls_with(s, project, ".plain", "Any.toString", any));
         ASSERT_EQ(0, count_calls_with(s, project, ".typed", "Request.toString", ""));
         ASSERT_EQ(0, count_calls_with(s, project, ".plain", "Request.toString", ""));
         ASSERT_EQ(1, count_lsp_calls(s, project, ".own", "Reply.toString"));
