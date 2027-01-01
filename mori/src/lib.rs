@@ -54,6 +54,9 @@ mod artifact_reuse;
 #[path = "pipeline/artifact_snapshot.rs"]
 mod artifact_snapshot;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/closed_files.rs"]
+mod closed_files;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/closure_kotlin_types.rs"]
 mod closure_kotlin_types;
 #[cfg(any(feature = "native-engine-abi", test))]

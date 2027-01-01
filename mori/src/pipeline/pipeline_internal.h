@@ -2025,6 +2025,9 @@ int cbm_rust_stage_write_fts(cbm_stage_write_t *run, const cbm_stage_fts_ops_t *
 
 typedef bool (*cbm_stage_doc_links_replace_fn)(cbm_stage_write_t *, const cbm_doc_link_row_t *,
                                                int count);
+/* The rows of files that may not be read, from the index that a build replaces. */
+int cbm_rust_keep_closed_files(cbm_store_t *old, cbm_store_t *stage, const char *project,
+                               const char *const *paths, size_t count, int version);
 bool cbm_rust_stage_write_doc_links(cbm_stage_write_t *run, const cbm_doc_link_row_t *rows,
                                     int count, bool layer_failed,
                                     cbm_stage_doc_links_replace_fn replace);
@@ -2363,6 +2366,8 @@ typedef struct {
      * candidates: a repair that touched no definition keeps the rows of
      * every unchanged section (cbm_delta_merge_doc_candidates). */
     bool doc_candidates_in_place;
+    /* The full build that made the generation, else NULL. */
+    cbm_pipeline_t *built_by;
 } cbm_pipeline_generation_t;
 
 typedef struct {

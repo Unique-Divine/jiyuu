@@ -4016,14 +4016,50 @@ static bool stage_replace_doc_links(cbm_stage_write_t *run, const cbm_doc_link_r
            CBM_STORE_OK;
 }
 
+/* A full build has nothing of a file that Mori may not read. What the index had
+ * of it stays. Without that index, the reply still names the file. */
+static void stage_keep_closed_files(cbm_stage_write_t *run) {
+    cbm_pipeline_t *p = run->generation->built_by;
+    if (!p || !p->live_db_path || p->ignored_count == 0) {
+        return;
+    }
+    const char **paths = malloc((size_t)p->ignored_count * sizeof(*paths));
+    size_t count = 0;
+    for (int i = 0; paths && i < p->ignored_count; i++) {
+        if (strcmp(p->ignored_files[i].reason, "no-permission") == 0) {
+            paths[count++] = p->ignored_files[i].rel_path;
+        }
+    }
+    cbm_store_t *old = count > 0 ? cbm_store_open_path_query(p->live_db_path) : NULL;
+    int format = 0;
+    if (old && cbm_store_get_format_version(old, &format) == CBM_STORE_OK &&
+        format == CBM_INDEX_FORMAT_VERSION) {
+        int kept = cbm_rust_keep_closed_files(old, run->store, p->project_name, paths, count,
+                                              CBM_SEMANTIC_INDEX_VERSION);
+        if (kept < 0) {
+            cbm_log_warn("pipeline.closed_files", "kept", "none", "reason", "read_or_write_failed");
+        } else if (kept > 0) {
+            cbm_log_info("pipeline.closed_files", "kept", itoa_buf(kept));
+            cbm_pipeline_set_committed_counts(p, cbm_store_count_nodes(run->store, p->project_name),
+                                              cbm_store_count_edges(run->store, p->project_name));
+        }
+    }
+    cbm_store_close(old);
+    free(paths);
+}
+
 static bool stage_write_doc_links(cbm_stage_write_t *run) {
     const cbm_pipeline_generation_t *g = run->generation;
     if (g->doc_links_failed) {
         cbm_log_error("doc_links.error", "phase", "publish", "reason", "layer_failed", "project",
                       g->project);
     }
-    return cbm_rust_stage_write_doc_links(run, g->doc_link_rows, g->doc_link_row_count,
-                                          g->doc_links_failed, stage_replace_doc_links);
+    bool ok = cbm_rust_stage_write_doc_links(run, g->doc_link_rows, g->doc_link_row_count,
+                                             g->doc_links_failed, stage_replace_doc_links);
+    if (ok) {
+        stage_keep_closed_files(run);
+    }
+    return ok;
 }
 
 static bool staged_generation_cancelled(void *opaque) {
@@ -4513,6 +4549,7 @@ static void generation_dump_coverage(cbm_generation_dump_t *dump) {
         .doc_links_failed = p->doc_links_failed || !p->doc_links_ran,
         .doc_candidates = p->doc_candidates,
         .doc_candidate_count = p->doc_candidate_count,
+        .built_by = p,
     };
 }
 
