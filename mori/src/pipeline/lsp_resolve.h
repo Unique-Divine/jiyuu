@@ -435,6 +435,33 @@ static inline bool cbm_pipeline_invocation_leaf_matches(const CBMResolvedCall *r
            call_leaf && strcmp(cbm_lsp_bare_segment(resolved->reason), call_leaf) == 0;
 }
 
+/* Whether the Go resolver saw `x` in the call `x.M()` as a local variable. Such an `x` is
+ * never the package that the file imports under the same name. Only for a callee with one
+ * dot, where the receiver is a plain name. */
+static inline bool cbm_pipeline_go_receiver_is_local(const CBMResolvedCallArray *arr,
+                                                     const CBMCall *call) {
+    const char *dot = call->callee_name ? strchr(call->callee_name, '.') : NULL;
+    if (!arr || !dot || strchr(dot + 1, '.') || call->site_end_byte <= call->site_start_byte) {
+        return false;
+    }
+    for (int i = 0; i < arr->count; i++) {
+        const CBMResolvedCall *rc = &arr->items[i];
+        if (rc->site_start_byte != call->site_start_byte ||
+            rc->site_end_byte != call->site_end_byte || rc->kind != CBM_RESOLVED_INVOCATION ||
+            !rc->strategy) {
+            continue;
+        }
+        if (strcmp(rc->strategy, "lsp_type_dispatch") == 0 ||
+            strcmp(rc->strategy, "lsp_embed_dispatch") == 0 ||
+            strcmp(rc->strategy, "lsp_interface_dispatch") == 0 ||
+            (rc->reason && (strcmp(rc->reason, "unknown_local_type") == 0 ||
+                            strcmp(rc->reason, "method_not_found") == 0))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* #606: a sub-floor `php_method_typed_unindexed` row still proves the receiver
  * is not a project class, so a weak short-name fallback must not bind it. A
  * project class with the same simple name keeps the fallback, since the PHP
