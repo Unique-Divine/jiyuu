@@ -471,6 +471,7 @@ def test_peer_fields_normalized_before_legacy_renames():
                 for raw, expected in [
                     ("123", 123),
                     ("+123", 123),
+                    ("  -123\n", -123),
                     ("-1000000000042", -1000000000042),
                     ("example", "example"),
                     ("@example", "@example"),
@@ -489,3 +490,17 @@ async def test_out_of_range_peer_refused_before_lookup():
     for value in (str(2**63), "-" + "9" * 5000):
         result = await dispatch("member_add", dict(action="add", chat_id=7, user_ids=[1, value]))
         assert "64-bit" in result
+
+
+@pytest.mark.asyncio
+async def test_phone_punctuation_is_only_valid_in_phone_fields():
+    phone = "(123) 456-7890"
+    for tool, action in (("account_edit", "add_contact"), ("message_send", "contact")):
+        group = TOOLS[tool]
+        route = group.routes[action]
+        assert (
+            arguments(group, route, {"phone": phone}, None)[route.rename.get("phone", "phone")]
+            == phone
+        )
+    result = await dispatch("member_add", dict(action="add", chat_id=7, user_ids=[1, phone]))
+    assert "ID or a username" in result

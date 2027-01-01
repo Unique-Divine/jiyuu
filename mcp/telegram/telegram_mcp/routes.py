@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable
 from jsonschema import Draft202012Validator
 from mcp.server.fastmcp import Context
 from mcp.types import Tool, ToolAnnotations
+from telethon import utils
 
 from telegram_mcp import call_history, tools
 
@@ -1096,11 +1097,15 @@ class InvalidPeerId(ValueError):
 
 
 def _peer_id(value: int | str) -> int | str:
-    if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value):
-        try:
-            value = int(value)
-        except ValueError:
-            raise InvalidPeerId from None
+    if isinstance(value, str):
+        value = value.strip()
+        if re.fullmatch(r"[+-]?\d+", value):
+            try:
+                value = int(value)
+            except ValueError:
+                raise InvalidPeerId from None
+        elif utils.parse_phone(value) is not None:
+            raise InvalidPeerId
     if isinstance(value, int) and not -(2**63) <= value < 2**63:
         raise InvalidPeerId
     return value
@@ -1167,7 +1172,7 @@ async def dispatch(
         return await route.handler(**arguments(group, route, parsed, ctx))
     except InvalidPeerId:
         return call_history.failed(
-            "Chat and user IDs must fit a signed 64-bit integer. Nothing was changed.",
+            "Use a chat or user ID or a username. IDs must fit a signed 64-bit integer. Nothing was changed.",
             "validation_error",
         )
     except Exception as error:

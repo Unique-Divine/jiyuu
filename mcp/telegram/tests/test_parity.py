@@ -729,7 +729,14 @@ async def test_parity(tmp_path, monkeypatch):
                     compare_answers(old, left, right, server, full)
             # A signed string and its integer must target the same peer, even
             # when another contact has the digits of that ID as a phone number.
-            for destination in (server.other.id, str(server.other.id)):
+            digits = str(server.other.id)
+            for destination in (
+                server.other.id,
+                digits,
+                f"+{digits}",
+                f" {digits} ",
+                f"{digits}\n",
+            ):
                 poll = dict(chat_id=destination, options=["One", "Two"])
                 left, x = await call("create_poll", dict(poll, question="Example?"))
                 right, y = await call("message_send", dict(poll, action="poll", text="Example?"))
@@ -741,6 +748,18 @@ async def test_parity(tmp_path, monkeypatch):
                 assert y[-1]["peer"] == dict(
                     _="InputPeerUser", user_id=server.other.id, access_hash=2
                 )
+            for destination in ("123-456-7890", "(123) 456 7890", "+123 456 7890"):
+                for endpoint in servers.values():
+                    endpoint.requests.clear()
+                refused = await session.call_tool(
+                    "message_send",
+                    dict(
+                        action="poll", chat_id=destination, text="Example?", options=["One", "Two"]
+                    ),
+                )
+                assert not any(endpoint.requests for endpoint in servers.values())
+                assert isinstance(refused.content[0], TextContent)
+                assert "ID or a username" in refused.content[0].text
             for view in ("topics", "full"):
                 first, x = await call("chat_read", dict(view=view, chat_id=CHANNEL))
                 second, y = await call("chat_read", dict(view=view, chat_id=str(CHANNEL)))
