@@ -244,12 +244,13 @@ impl<'a> ModuleContext<'a> {
         })
     }
 
-    /// The `baseUrl` of the TS or JS configuration for the source file.
+    /// The `baseUrl` of the TS or JS configuration for the source file. Empty
+    /// if it is the project folder.
     pub fn base_url(&self) -> Option<&[u8]> {
         let source = self.source.filter(|_| !self.aliases.is_null())?;
         // SAFETY: The collection and its strings outlive the index run.
         unsafe {
-            c_bytes(cbm_path_alias_base_url(cbm_path_alias_find_for_file(
+            c_bytes(cbm_path_alias_base_folder(cbm_path_alias_find_for_file(
                 self.aliases,
                 source.as_ptr(),
             )))
@@ -364,6 +365,11 @@ unsafe extern "C" {
     pub(super) fn cbm_pkgmap_namespace(
         result: *const FileResult,
     ) -> *const c_char;
+    pub(super) fn cbm_pipeline_fqn_module_dir(
+        project: *const c_char,
+        rel_path: *const c_char,
+        module_is_dir: bool,
+    ) -> *mut c_char;
     pub(super) fn cbm_pipeline_fqn_compute(
         project: *const c_char,
         path: *const c_char,
@@ -380,7 +386,7 @@ unsafe extern "C" {
         aliases: *const c_void,
         source: *const c_char,
     ) -> *const c_void;
-    fn cbm_path_alias_base_url(aliases: *const c_void) -> *const c_char;
+    fn cbm_path_alias_base_folder(aliases: *const c_void) -> *const c_char;
     pub(super) fn cbm_path_alias_resolve(
         aliases: *const c_void,
         path: *const c_char,

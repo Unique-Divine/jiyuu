@@ -107,6 +107,7 @@ unsafe fn add_hashed(
                 ptr::null::<c_char>(),
             );
         }
+        rows.stopped_by = Some(file.path.to_owned());
         return ERROR;
     };
     if rows.seen.contains(file.path) {

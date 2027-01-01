@@ -313,7 +313,7 @@ impl ModuleTree {
     }
 
     /// Find the mounts once every file is added.
-    fn link(&mut self) {
+    pub(crate) fn link(&mut self) {
         for (file, scope) in &self.scopes {
             for path in &scope.types {
                 let name = path.rsplit("::").next().unwrap_or(path);
@@ -521,7 +521,7 @@ impl ModuleTree {
     }
 
     /// Whether a file of both trees has other modules around it than `before`.
-    fn moved(&self, before: &Self) -> bool {
+    pub(crate) fn moved(&self, before: &Self) -> bool {
         self.files.intersection(&before.files).any(|file| {
             let around = |tree: &Self| {
                 let mut parents = tree.parents(&Module {

@@ -48,7 +48,7 @@ fn typed_names(surface: &str) -> Option<BTreeSet<(String, String)>> {
 }
 
 /// The names whose types differ between two surfaces of one file.
-fn changed(stored: &str, fresh: &str) -> Option<BTreeSet<String>> {
+pub(crate) fn changed(stored: &str, fresh: &str) -> Option<BTreeSet<String>> {
     let (stored, fresh) = (typed_names(stored)?, typed_names(fresh)?);
     Some(
         stored
@@ -89,7 +89,7 @@ fn type_scope_changed(stored: &str, fresh: &str) -> Option<bool> {
 /// # Safety
 /// The caller lends two C strings.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_closure_kotlin_type_scope_changed(
+pub(crate) unsafe extern "C" fn mori_closure_kotlin_type_scope_changed(
     stored: *const c_char,
     fresh: *const c_char,
 ) -> bool {

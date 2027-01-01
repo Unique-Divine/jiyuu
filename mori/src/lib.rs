@@ -571,6 +571,10 @@ mod type_compare;
 #[path = "../internal/cbm/lsp/go_identity.rs"]
 mod go_identity;
 
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "../internal/cbm/go_build_constraint.rs"]
+mod go_build_constraint;
+
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/go_imports.rs"]
 mod go_imports;
@@ -1745,6 +1749,9 @@ mod store_vector;
 mod store_vector_ffi;
 
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/changed_definitions.rs"]
+mod changed_definitions;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/changed_names.rs"]
 mod changed_names;
 #[cfg(feature = "native-engine-abi")]
@@ -1844,6 +1851,9 @@ mod infra_routes;
 #[path = "pipeline/input_digest.rs"]
 mod input_digest;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/name_users.rs"]
+mod name_users;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -1885,6 +1895,9 @@ mod stage_files;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/surface_partition.rs"]
+mod surface_partition;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/unresolved_calls.rs"]
 mod unresolved_calls;

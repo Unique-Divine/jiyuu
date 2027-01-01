@@ -106,6 +106,11 @@ int cbm_pipeline_background_worker_width(int foreground, int headroom);
  * cbm_pipeline_free(). Returns "" for NULL p. */
 const char *cbm_pipeline_export_error(const cbm_pipeline_t *p);
 
+/* The path in the project of the file that stopped the last run, because Mori
+ * could not read or parse it, or "". Steps of the run write it. */
+enum { CBM_PIPELINE_STOPPED_BY_SIZE = 4096 };
+char *cbm_pipeline_stopped_by(cbm_pipeline_t *p);
+
 /* Free a pipeline and all its internal state. NULL-safe. */
 void cbm_pipeline_free(cbm_pipeline_t *p);
 

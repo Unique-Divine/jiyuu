@@ -7,8 +7,8 @@ use super::{
 };
 use crate::delta_rows_ffi::{bytes, list};
 use crate::path_alias::ffi::{
-    cbm_load_path_aliases_excluded, cbm_path_alias_collection_free,
-    rows as scopes,
+    Aliases, cbm_load_path_aliases_excluded, cbm_path_alias_collection_free,
+    rows as scopes, text_file,
 };
 use crate::settings_walk::{ffi::walk_settings, join};
 use crate::sha256::Sha256;
@@ -33,7 +33,12 @@ struct Inputs {
     project_config: *const c_char,
     /// Null in an ordinary run.
     frozen: *mut c_void,
+    /// Null, or room for `STOPPED_BY_SIZE` bytes.
+    stopped_by: *mut c_char,
 }
+
+/// `CBM_PIPELINE_STOPPED_BY_SIZE`.
+const STOPPED_BY_SIZE: usize = 4096;
 
 unsafe extern "C" {
     fn cbm_pipeline_frozen_manifest_dispatch(pipeline: *mut c_void);
@@ -44,14 +49,31 @@ fn result(status: c_int) -> Result<(), c_int> {
     if status == 0 { Ok(()) } else { Err(status) }
 }
 
-/// The Git state and the two configurations, which are not files.
+/// The Git state and the two configurations, which are not files. `extended` is
+/// the digest of the files that a `tsconfig.json` extends. It is a part of the
+/// second configuration, so that the others keep their digest without it.
 unsafe fn add_settings(
     rows: &mut Manifest,
     inputs: &Inputs,
+    extended: Option<&[u8]>,
 ) -> Result<(), c_int> {
     let mut absent = Sha256::new();
     absent.update(b"cbm-userconfig-unavailable-v1");
     let absent = CString::new(absent.hex()).map_err(|_| ERROR)?;
+    let with_extended;
+    let project_config = match extended {
+        None => inputs.project_config,
+        Some(extended) => {
+            let mut digest = Sha256::new();
+            if !inputs.project_config.is_null() {
+                // SAFETY: the text is terminated.
+                digest.update(unsafe { bytes(inputs.project_config) });
+            }
+            digest.update(extended);
+            with_extended = CString::new(digest.hex()).map_err(|_| ERROR)?;
+            with_extended.as_ptr()
+        }
+    };
     let settings = [
         (
             c".codebase-memory/.semantic-input/git-context-v1",
@@ -63,7 +85,7 @@ unsafe fn add_settings(
         ),
         (
             c".codebase-memory/.semantic-input/project-extension-config-v1",
-            inputs.project_config,
+            project_config,
         ),
     ];
     for (path, digest) in settings {
@@ -116,44 +138,46 @@ fn log_time(started: Instant, files: c_int, workers: c_int) {
 unsafe fn add_alias_files(
     rows: &mut Manifest,
     inputs: &Inputs,
+    aliases: Option<&Aliases>,
 ) -> Result<(), c_int> {
-    // SAFETY: C lends the inputs. We free the list after use.
+    // SAFETY: C lends the inputs, and the caller keeps the list.
     unsafe {
-        let aliases = cbm_load_path_aliases_excluded(
-            inputs.root,
-            inputs.excluded,
-            inputs.excluded_count,
-        );
-        let files = aliases
-            .as_ref()
-            .map_or(&[][..], |all| scopes(all.scopes, all.count));
-        let added = result(cbm_pipeline_frozen_checkpoint(inputs.frozen))
-            .and_then(|()| {
-                files
-                    .iter()
-                    .filter(|file| !file.source_rel_path.is_null())
-                    .try_for_each(|file| {
-                        let path = file.source_rel_path;
-                        let full = join(bytes(inputs.root), bytes(path))?;
-                        let full = CString::new(full).map_err(|_| ERROR)?;
-                        result(add_file(
-                            rows,
-                            inputs.project,
-                            &Input::new(path, full.as_ptr()),
-                            inputs.frozen,
-                        ))
-                    })
-            });
-        cbm_path_alias_collection_free(aliases);
-        added
+        result(cbm_pipeline_frozen_checkpoint(inputs.frozen))?;
+        aliases
+            .map_or(&[][..], |all| scopes(all.scopes, all.count))
+            .iter()
+            .filter(|file| !file.source_rel_path.is_null())
+            .try_for_each(|file| {
+                let path = file.source_rel_path;
+                // The row has the path of a link and the digest of the text
+                // behind it.
+                let root = bytes(inputs.root);
+                let full =
+                    text_file(root, join(root, bytes(path))?).ok_or(ERROR)?;
+                let full = CString::new(full).map_err(|_| ERROR)?;
+                result(add_file(
+                    rows,
+                    inputs.project,
+                    &Input::new(path, full.as_ptr()),
+                    inputs.frozen,
+                ))
+            })
     }
 }
 
-unsafe fn collect(rows: &mut Manifest, inputs: &Inputs) -> Result<(), c_int> {
+unsafe fn collect(
+    rows: &mut Manifest,
+    inputs: &Inputs,
+    aliases: Option<&Aliases>,
+) -> Result<(), c_int> {
     // SAFETY: C lends the inputs for the build.
     unsafe {
         result(cbm_pipeline_frozen_checkpoint(inputs.frozen))?;
-        add_settings(rows, inputs)?;
+        let extended = aliases
+            .map(|all| all.extended)
+            .filter(|digest| !digest.is_null())
+            .map(|digest| bytes(digest));
+        add_settings(rows, inputs, extended)?;
         let is_ordinary = inputs.frozen.is_null();
         if !is_ordinary && inputs.file_count > 0 {
             cbm_pipeline_frozen_manifest_dispatch(inputs.frozen);
@@ -184,7 +208,7 @@ unsafe fn collect(rows: &mut Manifest, inputs: &Inputs) -> Result<(), c_int> {
                 add_file(rows, inputs.project, &file, inputs.frozen)
             },
         )?;
-        add_alias_files(rows, inputs)
+        add_alias_files(rows, inputs, aliases)
     }
 }
 
@@ -198,7 +222,29 @@ unsafe extern "C" fn cbm_rust_build_manifest(
     // SAFETY: C lends the inputs and the outputs for the build.
     unsafe {
         build(
-            |rows| collect(rows, inputs).err().unwrap_or(0),
+            |rows| {
+                let aliases = cbm_load_path_aliases_excluded(
+                    inputs.root,
+                    inputs.excluded,
+                    inputs.excluded_count,
+                );
+                let status =
+                    collect(rows, inputs, aliases.as_ref()).err().unwrap_or(0);
+                cbm_path_alias_collection_free(aliases);
+                // An earlier build of this run may have left a name.
+                let path = rows
+                    .stopped_by
+                    .as_deref()
+                    .filter(|path| path.count_bytes() < STOPPED_BY_SIZE)
+                    .unwrap_or_default();
+                if !inputs.stopped_by.is_null() {
+                    inputs.stopped_by.copy_from_nonoverlapping(
+                        path.as_ptr(),
+                        path.count_bytes() + 1,
+                    );
+                }
+                status
+            },
             inputs.frozen,
             out,
             count,

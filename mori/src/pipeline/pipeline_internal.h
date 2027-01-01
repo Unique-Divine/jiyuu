@@ -322,6 +322,15 @@ cbm_resolution_t cbm_registry_resolve_call_lang(const cbm_registry_t *r, const c
  * when there is no such local, cbm_registry_resolve_call_lang. `caller_test`:
  * the calling definition's test verdict, as for cbm_registry_resolve_ref.
  * `imports`: of the calling file, or NULL. */
+/* cbm_registry_resolve_call_scoped for one call of a file. In Go, a local variable hides an
+ * import of its name. */
+cbm_resolution_t cbm_pipeline_resolve_call_by_name(const cbm_registry_t *registry,
+                                                   const CBMResolvedCallArray *lsp_calls,
+                                                   const CBMCall *call, const char *module_qn,
+                                                   const char **imp_keys, const char **imp_vals,
+                                                   int imp_count, CBMLanguage lang,
+                                                   bool caller_test, const CBMImportArray *imports);
+
 cbm_resolution_t cbm_registry_resolve_call_scoped(
     const cbm_registry_t *r, const char *callee_name, const char *module_qn,
     const char **import_map_keys, const char **import_map_vals, int import_map_count,
@@ -1112,11 +1121,27 @@ CBMHashTable *cbm_pipeline_namespace_map_build(const char *project_name,
 CBMHashTable *cbm_pipeline_namespace_map_build_names(const char *project_name,
                                                      const char *const *namespaces,
                                                      const char *const *rels, int count);
+/* The `package` name of each folder with Go files (pkgmap/go_names.rs). */
+typedef struct mori_go_packages mori_go_packages_t;
+mori_go_packages_t *mori_go_packages_build(const char *project, const char *const *names,
+                                           const char *const *rels, int count);
+void mori_go_packages_free(mori_go_packages_t *packages);
+char *mori_go_import_name(const mori_go_packages_t *packages, const cbm_pipeline_ctx_t *ctx,
+                          const char *source, const CBMImport *import);
+void mori_go_import_name_free(char *name);
+
+/* Give each Go import without a name of its own the name of the imported
+ * package. Runs before the IMPORTS edges, which carry the name on. */
+void cbm_pipeline_name_go_imports(const cbm_pipeline_ctx_t *ctx,
+                                  const mori_go_packages_t *go_packages, const char *rel,
+                                  CBMFileResult *result, int slot);
+
 /* The map of the whole repository: `namespaces` are those of `files`, the files
  * this run extracted. A repair takes the other files' from ctx->package_names. */
 CBMHashTable *cbm_pipeline_namespace_map_for_run(const cbm_pipeline_ctx_t *ctx,
                                                  const char *const *namespaces,
-                                                 const cbm_file_info_t *files, int count);
+                                                 const cbm_file_info_t *files, int count,
+                                                 mori_go_packages_t **go_packages);
 void cbm_pipeline_namespace_map_free(CBMHashTable *map);
 
 /* Parse a manifest file and collect pkg entries. Returns true if basename matched. */
@@ -2178,6 +2203,7 @@ typedef struct {
     const char *global_config; /* digests, NULL if not available */
     const char *project_config;
     cbm_pipeline_t *frozen; /* NULL in an ordinary run */
+    char *stopped_by;       /* gets the path of a file without a digest, or NULL */
 } cbm_manifest_inputs_t;
 /* index_manifest_collect.rs: 0, or an error that leaves the outputs. */
 int cbm_rust_build_manifest(const cbm_manifest_inputs_t *inputs, cbm_file_hash_t **out,
@@ -2209,6 +2235,9 @@ void cbm_rust_git_digest(const bool *flags, const char *const *texts, char *out)
 /* input_digest.rs: 0, or -1 without a digest. `out` has room for 64 characters
  * and the end of the text. */
 int cbm_rust_hash_input(const char *path, char *out, int64_t *mtime_ns, int64_t *size);
+/* Cancel a frozen run at its nth look for a cancel, 0 for never. Counts from here. */
+void cbm_pipeline_test_frozen_cancel_at(int check);
+int cbm_pipeline_test_frozen_checks(void);
 int cbm_pipeline_test_manifest(bool rust, const cbm_manifest_inputs_t *inputs,
                                cbm_file_hash_t **out, int *out_count);
 int cbm_pipeline_test_hash_input(bool rust, const char *path, char *out, int64_t *mtime_ns,
@@ -2680,6 +2709,11 @@ void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
                                   const char *const *paths, int path_count,
                                   void (*put)(void *data, const char *rel), void *data);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* Whether later runs find changed definitions with the C code. */
+void cbm_pipeline_test_definitions_in_c(bool in_c);
+/* Why the last plan declined, or the files that it reads again, one per line. Lines with
+ * `=` follow: the names that it looked for and the files with a stored link. */
+const char *cbm_pipeline_test_last_plan(void);
 /* The names that path_names.rs or the C code finds, one per line. */
 const char *cbm_pipeline_test_path_names(bool rust, cbm_pipeline_t *pipeline, const char *path,
                                          bool deleted, cbm_file_info_t *files, int file_count,
