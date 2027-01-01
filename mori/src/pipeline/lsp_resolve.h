@@ -1306,6 +1306,28 @@ extern _Atomic uint64_t g_lsp_tail_candidates;
 
 CBMHashTable *cbm_pipeline_get_nsmap(void); /* pipeline_internal.h */
 
+/* The files of the package that starts a Kotlin name, one in each line, or NULL. The longest
+ * declared package counts: the rest is the class path. */
+static inline const char *cbm_pipeline_package_files(const char *qualified,
+                                                     const CBMHashTable *declared_packages,
+                                                     size_t *package_len) {
+    char package[CBM_SZ_512];
+    size_t len = strlen(qualified);
+    if (!declared_packages || len >= sizeof(package)) {
+        return NULL;
+    }
+    memcpy(package, qualified, len + 1U);
+    for (char *dot = strrchr(package, '.'); dot; dot = strrchr(package, '.')) {
+        *dot = '\0';
+        const char *files = (const char *)cbm_ht_get(declared_packages, package);
+        if (files) {
+            *package_len = (size_t)(dot - package);
+            return files;
+        }
+    }
+    return NULL;
+}
+
 /* True when a node is what a package-qualified callee names. The callee
  * `f1.Dog.speak` is the node `f1.A.Dog.speak` if the file f1/A.kt declares the
  * package `f1`: the node has the file in front of what follows the package. */
@@ -1313,44 +1335,46 @@ static inline bool cbm_pipeline_node_in_callee_package(const cbm_gbuf_node_t *no
                                                        const char *callee_qn,
                                                        const CBMHashTable *declared_packages) {
     static const char file_leaf[] = ".__file__";
-    char package[CBM_SZ_512];
-    size_t callee_len = strlen(callee_qn);
-    size_t node_len = strlen(node->qualified_name);
-    if (!declared_packages || callee_len >= sizeof(package)) {
+    size_t package_len = 0;
+    const char *files = cbm_pipeline_package_files(callee_qn, declared_packages, &package_len);
+    if (!files) {
         return false;
     }
-    memcpy(package, callee_qn, callee_len + 1U);
-    /* The longest declared package comes first: the rest is the class path. */
-    for (char *dot = strrchr(package, '.'); dot; dot = strrchr(package, '.')) {
-        *dot = '\0';
-        const char *files = (const char *)cbm_ht_get(declared_packages, package);
-        if (!files) {
-            continue;
-        }
-        const char *rest = callee_qn + (dot - package); /* `.Dog.speak` */
-        size_t rest_len = strlen(rest);
-        if (node_len <= rest_len || strcmp(node->qualified_name + node_len - rest_len, rest) != 0) {
-            return false;
-        }
-        /* A file is `<module>.<extension>.__file__`. */
-        size_t module_len = node_len - rest_len;
-        while (files) {
-            const char *end = strchr(files, '\n');
-            size_t len = end ? (size_t)(end - files) : strlen(files);
-            if (len > module_len + sizeof(file_leaf) && files[module_len] == '.' &&
-                strncmp(files, node->qualified_name, module_len) == 0) {
-                const char *extension = files + module_len + 1U;
-                size_t extension_len = len - module_len - sizeof(file_leaf);
-                if (!memchr(extension, '.', extension_len) &&
-                    strncmp(extension + extension_len, file_leaf, sizeof(file_leaf) - 1U) == 0) {
-                    return true;
-                }
-            }
-            files = end ? end + SKIP_ONE : NULL;
-        }
+    const char *rest = callee_qn + package_len; /* `.Dog.speak` */
+    size_t rest_len = strlen(rest);
+    size_t node_len = strlen(node->qualified_name);
+    if (node_len <= rest_len || strcmp(node->qualified_name + node_len - rest_len, rest) != 0) {
         return false;
+    }
+    /* A file is `<module>.<extension>.__file__`. */
+    size_t module_len = node_len - rest_len;
+    while (files) {
+        const char *end = strchr(files, '\n');
+        size_t len = end ? (size_t)(end - files) : strlen(files);
+        if (len > module_len + sizeof(file_leaf) && files[module_len] == '.' &&
+            strncmp(files, node->qualified_name, module_len) == 0) {
+            const char *extension = files + module_len + 1U;
+            size_t extension_len = len - module_len - sizeof(file_leaf);
+            if (!memchr(extension, '.', extension_len) &&
+                strncmp(extension + extension_len, file_leaf, sizeof(file_leaf) - 1U) == 0) {
+                return true;
+            }
+        }
+        files = end ? end + SKIP_ONE : NULL;
     }
     return false;
+}
+
+/* True when the Kotlin resolver names the caller and the callee in one package. It names both
+ * by package, as in `app.show`, and not by file. */
+static inline bool cbm_pipeline_caller_in_callee_package(const char *caller_qn,
+                                                         const char *callee_qn,
+                                                         const CBMHashTable *declared_packages) {
+    size_t caller_len = 0;
+    size_t callee_len = 0;
+    return caller_qn && cbm_pipeline_package_files(caller_qn, declared_packages, &caller_len) &&
+           cbm_pipeline_package_files(callee_qn, declared_packages, &callee_len) &&
+           caller_len == callee_len && strncmp(caller_qn, callee_qn, callee_len) == 0;
 }
 
 static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_target_node_policy(
@@ -1556,7 +1580,8 @@ static inline bool cbm_pipeline_kotlin_guess_rejected(CBMLanguage lang,
  * primary constructor names the class. The search by name knows only callables, so it would
  * take the secondary constructor `Box.Box` for `Box`, which the resolver has ruled out. It
  * would also take a function `Box` of another file of the package, but the resolver reports
- * that one as a function. */
+ * that one as a function. In its own package, a class also comes before a function `Box` of
+ * another package. Elsewhere, an import can mean that function. */
 static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_call_target_node(const cbm_gbuf_t *gbuf,
                                                                        const char *project_name,
                                                                        const CBMResolvedCall *lsp,
@@ -1566,7 +1591,8 @@ static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_call_target_node(const cbm
     const CBMHashTable *packages = cbm_pipeline_get_nsmap();
     if (node && lsp->strategy && strcmp(lsp->strategy, "lsp_kt_constructor") == 0 &&
         ((strcmp(node->label, "Function") == 0 &&
-          cbm_pipeline_node_in_callee_package(node, lsp->callee_qn, packages) &&
+          (cbm_pipeline_node_in_callee_package(node, lsp->callee_qn, packages) ||
+           cbm_pipeline_caller_in_callee_package(lsp->caller_qn, lsp->callee_qn, packages)) &&
           cbm_pipeline_class_has_node(gbuf, lsp->callee_qn, packages)) ||
          (strcmp(node->label, "Method") == 0 &&
           cbm_pipeline_qn_is_constructor(node->qualified_name) &&

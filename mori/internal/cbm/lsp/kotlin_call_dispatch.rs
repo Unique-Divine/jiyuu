@@ -1,5 +1,8 @@
 //! Select Kotlin call and navigation nodes for resolution.
 
+use std::ffi::c_void;
+use std::ptr;
+
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_eval_expression_type};
@@ -16,6 +19,37 @@ unsafe extern "C" {
         call: &RawNode,
         callee: &RawNode,
     ) -> Type;
+    fn cbm_kotlin_typed_call(ctx: *const KotlinContext) -> *const c_void;
+    fn cbm_kotlin_swap_typed_call(
+        ctx: *mut KotlinContext,
+        call: *const c_void,
+    ) -> *const c_void;
+}
+
+/// A call with its type. In a chain such as `a.b { }.c { }`, each call is typed from the one
+/// before, and not from the start of the chain.
+pub(crate) struct TypedCall<'tree> {
+    pub(crate) call: BorrowedNode<'tree>,
+    pub(crate) ty: Type,
+}
+
+/// Runs `evaluate` while the type of this call is known.
+///
+/// # Safety
+/// The call belongs to the tree of the live context.
+pub(crate) unsafe fn with_typed_call<T>(
+    ctx: *mut KotlinContext,
+    call: Option<&TypedCall<'_>>,
+    evaluate: impl FnOnce() -> T,
+) -> T {
+    let call = call.map_or(ptr::null(), ptr::from_ref);
+    // SAFETY: The context holds the call only while `evaluate` runs.
+    unsafe {
+        let around = cbm_kotlin_swap_typed_call(ctx, call.cast());
+        let result = evaluate();
+        cbm_kotlin_swap_typed_call(ctx, around);
+        result
+    }
 }
 
 /// # Safety
@@ -27,9 +61,15 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_eval_call_expression(
 ) -> Type {
     // SAFETY: The tree and context remain live across the callbacks.
     unsafe {
-        let Some(callee) = BorrowedNode::from_root(call)
-            .indexed_children()
-            .find(|child| child.is_named())
+        let node = BorrowedNode::from_root(call);
+        if let Some(typed) =
+            cbm_kotlin_typed_call(ctx).cast::<TypedCall<'_>>().as_ref()
+            && typed.call.same_as(node)
+        {
+            return typed.ty;
+        }
+        let Some(callee) =
+            node.indexed_children().find(|child| child.is_named())
         else {
             return cbm_type_unknown();
         };

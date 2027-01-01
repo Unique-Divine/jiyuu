@@ -758,13 +758,23 @@ typedef struct {
     const CBMType *(*evaluate)(TSLSPContext *, TSNode);
     const CBMType *(*parse_type)(TSLSPContext *, TSNode);
     const CBMType *(*member)(TSLSPContext *, const CBMType *, const char *);
+    const char *(*exported)(TSLSPContext *, const char *);
 } TSBindingOps;
+
+static const char *ts_renamed_import(TSLSPContext *ctx, const char *local) {
+    for (int i = 0; i < ctx->import_alias_count; i++) {
+        if (strcmp(ctx->import_alias_locals[i], local) == 0)
+            return ctx->import_alias_exports[i];
+    }
+    return NULL;
+}
 
 static const TSBindingOps ts_binding_ops = {
     .view_type = ts_type_view,
     .evaluate = ts_eval_expr_type,
     .parse_type = ts_parse_type_node,
     .member = lookup_member_type,
+    .exported = ts_renamed_import,
 };
 
 extern void cbm_rust_ts_bind_node(const TSBindingInput *, const TSBindingOps *, TSNode, bool);
