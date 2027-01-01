@@ -7,7 +7,9 @@ use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::is_extension;
 use crate::kotlin_companion::visible_companions;
-use crate::kotlin_constructors::{KnownArguments, constructor_target};
+use crate::kotlin_constructors::{
+    KnownArguments, constructor_target, has_constructor,
+};
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
@@ -34,6 +36,10 @@ use crate::native_type_registry::{
 };
 
 type Name = *const c_char;
+
+/// The confidence in a function with the name of a class. It is above that of the pass over one
+/// file, which may see only the class.
+const FUNCTION_LIKE_CLASS: f32 = 0.96;
 
 #[repr(C)]
 struct CallView {
@@ -493,17 +499,40 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         }
 
         let class = kotlin_resolve_class_name(ctx, name);
-        if !class.is_null() && !view.registry.is_null() && is_class(ctx, class) {
+        let is_class =
+            !class.is_null() && !view.registry.is_null() && is_class(ctx, class);
+        // `IntCodec()` constructs no object `IntCodec`. It calls a function of this name.
+        let may_construct = is_class
+            && (has_constructor(ctx, class)
+                || !kotlin_lookup_method(
+                    ctx,
+                    class,
+                    ffi_output::c_str(c"invoke"),
+                )
+                .is_null());
+        let function = if may_construct {
+            ptr::null()
+        } else {
+            called_function(ctx, CStr::from_ptr(name), arguments, &around)
+        };
+        let takes_function = !function.is_null()
+            && !cannot_take(ctx, function, arguments)
+            && needs_no_other_receiver(
+                ctx,
+                CStr::from_ptr(name),
+                arguments,
+                function,
+                &around,
+            );
+        if is_class && !takes_function {
             let call = BorrowedNode::from_root(site);
             let target = constructor_target(ctx, class, call);
-            // A function can have the name of a class, and the arguments decide. Its
-            // confidence is above that of the pass over one file, which may see only the
-            // class.
+            // A function can have the name of a class, and the arguments decide.
             let (strategy, confidence) = if CStr::from_ptr(target.qualified)
                 == CStr::from_ptr(class)
                 && is_function_like_class(ctx, class, argument_count(call))
             {
-                (c"lsp_kt_top_level", 0.96)
+                (c"lsp_kt_top_level", FUNCTION_LIKE_CLASS)
             } else {
                 (c"lsp_kt_constructor", target.confidence)
             };
@@ -518,8 +547,6 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             return cbm_type_named(view.arena.cast(), class);
         }
 
-        let function =
-            called_function(ctx, CStr::from_ptr(name), arguments, &around);
         if !function.is_null() && cannot_take(ctx, function, arguments) {
             // The call means something that Mori does not know. The lookup by name
             // must not bring this function back.
@@ -533,15 +560,7 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             );
             return cbm_type_unknown();
         }
-        if !function.is_null()
-            && needs_no_other_receiver(
-                ctx,
-                CStr::from_ptr(name),
-                arguments,
-                function,
-                &around,
-            )
-        {
+        if takes_function {
             // After `import a.show as display`, the call has another name than its target.
             let renamed = !CStr::from_ptr(function)
                 .to_bytes()
@@ -559,12 +578,16 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
                 function,
                 ffi_output::c_str(strategy),
                 alias,
-                function_confidence(
-                    ctx,
-                    CStr::from_ptr(name),
-                    arguments,
-                    function,
-                ),
+                if is_class {
+                    FUNCTION_LIKE_CLASS
+                } else {
+                    function_confidence(
+                        ctx,
+                        CStr::from_ptr(name),
+                        arguments,
+                        function,
+                    )
+                },
             );
             if !view.registry.is_null() {
                 let result = cbm_kotlin_bare_signature_return(

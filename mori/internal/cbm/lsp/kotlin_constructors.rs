@@ -804,6 +804,27 @@ unsafe fn best(
     search.found.then_some(search.best)
 }
 
+/// Whether Mori knows a constructor of this class. An object or an interface has none.
+///
+/// # Safety
+///
+/// The context is live, and the class is a C string.
+pub(crate) unsafe fn has_constructor(
+    ctx: *mut KotlinContext,
+    class: Name,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let registry = cbm_kotlin_constructor_view(ctx).registry;
+        [PRIMARY, SECONDARY].into_iter().any(|name| {
+            best(registry, class, ffi_output::c_str(name), &[], &|ty| {
+                class_of(ty)
+            })
+            .is_some()
+        })
+    }
+}
+
 /// The target of a call that constructs a class, and how certain it is.
 pub(crate) struct Target {
     pub(crate) qualified: Name,
