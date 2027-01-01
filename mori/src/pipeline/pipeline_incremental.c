@@ -743,9 +743,9 @@ static int manifest_aliases_c(const cbm_manifest_inputs_t *in, mori_manifest_t *
     if (!aliases)
         return rc; /* Existing API conflates no aliases with unavailable aliases. */
     for (int i = 0; rc == 0 && i < aliases->count; i++) {
-        rc = cbm_pipeline_frozen_checkpoint(in->frozen);
+        /* C looked for a cancel here and at once again in manifest_add_file_c. */
         const char *rel = aliases->scopes[i].source_rel_path;
-        if (rc != 0 || !rel)
+        if (!rel)
             continue;
         char abs_path[CBM_SZ_4K];
         int n = snprintf(abs_path, sizeof(abs_path), "%s/%s", in->root, rel);

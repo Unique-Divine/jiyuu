@@ -2209,6 +2209,9 @@ void cbm_rust_git_digest(const bool *flags, const char *const *texts, char *out)
 /* input_digest.rs: 0, or -1 without a digest. `out` has room for 64 characters
  * and the end of the text. */
 int cbm_rust_hash_input(const char *path, char *out, int64_t *mtime_ns, int64_t *size);
+/* Cancel a frozen run at its nth look for a cancel, 0 for never. Counts from here. */
+void cbm_pipeline_test_frozen_cancel_at(int check);
+int cbm_pipeline_test_frozen_checks(void);
 int cbm_pipeline_test_manifest(bool rust, const cbm_manifest_inputs_t *inputs,
                                cbm_file_hash_t **out, int *out_count);
 int cbm_pipeline_test_hash_input(bool rust, const char *path, char *out, int64_t *mtime_ns,
