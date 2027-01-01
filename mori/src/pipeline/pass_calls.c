@@ -1433,17 +1433,18 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
                                     lang, lsp->strategy, lsp->callee_qn, ctx->project_name);
     cbm_resolution_t res = {0};
     if (swift_candidates >= 0) {
-        res =
-            calls_registry_resolution(ctx, call, module_qn, imp_keys, imp_vals, imp_count, lang,
-                                      rust_external, php_vendor_call, jvm_external,
-                                      cbm_pipeline_caller_is_test(source_node, rel, lang), imports);
+        bool caller_test = cbm_pipeline_caller_is_test(source_node, rel, lang);
+        res = calls_registry_resolution(ctx, call, module_qn, imp_keys, imp_vals, imp_count, lang,
+                                        rust_external, php_vendor_call, jvm_external, caller_test,
+                                        imports);
         /* MUST match pass_parallel.c. */
         if (cbm_pipeline_kotlin_guess_rejected(lang, lsp_calls, call, ctx->gbuf, ctx->project_name,
                                                res.qualified_name)) {
             res = (cbm_resolution_t){0};
         }
         /* MUST match pass_parallel.c. */
-        cbm_script_trust_imported_name(lang, call->callee_name, imports, &res);
+        cbm_script_trust_imported_name(ctx->registry, lang, call->callee_name, imports, caller_test,
+                                       &res);
     }
     /* `p->open(fd)`: the registry does not split a callee on the arrow, and a
      * member is not a name it could resolve anyway. The object's type decides,
