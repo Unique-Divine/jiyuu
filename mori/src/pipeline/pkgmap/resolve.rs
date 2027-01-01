@@ -7,7 +7,7 @@ use super::{
     HashTable, PATH_LIMIT, c_bytes, cbm_pipeline_fqn_module, dirname, duplicate,
     join, limit,
 };
-use crate::import_path::is_script;
+use crate::import_path::{ends_with_import, is_script, stem};
 use std::ffi::{CStr, c_char, c_uint};
 use std::ptr::null;
 
@@ -204,6 +204,9 @@ fn sibling<'a>(
     if path.is_empty() {
         return None;
     }
+    // `lodash/debounce` in a script is no `debounce.ts` next to it, but
+    // `@/lib/tool` can be.
+    let any_folder = !is_script(source) || path.starts_with(b".");
     let dir = dirname(source);
     let base = path.strip_prefix(b"./").unwrap_or(path);
     let (subdir, filename) = split_last(base, b'/').unwrap_or((b"", base));
@@ -233,6 +236,11 @@ fn sibling<'a>(
             (!php || node.php())
                 && targetable(node)
                 && node.other_than(res.source_qn)
+                && (any_folder
+                    || node.path().is_some_and(|file| {
+                        file != source
+                            && ends_with_import(stem(file), stem(path))
+                    }))
         })
     })
 }
@@ -441,6 +449,17 @@ fn companion_target<'a>(
         .reduce(|best, node| if qn_before(node, best) { node } else { best })
 }
 
+/// The script that has the import. A path such as `vitest/config` is not the
+/// file `vitest.config.ts` itself, though both give one qualified name.
+fn own_script(res: &Resolution<'_>, node: &Node) -> bool {
+    res.modules
+        .source
+        .map(CStr::to_bytes)
+        .is_some_and(|source| {
+            is_script(source) && module_file(node) && node.path() == Some(source)
+        })
+}
+
 pub(super) fn module_prefixes<'a>(
     res: &Resolution<'a>,
     mut work: &[u8],
@@ -452,6 +471,7 @@ pub(super) fn module_prefixes<'a>(
         (!php || node.php())
             && targetable(node)
             && node.other_than(res.source_qn)
+            && !own_script(res, node)
     };
     loop {
         if rust {
@@ -572,7 +592,10 @@ fn generic<'a>(
         return Some(target);
     }
 
-    if let Some(target) = res.module(path).filter(|node| !php || node.php()) {
+    if let Some(target) = res
+        .module(path)
+        .filter(|node| (!php || node.php()) && !own_script(res, node))
+    {
         if module_file(target)
             && let (Some(qn), Some(sym)) =
                 (target.qn(), symbol(path).filter(|name| valid_symbol(name)))
