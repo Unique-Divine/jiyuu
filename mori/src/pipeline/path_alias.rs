@@ -73,8 +73,9 @@ pub(crate) mod ffi {
     use crate::settings_walk::ffi::{Folder, kind};
     use crate::settings_walk::{Kind, is_within};
     use crate::sha256::Sha256;
+    use std::cell::OnceCell;
     use std::cmp::Reverse;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::fs::File;
     use std::io::Read;
@@ -223,6 +224,7 @@ pub(crate) mod ffi {
         depth: usize,
         excluded: &[&[u8]],
         found: &mut Vec<Config>,
+        packages: &mut Vec<Vec<u8>>,
     ) {
         if found.len() >= MAX_CONFIGS || depth > MAX_DEPTH {
             return;
@@ -243,6 +245,9 @@ pub(crate) mod ffi {
             && let Some(entry) = entries.read()
         {
             let name = entry.name();
+            if name == b"package.json" {
+                packages.push(folder.to_vec());
+            }
             let skipped: [&[u8]; 5] =
                 [b"node_modules", b"dist", b"build", b"coverage", b"target"];
             if !entry.is_folder
@@ -261,7 +266,7 @@ pub(crate) mod ffi {
             // A link can lead out of the project.
             if !is_within(&folder, excluded) && kind(&full) == Some(Kind::Folder)
             {
-                find(root, &full, &folder, depth + 1, excluded, found);
+                find(root, &full, &folder, depth + 1, excluded, found, packages);
             }
         }
     }
@@ -302,21 +307,82 @@ pub(crate) mod ffi {
         fits.then_some(text)
     }
 
-    /// The path in the project of the file that `extends` names, or `None` for a
-    /// package, a missing file, or one outside of the project.
-    fn extended(root: &[u8], folder: &[u8], name: &[u8]) -> Option<Vec<u8>> {
-        if !name.starts_with(b"./") && !name.starts_with(b"../") {
-            return None;
-        }
-        let file = [&b""[..], b".json"].iter().find_map(|end| {
-            real(&[root, b"/", folder, b"/", name, end].concat())
-                .filter(|file| file.is_file())
-        })?;
+    /// The path in the project of a file, after all links. `None` if it is
+    /// missing or outside of the project.
+    fn inside(root: &[u8], path: &[u8]) -> Option<Vec<u8>> {
+        let file = real(&[root, b"/", path].concat())?;
         let parts = file.strip_prefix(real(root)?).ok()?.components();
         let parts: Vec<_> = parts
             .map(|part| part.as_os_str().as_encoded_bytes())
             .collect();
-        Some(parts.join(&b'/'))
+        file.is_file().then(|| parts.join(&b'/'))
+    }
+
+    /// The packages of the project.
+    struct Packages<'a> {
+        root: &'a [u8],
+        /// The folders with a `package.json`.
+        folders: Vec<Vec<u8>>,
+        /// The folder of each name, or `None` if several packages have it. Few
+        /// projects need them, so they are read on the first use.
+        names: OnceCell<HashMap<Vec<u8>, Option<Vec<u8>>>>,
+    }
+
+    impl Packages<'_> {
+        fn read(&self) -> HashMap<Vec<u8>, Option<Vec<u8>>> {
+            let mut names = HashMap::new();
+            for folder in &self.folders {
+                let name =
+                    inside(self.root, &join_target(folder, b"package.json"))
+                        .and_then(|file| {
+                            read_text(&[self.root, b"/", &file].concat())
+                        })
+                        .and_then(|text| Document::read_config(&text))
+                        .and_then(|package| {
+                            Some(package.root().get(c"name").string()?.to_vec())
+                        });
+                if let Some(name) = name {
+                    names
+                        .entry(name)
+                        .and_modify(|first| *first = None)
+                        .or_insert_with(|| Some(folder.clone()));
+                }
+            }
+            names
+        }
+
+        /// The path that `@acme/kit/base.json` or `kit` names, if the package is
+        /// one of the project.
+        fn file(&self, path: &[u8]) -> Option<Vec<u8>> {
+            let slashes = usize::from(path.starts_with(b"@"));
+            let end = path
+                .iter()
+                .enumerate()
+                .filter(|&(_, &b)| b == b'/')
+                .nth(slashes)
+                .map_or(path.len(), |(at, _)| at);
+            let names = self.names.get_or_init(|| self.read());
+            let folder = names.get(&path[..end])?.as_ref()?;
+            let rest = path.get(end + 1..).filter(|rest| !rest.is_empty());
+            Some(join_target(folder, rest.unwrap_or(b"tsconfig.json")))
+        }
+    }
+
+    /// The path in the project of the file that `extends` names, or `None` for
+    /// an outside package, a missing file, or one outside of the project.
+    fn extended(
+        packages: &Packages,
+        folder: &[u8],
+        name: &[u8],
+    ) -> Option<Vec<u8>> {
+        let path = if name.starts_with(b"./") || name.starts_with(b"../") {
+            [folder, b"/", name].concat()
+        } else {
+            packages.file(name)?
+        };
+        [&b""[..], b".json"]
+            .iter()
+            .find_map(|end| inside(packages.root, &[&path, *end].concat()))
     }
 
     /// A configuration, or one that it extends.
@@ -331,7 +397,8 @@ pub(crate) mod ffi {
     /// counts, so the last file of a list comes before the others. Also returns
     /// whether these are all settings of its folder. They are not if it extends
     /// a file that is not read, or refers to other configurations.
-    fn read(root: &[u8], config: &Config) -> (Vec<Part>, bool) {
+    fn read(packages: &Packages, config: &Config) -> (Vec<Part>, bool) {
+        let root = packages.root;
         let mut parts: Vec<Part> = Vec::new();
         let mut is_whole = true;
         let mut rest = vec![(config.text.clone(), config.folder.clone())];
@@ -352,7 +419,7 @@ pub(crate) mod ffi {
             let extends = document.root().get(c"extends");
             let names = extends.array().into_iter().flatten().chain([extends]);
             for name in names.filter_map(|name| name.string()) {
-                let Some(file) = extended(root, &folder, name) else {
+                let Some(file) = extended(packages, &folder, name) else {
                     is_whole = false;
                     continue;
                 };
@@ -453,7 +520,13 @@ pub(crate) mod ffi {
             (bytes(root), list(excluded, excluded_count.max(0) as usize))
         };
         let mut configs = Vec::new();
-        find(root, root, b"", 0, &excluded, &mut configs);
+        let mut folders = Vec::new();
+        find(root, root, b"", 0, &excluded, &mut configs, &mut folders);
+        let packages = Packages {
+            root,
+            folders,
+            names: OnceCell::new(),
+        };
         if configs.len() >= MAX_CONFIGS {
             warn(c"path_alias.files.cap_hit", &[(c"repo", root), CAPPED]);
         }
@@ -461,7 +534,7 @@ pub(crate) mod ffi {
         let mut maps: Vec<_> = configs
             .into_iter()
             .filter_map(|config| {
-                let (parts, is_whole) = read(root, &config);
+                let (parts, is_whole) = read(&packages, &config);
                 let map = map(&config, &parts, is_whole);
                 let others = parts.into_iter().skip(1);
                 extended.extend(others.map(|part| (part.full, part.text)));

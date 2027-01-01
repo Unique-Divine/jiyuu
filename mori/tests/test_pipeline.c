@@ -21327,6 +21327,12 @@ TEST(pipeline_update_of_an_extended_config) {
         {"web/tsconfig.json", NULL, "two"},
         {"web/tsconfig.json", "{\"compilerOptions\": {\"strict\": true}}", NULL},
         {"tsconfig.json", NULL, NULL},
+        /* A package of the project comes, changes, and gets another name. */
+        {"web/tsconfig.json", "{\"extends\": \"@acme/ts/base.json\"}", NULL},
+        {"kits/ts/base.json", BASE("../../two"), NULL},
+        {"kits/ts/package.json", "{\"name\": \"@acme/ts\"}", "two"},
+        {"kits/ts/base.json", BASE("../../one"), "one"},
+        {"kits/ts/package.json", "{\"name\": \"@acme/other\"}", NULL},
     };
     static const char kit[] = "export function kit(a) {\n  return a;\n}\n";
     static const char *const folders[] = {"one", "two"};
