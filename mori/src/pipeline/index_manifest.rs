@@ -3,7 +3,7 @@
 use crate::abi_rows::{OwnedString, Rows, write_optional};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::hash::{Hash, Hasher};
 use std::ptr;
 
@@ -107,6 +107,8 @@ impl Eq for PathKey {}
 struct Manifest {
     seen: HashSet<PathKey>,
     rows: Rows<FileHash>,
+    /// The file that stopped the build.
+    stopped_by: Option<CString>,
 }
 
 type Collect = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
@@ -153,6 +155,7 @@ unsafe fn build(
     let mut manifest = Manifest {
         seen: HashSet::new(),
         rows: Rows::new(cbm_pipeline_free_semantic_manifest),
+        stopped_by: None,
     };
     let status = collect(&mut manifest);
     if status != 0 {

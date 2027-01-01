@@ -41,6 +41,11 @@ impl Report<'_> {
         match status {
             DONE => self.put_index(&mut out),
             ABORT_OVER_BUDGET => self.put_over_budget(&mut out),
+            ABORT_PRESERVE_DB if !self.pipeline.stopped_by().is_empty() => {
+                out.put("status", "aborted_previous_preserved");
+                self.put_stopped_by(&mut out);
+                self.put_unreadable(&mut out);
+            }
             ABORT_PRESERVE_DB => {
                 out.put("status", "aborted_previous_preserved");
                 out.put("hint", "Indexing aborted before publication; the previous index is intact and still serving. Causes: files changed while the run was in flight, or a discovery/manifest phase failed transiently. Retry; if it repeats, check the run log.");
@@ -316,6 +321,29 @@ impl Report<'_> {
             self.was_servable && native::is_servable(self.project),
         );
         out.put("message", format!("Index discovery exceeded {key}"));
+    }
+
+    fn put_stopped_by(&self, out: &mut Object<'_>) {
+        let file = self.pipeline.stopped_by();
+        let (why, what) = if file == c".codebase-memory.json" {
+            (
+                "cannot read it, or its content is not valid",
+                "Repair or delete the file",
+            )
+        } else {
+            ("could not read it, or it kept changing", "Check the file")
+        };
+        let index = if self.was_servable {
+            " The previous index is intact and still serving."
+        } else {
+            ""
+        };
+        let name = file.to_string_lossy();
+        let hint = format!(
+            "Indexing stopped because of the file {name}. Mori {why}. {what}, then run index_repository again.{index}"
+        );
+        out.put("file", text(file));
+        out.put("hint", text(&bounded(hint.into_bytes(), HINT_CAPACITY)));
     }
 
     fn put_failure(&self, out: &mut Object<'_>) {

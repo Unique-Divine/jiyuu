@@ -1194,7 +1194,86 @@ TEST(index_file_without_permission_is_named) {
 }
 #endif
 
+/* A configuration that Mori cannot read or parse stops the run. The reply names the
+ * file, and the previous index only if there is one. The run after a repair works. */
+TEST(index_broken_configuration_is_named) {
+    RProj lp;
+    memset(&lp, 0, sizeof(lp));
+    snprintf(lp.tmpdir, sizeof(lp.tmpdir), "/tmp/cbm_resil_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(lp.tmpdir));
+    static const char good[] = "{\"extra_extensions\":{\".tsq\":\"typescript\"}}";
+    static const struct {
+        const char *what, *text;
+        bool closed, stops, is_new;
+    } steps[] = {
+        {"a comma too many", "{\"extra_extensions\":{\".tsq\":\"typescript\",}}", false, true,
+         false},
+        {"cut off", "{\"extra_extensions\":{", false, true, false},
+        {"empty", "", false, true, false},
+        {"closed", good, true, true, false},
+        {"repaired", good, false, false, false},
+        {"a project without an index", "{\"extra_extensions\":{", false, true, true},
+    };
+    ri_write_text(lp.tmpdir, ".codebase-memory.json", good);
+    ri_write_text(lp.tmpdir, "good.py", "def alpha():\n    return 1\n");
+    char *resp = NULL;
+    cbm_store_t *store = ri_index_capture(&lp, &resp);
+    ASSERT_NOT_NULL(store);
+    cbm_store_close(store);
+    free(resp);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        char dir[600], path[700], args[700];
+        snprintf(dir, sizeof(dir), "%s%s", lp.tmpdir, steps[i].is_new ? "/new" : "");
+        if (steps[i].is_new) {
+            ASSERT_EQ(cbm_mkdir(dir), 0);
+            ri_write_text(dir, "good.py", "def beta():\n    return 1\n");
+        }
+        snprintf(path, sizeof(path), "%s/.codebase-memory.json", dir);
+        ri_write_text(dir, ".codebase-memory.json", steps[i].text);
+        if (steps[i].closed) {
+#ifdef _WIN32
+            continue;
+#else
+            ASSERT_EQ(chmod(path, 0), 0);
+            FILE *readable = fopen(path, "r");
+            if (readable) { /* such as root */
+                fclose(readable);
+                ASSERT_EQ(chmod(path, 0600), 0);
+                continue;
+            }
+#endif
+        }
+        snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", dir);
+        resp = cbm_mcp_handle_tool(lp.srv, "index_repository", args);
+#ifndef _WIN32
+        ASSERT_EQ(chmod(path, 0600), 0);
+#endif
+        ASSERT_NOT_NULL(resp);
+        yyjson_doc *doc = yyjson_read(resp, strlen(resp), 0);
+        yyjson_val *reply = yyjson_obj_get(yyjson_doc_get_root(doc), "structuredContent");
+        const char *status = yyjson_get_str(yyjson_obj_get(reply, "status"));
+        const char *file = yyjson_get_str(yyjson_obj_get(reply, "file"));
+        const char *hint = yyjson_get_str(yyjson_obj_get(reply, "hint"));
+        bool named = file && strcmp(file, ".codebase-memory.json") == 0 && hint &&
+                     strstr(hint, ".codebase-memory.json") && !strstr(hint, "Retry");
+        bool serves = hint && strstr(hint, "previous index") != NULL;
+        bool right =
+            status && (steps[i].stops ? strcmp(status, "aborted_previous_preserved") == 0 &&
+                                            named && serves == !steps[i].is_new
+                                      : strcmp(status, "indexed") == 0 && !file);
+        printf("    %s: %s%s\n", steps[i].what, resp, right ? "" : " WRONG");
+        wrong += !right;
+        yyjson_doc_free(doc);
+        free(resp);
+    }
+    rh_cleanup(&lp, NULL);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 SUITE(index_resilience) {
+    RUN_TEST(index_broken_configuration_is_named);
 #ifndef _WIN32
     RUN_TEST(index_file_without_permission_is_named);
 #endif
