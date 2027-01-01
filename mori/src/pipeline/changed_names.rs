@@ -69,7 +69,7 @@ fn base(path: &[u8]) -> &[u8] {
 }
 
 #[cfg(feature = "native-engine-abi")]
-mod ffi {
+pub(crate) mod ffi {
     use super::{Row, base};
     use crate::delta_rows_ffi::{bytes, list};
     use std::collections::HashSet;
@@ -86,7 +86,7 @@ mod ffi {
     }
 
     /// Records one name. False if it cannot.
-    type PutName =
+    pub(crate) type PutName =
         unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> bool;
     type HasName = unsafe extern "C" fn(*const c_void, *const c_char) -> bool;
     /// Records the file of a row. The path belongs to the row.
@@ -94,7 +94,7 @@ mod ffi {
 
     /// 1 if the change adds a name, 0 if not, -1 if a surface is unreadable.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn cbm_rust_surface_adds_names(
+    pub(crate) unsafe extern "C" fn cbm_rust_surface_adds_names(
         stored: *const c_char,
         fresh: *const c_char,
     ) -> c_int {
@@ -106,7 +106,7 @@ mod ffi {
     /// `fresh` is null for a deleted file. False if a surface is unreadable or
     /// a name could not be recorded.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn cbm_rust_surface_removed_names(
+    pub(crate) unsafe extern "C" fn cbm_rust_surface_removed_names(
         stored: *const c_char,
         fresh: *const c_char,
         put: PutName,
