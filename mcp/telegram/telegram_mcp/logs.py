@@ -60,13 +60,25 @@ def _count(text: str) -> int:
     return int(text)
 
 
+EXAMPLES = """\
+examples:
+  telegram-mcp logs --since 15m                   every chat's calls in the last 15 minutes
+  telegram-mcp logs --self --since 15m            only this agent chat's calls
+  telegram-mcp logs --tool get_chat --since 7d    one tool over the last week
+  telegram-mcp logs -n 100                        the last 100 calls
+  telegram-mcp logs --since 1d |                  only the calls that didn't complete
+    jq -c 'select(.event == "call" and .outcome != "completed")'
+
+A failed call has `code`, `errorClass` and `where`. Messages and inputs are never recorded.
+"""
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="telegram-mcp logs",
         description="Print recent tool calls and connection changes as JSON lines, oldest first.",
-        epilog="A failed call has `code`, `errorClass` and `where`. Messages and inputs are never "
-        "recorded. To see only failures: telegram-mcp logs --since 1d | "
-        'jq -c \'select(.event == "call" and .outcome != "completed")\'',
+        epilog=EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     who = parser.add_mutually_exclusive_group()
     who.add_argument(
