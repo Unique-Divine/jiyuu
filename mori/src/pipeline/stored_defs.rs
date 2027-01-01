@@ -54,8 +54,8 @@ mod ffi {
     use crate::closure_execute::DecodedRows;
     use crate::definition_order::FileDefs;
     use crate::delta_rows_ffi::{self, bytes};
-    use crate::file_records_ffi::SurfaceRow;
     use crate::name_users::list;
+    use crate::store_file_records_ffi::SurfaceRow;
     use std::collections::HashSet;
     use std::ffi::{c_char, c_int, c_void};
     use std::ptr;
