@@ -11,13 +11,16 @@ use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
+use crate::kotlin_member_lookup::property_type;
 use crate::kotlin_names::{
     Around, call_return, called_function, callee, cannot_take,
-    function_confidence, imports_other, is_class, is_function_like_class,
-    is_plain_function_as_likely, needs_no_other_receiver,
+    function_confidence, imports_other, is_class, is_extension_of,
+    is_function_like_class, is_plain_function_as_likely,
+    needs_no_other_receiver,
 };
 use crate::kotlin_trailing_lambda::{
-    UNDECIDED, argument_count, around_library_builders,
+    KnownBlock, UNDECIDED, argument_count, around_library_builders,
+    outer_objects,
 };
 use crate::kotlin_type_node::{KotlinContext, kotlin_resolve_class_name};
 use crate::native_scope::{
@@ -37,6 +40,7 @@ struct CallView {
     scope: *const c_void,
     this_type: Type,
     enclosing_class: Name,
+    known_blocks: *const KnownBlock,
 }
 
 #[repr(C)]
@@ -52,6 +56,11 @@ unsafe extern "C" {
         function: *const RegisteredFunc,
     ) -> Type;
     fn cbm_kotlin_bare_bound_call(ty: Type) -> BoundCall;
+    fn cbm_kotlin_is_private(row: *const RegisteredFunc) -> bool;
+    fn cbm_kotlin_type_is_alias(
+        registry: *const TypeRegistry,
+        qn: *const c_char,
+    ) -> bool;
     pub(crate) fn cbm_kotlin_emit_bare_call(
         ctx: *mut KotlinContext,
         call: &RawNode,
@@ -120,22 +129,100 @@ unsafe fn yields_to_member(
     }
 }
 
-unsafe fn dispatch_receiver(
+/// Whether a property of the object takes a call of its name, so that Kotlin looks no
+/// further. A value of a known type without `invoke` cannot be called.
+unsafe fn has_callable_property(
+    ctx: *mut KotlinContext,
+    registry: *const TypeRegistry,
+    object: Name,
+    name: Name,
+) -> bool {
+    if registry.is_null() || object.is_null() {
+        return false;
+    }
+    // SAFETY: The registry owns its rows, and the names are live.
+    unsafe {
+        let Some(ty) = property_type(
+            registry,
+            CStr::from_ptr(object),
+            CStr::from_ptr(name),
+        ) else {
+            return false;
+        };
+        let value = known_qn(ty);
+        value.is_null()
+            // From another file, a type that is no plain name comes as `Any`.
+            || CStr::from_ptr(value) == c"kotlin.Any"
+            || cbm_kotlin_type_is_alias(registry, value)
+            || !kotlin_lookup_method(ctx, value, ffi_output::c_str(c"invoke"))
+                .is_null()
+    }
+}
+
+/// The method that a call without a receiver means on this object, or null.
+unsafe fn method_on(
     ctx: *mut KotlinContext,
     site: &RawNode,
     owner: Name,
     name: Name,
-) -> Option<Type> {
+) -> *const RegisteredFunc {
     if owner.is_null() {
-        return None;
+        return ptr::null();
     }
     // SAFETY: The assigned receiver, call site and context are live.
     unsafe {
         let arguments = argument_count(BorrowedNode::from_root(site));
         let row = callee(ctx, owner, name, arguments, site);
         if row.is_null() || is_plain_function_as_likely(ctx, row, site) {
-            return None;
+            return ptr::null();
         }
+        row
+    }
+}
+
+/// Whether the method is private to a class that the call is not in.
+unsafe fn is_hidden(row: *const RegisteredFunc, enclosing_class: Name) -> bool {
+    // SAFETY: A non-null row and its name belong to the live registry.
+    unsafe {
+        if row.is_null() || !cbm_kotlin_is_private(row) {
+            return false;
+        }
+        let qn = cbm_kotlin_registered_func_qn(row);
+        if qn.is_null() || enclosing_class.is_null() {
+            return true;
+        }
+        let qn = CStr::from_ptr(qn).to_bytes();
+        let Some(dot) = qn.iter().rposition(|&byte| byte == b'.') else {
+            return true;
+        };
+        // A class nested in the owner sees the method too.
+        !CStr::from_ptr(enclosing_class)
+            .to_bytes()
+            .strip_prefix(&qn[..dot])
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"."))
+    }
+}
+
+unsafe fn dispatch_receiver(
+    ctx: *mut KotlinContext,
+    site: &RawNode,
+    owner: Name,
+    name: Name,
+) -> Option<Type> {
+    // SAFETY: The caller lends the receiver, the call site and the context.
+    unsafe { call_method(ctx, site, method_on(ctx, site, owner, name)) }
+}
+
+unsafe fn call_method(
+    ctx: *mut KotlinContext,
+    site: &RawNode,
+    row: *const RegisteredFunc,
+) -> Option<Type> {
+    if row.is_null() {
+        return None;
+    }
+    // SAFETY: The registry of the live context owns the row.
+    unsafe {
         let qn = cbm_kotlin_registered_func_qn(row);
         if qn.is_null() {
             return None;
@@ -201,20 +288,28 @@ fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
 }
 
 /// Whether an object can be the receiver of this call that the resolver does not know:
-/// in a lambda, in an object expression, in a nested class, or in a local function of an
-/// extension.
-fn has_other_receiver(call: BorrowedNode<'_>) -> bool {
+/// in a lambda, in an object expression, in a nested class, in a local extension function,
+/// or in a local function of an extension. The object is known in the `known` lambdas
+/// nearest to the call.
+fn has_other_receiver(call: BorrowedNode<'_>, mut known: usize) -> bool {
     let (mut classes, mut functions) = (0, 0);
+    let mut in_extension = false;
     let mut node = call;
     while let Some(parent) = node.parent() {
         match parent.kind().to_bytes() {
+            // The extension around the call is a local one.
+            b"lambda_literal" | b"function_declaration" if in_extension => {
+                return true;
+            }
+            b"lambda_literal" if known > 0 => known -= 1,
             b"lambda_literal" | b"object_literal" | b"anonymous_function" => {
                 return true;
             }
             b"class_body" | b"enum_class_body" => classes += 1,
             b"function_declaration" => {
                 functions += 1;
-                if functions > 1 && is_extension(parent) {
+                in_extension = is_extension(parent);
+                if functions > 1 && in_extension {
                     return true;
                 }
             }
@@ -308,6 +403,36 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
         let is_constructor = !constructor.is_null()
             && !view.registry.is_null()
             && is_class(ctx, constructor);
+        let call = BorrowedNode::from_root(site);
+        let arguments = argument_count(call);
+        let outer = outer_objects(view.known_blocks);
+        let mut known = vec![this_qn, view.enclosing_class];
+        known.extend(&outer);
+        let around = Around {
+            known: &known,
+            other: &|| has_other_receiver(call, outer.len()),
+        };
+        // An object further out comes after an extension of the nearest one.
+        if !is_constructor && !outer.is_empty() && !(around.other)() {
+            let function =
+                called_function(ctx, CStr::from_ptr(name), arguments, &around);
+            if !is_extension_of(ctx, CStr::from_ptr(name), function, this_qn) {
+                if has_callable_property(ctx, view.registry, this_qn, name) {
+                    return cbm_type_unknown();
+                }
+                for &object in &outer {
+                    let row = method_on(ctx, site, object, name);
+                    if !is_hidden(row, view.enclosing_class)
+                        && let Some(result) = call_method(ctx, site, row)
+                    {
+                        return result;
+                    }
+                    if has_callable_property(ctx, view.registry, object, name) {
+                        return cbm_type_unknown();
+                    }
+                }
+            }
+        }
         if !is_constructor
             && !view.enclosing_class.is_null()
             && (this_qn.is_null()
@@ -359,12 +484,6 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             return cbm_type_named(view.arena.cast(), class);
         }
 
-        let arguments = argument_count(BorrowedNode::from_root(site));
-        let call = BorrowedNode::from_root(site);
-        let around = Around {
-            known: [this_qn, view.enclosing_class],
-            other: &|| has_other_receiver(call),
-        };
         let function =
             called_function(ctx, CStr::from_ptr(name), arguments, &around);
         if !function.is_null() && cannot_take(ctx, function, arguments) {

@@ -224,20 +224,9 @@ fn invoke_selector(file: &File<'_>, selector_node: Node<'_>, site: Node<'_>) {
     };
 
     if let Some(iface) = iface {
-        if let Some(concrete) = iface.and_then(|iface| {
-            members::concrete_interface_method(file, iface, member)
-        }) {
-            if let Some(target) = concrete.qualified_name {
-                file.emit(
-                    site,
-                    target,
-                    c"lsp_interface_resolve",
-                    0.95,
-                    None,
-                    INVOCATION,
-                );
-            }
-        } else if let Some(target) =
+        // Also when the file has only one type with these methods: others can be in other
+        // files, as the real server beside a generated stub.
+        if let Some(target) =
             qualified(file, iface.unwrap_or(c"interface"), member)
         {
             file.emit(

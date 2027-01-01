@@ -2,6 +2,7 @@
 //! files can import it by such a name, so they are read again.
 
 use crate::closure_names::{DEFINITION, ENTRY, FILE, FIRST_FILE, MODULE};
+use crate::import_path::stem;
 use serde_json::Value;
 use std::ffi::{CStr, c_int};
 
@@ -88,8 +89,34 @@ fn path_names(
     None
 }
 
+/// Does a path in the manifest name the file? `dist/hue.js` stands for
+/// `src/hue.ts` too, and `dist/*-part.js` for `src/low-part.ts`. A `*` alone is
+/// written out by the importer.
+fn lists(manifest: &Value, file: &[u8]) -> bool {
+    match manifest {
+        Value::String(path) => {
+            let listed = stem(base(path.as_bytes()));
+            let name = stem(file);
+            match listed.iter().position(|&b| b == b'*') {
+                None => listed == name,
+                Some(at) => {
+                    let (start, end) = (&listed[..at], &listed[at + 1..]);
+                    listed.len() > 1
+                        && name.len() >= listed.len()
+                        && name.starts_with(start)
+                        && name.ends_with(end)
+                }
+            }
+        }
+        Value::Array(items) => items.iter().any(|item| lists(item, file)),
+        Value::Object(fields) => fields.values().any(|item| lists(item, file)),
+        _ => false,
+    }
+}
+
 /// Names under which code can import the file without writing its path: a path
 /// alias, and the name of a package that lists the file or is entered by it.
+/// The folder `src` of a package is its entry if the listed file is built.
 fn package_names(
     change: &Change,
     base: &[u8],
@@ -109,14 +136,25 @@ fn package_names(
         .rev()
         .filter(|&end| end == 0 || path[end - 1] == b'/');
     for end in folders {
-        let manifest = read(&[&path[..end], b"package.json"].concat());
-        let lists = |text: &Vec<u8>| {
-            is_entry || text.windows(base.len()).any(|part| part == base)
+        let Some(text) = read(&[&path[..end], b"package.json"].concat()) else {
+            continue;
         };
-        let manifest = manifest
-            .filter(lists)
-            .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
-        if let Some(name) = manifest.as_ref().and_then(|m| m["name"].as_str()) {
+        let Ok(manifest) = serde_json::from_slice::<Value>(&text) else {
+            continue;
+        };
+        let first_source = || {
+            path[end..].starts_with(b"src/")
+                && !change
+                    .others
+                    .iter()
+                    .any(|other| other.starts_with(&path[..end + 4]))
+        };
+        if let Some(name) = manifest["name"].as_str()
+            && (is_entry
+                || text.windows(base.len()).any(|part| part == base)
+                || lists(&manifest, base)
+                || first_source())
+        {
             put(name.as_bytes(), MODULE);
         }
     }
@@ -373,6 +411,45 @@ mod tests {
             Language::Script,
             &[("index.js", FIRST_FILE), ("index", ENTRY), ("shop", MODULE)],
         );
+    }
+
+    #[test]
+    fn a_source_gives_the_name_of_its_package() {
+        let gives = |path: &str, manifest: &str, others: &[&[u8]]| {
+            let change = Change {
+                path: path.as_bytes(),
+                deleted: false,
+                language: Language::Script,
+                others,
+                aliases: &[],
+            };
+            let read = |path: &[u8]| {
+                (path == b"kit/package.json").then(|| {
+                    format!(r#"{{"name":"@acme/kit",{manifest}}}"#).into()
+                })
+            };
+            let mut found = false;
+            path_names(&change, &read, &|_| false, &mut |name, _| {
+                found |= name == b"@acme/kit";
+            });
+            found
+        };
+        let built = r#""main":"dist/main.js""#;
+        let exports = r#""exports":{"./hue":{"types":"./dist/tint.d.ts"},
+            "./x/*":"./dist/x/*.js","./y/*":["./dist/y/*-part.js"]}"#;
+        let known: &[&[u8]] = &[b"kit/src/a.ts"];
+        for (path, manifest, others, expected) in [
+            ("kit/src/main.ts", built, known, true),
+            ("kit/src/other.ts", built, known, false),
+            ("kit/src/other.ts", built, &[][..], true),
+            ("kit/lib/other.ts", built, &[], false),
+            ("kit/src/tint.tsx", exports, known, true),
+            ("kit/src/y/low-part.ts", exports, known, true),
+            ("kit/src/y/-par.ts", exports, known, false),
+            ("kit/src/x/low.ts", exports, known, false),
+        ] {
+            assert_eq!(gives(path, manifest, others), expected, "{path}");
+        }
     }
 
     #[test]

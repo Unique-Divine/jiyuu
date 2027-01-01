@@ -181,7 +181,7 @@ struct RawRegisteredType {
     _short_name: *const c_char,
     field_names: NameList,
     field_types: TypeList,
-    method_names: NameList,
+    _method_names: NameList,
     _method_qns: NameList,
     embedded_types: NameList,
     alias_of: *const c_char,
@@ -220,10 +220,6 @@ impl<'file> RegisteredType<'file> {
                 let ty = unsafe { *types.add(index) };
                 (!ty.is_null()).then_some(ty)
             })
-    }
-
-    pub(super) fn method_names(self) -> NameList {
-        self.0.method_names
     }
 
     pub(super) fn is_interface(self) -> bool {
@@ -388,14 +384,6 @@ unsafe extern "C" {
     pub(crate) fn cbm_type_pointer(arena: *mut Arena, element: Type) -> Type;
     pub(crate) fn cbm_type_slice(arena: *mut Arena, element: Type) -> Type;
     fn cbm_type_deref(ty: Type) -> Type;
-    fn cbm_go_eval_visit_types(
-        registry: *const Registry,
-        context: *mut c_void,
-        visit: unsafe extern "C" fn(
-            *mut c_void,
-            *const RawRegisteredType,
-        ) -> bool,
-    );
 
     // Bridge Rust-owned lists and strings through C with explicit sizes for MSan.
     pub(crate) fn cbm_go_eval_copy_name(
@@ -574,29 +562,6 @@ impl<'file> File<'file> {
             .filter_map(|(alias, target)| unsafe {
                 Some((optional_name(alias)?, optional_name(target)?))
             })
-    }
-
-    pub(super) fn for_each_type<F>(&self, mut visitor: F)
-    where
-        F: FnMut(RegisteredType<'file>) -> bool,
-    {
-        unsafe extern "C" fn visit<'file, F>(
-            ctx: *mut c_void,
-            ty: *const RawRegisteredType,
-        ) -> bool
-        where
-            F: FnMut(RegisteredType<'file>) -> bool,
-        {
-            // SAFETY: The callback borrows a registry row and the live visitor.
-            unsafe { (&mut *ctx.cast::<F>())(RegisteredType(&*ty)) }
-        }
-        unsafe {
-            cbm_go_eval_visit_types(
-                self.registry,
-                (&raw mut visitor).cast(),
-                visit::<F>,
-            )
-        };
     }
 
     pub(super) fn scope_callable(&self, name: &CStr) -> Option<&'file CStr> {

@@ -25,6 +25,7 @@ typedef enum {
      * but a function value cannot name one materialized definition exactly. */
     CBM_FUNC_FLAG_AMBIGUOUS_BINDING = 1 << 10,
     CBM_FUNC_FLAG_KOTLIN_ARGS = 1 << 11, // min_args and max_args are known
+    CBM_FUNC_FLAG_PRIVATE = 1 << 12,     // Kotlin `private`
 } CBMFuncFlags;
 
 // Registered function/method with full type signature.
