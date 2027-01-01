@@ -1522,18 +1522,24 @@ static const cbm_gbuf_node_t *pxc_module_callable(const cbm_gbuf_t *gbuf, const 
     return callable ? node : NULL;
 }
 
-const cbm_gbuf_node_t *cbm_pxc_default_import_symbol(const cbm_gbuf_t *gbuf, const CBMImport *imp,
-                                                     const cbm_gbuf_node_t *target) {
-    bool by_default = imp && imp->local_name &&
-                      (imp->is_default || (imp->member && strcmp(imp->member, "default") == 0));
-    if (!by_default || !target || !target->label || !target->qualified_name ||
-        (strcmp(target->label, "Module") != 0 && strcmp(target->label, "Folder") != 0) ||
-        pxc_module_callable(gbuf, target->qualified_name, imp->local_name)) {
+const cbm_gbuf_node_t *cbm_pxc_es_import_symbol(const cbm_gbuf_t *gbuf, CBMLanguage lang,
+                                                const CBMImport *imp,
+                                                const cbm_gbuf_node_t *target) {
+    if (!imp || !imp->local_name || !target || !target->label || !target->qualified_name ||
+        (strcmp(target->label, "Module") != 0 && strcmp(target->label, "Folder") != 0)) {
         return target;
     }
-    const char *name = pxc_import_leaf(target->qualified_name);
-    const cbm_gbuf_node_t *symbol =
-        name ? pxc_module_callable(gbuf, target->qualified_name, name) : NULL;
+    const char *module_qn = target->qualified_name;
+    const char *name = NULL;
+    if (imp->is_default || (imp->member && strcmp(imp->member, "default") == 0)) {
+        /* The lookup in the file finds a function with the local name. */
+        if (!pxc_module_callable(gbuf, module_qn, imp->local_name)) {
+            name = pxc_import_leaf(module_qn);
+        }
+    } else if (!cbm_pxc_has_cross_lsp(lang)) {
+        name = imp->member;
+    }
+    const cbm_gbuf_node_t *symbol = name ? pxc_module_callable(gbuf, module_qn, name) : NULL;
     return symbol ? symbol : target;
 }
 
@@ -1562,7 +1568,7 @@ static char *pxc_import_value_qn(const cbm_gbuf_t *gbuf, CBMLanguage lang,
         return pxc_kotlin_import_from_metadata(result, local_name);
     if (lang != CBM_LANG_PYTHON)
         return strdup(
-            cbm_pxc_default_import_symbol(gbuf, pxc_import_of_local(result, local_name), target)
+            cbm_pxc_es_import_symbol(gbuf, lang, pxc_import_of_local(result, local_name), target)
                 ->qualified_name);
 
     bool ambiguous = false;
