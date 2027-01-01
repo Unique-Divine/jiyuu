@@ -21046,6 +21046,10 @@ TEST(pipeline_call_on_an_object_of_functions_from_another_file) {
         {"hides.ts", "import { Toc } from './toc';\n"
                      "export const Hides = { ...Toc, insert: (s) => s };\n"},
         {"use_hides.ts", USE("by_hidden", "{ Hides } from './hides'", "Hides.insert('a')")},
+        /* The path of these files is no name, so they have no module node. */
+        {".rc.mjs", "import { insert } from './toc/insert';\nexport default insert;\n"},
+        {".kit/main.ts", "export { Toc } from '../toc';\nexport function main() {}\n"},
+        {"1.ts", "export * from './toc';\n"},
         /* Two files declare the value, and the index file exports one. */
         {"two/one.ts", "import { insert } from '../toc/insert';\n"
                        "export const pick = { near: insert };\n"},

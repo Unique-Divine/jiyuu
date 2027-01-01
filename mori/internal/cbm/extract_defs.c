@@ -14293,7 +14293,12 @@ void cbm_extract_definitions(CBMExtractCtx *ctx) {
         ctx->language == CBM_LANG_TSX || ctx->language == CBM_LANG_ARKTS) {
         /* Same language set as extract_js_vars, which marks the bindings. */
         js_mark_default_export_client(ctx, mod_idx);
-        js_keep_text(a, &ctx->result->defs.items[mod_idx], CBM_PROP_PASSES_ON,
-                     cbm_rust_passed_on(ctx->root, a, ctx->source));
+        /* cbm_defs_push leaves out a name that is no name, so there may be no module. */
+        CBMDefinition *module =
+            mod_idx < ctx->result->defs.count ? &ctx->result->defs.items[mod_idx] : NULL;
+        if (module && strcmp(module->label, "Module") == 0) {
+            js_keep_text(a, module, CBM_PROP_PASSES_ON,
+                         cbm_rust_passed_on(ctx->root, a, ctx->source));
+        }
     }
 }
