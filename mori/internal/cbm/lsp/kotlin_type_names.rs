@@ -4,7 +4,7 @@
 //! name, and `Pet` can be in the package of the file or in one of its star imports.
 //! With the definitions of all files at hand, both become `pets.Pet`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int};
 
 use crate::ffi_output;
@@ -47,12 +47,16 @@ struct Classes<'a> {
     /// The registered names of the Kotlin classes in files without a package, by short name.
     /// They start with the file, since such classes share no package name.
     unpackaged: HashMap<&'a [u8], Vec<&'a [u8]>>,
+    /// The short names of nested and of Java classes. Whether a file can mean such a class
+    /// is not clear from its name.
+    unclear: HashSet<&'a [u8]>,
 }
 
 impl<'a> Classes<'a> {
     unsafe fn of(defs: &[CrossDefinition]) -> Self {
         let mut classes = HashMap::<_, Class<'_>>::new();
         let mut unpackaged = HashMap::<_, Vec<_>>::new();
+        let mut unclear = HashSet::new();
         for def in defs
             .iter()
             .filter(|def| def.language == KOTLIN || def.language == JAVA)
@@ -64,13 +68,14 @@ impl<'a> Classes<'a> {
             if !matches!(label, b"Class" | b"Interface" | b"Enum" | b"Type") {
                 continue;
             }
-            // SAFETY: As above.
-            if def.language == KOTLIN
-                && unsafe { bytes(def.namespace) }.is_empty()
-                && !def.nested
-                && let Some((_, short)) = split_last(name)
-            {
-                unpackaged.entry(short).or_default().push(name);
+            if let Some((_, short)) = split_last(name) {
+                // SAFETY: As above.
+                let package = unsafe { bytes(def.namespace) };
+                if def.nested || def.language == JAVA {
+                    unclear.insert(short);
+                } else if package.is_empty() {
+                    unpackaged.entry(short).or_default().push(name);
+                }
             }
             let class = classes.entry(name).or_insert(Class {
                 nested: true,
@@ -89,6 +94,7 @@ impl<'a> Classes<'a> {
         Self {
             named: classes,
             unpackaged,
+            unclear,
         }
     }
 
@@ -110,25 +116,25 @@ impl<'a> Classes<'a> {
         self.get(&nested, place)?.nested.then_some(nested)
     }
 
-    /// The registered name of a class that two files without a package share. None if several
-    /// fit, unless one of them is in the file itself.
+    /// The only class of this name in the other files without a package. None if the project
+    /// also has a nested or a Java class of the name, or if a star import can have one.
     fn without_package(
         &self,
         name: &[u8],
         place: &Place<'_>,
     ) -> Option<Vec<u8>> {
-        let own = [place.module, b".", name].concat();
-        let seen: Vec<_> = self
+        if !(place.package.is_empty() && place.star_imports.is_empty())
+            || self.unclear.contains(name)
+        {
+            return None;
+        }
+        let mut seen = self
             .unpackaged
             .get(name)?
             .iter()
-            .filter(|class| self.get(class, place).is_some())
-            .collect();
-        let class = match seen[..] {
-            [only] => only,
-            _ => seen.into_iter().find(|&&class| class == own)?,
-        };
-        Some(class.to_vec())
+            .filter(|class| self.get(class, place).is_some());
+        let class = seen.next()?;
+        seen.next().is_none().then(|| class.to_vec())
     }
 
     /// The full name of a type, without `?` and type arguments. None if the type is
@@ -144,10 +150,12 @@ impl<'a> Classes<'a> {
             return Some(class.unwrap_or_else(|| path.to_vec()));
         }
         let first = name.split(|&byte| byte == b'.').next()?;
-        if place.package.is_empty()
-            && let Some(class) = self.without_package(name, place)
-        {
-            return Some(class);
+        if place.package.is_empty() {
+            let own = [place.module, b".", name].concat();
+            let classes = self.unpackaged.get(name);
+            if classes.is_some_and(|classes| classes.contains(&&own[..])) {
+                return Some(own);
+            }
         }
         let within = |package: &[u8]| {
             // Another file has to name the class around a nested one.
@@ -156,14 +164,19 @@ impl<'a> Classes<'a> {
             )?;
             self.registered(&[package, b".", name].concat(), place)
         };
-        within(place.package).or_else(|| {
+        // Files without a package can belong to different programs, so a class that the file
+        // imports comes before one of another such file.
+        let imported = || {
             let mut found = place
                 .star_imports
                 .split(|&byte| byte == b'|')
                 .filter_map(within);
             let class = found.next()?;
             found.all(|other| other == class).then_some(class)
-        })
+        };
+        within(place.package)
+            .or_else(imported)
+            .or_else(|| self.without_package(name, place))
     }
 
     /// `open:.pets.Dog|-hid:Dog` with full names.
@@ -296,6 +309,7 @@ mod tests {
         let top = || class(false, false, true, &[]);
         let classes = Classes {
             unpackaged: HashMap::new(),
+            unclear: HashSet::new(),
             named: [
                 ("app.Pet", top()),
                 ("app.Hid", class(false, true, false, &[b"A"])),
@@ -366,12 +380,20 @@ mod tests {
                 (b"p.a.A.Hid", class(true)),
                 (b"p.a.A.Two", class(false)),
                 (b"p.b.B.Two", class(false)),
+                (b"p.a.A.Inner", class(false)),
+                (b"p.a.A.Star", class(false)),
+                (b"p.a.A.StarOfLibrary", class(false)),
+                (b"lib.Star", class(false)),
             ]
             .into(),
+            unclear: [b"Inner".as_slice(), b"Two"].into(),
             unpackaged: [
                 (b"Pet".as_slice(), vec![b"p.a.A.Pet".as_slice()]),
                 (b"Hid", vec![b"p.a.A.Hid"]),
                 (b"Two", vec![b"p.a.A.Two", b"p.b.B.Two"]),
+                (b"Inner", vec![b"p.a.A.Inner"]),
+                (b"Star", vec![b"p.a.A.Star"]),
+                (b"StarOfLibrary", vec![b"p.a.A.StarOfLibrary"]),
             ]
             .into(),
         };
@@ -379,7 +401,7 @@ mod tests {
             let place = Place {
                 module,
                 package,
-                star_imports: b"",
+                star_imports: if ty.starts_with("Star") { b"lib" } else { b"" },
             };
             classes
                 .full_name(ty.as_bytes(), &place)
@@ -392,6 +414,11 @@ mod tests {
             ("Hid", b"p.a.A", b"", Some("p.a.A.Hid")),
             ("Two", b"p.b.B", b"", Some("p.b.B.Two")),
             ("Two", b"p.c.C", b"", None),
+            ("Inner", b"p.b.B", b"", None),
+            ("Inner", b"p.a.A", b"", Some("p.a.A.Inner")),
+            ("Star", b"p.b.B", b"", Some("lib.Star")),
+            ("StarOfLibrary", b"p.b.B", b"", None),
+            ("Star", b"p.a.A", b"", Some("p.a.A.Star")),
             ("String", b"p.c.C", b"", None),
         ] {
             assert_eq!(name(ty, module, package).as_deref(), expected, "{ty}");
