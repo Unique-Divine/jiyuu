@@ -2660,13 +2660,12 @@ static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, bool i
     }
     /* A class of the imported file, or of the file of `export const pick = new Act()`. */
     const char *class_dot = end - SKIP_ONE;
-    while (class_dot > below && *class_dot != '.') {
-        class_dot--;
+    while (*class_dot != '.') {
+        class_dot--; /* at the latest the dot before `below` */
     }
     bool one_part = segment_len(in_file, end) == (size_t)(end - in_file);
-    return (one_part && !is_test) || (class_dot > below && variable_beside(r, qn, class_dot, value))
-               ? BELOW_ONE_CLASS
-               : BELOW_NO;
+    return (one_part && !is_test) || variable_beside(r, qn, class_dot, value) ? BELOW_ONE_CLASS
+                                                                              : BELOW_NO;
 }
 
 /* import_map_suffix fallback: a QN that starts with resolved+"." and ends with
