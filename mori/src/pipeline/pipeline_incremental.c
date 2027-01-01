@@ -4176,6 +4176,7 @@ typedef struct {
     bool differ;
 } closure_route_compare_t;
 
+/* A binding can have stored a Route of the same name, which has no key. */
 static void closure_compare_fresh_route(const cbm_gbuf_node_t *node, void *data) {
     static const char prefix[] = "__route__infra__";
     closure_route_compare_t *compare = data;
@@ -4184,7 +4185,8 @@ static void closure_compare_fresh_route(const cbm_gbuf_node_t *node, void *data)
         compare->differ |=
             closure_gql_store_count(compare->run->store,
                                     "SELECT EXISTS(SELECT 1 FROM nodes WHERE project = ?1 AND"
-                                    " qualified_name = ?2)",
+                                    " qualified_name = ?2 AND"
+                                    " instr(properties, '\"key_path\"') > 0)",
                                     compare->run->project, node->qualified_name) != SKIP_ONE;
     }
 }

@@ -4893,6 +4893,8 @@ TEST(incremental_k8s_edits_reach_other_files) {
  * endpoint. An update must see that in files that never had a Route. */
 TEST(incremental_infra_routes_follow_links_in_other_files) {
     static const char hooks[] = "a:\n  webhook: https://shop.example/in\n";
+    static const char both[] =
+        "a:\n  webhook: https://shop.example/in\nb:\n  webhook: https://shop.example/bound\n";
     static const char link[] = "a:\n  url: https://shop.example/in\n";
     static const char other[] = "a:\n  url: https://shop.example/docs\n";
     static const struct {
@@ -4900,16 +4902,21 @@ TEST(incremental_infra_routes_follow_links_in_other_files) {
         const char *text; /* NULL removes the file */
         int routes;
         bool full;
+        int keyed; /* whether the Route of the binding has a key */
     } steps[] = {
-        {"conf/links.yaml", other, 1, false},         /* a link to something else */
-        {"conf/links.yaml", link, 0, true},           /* rules it out */
-        {"conf/links.yaml", "a:\n  b: 1\n", 1, true}, /* no longer */
-        {"conf/more.toml", "url = \"https://shop.example/in\"\n", 0, true}, /* a new file */
-        {"conf/links.yaml", link, 0, false},                                /* a second one */
-        {"conf/more.toml", NULL, 0, false},                                 /* one is left */
-        {"conf/links.yaml", NULL, 1, true},                                 /* none is left */
-        {"conf/links.yaml", other, 1, true}, /* a new YAML file, for any content */
-        {"conf/links.yaml", "a:\n  url: https://shop.example/bound\n", 1, false},
+        {"conf/links.yaml", other, 1, false, 0},         /* a link to something else */
+        {"conf/links.yaml", link, 0, true, 0},           /* rules it out */
+        {"conf/links.yaml", "a:\n  b: 1\n", 1, true, 0}, /* no longer */
+        {"conf/more.toml", "url = \"https://shop.example/in\"\n", 0, true, 0}, /* a new file */
+        {"conf/links.yaml", link, 0, false, 0},                                /* a second one */
+        {"conf/more.toml", NULL, 0, false, 0},                                 /* one is left */
+        {"conf/links.yaml", NULL, 1, true, 0},                                 /* none is left */
+        {"conf/links.yaml", other, 1, true, 0}, /* a new YAML file, for any content */
+        {"conf/links.yaml", "a:\n  url: https://shop.example/bound\n", 1, false, 0},
+        /* A webhook key names the URL of the binding, which is still ruled out. */
+        {"conf/hooks.yaml", both, 1, true, 0},
+        {"conf/links.yaml", other, 1, true, 1}, /* now the Route is that of the key */
+        {"conf/links.yaml", "a:\n  b: 2\n", 1, false, 1},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_infra_links_XXXXXX");
@@ -4925,6 +4932,11 @@ TEST(incremental_infra_routes_follow_links_in_other_files) {
     snprintf(db, sizeof(db), "%s/links.db", tmp);
     static const char routes[] = "SELECT COUNT(*) FROM nodes WHERE qualified_name ="
                                  " '__route__infra__https://shop.example/in' AND label = 'Route'";
+    static const char bound[] = "SELECT COUNT(*) FROM nodes WHERE qualified_name ="
+                                " '__route__infra__https://shop.example/bound'";
+    static const char keyed[] = "SELECT COUNT(*) FROM nodes WHERE qualified_name ="
+                                " '__route__infra__https://shop.example/bound' AND"
+                                " instr(properties, '\"key_path\"') > 0";
     ASSERT_EQ(k8s_inc_index(tmp, db), 0);
     ASSERT_EQ(k8s_inc_count(db, routes), 1);
     ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM edges WHERE type = 'INFRA_MAPS'"), 1);
@@ -4940,6 +4952,8 @@ TEST(incremental_infra_routes_follow_links_in_other_files) {
         cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
         printf("    step %d: routes %d, route %d\n", (int)i, k8s_inc_count(db, routes), (int)route);
         ASSERT_EQ(k8s_inc_count(db, routes), steps[i].routes);
+        ASSERT_EQ(k8s_inc_count(db, bound), 1);
+        ASSERT_EQ(k8s_inc_count(db, keyed), steps[i].keyed);
         ASSERT_EQ(route, steps[i].full ? CBM_INCREMENTAL_ROUTE_FORCED_FULL
                                        : CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     }
