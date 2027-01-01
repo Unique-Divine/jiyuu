@@ -27711,6 +27711,69 @@ TEST(pipeline_swift_in_scope_binding_issue2436) {
     return swift_call_pairs_case(files, 2, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
 }
 
+/* A call without a receiver can run the closure in a property, a parameter or a local value.
+ * It must not go to a class that only has a method of that name. */
+TEST(pipeline_swift_closure_value_is_no_method) {
+    const char *files[] = {
+        "Types.swift",
+        "class Out {\n"
+        "    func put(_ a: Int) {}\n"
+        "    func push(_ a: Int) {}\n"
+        "    func send(_ a: Int) {}\n"
+        "}\n"
+        "class Base {\n"
+        "    var put: (Int) -> Void = { _ in }\n"
+        "    func send(_ a: Int) {}\n"
+        "}\n",
+        "Calls.swift",
+        "class Near {\n"
+        "    var put: (Int) -> Void = { _ in }\n"
+        "    func own() { put(1) }\n"
+        "    func inClosure() { [1].forEach { a in put(a) } }\n"
+        "    func other() { push(1) }\n"
+        "}\n"
+        "class Maybe {\n"
+        "    var put: ((Int) -> Void)?\n"
+        "    func optional() { put?(1) }\n"
+        "}\n"
+        "class Child: Base {\n"
+        "    func inherited() { put(1) }\n"
+        "    func method() { send(1) }\n"
+        "}\n"
+        "class Both {\n"
+        "    var put: Int = 1\n"
+        "    func put(_ a: Int) {}\n"
+        "    func both() { put(1) }\n"
+        "}\n"
+        "class Inner {\n"
+        "    struct Part { var push: Int = 1 }\n"
+        "    func outside() { push(1) }\n"
+        "}\n"
+        "func parameter(put: (Int) -> Void) { put(1) }\n"
+        "func local() {\n"
+        "    let put: (Int) -> Void = { _ in }\n"
+        "    put(1)\n"
+        "}\n",
+    };
+    const swift_call_pair_t pairs[] = {
+        {"Calls.Near.own()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.inClosure()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.own()", "Calls.put", 1},
+        {"Calls.Near.inClosure()", "Calls.put", 1},
+        {"Calls.Child.inherited()", "Types.put", 1},
+        {"Calls.parameter(put:(Int)=>Void)", "Calls.put", 0},
+        {"Calls.Near.other()", "Types.Out.push(_:Int)", 1},
+        {"Calls.Maybe.optional()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Child.inherited()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Child.method()", "Types.Base.send(_:Int)", 1},
+        {"Calls.Both.both()", "Calls.Both.put(_:Int)", 1},
+        {"Calls.Inner.outside()", "Types.Out.push(_:Int)", 1},
+        {"Calls.parameter(put:(Int)=>Void)", "Types.Out.put(_:Int)", 0},
+        {"Calls.local()", "Types.Out.put(_:Int)", 0},
+    };
+    return swift_call_pairs_case(files, 2, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
+}
+
 TEST(pipeline_swift_return_identity_issue2061) {
     const char *returns[] = {"pick()=>Int", "pick()=>String"};
     return swift_declaration_identity_case(
@@ -35931,7 +35994,23 @@ TEST(pipeline_kotlin_known_block_objects) {
         "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n"
         "class Far {\n    val own: (Int) -> Unit = {}\n}\nfun far(block: Far.() -> Unit) {}\n"
         "class Given(val own: (Int) -> Unit)\nfun given(block: Given.() -> Unit) {}\n"
-        "fun near(block: app.use.Near.() -> Unit) {}\n",
+        "fun near(block: app.use.Near.() -> Unit) {}\n"
+        "interface Link {\n    val send: (Int) -> Unit\n}\nfun Link.send() {}\n"
+        "interface Flow<T> {\n    val pass: (T) -> Unit\n}\nfun <T> Flow<T>.pass() {}\n"
+        "class Plug(val fix: () -> Unit, val tie: (String) -> Unit)\n"
+        "fun plug(block: Plug.() -> Unit) {}\nfun Builder.fix(a: Int) {}\n"
+        "class Rock\nfun Rock.sole(a: Int) {}\n"
+        "class Text(val own: (String) -> Unit)\nfun text(block: Text.() -> Unit) {}\n"
+        "class Two {\n    val own: (Int, x: Int) -> Unit = { _, _ -> }\n}\n"
+        "fun two(block: Two.() -> Unit) {}\n"
+        "class Wide(val own: (Long) -> Unit, val sole: (Long) -> Unit)\nfun wide(block: Wide.() -> "
+        "Unit) {}\n"
+        "class Free(val own: suspend (Any) -> Unit)\nfun free(block: Free.() -> Unit) {}\n"
+        "class Self(val own: Self.(Int) -> Unit)\nfun self(block: Self.() -> Unit) {}\n"
+        "class Lazy {\n    val own = { a: Int -> a }\n}\nfun lambda(block: Lazy.() -> Unit) {}\n"
+        "class Title {\n    var own = \"\"\n}\nfun title(block: Title.() -> Unit) {}\n"
+        "class Act {\n    operator fun invoke(a: String) {}\n}\n"
+        "class Acts(val own: Act)\nfun act(block: Acts.() -> Unit) {}\n",
         "package app.use\nimport app.net.*\nimport app.build.*\n"
         "fun known() { engine { config(1) } }\n"
         "fun nested() { engine { build { config(1) } } }\n"
@@ -35948,21 +36027,57 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun givenProperty() { build { given { own(1) } } }\n"
         "fun number() { build { near { install(1) } } }\n"
         "fun hidden() { build { engine { hide(1) } } }\n"
+        "fun written(far: Far, given: Given) {\n    far.own(1)\n    given.own(1)\n}\n"
         "class Owner {\n    private fun keep(a: Int) {}\n"
-        "    fun inside() { engine { keep(1) } }\n}\n"};
+        "    fun inside() { engine { keep(1) } }\n}\n"
+        "fun extended(link: Link, flow: Flow<Int>) {\n    link.send()\n    flow.pass()\n}\n"
+        "fun aroundBlock() { build { plug { fix(1) } } }\n"
+        "fun unrelated(wide: Wide) { wide.sole(1) }\n"
+        "fun textProperty() { build { text { own(1) } } }\n"
+        "fun twoProperty() { build { two { own(1) } } }\n"
+        "fun wideProperty() { build { wide { own(1) } } }\n"
+        "fun freeProperty() { build { free { own(1) } } }\n"
+        "fun selfProperty() { build { self { own(1) } } }\n"
+        "fun lambdaProperty() { build { lambda { own(1) } } }\n"
+        "fun titleProperty() { build { title { own(1) } } }\n"
+        "fun actProperty() { build { act { own(1) } } }\n"
+        "fun actText() { build { act { own(\"x\") } } }\n"
+        "class Scope {\n    fun Plug.tie(a: Int) {}\n"
+        "    fun ownExtension(plug: Plug) { plug.tie(1) }\n}\n"};
     static const struct {
         const char *caller, *callee;
         int count;
-    } calls[] = {{".known", ".Client.config", 1},      {".nested", ".Client.config", 1},
-                 {".nearest", ".Client.install", 1},   {".nearest", ".Builder.install", 0},
-                 {".further", ".Builder.own", 1},      {".member", ".Builder.install", 1},
-                 {".member", ".Client.install", 0},    {".inherited", ".Builder.install", 1},
-                 {".inherited", ".Client.install", 0}, {".receiver", ".Builder.install", 1},
-                 {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0},
-                 {".mine", ".Client.tune", 1},         {".property", ".Builder.own", 0},
-                 {".farProperty", ".Builder.own", 0},  {".givenProperty", ".Builder.own", 0},
-                 {".number", ".Builder.install", 1},   {".hidden", ".Builder.hide", 0},
-                 {".inside", ".Owner.keep", 1}};
+    } calls[] = {{".known", ".Client.config", 1},
+                 {".nested", ".Client.config", 1},
+                 {".nearest", ".Client.install", 1},
+                 {".nearest", ".Builder.install", 0},
+                 {".further", ".Builder.own", 1},
+                 {".member", ".Builder.install", 1},
+                 {".member", ".Client.install", 0},
+                 {".inherited", ".Builder.install", 1},
+                 {".inherited", ".Client.install", 0},
+                 {".receiver", ".Builder.install", 1},
+                 {".receiver", ".Client.install", 0},
+                 {".open", ".Client.config", 0},
+                 {".mine", ".Client.tune", 1},
+                 {".property", ".Builder.own", 0},
+                 {".farProperty", ".Builder.own", 0},
+                 {".givenProperty", ".Builder.own", 0},
+                 {".number", ".Builder.install", 1},
+                 {".hidden", ".Builder.hide", 0},
+                 {".written", ".Builder.own", 0},
+                 {".inside", ".Owner.keep", 1},
+                 {".extended", ".send", 1},
+                 {".extended", ".pass", 1},
+                 {".unrelated", ".sole", 0},
+                 {".textProperty", ".Builder.own", 1},
+                 {".actProperty", ".Builder.own", 1},
+                 {".actText", ".Builder.own", 0},
+                 {".twoProperty", ".Builder.own", 1},
+                 {".wideProperty", ".Builder.own", 0},
+                 {".freeProperty", ".Builder.own", 0},
+                 {".selfProperty", ".Builder.own", 0},
+                 {".lambdaProperty", ".Builder.own", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -35982,10 +36097,23 @@ TEST(pipeline_kotlin_known_block_objects) {
         ASSERT_NOT_NULL(s);
         const char *project = cbm_pipeline_project_name(p);
         for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
-            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            /* A target that is ruled out gets no guess by name either. */
+            int found = calls[i].count
+                            ? count_lsp_calls(s, project, calls[i].caller, calls[i].callee)
+                            : count_calls_with(s, project, calls[i].caller, calls[i].callee, "");
             if (found != calls[i].count) {
                 printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
                        calls[i].callee);
+                wrong++;
+            }
+        }
+        /* The resolver leaves these to the lookup by name. */
+        static const char *guessed[][2] = {
+            {".aroundBlock", ".fix"}, {".ownExtension", ".Scope.tie"}, {".titleProperty", ".own"}};
+        for (size_t i = 0; i < sizeof(guessed) / sizeof(guessed[0]); i++) {
+            if (count_calls_with(s, project, guessed[i][0], guessed[i][1], "") != 1) {
+                printf("  %s with %d files has no edge to %s\n", guessed[i][0], counts[c],
+                       guessed[i][1]);
                 wrong++;
             }
         }
@@ -37564,7 +37692,7 @@ TEST(pipeline_kotlin_old_surface_rebuilds) {
     ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
     ASSERT_EQ(sqlite3_exec(raw,
                            "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
-                           "'\"v\":9', '\"v\":5'), '\"pv\":true,', '') "
+                           "'\"v\":10', '\"v\":5'), '\"pv\":true,', '') "
                            "WHERE rel_path = 'Prices.kt' AND instr(defs_json, '\"pv\":true') > 0",
                            NULL, NULL, NULL),
               SQLITE_OK);
@@ -37913,12 +38041,12 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 9}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 10}, {CBM_LANG_GO, 4}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
     for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); i++) {
-        for (int version = 3; version <= 9; version++) {
+        for (int version = 3; version <= 10; version++) {
             char json[128];
             snprintf(json, sizeof(json), "{\"v\":%d,\"lang\":%d,\"py\":null,\"lsp\":[]}", version,
                      (int)current[i].language);
@@ -37994,10 +38122,16 @@ TEST(pipeline_kotlin_stores_constructor_parameters) {
         "class Second {\n"
         "    constructor(n: Int)\n"
         "}\n"
+        "class Held(val a: (Int, d: Dog) -> Unit, val b: (suspend () -> Unit),\n"
+        "           val c: Dog.() -> Unit, private val d: () -> Unit, val e: (() -> Unit)?) {\n"
+        "    val kept: (String) -> Unit = {}\n"
+        "}\n"
         "interface Face\n"};
     static const struct {
         const char *name, *label, *key, *value;
     } rows[] = {{"All", "Class", "$.fd", "d:Dog|-=n:Int|~t:?|~f:?|~*xs:List"},
+                {"Held", "Class", "$.fd", "a:?(Int,?)|b:?()|c:?(*)|-d:?|e:?"},
+                {"kept", "Variable", "$.ret", "?(String)"},
                 {"All", "Method", "$.pn", "one|two"},
                 {"Empty", "Class", "$.fd", ""},
                 {"Bare", "Class", "$.fd", ""},
@@ -48353,6 +48487,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_swift_try_initializer_types_receiver_issue2061);
     RUN_TEST(pipeline_swift_constructor_receiver_keeps_label_match_issue2061);
     RUN_TEST(pipeline_swift_in_scope_binding_issue2436);
+    RUN_TEST(pipeline_swift_closure_value_is_no_method);
     RUN_TEST(pipeline_swift_default_before_required_candidates_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_unresolved_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_parallel_fallback_issue2061);
