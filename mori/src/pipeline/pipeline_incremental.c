@@ -4476,7 +4476,6 @@ typedef struct {
 
 typedef struct {
     closure_plan_run_t *run;
-    CBMHashTable *rows_by_path;
     const char **dep_targets;
     const char **body_targets;
     int dep_target_count;
@@ -4493,10 +4492,8 @@ typedef const char *(*closure_surface_check_fn)(closure_surface_plan_t *);
 typedef struct {
     closure_surface_check_fn load_stored;
     closure_surface_check_fn load_doc_links;
-    closure_surface_check_fn index_rows;
     closure_surface_check_fn probe;
     closure_surface_check_fn partition_targets;
-    void (*release_row_index)(closure_surface_plan_t *);
     bool (*query_dependents)(closure_surface_plan_t *, bool);
     void (*release_targets)(closure_surface_plan_t *);
     bool (*deleted_doc_scope_changed)(const closure_surface_plan_t *);
@@ -4537,19 +4534,6 @@ static const char *closure_surface_load_doc_links(closure_surface_plan_t *state)
     return NULL;
 }
 
-static const char *closure_surface_index_rows(closure_surface_plan_t *state) {
-    closure_plan_run_t *run = state->run;
-    state->rows_by_path = cbm_ht_create((size_t)run->plan->stored_count * PAIR_LEN);
-    if (!state->rows_by_path) {
-        return "alloc";
-    }
-    for (int i = 0; i < run->plan->stored_count; i++) {
-        cbm_ht_set(state->rows_by_path, run->plan->stored_rows[i].rel_path,
-                   &run->plan->stored_rows[i]);
-    }
-    return NULL;
-}
-
 static const char *closure_surface_probe(closure_surface_plan_t *state) {
     closure_plan_run_t *run = state->run;
     run->probe_files = (cbm_file_info_t *)calloc((size_t)(run->n_changed ? run->n_changed : 1),
@@ -4585,19 +4569,6 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
     }
     return NULL;
 }
-
-typedef struct {
-    bool (*allocate)(closure_surface_plan_t *);
-    const closure_partition_rows_t *(*lookup)(closure_surface_plan_t *, int index, bool deleted);
-    const char *(*namespace_decline)(closure_surface_plan_t *, const closure_partition_rows_t *);
-    bool (*equal_hash)(closure_surface_plan_t *, const closure_partition_rows_t *);
-    bool (*adds_names)(closure_surface_plan_t *, const closure_partition_rows_t *);
-    bool (*scope_repairable)(closure_surface_plan_t *, const closure_partition_rows_t *);
-    void (*append_body)(closure_surface_plan_t *, const char *);
-    void (*append_changed)(closure_surface_plan_t *, const char *);
-    void (*append_deleted)(closure_surface_plan_t *, const char *);
-    void (*mark_deleted_scope_changed)(closure_surface_plan_t *);
-} closure_partition_ops_t;
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef struct {
@@ -4649,8 +4620,12 @@ static const closure_partition_rows_t *closure_partition_lookup(closure_surface_
     /* Keep the row-pointer tuple in native scratch so instrumented C
      * callbacks read native-initialized memory. Valid until the next lookup. */
     closure_partition_rows_t *rows = &state->partition_rows;
-    *rows =
-        (closure_partition_rows_t){.path = path, .stored = cbm_ht_get(state->rows_by_path, path)};
+    *rows = (closure_partition_rows_t){.path = path};
+    /* If a path has two stored rows, the last one counts. */
+    for (int i = run->plan->stored_count - 1; i >= 0 && !rows->stored; i--) {
+        const cbm_lsp_surface_row_t *stored = &run->plan->stored_rows[i];
+        rows->stored = stored->rel_path && strcmp(stored->rel_path, path) == 0 ? stored : NULL;
+    }
     if (!deleted) {
         rows->added = run->stored_paths && !cbm_ht_get(run->stored_paths, path);
         for (int i = 0; i < run->probe_count; i++) {
@@ -4902,10 +4877,6 @@ bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_
         return false;
     }
     closure_surface_plan_t state = {.run = &run, .test_partition = input};
-    if (closure_surface_index_rows(&state)) {
-        surface_name_set_free(run.removed_names);
-        return false;
-    }
     const char *why = closure_partition(&state);
     cbm_surface_partition_test_result_t result = {
         .decline = why,
@@ -4919,15 +4890,10 @@ bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_
     };
     report(input->userdata, &result);
     free(state.dep_targets);
-    cbm_ht_free(state.rows_by_path);
     surface_name_set_free(run.removed_names);
     return true;
 }
 #endif
-
-static void closure_surface_release_row_index(closure_surface_plan_t *state) {
-    cbm_ht_free(state->rows_by_path);
-}
 
 static bool closure_surface_query_dependents(closure_surface_plan_t *state, bool body_only) {
     closure_plan_run_t *run = state->run;
@@ -4956,10 +4922,8 @@ static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t
     static const closure_surface_ops_t ops = {
         .load_stored = closure_surface_load_stored,
         .load_doc_links = closure_surface_load_doc_links,
-        .index_rows = closure_surface_index_rows,
         .probe = closure_surface_probe,
         .partition_targets = closure_surface_partition_targets,
-        .release_row_index = closure_surface_release_row_index,
         .query_dependents = closure_surface_query_dependents,
         .release_targets = closure_surface_release_targets,
         .deleted_doc_scope_changed = closure_surface_deleted_doc_scope_changed,
