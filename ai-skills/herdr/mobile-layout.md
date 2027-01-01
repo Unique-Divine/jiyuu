@@ -28,35 +28,23 @@ before the renaming finishes.
 
 ## Name Chats by Topic
 
-After a split, sibling tabs share a label. Chats also drift from their first
-topic, so read them before naming them.
+After a split, sibling tabs share the original tab's label, and long-running
+chats often drift from their opening prompt. Pane IDs remain stable when a chat
+moves within its workspace, whereas tab numbers shift with position.
 
-1. Give a read-only subagent the list of chats: pane ID, agent kind, session
-   ID, tab label, and current agent name. Pane IDs stay the same when a chat
-   moves within its workspace. Tab numbers do not.
-2. Have it judge each chat by its recent user messages and latest work.
-   Terminal titles are often stale. It must not prompt, focus, move, or rename
-   anything, or print credentials.
-3. Ask for these for each chat:
-   - **Agent name:** Two to four words that fit `[a-z][a-z0-9_-]{0,31}`, unique
-     among live agents. Keep a name that still fits.
-   - **Tab suffix:** At most 18 characters. Keep the project prefix only when
-     it still describes the chat.
-   - **State:** One sentence on the topic and whether the chat is waiting on
-     the user, working, or finished.
-4. Before replacing an agent name, search the user's agent tooling and
-   configuration for it. Scripts and other chats can use the name as an
-   address. Keep the name, or update the caller, if something live uses it.
-5. Apply the names:
+Follow [Name and Describe Open Chats](chat-names.md) to inspect each chat's
+latest turns, protect referenced `agent.name` addresses, and assign clear
+labels:
 
-   ```bash
-   herdr agent rename <pane-id> <agent-name>
-   herdr tab rename <tab-id> 0-<suffix>
-   ```
+```bash
+herdr pane rename <pane-id> "<concise description up to 44 chars>"
+herdr agent rename <pane-id> <agent-slug>   # only when unreferenced
+herdr tab rename <tab-id> 0-<suffix>        # suffix up to 18 chars
+```
 
-On the numbered fork, a label with a single-digit prefix shows the tab's
-current position, so `0-<suffix>` works for every tab. A two-digit prefix is
-fixed text and goes stale when tabs move.
+Set both `tab.label` and `pane.label` on single-chat mobile tabs. The narrow
+phone tab bar displays `0-<suffix>` using the tab's live position, while the
+**Go to agent** overlay and plugin `herdr-jiyuu` display `pane.label` directly.
 
 ## Verify and Report
 
