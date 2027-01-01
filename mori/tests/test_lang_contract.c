@@ -2022,6 +2022,32 @@ TEST(contract_grpc_client_meets_proto_route) {
     PASS();
 }
 
+/* A method with other parameters or results, or a field of the name, does not implement it. */
+TEST(contract_go_implements_by_the_number_of_values) {
+    const LangFile files[] = {
+        {"go.mod", "module example.com/shop\n\ngo 1.22\n"},
+        {"api.go", "package shop\n\ntype Reader interface{ Read(a int) int }\n\n"
+                   "type Span interface {\n\tAt(start, end int) (n int, err error)\n}\n"},
+        {"types.go",
+         "package shop\n\ntype Right struct{}\n\nfunc (Right) Read(n int) int { return n }\n\n"
+         "type Params struct{}\n\nfunc (Params) Read() int { return 0 }\n\n"
+         "type Results struct{}\n\nfunc (Results) Read(a int) {}\n\n"
+         "type Field struct{ Read func(a int) int }\n\n"
+         "type Window struct{}\n\nfunc (*Window) At(int, int) (int, error) { return 0, nil }\n\n"
+         "type Point struct{}\n\nfunc (*Point) At(start int) (n int, err error) { return 0, nil "
+         "}\n"}};
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, sizeof(files) / sizeof(files[0]),
+        "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT e.type || ':' || s.name || '>' "
+        "|| t.name AS line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = "
+        "e.target_id WHERE e.type IN ('IMPLEMENTS', 'OVERRIDE') ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "IMPLEMENTS:Right>Reader IMPLEMENTS:Window>Span OVERRIDE:At>At "
+                       "OVERRIDE:Read>Read");
+    PASS();
+}
+
 /* Which type and trait an impl names, when others have the same names. */
 TEST(contract_rust_impl_names_the_right_type) {
 #define CARD_IMPL(type) "impl Show for " type " {\n    fn show(&self) {}\n}\n"
@@ -2297,6 +2323,7 @@ SUITE(lang_contract) {
 
     /* Rich per-language invariants (P3). */
     RUN_TEST(contract_go_calls);
+    RUN_TEST(contract_go_implements_by_the_number_of_values);
     RUN_TEST(contract_rust_methods);
     RUN_TEST(contract_csharp_methods);
     RUN_TEST(contract_php_methods);
