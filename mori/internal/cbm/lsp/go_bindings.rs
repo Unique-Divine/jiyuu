@@ -20,20 +20,14 @@ pub(super) fn binding_name<'file>(
         .filter(|name| *name != c"_")
 }
 
-fn first_value(node: Node<'_>) -> Node<'_> {
-    if node.kind() == c"expression_list" {
-        node.named_children().next().unwrap_or(node)
-    } else {
-        node
-    }
-}
-
+/// The expressions of a list, or the one expression. A comment between them is none.
 pub(super) fn values(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     let list = node.kind() == c"expression_list";
     (!list)
         .then_some(node)
         .into_iter()
         .chain(list.then(|| node.named_children()).into_iter().flatten())
+        .filter(|node| node.kind() != c"comment")
 }
 
 fn only_value(node: Node<'_>) -> Option<Node<'_>> {
@@ -47,7 +41,7 @@ fn short_declaration(file: &File<'_>, left: Node<'_>, right: Node<'_>) {
     let ty = single.map(|node| evaluate(file, Some(node), 0));
     let callable = single.and_then(|node| exact_callable(file, node));
     if left.kind() == c"expression_list" {
-        for (index, target) in left.named_children().enumerate() {
+        for (index, target) in values(left).enumerate() {
             let Some(name) = binding_name(file, target) else {
                 continue;
             };
@@ -70,6 +64,8 @@ fn short_declaration(file: &File<'_>, left: Node<'_>, right: Node<'_>) {
 fn assignment(file: &File<'_>, left: Node<'_>, right: Node<'_>) {
     let paired = values(left).count() == values(right).count();
     let mut right = values(right);
+    // Go evaluates all values before it assigns the first.
+    let mut bindings = Vec::new();
     for target in values(left) {
         // Position matters even for blank identifiers and non-binding targets.
         let value = paired.then(|| right.next()).flatten();
@@ -78,6 +74,9 @@ fn assignment(file: &File<'_>, left: Node<'_>, right: Node<'_>) {
         };
         let ty = evaluate(file, value, 0);
         let callable = value.and_then(|node| exact_callable(file, node));
+        bindings.push((name, ty, callable));
+    }
+    for (name, ty, callable) in bindings {
         // Unknown RHS calls clear a previous exact callable on this name.
         file.bind_value(name, ty, callable);
     }
@@ -88,28 +87,55 @@ fn declaration(file: &File<'_>, node: Node<'_>) {
     if is_const && node.field(c"name").is_none() {
         return;
     }
+    let given = node.field(c"type").map(|ty| parse(file, Some(ty)));
     let value = node.field(c"value");
-    let ty = match node.field(c"type") {
-        Some(ty) => parse(file, Some(ty)),
-        None => evaluate(file, value.map(first_value), 0),
-    };
-    let callable = value
-        .and_then(only_value)
-        .and_then(|node| exact_callable(file, node));
     if is_const {
         if let Some(name) = node
             .field(c"name")
             .and_then(|name| binding_name(file, name))
         {
+            let ty = given.unwrap_or_else(|| {
+                evaluate(file, value.and_then(|node| values(node).next()), 0)
+            });
+            let callable = value
+                .and_then(only_value)
+                .and_then(|node| exact_callable(file, node));
             file.bind_value(name, ty, callable);
         }
-    } else {
-        for name in node
-            .named_children()
-            .filter_map(|name| binding_name(file, name))
-        {
-            file.bind_value(name, ty, callable);
-        }
+        return;
+    }
+    // `var a, b = x, y` has a value for each name. `var a, b = f()` has one
+    // call with a result for each name.
+    let names = || {
+        node.named_children()
+            .filter(|child| child.kind() == c"identifier")
+    };
+    let results = value
+        .and_then(only_value)
+        .filter(|_| given.is_none() && names().nth(1).is_some())
+        .map(|call| evaluate(file, Some(call), 0));
+    let mut values = value.into_iter().flat_map(values);
+    // The values do not see the new names.
+    let mut bindings = Vec::new();
+    for (index, name) in names().enumerate() {
+        let value = values.next().filter(|_| results.is_none());
+        let Some(name) = binding_name(file, name) else {
+            continue;
+        };
+        let ty = match (given, results) {
+            (Some(ty), _) => ty,
+            (None, Some(results)) => file
+                .tuple_element(results, index)
+                // `var v, ok = m[key]` has the value first.
+                .or((index == 0).then_some(results))
+                .unwrap_or_else(|| file.unknown()),
+            (None, None) => evaluate(file, value, 0),
+        };
+        let callable = value.and_then(|node| exact_callable(file, node));
+        bindings.push((name, ty, callable));
+    }
+    for (name, ty, callable) in bindings {
+        file.bind_value(name, ty, callable);
     }
 }
 
@@ -132,7 +158,7 @@ fn range(file: &File<'_>, node: Node<'_>) {
         .field(c"left")
         .filter(|node| node.kind() == c"expression_list")
     {
-        for (position, node) in left.named_children().enumerate() {
+        for (position, node) in values(left).enumerate() {
             if let Some(name) = binding_name(file, node) {
                 file.bind(name, if position == 0 { key } else { value });
             }
@@ -236,10 +262,15 @@ fn function(file: &File<'_>, node: Node<'_>) {
         return;
     };
     file.set_caller(caller);
+    body(file, node);
+}
+
+/// Resolve the body of a function, a method or a function literal with its
+/// parameters and named results in a scope of their own.
+pub(super) fn body(file: &File<'_>, node: Node<'_>) {
     let Some(_scope) = file.push_scope() else {
         return;
     };
-
     if let Some(params) = node.field(c"parameters") {
         bind_parameters(file, params, true, false);
     }
@@ -259,18 +290,36 @@ fn function(file: &File<'_>, node: Node<'_>) {
 
 pub(super) fn file(file: &File<'_>, root: Node<'_>) {
     // Package bindings precede function bodies, independent of source order.
-    for declaration in root.named_children().filter(|node| {
-        matches!(
-            node.kind().to_bytes(),
-            b"var_declaration" | b"const_declaration"
-        )
-    }) {
+    let values = || {
+        root.named_children().filter(|node| {
+            matches!(
+                node.kind().to_bytes(),
+                b"var_declaration" | b"const_declaration"
+            )
+        })
+    };
+    for declaration in values() {
         if !file.keep_working() {
             return;
         }
-        for spec in declaration.named_children() {
-            statement(file, spec);
+        for child in declaration.named_children() {
+            // `var ( ... )` holds its variables in a list.
+            let list = child.kind() == c"var_spec_list";
+            for spec in
+                list.then(|| child.named_children()).into_iter().flatten()
+            {
+                statement(file, spec);
+            }
+            statement(file, child);
         }
+    }
+    // A call outside a function belongs to the package, as in the extractor.
+    file.set_caller(file.package);
+    for declaration in values() {
+        if !file.keep_working() {
+            return;
+        }
+        file.walk(declaration);
     }
     for declaration in root.named_children().filter(|node| {
         matches!(

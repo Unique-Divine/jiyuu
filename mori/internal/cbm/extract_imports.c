@@ -111,15 +111,17 @@ static const char *path_last(CBMArena *a, const char *path) {
 // --- Go imports ---
 // import_declaration -> import_spec_list -> import_spec -> (name, path)
 
-typedef void (*CBMGoImportSink)(void *context, const char *path, size_t path_len,
-                                const char *name, size_t name_len);
+typedef void (*CBMGoImportSink)(void *context, const char *path, size_t path_len, const char *name,
+                                size_t name_len, bool from_path);
+extern const char *mori_go_package_name(TSNode root, const char *source, size_t source_len,
+                                        size_t *name_len);
 extern void mori_go_extract_imports(TSNode root, const char *source, size_t source_len,
                                     void *context, CBMGoImportSink sink);
 
 /* The extractor lends both byte slices for this call. Store them in the
  * result arena, which outlives the borrowed Tree-sitter tree and source. */
-static void store_go_import(void *context, const char *path, size_t path_len,
-                            const char *name, size_t name_len) {
+static void store_go_import(void *context, const char *path, size_t path_len, const char *name,
+                            size_t name_len, bool from_path) {
     CBMExtractCtx *ctx = context;
     const char *module_path = cbm_arena_strndup(ctx->arena, path, path_len);
     if (!module_path) {
@@ -127,6 +129,7 @@ static void store_go_import(void *context, const char *path, size_t path_len,
     }
     CBMImport import = {
         .local_name = cbm_arena_strndup(ctx->arena, name, name_len),
+        .local_name_from_path = from_path,
         .module_path = module_path,
     };
     cbm_imports_push(&ctx->result->imports, ctx->arena, import);
@@ -135,6 +138,12 @@ static void store_go_import(void *context, const char *path, size_t path_len,
 static void parse_go_imports(CBMExtractCtx *ctx) {
     if (!ctx->source || ctx->source_len < 0)
         return;
+    size_t name_len = 0;
+    const char *name =
+        mori_go_package_name(ctx->root, ctx->source, (size_t)ctx->source_len, &name_len);
+    if (name) {
+        ctx->result->namespace_name = cbm_arena_strndup(ctx->arena, name, name_len);
+    }
     mori_go_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx, store_go_import);
     cbm_log_debug("extract.go_imports", "implementation", "rust");
 }

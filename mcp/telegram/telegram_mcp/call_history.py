@@ -71,6 +71,7 @@ CODES = frozenset(
         "chat_private",
         "connection_lost",
         "cooldown",
+        "cursor_expired",
         "daily_cap",
         "duplicate_pool_reference",
         "flood_wait",
@@ -459,7 +460,7 @@ class History:
             os.close(root)
 
     def _prune_old_error_file(self, root: int) -> None:
-        """Versions before 3.1.1 kept inputs and error text in this file without a limit."""
+        """Versions before 3.3.0 kept inputs and error text in this file without a limit."""
         with suppress(FileNotFoundError):
             last_entry = os.stat(OLD_ERROR_FILE, dir_fd=root, follow_symlinks=False).st_mtime
             if _date_now().timestamp() - last_entry > self._keep_days * 86400:

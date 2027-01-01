@@ -6,6 +6,7 @@ mod hierarchy;
 mod index_build;
 mod scope;
 mod units;
+pub(crate) use units::mori_cs_project_may_link;
 mod usings;
 
 use crate::ffi_output;

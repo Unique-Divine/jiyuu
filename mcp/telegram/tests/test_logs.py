@@ -34,7 +34,7 @@ MARKER = "zqmarkerzq"
 def history(monkeypatch):
     for name in logs.AGENT_VARIABLES:
         monkeypatch.delenv(name, raising=False)
-    history = History(call_history.default_root(), version="3.1.1")
+    history = History(call_history.default_root(), version="3.3.0")
     monkeypatch.setattr(call_history, "_history", history)
     return history
 

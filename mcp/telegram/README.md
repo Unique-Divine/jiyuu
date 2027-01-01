@@ -430,7 +430,7 @@ if `BOKU_HOME` is unset. They are named by UTC day, such as
 search text, tool inputs and error text are never recorded, here or in the
 daemon's log.
 
-Versions before 3.1.1 also wrote `mcp_errors.log` in that directory, which did
+Versions before 3.3.0 also wrote `mcp_errors.log` in that directory, which did
 hold tool inputs. The daemon deletes it 30 days after its last entry. You can
 delete it sooner. Old lines in the daemon's own log can hold inputs too.
 
@@ -438,6 +438,23 @@ History is diagnostic. Queue pressure and disk failures can lose records.
 The next successful write reports known gaps. A process crash can leave a
 call without an end record or drop queued records. A missing record cannot
 establish whether Telegram performed an operation.
+
+## Page Through Chats and History
+
+Call `list_chats(chat_type="user", limit=50, cursor="start")`. Save the
+`results` and `next_cursor` together. Pass that cursor unchanged with the
+same account and filters until it is null. The limit of 1 to 100 counts
+dialogs before filtering, so even an empty page can have a next cursor.
+Each cursor continues one Telethon iterator, keeping its buffered dialogs,
+dates, message IDs and input peers together. Use it once. Each account
+keeps up to eight active scans. After a restart, eviction or lost response,
+`cursor_expired` means to restart at `"start"` and deduplicate by chat ID.
+
+For each chat, call `get_history(chat_id=..., limit=100)`, then pass the
+smallest returned message ID as `before_id` for the next page. The boundary
+message is excluded. Stop at an empty page. Save progress only on success
+and honor Telegram's wait time before retrying. A chat can move toward the
+front during a scan, so refresh from the beginning on the next pass.
 
 ## Develop and Troubleshoot
 

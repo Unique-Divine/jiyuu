@@ -229,6 +229,7 @@ struct cbm_pipeline {
      * without consulting cbm_artifact_export_last_error() directly — that
      * global can still hold a PREVIOUS run's error. */
     char export_error[CBM_SZ_1K];
+    char stopped_by[CBM_PIPELINE_STOPPED_BY_SIZE]; /* see cbm_pipeline_stopped_by */
 
     /* Indexing state (set during run) */
     cbm_gbuf_t *gbuf;
@@ -371,9 +372,28 @@ bool cbm_pipeline_is_frozen(const cbm_pipeline_t *p) {
     return p && p->frozen;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* How often a frozen run looked for a cancel, and at which look to cancel it. */
+static int frozen_checks;
+static int frozen_cancel_at;
+
+void cbm_pipeline_test_frozen_cancel_at(int check) {
+    frozen_checks = 0;
+    frozen_cancel_at = check;
+}
+
+int cbm_pipeline_test_frozen_checks(void) {
+    return frozen_checks;
+}
+#endif
+
 int cbm_pipeline_frozen_checkpoint(cbm_pipeline_t *p) {
     if (!p || !p->frozen)
         return 0;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (++frozen_checks == frozen_cancel_at)
+        atomic_store(p->cancelled, 1);
+#endif
     atomic_int *external = p->frozen->external_cancelled;
     if (external && atomic_load(external))
         atomic_store(p->cancelled, 1);
@@ -1002,6 +1022,10 @@ void cbm_pipeline_get_resource_violation(const cbm_pipeline_t *p,
     if (violation) {
         *violation = p ? p->resource_violation : (cbm_index_resource_violation_t){0};
     }
+}
+
+char *cbm_pipeline_stopped_by(cbm_pipeline_t *p) {
+    return p ? p->stopped_by : NULL;
 }
 
 const char *cbm_pipeline_export_error(const cbm_pipeline_t *p) {
@@ -5057,6 +5081,8 @@ static void staged_prepare_set_macros(cbm_staged_run_t *run, bool enabled) {
 static bool staged_prepare_load_config(cbm_staged_run_t *run) {
     if (!pipeline_load_test_config(run->pipeline)) {
         cbm_log_error("pipeline.err", "phase", "test_declarations_config");
+        (void)snprintf(run->pipeline->stopped_by, sizeof(run->pipeline->stopped_by), "%s",
+                       CBM_USERCONFIG_PROJECT_FILE);
         return false;
     }
     return true;
@@ -5785,6 +5811,7 @@ static bool source_run_prepare(cbm_source_run_t *run) {
     cbm_log_debug("pipeline.setup", "step", "stage");
     pipeline_release_test_config(p);
     p->export_error[0] = '\0';
+    p->stopped_by[0] = '\0';
     run->publication.final_path = resolve_db_path(p);
     return run->publication.final_path && ensure_db_parent(run->publication.final_path);
 }
