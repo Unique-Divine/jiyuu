@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_longlong};
 use std::ops::Range;
 
 use super::edge_text::{self, Evidence};
-use super::possibles::{Possibles, display_name};
+use super::possibles::{Possible, PossibleCaller, Possibles, display_name};
 use super::{Leg, Row};
 use crate::decorator_tags::json::{write_real, write_str};
 use crate::ffi_output::c_str;
@@ -441,7 +441,8 @@ pub(super) struct Trace<'a> {
     pub(super) unresolved: (bool, bool),
     pub(super) callees: Leg<'a>,
     pub(super) callers: Leg<'a>,
-    pub(super) possibles: Option<Possibles>,
+    pub(super) possibles: Option<Possibles<Possible>>,
+    pub(super) possible_callers: Option<Possibles<PossibleCaller>>,
     pub(super) tests: bool,
     pub(super) risk: bool,
     pub(super) data_flow: bool,
@@ -458,17 +459,21 @@ struct Shown {
     over_budget: bool,
 }
 
+fn has_items<T>(possibles: Option<&Possibles<T>>) -> bool {
+    possibles.is_some_and(|possibles| !possibles.items.is_empty())
+}
+
 impl Trace<'_> {
     /// Write the largest page of up to `requested` rows that fits the budget.
-    /// The possible callees go first, then the optional columns, then rows. A
+    /// The possible callees and callers go first, then the optional columns, then rows. A
     /// row is never cut.
     pub(super) fn fit(
         &self,
         requested: usize,
         page: impl Fn(usize) -> Page,
     ) -> Option<CString> {
-        let has_possibles =
-            self.possibles.as_ref().is_some_and(|p| !p.items.is_empty());
+        let has_possibles = has_items(self.possibles.as_ref())
+            || has_items(self.possible_callers.as_ref());
         let mut shown = Shown {
             possibles: true,
             optional: true,
@@ -587,12 +592,19 @@ impl Trace<'_> {
                 }
             }
         }
-        if !shown.possibles {
+        if !shown.possibles && has_items(self.possibles.as_ref()) {
             out.boolean(c"possible_callees_omitted", true);
+        }
+        if !shown.possibles && has_items(self.possible_callers.as_ref()) {
+            out.boolean(c"possible_callers_omitted", true);
         }
     }
 
-    fn possible_callees(&self, out: &mut Output, possibles: &Possibles) {
+    fn possible_callees(
+        &self,
+        out: &mut Output,
+        possibles: &Possibles<Possible>,
+    ) {
         let contract =
             |index: usize| display_name(self.callees.rows[index].node);
         let key = c"possible_callees";
@@ -638,6 +650,60 @@ impl Trace<'_> {
         }
     }
 
+    /// Nothing when there is none, so most answers stay as they are.
+    fn possible_callers(
+        out: &mut Output,
+        possibles: &Possibles<PossibleCaller>,
+    ) {
+        let items = &possibles.items;
+        let key = c"possible_callers";
+        match out {
+            _ if items.is_empty() => {}
+            Output::Tree(tree) => {
+                let columns = [c"caller", c"contract", c"implementation"];
+                table(tree, key, items.len(), &columns);
+                for item in items {
+                    tree_row(
+                        tree,
+                        &[
+                            Cell::Text(display_name(&item.caller)),
+                            Cell::Text(&item.contract),
+                            Cell::Text(&item.implementation),
+                        ],
+                    );
+                }
+            }
+            Output::Json(json) => {
+                json.key(key);
+                json.open(b'[');
+                for items in items.chunk_by(|a, b| {
+                    a.contract == b.contract
+                        && a.implementation == b.implementation
+                }) {
+                    json.open(b'{');
+                    json.key(c"implementation");
+                    json.text(&items[0].implementation);
+                    json.key(c"contract");
+                    json.text(&items[0].contract);
+                    json.key(c"callers");
+                    let names: Vec<_> = items
+                        .iter()
+                        .map(|item| display_name(&item.caller))
+                        .collect();
+                    json.texts(&names);
+                    json.close(b'}');
+                }
+                json.close(b']');
+            }
+        }
+        if possibles.truncated {
+            out.boolean(c"possible_callers_truncated", true);
+        }
+        if possibles.failed {
+            out.boolean(c"possible_callers_incomplete", true);
+        }
+    }
+
     fn render(&self, page: &Page, shown: Shown) -> Option<CString> {
         let columns = Columns {
             risk: self.risk && shown.optional,
@@ -673,6 +739,11 @@ impl Trace<'_> {
             self.callers_total(&mut out);
             let start = self.start.inbound;
             leg(&mut out, c"callers", &self.callers, start, page.inbound);
+        }
+        if let Some(possibles) =
+            self.possible_callers.as_ref().filter(|_| shown.possibles)
+        {
+            Self::possible_callers(&mut out, possibles);
         }
         self.truncation(&mut out, page, shown);
         out.finish()
