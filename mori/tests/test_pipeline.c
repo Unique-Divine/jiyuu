@@ -38328,9 +38328,9 @@ TEST(pipeline_kotlin_same_class_in_packages) {
 TEST(pipeline_kotlin_chain_keeps_right_targets) {
     enum { FILES = 10, PADDING = 60 };
     const char *files[FILES + PADDING] = {
-        "screen/Screen.kt", "track/Track.kt",   "net/Request.kt", "net/RequestTest.kt",
-        "net/late/Late.kt", "net/plug/Plug.kt", "use/Use.kt",     "desk/Ticket.kt",
-        "hall/Hall.kt",     "shop/Shop.kt"};
+        "screen/Screen.kt",   "track/Track.kt",   "net/Request.kt", "net/RequestTest.kt",
+        "net/late/Errors.kt", "net/plug/Plug.kt", "use/Use.kt",     "desk/Ticket.kt",
+        "hall/Hall.kt",       "shop/Shop.kt"};
     const char *contents[FILES + PADDING] = {
         "package screen\nfun inChain() { listOf(Entry(\"a\", 1)).size.hashCode() }\n"
         "fun inLambda(l: List<String>) { l.map { Entry(it, 1) }.size.hashCode() }\n"
