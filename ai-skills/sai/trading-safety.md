@@ -2,8 +2,9 @@
 
 Use this workflow when a person asks to trade with their Sai funds. For a
 new strategy, suggest a [paper run](workflows/paper-trading.md) before the
-first live trade. Paper trading omits borrowing fees. Use the live
-confirmation steps when the person decides to trade live.
+first live trade. Paper trading omits borrowing fees, price impact, the
+profit fee, and the rapid-close fee, so live results can be worse. Use the
+live confirmation steps when the person decides to trade live.
 
 ## Preview, Confirm, and Follow a Live Trade
 
@@ -138,7 +139,7 @@ CLI dry runs and MCP previews return the `estimates` object.
 | Field | Inputs and precision |
 | --- | --- |
 | `fees.amountUsdc` | Perp's decimal fee rates and $1 per USDC. Perp floors each component to six-decimal USDC base units. Opens and closes show undiscounted execution fees. The `excludes` list names omitted costs and discounts. |
-| `liquidationPrice.price` | Perp's 90% PnL threshold and two 5% liquidation fee components, floored separately. Opens use the reference or trigger as the entry and deduct the estimated opening fees from collateral. Position changes use the stored entry price and the projected collateral and leverage. The estimate excludes accrued borrowing fees. |
+| `liquidationPrice.price` | Perp's 90% PnL threshold and two 5% liquidation fee components, floored separately. Opens use the reference or trigger as the entry and deduct the estimated opening fees from collateral. Position changes use the stored entry price and the projected collateral and leverage. The estimate excludes accrued borrowing fees. On an open position, they move the liquidation price toward the entry price, so tell the person that the estimate is not fixed. Read the current price from the open position. |
 | `worstCaseFill.price` | Keeper's market price, the supplied CLI market reference, or the order trigger. Perp rounds each slippage distance down to 18 decimal places. The `side` field identifies an upper bound for a long or a lower bound for a short. |
 
 The `observedAt` field gives the UTC time the CLI or MCP server read a

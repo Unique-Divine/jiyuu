@@ -20,7 +20,7 @@ contract accepts, which is the quickest way to check a name.
 | **Oracle** | `nibi1xfwyfwtdame6645lgcs4xvf4u0hpsuvxrcelfwtztu0pv7n4l6hqw5a8gj` |
 | SLP-USDC Vault — Group 0 | `nibi193m2a00pmdsvkcvugrfewqzhtq6k0srkjzvxp2sk357vlpspx5vqxu8d7p` |
 | SLP-stNIBI Vault — Group 0 | `nibi1mrplvu3scplnrgns96kg0j8pk3l2p9c7eaz0qdedx0kt3vmcujyqrjkfej` |
-| SLP-USDC Vault — Group 1 | `nibi1waf5c8z55qvjay4de8wkm9cxyt6wa8zdnrvlexjrq77lqgqf258q3yn7l8` |
+| SLP-USDC Vault — Group 1 (retired, no new deposits) | `nibi1waf5c8z55qvjay4de8wkm9cxyt6wa8zdnrvlexjrq77lqgqf258q3yn7l8` |
 | SLP-stNIBI Vault — Group 1 | `nibi1pgurgas0za436c3fm2km99zkzutfx0jwpn7meespv6szv8c8g39qjz2tvj` |
 
 Confirm an address by querying it; a wrong address fails with "contract not found".
@@ -31,6 +31,7 @@ Group meanings:
 - `GroupIndex(2)` = exotic
 - `GroupIndex(3)` = watch assets
 - `GroupIndex(4)` = equities and commodities
+- `GroupIndex(5)` = Pokemon PSA 10 index
 
 Vault mappings are shared across some groups. Query `get_vault_address` for the
 exact group/collateral pair when in doubt. Mainnet currently maps:
@@ -39,6 +40,7 @@ exact group/collateral pair when in doubt. Mainnet currently maps:
 - Group 2: USDC vault `nibi193m2a00pmdsvkcvugrfewqzhtq6k0srkjzvxp2sk357vlpspx5vqxu8d7p`; stNIBI vault `nibi1pgurgas0za436c3fm2km99zkzutfx0jwpn7meespv6szv8c8g39qjz2tvj`
 - Group 3: USDC vault `nibi1waf5c8z55qvjay4de8wkm9cxyt6wa8zdnrvlexjrq77lqgqf258q3yn7l8`; stNIBI vault `nibi1pgurgas0za436c3fm2km99zkzutfx0jwpn7meespv6szv8c8g39qjz2tvj`
 - Group 4: USDC vault `nibi193m2a00pmdsvkcvugrfewqzhtq6k0srkjzvxp2sk357vlpspx5vqxu8d7p`; stNIBI vault `nibi1mrplvu3scplnrgns96kg0j8pk3l2p9c7eaz0qdedx0kt3vmcujyqrjkfej`
+- Group 5: USDC vault `nibi193m2a00pmdsvkcvugrfewqzhtq6k0srkjzvxp2sk357vlpspx5vqxu8d7p`
 
 ## Related references and skills
 
@@ -146,21 +148,21 @@ Two layers of limits. A trade is rejected if **either** is exceeded (`ExposureLi
 ```bash
 # Pair OI — limit for a specific market
 sai_perps_q "$PERP" '{"get_borrowing_pair_oi":{"collateral_index":1,"market_index":0}}'
-# → {"data":{"long":"...","short":"...","max":"10000000000000"}}
+# → {"data":{"long":"...","short":"...","max":"1000000000000"}}
 
 # Group OI — shared limit across all markets in the group
 sai_perps_q "$PERP" '{"get_borrowing_group_oi":{"collateral_index":1,"group_index":0}}'
-# → {"data":{"long":"...","short":"...","max":"10000000000"}}
+# → {"data":{"long":"...","short":"...","max":"1000000000000"}}
 ```
 
-Recorded mainnet snapshot (Group 0 + USDC): pair max = 10,000,000 USDC, group max = 10,000 USDC. Group is usually the binding constraint.
+Mainnet on 2026-12-31 (BTC, Group 0, USDC): pair max = 1,000,000 USDC, group max = 1,000,000 USDC. Limits change and differ by market, so query both.
 
 ## Fee config validation
 
 Validate deployed fee parameters with on-chain queries (`get_fees`,
 `get_fee_tiers`, `get_trader_fee_multiplier`, `get_pending_gov_fees`). Expected
-defaults, tier table, validation checklist, and settings that are **not**
-queryable on-chain are in
+values, tier table, validation checklist, and settings without a dedicated
+query are in
 [Fee configuration validation](#fee-configuration-validation).
 
 ## Curated query reference
@@ -197,7 +199,6 @@ You can use agent skill `nibiru-cli` to pull any of this information.
 {"get_trade_raw":{"trader":"nibi1...","index":0}}
 {"get_trades":[["nibi1...",0],["nibi1...",1]]}
 {"list_trades_for_user":{"trader":"nibi1...","show_closed":false,"show_conditional":false,"scan_limit":100,"start_idx":null}}
-{"get_trade_info":{"trader":"nibi1...","index":0}}
 {"get_trade_infos":{"trader":"nibi1..."}}
 {"get_trade_pnl":{"trader":"nibi1...","index":0}}
 {"get_liquidation_price":{"trade_id":"UserTradeIndex(0)","trader":"nibi1...","include_borrowing_fees":true}}
@@ -302,7 +303,7 @@ You can use agent skill `nibiru-cli` to pull any of this information.
   deposit list. Returns `locked_deposits: [(deposit_id, LockedDeposit)]` (type
 `AllLockedDepositsResponse`)
 - `{"user_locked_deposits":{"user":"nibi1..."}}` - Locked deposits owned by a user. Returns `UserLockedDepositsResponse` with `locked_deposits: [(deposit_id, LockedDeposit)]`.
-- `{"lock_discount_p":{"collat_p":"1.0","lock_duration":0}}` - Simulated lock discount for a collateralization ratio and lock duration. Returns a `Decimal` discount percentage.
+- `{"lock_discount_p":{"collat_p":"1.0","lock_duration":86400}}` - Simulated lock discount for a collateralization ratio and lock duration. Returns a `Decimal` discount percentage.
 - `{"user_vault_state":{"user":"nibi1..."}}` - User-level SLP Vault state bundle. Returns `UserVaultStateResponse` with share balance, estimated assets, pending withdrawals, locked deposits, and max redeem/withdraw values.
 
 ## Oracle contract
@@ -314,7 +315,7 @@ You can use agent skill `nibiru-cli` to pull any of this information.
 ```json
 {"list_tokens":{"start_after":null,"limit":null}}
 {"get_token_by_id":{"id":3}}
-{"get_token_by_name":{"name_raw":"btc"}}
+{"get_token_by_name":{"name_raw":"btc/usd"}}
 {"get_price":{"index":3}}
 {"get_exchange_rate":{"base":3,"quote":4}}
 {"get_permission_group":{"group_id":2}}
@@ -372,6 +373,7 @@ This file is the **full lookup** companion to `SKILL.md`.
 - `GroupIndex(2)` = exotic
 - `GroupIndex(3)` = watch assets
 - `GroupIndex(4)` = equities and commodities
+- `GroupIndex(5)` = Pokemon PSA 10 index
 
 ### Collaterals (mainnet)
 
@@ -477,6 +479,8 @@ present in Oracle (`get_token_by_id` returns "token id 0 does not exist").
 | 82 | `xbr-usd` | 1 |
 | 83 | `ng-usd` | 1 |
 | 84 | `gme` | 1 |
+| 85 | `pokemon-psa-10-index` | 1 |
+| 86 | `spcx` | 1 |
 
 ### `MarketIndex` reference (mainnet)
 
@@ -496,6 +500,11 @@ pub struct MarketInfo {
     pub spread_p: Decimal,
     pub group_index: GroupIndex,
     pub fee_index: FeeIndex,
+    pub market_trading_state: MarketTradingState,
+    pub block_last_opened: Option<u64>,
+    pub block_last_closed: Option<u64>,
+    pub session_open_blocks: u64,
+    pub session_open_since: Option<u64>,
 }
 ```
 
@@ -505,17 +514,17 @@ All markets have `MarketInfo.quote=TokenIndex(0)` (USD).
 |---|---|---|---|---|---|
 | 0  | 3  | `btc`         | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
 | 1  | 4  | `eth`         | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
-| 2  | 6  | `dubai`       | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 3  | 7  | `los-angeles` | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 4  | 8  | `new-york`    | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 5  | 9  | `chicago`     | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 6  | 10 | `washington`  | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 7  | 11 | `pittsburgh`  | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 8  | 12 | `miami-beach` | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 9  | 13 | `boston`      | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 10 | 14 | `brooklyn`    | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 11 | 15 | `austin`      | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
-| 12 | 16 | `denver`      | 0 | `GroupIndex(1)` | `FeeIndex(0)` |
+| 2  | 6  | `dubai`       | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 3  | 7  | `los-angeles` | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 4  | 8  | `new-york`    | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 5  | 9  | `chicago`     | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 6  | 10 | `washington`  | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 7  | 11 | `pittsburgh`  | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 8  | 12 | `miami-beach` | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 9  | 13 | `boston`      | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 10 | 14 | `brooklyn`    | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 11 | 15 | `austin`      | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
+| 12 | 16 | `denver`      | 0 | `GroupIndex(1)` | `FeeIndex(1)` |
 | 16 | 17 | `sol`         | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
 | 17 | 18 | `xrp`         | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
 | 18 | 19 | `sui`         | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
@@ -535,7 +544,7 @@ All markets have `MarketInfo.quote=TokenIndex(0)` (USD).
 | 32 | 33 | `aave`        | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
 | 33 | 34 | `pengu`       | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
 | 34 | 35 | `link`        | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
-| 35 | 36 | `bonk`        | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
+| 35 | 36 | `bonk`        | 0 | `GroupIndex(0)` | `FeeIndex(3)` |
 | 36 | 37 | `shib`        | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
 | 37 | 38 | `trump`       | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
 | 38 | 39 | `near`        | 0 | `GroupIndex(0)` | `FeeIndex(0)` |
@@ -581,6 +590,8 @@ All markets have `MarketInfo.quote=TokenIndex(0)` (USD).
 | 1023 | 82 | `xbr-usd` | 0 | `GroupIndex(4)` | `FeeIndex(0)` |
 | 1024 | 83 | `ng-usd` | 0 | `GroupIndex(4)` | `FeeIndex(0)` |
 | 1025 | 84 | `gme` | 0 | `GroupIndex(4)` | `FeeIndex(0)` |
+| 1026 | 85 | `pokemon-psa-10-index` | 0 | `GroupIndex(5)` | `FeeIndex(1)` |
+| 1027 | 86 | `spcx` | 0 | `GroupIndex(4)` | `FeeIndex(0)` |
 
 ---
 
@@ -599,13 +610,15 @@ effective_fee = base_fee × min(tier_multiplier, referral_discount_multiplier)
 
 Query `get_trader_fee_multiplier` for the combined result for a specific trader.
 
-#### Default base fees (`FeeIndex(0)`)
+#### Mainnet base fees (`FeeIndex(0)`)
 
-| Field | Expected default |
+`FeeIndex(1)` charges `"0.0025"` (0.25%) to open and close, and `"0.0001"` to trigger.
+
+| Field | Mainnet value |
 |---|---|
-| `open_fee_p` | `"0.02"` (2.0%) |
-| `close_fee_p` | `"0.015"` (1.5%) |
-| `trigger_order_fee_p` | `"0.03"` (3.0%) |
+| `open_fee_p` | `"0.0005"` (0.05%) |
+| `close_fee_p` | `"0.0005"` (0.05%) |
+| `trigger_order_fee_p` | `"0.0001"` (0.01%) |
 | `min_position_size_usd` | `"1"` |
 
 Resolve the fee index from the market first:
@@ -617,48 +630,46 @@ sai_perps_q "$PERP" '{"get_market":{"index":"MarketIndex(0)"}}'
 sai_perps_q "$PERP" '{"get_fees":{"index":"FeeIndex(0)"}}'
 ```
 
-#### Default fee tiers (`get_fee_tiers`)
+#### Mainnet fee tiers (`get_fee_tiers`)
 
 Eight tiers; multipliers decrease as point thresholds increase:
 
 | Tier | `points_treshold` | `fee_multiplier` |
 |---:|---:|---:|
-| 0 | 6_000_000 | 0.975 |
-| 1 | 20_000_000 | 0.950 |
-| 2 | 50_000_000 | 0.925 |
-| 3 | 100_000_000 | 0.900 |
-| 4 | 250_000_000 | 0.850 |
-| 5 | 400_000_000 | 0.800 |
-| 6 | 1_000_000_000 | 0.700 |
-| 7 | 2_000_000_000 | 0.600 |
+| 0 | 10_000_000 | 0.975 |
+| 1 | 100_000_000 | 0.950 |
+| 2 | 500_000_000 | 0.925 |
+| 3 | 1_000_000_000 | 0.900 |
+| 4 | 10_000_000_000 | 0.850 |
+| 5 | 50_000_000_000 | 0.800 |
+| 6 | 500_000_000_000 | 0.700 |
+| 7 | 1_000_000_000_000 | 0.600 |
 
 ```bash
 sai_perps_q "$PERP" '{"get_fee_tiers":{}}'
 sai_perps_q "$PERP" '{"get_trader_fee_multiplier":{"trader":"nibi1..."}}'
-# → "1.0" (no discount), "0.95" (referral), or lower (tier)
+# → {"multiplier":"1","discount_from_referral":"0","discount_from_volume":"0",...}
 sai_perps_q "$PERP" '{"get_pending_gov_fees":{"index":1}}'  # USDC
 ```
 
 #### Validation checklist
 
 - [ ] **Base fees:** `get_fees` for each distinct `fee_index` in use
-  (`FeeIndex(0)` crypto/equities, `FeeIndex(1)` exotic/watch).
+  (`FeeIndex(0)` crypto/equities, `FeeIndex(1)` real estate/exotic/watch, `FeeIndex(3)` bonk).
 - [ ] **Fee tiers:** `get_fee_tiers` returns 8 tiers with expected defaults.
 - [ ] **Trader multipliers:** `get_trader_fee_multiplier` for a new trader
   (`1.0`), referred trader (`< 1.0`), and high-volume trader (tier discount).
 - [ ] **Market wiring:** each `get_market` response has a valid `fee_index`.
 
-#### Not queryable on-chain (workarounds)
+#### Values Without a Dedicated Query
 
-These live in contract state but have no smart query today. Infer from code
-defaults, admin events, or controlled test trades.
+| Setting | How to read it | Mainnet value |
+|---|---|---|
+| Vault closing fee | raw state key `vault_closing_fee_p` | `0.01` |
+| Default trader referral discount | raw state key `ref_base_fee_multiplier` | `0.15` |
+| Reward rate, discount, and parent of a referral code | smart query `get_ref_code` | set per code; reward rate defaults to 15% |
 
-| Setting | Storage key | Default | Workaround |
-|---|---|---|---|
-| Vault closing fee % | `VAULT_CLOSING_FEE_P` | 4.2% of closing-fee component | Close a trade; compare vault reward to closing fee charged |
-| Referrer fee tiers | `REFERRER_FEE_PERCENTAGE` | 5%, 10%, 15%, 50% | Code default in `contracts/perp/src/fees/state.rs` |
-| Referee discount | `REFERREE_BASE_FEE_MULTIPLIER` | 5% off base (`0.95` effective) | Compare `get_trader_fee_multiplier` with/without referrer |
-| Referrer maps | `USER_REFERRERS`, `REFERRER_FEE_TIER`, `REFERRER_FEES` | — | Use `get_trader_fee_multiplier`; indexed referral history via [`graphql.md`](graphql.md) |
+Referrer tiers no longer exist. Indexed referral history is in [`graphql.md`](graphql.md).
 
 See [Pending governance fees](vaults.md#pending-governance-fees) for
 `get_pending_gov_fees` and vault reward routing.
