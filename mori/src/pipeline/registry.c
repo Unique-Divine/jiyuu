@@ -3433,7 +3433,9 @@ static bool companion_in_reach(const char *qn, const name_scope_t *scope) {
         return true;
     }
     for (int i = 0; scope->import_vals && i < scope->import_count; i++) {
-        if (scope->import_vals[i] && strcmp(scope->import_vals[i], qn) == 0) {
+        /* The QN of the target, or in a parallel run the path as Kotlin writes it. */
+        if (scope->import_vals[i] &&
+            ends_with_member(scope->import_vals[i], tail, class_len, rest)) {
             return true;
         }
     }
