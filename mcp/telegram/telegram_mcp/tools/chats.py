@@ -772,7 +772,7 @@ async def get_chat(chat_id: Union[int, str], account: Account = None) -> str:
             # Using get_dialogs might be slow if there are many dialogs
             # Alternative: Get entity again via get_dialogs if needed for unread count
             dialog = await cl.get_dialogs(limit=1, offset_id=0, offset_peer=entity)
-            if dialog:
+            if dialog and dialog[0].id == get_marked_id(entity):
                 dialog = dialog[0]
                 record["unread"] = dialog.unread_count
                 record["archived"] = bool(getattr(dialog, "archived", False))

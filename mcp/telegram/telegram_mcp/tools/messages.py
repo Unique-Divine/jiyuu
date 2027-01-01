@@ -1178,6 +1178,8 @@ async def pin_message(chat_id: Union[int, str], message_id: int, account: Accoun
     """
     Pin a message in a chat.
     """
+    if message_id <= 0:
+        return failed("message_id must be positive.", "validation_error")
     try:
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
@@ -1197,6 +1199,8 @@ async def unpin_message(chat_id: Union[int, str], message_id: int, account: Acco
     """
     Unpin a message in a chat.
     """
+    if message_id <= 0:
+        return failed("message_id must be positive.", "validation_error")
     try:
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
@@ -1340,10 +1344,13 @@ async def search_global(
     try:
         cl = get_client(account)
         await ensure_connected(cl)
+        if page < 1 or page_size < 1:
+            return failed("page and page_size must be positive.", "validation_error")
+        # SearchGlobalRequest has no add_offset. Telethon handles continuation.
         offset = (page - 1) * page_size
-        messages = await message_page(
-            cl.get_messages(None, limit=page_size, search=query, add_offset=offset)
-        )
+        messages = (
+            await message_page(cl.get_messages(None, limit=offset + page_size, search=query))
+        )[offset:]
 
         if not messages:
             return "No messages found for this page."
@@ -1421,7 +1428,7 @@ async def get_pinned_messages(chat_id: Union[int, str], account: Account = None)
             from telethon.tl.types import InputMessagesFilterPinned
 
             messages = await message_page(
-                cl.get_messages(entity, filter=InputMessagesFilterPinned())
+                cl.get_messages(entity, filter=InputMessagesFilterPinned(), limit=None)
             )
         except (ImportError, AttributeError):
             # Fallback - try without filter and manually filter pinned

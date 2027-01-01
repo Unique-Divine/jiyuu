@@ -752,3 +752,104 @@ async def test_channel_invite_does_not_claim_existing_members_were_added(monkeyp
 
     assert len(client.requests) == 1
     assert json.loads(result) == channel_invite(1, 1)
+
+
+@pytest.mark.asyncio
+async def test_pins_request_every_result(monkeypatch):
+    from telegram_mcp.tools import messages
+
+    client = configure(monkeypatch, messages, basic_chat())
+    calls = []
+
+    async def read(peer, **kwargs):
+        calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(client, "get_messages", read, raising=False)
+    await messages.get_pinned_messages(chat_id=-42)
+    assert calls[0]["limit"] is None
+
+
+@pytest.mark.asyncio
+async def test_direct_chat_by_username(monkeypatch):
+    user = types.User(id=7, first_name="Test", access_hash=1)
+    client = configure(monkeypatch, contacts, user)
+
+    async def dialogs():
+        return [SimpleNamespace(entity=user, unread_count=3)]
+
+    monkeypatch.setattr(client, "get_dialogs", dialogs)
+    assert (
+        json.loads(await contacts.get_contact_chats(contact_id="person"))["results"][0]["unread"]
+        == 3
+    )
+
+
+@pytest.mark.asyncio
+async def test_public_link_is_not_an_invite(monkeypatch):
+    client = configure(monkeypatch, groups, basic_chat())
+    result = await groups.join_chat_by_link(link="https://t.me/example")
+    assert not client.requests and "public" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["allow_users", "disallow_users"])
+async def test_privacy_refuses_unresolved(monkeypatch, field):
+    client = configure(monkeypatch, profile, basic_chat())
+    await profile.set_privacy_settings(key="phone", **{field: [42]})
+    assert not client.requests
+
+
+@pytest.mark.asyncio
+async def test_global_search_skips_first_page(monkeypatch):
+    from telegram_mcp.tools import messages
+
+    client = configure(monkeypatch, messages, basic_chat())
+
+    async def read(peer, limit, **kwargs):
+        return [
+            types.Message(id=i, peer_id=types.PeerUser(7), date=None, message="sample")
+            for i in range(limit)
+        ]
+
+    monkeypatch.setattr(client, "get_messages", read, raising=False)
+    response = await messages.search_global(query="sample", page=2, page_size=2)
+    assert [r["id"] for r in json.loads(response)["results"]] == [2, 3]
+
+
+@pytest.mark.asyncio
+async def test_chat_ignores_unrelated_dialog(monkeypatch):
+    client = configure(monkeypatch, chats, basic_chat())
+
+    async def dialogs(**kwargs):
+        return [SimpleNamespace(id=7, entity=types.User(id=7), unread_count=12, message=None)]
+
+    monkeypatch.setattr(client, "get_dialogs", dialogs)
+    assert "unread" not in await chats.get_chat(chat_id=-42)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["pin_message", "unpin_message"])
+@pytest.mark.parametrize("message_id", [0, -1])
+async def test_pin_refuses_nonpositive_ids(monkeypatch, method, message_id):
+    from telegram_mcp.tools import messages
+
+    client = configure(monkeypatch, messages, basic_chat())
+
+    async def pin(*args):
+        pytest.fail("would unpin every message")
+
+    monkeypatch.setattr(client, method, pin, raising=False)
+    assert "positive" in await getattr(messages, method)(chat_id=-42, message_id=message_id)
+
+
+@pytest.mark.asyncio
+async def test_bot_commands_must_target_self(monkeypatch):
+    client = configure(monkeypatch, profile, types.User(id=2, bot=True))
+
+    async def me():
+        return types.User(id=1, bot=True)
+
+    monkeypatch.setattr(client, "get_me", me, raising=False)
+    await profile.set_bot_commands(bot_username="otherbot", commands=[])
+    assert not client.requests

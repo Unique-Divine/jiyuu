@@ -185,49 +185,26 @@ async def set_privacy_settings(
         # Prepare the rules
         rules: list[types.TypeInputPrivacyRule] = []
 
-        # Process allow rules
-        if allow_users is None or len(allow_users) == 0:
-            # If no specific users to allow, allow everyone by default
-            rules.append(InputPrivacyValueAllowAll())
+        # Resolve both lists in full before submitting any change.
+        if allow_users:
+            rules.append(
+                InputPrivacyValueAllowUsers(
+                    users=[
+                        utils.get_input_user(await resolve_entity(uid, cl)) for uid in allow_users
+                    ]
+                )
+            )
         else:
-            # Convert user IDs to InputUser entities
-            try:
-                allow_entities = []
-                for user_id in allow_users:
-                    try:
-                        user = await resolve_entity(user_id, cl)
-                        allow_entities.append(utils.get_input_user(user))
-                    except TelegramConnectionError:
-                        raise
-                    except Exception as user_err:
-                        logger.warning(
-                            f"Skipped a user that could not be found ({type(user_err).__name__})"
-                        )
-
-                if allow_entities:
-                    rules.append(InputPrivacyValueAllowUsers(users=allow_entities))
-            except Exception as allow_err:
-                return log_and_format_error("set_privacy_settings", allow_err, key=key)
-
-        # Process disallow rules
-        if disallow_users and len(disallow_users) > 0:
-            try:
-                disallow_entities = []
-                for user_id in disallow_users:
-                    try:
-                        user = await resolve_entity(user_id, cl)
-                        disallow_entities.append(utils.get_input_user(user))
-                    except TelegramConnectionError:
-                        raise
-                    except Exception as user_err:
-                        logger.warning(
-                            f"Skipped a user that could not be found ({type(user_err).__name__})"
-                        )
-
-                if disallow_entities:
-                    rules.append(InputPrivacyValueDisallowUsers(users=disallow_entities))
-            except Exception as disallow_err:
-                return log_and_format_error("set_privacy_settings", disallow_err, key=key)
+            rules.append(InputPrivacyValueAllowAll())
+        if disallow_users:
+            rules.append(
+                InputPrivacyValueDisallowUsers(
+                    users=[
+                        utils.get_input_user(await resolve_entity(uid, cl))
+                        for uid in disallow_users
+                    ]
+                )
+            )
 
         # Apply the privacy settings
         try:
@@ -392,6 +369,8 @@ async def set_bot_commands(bot_username: str, commands: list, account: Account =
 
         # Get the bot entity
         bot = await resolve_entity(bot_username, cl)
+        if not isinstance(bot, User) or not isinstance(me, User) or bot.id != me.id:
+            return failed("The named bot must match the signed-in bot.", "validation_error")
 
         # Set the commands with proper scope
         await cl(
