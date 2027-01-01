@@ -39161,6 +39161,42 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
     PASS();
 }
 
+/* Mori does not know that `it` is an element of the list. In a chain it reports no `toString`
+ * of the list, so the lookup by name can find the one of the element. */
+TEST(pipeline_kotlin_element_of_a_list_in_a_chain) {
+    enum { FILES = 2, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"P.kt", "U.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package qa.a\nenum class Proto(val n: String) {\n    A(\"a\");\n"
+        "    override fun toString(): String = n\n}\n",
+        "package qa.a\nfun use(ps: List<Proto>): Any {\n"
+        "    return ps.map { it.toString() }.toTypedArray()\n}\n"};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        ASSERT_EQ(1, count_calls_with(s, project, ".use", ".P.toString", ""));
+        ASSERT_EQ(0, count_calls_with(s, project, ".use", "kotlin.Any.toString", ""));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    PASS();
+}
+
 /* Mori does not know the constructors of `kotlin.String`. A function of this name is the target
  * only if the arguments surely fit. */
 TEST(pipeline_kotlin_function_named_like_built_in_class) {
@@ -51344,6 +51380,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_type_tests_across_files);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_chain_keeps_right_targets);
+    RUN_TEST(pipeline_kotlin_element_of_a_list_in_a_chain);
     RUN_TEST(pipeline_kotlin_function_named_like_built_in_class);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
