@@ -257,6 +257,125 @@ TEST(golsp_closure) {
     PASS();
 }
 
+/* The head and the default case of a type switch are code like any other. */
+TEST(golsp_type_switch_parts) {
+    CBMFileResult *r = extract_go(
+        "package main\n\n"
+        "type Shelf struct{}\n\nfunc (s *Shelf) Get() any { return nil }\n\n"
+        "type Cart struct{}\n\nfunc (c *Cart) Get() any { return nil }\n\n"
+        "type Getter interface{ Get() any }\n\n"
+        "func Make() *Shelf { return nil }\n\n"
+        "func value(s *Shelf) { switch s.Get().(type) { case int: } }\n\n"
+        "func named(s *Shelf) { switch v := s.Get().(type) { case int: _ = v } }\n\n"
+        "func start(s *Shelf) { switch x := s.Get(); v := x.(type) { case int: _ = v } }\n\n"
+        "func bound() { switch x := Make(); v := x.Get().(type) { case int: _ = v } }\n\n"
+        "func literal(c *Cart) {\n"
+        "\tswitch v := func(s *Shelf) any { return s.Get() }(nil).(type) { case int: _ = v }\n"
+        "}\n\n"
+        "func after() { switch s := Make(); s.Get().(type) { case int: } }\n\n"
+        "func last(s *Shelf) { switch any(1).(type) { case int: default: s.Get() } }\n\n"
+        "func first(s *Shelf) { switch any(1).(type) { default: s.Get(); case int: } }\n\n"
+        "func middle(s *Shelf) { switch any(1).(type) { case int: default: s.Get(); case bool: } "
+        "}\n\n"
+        "func empty(s *Shelf) { switch any(1).(type) { default: }; s.Get() }\n\n"
+        "func inLiteral() {\n"
+        "\tswitch any(1).(type) { default: func(s *Shelf) { s.Get() }(nil) }\n"
+        "}\n\n"
+        "func outer(x *Cart) { switch x := Make(); any(x).(type) { case int: }; x.Get() }\n\n"
+        "func ofValue(g Getter, v *Cart) { switch v := g.(type) { default: v.Get() } }\n\n"
+        "func ofTwo(g Getter) { switch v := g.(type) { case *Cart, *Shelf: v.Get() } }\n\n"
+        "func ofMixed(g Getter, v *Cart) {\n"
+        "\tswitch v := g.(type) { case *Cart, interface{ Put() }: v.Get() }\n"
+        "}\n\n"
+        "func ofInterface(g Getter, v *Cart) {\n"
+        "\tswitch v := g.(type) { case interface{ Get() any; Put() }: v.Get() }\n"
+        "}\n\n"
+        "func ofOne(g Getter) { switch v := g.(type) { case *Cart: v.Get() } }\n");
+    ASSERT_NOT_NULL(r);
+    static const char *const callers[] = {"value", "named", "start",  "bound", "literal",  "after",
+                                          "last",  "first", "middle", "empty", "inLiteral"};
+    for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
+        int right = count_resolved(r, callers[i], "Shelf.Get");
+        if (right != 1) {
+            printf("  %s: Shelf.Get %d\n", callers[i], right);
+        }
+        ASSERT_EQ(right, 1);
+        ASSERT_EQ(count_resolved(r, callers[i], "Cart.Get"), 0);
+    }
+    ASSERT_EQ(count_resolved(r, "outer", "Cart.Get"), 1);
+    ASSERT_EQ(count_resolved(r, "outer", "Shelf.Get"), 0);
+    /* With several types or in the default case the name has the type of the value. */
+    ASSERT_EQ(count_resolved(r, "ofValue", "Getter.Get"), 1);
+    ASSERT_EQ(count_resolved(r, "ofValue", "Cart.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofTwo", "Getter.Get"), 1);
+    ASSERT_EQ(count_resolved(r, "ofTwo", "Cart.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofMixed", "Getter.Get"), 1);
+    ASSERT_EQ(count_resolved(r, "ofMixed", "Cart.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofInterface", "Cart.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofInterface", "Getter.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofOne", "Cart.Get"), 1);
+    cbm_free_result(r);
+    PASS();
+}
+
+/* A parameter of a function literal has its type wherever the literal stands. */
+TEST(golsp_function_literal_parameters) {
+    CBMFileResult *r = extract_go(
+        "package main\n\nimport \"net/http\"\n\n"
+        "type Shelf struct{}\n\nfunc (s *Shelf) Add(n string) {}\n\n"
+        "type Cart struct{}\n\nfunc (c *Cart) Add(n string) {}\n\n"
+        "type Adder interface{ Add(n string) }\n\n"
+        "func Each(f func(*Shelf)) {}\n\n"
+        "func asArgument() { Each(func(s *Shelf) { s.Add(\"a\") }) }\n\n"
+        "func asValue() { g := func(s *Shelf) { s.Add(\"a\") }; g(nil) }\n\n"
+        "func asAssigned() { var g func(*Shelf); g = func(s *Shelf) { s.Add(\"a\") }; g(nil) }\n\n"
+        "func inGo(x *Shelf) { go func(s *Shelf) { s.Add(\"a\") }(x) }\n\n"
+        "func inDefer(x *Shelf) { defer func(s *Shelf) { s.Add(\"a\") }(x) }\n\n"
+        "func inReturn() func(*Shelf) { return func(s *Shelf) { s.Add(\"a\") } }\n\n"
+        "func inField() any { return struct{ F func(*Shelf) }{F: func(s *Shelf) { s.Add(\"a\") }} "
+        "}\n\n"
+        "func grouped() any { return func(r, s *Shelf) { s.Add(\"a\") } }\n\n"
+        "func variadic() any { return func(s ...*Shelf) { s[0].Add(\"a\") } }\n\n"
+        "func namedResult() any { return func() (s *Shelf) { s.Add(\"a\"); return } }\n\n"
+        "func nested() { Each(func(s *Shelf) { Each(func(t *Shelf) { s.Add(\"a\") }) }) }\n\n"
+        "func overOuter(s *Cart) { Each(func(s *Shelf) { s.Add(\"a\") }) }\n\n"
+        "func afterLiteral(s *Shelf) { _ = func(s *Cart) {}; s.Add(\"a\") }\n\n"
+        "func inSelectSame(s *Shelf) {\n"
+        "\tselect { case s := <-func(s *Shelf) chan *Cart { s.Add(\"a\"); return nil }(s): _ = s "
+        "}\n"
+        "}\n\n"
+        "func inSelectPlain(x *Shelf) {\n"
+        "\tselect { case <-func(s *Shelf) chan int { s.Add(\"a\"); return nil }(x): }\n"
+        "}\n\n"
+        "func (s *Shelf) Each(f func(*Shelf)) chan int { return nil }\n\n"
+        "func inSelectCall(x *Shelf) {\n"
+        "\tselect { case v, ok := <-x.Each(func(s *Shelf) { s.Add(\"a\") }): _, _ = v, ok }\n"
+        "}\n\n"
+        "func fromLibrary(s *Cart) { _ = func(s http.Header) { s.Add(\"a\") } }\n\n"
+        "func byInterface() any { return func(s Adder) { s.Add(\"a\") } }\n");
+    ASSERT_NOT_NULL(r);
+    static const char *const callers[] = {
+        "asArgument",   "asValue",      "asAssigned",    "inGo",        "inDefer", "inReturn",
+        "inField",      "grouped",      "variadic",      "namedResult", "nested",  "overOuter",
+        "afterLiteral", "inSelectSame", "inSelectPlain", "inSelectCall"};
+    for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
+        int right = count_resolved(r, callers[i], "Shelf.Add");
+        int wrong = count_resolved(r, callers[i], "Cart.Add");
+        int open = count_resolved(r, callers[i], "s.Add");
+        if (right != 1 || wrong != 0 || open != 0) {
+            printf("  %s: Shelf.Add %d, Cart.Add %d, s.Add %d\n", callers[i], right, wrong, open);
+        }
+        ASSERT_EQ(right, 1);
+        ASSERT_EQ(wrong, 0);
+        ASSERT_EQ(open, 0);
+    }
+    ASSERT_EQ(count_resolved(r, "inSelectCall", "Shelf.Each"), 1);
+    ASSERT_EQ(count_resolved(r, "fromLibrary", "Cart.Add"), 0);
+    ASSERT_EQ(count_resolved(r, "byInterface", "Adder.Add"), 1);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* ── Category 9: Composite literals ────────────────────────────── */
 
 TEST(golsp_composite_literal) {
@@ -2368,6 +2487,8 @@ SUITE(go_lsp) {
 
     /* Closures */
     RUN_TEST(golsp_closure);
+    RUN_TEST(golsp_type_switch_parts);
+    RUN_TEST(golsp_function_literal_parameters);
 
     /* Composite literals */
     RUN_TEST(golsp_composite_literal);

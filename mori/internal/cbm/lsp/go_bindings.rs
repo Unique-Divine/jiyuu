@@ -236,10 +236,15 @@ fn function(file: &File<'_>, node: Node<'_>) {
         return;
     };
     file.set_caller(caller);
+    body(file, node);
+}
+
+/// Resolve the body of a function, a method or a function literal with its
+/// parameters and named results in a scope of their own.
+pub(super) fn body(file: &File<'_>, node: Node<'_>) {
     let Some(_scope) = file.push_scope() else {
         return;
     };
-
     if let Some(params) = node.field(c"parameters") {
         bind_parameters(file, params, true, false);
     }
