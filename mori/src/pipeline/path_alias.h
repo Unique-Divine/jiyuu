@@ -48,6 +48,7 @@ typedef struct {
     cbm_path_alias_t *entries;
     int count;
     char *base_url; /* compilerOptions.baseUrl or equivalent; NULL if unset */
+    bool base_is_root; /* baseUrl is the project folder; base_url is NULL then */
 } cbm_path_alias_map_t;
 
 /* A directory-scoped alias map. dir_prefix is the path of the config file

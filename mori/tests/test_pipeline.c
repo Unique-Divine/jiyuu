@@ -21286,6 +21286,146 @@ TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
     PASS();
 }
 
+/* `kit` is a package, but TypeScript first looks for `kit.ts` or `kit/index.ts` at the
+ * `baseUrl` of the settings in force. */
+TEST(pipeline_import_of_a_single_name_below_base_url) {
+#define FN(name) "export function " name "(a) {\n  return a;\n}\n"
+#define USE(import, path, call) \
+    "import " import " from '" path "';\nexport function run() {\n  return " call "(1);\n}\n"
+#define BASE(base) "{\"compilerOptions\": {\"baseUrl\": \"" base "\"}}"
+#define LISTED \
+    "{\"dependencies\": {\"kit\": \"1\", \"@else/kit\": \"1\", \"gear\": \"1\", \"none\": \"1\"}}"
+    static const char *const files[][2] = {
+        /* The project folder itself. A file beside the importing one does not count. */
+        {"package.json", LISTED},
+        {"tsconfig.json", BASE(".")},
+        {"kit.ts", FN("kit") FN("turn")},
+        {"gear/index.ts", FN("gear")},
+        {"app/kit.ts", FN("kit") FN("turn")},
+        {"app/none.ts", FN("none")},
+        {"app/named.ts", USE("{ kit }", "kit", "kit")},
+        {"app/other.ts", USE("{ turn }", "kit", "turn")},
+        {"app/whole.ts", USE("* as all", "kit", "all.turn")},
+        {"app/Part.vue", "<script>\n" USE("{ kit }", "kit", "kit") "</script>\n"},
+        {"app/taken.js", "const { kit } = require('kit');\nexport function run() {\n"
+                         "  return kit(1);\n}\n"},
+        {"app/index_file.ts", USE("{ gear }", "gear", "gear")},
+        {"app/no_file.ts", USE("{ none }", "none", "none")},
+        {"app/scoped.ts", USE("{ kit }", "@else/kit", "kit")},
+        {"app/builtin.ts", USE("{ kit }", "node:kit", "kit")},
+        /* The folder of the importing file, listed or not. */
+        {"beside/tsconfig.json", BASE("./src")},
+        {"beside/src/kit.ts", FN("turn")},
+        {"beside/src/free.ts", FN("spin")},
+        {"beside/src/listed.ts", USE("{ turn }", "kit", "turn")},
+        {"beside/src/unlisted.ts", USE("{ spin }", "free", "spin")},
+        /* `paths` come first. */
+        {"exact/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \"src\", \"paths\": "
+                                "{\"kit\": [\"own/real\"]}}}"},
+        {"exact/src/kit.ts", FN("kit")},
+        {"exact/own/real.ts", FN("kit")},
+        {"exact/src/first.ts", USE("{ kit }", "kit", "kit")},
+        /* Without a `baseUrl`, and a file of another language at the place. */
+        {"plain/tsconfig.json", "{\"compilerOptions\": {\"paths\": {\"x\": [\"./x\"]}}}"},
+        {"plain/kit.ts", FN("kit")},
+        {"plain/without.ts", USE("{ kit }", "kit", "kit")},
+        {"snake/tsconfig.json", BASE("src")},
+        {"snake/src/kit.py", "def kit(a):\n    return a\n"},
+        {"snake/python.ts", USE("{ kit }", "kit", "kit")},
+    };
+#undef FN
+#undef USE
+#undef BASE
+#undef LISTED
+    /* How many calls there are with /kit.ts, without it, and with it again. */
+    static const struct {
+        const char *from;
+        const char *to;
+        int count[2];
+    } want[] = {
+        {".app.named.run", "P.kit.kit", {1, 0}},
+        {".app.other.run", "P.kit.turn", {1, 0}},
+        {".app.whole.run", "P.kit.turn", {1, 0}},
+        {".app.Part.run", "P.kit.kit", {1, 0}},
+        {".app.taken.run", "P.kit.kit", {1, 0}},
+        {".app.index_file.run", "P.gear.gear", {1, 1}},
+        {"", ".app.kit.kit", {0, 0}},
+        {"", ".app.kit.turn", {0, 0}},
+        {".no_file.run", ".none", {0, 0}},
+        {".scoped.run", ".kit", {0, 0}},
+        {".builtin.run", ".kit", {0, 0}},
+        {".listed.run", ".beside.src.kit.turn", {1, 1}},
+        {".unlisted.run", ".src.free.spin", {1, 1}},
+        {".first.run", ".own.real.kit", {1, 1}},
+        {".first.run", ".exact.src.kit.kit", {0, 0}},
+        {".without.run", ".kit", {0, 0}},
+        {".python.run", ".kit", {0, 0}},
+    };
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_base_url_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char kit[512];
+        snprintf(kit, sizeof(kit), "%s/kit.ts", tmp);
+        /* Updates of one index, and a fresh index at each step. */
+        for (int run = 0; run < 6; run++) {
+            bool without = run / 2 == 1;
+            if (run == 2) {
+                ASSERT_EQ(cbm_unlink(kit), 0);
+            } else if (run == 4) {
+                write_temp_file(tmp, "kit.ts", files[2][1]);
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/%s%d.db", tmp, run % 2 ? "fresh" : "updated",
+                     run % 2 ? run : 0);
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                char to[512];
+                bool at_root = want[i].to[0] == 'P';
+                snprintf(to, sizeof(to), "%s%s", at_root ? project : "",
+                         want[i].to + (at_root ? 1 : 0));
+                bool wanted = want[i].count[0] > 0;
+                int count = count_edges_with(s, project, "CALLS", want[i].from, to,
+                                             wanted ? "\"confidence\":0.95" : NULL);
+                /* A guess by name is no answer to these imports. */
+                if (!wanted && count > 0) {
+                    count -= count_edges_with(s, project, "CALLS", want[i].from, to,
+                                              "\"strategy\":\"unique_name\"") +
+                             count_edges_with(s, project, "CALLS", want[i].from, to,
+                                              "\"strategy\":\"suffix_match\"");
+                }
+                if (count != want[i].count[without]) {
+                    printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from, to,
+                           count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A package that package.json asks for is none of the project's files, though one has its name.
  * Packages of the project and aliases can be asked for too, and keep their files. */
 TEST(pipeline_import_of_a_dependency) {
@@ -50535,6 +50675,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
     RUN_TEST(pipeline_import_of_a_dependency);
     RUN_TEST(pipeline_call_on_an_object_of_functions_from_another_file);
+    RUN_TEST(pipeline_import_of_a_single_name_below_base_url);
     RUN_TEST(pipeline_import_by_an_alias_that_no_setting_knows);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);

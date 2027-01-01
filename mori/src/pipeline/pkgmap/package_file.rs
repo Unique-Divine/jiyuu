@@ -6,7 +6,7 @@ use super::manifest::{DEPENDENCY_KEY, EXPORT_KEY, FOLDER_KEY, PACKAGE_KEY};
 use super::resolve::{aliased, module_file};
 use super::{HashTable, dirname, join};
 use crate::import_path::{
-    below_root, package_name, sources, split_package, stem,
+    below_root, is_script, package_name, sources, split_package, stem,
 };
 
 /// Does a script at `source` import this path from outside of the project?
@@ -62,6 +62,30 @@ fn at<'a>(res: &Resolution<'a>, path: &[u8]) -> Option<&'a Node> {
                 .into_iter()
                 .find_map(|end| res.file(&[path, end].concat()))
         })
+}
+
+/// `kit` for the file `kit.ts` or `kit/index.ts` directly below an explicit
+/// `baseUrl`. TypeScript looks there before it looks for a package, but after
+/// the `paths`.
+pub(super) fn below_base<'a>(
+    res: &Resolution<'a>,
+    source: &[u8],
+    path: &[u8],
+) -> Option<&'a Node> {
+    if path.contains(&b'/')
+        || path.starts_with(b".")
+        || aliased(&res.modules, path).is_some()
+    {
+        return None;
+    }
+    let base = res.modules.base_url()?;
+    let base = base.strip_suffix(b"/").unwrap_or(base);
+    at(res, &join(base, path)).filter(|node| {
+        node.label() == Some(b"Folder")
+            || node
+                .path()
+                .is_some_and(|file| file != source && is_script(file))
+    })
 }
 
 /// What `exports` of the package gives for `rest`: the target of the same

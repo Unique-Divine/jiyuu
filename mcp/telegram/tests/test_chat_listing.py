@@ -21,6 +21,11 @@ def configured_client(monkeypatch, dialogs):
             limit = kwargs.get("limit")
             return dialogs if limit is None else dialogs[:limit]
 
+        async def iter_dialogs(self, **kwargs):
+            self.calls.append(kwargs)
+            for row in dialogs:
+                yield row
+
         async def __call__(self, request):
             raise AssertionError("Listing metadata must not fetch per-chat details")
 
@@ -209,3 +214,87 @@ async def test_full_chat_reuses_migration_metadata_without_extra_api_requests(
     assert result["migrated_from_chat_id"] == predecessor
     assert result["migrated_from_chat_marked_id"] == (-predecessor if predecessor else None)
     assert result["migrated_from_max_id"] == max_id
+
+
+@pytest.mark.asyncio
+async def test_dialog_cursor_uses_raw_page_even_when_every_row_is_filtered(monkeypatch):
+    date = datetime(2026, 11, 4, 7, tzinfo=timezone.utc)
+    dialogs = [dialog(i, SimpleNamespace(id=17, date=date)) for i in (1, 2, 3, 4)]
+    client = configured_client(monkeypatch, dialogs)
+    monkeypatch.setattr(
+        chats, "get_entity_filter_type", lambda e: "group" if e.id <= 2 else "user"
+    )
+
+    assert (
+        await chats.list_chats(chat_type="user", limit=2)
+        == "No chats found matching the criteria."
+    )
+    first = json.loads(await chats.list_chats(chat_type="user", limit=2, cursor="start"))
+    assert first["results"] == []
+    assert first["next_cursor"]
+    last = json.loads(
+        await chats.list_chats(chat_type="user", limit=2, cursor=first["next_cursor"])
+    )
+    assert client.calls == [{"limit": 2, "archived": None}, {"archived": None}]
+    assert [row["chat_id"] for row in last["results"]] == [-3, -4]
+    assert last["next_cursor"] is None
+    assert "next_cursor" not in json.loads(await chats.list_chats())
+
+
+@pytest.mark.asyncio
+async def test_pinned_and_undated_prefix_does_not_skip_newer_dialogs(monkeypatch):
+    date = datetime(2026, 11, 4, 7, tzinfo=timezone.utc)
+    pinned = dialog(1, SimpleNamespace(id=1, date=date))
+    pinned.pinned = True
+    configured_client(
+        monkeypatch, [pinned, dialog(2), dialog(3, SimpleNamespace(id=2, date=date))]
+    )
+    cursor = "start"
+    for number in (1, 2, 3):
+        result = json.loads(await chats.list_chats(limit=1, cursor=cursor))
+        assert result["results"][0]["chat_id"] == -number
+        cursor = result["next_cursor"]
+    assert cursor is None
+
+
+@pytest.mark.asyncio
+async def test_history_offset_is_exclusive_and_default_request_is_unchanged(monkeypatch):
+    from telethon.tl import types
+    from telegram_mcp.tools import messages
+
+    calls = []
+
+    class Client:
+        async def get_messages(self, entity, **kwargs):
+            calls.append(kwargs)
+            return [
+                types.Message(
+                    i, types.PeerUser(7), datetime(2026, 1, 1, tzinfo=timezone.utc), "test"
+                )
+                for i in (23, 18, 6)
+                if i < kwargs.get("offset_id", 99)
+            ][: kwargs["limit"]]
+
+    async def resolve(chat_id, client):
+        return chat_id
+
+    monkeypatch.setattr(messages, "get_client", lambda account: Client())
+    monkeypatch.setattr(messages, "resolve_entity", resolve)
+    first = decode(await messages.get_history(7, limit=2))
+    second = decode(await messages.get_history(7, limit=2, before_id=first[-1]["id"]))
+    assert calls == [{"limit": 2}, {"limit": 2, "offset_id": 18}]
+    assert [m["id"] for m in first + second] == [23, 18, 6]
+
+
+@pytest.mark.asyncio
+async def test_paged_dialogs_preserve_flood_wait(monkeypatch):
+    client = configured_client(monkeypatch, [])
+
+    async def limited(**kwargs):
+        yield dialog(1)
+        raise errors.FloodWaitError(request=None, capture=420)
+
+    monkeypatch.setattr(client, "iter_dialogs", limited)
+    result = json.loads(await chats.list_chats(cursor="start"))
+    assert result["error"]["wait_seconds"] == 420
+    assert "next_cursor" not in result
