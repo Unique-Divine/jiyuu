@@ -250,6 +250,7 @@ extern int mori_manifest_add_digest(mori_manifest_t *rows, const char *project,
 
 typedef struct {
     mori_manifest_t *rows;
+    const char *project;
     cbm_pipeline_t *frozen; /* optional cooperative frozen checkpoint */
 } semantic_manifest_builder_t;
 
@@ -335,6 +336,8 @@ static void semantic_manifest_git_digest(const cbm_git_context_t *git_ctx,
     cbm_rust_git_digest(flags, texts, out);
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that settings_walk.rs replaces, for comparison. */
 static int semantic_manifest_walk_controls(semantic_manifest_builder_t *builder,
                                            const char *project, const char *abs_dir,
                                            const char *rel_dir, int depth, char **excluded_dirs,
@@ -427,6 +430,43 @@ static int semantic_manifest_walk_controls(semantic_manifest_builder_t *builder,
     cbm_closedir(dir);
     return rc;
 }
+#endif
+
+static int semantic_manifest_add_setting(void *context, const char *rel_path,
+                                         const char *abs_path) {
+    semantic_manifest_builder_t *builder = context;
+    return semantic_manifest_add(builder, builder->project, rel_path, abs_path);
+}
+
+static int semantic_manifest_walk_settings(semantic_manifest_builder_t *builder, const char *root,
+                                           char **excluded_dirs, int excluded_count) {
+    return cbm_rust_walk_settings(root, (const char *const *)excluded_dirs, excluded_count,
+                                  builder->frozen, builder, semantic_manifest_add_setting);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    bool rust;
+    const char *root;
+    char **excluded;
+    int excluded_count;
+} walk_settings_test_t;
+
+static int walk_settings_collect(void *context, mori_manifest_t *rows) {
+    const walk_settings_test_t *test = context;
+    semantic_manifest_builder_t builder = {.rows = rows, .project = "settings"};
+    return test->rust ? semantic_manifest_walk_settings(&builder, test->root, test->excluded,
+                                                        test->excluded_count)
+                      : semantic_manifest_walk_controls(&builder, "settings", test->root, "", 0,
+                                                        test->excluded, test->excluded_count);
+}
+
+int cbm_pipeline_test_walk_settings(bool rust, const char *root, char **excluded,
+                                    int excluded_count, cbm_file_hash_t **out, int *out_count) {
+    walk_settings_test_t test = {rust, root, excluded, excluded_count};
+    return mori_manifest_build(&test, walk_settings_collect, NULL, out, out_count);
+}
+#endif
 
 /* Parallel pre-hash of the discovery list. Hashing dominates manifest cost
  * (tens of thousands of file reads; single-threaded it was the second-
@@ -603,7 +643,7 @@ static int semantic_manifest_collect(void *context, mori_manifest_t *rows) {
     char **excluded_dirs = inputs->excluded_dirs;
     int excluded_count = inputs->excluded_count;
     const cbm_userconfig_t *userconfig = inputs->userconfig;
-    semantic_manifest_builder_t builder = {.rows = rows};
+    semantic_manifest_builder_t builder = {.rows = rows, .project = project};
     int rc = 0;
     char git_digest[CBM_SHA256_HEX_LEN + 1];
     char absent_config_digest[CBM_SHA256_HEX_LEN + 1];
@@ -638,8 +678,7 @@ static int semantic_manifest_collect(void *context, mori_manifest_t *rows) {
     cbm_manifest_sources_t source_run = {.inputs = inputs, .builder = &builder};
     rc = mori_manifest_collect_sources(&source_run, &ops, inputs->file_count, rc);
     if (rc == 0) {
-        rc = semantic_manifest_walk_controls(&builder, project, repo_path, "", 0, excluded_dirs,
-                                             excluded_count);
+        rc = semantic_manifest_walk_settings(&builder, repo_path, excluded_dirs, excluded_count);
     }
     if (rc == 0) {
         cbm_path_alias_collection_t *aliases =
@@ -744,7 +783,8 @@ static int frozen_manifest_collect(void *context, mori_manifest_t *rows) {
     int file_count = inputs->file_count;
     char **excluded = inputs->excluded;
     int excluded_count = inputs->excluded_count;
-    semantic_manifest_builder_t builder = {.rows = rows, .frozen = p};
+    semantic_manifest_builder_t builder = {
+        .rows = rows, .project = cbm_pipeline_project_name(p), .frozen = p};
     int rc = cbm_pipeline_frozen_checkpoint(p);
     if (rc == 0)
         rc = frozen_manifest_seed(&builder, p);
@@ -757,8 +797,7 @@ static int frozen_manifest_collect(void *context, mori_manifest_t *rows) {
                                        files[i].path);
     }
     if (rc == 0)
-        rc = semantic_manifest_walk_controls(&builder, cbm_pipeline_project_name(p),
-                                             cbm_pipeline_repo_path(p), "", 0, excluded,
+        rc = semantic_manifest_walk_settings(&builder, cbm_pipeline_repo_path(p), excluded,
                                              excluded_count);
     if (rc == 0)
         rc = frozen_manifest_aliases(&builder, p, excluded, excluded_count);
