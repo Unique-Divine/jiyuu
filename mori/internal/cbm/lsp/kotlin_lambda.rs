@@ -4,6 +4,7 @@ use std::ffi::{c_char, c_void};
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_cast_end::mark_block;
 use crate::kotlin_declarations::name_child;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
@@ -43,6 +44,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
     unsafe {
         let lambda = BorrowedNode::from_root(lambda);
         *scope = cbm_scope_push(arena, *scope);
+        mark_block(*scope);
         let previous_it = *it_type;
         let previous_this = *this_type;
         // Null keeps the outer type, and the unknown type hides it.

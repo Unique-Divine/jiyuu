@@ -22,7 +22,11 @@ use crate::native_type_registry::{
 };
 
 unsafe extern "C" {
-    fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
+    pub(crate) fn cbm_scope_bind(
+        scope: *mut c_void,
+        name: *const c_char,
+        ty: Type,
+    );
     fn cbm_type_is_unknown(ty: Type) -> bool;
 }
 
@@ -148,9 +152,7 @@ impl TypeTests {
     ) -> Option<Type> {
         // SAFETY: The arena and the registry live as long as the context.
         unsafe {
-            if ancestors(registry, class).contains(&known)
-                || cbm_registry_lookup_type(registry, known.as_ptr()).is_null()
-            {
+            if ancestors(registry, class).contains(&known) {
                 return None;
             }
             let name =
@@ -201,29 +203,87 @@ impl TypeTests {
                 let Some(names) = names.filter(|_| !name.is_null()) else {
                     continue;
                 };
+                if self.changes_elsewhere(scope, *name) {
+                    continue;
+                }
                 let Some(class) = common_parent(registry, &names) else {
                     continue;
                 };
+                // A type that is no class here says nothing.
                 let known = type_name(cbm_scope_lookup(scope.cast(), *name))
-                    .filter(|&known| known != c"kotlin.Any");
-                if let Some(known) = known {
-                    let known_already =
-                        ancestors(registry, known).contains(&class);
-                    let narrower = names.len() == 1
-                        || ancestors(registry, class).contains(&known);
-                    if known_already || !narrower {
-                        continue;
-                    }
+                    .filter(|&known| {
+                        known != c"kotlin.Any"
+                            && !cbm_registry_lookup_type(
+                                registry,
+                                known.as_ptr(),
+                            )
+                            .is_null()
+                    });
+                if known.is_some_and(|known| {
+                    ancestors(registry, known).contains(&class)
+                }) {
+                    continue;
                 }
-                let ty = match types[..] {
-                    [ty] => known
-                        .and_then(|known| self.both(registry, class, known))
-                        .unwrap_or(ty),
-                    _ => cbm_type_named(self.arena.cast(), class.as_ptr()),
-                };
-                cbm_scope_bind(scope, cbm_arena_strdup(self.arena, *name), ty);
+                let ty = known
+                    .and_then(|known| self.both(registry, class, known))
+                    .unwrap_or_else(|| match types[..] {
+                        [ty] => ty,
+                        _ => cbm_type_named(self.arena.cast(), class.as_ptr()),
+                    });
+                self.cast(scope, *name, ty);
             }
         }
+    }
+
+    /// What holds after an `if` of which one branch leaves, as in
+    /// `if (p !is Dog) return`.
+    ///
+    /// # Safety
+    /// The scope is live, and the `if` belongs to the context's tree.
+    pub(crate) unsafe fn bind_after_if(
+        self,
+        scope: *mut c_void,
+        node: BorrowedNode<'_>,
+    ) {
+        let holds = match (
+            node.field(c"consequence").is_some_and(leaves),
+            node.field(c"alternative").is_some_and(leaves),
+        ) {
+            (true, false) => false,
+            (false, true) => true,
+            _ => return,
+        };
+        let Some(condition) = condition(node) else {
+            return;
+        };
+        // SAFETY: The caller lends the tree and the scope.
+        unsafe {
+            let facts = self.facts(condition, holds);
+            if !facts.is_empty() {
+                self.bind(scope, &facts);
+                self.end_casts(scope, node);
+            }
+        }
+    }
+}
+
+/// The condition of an `if`.
+pub(crate) fn condition(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+    node.field(c"condition")
+        .or_else(|| child_kind(node, c"condition"))
+        .or_else(|| node.named_children().next())
+}
+
+/// Whether a branch ends with `return`, `throw`, `break` or `continue`.
+fn leaves(branch: BorrowedNode<'_>) -> bool {
+    match branch.kind().to_bytes() {
+        b"jump_expression" => true,
+        b"block" | b"control_structure_body" | b"statements" => branch
+            .named_children()
+            .filter(|child| !child.kind().to_bytes().ends_with(b"comment"))
+            .last()
+            .is_some_and(leaves),
+        _ => false,
     }
 }
 
@@ -237,7 +297,7 @@ fn has_token(node: BorrowedNode<'_>, token: &CStr) -> bool {
     node.children().any(|child| child.kind() == token)
 }
 
-unsafe fn type_name<'a>(ty: Type) -> Option<&'a CStr> {
+pub(crate) unsafe fn type_name<'a>(ty: Type) -> Option<&'a CStr> {
     // SAFETY: The caller lends a type whose name lives in the arena.
     unsafe {
         if ty.is_null() || cbm_type_is_unknown(ty) {

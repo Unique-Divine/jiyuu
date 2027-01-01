@@ -159,5 +159,6 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_when_expression(
         }
         *scope = outer;
         cbm_kotlin_invalidate_branch_aliases(ctx, *scope, node);
+        tests.end_casts(*scope, expression);
     }
 }
