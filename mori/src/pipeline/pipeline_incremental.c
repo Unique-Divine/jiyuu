@@ -1942,17 +1942,58 @@ static void incr_build_shared_registries(CBMCrossLspRegistries *out, CBMArena *a
     }
 }
 
-/* Stored and fresh definitions in the file order of a full build: where two
- * files define one name, or a method comes before its type, the registries
- * keep the first. */
+extern int cbm_rust_definition_order(const cbm_file_info_t *files, int file_count,
+                                     const closure_file_defs_t *parts, int part_count, int *order);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that definition_order.rs replaces, for comparison. */
+static int definition_order_in_c(const cbm_file_info_t *files, int file_count,
+                                 const closure_file_defs_t *parts, int part_count, int *order) {
+    CBMHashTable *by_path = cbm_ht_create((size_t)part_count * PAIR_LEN + CBM_SZ_64);
+    bool *used = calloc((size_t)part_count + 1, sizeof(*used));
+    int len = by_path && used ? 0 : -1;
+    for (int i = 0; len == 0 && i < part_count; i++) {
+        cbm_ht_set(by_path, parts[i].path, (void *)&parts[i]);
+    }
+    for (int i = 0; len >= 0 && i < file_count + part_count; i++) {
+        /* A stored file that this run does not list comes last. */
+        const closure_file_defs_t *part =
+            i < file_count ? cbm_ht_get(by_path, files[i].rel_path) : &parts[i - file_count];
+        if (part && part->count > 0 && !used[part - parts]) {
+            used[part - parts] = true;
+            order[len++] = (int)(part - parts);
+        }
+    }
+    cbm_ht_free(by_path);
+    free(used);
+    return len;
+}
+
+/* `parts` are paths with their number of definitions. Returns the length of `order`. */
+int cbm_pipeline_test_definition_order(bool rust, const cbm_file_info_t *files, int file_count,
+                                       const char *const *paths, const int *counts, int part_count,
+                                       int *order) {
+    closure_file_defs_t *parts = calloc((size_t)part_count + 1, sizeof(*parts));
+    for (int i = 0; parts && i < part_count; i++) {
+        parts[i] = (closure_file_defs_t){paths[i], NULL, counts[i]};
+    }
+    int len = !parts ? -1
+              : rust ? cbm_rust_definition_order(files, file_count, parts, part_count, order)
+                     : definition_order_in_c(files, file_count, parts, part_count, order);
+    free(parts);
+    return len;
+}
+#endif
+
+/* Stored and fresh definitions in the file order of a full build
+ * (definition_order.rs). */
 static CBMLSPDef *closure_join_defs(closure_resolve_t *cr, const cbm_file_info_t *files, int count,
                                     const CBMLSPDef *fresh, const int *starts, int total) {
     int n = cr->base_file_count + count;
     CBMLSPDef *out = cbm_arena_alloc(&cr->arena, (size_t)total * sizeof(*out));
     closure_file_defs_t *parts = calloc((size_t)n + 1, sizeof(*parts));
-    CBMHashTable *by_path = cbm_ht_create((size_t)n * PAIR_LEN + CBM_SZ_64);
-    int len = 0;
-    if (!out || !parts || !by_path) {
+    int *order = calloc((size_t)n + 1, sizeof(*order));
+    if (!out || !parts || !order) {
         out = NULL;
         goto done;
     }
@@ -1961,20 +2002,15 @@ static CBMLSPDef *closure_join_defs(closure_resolve_t *cr, const cbm_file_info_t
         parts[i] = f < 0 ? cr->base_files[i]
                          : (closure_file_defs_t){files[f].rel_path, fresh + starts[f],
                                                  starts[f + 1] - starts[f]};
-        cbm_ht_set(by_path, parts[i].path, &parts[i]);
     }
-    for (int i = 0; i < cr->file_count + n; i++) {
-        /* A stored file that this run does not list comes last. */
-        closure_file_defs_t *part = i < cr->file_count ? cbm_ht_get(by_path, cr->files[i].rel_path)
-                                                       : &parts[i - cr->file_count];
-        if (part && part->count > 0) {
-            memcpy(out + len, part->defs, (size_t)part->count * sizeof(*out));
-            len += part->count;
-            part->count = 0;
-        }
+    int used = cbm_rust_definition_order(cr->files, cr->file_count, parts, n, order);
+    for (int i = 0, len = 0; i < used; i++) {
+        const closure_file_defs_t *part = &parts[order[i]];
+        memcpy(out + len, part->defs, (size_t)part->count * sizeof(*out));
+        len += part->count;
     }
 done:
-    cbm_ht_free(by_path);
+    free(order);
     free(parts);
     return out;
 }

@@ -2687,8 +2687,12 @@ void cbm_rust_doc_rows_of_members(const cbm_doc_link_row_t *rows, int count,
 /* Whether later runs find changed definitions with the C code. */
 void cbm_pipeline_test_definitions_in_c(bool in_c);
 /* Why the last plan declined, or the files that it reads again, one per line. Lines with
- * `=` follow: the names that it looked for and the files with a stored link. */
+ * `=` follow: the names that it looked for, and for each file which step added it. */
 const char *cbm_pipeline_test_last_plan(void);
+/* The order of definition_order.rs or of the C code. Returns its length. */
+int cbm_pipeline_test_definition_order(bool rust, const cbm_file_info_t *files, int file_count,
+                                       const char *const *paths, const int *counts, int part_count,
+                                       int *order);
 /* The names that path_names.rs or the C code finds, one per line. */
 const char *cbm_pipeline_test_path_names(bool rust, cbm_pipeline_t *pipeline, const char *path,
                                          bool deleted, cbm_file_info_t *files, int file_count,
