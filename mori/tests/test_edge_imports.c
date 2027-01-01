@@ -2657,11 +2657,13 @@ TEST(ei_pkgmap_manifest_rows_preserve_precedence) {
         snprintf(rel, sizeof(rel), "nested/%s", single[i].basename);
         ASSERT_TRUE(cbm_pkgmap_try_parse(single[i].basename, rel, single[i].source,
                                         (int)strlen(single[i].source), &entries));
-        /* package.json also gives the folder of the package. */
-        ASSERT_EQ(entries.count, i == 0 ? 2 : 1);
+        /* package.json also gives the folder of the package, and the folder it lies in. */
+        ASSERT_EQ(entries.count, i == 0 ? 3 : 1);
         if (i == 0) {
             ASSERT_STR_EQ("=node", entries.items[1].pkg_name);
             ASSERT_STR_EQ("nested", entries.items[1].entry_rel);
+            ASSERT_STR_EQ("=/nested", entries.items[2].pkg_name);
+            ASSERT_STR_EQ("nested", entries.items[2].entry_rel);
         }
         ASSERT_STR_EQ(single[i].name, entries.items[0].pkg_name);
         ASSERT_STR_EQ(single[i].entry, entries.items[0].entry_rel);
@@ -2741,8 +2743,8 @@ TEST(ei_pkgmap_walk_keeps_swift_boundaries_and_exclusions) {
     cbm_pkg_entries_free(&entries);
 
     ASSERT_EQ(cbm_pkgmap_scan_repo(root, &entries, exclusions, 1), 2);
-    /* package.json gives the package and its folder. */
-    ASSERT_EQ(entries.count, 3);
+    /* package.json gives the package, its folder, and the folder it lies in. */
+    ASSERT_EQ(entries.count, 4);
     cbm_pkg_entries_free(&entries);
 #ifndef _WIN32
     ASSERT_EQ(unlink(TH_PATH(root, "linked-package")), 0);
@@ -2766,7 +2768,7 @@ TEST(ei_pkgmap_walk_accepts_extended_length_win32_root) {
     cbm_pkg_entries_t entries;
     cbm_pkg_entries_init(&entries);
     ASSERT_EQ(cbm_pkgmap_scan_repo(fixture.path, &entries, NULL, 0), 2);
-    ASSERT_EQ(entries.count, 3);
+    ASSERT_EQ(entries.count, 4);
     bool found_web = false;
     for (int i = 0; i < entries.count; i++) {
         if (strcmp(entries.items[i].pkg_name, "fixture-web") == 0) {

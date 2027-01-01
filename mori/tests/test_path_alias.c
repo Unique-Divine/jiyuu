@@ -296,6 +296,122 @@ TEST(path_alias_loader_monorepo) {
     PASS();
 }
 
+static bool alias_same_text(const char *a, const char *b) {
+    return a == b || (a && b && strcmp(a, b) == 0);
+}
+
+/* `baseUrl` and `paths` can come from a file that the configuration extends. Each counts
+ * from the folder of the file that it stands in, but `paths` from the `baseUrl` if there is
+ * one. The nearest file with an option counts. */
+TEST(path_alias_extends) {
+#define BASE(base) "{\"compilerOptions\":{\"baseUrl\":\"" base "\"}}"
+#define PATHS(target) "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"" target "/*\"]}}}"
+    static const char *const files[][2] = {
+        {"base.json", BASE("src")},
+        {"conf/both.json",
+         "{\"compilerOptions\":{\"baseUrl\":\"..\",\"paths\":{\"@/*\":[\"up/*\"]}}}"},
+        {"conf/second.json", "{// two levels\n\"extends\":\"./both.json\",}"},
+        {"conf/paths.json", PATHS("other")},
+        {"plain/tsconfig.json", "{\"extends\":\"../base.json\"}"},
+        {"short/tsconfig.json", "{\"extends\":\"../base\",\"compilerOptions\":{\"strict\":true}}"},
+        {"js/jsconfig.json", "{\"extends\":\"../base.json\"}"},
+        {"deep/tsconfig.json", "{\"extends\":\"../conf/second.json\"}"},
+        {"own/tsconfig.json",
+         "{\"extends\":\"../conf/both.json\",\"compilerOptions\":{\"baseUrl\":\"lib\"}}"},
+        {"ownpaths/tsconfig.json", "{\"extends\":\"../conf/both.json\",\"compilerOptions\":"
+                                   "{\"paths\":{\"#/*\":[\"in/*\"]}}}"},
+        {"list/tsconfig.json", "{\"extends\":[\"../conf/both.json\",\"../base.json\"]}"},
+        {"list2/tsconfig.json", "{\"extends\":[\"../conf/both.json\",\"../conf/paths.json\"]}"},
+        {"only/tsconfig.json", "{\"extends\":\"../conf/paths.json\"}"},
+        {"near/tsconfig.json", "{\"extends\":\"./near.json\"}"},
+        {"near/near.json",
+         "{\"compilerOptions\":{\"baseUrl\":\"src\",\"paths\":{\"@/*\":[\"./*\"]}}}"},
+        {"self/tsconfig.json", "{\"extends\":\"../conf/self.json\"}"},
+        {"conf/self.json", "{\"compilerOptions\":{\"baseUrl\":\"${configDir}/src\","
+                           "\"paths\":{\"@/*\":[\"${configDir}/ui/*\"]}}}"},
+        {"empty/tsconfig.json",
+         "{\"extends\":\"../conf/both.json\",\"compilerOptions\":{\"paths\":{}}}"},
+        {"knot/tsconfig.json", "{\"extends\":\"./a.json\"}"},
+        {"knot/a.json",
+         "{\"extends\":\"./tsconfig.json\",\"compilerOptions\":{\"baseUrl\":\"src\"}}"},
+        {"list3/tsconfig.json",
+         "{\"extends\":[\"../base.json\",\"./gone.json\",\"some/package\"]}"},
+        /* None of these gives anything. `away.json` is a link out of the project. */
+        {"link/tsconfig.json", "{\"extends\":\"./away.json\"}"},
+        {"cycle/tsconfig.json", "{\"extends\":\"./a.json\"}"},
+        {"cycle/a.json", "{\"extends\":\"./tsconfig.json\"}"},
+        {"gone/tsconfig.json", "{\"extends\":\"./gone.json\"}"},
+        {"package/tsconfig.json", "{\"extends\":\"@tsconfig/node20/tsconfig.json\"}"},
+        {"outside/tsconfig.json", "{\"extends\":\"../../OUTSIDE.json\"}"},
+        {"broken/tsconfig.json", "{\"extends\":\"./bad.json\"}"},
+        {"broken/bad.json", "{\"compilerOptions\":"},
+    };
+#undef BASE
+#undef PATHS
+    static const struct {
+        const char *folder;
+        const char *base;  /* "" is the project folder, NULL none */
+        const char *alias; /* where `@/x` leads */
+    } want[] = {
+        {"plain", "src", NULL},
+        {"short", "src", NULL},
+        {"js", "src", NULL},
+        {"deep", "", "up/x"},
+        {"own", "own/lib", "own/lib/up/x"},
+        {"ownpaths", "", NULL},
+        {"list", "src", "src/up/x"},
+        {"list2", "", "other/x"},
+        {"only", NULL, "conf/other/x"},
+        {"near", "near/src", "near/src/x"},
+        {"self", "self/src", "self/ui/x"},
+        {"empty", "", NULL},
+        {"knot", "knot/src", NULL},
+        {"list3", "src", NULL},
+        {"link", NULL, NULL},
+        {"cycle", NULL, NULL},
+        {"gone", NULL, NULL},
+        {"package", NULL, NULL},
+        {"outside", NULL, NULL},
+        {"broken", NULL, NULL},
+    };
+    char top[256], root[300], path[512], text[256];
+    snprintf(top, sizeof(top), "/tmp/cbm_palias_extends_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(top));
+    snprintf(root, sizeof(root), "%s/project", top);
+    snprintf(path, sizeof(path), "%s/OUTSIDE.json", top);
+    ASSERT_EQ(th_write_file(path, files[0][1]), 0);
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", root, files[i][0]);
+        ASSERT_EQ(th_write_file(path, files[i][1]), 0);
+    }
+#ifndef _WIN32
+    char away[512];
+    snprintf(path, sizeof(path), "%s/OUTSIDE.json", top);
+    snprintf(away, sizeof(away), "%s/link/away.json", root);
+    ASSERT_EQ(symlink(path, away), 0);
+#endif
+    cbm_path_alias_collection_t *all = cbm_load_path_aliases(root);
+    ASSERT_NOT_NULL(all);
+    ASSERT_NOT_NULL(all->extended);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        snprintf(text, sizeof(text), "%s/a.ts", want[i].folder);
+        const cbm_path_alias_map_t *map = cbm_path_alias_find_for_file(all, text);
+        const char *base = !map ? NULL : map->base_is_root ? "" : map->base_url;
+        char *alias = map ? cbm_path_alias_resolve(map, "@/x") : NULL;
+        if (!alias_same_text(base, want[i].base) || !alias_same_text(alias, want[i].alias)) {
+            printf("    %s: base %s, alias %s\n", want[i].folder, base ? base : "none",
+                   alias ? alias : "none");
+            wrong++;
+        }
+        free(alias);
+    }
+    cbm_path_alias_collection_free(all);
+    th_rmtree(top);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* ── Monorepo alias climbing out of its tsconfig's directory (#730) ── */
 
 TEST(path_alias_loader_monorepo_dotdot_climb) {
@@ -559,10 +675,6 @@ TEST(path_alias_loader_skips_junction) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* ── Rust against the C code that it replaces ──────────────────── */
 
-static bool alias_same_text(const char *a, const char *b) {
-    return a == b || (a && b && strcmp(a, b) == 0);
-}
-
 static bool alias_same(const cbm_path_alias_collection_t *c, const cbm_path_alias_collection_t *r) {
     if (!c || !r)
         return c == r;
@@ -656,7 +768,8 @@ static const char *const alias_configs[] = {
     ALIAS_OPTIONS("\"paths\":{\"@/*\":[\"a\\u0000b/*\"]}"),
     "",
     "[]",
-    "{\"extends\":\"./base.json\"}",
+    /* C does not read a file that is there, see path_alias_extends. */
+    "{\"extends\":\"./gone.json\"}",
     "{\"extends\":\"./tsconfig.json\",\"compilerOptions\":{\"baseUrl\":\"src\"}}",
     "{\"extends\":\"@tsconfig/node20/tsconfig.json\",\"compilerOptions\":{\"paths\":{\"@/*\":[\"p/"
     "*\"]}}}",
@@ -855,6 +968,7 @@ void suite_path_alias(void) {
     RUN_TEST(path_alias_loader_no_configs);
     RUN_TEST(path_alias_loader_skips_linked_directory);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    RUN_TEST(path_alias_extends);
     RUN_TEST(path_alias_matches_c_for_configurations);
     RUN_TEST(path_alias_matches_c_after_changes);
     RUN_TEST(path_alias_matches_c_at_the_limits);

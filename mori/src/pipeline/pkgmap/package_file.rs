@@ -2,10 +2,85 @@
 //! as `@acme/kit/locale/words`.
 
 use super::graph::{Node, Resolution, lookup, pkgmap};
-use super::manifest::{EXPORT_KEY, FOLDER_KEY};
-use super::resolve::module_file;
-use super::{HashTable, join};
-use crate::import_path::{sources, split_package, stem};
+use super::manifest::{DEPENDENCY_KEY, EXPORT_KEY, FOLDER_KEY, PACKAGE_KEY};
+use super::resolve::{aliased, module_file};
+use super::{HashTable, dirname, join};
+use crate::import_path::{
+    below_root, is_script, package_name, sources, split_package, stem,
+};
+
+/// The modules of Node that an import can name without `node:`. Those with a
+/// slash, such as `fs/promises`, are not here.
+const NODE_MODULES: &[&[u8]] = &[
+    b"assert",
+    b"async_hooks",
+    b"buffer",
+    b"child_process",
+    b"cluster",
+    b"console",
+    b"constants",
+    b"crypto",
+    b"dgram",
+    b"diagnostics_channel",
+    b"dns",
+    b"domain",
+    b"events",
+    b"fs",
+    b"http",
+    b"http2",
+    b"https",
+    b"inspector",
+    b"module",
+    b"net",
+    b"os",
+    b"path",
+    b"perf_hooks",
+    b"process",
+    b"punycode",
+    b"querystring",
+    b"readline",
+    b"repl",
+    b"stream",
+    b"string_decoder",
+    b"sys",
+    b"timers",
+    b"tls",
+    b"trace_events",
+    b"tty",
+    b"url",
+    b"util",
+    b"v8",
+    b"vm",
+    b"wasi",
+    b"worker_threads",
+    b"zlib",
+];
+
+/// Does a script at `source` import this path from outside of the project?
+/// Then it is a module of Node, or a `package.json` in the folder of the
+/// script or above asks for a package that the project does not have itself.
+pub(super) fn outside(source: &[u8], path: &[u8]) -> bool {
+    if path.starts_with(b"node:") {
+        return true;
+    }
+    // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
+    let (Some(name), Some(map)) = (package_name(path), unsafe { pkgmap() })
+    else {
+        return false;
+    };
+    let mut folder = dirname(source);
+    let asked = loop {
+        let key = [DEPENDENCY_KEY, folder, b"/", name].concat();
+        if lookup(map, &key).is_some() {
+            break true;
+        }
+        if folder.is_empty() {
+            break false;
+        }
+        folder = dirname(folder);
+    };
+    asked && lookup(map, &[FOLDER_KEY, name].concat()).is_none()
+}
 
 /// The module at `path`, or the folder if `path` names one with an `index`
 /// file. A file without a module, as in a hidden folder, gives its File node.
@@ -34,6 +109,31 @@ fn at<'a>(res: &Resolution<'a>, path: &[u8]) -> Option<&'a Node> {
                 .into_iter()
                 .find_map(|end| res.file(&[path, end].concat()))
         })
+}
+
+/// `kit` for the file `kit.ts` or `kit/index.ts` directly below an explicit
+/// `baseUrl`. TypeScript looks there before it looks for a package, but after
+/// the `paths`. A module of Node comes before such a file.
+pub(super) fn below_base<'a>(
+    res: &Resolution<'a>,
+    source: &[u8],
+    path: &[u8],
+) -> Option<&'a Node> {
+    if path.contains(&b'/')
+        || path.starts_with(b".")
+        || NODE_MODULES.contains(&path)
+        || aliased(&res.modules, path).is_some()
+    {
+        return None;
+    }
+    let base = res.modules.base_url()?;
+    let base = base.strip_suffix(b"/").unwrap_or(base);
+    at(res, &join(base, path)).filter(|node| {
+        node.label() == Some(b"Folder")
+            || node
+                .path()
+                .is_some_and(|file| file != source && is_script(file))
+    })
 }
 
 /// What `exports` of the package gives for `rest`: the target of the same
@@ -72,4 +172,43 @@ pub(super) fn below_package<'a>(
         .flat_map(sources)
         .find_map(|file| at(res, &join(folder, &file)));
     (file.is_some() || name.starts_with(b"@")).then_some(file)
+}
+
+/// `@/focus/tools` names no package, so it is an alias. If the settings do not
+/// say where it leads, it is the file `focus/tools` in a folder above the
+/// importing script, if only one of them has it. Another package can have the
+/// same path, so the search ends at the folder with the `package.json`. If the
+/// settings know the alias, only the place they name counts.
+pub(super) fn above<'a>(
+    res: &Resolution<'a>,
+    source: &[u8],
+    path: &[u8],
+) -> Option<&'a Node> {
+    let wanted = below_root(path)?;
+    // A `baseUrl` alone puts a folder before the whole path.
+    if let Some(known) = aliased(&res.modules, path)
+        .filter(|known| !known.bytes().ends_with(path))
+    {
+        return at(res, known.bytes());
+    }
+    // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
+    let map = unsafe { pkgmap() };
+    let mut folder = dirname(source);
+    let mut only = None;
+    loop {
+        let found = at(res, &join(folder, wanted))
+            .filter(|node| node.path() != Some(source));
+        if found.is_some() && only.is_some() {
+            return None;
+        }
+        only = only.or(found);
+        if folder.is_empty()
+            || map.is_some_and(|map| {
+                lookup(map, &[PACKAGE_KEY, folder].concat()).is_some()
+            })
+        {
+            return only;
+        }
+        folder = dirname(folder);
+    }
 }

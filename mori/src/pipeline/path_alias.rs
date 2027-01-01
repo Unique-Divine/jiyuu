@@ -72,11 +72,14 @@ pub(crate) mod ffi {
     use crate::settings::ffi::path;
     use crate::settings_walk::ffi::{Folder, kind};
     use crate::settings_walk::{Kind, is_within};
+    use crate::sha256::Sha256;
     use std::cmp::Reverse;
+    use std::collections::BTreeMap;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::fs::File;
     use std::io::Read;
-    use std::ptr::{null, null_mut};
+    use std::path::PathBuf;
+    use std::ptr::{self, null, null_mut};
     use std::slice::from_raw_parts;
 
     const MAX_ALIASES: usize = 256;
@@ -108,6 +111,7 @@ pub(crate) mod ffi {
         pub(crate) entries: *const NativeAlias,
         pub(crate) count: c_int,
         base_url: *const c_char,
+        base_is_root: bool,
     }
 
     /// `cbm_path_alias_scope_t`.
@@ -123,6 +127,8 @@ pub(crate) mod ffi {
     pub(crate) struct Aliases {
         pub(crate) scopes: *const Scope,
         pub(crate) count: c_int,
+        /// The digest of all files that a configuration extends, or null.
+        pub(crate) extended: *const c_char,
     }
 
     unsafe extern "C" {
@@ -180,6 +186,10 @@ pub(crate) mod ffi {
         File::open(path(&CString::new(full).ok()?)?).ok()
     }
 
+    fn real(full: &[u8]) -> Option<PathBuf> {
+        path(&CString::new(full).ok()?)?.canonicalize().ok()
+    }
+
     /// The file with the text of a configuration. That is another one if the
     /// configuration is a link. `None` if the link leads out of the project or to
     /// nothing.
@@ -187,8 +197,6 @@ pub(crate) mod ffi {
         if kind(&full) != Some(Kind::Other) {
             return Some(full);
         }
-        let real =
-            |full: &[u8]| path(&CString::new(full).ok()?)?.canonicalize().ok();
         let file = real(&full)?;
         if !file.starts_with(real(root)?) {
             warn(
@@ -284,39 +292,120 @@ pub(crate) mod ffi {
         }
     }
 
-    /// `None` if the file has neither aliases nor a base folder. `extends` and
-    /// all targets after the first one do not count.
-    fn read(config: &Config) -> Option<Map> {
+    fn read_text(full: &[u8]) -> Option<Vec<u8>> {
         let mut text = Vec::new();
-        open(&config.text)?
+        open(full)?
             .take(MAX_CONFIG_BYTES + 1)
             .read_to_end(&mut text)
             .ok()?;
-        if text.is_empty() || text.len() as u64 > MAX_CONFIG_BYTES {
+        let fits = !text.is_empty() && text.len() as u64 <= MAX_CONFIG_BYTES;
+        fits.then_some(text)
+    }
+
+    /// The path in the project of the file that `extends` names, or `None` for a
+    /// package, a missing file, or one outside of the project.
+    fn extended(root: &[u8], folder: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+        if !name.starts_with(b"./") && !name.starts_with(b"../") {
             return None;
         }
-        let document = Document::read_config(&text)?;
-        let options = document.root().get(c"compilerOptions");
-        let base = options.get(c"baseUrl").string();
-        let paths = options.get(c"paths");
-        if paths.is_missing() && base.is_none() {
-            return None;
+        let file = [&b""[..], b".json"].iter().find_map(|end| {
+            real(&[root, b"/", folder, b"/", name, end].concat())
+                .filter(|file| file.is_file())
+        })?;
+        let parts = file.strip_prefix(real(root)?).ok()?.components();
+        let parts: Vec<_> = parts
+            .map(|part| part.as_os_str().as_encoded_bytes())
+            .collect();
+        Some(parts.join(&b'/'))
+    }
+
+    /// A configuration, or one that it extends.
+    struct Part {
+        full: Vec<u8>,
+        folder: Vec<u8>,
+        text: Vec<u8>,
+        document: Document,
+    }
+
+    /// The configuration and all that it extends. The first one with an option
+    /// counts, so the last file of a list comes before the others.
+    fn read(root: &[u8], config: &Config) -> Vec<Part> {
+        let mut parts: Vec<Part> = Vec::new();
+        let mut rest = vec![(config.text.clone(), config.folder.clone())];
+        while parts.len() < MAX_DEPTH
+            && let Some((full, folder)) = rest.pop()
+        {
+            if parts.iter().any(|part| part.full == full) {
+                continue;
+            }
+            let Some(text) = read_text(&full) else {
+                continue;
+            };
+            let Some(document) = Document::read_config(&text) else {
+                continue;
+            };
+            let extends = document.root().get(c"extends");
+            let names = extends.array().into_iter().flatten().chain([extends]);
+            rest.extend(names.filter_map(|name| {
+                let file = extended(root, &folder, name.string()?)?;
+                let end = file.iter().rposition(|&b| b == b'/').unwrap_or(0);
+                Some(([root, b"/", &file].concat(), file[..end].to_vec()))
+            }));
+            parts.push(Part {
+                full,
+                folder,
+                text,
+                document,
+            });
         }
-        let folder = &config.folder[..];
-        let base = match base {
-            None | Some(b"") => None,
-            Some(b".") => (!folder.is_empty()).then(|| folder.to_vec()),
-            Some(base) => Some(join_target(folder, base)),
+        parts
+    }
+
+    /// `None` if there are neither aliases nor a base folder. All targets after
+    /// the first one do not count.
+    fn map(config: &Config, parts: &[Part]) -> Option<Map> {
+        let option = |key| {
+            parts.iter().find_map(|part| {
+                let options = part.document.root().get(c"compilerOptions");
+                let value = options.get(key);
+                (!value.is_missing()).then_some((part, value))
+            })
         };
-        let mut aliases: Vec<_> = paths
-            .pairs()
+        let base = option(c"baseUrl")
+            .and_then(|(part, base)| Some((&part.folder[..], base.string()?)));
+        let paths = option(c"paths");
+        if paths.is_none() && base.is_none() {
+            return None;
+        }
+        // `${configDir}` is the folder of the configuration itself.
+        let join = |folder: &[u8], target: &[u8]| match target
+            .strip_prefix(b"${configDir}")
+        {
+            Some(rest) => join_target(&config.folder, rest),
+            None => join_target(folder, target),
+        };
+        let base = base
+            .filter(|(_, base)| !base.is_empty())
+            .map(|(folder, base)| join(folder, base));
+        let base_is_root = base.as_ref().is_some_and(Vec::is_empty);
+        let base = base.filter(|base| !base.is_empty());
+        // Like in TypeScript, `paths` that come through `extends` count from the
+        // `baseUrl`. Those of the file itself count from its folder.
+        let folder = match (paths, &base) {
+            (Some((part, _)), _) if ptr::eq(part, &parts[0]) => &part.folder,
+            (_, Some(base)) => base,
+            (Some((part, _)), None) if !base_is_root => &part.folder,
+            _ => &b""[..],
+        };
+        let pairs = || paths.into_iter().flat_map(|(_, paths)| paths.pairs());
+        let mut aliases: Vec<_> = pairs()
             .filter_map(|(pattern, targets)| {
                 let target = targets.array()?.next()?.string()?;
                 Some((split(pattern.string()?), split(target)))
             })
             .take(MAX_ALIASES)
             .collect();
-        if paths.pairs().count() > MAX_ALIASES {
+        if pairs().count() > MAX_ALIASES {
             warn(
                 c"path_alias.entries.cap_hit",
                 &[(c"config", &config.full), CAPPED],
@@ -328,7 +417,7 @@ pub(crate) mod ffi {
             .map(|(from, to)| NativeAlias {
                 alias_prefix: give_text(from.0),
                 alias_suffix: give_text(from.1),
-                target_prefix: give_text(&join_target(folder, to.0)),
+                target_prefix: give_text(&join(folder, to.0)),
                 target_suffix: give_text(to.1),
                 has_wildcard: from.2,
             })
@@ -337,6 +426,7 @@ pub(crate) mod ffi {
             count: entries.len() as c_int,
             entries: give(entries),
             base_url: base.map_or(null(), |base| give_text(&base)),
+            base_is_root,
         })
     }
 
@@ -359,9 +449,16 @@ pub(crate) mod ffi {
         if configs.len() >= MAX_CONFIGS {
             warn(c"path_alias.files.cap_hit", &[(c"repo", root), CAPPED]);
         }
+        let mut extended = BTreeMap::new();
         let mut maps: Vec<_> = configs
             .into_iter()
-            .filter_map(|config| Some((read(&config)?, config)))
+            .filter_map(|config| {
+                let parts = read(root, &config);
+                let map = map(&config, &parts);
+                let others = parts.into_iter().skip(1);
+                extended.extend(others.map(|part| (part.full, part.text)));
+                Some((map?, config))
+            })
             .collect();
         if maps.is_empty() {
             return null();
@@ -383,9 +480,20 @@ pub(crate) mod ffi {
                 }
             })
             .collect();
+        let mut digest = Sha256::new();
+        for (full, text) in &extended {
+            digest.update(&full[root.len()..]);
+            digest.update(&(text.len() as u64).to_le_bytes());
+            digest.update(text);
+        }
         give(vec![Aliases {
             count: scopes.len() as c_int,
             scopes: give(scopes),
+            extended: if extended.is_empty() {
+                null()
+            } else {
+                give_text(digest.hex().as_bytes())
+            },
         }])
     }
 
@@ -420,6 +528,7 @@ pub(crate) mod ffi {
                 release(scope.source_rel_path);
             }
             release(list.scopes);
+            release(list.extended);
         }
         release(all);
     }
@@ -458,6 +567,19 @@ pub(crate) mod ffi {
     ) -> *const c_char {
         // SAFETY: the map is null or alive.
         unsafe { map.as_ref() }.map_or(null(), |map| map.base_url)
+    }
+
+    /// The folder of `baseUrl`, which is empty for the project folder. Null
+    /// without a `baseUrl`.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_path_alias_base_folder(
+        map: *const Map,
+    ) -> *const c_char {
+        // SAFETY: the map is null or alive.
+        match unsafe { map.as_ref() } {
+            Some(map) if map.base_is_root => c"".as_ptr(),
+            map => map.map_or(null(), |map| map.base_url),
+        }
     }
 
     /// `None` also if the path has no room, with its extension and its end, in
