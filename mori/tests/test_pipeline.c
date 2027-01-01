@@ -16429,6 +16429,77 @@ TEST(pipeline_settled_manifest_matches_c) {
     PASS();
 }
 
+static int input_digest_differs(const char *path, int *found) {
+    char hex[2][65] = {"", ""};
+    int64_t mtime[2] = {0, 0};
+    int64_t size[2] = {0, 0};
+    int rc[2];
+    for (int rust = 0; rust < 2; rust++) {
+        rc[rust] = cbm_pipeline_test_hash_input(rust, path, hex[rust], &mtime[rust], &size[rust]);
+    }
+    *found += rc[0] == 0;
+    return rc[0] != rc[1] || strcmp(hex[0], hex[1]) != 0 || mtime[0] != mtime[1] ||
+           size[0] != size[1];
+}
+
+TEST(pipeline_input_digests_match_c) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_digest_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char path[512];
+    int found = 0;
+    /* Around the blocks of the hash and of the reads. */
+    static const size_t sizes[] = {0, 1, 55, 56, 63, 64, 65, 65535, 65536, 65537, 200000};
+    enum { SIZES = sizeof(sizes) / sizeof(sizes[0]) };
+    static char text[200000];
+    for (size_t i = 0; i < sizeof(text); i++) {
+        text[i] = (char)(i * 31 + i / 251);
+    }
+    for (int i = 0; i < SIZES; i++) {
+        snprintf(path, sizeof(path), "%s/\xc3\xa9 %d.go", tmp, i);
+        FILE *file = cbm_fopen(path, "wb");
+        ASSERT_NOT_NULL(file);
+        ASSERT_EQ(fwrite(text, 1, sizes[i], file), sizes[i]);
+        ASSERT_EQ(fclose(file), 0);
+        ASSERT_EQ(input_digest_differs(path, &found), 0);
+    }
+    ASSERT_EQ(found, SIZES);
+    ASSERT_EQ(input_digest_differs(tmp, &found), 0);
+#ifndef _WIN32
+    char link[512];
+    snprintf(link, sizeof(link), "%s/link.go", tmp);
+    ASSERT_EQ(symlink(path, link), 0);
+    ASSERT_EQ(input_digest_differs(link, &found), 0);
+    ASSERT_EQ(chmod(path, 0), 0);
+    int readable = 0;
+    ASSERT_EQ(input_digest_differs(path, &readable), 0);
+#endif
+    snprintf(path, sizeof(path), "%s/none.go", tmp);
+    ASSERT_EQ(input_digest_differs(path, &found), 0);
+    ASSERT_EQ(found, SIZES);
+    th_rmtree(tmp);
+
+    char hex[2][65];
+    char last[65] = "";
+    static char *const values[] = {NULL, "", "main", "feature/\xc3\xa9"};
+    for (int i = 0; i < 16 * 256; i++) {
+        cbm_git_context_t git = {.is_git = i & 1,
+                                 .is_worktree = i & 2,
+                                 .is_detached = i & 4,
+                                 .root_exists = i & 8,
+                                 .branch = values[i >> 4 & 3],
+                                 .branch_slug = values[i >> 6 & 3],
+                                 .head_sha = values[i >> 8 & 3],
+                                 .base_sha = values[i >> 10 & 3]};
+        cbm_pipeline_test_git_digest(false, i ? &git : NULL, hex[0]);
+        cbm_pipeline_test_git_digest(true, i ? &git : NULL, hex[1]);
+        ASSERT_STR_EQ(hex[1], hex[0]);
+        ASSERT_STR_NEQ(hex[1], last);
+        memcpy(last, hex[1], sizeof(last));
+    }
+    PASS();
+}
+
 TEST(pipeline_infra_routes_match_c) {
     static const char *const files[] = {"push.yaml",
                                         "a/b.yml",
@@ -48078,6 +48149,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_infra_routes_match_c);
     RUN_TEST(pipeline_settled_manifest_matches_c);
+    RUN_TEST(pipeline_input_digests_match_c);
     RUN_TEST(pipeline_unresolved_calls_match_c);
     RUN_TEST(pipeline_unresolved_limit_matches_c);
     RUN_TEST(pipeline_absent_files_match_c);

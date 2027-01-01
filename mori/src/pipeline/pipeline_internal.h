@@ -2191,6 +2191,18 @@ bool cbm_pipeline_settle_manifest(const cbm_file_hash_t *baseline, int baseline_
                                   cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
                                   int fixed_count);
 
+/* input_digest.rs: 0, -1 if the file cannot be read, or -2 if it changed during
+ * both attempts. `out` has room for 64 characters and the end of the text. */
+int cbm_rust_hash_input(const char *path, char *out, int64_t *mtime_ns, int64_t *size,
+                        cbm_pipeline_t *frozen);
+/* The digest of four flags and four texts, which can be NULL. */
+void cbm_rust_git_digest(const bool *flags, const char *const *texts, char *out);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_hash_input(bool rust, const char *path, char *out, int64_t *mtime_ns,
+                                 int64_t *size);
+void cbm_pipeline_test_git_digest(bool rust, const cbm_git_context_t *git, char *out);
+#endif
+
 /* settled_manifest.rs: which files are settings, and the manifest of a run whose
  * inputs moved. `rel_dir` can be NULL. */
 bool cbm_rust_manifest_control_name(const char *rel_dir, const char *name);
