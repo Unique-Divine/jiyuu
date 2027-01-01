@@ -20893,6 +20893,123 @@ TEST(pipeline_call_on_an_object_of_functions_from_another_file) {
     PASS();
 }
 
+/* `@/x/tool` is the file `x/tool` in the one folder above the importing file that has it, unless
+ * the settings know the alias. The project has no package.json, so the search ends at its folder.
+ */
+TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
+#define ONE(name) "export function " name "(a) {\n  return a;\n}\n"
+#define USE(path, name) \
+    "import { act } from '" path "';\nexport function " name "() {\n  return act(1);\n}\n"
+    static const char *const files[][2] = {
+        {"free/src/x/tool.ts", ONE("act")},
+        {"free/src/deep/use.ts", USE("@/x/tool", "by_free")},
+        {"top/tool.ts", ONE("act")},
+        {"free/src/deep/high.ts", USE("~/top/tool", "by_top")},
+        {"free/src/deep/hash.ts", USE("#/x/tool", "by_hash")},
+        {"free/src/deep/none.ts", USE("@/missing/tool", "by_none")},
+        /* A package in another one: nothing above its package.json counts. */
+        {"outer/package.json", "{\"name\": \"outer\"}"},
+        {"outer/lib/kit.ts", ONE("act")},
+        {"outer/apps/a/package.json", "{}"},
+        {"outer/apps/a/src/feat/inner_none.ts", USE("@/lib/kit", "by_inner_none")},
+        {"outer/apps/b/package.json", "{\"private\": true}"},
+        {"outer/apps/b/src/lib/kit.ts", ONE("act")},
+        {"outer/apps/b/src/feat/inner_own.ts", USE("@/lib/kit", "by_inner_own")},
+        {"grow/lib/kit.ts", ONE("act")},
+        {"grow/app/src/grown.ts", USE("@/lib/kit", "by_grown")},
+        /* A known alias leads to src, although a nearer folder has the path too. */
+        {"known/tsconfig.json", "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"./src/*\"]}}}"},
+        {"known/src/x/tool.ts", ONE("act")},
+        {"known/src/x/tool.part.ts", ONE("act")},
+        {"known/src/deep/x/tool.ts", ONE("act")},
+        {"known/src/deep/x/tool.part.ts", ONE("act")},
+        {"known/src/deep/use.ts", USE("@/x/tool", "by_known")},
+        {"known/src/deep/dotted.ts", USE("@/x/tool.part", "by_dotted")},
+        {"known/src/deep/gone/tool.ts", ONE("act")},
+        {"known/src/deep/lost.ts", USE("@/gone/tool", "by_lost")},
+        /* A baseUrl does not say what the alias is. */
+        {"base/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \".\"}}"},
+        {"base/src/x/tool.ts", ONE("act")},
+        {"base/src/deep/use.ts", USE("@/x/tool", "by_base")},
+    };
+    /* A second file for the alias. It appears, and goes again. */
+    static const char second[] = "free/src/deep/x/tool.ts";
+    /* So does this package.json. */
+    static const char package[] = "grow/app/package.json";
+    static const struct {
+        const char *from;
+        const char *to;
+        int count[2];
+    } want[] = {
+        {".free.src.deep.use.ts.__file__", ".free.src.x.tool", {1, 0}},
+        {".free.src.deep.use.ts.__file__", ".free.src.deep.x.tool", {0, 0}},
+        {".hash.ts.__file__", "tool", {0, 0}},
+        {".high.ts.__file__", ".top.tool", {1, 1}},
+        {".inner_none.ts.__file__", "kit", {0, 0}},
+        {".inner_own.ts.__file__", ".apps.b.src.lib.kit", {1, 1}},
+        {".inner_own.ts.__file__", ".outer.lib.kit", {0, 0}},
+        {".grown.ts.__file__", ".grow.lib.kit", {1, 0}},
+        {".none.ts.__file__", "tool", {0, 0}},
+        {".known.src.deep.use.ts.__file__", ".known.src.x.tool", {1, 1}},
+        {".known.src.deep.use.ts.__file__", ".known.src.deep.x.tool", {0, 0}},
+        {".dotted.ts.__file__", ".known.src.x.tool.part", {1, 1}},
+        {".dotted.ts.__file__", ".known.src.deep.x.tool.part", {0, 0}},
+        {".lost.ts.__file__", "tool", {0, 0}},
+        {".base.src.deep.use.ts.__file__", ".base.src.x.tool", {1, 1}},
+    };
+    int wrong = 0;
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_unknown_alias_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        for (int run = 0; run < 3; run++) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/%s", tmp, second);
+            if (run == 1) {
+                write_temp_file(tmp, second, ONE("act"));
+                write_temp_file(tmp, package, "{}");
+            } else if (run == 2) {
+                ASSERT_EQ(remove(path), 0);
+                snprintf(path, sizeof(path), "%s/%s", tmp, package);
+                ASSERT_EQ(remove(path), 0);
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/updated.db", tmp);
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                int count = count_edges_with(s, project, "IMPORTS", want[i].from, want[i].to, NULL);
+                if (count != want[i].count[run == 1]) {
+                    printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from,
+                           want[i].to, count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+#undef ONE
+#undef USE
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A package that package.json asks for is none of the project's files, though one has its name.
  * Packages of the project and aliases can be asked for too, and keep their files. */
 TEST(pipeline_import_of_a_dependency) {
@@ -20902,10 +21019,11 @@ TEST(pipeline_import_of_a_dependency) {
 #define USE(path, name)                                                                          \
     "import { of" name " } from '" path "';\nexport function use_" name "() {\n  return of" name \
     "(1);\n}\n"
-#define ASKED                                                                  \
-    "\"@acme/dial\": \"1.0.0\", \"@acme/relay\": \"workspace:*\", \"valve\": " \
-    "\"file:./kits/valve\", "                                                  \
-    "\"crank\": \"link:./bare/crank\", \"tint\": \"^2\", \"zod\": \"^3\""
+#define ASKED                                                                                    \
+    "\"@acme/dial\": \"1.0.0\", \"@acme/relay\": \"workspace:*\", \"valve\": "                   \
+    "\"file:./kits/valve\", "                                                                    \
+    "\"crank\": \"link:./bare/crank\", \"spool\": \"./bare/spool\", \"tint\": \"^2\", \"zod\": " \
+    "\"^3\""
     static const char before[] = "{\"dependencies\": {" ASKED ", \"chalk\": \"^5\"}, "
                                  "\"devDependencies\": {\"@out/meter\": \"^1\"}}";
     static const char after[] = "{\"dependencies\": {" ASKED "}, \"peerDependencies\": "
@@ -20948,6 +21066,8 @@ TEST(pipeline_import_of_a_dependency) {
         /* A linked folder without a package.json. */
         {"shop/bare/crank/arm.ts", TWO("crank")},
         {"shop/src/app/linked.ts", USE("crank/arm", "crank")},
+        {"shop/bare/spool/wire.ts", TWO("spool")},
+        {"shop/src/app/bare_path.ts", USE("spool/wire", "spool")},
         {"shop/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \".\", \"paths\": {\"zod\": "
                                "[\"./src/own/zod.ts\"]}}}"},
         {"shop/src/own/zod.ts", TWO("zod")},
@@ -20982,6 +21102,7 @@ TEST(pipeline_import_of_a_dependency) {
         {"CALLS", ".folder.use_valve", ".kits.valve.ofvalve", {1, 1}},
         {"CALLS", ".copy.use_tint", ".third.tint.oftint", {1, 1}},
         {"CALLS", ".linked.use_crank", ".crank.arm.ofcrank", {1, 1}},
+        {"CALLS", ".bare_path.use_spool", ".spool.wire.ofspool", {1, 1}},
         {"CALLS", ".alias.use_zod", ".own.zod.ofzod", {1, 1}},
     };
     int wrong = 0;
@@ -21109,6 +21230,30 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"pkg/package.json", "{\"name\": \"@acme/pkg\"}"},
         {"pkg/src/user/sub.ts",
          USE("import { ofgauge } from '@acme/pkg/shared/gauge';", "sub", "ofgauge(1)")},
+        /* The path names the folder of the importing file. */
+        {"pkg/src/parts/wheel.ts", "export function roll(a) {\n  return a;\n}\n"},
+        {"pkg/src/parts/same_folder.ts",
+         USE("import { roll } from 'parts/wheel';", "same_folder", "roll(1)")},
+        /* The settings do not say where the alias leads, and no symbol has the file's name. */
+        {"pkg/src/focus/tools.ts", "export function spin(a) {\n  return a;\n}\n"},
+        {"pkg/src/drawer/tools.ts", "export function slide(a) {\n  return a;\n}\n"},
+        {"pkg/src/drawer/by_path.ts",
+         USE("import { spin } from '@/focus/tools';", "by_path", "spin(1)")},
+        {"pkg/src/lib/layout.shared.ts", "export function spread(a) {\n  return a;\n}\n"},
+        {"pkg/src/user/dotted.ts",
+         USE("import { spread } from '@/lib/layout.shared';", "dotted", "spread(1)")},
+        /* Two packages have a file at the path, and the nearer one only passes the name on. */
+        {"one/package.json", "{\"name\": \"one\"}"},
+        {"one/src/pair/part.ts", "export function twin(a) {\n  return a;\n}\n"},
+        {"one/src/pair/tools.ts", "export * from './part';\n"},
+        {"one/src/user/closer.ts",
+         USE("import { twin } from '@/pair/tools';", "closer", "twin(1)")},
+        {"two/package.json", "{\"name\": \"two\"}"},
+        {"two/src/pair/tools.ts", "export function twin(a) {\n  return a;\n}\n"},
+        {"pair/tools.ts", "export function twin(a) {\n  return a;\n}\n"},
+        {"three/package.json", "{\"name\": \"three\"}"},
+        {"three/src/apart.ts", USE("import { twin } from '@/pair/tools';", "apart", "twin(1)")},
+        {"three/src/whole.ts", USE("import twin from '~/pair/tools';", "apart_whole", "twin(1)")},
     };
 #undef TWO
 #undef USE
@@ -21148,6 +21293,19 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"IMPORTS", ".alias.ts.__file__", ".shared.gauge", 1},
         {"CALLS", ".as_default.as_default", ".shared.gauge.gauge", 1},
         {"CALLS", ".sub.sub", ".shared.gauge.ofgauge", 1},
+        {"IMPORTS", ".same_folder.ts.__file__", ".parts.wheel", 1},
+        {"CALLS", ".same_folder.same_folder", ".parts.wheel.roll", 1},
+        {"IMPORTS", ".by_path.ts.__file__", ".focus.tools", 1},
+        {"IMPORTS", ".by_path.ts.__file__", ".drawer.tools", 0},
+        {"CALLS", ".by_path.by_path", ".focus.tools.spin", 1},
+        {"IMPORTS", ".dotted.ts.__file__", ".lib.layout.shared", 1},
+        {"CALLS", ".dotted.dotted", ".lib.layout.shared.spread", 1},
+        {"IMPORTS", ".closer.ts.__file__", ".one.src.pair.tools", 1},
+        {"CALLS", ".closer.closer", ".two.src.pair.tools.twin", 0},
+        {"IMPORTS", ".apart.ts.__file__", ".pair.tools", 0},
+        {"CALLS", ".apart.apart", ".two.src.pair.tools.twin", 0},
+        {"IMPORTS", ".three.src.whole.ts.__file__", ".pair.tools", 0},
+        {"CALLS", ".apart_whole", ".two.src.pair.tools.twin", 0},
         {"CALLS", ".index_file.index_file", ".lever.oflever", 1},
         {"CALLS", ".index_file.index_file", ".lever.lever", 0},
         {"IMPORTS", ".index_file.ts.__file__", ".src.lever", 1},
@@ -37303,7 +37461,10 @@ TEST(pipeline_kotlin_type_tests_across_files) {
         "class Dog : Pet() {\n    override fun speak(): Int = 2\n}\n"
         "class Cat : Pet() {\n    override fun speak(): Int = 3\n}\n"
         "interface Tag {\n    fun label(): Int\n}\n"
-        "fun next(p: Pet): Pet = p\n",
+        "fun next(p: Pet): Pet = p\n"
+        "class Kennel(val pets: List<Pet>) : Iterable<Pet> {\n"
+        "    override fun iterator(): Iterator<Pet> = pets.iterator()\n"
+        "    fun speak(): Int = 9\n}\n",
         "package app\n"
         "fun any(o: Any) {\n    when (o) { is Dog, is Cat -> o.speak() }\n}\n"
         "fun nullable(o: Any?) {\n    when (o) { is Dog, is Cat -> o.speak() }\n}\n"
@@ -37313,11 +37474,28 @@ TEST(pipeline_kotlin_type_tests_across_files) {
         "fun returned(p: Pet) {\n    if (p !is Dog) return\n    p.speak()\n}\n"
         "fun both(p: Pet): Boolean = p is Dog && p.speak() > 1\n"
         "fun value(p: Pet): Int = if (p !is Dog) 0 else p.speak()\n"
-        "fun entry(p: Pet) {\n    val n = when (p) { !is Dog -> 0\n else -> p.speak() }\n}\n"};
-    static const char *const calls[][2] = {{".any", ".Pet.speak"},      {".nullable", ".Pet.speak"},
-                                           {".tag", ".Pet.speak"},      {".assigned", ".Pet.speak"},
-                                           {".returned", ".Dog.speak"}, {".both", ".Dog.speak"},
-                                           {".value", ".Dog.speak"},    {".entry", ".Dog.speak"}};
+        "fun entry(p: Pet) {\n    val n = when (p) { !is Dog -> 0\n else -> p.speak() }\n}\n"
+        "fun elvis(p: Pet): Int {\n    val d = p as? Dog ?: return 0\n    return d.speak()\n}\n"
+        "fun same(d: Dog?): Int {\n    val e = d ?: Dog()\n    return e.speak()\n}\n"
+        "fun named(p: Pet, q: Pet) {\n"
+        "    if (p is Dog) {\n        q.let { p -> p.speak() }\n    }\n}\n"
+        "fun written(p: Pet, all: List<Pet>) {\n"
+        "    if (p is Dog) {\n        all.forEach { p: Pet -> p.speak() }\n    }\n}\n"
+        "fun parent(d: Dog?, c: Cat): Int {\n    val e = d ?: c\n    return e.speak()\n}\n"
+        "fun block(p: Pet): Int = p.let { if (it !is Dog) 0 else it.speak() }\n"
+        "fun inner(p: Pet, q: Pet) {\n    p.let {\n        if (it is Dog) {\n"
+        "            q.let { it.speak() }\n        }\n    }\n}\n"
+        "fun each(k: Kennel) {\n    k.forEach { p -> p.speak() }\n}\n"
+        "fun whole(k: Kennel) {\n    k.also { x -> x.speak() }\n}\n"
+        "fun taken(k: Kennel) {\n    k.takeIf { x -> x.speak() > 1 }\n}\n"
+        "fun used(k: Kennel) {\n    k.use { x -> x.speak() }\n}\n"};
+    static const char *const calls[][2] = {
+        {".any", ".Pet.speak"},      {".nullable", ".Pet.speak"}, {".tag", ".Pet.speak"},
+        {".assigned", ".Pet.speak"}, {".returned", ".Dog.speak"}, {".both", ".Dog.speak"},
+        {".value", ".Dog.speak"},    {".entry", ".Dog.speak"},    {".elvis", ".Dog.speak"},
+        {".same", ".Dog.speak"},     {".named", ".Pet.speak"},    {".block", ".Dog.speak"},
+        {".inner", ".Pet.speak"},    {".written", ".Pet.speak"},  {".parent", ".Pet.speak"},
+        {".whole", ".Kennel.speak"}, {".taken", ".Kennel.speak"}, {".used", ".Kennel.speak"}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -37344,6 +37522,11 @@ TEST(pipeline_kotlin_type_tests_across_files) {
                        all, calls[i][1]);
                 wrong++;
             }
+        }
+        /* `forEach` passes an element, and not the object before the dot. */
+        if (count_lsp_calls(s, project, ".each", ".Kennel.speak") != 0) {
+            printf("  .each with %d files\n", counts[c]);
+            wrong++;
         }
         cbm_store_close(s);
         cbm_pipeline_free(p);
@@ -50029,6 +50212,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
     RUN_TEST(pipeline_import_of_a_dependency);
     RUN_TEST(pipeline_call_on_an_object_of_functions_from_another_file);
+    RUN_TEST(pipeline_import_by_an_alias_that_no_setting_knows);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);

@@ -2,10 +2,12 @@
 //! as `@acme/kit/locale/words`.
 
 use super::graph::{Node, Resolution, lookup, pkgmap};
-use super::manifest::{DEPENDENCY_KEY, EXPORT_KEY, FOLDER_KEY};
-use super::resolve::module_file;
+use super::manifest::{DEPENDENCY_KEY, EXPORT_KEY, FOLDER_KEY, PACKAGE_KEY};
+use super::resolve::{aliased, module_file};
 use super::{HashTable, dirname, join};
-use crate::import_path::{package_name, sources, split_package, stem};
+use crate::import_path::{
+    below_root, package_name, sources, split_package, stem,
+};
 
 /// Does a script at `source` import this path from outside of the project?
 /// Then it is a module of Node, or a `package.json` in the folder of the
@@ -98,4 +100,43 @@ pub(super) fn below_package<'a>(
         .flat_map(sources)
         .find_map(|file| at(res, &join(folder, &file)));
     (file.is_some() || name.starts_with(b"@")).then_some(file)
+}
+
+/// `@/focus/tools` names no package, so it is an alias. If the settings do not
+/// say where it leads, it is the file `focus/tools` in a folder above the
+/// importing script, if only one of them has it. Another package can have the
+/// same path, so the search ends at the folder with the `package.json`. If the
+/// settings know the alias, only the place they name counts.
+pub(super) fn above<'a>(
+    res: &Resolution<'a>,
+    source: &[u8],
+    path: &[u8],
+) -> Option<&'a Node> {
+    let wanted = below_root(path)?;
+    // A `baseUrl` alone puts a folder before the whole path.
+    if let Some(known) = aliased(&res.modules, path)
+        .filter(|known| !known.bytes().ends_with(path))
+    {
+        return at(res, known.bytes());
+    }
+    // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
+    let map = unsafe { pkgmap() };
+    let mut folder = dirname(source);
+    let mut only = None;
+    loop {
+        let found = at(res, &join(folder, wanted))
+            .filter(|node| node.path() != Some(source));
+        if found.is_some() && only.is_some() {
+            return None;
+        }
+        only = only.or(found);
+        if folder.is_empty()
+            || map.is_some_and(|map| {
+                lookup(map, &[PACKAGE_KEY, folder].concat()).is_some()
+            })
+        {
+            return only;
+        }
+        folder = dirname(folder);
+    }
 }

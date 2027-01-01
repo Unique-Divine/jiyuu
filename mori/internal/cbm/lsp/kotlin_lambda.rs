@@ -34,6 +34,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
     this_type: *mut Type,
     lambda_this: Type,
     lambda_it: Type,
+    passes_it: bool,
     lambda: &RawNode,
 ) {
     if lambda.is_null() {
@@ -52,6 +53,11 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
             *this_type = lambda_this;
         }
         if let Some(parameters) = child_kind(lambda, c"lambda_parameters") {
+            // `{ p -> }` names what would be `it`.
+            let named_it = (passes_it
+                && parameters.named_child_count() == 1
+                && !lambda_it.is_null())
+            .then_some(lambda_it);
             for parameter in parameters.named_children() {
                 let Some(node) = name_child(parameter) else {
                     continue;
@@ -60,14 +66,18 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
                 if name.is_null() {
                     continue;
                 }
-                let ty = child_kind(parameter, c"type").map_or_else(
-                    || cbm_type_unknown(),
+                let written = [c"type", c"user_type", c"nullable_type"]
+                    .into_iter()
+                    .find_map(|kind| child_kind(parameter, kind));
+                let ty = written.map_or_else(
+                    || named_it.unwrap_or_else(|| cbm_type_unknown()),
                     |node| cbm_kotlin_parse_type_node(ctx, arena, node.as_raw()),
                 );
                 cbm_scope_bind(*scope, cbm_arena_strdup(arena, name), ty);
             }
         } else if !lambda_it.is_null() {
             *it_type = lambda_it;
+            cbm_scope_bind(*scope, c"it".as_ptr(), lambda_it);
         }
         for statement in lambda.indexed_children().filter(|child| {
             child.is_named() && child.kind() != c"lambda_parameters"

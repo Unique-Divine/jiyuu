@@ -1857,6 +1857,9 @@ mod input_digest;
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/path_alias.rs"]
+mod path_alias;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/path_names.rs"]
 mod path_names;
 #[cfg(any(feature = "native-engine-abi", test))]
