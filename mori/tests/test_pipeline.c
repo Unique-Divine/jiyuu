@@ -21828,6 +21828,20 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/second.js", USE("const { body, other } = " DRAFT ";", "second", "other")},
         {"app/member.js", USE("const body = " DRAFT ".body;", "member", "body")},
         {"app/typed.ts", USE("const { body } = " DRAFT ";", "typed", "body")},
+        /* The same from `await import()` (jiyuu#2203). */
+        {"app/awaited.ts", "export async function awaited() {\n"
+                           "  const { body } = await import('./draft');\n  body('a');\n}\n"},
+        {"app/awaited_as.js", "export async function awaited_as() {\n"
+                              "  const { body: text } = await import('./draft');\n"
+                              "  text('a');\n}\n"},
+        {"app/awaited_member.js", "export async function awaited_member() {\n"
+                                  "  const text = (await import('./draft')).body;\n"
+                                  "  text('a');\n}\n"},
+        {"app/promise.js", "export function promise() {\n"
+                           "  const { body: text } = import('./draft');\n  text('a');\n}\n"},
+        {"app/run_time.js", "export async function run_time(name) {\n"
+                            "  const { body: text } = await import(`./${name}`);\n"
+                            "  text('a');\n}\n"},
         /* The file that passes a name on keeps its constant. */
         {"app/hub.js", "const { body } = " DRAFT ";\nmodule.exports = { body };\n"},
         {"app/client.js", "import { body } from './hub';\nfunction client() {\n  body('a');\n}\n"},
@@ -21900,6 +21914,11 @@ TEST(pipeline_names_taken_out_of_require) {
         {".second.second", ".app.draft.other", 1},
         {".member.member", ".app.draft.body", 1},
         {".typed.typed", ".app.draft.body", 1},
+        {".awaited.awaited", ".app.draft.body", 1},
+        {".awaited_as.awaited_as", ".app.draft.body", 1},
+        {".awaited_member.awaited_member", ".app.draft.body", 1},
+        {".promise.promise", ".app.draft.body", 0},
+        {".run_time.run_time", ".app.draft.body", 0},
         {".package.package", ".app.draft.body", 0},
         {".package.package", ".lib.tool.body", 0},
         {".local.load", ".app.draft.other", 1},
@@ -21959,6 +21978,9 @@ TEST(pipeline_names_taken_out_of_require) {
                 wrong++;
             }
         }
+        /* Without `await`, the file is still imported. */
+        ASSERT_EQ(
+            count_edges_with(s, project, "IMPORTS", ".promise.js.__file__", ".app.draft", NULL), 1);
         ASSERT_EQ(wrong, 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);

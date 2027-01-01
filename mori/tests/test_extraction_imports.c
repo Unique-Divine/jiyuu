@@ -418,6 +418,7 @@ TEST(es_import_reexport_and_dynamic_rows) {
     static const CBMImport expected[] = {
         {.module_path = "./one", .local_name = "one", .local_name_synthesized = true},
         {.module_path = "./two", .local_name = "two", .local_name_synthesized = true},
+        {.module_path = "./dynamic", .local_name = "dynamic", .local_name_synthesized = true},
         {.module_path = "./three", .local_name = "loader"},
     };
     ASSERT_TRUE(es_import_rows("export { view as screen } from './one';\n"
@@ -456,6 +457,35 @@ TEST(es_import_commonjs_rows) {
                                "loader.require('ignored'); require(name); require('');\n",
                                CBM_LANG_JAVASCRIPT, "commonjs.cjs", expected,
                                (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+/* `await import()` gives names as `require()` does (jiyuu#2203). */
+TEST(es_import_awaited_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./first", .local_name = "whole"},
+        {.module_path = "./second", .local_name = "second", .local_name_synthesized = true},
+        {.module_path = "./second", .local_name = "within", .member = "within"},
+        {.module_path = "./third", .local_name = "third", .local_name_synthesized = true},
+        {.module_path = "./third", .local_name = "taken", .member = "name"},
+        /* A promise, not the module. */
+        {.module_path = "./fourth", .local_name = "fourth", .local_name_synthesized = true},
+        {.module_path = "./fifth", .local_name = "fifth", .local_name_synthesized = true},
+        {.module_path = "./sixth", .local_name = "sixth", .local_name_synthesized = true},
+    };
+    static const char source[] = "async function load(name) {\n"
+                                 "  const whole = await import('./first');\n"
+                                 "  const { within } = await import('./second');\n"
+                                 "  const taken = (await import('./third')).name;\n"
+                                 "  const later = import('./fourth');\n"
+                                 "  const { then } = import('./fifth');\n"
+                                 "  import('./sixth').then((m) => m.within(1));\n"
+                                 "  await import(name); await import(`./${name}`);\n"
+                                 "  await import('./' + name); await import('');\n"
+                                 "}\n";
+    const int count = (int)(sizeof(expected) / sizeof(expected[0]));
+    ASSERT_TRUE(es_import_rows(source, CBM_LANG_JAVASCRIPT, "awaited.js", expected, count));
+    ASSERT_TRUE(es_import_rows(source, CBM_LANG_TYPESCRIPT, "awaited.ts", expected, count));
     PASS();
 }
 
@@ -2086,6 +2116,7 @@ SUITE(extraction_imports) {
     RUN_TEST(es_import_static_rows);
     RUN_TEST(es_import_reexport_and_dynamic_rows);
     RUN_TEST(es_import_commonjs_rows);
+    RUN_TEST(es_import_awaited_rows);
     RUN_TEST(es_import_ts_and_tsx_ordered_rows);
     RUN_TEST(es_import_arkts_rows);
     RUN_TEST(es_import_embedded_rows);
