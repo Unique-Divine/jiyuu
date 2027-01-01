@@ -47852,18 +47852,18 @@ TEST(pipeline_changed_definitions_match_c) {
          "int target@();\nint extra@();\nint use() { return target@() + extra@(); }\n",
          "static const char *lone = \"x\";\n", false},
         {"py", "", "def %s@():\n    return %d\n\n\n", "",
-         "from base_@ import target@, extra@\n\n\ndef use():\n    return target@() + extra@()\n",
+         "from @_base import target@, extra@\n\n\ndef use():\n    return target@() + extra@()\n",
          "LONE = {}\n", true},
         {"js", "", "export function %s@() {\n  return %d;\n}\n", "",
-         "import { target@, extra@ } from './base_@';\n"
+         "import { target@, extra@ } from './@_base';\n"
          "export function use() { return target@() + extra@(); }\n",
          "export const lone = {};\n", true},
         {"ts", "", "export function %s@(): number {\n  return %d;\n}\n", "",
-         "import { target@, extra@ } from './base_@';\n"
+         "import { target@, extra@ } from './@_base';\n"
          "export function use(): number { return target@() + extra@(); }\n",
          "export const lone = {};\n", true},
         {"tsx", "", "export function %s@(): number {\n  return %d;\n}\n", "",
-         "import { target@, extra@ } from './base_@';\n"
+         "import { target@, extra@ } from './@_base';\n"
          "export function Use() { return <b>{target@() + extra@()}</b>; }\n",
          "export const lone = {};\n", true},
         {"php", "<?php\n", "function %s@() {\n  return %d;\n}\n", "",
@@ -47883,22 +47883,23 @@ TEST(pipeline_changed_definitions_match_c) {
          "package shop\n\nfun use(): Int = target@() + extra@()\n",
          "package shop\n\nfun lone(): Int = 2\n", false},
         {"rs", "", "pub fn %s@() -> u32 {\n    %d\n}\n", "",
-         "use crate::base_@::{extra@, target@};\n\npub fn uses() -> u32 {\n    target@() + "
+         "use crate::@_base::{extra@, target@};\n\npub fn uses() -> u32 {\n    target@() + "
          "extra@()\n}\n",
          "pub const LONE: &str = \"x\";\n", true},
-        {"sh", "", "%s@() {\n  echo %d\n}\n", "", ". ./base_@.sh\ntarget@\nextra@\n", "LONE=2\n",
+        {"sh", "", "%s@() {\n  echo %d\n}\n", "", ". ./@_base.sh\ntarget@\nextra@\n", "LONE=2\n",
          true},
     };
     enum { LANGUAGES = sizeof(languages) / sizeof(languages[0]) };
     /* Files that share nodes, other systems, methods, and functions inside others. */
-    static const char *const more[][2] = {
-        {"js/base_js.ts", "export function targetjs(): number {\n  return 7;\n}\n"},
-        {"js/base_js.ts", "export function outer() {\n  const a = 1;\n  function targetjs() {\n"
+    /* The third is read again only because its name is part of the new one. */
+    static const char *const more[][3] = {
+        {"js/js_base.ts", "export function targetjs(): number {\n  return 7;\n}\n"},
+        {"js/js_base.ts", "export function outer() {\n  const a = 1;\n  function targetjs() {\n"
                           "    return a;\n  }\n  return targetjs();\n}\n"},
-        {"js/base_js.ts", NULL},
-        {"ts/base_ts.py", "def targetts():\n    return 7\n"},
-        {"ts/base_ts.py", NULL},
-        {"ts/base_ts.ts", "export function outer() {\n  const a = 1;\n  function extrats() {\n"
+        {"js/js_base.ts", NULL},
+        {"ts/ts_base.py", "def targetts():\n    return 7\n"},
+        {"ts/ts_base.py", NULL},
+        {"ts/ts_base.ts", "export function outer() {\n  const a = 1;\n  function extrats() {\n"
                           "    return a;\n  }\n  return extrats();\n}\n"},
         {"go/a_linux.go", "package shop\n\nfunc system() int { return 1 }\n"},
         {"go/b_windows.go", "package shop\n\nfunc system() int { return 2 }\n"},
@@ -47918,12 +47919,14 @@ TEST(pipeline_changed_definitions_match_c) {
         {"java/Pack.java", "package other;\n\nclass Pack {\n}\n"},
         {"rs/plain.rs", "pub fn plain() -> u32 {\n    1\n}\n"},
         {"rs/plain.rs", NULL},
-        {"rs/lib.rs", "pub mod base_rs;\npub mod lone;\n"},
+        {"rs/lib.rs", "pub mod rs_base;\npub mod lone;\n"},
         {"rs/lib.rs", NULL},
         {"rs/part.rs", "#[path = \"lone.rs\"]\npub mod elsewhere;\n"},
         {"rs/part.rs", NULL},
         {"zsh/.zshrc", "zone() {\n  echo 1\n}\n"},
         {"zsh/.zshrc", "zone() {\n  echo 1\n}\nztwo() {\n  echo 2\n}\n"},
+        {"sh/cpp_base_test.sh", "PAIRED=3\n", "cpp/cpp_base.cpp"},
+        {"sh/cpp_base_test.sh", NULL, "cpp/cpp_base.cpp"},
     };
     /* What the sorting of the files can decline, apart from damaged rows. */
     static const char *const reasons[] = {"python_namespace_changed", "package_changed",
@@ -47941,7 +47944,7 @@ TEST(pipeline_changed_definitions_match_c) {
         used +=
             snprintf(text + used, sizeof(text) - (size_t)used, languages[i].function, "target", 1);
         snprintf(text + used, sizeof(text) - (size_t)used, "%s", languages[i].tail);
-        snprintf(path[0], sizeof(path[0]), "%s/base_%s.%s", ext, ext, ext);
+        snprintf(path[0], sizeof(path[0]), "%s/%s_base.%s", ext, ext, ext);
         snprintf(path[1], sizeof(path[1]), "%s/use.%s", ext, ext);
         snprintf(path[2], sizeof(path[2]), "%s/lone.%s", ext, ext);
         const char *const files[][2] = {
@@ -47962,7 +47965,7 @@ TEST(pipeline_changed_definitions_match_c) {
     ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
     char old_db[CBM_SZ_1K];
     snprintf(old_db, sizeof(old_db), "%s.c", f.db);
-    int different = 0, strays = 0, repaired = 0, users = 0;
+    int different = 0, strays = 0, repaired = 0, users = 0, paired = 0;
     for (int i = 0; i < LANGUAGES * STEPS + MORE; i++) {
         int language = i < LANGUAGES * STEPS ? i / STEPS : LANGUAGES;
         int step = i % STEPS;
@@ -47972,7 +47975,7 @@ TEST(pipeline_changed_definitions_match_c) {
              * gone, and back. */
             const char *function = languages[language].function;
             const char *first = step == 0 || step == 1 || step == 5 ? "target" : "renamed";
-            snprintf(path[0], sizeof(path[0]), "%s/base_%s.%s", languages[language].ext,
+            snprintf(path[0], sizeof(path[0]), "%s/%s_base.%s", languages[language].ext,
                      languages[language].ext, languages[language].ext);
             int used = snprintf(text, sizeof(text), "%s", languages[language].head);
             used += snprintf(text + used, sizeof(text) - (size_t)used, function, first,
@@ -48014,18 +48017,24 @@ TEST(pipeline_changed_definitions_match_c) {
         }
         bool repair = strncmp(plan[1], "repair", 6) == 0;
         bool user = repair && language < LANGUAGES && strstr(plan[1], "/use.") != NULL;
-        /* The unrelated file, or one of another language without a stored link. The low
-         * threshold of commit_index links functions that are alike. */
+        /* A file by itself in its language, or one of another language. */
         bool stray = repair && language < LANGUAGES && languages[language].by_name &&
                      strstr(plan[1], "/lone.") != NULL;
         size_t folder = (size_t)(strchr(changed, '/') - changed) + 1;
+        const char *pair = language < LANGUAGES ? NULL : more[i - LANGUAGES * STEPS][2];
+        if (pair) {
+            /* No text has the name: the two file names are enough. */
+            char reason[CBM_SZ_256];
+            snprintf(reason, sizeof(reason), "= named %s\n=   by cpp_base_test 2\n", pair);
+            paired += repair && facts && strstr(facts, reason) != NULL;
+        }
         int files = 0;
         for (const char *at = plan[1]; repair && (at = strchr(at, '\n')) != NULL; at++) {
             if (at[1]) {
                 files++;
-                char link[CBM_SZ_256];
-                snprintf(link, sizeof(link), "= linked %.*s\n", (int)strcspn(at + 1, "\n"), at + 1);
-                stray |= strncmp(at + 1, changed, folder) != 0 && (!facts || !strstr(facts, link));
+                size_t length = strcspn(at + 1, "\n");
+                bool expected = pair && strlen(pair) == length && !strncmp(at + 1, pair, length);
+                stray |= strncmp(at + 1, changed, folder) != 0 && !expected;
             }
         }
         printf("  %s step %d: route %d %d, %s, files %d, user %d\n", changed, step, (int)route[0],
@@ -48051,6 +48060,7 @@ TEST(pipeline_changed_definitions_match_c) {
     ASSERT_EQ(different, 0);
     ASSERT_EQ(strays, 0);
     ASSERT_EQ(missing, 0);
+    ASSERT_EQ(paired, 2);
     ASSERT_GT(repaired, 40);
     ASSERT_GT(users, 20);
     th_rmtree(f.root);
