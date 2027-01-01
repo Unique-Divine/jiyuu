@@ -21104,6 +21104,25 @@ TEST(pipeline_names_taken_out_of_require) {
                         "function first() {\n  const { Checker } = require('./checker');\n"
                         "  new Checker('a');\n}\n"
                         "function use() {\n  return new Checker('c');\n}\n"},
+        /* The same with a value to fall back on, and with the default export. */
+        {"app/arrow_or.js", "const body = (x) => x;\n"
+                            "function first() {\n  const { body = noop } = " DRAFT ";\n"
+                            "  body('a');\n}\n"
+                            "function use() {\n  return body('c');\n}\n"},
+        {"app/arrow_default.js", "const body = (x) => x;\n"
+                                 "function first() {\n  const body = " DRAFT ".default;\n"
+                                 "  body('a');\n}\n"
+                                 "function use() {\n  return body('c');\n}\n"},
+        {"app/made_or.js", "class Checker {\n  constructor(a) {}\n}\n"
+                           "function first() {\n"
+                           "  const { Checker = Object } = require('./checker');\n"
+                           "  new Checker('a');\n}\n"
+                           "function use() {\n  return new Checker('c');\n}\n"},
+        {"app/made_default.js", "class Checker {\n  constructor(a) {}\n}\n"
+                                "function first() {\n"
+                                "  const { default: Checker } = require('./checker');\n"
+                                "  new Checker('a');\n}\n"
+                                "function use() {\n  return new Checker('c');\n}\n"},
         /* A value with the name is no target of a call. */
         {"app/value.js", "const { body } = " DRAFT ";\nfunction first() {\n  body('a');\n}\n"
                          "function use() {\n  const body = 1;\n  return body;\n}\n"},
@@ -21134,7 +21153,16 @@ TEST(pipeline_names_taken_out_of_require) {
         {".same.outer", ".app.draft.body", 0},
         {".arrow.use", ".app.arrow.body", 1},
         {".arrow.use", ".app.draft.body", 0},
+        {".made.use", ".app.made.Checker", 1},
         {".made.use", ".app.checker.Checker", 0},
+        {".arrow_or.use", ".app.arrow_or.body", 1},
+        {".arrow_or.use", ".app.draft.body", 0},
+        {".arrow_default.use", ".app.arrow_default.body", 1},
+        {".arrow_default.use", ".app.draft.body", 0},
+        {".made_or.use", ".app.made_or.Checker", 1},
+        {".made_or.use", ".app.checker.Checker", 0},
+        {".made_default.use", ".app.made_default.Checker", 1},
+        {".made_default.use", ".app.checker.Checker", 0},
         {".value.first", ".app.draft.body", 1},
         {".top.outer", ".app.top.body", 1},
         {".top.outer", ".app.draft.body", 0},
