@@ -75,8 +75,8 @@ async def test_account_isolation_and_unknown_id_refuse_network_send(monkeypatch)
     second = Client([])
     configure(monkeypatch, {"first": first, "second": second})
     await media.get_gif_search("example", account="first")
-    assert "get_gif_search again" in await media.send_gif(-42, 1, account="second")
-    assert "get_gif_search again" in await media.send_gif(-42, 999, account="first")
+    assert "search kind=gifs again" in await media.send_gif(-42, 1, account="second")
+    assert "search kind=gifs again" in await media.send_gif(-42, 999, account="first")
     assert first.sent == [] and second.sent == []
 
 
@@ -101,9 +101,9 @@ async def test_expired_reference_requires_search_without_replaying_write(monkeyp
     client = Client([SimpleNamespace(document=document())], error_class(request=None))
     configure(monkeypatch, {None: client})
     await media.get_gif_search("example")
-    assert "get_gif_search again" in await media.send_gif(-42, 1)
+    assert "search kind=gifs again" in await media.send_gif(-42, 1)
     assert len(client.sent) == 1
-    assert "get_gif_search again" in await media.send_gif(-42, 1)
+    assert "search kind=gifs again" in await media.send_gif(-42, 1)
     assert len(client.sent) == 1
 
 
@@ -125,7 +125,7 @@ async def test_new_process_state_requires_search_again(monkeypatch):
     configure(monkeypatch, {None: client})
     await media.get_gif_search("example")
     monkeypatch.setattr(media, "_gif_documents", GifDocuments())
-    assert "get_gif_search again" in await media.send_gif(-42, 1)
+    assert "search kind=gifs again" in await media.send_gif(-42, 1)
     assert client.sent == []
 
 
@@ -136,5 +136,5 @@ async def test_evicted_result_requires_search_before_network_send(monkeypatch):
     for number in range(MAX_GIF_DOCUMENTS + 1):
         client.results = [SimpleNamespace(document=document(number))]
         await media.get_gif_search("example")
-    assert "get_gif_search again" in await media.send_gif(-42, 0)
+    assert "search kind=gifs again" in await media.send_gif(-42, 0)
     assert client.sent == []

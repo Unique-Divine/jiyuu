@@ -65,7 +65,7 @@ EXAMPLES = """\
 examples:
   telegram-mcp logs --since 15m                   every chat's calls in the last 15 minutes
   telegram-mcp logs --self --since 15m            only this agent chat's calls
-  telegram-mcp logs --tool get_chat --since 7d    one tool over the last week
+  telegram-mcp logs --tool chat_read --since 7d    one tool over the last week
   telegram-mcp logs -n 100                        the last 100 calls
   telegram-mcp logs --since 1d |                  only the calls that didn't complete
     jq -c 'select(.event == "call" and .outcome != "completed")'

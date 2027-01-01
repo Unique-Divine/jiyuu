@@ -466,7 +466,7 @@ async def create_forum_topic(
         if not getattr(entity, "forum", False):
             return failed(
                 "The specified supergroup does not have forum topics enabled. "
-                "Use enable_forum_topics first.",
+                "Use chat_manage action=enable_topics first.",
                 "operation_unavailable",
             )
 

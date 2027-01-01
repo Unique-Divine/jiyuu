@@ -64,7 +64,7 @@ async def _list_folders(account: Account = None, legacy: bool = False) -> str:
                 folders.append(folder_data)
 
         if legacy and not folders:
-            return "No folders found. Create one with create_folder tool."
+            return "No folders found. Create one with chat_organize action=create_folder."
 
         return json.dumps(
             {"folders": folders, "count": len(folders)}, indent=2, default=json_serializer
@@ -93,7 +93,7 @@ async def get_folder(folder_id: int, account: Account = None) -> str:
 
         if not target_folder:
             return failed(
-                f"Folder with ID {folder_id} not found. Use list_folders to see available folders.",
+                f"Folder with ID {folder_id} not found. Use account_read view=folders to see available folders.",
                 "not_found",
             )
 
@@ -327,7 +327,7 @@ async def add_chat_to_folder(
 
         if not target_folder:
             return failed(
-                f"Folder with ID {folder_id} not found. Use list_folders to see available folders.",
+                f"Folder with ID {folder_id} not found. Use account_read view=folders to see available folders.",
                 "not_found",
             )
 
@@ -427,7 +427,7 @@ async def remove_chat_from_folder(
 
         if not target_folder:
             return failed(
-                f"Folder with ID {folder_id} not found. Use list_folders to see available folders.",
+                f"Folder with ID {folder_id} not found. Use account_read view=folders to see available folders.",
                 "not_found",
             )
 
@@ -578,7 +578,7 @@ async def reorder_folders(folder_ids: List[int], account: Account = None) -> str
         for fid in folder_ids:
             if fid not in existing_ids:
                 return failed(
-                    f"Folder ID {fid} not found. Use list_folders to see available folders.",
+                    f"Folder ID {fid} not found. Use account_read view=folders to see available folders.",
                     "not_found",
                 )
 

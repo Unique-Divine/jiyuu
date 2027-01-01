@@ -9,7 +9,7 @@ from telegram_mcp.runtime import *
 _gif_documents = GifDocuments()
 _GIF_SEARCH_AGAIN = (
     "GIF document metadata is unavailable for this account. "
-    "Run get_gif_search again, then send an ID from that search."
+    "Run search kind=gifs again, then send an ID from that search."
 )
 
 
@@ -436,7 +436,7 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
         cl = get_client(account)
         if not isinstance(gif_id, int):
             return failed(
-                "gif_id must be a Telegram document ID (integer), not a file path. Use get_gif_search to find IDs.",
+                "gif_id must be a Telegram document ID (integer), not a file path. Use search kind=gifs to find IDs.",
                 "validation_error",
             )
         document = _gif_documents.get(cl, gif_id)

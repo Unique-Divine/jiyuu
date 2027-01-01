@@ -115,6 +115,6 @@ async def test_create_forum_topic_requires_forum_enabled(monkeypatch):
 
     assert (
         result
-        == "The specified supergroup does not have forum topics enabled. Use enable_forum_topics first."
+        == "The specified supergroup does not have forum topics enabled. Use chat_manage action=enable_topics first."
     )
     assert client.requests == []

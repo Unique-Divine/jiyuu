@@ -1470,7 +1470,7 @@ async def join_chat_by_link(link: str, account: Account = None) -> str:
         if not match:
             if re.fullmatch(host + r"[A-Za-z0-9_]+" + suffix, link):
                 return failed(
-                    "For a public link use subscribe_public_channel with its username.",
+                    "For a public link use chat_manage action=join with its username.",
                     "validation_error",
                 )
             return failed("Provide a Telegram invite link or hash.", "validation_error")
