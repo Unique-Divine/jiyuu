@@ -1894,6 +1894,97 @@ TEST(pipeline_frozen_manifest_matches_c) {
     PASS();
 }
 
+/* A path that comes twice, more than 64 files, and a cancel at every look for one. */
+TEST(pipeline_frozen_manifest_cancels_as_c) {
+    ASSERT_EQ(pf_init_status, 0);
+    pf_fixture_t f = {0};
+    ASSERT_TRUE(pf_open(&f));
+    enum { PADDED = 80, ALL = PADDED + 6 };
+    static char names[ALL][64], fulls[ALL][1024];
+    static cbm_file_info_t files[ALL];
+    ASSERT_TRUE(pf_source_write(&f, "go.mod", "module shop\n"));
+    ASSERT_TRUE(pf_source_write(&f, "other.txt", "another text\n"));
+    ASSERT_TRUE(pf_source_write(&f, "tsconfig.json",
+                                "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"src/*\"]}}}"));
+    ASSERT_TRUE(pf_source_write(&f, "jsconfig.json",
+                                "{\"compilerOptions\":{\"paths\":{\"#/*\":[\"x/*\"]}}}"));
+    /* The listed path of these four is other.txt, so the digest tells which row won. */
+    const char *twice[] = {"tsconfig.json", "go.mod", "jsconfig.json", "go.mod", "", "b.c"};
+    for (int i = 0; i < ALL; i++) {
+        snprintf(names[i], sizeof(names[i]), "%s", i < 6 ? twice[i] : "");
+        if (i >= 6)
+            snprintf(names[i], sizeof(names[i]), "z%d.c", (i * 37) % 97);
+        if (i >= 5)
+            ASSERT_TRUE(pf_source_write(&f, names[i], names[i]));
+        ASSERT_TRUE(pf_path(fulls[i], sizeof(fulls[i]), f.source,
+                            i < 5 ? (i == 3 ? "go.mod" : "other.txt") : names[i]));
+        files[i] = (cbm_file_info_t){.path = fulls[i], .rel_path = names[i]};
+    }
+    atomic_int cancelled;
+    atomic_init(&cancelled, 0);
+    cbm_git_context_t git = pf_git(&f);
+    cbm_pipeline_frozen_inputs_t in = pf_inputs(&f, NULL, &git, &cancelled);
+    const int sizes[] = {0, 5, ALL};
+    int runs = 0, stopped = 0, differ = 0, stopped_total = 0;
+    for (int kind = 0; kind < 12; kind++) {
+        bool is_frozen = kind & 1, bad = kind >= 6;
+        int size = sizes[(kind / 2) % 3], checks = 1;
+        for (int stop = 0; stop <= (is_frozen ? checks : 0); stop++) {
+            cbm_file_hash_t *rows[2];
+            int count[2], rc[2], seen[2];
+            for (int rust = 0; rust < 2; rust++) {
+                cbm_pipeline_frozen_t *owner = NULL;
+                ASSERT_EQ(cbm_pipeline_frozen_create(&in, &owner), CBM_PIPELINE_FROZEN_OK);
+                files[2].path = bad ? NULL : fulls[2];
+                const cbm_manifest_inputs_t inputs = {
+                    .project = PF_PROJECT,
+                    .root = f.source,
+                    .files = files,
+                    .file_count = size,
+                    .workers = kind < 2 ? 0 : 3,
+                    .git_digest = PF_EMPTY,
+                    .project_config = PF_ABSENT,
+                    .frozen = is_frozen ? (cbm_pipeline_t *)cbm_pipeline_frozen_diagnostics(owner)
+                                        : NULL};
+                rows[rust] = (cbm_file_hash_t *)&f;
+                count[rust] = -7;
+                cbm_pipeline_test_frozen_cancel_at(stop);
+                rc[rust] = cbm_pipeline_test_manifest(rust, &inputs, &rows[rust], &count[rust]);
+                seen[rust] = cbm_pipeline_test_frozen_checks();
+                cbm_pipeline_test_frozen_cancel_at(0);
+                if (rc[rust]) {
+                    ASSERT_TRUE(rows[rust] == (cbm_file_hash_t *)&f && count[rust] == -7);
+                }
+                cbm_pipeline_frozen_free(owner);
+            }
+            if (!stop)
+                checks = seen[0];
+            bool same = rc[0] == rc[1] && count[0] == count[1] && seen[0] == seen[1];
+            for (int i = 0; same && !rc[0] && i < count[0]; i++) {
+                const cbm_file_hash_t *c = &rows[0][i], *r = &rows[1][i];
+                same = pf_text(r->project, c->project) && pf_text(r->rel_path, c->rel_path) &&
+                       pf_text(r->sha256, c->sha256) && r->mtime_ns == c->mtime_ns &&
+                       r->size == c->size;
+            }
+            if (!same || !stop)
+                printf("    kind %d stop %d: rc %d %d, rows %d %d, checks %d %d\n", kind, stop,
+                       rc[0], rc[1], count[0], count[1], seen[0], seen[1]);
+            runs++;
+            differ += !same;
+            stopped += stop && rc[0];
+            stopped_total += stop > 0;
+            for (int k = 0; k < 2; k++)
+                if (!rc[k])
+                    cbm_pipeline_free_semantic_manifest(rows[k], count[k]);
+        }
+    }
+    printf("    runs %d, stopped %d of %d, different %d\n", runs, stopped, stopped_total, differ);
+    ASSERT_TRUE(pf_close(&f));
+    ASSERT_EQ(differ, 0);
+    ASSERT_GT(stopped, 1000);
+    PASS();
+}
+
 TEST(pipeline_frozen_snapshot_manifest_cancel_and_retry) {
     ASSERT_EQ(pf_init_status, 0);
     pf_fixture_t f = {0};
@@ -2545,6 +2636,7 @@ SUITE(pipeline_frozen) {
     RUN_TEST(pipeline_frozen_reconcile_outcome_order);
     RUN_TEST(pipeline_frozen_snapshot_manifest_cancel_and_retry);
     RUN_TEST(pipeline_frozen_manifest_matches_c);
+    RUN_TEST(pipeline_frozen_manifest_cancels_as_c);
     RUN_TEST(pipeline_frozen_reconcile_late_file_limit_preserves_destination);
     RUN_TEST(pipeline_frozen_reconcile_missing_listed_file_is_io);
     RUN_TEST(pipeline_frozen_preserves_artifacts_and_destination_namespace);

@@ -1745,6 +1745,9 @@ mod store_vector;
 mod store_vector_ffi;
 
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/changed_definitions.rs"]
+mod changed_definitions;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/changed_names.rs"]
 mod changed_names;
 #[cfg(feature = "native-engine-abi")]
@@ -1885,6 +1888,9 @@ mod stage_files;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/surface_partition.rs"]
+mod surface_partition;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/unresolved_calls.rs"]
 mod unresolved_calls;
