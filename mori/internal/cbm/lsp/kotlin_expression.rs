@@ -347,19 +347,11 @@ impl ExpressionContext {
                         cbm_kotlin_parse_type_node(ctx, self.arena, ty.as_raw())
                     },
                 ),
-                // `a ?: return` is `a`, and so is `a ?: b` if both have one type.
+                // Like the two branches of an `if`: `a ?: return` is `a`.
                 b"elvis_expression" => {
-                    let left = self.infer(ctx, node.named_child(0));
-                    let Some(right) = last_child(node) else {
-                        return left;
-                    };
-                    let leaves = right.kind() == c"jump_expression";
-                    let right = self.infer(ctx, Some(right));
-                    if leaves || type_name(left) == type_name(right) {
-                        left
-                    } else {
-                        cbm_type_unknown()
-                    }
+                    let sides = [node.named_child(0), last_child(node)]
+                        .map(|side| self.infer(ctx, side));
+                    self.common_type(&sides)
                 }
                 b"is_expression" => named(c"kotlin.Boolean"),
                 b"binary_expression"

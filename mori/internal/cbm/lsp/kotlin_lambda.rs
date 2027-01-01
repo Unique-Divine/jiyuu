@@ -68,7 +68,10 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
                 if name.is_null() {
                     continue;
                 }
-                let ty = child_kind(parameter, c"type").map_or_else(
+                let written = [c"type", c"user_type", c"nullable_type"]
+                    .into_iter()
+                    .find_map(|kind| child_kind(parameter, kind));
+                let ty = written.map_or_else(
                     || named_it.unwrap_or_else(|| cbm_type_unknown()),
                     |node| cbm_kotlin_parse_type_node(ctx, arena, node.as_raw()),
                 );
