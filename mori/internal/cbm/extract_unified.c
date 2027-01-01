@@ -3141,6 +3141,38 @@ typedef struct {
 extern void mori_extract_type_assigns(const TSNode *node, const char *source, size_t source_len,
                                       bool assignment, bool rust, bool swift, RustTypeAssign out[2]);
 
+typedef void (*StoreSwiftName)(void *context, const char *name, size_t len, uint32_t start,
+                               uint32_t end);
+extern void mori_extract_swift_names(const TSNode *node, const char *source, size_t source_len,
+                                     void *context, StoreSwiftName store);
+
+static void store_swift_name(void *context, const char *name, size_t len, uint32_t start,
+                             uint32_t end) {
+    CBMExtractCtx *ctx = context;
+    CBM_MSAN_WRITTEN(name, len);
+    const char *copied = cbm_arena_strndup(ctx->arena, name, len);
+    if (copied) {
+        cbm_typeassign_push(
+            &ctx->result->type_assigns, ctx->arena,
+            (CBMTypeAssign){.var_name = copied, .decl_end_byte = start, .scope_end_byte = end});
+    }
+}
+
+/* The local names of a Swift file, with the bytes in which each one is in scope. */
+static void handle_swift_names(CBMExtractCtx *ctx, TSNode node) {
+    static const char *const kinds[] = {
+        "pattern",         "parameter",       "lambda_parameter",  "if_statement",
+        "guard_statement", "while_statement", "capture_list_item", "function_declaration"};
+    const char *kind = ts_node_type(node);
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        if (strcmp(kind, kinds[i]) == 0) {
+            mori_extract_swift_names(&node, ctx->source, (size_t)ctx->source_len, ctx,
+                                     store_swift_name);
+            return;
+        }
+    }
+}
+
 static void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
                                 WalkState *state) {
     const bool assignment = cbm_kind_in_set(node, spec->assignment_node_types);
@@ -3421,6 +3453,9 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
             handle_type_refs(ctx, node, spec, &state);
             handle_env_accesses(ctx, node, spec, &state);
             handle_type_assigns(ctx, node, spec, &state);
+            if (ctx->language == CBM_LANG_SWIFT) {
+                handle_swift_names(ctx, node);
+            }
             handle_string_refs(ctx, node, &state);
             handle_yaml_nested(ctx, node);
             scan_infra_bindings(ctx, node);

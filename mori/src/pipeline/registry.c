@@ -5348,18 +5348,19 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
     bool in_class = false;
     for (int i = 0; i < file->type_assigns.count; i++) {
         const CBMTypeAssign *a = &file->type_assigns.items[i];
-        int rank = swift_assignment_rank(a, name, call, class_qn, NULL, false);
-        if (rank == SWIFT_SCOPE_LOCAL && a->scope_end_byte) {
+        if (!a->enclosing_func_qn && a->var_name && call->site_start_byte >= a->decl_end_byte &&
+            call->site_start_byte < a->scope_end_byte && strcmp(a->var_name, name) == 0) {
             return SWIFT_INCOMPATIBLE;
         }
-        in_class = in_class || rank == SWIFT_SCOPE_CLASS;
+        in_class = in_class ||
+                   swift_assignment_rank(a, name, call, class_qn, NULL, false) == SWIFT_SCOPE_CLASS;
     }
-    if (!class_qn[0] || (context->module_qn && strcmp(class_qn, context->module_qn) == 0)) {
-        return 0;
-    }
+    bool has_class =
+        class_qn[0] && !(context->module_qn && strcmp(class_qn, context->module_qn) == 0);
+    in_class = in_class && has_class;
     const char *types[SWIFT_MAX_ANCESTORS] = {class_qn};
     const char *property = NULL;
-    int count = SKIP_ONE;
+    int count = has_class ? SKIP_ONE : 0;
     for (int i = 0; i < count; i++) {
         const char *owner = types[i];
         if (swift_owner_candidates(context->registry, context->graph, file, context->module_qn,
@@ -5374,13 +5375,17 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
         }
         swift_parent_types(context->registry, context->graph, owner, types, &count);
     }
-    if (!property && in_class && context->module_qn) {
-        /* Properties of one name in two classes of a file share a node, which names one class. */
+    if (!property && context->module_qn) {
+        /* A value at the top of the file has no class. Properties of one name in two classes of
+         * a file share a node, which names one of them. */
         char qn[CBM_SZ_4K];
         int n = snprintf(qn, sizeof(qn), "%s.%s", context->module_qn, name);
         const cbm_gbuf_node_t *node =
             n > 0 && (size_t)n < sizeof(qn) ? cbm_gbuf_find_by_qn(context->graph, qn) : NULL;
-        property = node && strcmp(node->label, "Variable") == 0 ? node->qualified_name : NULL;
+        bool found = node && strcmp(node->label, "Variable") == 0 &&
+                     (in_class || !node->properties_json ||
+                      !strstr(node->properties_json, "\"parent_class\":"));
+        property = found ? node->qualified_name : NULL;
     }
     if (property) {
         out[0] = property;
