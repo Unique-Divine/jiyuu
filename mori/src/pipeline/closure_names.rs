@@ -26,17 +26,17 @@ pub(crate) const FIRST_FILE: c_int = 16;
 const MIN_PAIRED_STEM: usize = 3;
 
 #[repr(C)]
-struct ChangedName {
-    text: *const c_char,
+pub(crate) struct ChangedName {
+    pub(crate) text: *const c_char,
     kind: c_int,
 }
 
 #[repr(C)]
-struct ScanFile {
-    path: *const c_char,
-    rel_path: *const c_char,
-    markdown: bool,
-    hit: bool,
+pub(crate) struct ScanFile {
+    pub(crate) path: *const c_char,
+    pub(crate) rel_path: *const c_char,
+    pub(crate) markdown: bool,
+    pub(crate) hit: bool,
 }
 
 #[derive(Default)]
@@ -285,7 +285,7 @@ fn link_can_reach(
 /// # Safety
 /// The caller lends both arrays and their strings for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_closure_find_names(
+pub(crate) unsafe extern "C" fn mori_closure_find_names(
     names: *const ChangedName,
     name_count: usize,
     files: *mut ScanFile,

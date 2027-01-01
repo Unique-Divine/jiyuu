@@ -2374,11 +2374,12 @@ extern bool mori_closure_kotlin_type_scope_changed(const char *stored, const cha
 extern bool mori_closure_find_names(const closure_name_t *names, size_t name_count,
                                     closure_scan_file_t *files, size_t file_count, int workers);
 
+/* NameList in name_users.rs matches all but the arena. */
 typedef struct {
-    CBMArena arena;
     closure_name_t *items;
     size_t count, cap;
     bool failed;
+    CBMArena arena;
 } closure_names_t;
 
 static void closure_names_add_n(closure_names_t *names, const char *text, size_t len, int kind) {
@@ -2402,11 +2403,13 @@ static void closure_names_add_n(closure_names_t *names, const char *text, size_t
     }
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static void closure_names_add(closure_names_t *names, const char *text, int kind) {
     if (text) {
         closure_names_add_n(names, text, strlen(text), kind);
     }
 }
+#endif
 
 static void closure_names_put(void *data, const char *name, size_t len, int kind) {
     closure_names_add_n(data, name, len, kind);
@@ -4437,7 +4440,6 @@ typedef struct {
 
 typedef struct {
     closure_plan_run_t *run;
-    CBMHashTable *rows_by_path;
     const char **dep_targets;
     const char **body_targets;
     int dep_target_count;
@@ -4454,10 +4456,8 @@ typedef const char *(*closure_surface_check_fn)(closure_surface_plan_t *);
 typedef struct {
     closure_surface_check_fn load_stored;
     closure_surface_check_fn load_doc_links;
-    closure_surface_check_fn index_rows;
     closure_surface_check_fn probe;
     closure_surface_check_fn partition_targets;
-    void (*release_row_index)(closure_surface_plan_t *);
     bool (*query_dependents)(closure_surface_plan_t *, bool);
     void (*release_targets)(closure_surface_plan_t *);
     bool (*deleted_doc_scope_changed)(const closure_surface_plan_t *);
@@ -4498,19 +4498,6 @@ static const char *closure_surface_load_doc_links(closure_surface_plan_t *state)
     return NULL;
 }
 
-static const char *closure_surface_index_rows(closure_surface_plan_t *state) {
-    closure_plan_run_t *run = state->run;
-    state->rows_by_path = cbm_ht_create((size_t)run->plan->stored_count * PAIR_LEN);
-    if (!state->rows_by_path) {
-        return "alloc";
-    }
-    for (int i = 0; i < run->plan->stored_count; i++) {
-        cbm_ht_set(state->rows_by_path, run->plan->stored_rows[i].rel_path,
-                   &run->plan->stored_rows[i]);
-    }
-    return NULL;
-}
-
 static const char *closure_surface_probe(closure_surface_plan_t *state) {
     closure_plan_run_t *run = state->run;
     run->probe_files = (cbm_file_info_t *)calloc((size_t)(run->n_changed ? run->n_changed : 1),
@@ -4546,19 +4533,6 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
     }
     return NULL;
 }
-
-typedef struct {
-    bool (*allocate)(closure_surface_plan_t *);
-    const closure_partition_rows_t *(*lookup)(closure_surface_plan_t *, int index, bool deleted);
-    const char *(*namespace_decline)(closure_surface_plan_t *, const closure_partition_rows_t *);
-    bool (*equal_hash)(closure_surface_plan_t *, const closure_partition_rows_t *);
-    bool (*adds_names)(closure_surface_plan_t *, const closure_partition_rows_t *);
-    bool (*scope_repairable)(closure_surface_plan_t *, const closure_partition_rows_t *);
-    void (*append_body)(closure_surface_plan_t *, const char *);
-    void (*append_changed)(closure_surface_plan_t *, const char *);
-    void (*append_deleted)(closure_surface_plan_t *, const char *);
-    void (*mark_deleted_scope_changed)(closure_surface_plan_t *);
-} closure_partition_ops_t;
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef struct {
@@ -4610,8 +4584,12 @@ static const closure_partition_rows_t *closure_partition_lookup(closure_surface_
     /* Keep the row-pointer tuple in native scratch so instrumented C
      * callbacks read native-initialized memory. Valid until the next lookup. */
     closure_partition_rows_t *rows = &state->partition_rows;
-    *rows =
-        (closure_partition_rows_t){.path = path, .stored = cbm_ht_get(state->rows_by_path, path)};
+    *rows = (closure_partition_rows_t){.path = path};
+    /* If a path has two stored rows, the last one counts. */
+    for (int i = run->plan->stored_count - 1; i >= 0 && !rows->stored; i--) {
+        const cbm_lsp_surface_row_t *stored = &run->plan->stored_rows[i];
+        rows->stored = stored->rel_path && strcmp(stored->rel_path, path) == 0 ? stored : NULL;
+    }
     if (!deleted) {
         rows->added = run->stored_paths && !cbm_ht_get(run->stored_paths, path);
         for (int i = 0; i < run->probe_count; i++) {
@@ -4863,10 +4841,6 @@ bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_
         return false;
     }
     closure_surface_plan_t state = {.run = &run, .test_partition = input};
-    if (closure_surface_index_rows(&state)) {
-        surface_name_set_free(run.removed_names);
-        return false;
-    }
     const char *why = closure_partition(&state);
     cbm_surface_partition_test_result_t result = {
         .decline = why,
@@ -4880,15 +4854,10 @@ bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_
     };
     report(input->userdata, &result);
     free(state.dep_targets);
-    cbm_ht_free(state.rows_by_path);
     surface_name_set_free(run.removed_names);
     return true;
 }
 #endif
-
-static void closure_surface_release_row_index(closure_surface_plan_t *state) {
-    cbm_ht_free(state->rows_by_path);
-}
 
 static bool closure_surface_query_dependents(closure_surface_plan_t *state, bool body_only) {
     closure_plan_run_t *run = state->run;
@@ -4917,10 +4886,8 @@ static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t
     static const closure_surface_ops_t ops = {
         .load_stored = closure_surface_load_stored,
         .load_doc_links = closure_surface_load_doc_links,
-        .index_rows = closure_surface_index_rows,
         .probe = closure_surface_probe,
         .partition_targets = closure_surface_partition_targets,
-        .release_row_index = closure_surface_release_row_index,
         .query_dependents = closure_surface_query_dependents,
         .release_targets = closure_surface_release_targets,
         .deleted_doc_scope_changed = closure_surface_deleted_doc_scope_changed,
@@ -4933,7 +4900,7 @@ static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t
     return decline;
 }
 
-static cbm_path_language_t closure_path_language(const char *rel) {
+cbm_path_language_t cbm_closure_path_language(const char *rel) {
     CBMLanguage language = cbm_language_for_filename(rel);
     switch (language) {
     case CBM_LANG_GO:
@@ -4951,6 +4918,7 @@ static cbm_path_language_t closure_path_language(const char *rel) {
     }
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* Names that the path of a new or deleted file gives or takes away. Returns a
  * decline reason, or NULL. */
 static const char *closure_names_of_path(closure_plan_run_t *run, const char *rel, bool deleted) {
@@ -4966,7 +4934,7 @@ static const char *closure_names_of_path(closure_plan_run_t *run, const char *re
         .repo = cbm_pipeline_repo_path(run->pipeline),
         .path = rel,
         .deleted = deleted,
-        .language = closure_path_language(rel),
+        .language = cbm_closure_path_language(rel),
         .others = others,
         .other_count = count,
         .aliases = run->plan_aliases,
@@ -4976,7 +4944,6 @@ static const char *closure_names_of_path(closure_plan_run_t *run, const char *re
     return decline;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The C code that path_names.rs replaces, for comparison. */
 /* Is a file under the folder rel[0..len) in the generation without the change?
  * `fresh` picks the current files instead of the previous ones. */
@@ -5142,8 +5109,6 @@ const char *cbm_pipeline_test_path_names(bool rust, cbm_pipeline_t *pipeline, co
     cbm_arena_destroy(&run.names.arena);
     return decline;
 }
-#endif
-
 static const char *closure_defs_of(const cbm_lsp_surface_row_t *rows, int count,
                                    const char *rel_path) {
     for (int i = 0; i < count; i++) {
@@ -5179,10 +5144,8 @@ static void closure_add_go_file(void *ctx, const char *path) {
     run->dependents[run->dependent_count++] = copy;
 }
 
-/* Add the files whose text can refer to a name that this change gives or takes
- * away (closure_names.rs), or to a Kotlin name with another type
- * (closure_kotlin_types.rs), to the dependents. */
-static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
+/* The C code that name_users.rs replaces, for comparison. */
+static const char *closure_find_name_users_in_c(closure_plan_run_t *run) {
     int delta = run->n_changed + run->n_deleted;
     for (size_t i = 0; i < run->go_methods.count; i++) {
         if (!mori_go_value_files(run->store, run->project, run->go_methods.items[i].text,
@@ -5193,9 +5156,7 @@ static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     if (run->go_methods.failed) {
         return "alloc";
     }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     run->value_end = run->dependent_count;
-#endif
     for (int i = 0; i < delta; i++) {
         const char *rel = run->changed_paths[i];
         bool deleted = i >= run->n_changed;
@@ -5264,6 +5225,97 @@ static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     cbm_log_info("incremental.closure_names", "names", itoa_buf((int)run->names.count), "users",
                  itoa_buf(found), "elapsed_ms", itoa_buf((int)elapsed_ms(started)));
     return read ? NULL : "name_scan_failed";
+}
+#endif
+
+/* Matches NameUsers in name_users.rs. */
+typedef struct {
+    cbm_store_t *store;
+    const char *project, *repo;
+    const cbm_path_alias_collection_t *aliases;
+    const closure_names_t *methods;
+    closure_names_t *names;
+    cbm_path_name_put_fn put_name;
+    const char *const *paths;
+    int changed, deleted;
+    const cbm_lsp_surface_row_t *stored_rows;
+    int stored_row_count;
+    const cbm_lsp_surface_row_t *fresh_rows;
+    int fresh_row_count;
+    const CBMHashTable *stored_paths;
+    const cbm_file_hash_t *stored;
+    int stored_count;
+    const cbm_file_info_t *files;
+    int file_count;
+    const char *const *dependents;
+    int dependent_count;
+    int workers;
+    bool (*put_file)(void *data, const char *path);
+    void *data;
+    int method_files;
+} closure_name_users_t;
+extern const char *cbm_rust_find_name_users(closure_name_users_t *run);
+
+static bool closure_put_dependent(void *data, const char *path) {
+    closure_plan_run_t *run = data;
+    size_t count = (size_t)run->dependent_count + SKIP_ONE;
+    char **grown = realloc(run->dependents, count * sizeof(*grown));
+    if (grown) {
+        run->dependents = grown;
+        grown[run->dependent_count] = strdup(path);
+    }
+    bool put = grown && grown[run->dependent_count];
+    run->dependent_count += put;
+    return put;
+}
+
+/* Add the files whose text can refer to a name that this change gives or takes
+ * away, or to one with other values or another type, to the dependents. */
+static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_load(&closure_definitions_in_c)) {
+        return closure_find_name_users_in_c(run);
+    }
+#endif
+    struct timespec started;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &started);
+    int first = run->dependent_count;
+    closure_name_users_t users = {
+        .store = run->store,
+        .project = run->project,
+        .repo = cbm_pipeline_repo_path(run->pipeline),
+        .aliases = run->plan_aliases,
+        .methods = &run->go_methods,
+        .names = &run->names,
+        .put_name = closure_names_put,
+        .paths = (const char *const *)run->changed_paths,
+        .changed = run->n_changed,
+        .deleted = run->n_deleted,
+        .stored_rows = run->plan->stored_rows,
+        .stored_row_count = run->plan->stored_count,
+        .fresh_rows = run->probe_rows,
+        .fresh_row_count = run->probe_count,
+        .stored_paths = run->stored_paths,
+        .stored = run->stored,
+        .stored_count = run->stored_count,
+        .files = run->files,
+        .file_count = run->file_count,
+        .dependents = (const char *const *)run->dependents,
+        .dependent_count = first,
+        .workers = cbm_pipeline_worker_count(run->pipeline),
+        .put_file = closure_put_dependent,
+        .data = run,
+    };
+    const char *decline = cbm_rust_find_name_users(&users);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    run->value_end = first + users.method_files;
+#endif
+    if (!decline && run->names.count > 0) {
+        cbm_log_info("incremental.closure_names", "names", itoa_buf((int)run->names.count), "users",
+                     itoa_buf(run->dependent_count - first - users.method_files), "elapsed_ms",
+                     itoa_buf((int)elapsed_ms(started)));
+    }
+    return decline;
 }
 
 /* The path of a surface that has an `impl` of the type `name` in `file`, or NULL. The module
