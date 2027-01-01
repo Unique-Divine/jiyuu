@@ -2,6 +2,7 @@
 """Profile MCP tools."""
 
 from telegram_mcp.connection import TelegramConnectionError
+from sanitize import telegram_json
 from telegram_mcp.runtime import *
 
 
@@ -124,7 +125,7 @@ async def _get_privacy_settings(account: Account = None, legacy: bool = False) -
             settings = await cl(
                 functions.account.GetPrivacyRequest(key=InputPrivacyKeyStatusTimestamp())
             )
-            return str(settings) if legacy else json_result(sanitize_dict(settings.to_dict()))
+            return str(settings) if legacy else telegram_json(settings.to_dict())
         except TypeError as e:
             if "TLObject was expected" in str(e):
                 return failed(
@@ -248,6 +249,10 @@ async def _get_full_user(
 ) -> str:
     if username is None:
         return await get_me(account)
+    if not legacy and isinstance(username, str) and username.isdecimal():
+        if len(username) > 19 or int(username) > 2**63 - 1:
+            return failed("Invalid user ID.", "validation_error")
+        username = int(username)
     entity = None
     try:
         cl = get_client(account)

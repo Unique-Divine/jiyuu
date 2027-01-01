@@ -37,8 +37,9 @@ async def _list_accounts(legacy: bool = False) -> str:
             record.update(name=name, phone=phone, status=status_str)
             lines.append(f"{label}: {name} (+{phone}) — {status_str}")
         except LOGIN_ERRORS:
-            record["error"] = login_required(account)
-            lines.append(f"{label}: {login_required(account)}")
+            message = str(login_required(account))
+            record["error"] = message
+            lines.append(f"{label}: {message}")
         except TelegramConnectionError as error:
             record["error"] = str(error)
             lines.append(f"{label}: ({error})")

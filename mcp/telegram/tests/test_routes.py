@@ -185,6 +185,12 @@ async def test_combined_send_and_partial_forward(monkeypatch):
         async def send_message(self, peer, text, **options):
             calls.append(options)
 
+        async def get_messages(self, entity, ids):
+            def member(mid):
+                return types.Message(mid, types.PeerUser(11), date=None, grouped_id=1)
+
+            return [member(4), member(9)] if isinstance(ids, list) else member(4)
+
         async def forward_messages(self, to, ids, source):
             calls.append(ids)
             return [object(), None]
@@ -206,6 +212,20 @@ async def test_combined_send_and_partial_forward(monkeypatch):
         "message_send", dict(action="forward", chat_id=22, from_chat_id=11, message_ids=[4, 9])
     )
     assert calls[1] == [4, 9] and json.loads(result)["unconfirmed"] == [9]
+    partial = json.loads(
+        await dispatch(
+            "message_send",
+            dict(
+                action="forward", chat_id=22, from_chat_id=11, message_ids=[4], expand_album=True
+            ),
+        )
+    )
+    assert (
+        partial["from_chat_id"],
+        partial["to_chat_id"],
+        partial["expanded_from"],
+        partial["unconfirmed"],
+    ) == (11, 22, 4, [9])
 
 
 @pytest.mark.asyncio
@@ -237,7 +257,7 @@ async def test_delete_preflights_whole_peer_and_honors_scope(monkeypatch):
     args = dict(action="messages", chat_id=7, for_everyone=False)
     assert "[8]" in await dispatch("message_delete", dict(args, message_ids=[7, 8]))
     assert not requests
-    await dispatch("message_delete", dict(args, message_ids=[7]))
+    assert "message 7" in await dispatch("message_delete", dict(args, message_ids=[7]))
     assert len(requests) == 1 and requests[0].revoke is False
 
 
@@ -250,6 +270,8 @@ async def test_history_dates_page_and_direction(monkeypatch):
 
     class Client:
         async def iter_messages(self, entity, reverse, offset_id=0, **kwargs):
+            if stamp := kwargs.get("offset_date"):
+                assert -(2**31) <= stamp.timestamp() < 2**31
             for i in sorted((2, 5, 8, 11, 14), reverse=not reverse):
                 if offset_id and (i <= offset_id if reverse else i >= offset_id):
                     continue
@@ -265,6 +287,26 @@ async def test_history_dates_page_and_direction(monkeypatch):
 
     monkeypatch.setattr(messages, "get_client", lambda account: Client())
     monkeypatch.setattr(messages, "resolve_entity", resolve)
+    for until in ("2038-01-19T03:14:07Z", "2100-01-01"):
+        for order in ("newest", "oldest"):
+            assert (
+                len(
+                    json.loads(
+                        await dispatch(
+                            "message_read",
+                            dict(chat_id=7, since="1800-01-01", until=until, order=order),
+                        )
+                    )["results"]
+                )
+                == 5
+            )
+    assert json.loads(await messages.get_history(7, before_id=0)) == {
+        "error": {
+            "type": "tool_error",
+            "message": "Telegram MCP could not finish this call.",
+            "detail": "ValueError",
+        }
+    }
     for order, expected in [("oldest", [5, 8, 11]), ("newest", [11, 8, 5])]:
         args = dict(chat_id=7, since="2026-01-05", until="2026-01-11", order=order, limit=2)
         first = json.loads(await dispatch("message_read", args))
@@ -274,3 +316,137 @@ async def test_history_dates_page_and_direction(monkeypatch):
         assert [r["id"] for r in first["results"] + second["results"]] == expected
         assert second["next_cursor"] is None and second["contact_name"] == "Example"
         assert json.loads(await dispatch("message_read", dict(args, page=2))) == second
+
+
+@pytest.mark.asyncio
+async def test_invalid_cursors_do_not_resolve_peers(monkeypatch):
+    from telegram_mcp.tools import chats, messages
+
+    def unexpected(account):
+        pytest.fail("cursor reached account lookup")
+
+    for module in (chats, messages):
+        monkeypatch.setattr(module, "get_client", unexpected)
+    for cursor in ("example", -1, 2**63):
+        assert "cursor" in await dispatch(
+            "user_read", dict(view="chats", user_id=7, cursor=cursor)
+        )
+    for cursor in (-1, 2**31, "1:2:2147483648"):
+        assert "cursor" in await dispatch(
+            "chat_read", dict(view="topics", chat_id=7, cursor=cursor)
+        )
+    for cursor in ("11", 0, 2**31):
+        assert "cursor" in await dispatch("message_read", dict(chat_id=7, cursor=cursor))
+
+
+@pytest.mark.asyncio
+async def test_mixed_accounts_keep_recovery_instructions(monkeypatch):
+    import json
+    from telethon import types
+    from telegram_mcp.tools import accounts
+
+    async def profile(cl):
+        if cl == "bad":
+            raise accounts.login_required(cl)
+        return types.User(1, first_name="Example", phone="123", status=types.UserStatusRecently())
+
+    monkeypatch.setattr(accounts, "clients", {"good": "good", "bad": "bad"})
+    monkeypatch.setattr(accounts, "current_account", lambda: "good")
+    monkeypatch.setattr(accounts, "read_account_profile", profile)
+    expected = str(accounts.login_required("bad"))
+    assert json.loads(await dispatch("account_read", dict(view="accounts")))["results"] == [
+        dict(account="good", current=True, name="Example", phone="123", status="recently"),
+        dict(account="bad", current=False, error=expected),
+    ]
+    assert expected in await accounts.list_accounts()
+
+
+@pytest.mark.asyncio
+async def test_profile_decimal_id_is_not_a_phone(monkeypatch):
+    import json
+    from telethon import types
+    from types import SimpleNamespace
+    from telegram_mcp.tools import profile
+
+    owner = types.User(8, phone="1234567")
+    target = types.User(1234567)
+
+    async def resolve(key, cl):
+        return target if key == target.id else owner
+
+    async def client(request):
+        assert request.id.id == target.id
+        return SimpleNamespace(users=[owner, target], full_user=SimpleNamespace(about="example"))
+
+    monkeypatch.setattr(profile, "resolve_entity", resolve)
+    monkeypatch.setattr(profile, "get_client", lambda account: client)
+    result = json.loads(await dispatch("user_read", dict(user_id="1234567")))
+    assert result["id"] == target.id and "partial" not in result
+
+
+@pytest.mark.asyncio
+async def test_nested_thumbnails_and_unformatted_contact_query(monkeypatch):
+    import base64, json
+    from telethon import types
+    from telegram_mcp.tools import contacts, chats, profile
+
+    user = types.User(
+        7, first_name="Test  Two", photo=types.UserProfilePhoto(1, 2, stripped_thumb=b"\xff\xfe")
+    )
+
+    async def client(request):
+        return types.contacts.Contacts([], 1, [user])
+
+    for module in (contacts, chats, profile):
+        monkeypatch.setattr(module, "get_client", lambda account: client)
+    for name, args in [
+        ("chat_read", dict(view="resolve", username="example")),
+        ("account_read", dict(view="privacy")),
+    ]:
+        row = json.loads(await dispatch(name, args))["users"][0]
+        assert base64.b64decode(row["photo"]["stripped_thumb"]["base64"]) == b"\xff\xfe"
+    result = json.loads(await dispatch("account_read", dict(view="contacts", query="Test  Two")))
+    assert result["results"][0]["name"] == "Test Two"
+
+
+@pytest.mark.asyncio
+async def test_basic_group_admins_and_title(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from telethon import types
+    from telegram_mcp.tools import groups
+
+    class Client:
+        async def get_participants(self, chat_id, filter):
+            return [
+                SimpleNamespace(id=p.user_id, participant=p)
+                for p in (
+                    types.ChatParticipantAdmin(1, 3, None),
+                    types.ChatParticipant(2, 3, None),
+                    types.ChatParticipantCreator(3),
+                )
+            ]
+
+        async def __call__(self, request):
+            assert request.rank == "Editor"
+
+    async def resolve(identifier, client):
+        return SimpleNamespace(id=identifier, title="Example")
+
+    monkeypatch.setattr(groups, "get_client", lambda account: Client())
+    monkeypatch.setattr(groups, "resolve_entity", resolve)
+    rows = json.loads(await dispatch("chat_read", dict(view="admins", chat_id=-43)))["results"]
+    assert [r["id"] for r in rows] == [1, 3] and all(r["rights"] is None for r in rows)
+    result = json.loads(
+        await dispatch(
+            "member_manage",
+            dict(
+                action="set_admin",
+                chat_id=-1000000000042,
+                user_id=1,
+                rights=["pin_messages"],
+                rank="Editor",
+            ),
+        )
+    )
+    assert result["title"] == "Example" and result["updated"]

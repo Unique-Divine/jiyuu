@@ -516,18 +516,23 @@ async def _export_contacts(
         await ensure_connected(cl)
         result = await cl(functions.contacts.GetContactsRequest(hash=0))
         users = result.users
+        if query:
+            needle = query.casefold()
+            users = [
+                u
+                for u in users
+                if any(
+                    needle in value.casefold()
+                    for value in (
+                        f"{u.first_name or ''} {u.last_name or ''}",
+                        u.username or "",
+                        u.phone or "",
+                    )
+                )
+            ]
         rows = [format_entity(u) for u in users]
         if legacy:
             return json.dumps(rows, indent=2)
-        if query:
-            rows = [
-                r
-                for r in rows
-                if any(
-                    query.casefold() in (r.get(k) or "").casefold()
-                    for k in ("name", "username", "phone")
-                )
-            ]
         if with_chats and rows:
             direct = {d.entity.id: d for d in await cl.get_dialogs() if isinstance(d.entity, User)}
             for row in rows:

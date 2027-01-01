@@ -1157,41 +1157,43 @@ async def edit_admin_rights(
         manage_topics: can create, edit, close and reopen forum topics (forum-enabled supergroups only)
         other: reserved for future rights
     """
+    return await _edit_admin_rights(
+        chat_id,
+        user_id,
+        rank,
+        account,
+        legacy=True,
+        change_info=change_info,
+        post_messages=post_messages,
+        edit_messages=edit_messages,
+        delete_messages=delete_messages,
+        ban_users=ban_users,
+        invite_users=invite_users,
+        pin_messages=pin_messages,
+        add_admins=add_admins,
+        anonymous=anonymous,
+        manage_call=manage_call,
+        manage_topics=manage_topics,
+        other=other,
+    )
+
+
+@validate_id("chat_id", "user_id")
+async def _edit_admin_rights(
+    chat_id: int | str,
+    user_id: int | str,
+    rank: str = "",
+    account: Account = None,
+    legacy: bool = False,
+    **flags: bool,
+) -> str:
     try:
         cl = get_client(account)
         await ensure_connected(cl)
         entity = await resolve_entity(chat_id, cl)
         user = await resolve_entity(user_id, cl)
-        admin_rights = ChatAdminRights(
-            change_info=change_info,
-            post_messages=post_messages,
-            edit_messages=edit_messages,
-            delete_messages=delete_messages,
-            ban_users=ban_users,
-            invite_users=invite_users,
-            pin_messages=pin_messages,
-            add_admins=add_admins,
-            anonymous=anonymous,
-            manage_call=manage_call,
-            manage_topics=manage_topics,
-            other=other,
-        )
-        if any(
-            (
-                change_info,
-                post_messages,
-                edit_messages,
-                delete_messages,
-                ban_users,
-                invite_users,
-                pin_messages,
-                add_admins,
-                anonymous,
-                manage_call,
-                manage_topics,
-                other,
-            )
-        ):
+        admin_rights = ChatAdminRights(**flags)
+        if any(flags.values()):
             if not await _broker_admin_target_is_member(cl, entity, user):
                 return failed(
                     "Error: an admin target must already be a chat member in broker mode.",
@@ -1202,7 +1204,10 @@ async def edit_admin_rights(
                 channel=entity, user_id=user, admin_rights=admin_rights, rank=rank
             )
         )
-        return json_result({"updated": True, "chat_id": chat_id, "user_id": user_id})
+        result = {"updated": True, "chat_id": chat_id, "user_id": user_id}
+        if not legacy:
+            result["title"] = sanitize_name(entity.title)
+        return json_result(result)
     except errors.ChatAdminRequiredError:
         return failed(
             "Error: you need admin rights (with 'add_admins') to modify admin rights.",
@@ -1242,6 +1247,13 @@ async def _get_admins(
         await ensure_connected(cl)
         # Fix: Use the correct filter type ChannelParticipantsAdmins
         participants = await cl.get_participants(chat_id, filter=ChannelParticipantsAdmins())
+        if not legacy:
+            # The SDK ignores the admin filter for basic groups.
+            participants = [
+                p
+                for p in participants
+                if not isinstance(getattr(p, "participant", None), types.ChatParticipant)
+            ]
         records = [
             {
                 "id": p.id,

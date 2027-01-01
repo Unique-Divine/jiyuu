@@ -1048,6 +1048,9 @@ async def _forward_message(
             if missing:
                 return json_result(
                     {
+                        "from_chat_id": from_chat_id,
+                        "to_chat_id": to_chat_id,
+                        **({"expanded_from": message_id} if expanded_from_album else {}),
                         "requested": requested,
                         "unconfirmed": missing,
                         "note": "Check the destination before repeating a forward.",
@@ -1055,7 +1058,12 @@ async def _forward_message(
                 )
         count = len(ids_to_forward) if isinstance(ids_to_forward, list) else 1
         if count == 1:
-            return f"Message {message_id} forwarded from {from_chat_id} to {to_chat_id}."
+            single = (
+                ids_to_forward[0]
+                if not legacy and isinstance(ids_to_forward, list)
+                else message_id
+            )
+            return f"Message {single} forwarded from {from_chat_id} to {to_chat_id}."
         if expanded_from_album:
             return (
                 f"Album of {count} messages forwarded from {from_chat_id} "
@@ -1297,7 +1305,8 @@ async def _delete_messages_bulk(
                 functions.messages.DeleteMessagesRequest(id=message_ids, revoke=revoke)
             )
         pts_count = getattr(result, "pts_count", 0)
-        return f"Deleted {pts_count} of {len(message_ids)} messages from chat {chat_id}."
+        detail = f" (message {message_ids[0]})" if not legacy and len(message_ids) == 1 else ""
+        return f"Deleted {pts_count} of {len(message_ids)} messages from chat {chat_id}{detail}."
     except errors.MessageIdInvalidError:
         return failed(
             "Cannot delete messages: one or more message IDs are invalid.", "validation_error"
@@ -1627,8 +1636,6 @@ async def _get_history(
     legacy: bool = False,
 ) -> str:
     try:
-        if before_id is not None and (not isinstance(before_id, int) or before_id <= 0):
-            return failed("Use a positive message ID for the cursor.", "validation_error")
         try:
             lower = _date_bound(since)
             upper = _date_bound(until, end=True)
@@ -1638,6 +1645,8 @@ async def _get_history(
             return failed("since must not be later than until.", "validation_error")
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
+        if before_id is not None and before_id <= 0:
+            raise ValueError("before_id must be positive")
         offsets: dict[str, Any] = {} if before_id is None else {"offset_id": before_id}
         skip = (page - 1) * limit
         if not (lower or upper or query):
@@ -1649,10 +1658,12 @@ async def _get_history(
             if query:
                 offsets["search"] = query
             elif not before_id:
-                if reverse:
-                    offsets["offset_date"] = lower
-                elif upper:
-                    offsets["offset_date"] = upper + timedelta(seconds=1)
+                # Telegram serializes dates as signed seconds. Fall back to
+                # filtering locally if the exclusive boundary would wrap.
+                bound = lower if reverse else upper
+                delta = 0 if reverse else 1
+                if bound and -(2**31) <= bound.timestamp() + delta < 2**31:
+                    offsets["offset_date"] = bound + timedelta(seconds=delta)
             messages = []
             async for msg in cl.iter_messages(entity, reverse=reverse, **offsets):
                 if lower and msg.date < lower:

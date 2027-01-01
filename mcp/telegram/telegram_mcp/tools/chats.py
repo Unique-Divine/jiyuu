@@ -8,6 +8,7 @@ from telethon.tl.tlobject import TLObject, TLRequest
 from telethon import errors
 
 from telegram_mcp.connection import TelegramConnectionError
+from sanitize import telegram_json
 from telegram_mcp.runtime import *
 
 
@@ -309,6 +310,8 @@ async def _list_topics(
             ):
                 return failed("Invalid topic cursor.", "validation_error")
             offset_topic, offset_id, offset_date = map(int, parts)
+        if not legacy and not 0 <= offset_topic <= 2147483647:
+            return failed("Invalid topic cursor.", "validation_error")
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
 
@@ -368,13 +371,22 @@ async def _list_topics(
 
         if legacy:
             return format_tool_result(records)
-        cursor = None
-        if topics and len(topics) >= limit:
+        metadata: dict[str, Any] = {"next_cursor": None}
+        # Telegram can return short pages before the end of the scan.
+        if topics:
             last = topics[-1]
             mid = getattr(last, "top_message", 0) or 0
-            date = getattr(messages_map.get(mid), "date", None)
-            cursor = f"{last.id}:{mid}:{int(date.timestamp()) if date else 0}"
-        return format_tool_result(records, {"next_cursor": cursor})
+            boundary = (
+                last if getattr(result, "order_by_create_date", False) else messages_map.get(mid)
+            )
+            date = getattr(boundary, "date", None)
+            if not date or not mid:
+                metadata["paging_error"] = "Incomplete results. Missing topic boundary."
+            elif (last.id, mid, int(date.timestamp())) == (offset_topic, offset_id, offset_date):
+                metadata["paging_error"] = "Incomplete results. Repeated topic boundary."
+            else:
+                metadata["next_cursor"] = f"{last.id}:{mid}:{int(date.timestamp())}"
+        return format_tool_result(records, metadata)
     except Exception as e:
         return log_and_format_error(
             "list_topics",
@@ -914,7 +926,7 @@ async def _resolve_username(username: str, account: Account = None, legacy: bool
         cl = get_client(account)
         await ensure_connected(cl)
         result = await cl(functions.contacts.ResolveUsernameRequest(username=username))
-        return str(result) if legacy else json_result(sanitize_dict(result.to_dict()))
+        return str(result) if legacy else telegram_json(result.to_dict())
     except Exception as e:
         return log_and_format_error("resolve_username", e, username=username)
 

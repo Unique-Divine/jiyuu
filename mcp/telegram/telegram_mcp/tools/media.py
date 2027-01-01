@@ -432,6 +432,18 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
         chat_id: The chat ID or username.
         gif_id: Telegram document ID for the GIF (from get_gif_search).
     """
+    return await _send_gif(chat_id, gif_id, account, legacy=True)
+
+
+@validate_id("chat_id")
+async def _send_gif(
+    chat_id: Union[int, str], gif_id: int, account: Account = None, legacy: bool = False
+) -> str:
+    hint = (
+        _GIF_SEARCH_AGAIN.replace("search kind=gifs", "get_gif_search")
+        if legacy
+        else _GIF_SEARCH_AGAIN
+    )
     try:
         cl = get_client(account)
         if not isinstance(gif_id, int):
@@ -441,7 +453,7 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
             )
         document = _gif_documents.get(cl, gif_id)
         if document is None:
-            return failed(_GIF_SEARCH_AGAIN, "not_found")
+            return failed(hint, "not_found")
         entity = await resolve_entity(chat_id, cl)
         await cl.send_file(entity, document)
         return f"GIF sent to chat {chat_id}."
@@ -451,7 +463,7 @@ async def send_gif(chat_id: Union[int, str], gif_id: int, account: Account = Non
         errors.FileReferenceEmptyError,
     ):
         _gif_documents.forget(cl, gif_id)
-        return failed(_GIF_SEARCH_AGAIN, "not_found")
+        return failed(hint, "not_found")
     except Exception as e:
         return log_and_format_error("send_gif", e, chat_id=chat_id, gif_id=gif_id)
 

@@ -171,6 +171,18 @@ class Group:
                     errors.append(
                         f"Invalid {key}. Use a representable timestamp through 2038-01-19T03:14:07Z."
                     )
+        if action == "chats" and "cursor" in args:
+            cursor = str(args["cursor"])
+            if not cursor.isdecimal() or len(cursor) > 19 or not 0 < int(cursor) < 2**63:
+                errors.append("Invalid shared chat cursor.")
+            elif parsed is not None:
+                parsed["cursor"] = int(cursor)
+        if (
+            action == "messages"
+            and isinstance(args.get("cursor"), int)
+            and args["cursor"] >= 2**31
+        ):
+            errors.append("Invalid message cursor.")
         if "page" in args and "cursor" in args:
             errors.append("Use page or cursor, never both.")
         if args.get("order") == "oldest" and ("since" not in args or "query" in args):
@@ -312,7 +324,8 @@ TOOLS = {
                 "description": "For messages, pinned, buttons, reactions.",
             },
             "cursor": {
-                "type": ["string", "integer"],
+                "type": "integer",
+                "minimum": 1,
                 "description": "next_cursor from the last result. For messages.",
             },
             "page": {
@@ -511,7 +524,7 @@ TOOLS = {
                 "format reply_to send_at",
                 rename={"text": "message", "format": "parse_mode"},
             ),
-            "gif": Route(tools.send_gif, "chat_id gif_id"),
+            "gif": Route(tools.media._send_gif, "chat_id gif_id"),
             "poll": Route(
                 tools.create_poll,
                 "chat_id text options",
@@ -928,7 +941,7 @@ TOOLS = {
         {
             "ban": Route(tools.ban_user, "chat_id user_id"),
             "unban": Route(tools.unban_user, "chat_id user_id"),
-            "set_admin": Route(tools.edit_admin_rights, "chat_id user_id rights", "rank"),
+            "set_admin": Route(tools.groups._edit_admin_rights, "chat_id user_id rights", "rank"),
             "remove_admin": Route(
                 tools.demote_admin,
                 "chat_id user_id",
