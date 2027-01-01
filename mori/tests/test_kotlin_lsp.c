@@ -78,7 +78,7 @@ extern void cbm_kotlin_process_call_with_lambda(
 extern void cbm_kotlin_process_lambda(KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope,
                                       const CBMType **it_type, const CBMType **this_type,
                                       const CBMType *lambda_this, const CBMType *lambda_it,
-                                      const TSNode *lambda);
+                                      bool passes_it, const TSNode *lambda);
 extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *arena,
                                               CBMScope **scope, const TSNode *node);
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
@@ -4360,7 +4360,7 @@ TEST(ktlsp_for_variable_shadows_callable_alias) {
 TEST(ktlsp_lambda_walk_regression) {
     const struct {
         const char *lambda;
-        enum { OUTER, KNOWN, HIDDEN } types;
+        enum { OUTER, KNOWN, GUESSED, HIDDEN } types;
         const char *targets[2];
         int count;
     } cases[] = {
@@ -4377,6 +4377,9 @@ TEST(ktlsp_lambda_walk_regression) {
          2},
         {"{ it.touch()\n touch() }", HIDDEN, {NULL}, 0},
         {"{ value: demo.Receiver -> value() }", KNOWN, {NULL}, 0},
+        {"{ value -> value.touch() }", KNOWN, {"demo.Receiver.touch"}, 1},
+        /* A function that is not known to pass the type gives a named parameter none. */
+        {"{ value -> value.touch() }", GUESSED, {NULL}, 0},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -4423,11 +4426,11 @@ TEST(ktlsp_lambda_walk_regression) {
         ctx.this_type = prev_this;
         CBMScope *outer = ctx.current_scope;
         cbm_scope_bind_callable(outer, "value", cbm_type_unknown(), "demo.outerCallable");
-        const CBMType *type = cases[i].types == KNOWN    ? known_receiver
+        const CBMType *type = cases[i].types == OUTER    ? NULL
                               : cases[i].types == HIDDEN ? cbm_type_unknown()
-                                                         : NULL;
+                                                         : known_receiver;
         cbm_kotlin_process_lambda(&ctx, &arena, &ctx.current_scope, &ctx.it_type, &ctx.this_type,
-                                  type, type, &lambda);
+                                  type, type, cases[i].types != GUESSED, &lambda);
         ASSERT_TRUE(ctx.current_scope == outer);
         ASSERT_TRUE(ctx.it_type == prev_it);
         ASSERT_TRUE(ctx.this_type == prev_this);
