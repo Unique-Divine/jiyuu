@@ -3,6 +3,7 @@
 #include "pipeline/pipeline.h"
 #include "pipeline/pipeline_internal.h"
 #include "graph_buffer/graph_buffer.h"
+#include "foundation/source_text.h"
 #include "foundation/compat_fs.h"
 #include "foundation/constants.h"
 #include "foundation/limits.h"
@@ -88,7 +89,8 @@ static doclink_source_t read_document(void *data, const char *path) {
         if (buf) {
             size_t bytes = fread(buf, SKIP_ONE, (size_t)size, f);
             (void)fclose(f);
-            return (doclink_source_t){buf, bytes};
+            buf = (uint8_t *)cbm_source_text(CBM_MEM_CLASS_EXTRACT, (char *)buf, &bytes, SKIP_ONE);
+            return buf ? (doclink_source_t){buf, bytes} : (doclink_source_t){0};
         }
         (void)fclose(f);
     }

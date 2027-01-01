@@ -137,6 +137,7 @@ mod ffi {
     use super::{Change, Language, bound_names, path_names};
     use crate::delta_rows_ffi::{bytes, list};
     use crate::settings::ffi::path;
+    use crate::source_text::source_text;
     use std::ffi::{CString, c_char, c_int, c_void};
     use std::fs::File;
     use std::io::Read;
@@ -232,7 +233,8 @@ mod ffi {
                 let file = File::open(path(&file(rel))?).ok()?;
                 let mut text = Vec::new();
                 file.take(LARGEST + 1).read_to_end(&mut text).ok()?;
-                (text.len() as u64 <= LARGEST).then_some(text)
+                (text.len() as u64 <= LARGEST)
+                    .then(|| source_text(&text).into_owned())
             };
             let exists =
                 |rel: &[u8]| path(&file(rel)).is_some_and(|file| file.exists());

@@ -10,6 +10,7 @@
  *
  * Depends on: extraction layer (cbm.h), graph_buffer, pipeline internals
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 
 enum { PD_RING = 4, PD_RING_MASK = 3 };
@@ -98,6 +99,13 @@ static char *read_file(const char *path, int *out_len, long *out_size,
         nread = (size_t)size;
     }
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
+    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        if (out_status) {
+            *out_status = CBM_READ_OOM;
+        }
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }
