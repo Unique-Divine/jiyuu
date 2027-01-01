@@ -1394,7 +1394,7 @@ pub(crate) unsafe fn callee(
 
 /// Record that a call does not mean this function, so that the lookup by name does not
 /// bring it back.
-unsafe fn reject(
+pub(crate) unsafe fn reject(
     ctx: *mut KotlinContext,
     site: &RawNode,
     function: *const RegisteredFunc,

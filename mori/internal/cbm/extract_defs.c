@@ -4202,6 +4202,7 @@ static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def
     }
     size_t len = (size_t)ctx->source_len;
     def->usings = mori_kotlin_type_imports(ctx->arena, node, ctx->source, len);
+    def->companion_of = cbm_kotlin_companion_of(ctx, node);
     if (strcmp(def->label, "Variable") == 0) {
         mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
                                   &def->receiver);
@@ -8323,11 +8324,8 @@ static void extract_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
             break;
         }
     }
-    if (ts_node_is_null(name_node)) {
-        return;
-    }
-
-    char *name = cbm_node_text(a, name_node, ctx->source);
+    char *name = ts_node_is_null(name_node) ? cbm_kotlin_companion_name(ctx, node)
+                                            : cbm_node_text(a, name_node, ctx->source);
     if (!name || !name[0]) {
         return;
     }
@@ -8346,8 +8344,10 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     // Top-level classes use the language-aware module QN so Java/Go don't double
     // the filename stem (Java `Outer` in Outer.java -> proj.Outer, not
     // proj.Outer.Outer); the nested prefix then yields proj.Outer.Inner.
-    const char *class_qn;
-    if (ctx->enclosing_class_qn) {
+    const char *class_qn = cbm_kotlin_companion_qn(ctx, node);
+    if (class_qn) {
+        /* A companion object is always known by its class. */
+    } else if (ctx->enclosing_class_qn) {
         class_qn = cbm_arena_sprintf(a, "%s.%s", ctx->enclosing_class_qn, name);
     } else {
         class_qn = cbm_fqn_compute_source_lang(a, ctx->project, ctx->rel_path, name, ctx->language);
@@ -8503,7 +8503,12 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     fence_fields_named_like_methods(ctx, methods_from, fields_from);
 
     // Extract class-level variables (field declarations not already Fields)
-    extract_class_variables(ctx, node, class_qn, spec, fields_from);
+    if (!cbm_kotlin_companion_name(ctx, node) ||
+        !ts_node_is_null(cbm_find_child_by_kind(node, "type_identifier"))) {
+        /* The properties of a companion without a name are not stored. They would compete, by name
+         * alone, with a function: `private val Key = Key("a")`. */
+        extract_class_variables(ctx, node, class_qn, spec, fields_from);
+    }
 
     if (ctx->language == CBM_LANG_PYTHON) {
         extract_py_field_types(ctx, node, class_qn);

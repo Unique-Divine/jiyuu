@@ -1224,6 +1224,48 @@ const char *cbm_nix_binding_scope_qn(CBMExtractCtx *ctx, TSNode node, const char
     return cbm_fqn_compute_source_lang(ctx->arena, ctx->project, ctx->rel_path, rel, ctx->language);
 }
 
+char *cbm_kotlin_companion_name(CBMExtractCtx *ctx, TSNode node) {
+    if (ctx->language != CBM_LANG_KOTLIN || strcmp(ts_node_type(node), "companion_object") != 0) {
+        return NULL;
+    }
+    TSNode name = cbm_find_child_by_kind(node, "type_identifier");
+    char *text = ts_node_is_null(name) ? NULL : cbm_node_text(ctx->arena, name, ctx->source);
+    return text && text[0] ? text : cbm_arena_strdup(ctx->arena, "Companion");
+}
+
+const char *cbm_kotlin_companion_of(CBMExtractCtx *ctx, TSNode node) {
+    if (ctx->language != CBM_LANG_KOTLIN) {
+        return NULL;
+    }
+    if (strcmp(ts_node_type(node), "companion_object") != 0) {
+        TSNode body = ts_node_parent(node);
+        node = ts_node_is_null(body) ? body : ts_node_parent(body);
+        if (ts_node_is_null(node) || strcmp(ts_node_type(node), "companion_object") != 0) {
+            return NULL;
+        }
+    }
+    /* A nested class is a node without its outer class, so only the next class counts. */
+    do {
+        node = ts_node_parent(node);
+    } while (!ts_node_is_null(node) && strcmp(ts_node_type(node), "class_declaration") != 0);
+    TSNode name = ts_node_is_null(node) ? node : cbm_find_child_by_kind(node, "type_identifier");
+    char *text = ts_node_is_null(name) ? NULL : cbm_node_text(ctx->arena, name, ctx->source);
+    return text && text[0] ? text : NULL;
+}
+
+const char *cbm_kotlin_companion_qn(CBMExtractCtx *ctx, TSNode node) {
+    const char *name = cbm_kotlin_companion_name(ctx, node);
+    if (!name) {
+        return NULL;
+    }
+    const char *owner = cbm_kotlin_companion_of(ctx, node);
+    if (owner) {
+        name = cbm_arena_sprintf(ctx->arena, "%s.%s", owner, name);
+    }
+    return cbm_fqn_compute_source_lang(ctx->arena, ctx->project, ctx->rel_path, name,
+                                       ctx->language);
+}
+
 /* The QN-relative name of a Nix binding: its attrpath scope joined to its leaf
  * name. `a.b.fn = …` yields "a.b.fn"; a bare `fn = …` yields "fn". Callers prepend
  * either the enclosing attrset scope or the module QN, so the two scope sources —
