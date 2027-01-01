@@ -21096,6 +21096,17 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/same.js", "function load() {\n  const { body } = " DRAFT ";\n  body('a');\n}\n"
                         "function outer() {\n  function body(b) {\n    return b;\n  }\n"
                         "  return body('c');\n}\n"},
+        /* An own arrow function or class with the name: the calls stay in the file. */
+        {"app/arrow.js", "const body = (x) => x;\n"
+                         "function first() {\n  const { body } = " DRAFT ";\n  body('a');\n}\n"
+                         "function use() {\n  return body('c');\n}\n"},
+        {"app/made.js", "class Checker {\n  constructor(a) {}\n}\n"
+                        "function first() {\n  const { Checker } = require('./checker');\n"
+                        "  new Checker('a');\n}\n"
+                        "function use() {\n  return new Checker('c');\n}\n"},
+        /* A value with the name is no target of a call. */
+        {"app/value.js", "const { body } = " DRAFT ";\nfunction first() {\n  body('a');\n}\n"
+                         "function use() {\n  const body = 1;\n  return body;\n}\n"},
         {"app/top.js", "const { body } = " DRAFT ";\n"
                        "function outer() {\n  function body(b) {\n    return b;\n  }\n"
                        "  return body('c');\n}\n"},
@@ -21121,6 +21132,10 @@ TEST(pipeline_names_taken_out_of_require) {
         {".local.outer", ".app.local.inner", 1},
         {".same.outer", ".app.same.body", 1},
         {".same.outer", ".app.draft.body", 0},
+        {".arrow.use", ".app.arrow.body", 1},
+        {".arrow.use", ".app.draft.body", 0},
+        {".made.use", ".app.checker.Checker", 0},
+        {".value.first", ".app.draft.body", 1},
         {".top.outer", ".app.top.body", 1},
         {".top.outer", ".app.draft.body", 0},
         {".client.client", ".app.hub.body", 1},

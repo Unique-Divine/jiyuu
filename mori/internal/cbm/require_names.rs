@@ -64,6 +64,37 @@ pub(crate) fn names<'tree>(
     member.map(|member| (member, name)).into_iter().collect()
 }
 
+/// The name of a function or class that `node` declares, also as the value of
+/// a variable.
+fn callable<'tree>(node: Node<'tree>) -> Option<Node<'tree>> {
+    let declares = match node.kind().to_bytes() {
+        b"function_declaration"
+        | b"generator_function_declaration"
+        | b"class_declaration"
+        | b"abstract_class_declaration" => true,
+        b"variable_declarator" => node.field(c"value").is_some_and(|value| {
+            matches!(
+                value.kind().to_bytes(),
+                b"arrow_function"
+                    | b"function_expression"
+                    | b"generator_function"
+                    | b"class"
+            )
+        }),
+        _ => false,
+    };
+    declares.then(|| node.field(c"name")).flatten()
+}
+
+/// Visit the name of every function and class below `root`.
+pub(crate) fn each_callable(root: Node<'_>, mut visit: impl FnMut(Node<'_>)) {
+    each_node(root, |node| {
+        if let Some(name) = callable(node) {
+            visit(name);
+        }
+    });
+}
+
 /// Visit every declaration below `root` that takes names out of `require(…)`.
 /// Unlike `import`, `require(…)` can stand at any depth.
 pub(crate) fn each(
@@ -74,17 +105,22 @@ pub(crate) fn each(
     if !source.windows(8).any(|bytes| bytes == b"require(") {
         return;
     }
-    // SAFETY: The borrow of `root` keeps its tree live through this walk.
-    let mut cursor = unsafe { TreeCursor::new(*root.as_raw()) };
-    loop {
-        let raw = cursor.node();
-        // SAFETY: The cursor and its nodes borrow the live tree.
-        let node = unsafe { Node::from_root(&raw) };
+    each_node(root, |node| {
         if node.kind() == c"variable_declarator" {
             for (member, local) in names(node, source) {
                 visit(node, member, local);
             }
         }
+    });
+}
+
+fn each_node(root: Node<'_>, mut visit: impl FnMut(Node<'_>)) {
+    // SAFETY: The borrow of `root` keeps its tree live through this walk.
+    let mut cursor = unsafe { TreeCursor::new(*root.as_raw()) };
+    loop {
+        let raw = cursor.node();
+        // SAFETY: The cursor and its nodes borrow the live tree.
+        visit(unsafe { Node::from_root(&raw) });
         if cursor.first_child() {
             continue;
         }
