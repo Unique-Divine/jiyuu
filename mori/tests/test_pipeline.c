@@ -22046,6 +22046,15 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/helper.js", "const load = () => import('./barrel');\n"
                           "export async function helper() {\n"
                           "  const { lone } = await load();\n  lone('a');\n}\n"},
+        /* The name of an import statement in one function, and two modules in one variable. */
+        {"app/twice.js", "import { body } from '../lib/tool';\n"
+                         "export async function twice_awaited() {\n"
+                         "  const { body } = await import('./draft');\n  return body;\n}\n"
+                         "export function twice() {\n  body('a');\n}\n"},
+        {"app/modules.js", "export async function modules_one() {\n"
+                           "  const m = await import('./room');\n  m.enter('a');\n}\n"
+                           "export async function modules_two() {\n"
+                           "  const m = await import('./draft');\n  m.other('a');\n}\n"},
         /* Such an import beside a name from another file, and beside an outside package. */
         {"app/beside.js", "const load = () => import('./lone');\n"
                           "export async function beside() {\n"
@@ -22141,6 +22150,10 @@ TEST(pipeline_names_taken_out_of_require) {
         {".awaited_member.awaited_member", ".app.draft.body", 1},
         {".other_name.other_name", ".app.room.enter", 1},
         {".beside.beside", ".app.draft.body", 1},
+        {".twice.twice", ".lib.tool.body", 1},
+        {".twice.twice", ".app.draft.body", 0},
+        {".modules.modules_one", ".app.draft", 0},
+        {".modules.modules_two", ".app.room", 0},
         {".unrelated.unrelated", ".app.draft.body", 1},
         {".promise.promise", ".app.draft.body", 0},
         {".run_time.run_time", ".app.draft.body", 0},

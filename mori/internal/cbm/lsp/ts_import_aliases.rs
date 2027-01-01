@@ -5,7 +5,7 @@ use std::ffi::{CStr, c_char, c_void};
 use crate::{
     native_tree::{BorrowedNode, RawNode},
     node_helpers::cbm_node_text,
-    require_names,
+    require_names::{self, Taken},
 };
 
 type EmitAlias = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char);
@@ -79,5 +79,12 @@ unsafe extern "C" fn cbm_rust_ts_collect_import_aliases(
     let text = unsafe {
         std::slice::from_raw_parts(source.cast::<u8>(), root.range().end)
     };
-    require_names::each(root, text, |_, name, alias| record(name, alias));
+    let taken = Taken::new(root, text);
+    require_names::each(root, text, |_, name, alias| {
+        if let Some(name) = name
+            && alias.text(text).is_some_and(|alias| taken.has(alias))
+        {
+            record(name, alias);
+        }
+    });
 }

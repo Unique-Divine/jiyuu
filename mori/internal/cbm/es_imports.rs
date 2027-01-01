@@ -1,22 +1,14 @@
 //! ES module and CommonJS imports from Mori's live Tree-sitter tree.
 
-use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 
 use crate::native_imports::{
     Emit, Import, ImportKind, c_string_bytes, path_last, strip_quotes,
 };
 use crate::native_tree::{BorrowedNode as Node, RawNode, TreeCursor};
-use crate::require_names;
+use crate::require_names::{self, Taken};
 
 type ExtractStatic = unsafe extern "C" fn(*mut c_void, RawNode, bool) -> bool;
-
-/// What each name taken out of `require(…)` means: the whole value of its
-/// declaration and the exported name. `None` if the file takes the name from
-/// several places, or has a function or class of its own with this name. An
-/// import counts for the whole file, a `const` only in its block, so such a
-/// name is no import.
-type Taken<'source> = HashMap<&'source [u8], Option<[&'source [u8]; 2]>>;
 
 /// Whether `import(…)` stands in `typeof import(…)`, also with a member. The
 /// grammar reads `f<typeof import(…)>()` as an ordinary `typeof`.
@@ -68,14 +60,7 @@ impl<'source> Extractor<'source> {
         {
             return None;
         }
-        let argument =
-            call.field(c"arguments")?.named_children().find(|arg| {
-                matches!(
-                    arg.kind().to_bytes(),
-                    b"string" | b"string_literal" | b"template_string"
-                )
-            })?;
-        let path = self.path(argument)?;
+        let path = require_names::path(call, self.source)?;
         // The names of a template are known only when it runs, and
         // `typeof import(…)` is a type.
         if is_import
@@ -108,19 +93,22 @@ impl<'source> Extractor<'source> {
         if !names.is_empty() {
             let module = path_last(path);
             let has_import = names.iter().any(|(_, local)| {
-                local.text(self.source).is_some_and(|name| {
-                    matches!(self.taken.get(name), Some(Some(_)))
-                })
+                local
+                    .text(self.source)
+                    .is_some_and(|name| self.taken.has(name))
             });
             // A receiver often has the name of the module: after
             // `const { Linter } = require('./linter')`, `linter.verify()`.
             // `import()` is used like an `import` statement, which gives only
             // the names.
-            if !(is_import && has_import)
-                && !matches!(self.taken.get(module), Some(Some(_)))
-            {
+            let is_named = if is_import {
+                has_import
+            } else {
+                self.taken.has(module)
+            };
+            if !is_named {
                 self.emit(Import {
-                    local: Some(module),
+                    local: Some(if is_import { b"" } else { module }),
                     local_name_synthesized: true,
                     ..Import::module(path)
                 });
@@ -128,10 +116,7 @@ impl<'source> Extractor<'source> {
             for (member, local) in names {
                 let (member, local) =
                     (member.text(self.source), local.text(self.source));
-                if !matches!(
-                    local.map(|name| self.taken.get(name)),
-                    Some(Some(Some(_)))
-                ) {
+                if !local.is_some_and(|name| self.taken.has(name)) {
                     continue;
                 }
                 let is_default = member == Some(b"default");
@@ -146,10 +131,11 @@ impl<'source> Extractor<'source> {
         }
         let declared = parent
             .filter(|node| node.kind() == c"variable_declarator")
-            .and_then(|node| self.identifier_field(node, c"name"));
+            .and_then(|node| self.identifier_field(node, c"name"))
+            .filter(|name| !is_import || self.taken.has(name));
         let (name, synthesized) = match declared {
             Some(name) => (name, false),
-            // No variable has the module.
+            // No variable has the module, or its name has other meanings.
             None if is_import => (&b""[..], true),
             None => {
                 let name = path_last(path);
@@ -260,33 +246,11 @@ unsafe extern "C" fn mori_es_extract_imports(
         unsafe { std::slice::from_raw_parts(source.cast(), source_len) };
     // SAFETY: The caller keeps the root's tree live until this returns.
     let tree = unsafe { Node::from_root(&root) };
-    let mut taken = Taken::new();
-    require_names::each(tree, source, |declaration, member, local| {
-        let value = declaration.field(c"value").and_then(|v| v.text(source));
-        let (Some(value), Some(member), Some(local)) =
-            (value, member.text(source), local.text(source))
-        else {
-            return;
-        };
-        let meaning = [value, member];
-        taken
-            .entry(local)
-            .and_modify(|first| *first = first.filter(|&f| f == meaning))
-            .or_insert(Some(meaning));
-    });
-    if !taken.is_empty() {
-        require_names::each_callable(tree, |name| {
-            let own = name.text(source).and_then(|name| taken.get_mut(name));
-            if let Some(meaning) = own {
-                *meaning = None;
-            }
-        });
-    }
     Extractor {
         source,
         context,
         emit,
-        taken,
+        taken: Taken::new(tree, source),
     }
     .walk(&root, extract_static, ts_static);
 }
