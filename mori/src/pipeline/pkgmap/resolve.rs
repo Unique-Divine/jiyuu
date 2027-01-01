@@ -455,7 +455,9 @@ fn symbol_fallback<'a>(
     for (index, name) in names.into_iter().enumerate() {
         // `useState` of `react` is no method `react` of the project. A symbol
         // with another name can only show the file that the path names.
-        let other_name = imp.member().is_some_and(|member| member != name);
+        let other_name = imp
+            .member()
+            .is_some_and(|member| member != name && member != b"default");
         let mut best: Option<(u8, &Node, &Node)> = None;
         for node in nodes(res.graph.name(name)) {
             if (php && !node.php())

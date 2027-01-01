@@ -28,7 +28,7 @@ pub(crate) fn stem(path: &[u8]) -> &[u8] {
 fn below_alias(path: &[u8]) -> Option<&[u8]> {
     let (first, rest) = split_first(path)?;
     match first {
-        b"@" | b"~" | b"#" | [b'$', ..] => Some(rest),
+        b"@" | b"~" | b"#" | b"@@" | b"~~" | [b'$', ..] => Some(rest),
         [b'@', ..] => split_first(rest).map(|(_, rest)| rest),
         _ => None,
     }
@@ -65,6 +65,9 @@ mod tests {
             ("@/shared/tool", "pkg/src/shared/tool", true),
             ("@/shared/tool", "pkg/src/other/tool", false),
             ("~/tool", "src/tool", true),
+            ("~~/server/tool", "server/tool", true),
+            ("@@/server/tool", "server/tool", true),
+            ("@@/server/tool", "web/tool", false),
             ("$lib/tool", "src/lib/tool", true),
             ("@shared/tool", "src/shared/tool", true),
             ("@acme/tool", "src/tool", false),
