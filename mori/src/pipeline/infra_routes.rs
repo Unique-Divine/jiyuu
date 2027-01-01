@@ -128,8 +128,6 @@ fn touches_routes(
     })
 }
 
-const PREFIX: &[u8] = b"__route__infra__";
-
 /// A route that the files on disk give now.
 struct FreshRoute<'a> {
     name: &'a [u8],
@@ -181,6 +179,8 @@ mod ffi {
     use std::ffi::{CString, c_char, c_int, c_void};
     use std::fs::File;
     use std::io::Read;
+
+    const PREFIX: &[u8] = b"__route__infra__";
 
     #[unsafe(no_mangle)]
     unsafe extern "C" fn cbm_rust_infra_values_file(rel: *const c_char) -> bool {
@@ -286,7 +286,7 @@ mod ffi {
             let mut fresh = Vec::new();
             each_node(graph, |name, file, properties| {
                 let name = bytes(name);
-                if name.starts_with(super::PREFIX) {
+                if name.starts_with(PREFIX) {
                     fresh.push(super::FreshRoute {
                         name,
                         file: (!file.is_null()).then(|| bytes(file)),
