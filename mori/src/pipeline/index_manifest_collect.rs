@@ -33,7 +33,12 @@ struct Inputs {
     project_config: *const c_char,
     /// Null in an ordinary run.
     frozen: *mut c_void,
+    /// Null, or room for `STOPPED_BY_SIZE` bytes.
+    stopped_by: *mut c_char,
 }
+
+/// `CBM_PIPELINE_STOPPED_BY_SIZE`.
+const STOPPED_BY_SIZE: usize = 4096;
 
 unsafe extern "C" {
     fn cbm_pipeline_frozen_manifest_dispatch(pipeline: *mut c_void);
@@ -202,7 +207,22 @@ unsafe extern "C" fn cbm_rust_build_manifest(
     // SAFETY: C lends the inputs and the outputs for the build.
     unsafe {
         build(
-            |rows| collect(rows, inputs).err().unwrap_or(0),
+            |rows| {
+                let status = collect(rows, inputs).err().unwrap_or(0);
+                // An earlier build of this run may have left a name.
+                let path = rows
+                    .stopped_by
+                    .as_deref()
+                    .filter(|path| path.count_bytes() < STOPPED_BY_SIZE)
+                    .unwrap_or_default();
+                if !inputs.stopped_by.is_null() {
+                    inputs.stopped_by.copy_from_nonoverlapping(
+                        path.as_ptr(),
+                        path.count_bytes() + 1,
+                    );
+                }
+                status
+            },
             inputs.frozen,
             out,
             count,

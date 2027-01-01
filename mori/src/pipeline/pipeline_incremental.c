@@ -308,6 +308,7 @@ int cbm_pipeline_build_semantic_manifest(const cbm_pipeline_t *p, const char *pr
         .git_digest = git_digest,
         .global_config = userconfig ? userconfig->global_source_sha256 : NULL,
         .project_config = userconfig ? userconfig->project_source_sha256 : NULL,
+        .stopped_by = cbm_pipeline_stopped_by((cbm_pipeline_t *)p),
     };
     return cbm_rust_build_manifest(&inputs, out, out_count);
 }
