@@ -257,12 +257,13 @@ TEST(golsp_closure) {
     PASS();
 }
 
-/* The head of a type switch is code like any other. */
-TEST(golsp_type_switch_head) {
+/* The head and the default case of a type switch are code like any other. */
+TEST(golsp_type_switch_parts) {
     CBMFileResult *r = extract_go(
         "package main\n\n"
         "type Shelf struct{}\n\nfunc (s *Shelf) Get() any { return nil }\n\n"
         "type Cart struct{}\n\nfunc (c *Cart) Get() any { return nil }\n\n"
+        "type Getter interface{ Get() any }\n\n"
         "func Make() *Shelf { return nil }\n\n"
         "func value(s *Shelf) { switch s.Get().(type) { case int: } }\n\n"
         "func named(s *Shelf) { switch v := s.Get().(type) { case int: _ = v } }\n\n"
@@ -271,10 +272,28 @@ TEST(golsp_type_switch_head) {
         "func literal(c *Cart) {\n"
         "\tswitch v := func(s *Shelf) any { return s.Get() }(nil).(type) { case int: _ = v }\n"
         "}\n\n"
-        "func after(s *Shelf) { switch s := Make(); s.Get().(type) { case int: } }\n\n"
-        "func outer(x *Cart) { switch x := Make(); any(x).(type) { case int: }; x.Get() }\n");
+        "func after() { switch s := Make(); s.Get().(type) { case int: } }\n\n"
+        "func last(s *Shelf) { switch any(1).(type) { case int: default: s.Get() } }\n\n"
+        "func first(s *Shelf) { switch any(1).(type) { default: s.Get(); case int: } }\n\n"
+        "func middle(s *Shelf) { switch any(1).(type) { case int: default: s.Get(); case bool: } "
+        "}\n\n"
+        "func empty(s *Shelf) { switch any(1).(type) { default: }; s.Get() }\n\n"
+        "func inLiteral() {\n"
+        "\tswitch any(1).(type) { default: func(s *Shelf) { s.Get() }(nil) }\n"
+        "}\n\n"
+        "func outer(x *Cart) { switch x := Make(); any(x).(type) { case int: }; x.Get() }\n\n"
+        "func ofValue(g Getter, v *Cart) { switch v := g.(type) { default: v.Get() } }\n\n"
+        "func ofTwo(g Getter) { switch v := g.(type) { case *Cart, *Shelf: v.Get() } }\n\n"
+        "func ofMixed(g Getter, v *Cart) {\n"
+        "\tswitch v := g.(type) { case *Cart, interface{ Put() }: v.Get() }\n"
+        "}\n\n"
+        "func ofInterface(g Getter, v *Cart) {\n"
+        "\tswitch v := g.(type) { case interface{ Get() any; Put() }: v.Get() }\n"
+        "}\n\n"
+        "func ofOne(g Getter) { switch v := g.(type) { case *Cart: v.Get() } }\n");
     ASSERT_NOT_NULL(r);
-    static const char *const callers[] = {"value", "named", "start", "bound", "literal", "after"};
+    static const char *const callers[] = {"value", "named", "start",  "bound", "literal",  "after",
+                                          "last",  "first", "middle", "empty", "inLiteral"};
     for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
         int right = count_resolved(r, callers[i], "Shelf.Get");
         if (right != 1) {
@@ -285,6 +304,16 @@ TEST(golsp_type_switch_head) {
     }
     ASSERT_EQ(count_resolved(r, "outer", "Cart.Get"), 1);
     ASSERT_EQ(count_resolved(r, "outer", "Shelf.Get"), 0);
+    /* With several types or in the default case the name has the type of the value. */
+    ASSERT_EQ(count_resolved(r, "ofValue", "Getter.Get"), 1);
+    ASSERT_EQ(count_resolved(r, "ofValue", "Cart.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofTwo", "Getter.Get"), 1);
+    ASSERT_EQ(count_resolved(r, "ofTwo", "Cart.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofMixed", "Getter.Get"), 1);
+    ASSERT_EQ(count_resolved(r, "ofMixed", "Cart.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofInterface", "Cart.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofInterface", "Getter.Get"), 0);
+    ASSERT_EQ(count_resolved(r, "ofOne", "Cart.Get"), 1);
     cbm_free_result(r);
     PASS();
 }
@@ -2458,7 +2487,7 @@ SUITE(go_lsp) {
 
     /* Closures */
     RUN_TEST(golsp_closure);
-    RUN_TEST(golsp_type_switch_head);
+    RUN_TEST(golsp_type_switch_parts);
     RUN_TEST(golsp_function_literal_parameters);
 
     /* Composite literals */

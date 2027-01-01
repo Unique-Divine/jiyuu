@@ -319,13 +319,6 @@ fn invalidate_aliases(file: &File<'_>, node: Node<'_>, depth: usize) {
     }
 }
 
-fn case_type(node: Node<'_>) -> bool {
-    matches!(
-        node.kind().to_bytes(),
-        b"type_identifier" | b"qualified_type" | b"pointer_type" | b"slice_type"
-    )
-}
-
 fn type_switch(file: &File<'_>, node: Node<'_>) {
     let Some(_scope) = file.push_scope() else {
         return;
@@ -354,20 +347,26 @@ fn type_switch(file: &File<'_>, node: Node<'_>) {
             evaluate(file, Some(child), 0);
         }
     }
-    for branch in node
-        .named_children()
-        .filter(|node| node.kind() == c"type_case")
-    {
+    for branch in node.named_children().filter(|node| {
+        matches!(node.kind().to_bytes(), b"type_case" | b"default_case")
+    }) {
         let Some(_scope) = file.push_scope() else {
             return;
         };
-        if let Some(name) = switch_name
-            && let Some(ty) =
-                branch.named_children().find(|node| case_type(*node))
-        {
-            file.bind(name, parse(file, Some(ty)));
+        if let Some(name) = switch_name {
+            let mut types = branch
+                .children()
+                .take_while(|node| node.kind() != c":")
+                .filter(|node| node.is_named() && node.kind() != c"comment");
+            // With several types, or none in the default case, the name keeps
+            // the type of the value.
+            let ty = match (types.next(), types.next()) {
+                (Some(ty), None) => parse(file, Some(ty)),
+                _ => evaluate(file, node.field(c"value"), 0),
+            };
+            file.bind(name, ty);
         }
-        for child in branch.named_children().filter(|node| !case_type(*node)) {
+        for child in branch.children().skip_while(|node| node.kind() != c":") {
             file.walk(child);
         }
     }
