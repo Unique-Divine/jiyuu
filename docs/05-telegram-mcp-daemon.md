@@ -80,6 +80,14 @@ Telegram account.
 calls wait for it. The daemon starts even if Telegram is unreachable or asks for
 a wait. See [Telegram Connection Owner](06-telegram-connection-owner.md).
 
+**Docker.** One container runs one daemon, and clients attach with `docker exec`.
+Only the container's main process, `docker/serve.py`, starts the daemon. Clients
+wait for the socket or report why the daemon did not start. The daemon exits with
+status 77 when it needs a login. The container then waits for a new one instead
+of restarting, which would retry the old login against Telegram. The volume holds
+only the encrypted login. A socket in the volume would lead another container to
+a process ID that is not valid there.
+
 ## Consequences
 
 The accounts, proxy, and device settings belong to the daemon. They come from
