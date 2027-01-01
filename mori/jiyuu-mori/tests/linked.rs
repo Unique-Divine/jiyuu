@@ -1013,8 +1013,9 @@ fn session_whose_binary_is_gone_fails_at_once() {
 }
 
 // The frozen registry predates the test impact pause and omits two values its
-// handlers accept: scope `symbols` and mode `store`.
-fn current_enums(reference: &str) -> String {
+// handlers accept: scope `symbols` and mode `store`. It also predates the list
+// `possible_callers` of trace_path.
+fn current_registry(reference: &str) -> String {
     reference
         .replace(
             r#""enum":["files","impact","tests"]"#,
@@ -1023,6 +1024,17 @@ fn current_enums(reference: &str) -> String {
         .replace(
             r#""enum":["outline","get","update","set_sections","sections"]"#,
             r#""enum":["outline","get","update","store","set_sections","sections"]"#,
+        )
+        .replace(
+            "Rows keep qn/hop with explicit totals, relations, and continuations.",
+            "Rows keep qn/hop with totals, relations, and continuations. \
+             possible_callers, not in callers_total, come through an interface \
+             or base method.",
+        )
+        .replace(
+            "For outbound calls, list OVERRIDE implementations separately as \
+             possible callees. Declared CALLS edges remain unchanged.",
+            "Outbound: also list OVERRIDE implementations.",
         )
 }
 
@@ -1118,7 +1130,7 @@ fn mcp_tools_call_params_and_ids_match_c_through_daemon() {
 
     let reference = forwarded(&c_binary(), "c", false);
     let reference =
-        current_enums(std::str::from_utf8(&reference).unwrap()).into_bytes();
+        current_registry(std::str::from_utf8(&reference).unwrap()).into_bytes();
     let linked = forwarded(Path::new(MORI), "rs", true);
     assert_eq!(linked, reference);
     let replies: Vec<serde_json::Value> = std::str::from_utf8(&linked)
@@ -1443,7 +1455,7 @@ fn tools_list_profiles_and_cursor_pages_match_c() {
     ] {
         let reference = run_stdio(&c_binary(), "c", args, input);
         let linked = run_stdio(Path::new(MORI), "rs", args, input);
-        assert_eq!(linked, current_enums(&reference));
+        assert_eq!(linked, current_registry(&reference));
         let replies: Vec<serde_json::Value> = linked
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())

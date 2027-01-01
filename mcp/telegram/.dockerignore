@@ -1,0 +1,17 @@
+# Send only what the image needs, so that sessions, .env files and logs never
+# enter the build context.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!NOTICE
+!main.py
+!sanitize.py
+!session_string_generator.py
+!telegram_mcp
+!docker/serve.py
+**/__pycache__
+**/*.session*
+**/*.log
+**/.env*

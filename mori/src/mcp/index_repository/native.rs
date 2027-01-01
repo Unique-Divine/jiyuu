@@ -473,11 +473,6 @@ impl Pipeline {
             .to_owned()
     }
 
-    pub(super) fn set_imported(&self, imported: bool) {
-        // SAFETY: The pipeline is live.
-        unsafe { cbm_pipeline_set_imported(self.0, imported) }
-    }
-
     pub(super) fn configure(
         &self,
         background: bool,
@@ -583,6 +578,12 @@ impl Pipeline {
             let route = cbm_pipeline_route(self.0, lend_mut(&mut reason));
             (optional(route), optional(reason))
         }
+    }
+
+    /// The file that Mori could not read or parse, so that the run stopped.
+    pub(super) fn stopped_by(&self) -> &CStr {
+        // SAFETY: The pipeline owns the string until it drops.
+        unsafe { optional(cbm_pipeline_stopped_by(self.0)) }.unwrap_or_default()
     }
 
     /// Why this run could not export the artifact.
@@ -696,30 +697,34 @@ pub(super) fn has_artifact(root: &CStr) -> bool {
 /// Nothing checks that the rows of an artifact describe the code. A row counts
 /// as current only when the local git proves that its file did not change since
 /// a commit in this clone. The next run parses the other files again. A failure
-/// here only costs that work. Returns whether the index was imported.
-pub(super) fn import_artifact(project: &CStr, root: &CStr) -> bool {
+/// here only costs that work.
+pub(super) fn import_artifact(project: &CStr, root: &CStr) {
     let database = database_path(project);
     // SAFETY: C reads terminated strings.
     unsafe {
         if cbm_file_size(c_str(&database)) >= 0 || !has_artifact(root) {
-            return false;
+            return;
         }
         log(
             Level::Info,
             c"index.artifact_bootstrap",
             &[(c"project", project)],
         );
-        let imported =
-            cbm_artifact_import(c_str(root), c_str(&database), c_str(project))
-                == 0;
-        if imported {
+        if cbm_artifact_import(c_str(root), c_str(&database), c_str(project))
+            == 0
+        {
             cbm_artifact_reconcile_hashes(
                 c_str(root),
                 c_str(&database),
                 c_str(project),
             );
+            // After the last write of the import.
+            cbm_artifact_mark_imported(
+                c_str(root),
+                c_str(&database),
+                c_str(project),
+            );
         }
-        imported
     }
 }
 
@@ -1173,7 +1178,7 @@ unsafe extern "C" {
     fn cbm_pipeline_project_name(pipeline: *const c_void) -> Text;
     fn cbm_pipeline_set_background(pipeline: *mut c_void, background: bool);
     fn cbm_pipeline_set_persistence(pipeline: *mut c_void, enabled: bool);
-    fn cbm_pipeline_set_imported(pipeline: *mut c_void, imported: bool);
+    fn cbm_artifact_mark_imported(root: Text, database: Text, project: Text);
     fn cbm_pipeline_set_resource_policy(
         pipeline: *mut c_void,
         policy: *const Policy,
@@ -1222,6 +1227,7 @@ unsafe extern "C" {
     fn cbm_pipeline_had_format_migration(pipeline: *const c_void) -> bool;
     fn cbm_pipeline_route(pipeline: *const c_void, reason: *mut Text) -> Text;
     fn cbm_pipeline_export_error(pipeline: *const c_void) -> Text;
+    fn cbm_pipeline_stopped_by(pipeline: *const c_void) -> Text;
 
     fn cbm_dump_verify_min_ratio() -> f64;
     fn cbm_dump_verify_is_degraded(

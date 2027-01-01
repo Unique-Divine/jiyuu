@@ -78,7 +78,7 @@ extern void cbm_kotlin_process_call_with_lambda(
 extern void cbm_kotlin_process_lambda(KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope,
                                       const CBMType **it_type, const CBMType **this_type,
                                       const CBMType *lambda_this, const CBMType *lambda_it,
-                                      const TSNode *lambda);
+                                      bool passes_it, const TSNode *lambda);
 extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *arena,
                                               CBMScope **scope, const TSNode *node);
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
@@ -513,7 +513,8 @@ static bool ktlsp_call_reaches(const char *source, const char *after, const char
     bool found = false;
     for (int i = 0; site && r && i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *row = &r->resolved_calls.items[i];
-        if (row->site_start_byte == (uint32_t)(site - source) &&
+        /* A row without confidence names a rejected target. */
+        if (row->confidence > 0 && row->site_start_byte == (uint32_t)(site - source) &&
             row->site_end_byte == row->site_start_byte + strlen(call)) {
             found = row->callee_qn && strcmp(row->callee_qn, callee) == 0;
             if (!found) {
@@ -683,30 +684,149 @@ TEST(ktlsp_nested_class_names) {
     PASS();
 }
 
-/* Only one positive `is` tells the type of the name in the branch. */
+/* A test casts the name where its outcome is certain. Several positive tests
+ * give the nearest common parent, unless the declared type says more. */
 TEST(ktlsp_open_type_tests) {
     static const char *const tests[][2] = {
-        {"when (p) { is Dog -> p.speak() }", "test.Main.Dog.speak"},
-        {"when (p) { is Dog, is Cat -> p.speak() }", "test.Main.Pet.speak"},
-        {"when (p) { !is Dog -> p.speak() }", "test.Main.Pet.speak"},
-        {"when (p) { in setOf<Dog>() -> p.speak() }", "test.Main.Pet.speak"},
-        {"when (val x = p) { is Dog -> x.speak() }", "test.Main.Dog.speak"},
-        {"when (val x = p) { is Dog, is Cat -> x.speak() }", "test.Main.Pet.speak"},
-        {"when (val x = p) { !is Dog -> x.speak() }", "test.Main.Pet.speak"},
-        {"if (p is Dog) { p.speak() }", "test.Main.Dog.speak"},
-        {"if (p !is Dog) { p.speak() }", "test.Main.Pet.speak"},
+        {"when (p) { is Dog -> p.speak() }", "Dog.speak"},
+        {"when (p) { is Dog, is Cat -> p.speak() }", "Pet.speak"},
+        {"when (p) { !is Dog -> p.speak() }", "Pet.speak"},
+        {"when (p) { in setOf<Dog>() -> p.speak() }", "Pet.speak"},
+        {"when (val x = p) { is Dog -> x.speak() }", "Dog.speak"},
+        {"when (val x = p) { is Dog, is Cat -> x.speak() }", "Pet.speak"},
+        {"when (val x = p) { !is Dog -> x.speak() }", "Pet.speak"},
+        {"if (p is Dog) { p.speak() }", "Dog.speak"},
+        {"if (p !is Dog) { p.speak() }", "Pet.speak"},
+        {"if (p is Dog && a) { p.speak() }", "Dog.speak"},
+        {"if (a && (p is Dog)) { p.speak() }", "Dog.speak"},
+        {"if (p is Dog || a) { p.speak() }", "Pet.speak"},
+        {"if (p !is Dog) { } else { p.speak() }", "Dog.speak"},
+        {"if (p !is Dog && a) { } else { p.speak() }", "Pet.speak"},
+        {"if (d is Pet) { d.speak() }", "Dog.speak"},
+        {"when { p is Dog -> p.speak() }", "Dog.speak"},
+        {"when { p is Dog && a -> p.speak() }", "Dog.speak"},
+        {"when { p !is Dog -> 1\n else -> p.speak() }", "Dog.speak"},
+        {"when (p) { !is Dog -> 1\n else -> p.speak() }", "Dog.speak"},
+        {"when (p) { is Dog -> 1\n else -> p.speak() }", "Pet.speak"},
+        {"if (p is Tag) { p.speak() }", "Pet.speak"},
+        {"if (p is Tag) { p.label() }", "Tag.label"},
+        {"if (a && p is Tag && p is Dog) { p.speak() }", "Dog.speak"},
+        {"when (p) { is Tag -> p.speak() }", "Pet.speak"},
+        {"when (o) { is Dog, is Cat -> o.speak() }", "Pet.speak"},
+        {"when (t) { is Dog, is Cat -> t.speak() }", "Pet.speak"},
+        {"when (o) { is Dog, !is Cat -> o.speak() }", NULL},
+        {"when (o) { is Dog, is Rock -> o.speak() }", NULL},
+        {"when (d) { is Dog, is Cat -> d.speak() }", "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog && a) { v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = v.mate\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = Dog()\n v.speak() }", "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = Dog()\n v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v.speak()\n v = next(v) }", "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = next(v.speak()) }", "Dog.speak"},
+        {"var v: Pet = p\n if (v !is Dog) { } else { v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n when (v) { !is Dog -> 1\n else -> { v = next(v)\n v.speak() } }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { if (a) { v = next(v) }\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { for (i in 0..3) { v.speak()\n v = next(v) } }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { while (a) { v.speak()\n v = next(v) } }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { try { v = next(v) } finally { }\n v.speak() }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { later { v = next(v) }\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n later { v = next(v) }\n if (v is Dog) { v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n fun set() { v = next(v) }\n if (v is Dog) { v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n run { v = next(v) }\n if (v is Dog) { v.speak() }", "Dog.speak"},
+        {"var v: Pet = p\n later { v = next(v)\n if (v is Dog) { v.speak() } }", "Dog.speak"},
+        {"a && p is Dog && p.speak() > 1", "Dog.speak"},
+        {"val x = p !is Dog || p.speak() > 1", "Dog.speak"},
+        {"p is Dog || p.speak() > 1", "Pet.speak"},
+        {"while (p is Dog) { p.speak() }", "Dog.speak"},
+        {"while (p is Dog) { }\n p.speak()", "Pet.speak"},
+        {"if (p !is Dog) return\n p.speak()", "Dog.speak"},
+        {"if (p !is Dog) { later { }\n throw E() }\n p.speak()", "Dog.speak"},
+        {"if (p is Dog) { } else return\n p.speak()", "Dog.speak"},
+        {"if (p !is Dog && a) return\n p.speak()", "Pet.speak"},
+        {"if (p is Dog) return\n p.speak()", "Pet.speak"},
+        {"if (a) { if (p !is Dog) return }\n p.speak()", "Pet.speak"},
+        {"try { if (p !is Dog) return\n later { } } finally { }\n p.speak()", "Pet.speak"},
+        {"for (i in 0..3) { if (p !is Dog) continue\n p.speak() }", "Dog.speak"},
+        {"val n = if (p is Dog) p.speak() else 0", "Dog.speak"},
+        {"val n = if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"val n = if (p !is Dog) { 0 } else { p.speak() }", "Dog.speak"},
+        {"val n = if (p is Dog) 0 else p.speak()", "Pet.speak"},
+        {"return if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"var n = 0\n n = if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"val n = if (p is Dog && a) p.speak() else 0", "Dog.speak"},
+        {"val n = when (p) { is Dog -> p.speak()\n else -> 0 }", "Dog.speak"},
+        {"val n = when (p) { !is Dog -> 0\n else -> p.speak() }", "Dog.speak"},
+        {"val n = when { p !is Dog -> 0\n else -> p.speak() }", "Dog.speak"},
+        {"when (p) { is Dog -> p.speak() // one\n }", "Dog.speak"},
+        {"when (p) { !is Dog -> 1 // one\n else -> p.speak() // two\n }", "Dog.speak"},
+        {"val n = when (p) { is Dog -> 0\n else -> { later { }\n p.speak() } }", "Pet.speak"},
+        {"val n = when (val x = p) { is Dog -> x.speak()\n else -> 0 }", "Dog.speak"},
+        {"val n = if (a) 0 else if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"val n = if (p is Dog) { when { a -> p.speak()\n else -> 0 } } else 0", "Dog.speak"},
+        {"val n = if (a) { if (p !is Dog) return\n p.speak() } else 0", "Dog.speak"},
+        {"val n = run { if (p !is Dog) 0 else p.speak() }", "Dog.speak"},
+        {"val n = try { if (p !is Dog) 0 else p.speak() } catch (e: E) { 0 }", "Dog.speak"},
+        {"val n = o as? Int ?: if (p !is Dog) 0 else p.speak()", "Dog.speak"},
+        {"val n = (if (p !is Dog) null else p.speak()) ?: 0", "Dog.speak"},
+        {"val n = \"${if (p !is Dog) 0 else p.speak()}\"", "Dog.speak"},
+        {"next(if (p !is Dog) 0 else p.speak())", "Dog.speak"},
+        {"var v: Pet = p\n val n = if (v is Dog) { v = next(v)\n v.speak() } else 0", "Pet.speak"},
+        {"var v: Pet = p\n val n = if (v is Dog) { while (a) { v = next(v) }\n v.speak() } else 0",
+         "Pet.speak"},
+        {"var v: Pet = p\n val n = when (v) { is Dog -> { if (a) { v = next(v) }\n v.speak() }\n "
+         "else -> 0 }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { later { var v: Pet = p\n v = p }\n v.speak() }",
+         "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { while (a) { var v: Pet = p\n v = p }\n v.speak() }",
+         "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { later { var (v, w) = two()\n v = p }\n v.speak() }",
+         "Dog.speak"},
+        {"var v: Pet = p\n later { v = next(v)\n later { var v: Pet = p\n if (v is Dog) { "
+         "v.speak() } } }",
+         "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { later { later { var v: Pet = p }\n v = p }\n v.speak() "
+         "}",
+         "Pet.speak"},
     };
-    for (size_t k = 0; k < sizeof(tests) / sizeof(tests[0]); k++) {
+    bool failed = false;
+    /* With a package, `Any` is not found under its plain name. */
+    for (size_t i = 0; i < 2 * sizeof(tests) / sizeof(tests[0]); i++) {
+        size_t k = i / 2;
         char source[1024];
         snprintf(source, sizeof(source),
-                 "open class Pet { open fun speak(): Int = 1 }\n"
+                 "%sopen class Pet { open fun speak(): Int = 1\n val mate: Pet = Pet() }\n"
                  "class Dog : Pet() { override fun speak(): Int = 2 }\n"
                  "class Cat : Pet() { override fun speak(): Int = 3 }\n"
-                 "fun go(p: Pet) { %s }\n",
-                 tests[k][0]);
-        const char *call = strstr(tests[k][0], "x.speak()") ? "x.speak()" : "p.speak()";
-        ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", call, tests[k][1]));
+                 "class Rock { fun speak(): Int = 4 }\n"
+                 "interface Tag { fun label(): Int }\n"
+                 "fun next(p: Any): Pet = Pet()\n"
+                 "fun later(block: () -> Unit) {}\n"
+                 "fun go(p: Pet, o: Any, d: Dog, t: Tag, a: Boolean) { %s }\n",
+                 i % 2 ? "package app\n" : "", tests[k][0]);
+        const char *label = strstr(tests[k][0], "p.label()");
+        char call[] = "p.speak()";
+        if (label) {
+            memcpy(call, label, strlen(call));
+        } else {
+            call[0] = strstr(tests[k][0], ".speak()")[-1];
+        }
+        static const char *const all[] = {"Dog.speak", "Cat.speak", "Rock.speak"};
+        const char *package = i % 2 ? "app" : "test.Main";
+        char callee[64];
+        for (size_t c = 0; c < (tests[k][1] ? 1 : 3); c++) {
+            snprintf(callee, sizeof(callee), "%s.%s", package, tests[k][1] ? tests[k][1] : all[c]);
+            if (ktlsp_call_reaches(source, "fun go", call, callee) != (tests[k][1] != NULL)) {
+                printf("  wrong for %s: %s\n", callee, tests[k][0]);
+                failed = true;
+            }
+        }
     }
+    ASSERT_FALSE(failed);
     PASS();
 }
 
@@ -2679,7 +2799,7 @@ TEST(ktlsp_member_lookup_regression) {
         {"demo.String", "trim", unknown},
         {"demo.Other", "toRegex", string},
         {"demo.Other", "size", integer},
-        {"demo.Other", "sum", integer},
+        {"demo.Other", "sum", unknown},
         {"demo.Other", "equals", boolean},
         {"demo.Listenable", "filter", cbm_type_named(&arena, "demo.Listenable")},
         {"List", "filter", unknown},
@@ -3990,6 +4110,14 @@ TEST(ktlsp_if_smart_cast_regression) {
         {"holder.x is demo.Item", true, false},
         {"true", true, false},
         {"x is demo.Item", false, false},
+        {"x !is demo.Item", false, true},
+        {"(x is demo.Item)", true, true},
+        {"x is demo.Item && ready", true, true},
+        {"x is demo.Item && ready", false, false},
+        {"x is demo.Item || ready", true, false},
+        {"x !is demo.Item || ready", false, true},
+        {"!(x is demo.Item)", true, false},
+        {"!(x is demo.Item)", false, true},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -4023,7 +4151,8 @@ TEST(ktlsp_if_smart_cast_regression) {
         ctx.current_scope = cbm_scope_push(&arena, parent);
         cbm_kotlin_apply_if_smart_cast(&ctx, &arena, ctx.current_scope, &condition,
                                          cases[i].then_branch);
-        ASSERT_EQ(cases[i].narrows, ctx.current_scope->binding_count);
+        /* The cast name, and its type before the cast. */
+        ASSERT_EQ(cases[i].narrows ? 2 : 0, ctx.current_scope->binding_count);
         ASSERT_TRUE(cbm_type_equal(cases[i].narrows ? narrowed : original,
                                    cbm_scope_lookup(ctx.current_scope, "x")));
         ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(parent, "x")));
@@ -4047,7 +4176,7 @@ TEST(ktlsp_when_smart_cast_regression) {
         {"x", "else -> 0", NULL},
         {"lookup()", "is demo.Item -> 1", NULL},
         {"x", "is demo.First, is demo.Last -> 1", NULL},
-        {"x", "is demo.Item, is demo.Item -> 1", NULL},
+        {"x", "is demo.Item, is demo.Item -> 1", "demo.Item"},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -4079,7 +4208,8 @@ TEST(ktlsp_when_smart_cast_regression) {
         ctx.current_scope = cbm_scope_push(&arena, parent);
         cbm_kotlin_bind_when_entry(&ctx, &arena, ctx.current_scope, subject_name, &entry);
         const char *narrowed = cases[i].narrowed;
-        ASSERT_EQ(narrowed != NULL, ctx.current_scope->binding_count);
+        /* The cast name, and its type before the cast. */
+        ASSERT_EQ(narrowed ? 2 : 0, ctx.current_scope->binding_count);
         const CBMType *expected = narrowed ? cbm_type_named(&arena, narrowed) : original;
         ASSERT_TRUE(cbm_type_equal(expected, cbm_scope_lookup(ctx.current_scope, "x")));
         ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(parent, "x")));
@@ -4230,7 +4360,7 @@ TEST(ktlsp_for_variable_shadows_callable_alias) {
 TEST(ktlsp_lambda_walk_regression) {
     const struct {
         const char *lambda;
-        enum { OUTER, KNOWN, HIDDEN } types;
+        enum { OUTER, KNOWN, GUESSED, HIDDEN } types;
         const char *targets[2];
         int count;
     } cases[] = {
@@ -4247,6 +4377,9 @@ TEST(ktlsp_lambda_walk_regression) {
          2},
         {"{ it.touch()\n touch() }", HIDDEN, {NULL}, 0},
         {"{ value: demo.Receiver -> value() }", KNOWN, {NULL}, 0},
+        {"{ value -> value.touch() }", KNOWN, {"demo.Receiver.touch"}, 1},
+        /* A function that is not known to pass the type gives a named parameter none. */
+        {"{ value -> value.touch() }", GUESSED, {NULL}, 0},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -4293,11 +4426,11 @@ TEST(ktlsp_lambda_walk_regression) {
         ctx.this_type = prev_this;
         CBMScope *outer = ctx.current_scope;
         cbm_scope_bind_callable(outer, "value", cbm_type_unknown(), "demo.outerCallable");
-        const CBMType *type = cases[i].types == KNOWN    ? known_receiver
+        const CBMType *type = cases[i].types == OUTER    ? NULL
                               : cases[i].types == HIDDEN ? cbm_type_unknown()
-                                                         : NULL;
+                                                         : known_receiver;
         cbm_kotlin_process_lambda(&ctx, &arena, &ctx.current_scope, &ctx.it_type, &ctx.this_type,
-                                  type, type, &lambda);
+                                  type, type, cases[i].types != GUESSED, &lambda);
         ASSERT_TRUE(ctx.current_scope == outer);
         ASSERT_TRUE(ctx.it_type == prev_it);
         ASSERT_TRUE(ctx.this_type == prev_this);
@@ -5823,6 +5956,8 @@ TEST(ktlsp_class_registration_occurrences) {
         {"demo.Outer.Nested", "Nested", false, false, NULL, NULL, NULL},
         {"demo.Outer.Alone", "Alone", false, true, NULL, NULL, NULL},
         {"demo.Outer.Tools", "Tools", false, true, NULL, NULL, NULL},
+        /* `Outer.Companion` finds the members of a companion with its own name. */
+        {"demo.Outer.Companion", "Companion", false, true, "demo.Outer.Tools", NULL, NULL},
     };
     static const struct {
         const char *qualified;
@@ -5864,6 +5999,12 @@ TEST(ktlsp_class_registration_occurrences) {
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 546, 565,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Tools.build", "lsp_kt_static", 0.80f, 570, 583,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 570, 591,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 711, 724,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 729, 742,
@@ -5883,6 +6024,12 @@ TEST(ktlsp_class_registration_occurrences) {
         {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 546, 565,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Tools.build", "lsp_kt_static", 0.80f, 570, 583,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 570, 591,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "remote.Remote.label", "lsp_kt_method", 0.90f, 596, 610,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
@@ -5996,6 +6143,7 @@ TEST(ktlsp_cross_file_regression) {
     const char *locals[] = {NULL, "broken", "route", "route", "alt"};
     const char *targets[] = {"remote.Second.act", NULL, "remote.First.act",
                              "remote.Second.act", "remote.Second.act"};
+    /* `route` can mean either function, and both take no arguments. So it has no row. */
     const struct {
         const char *source;
         const char *module;
@@ -6015,12 +6163,10 @@ TEST(ktlsp_cross_file_regression) {
          {{"run", "kotlin.io.println", 12, 21}}},
         {"fun run() { println() }", "solo", 0, false, false, 1,
          {{"solo.run", "kotlin.io.println", 12, 21}}},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 2,
-         {{"demo.Main.probe", "remote.First.act", 18, 25},
-          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 2,
-         {{"demo.Main.probe", "remote.First.act", 18, 25},
-          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 1,
+         {{"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 1,
+         {{"demo.Main.probe", "remote.Second.act", 30, 35}}},
         {"fun probe(box: Box) { box.read() }\n", "demo.Main", 5, false, false, 1,
          {{"demo.Main.probe", "remote.Box.read", 22, 32}}},
         {"fun probe(box: Box) { box.read() }\n", "demo.Main", 9, false, false, 0, {{0}}},
@@ -6293,20 +6439,28 @@ TEST(ktlsp_navigation_regression) {
         {"value.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
         {"value?.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
         {"value.ext()", true, "demo.Answer", "demo.ext", "lsp_kt_extension", 0.90f, false, NULL},
-        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f, false, NULL},
-        {"value.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f, false, NULL},
+        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f,
+         false, NULL},
+        {"Box.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f,
+         false, NULL},
+        /* Only the class reaches its companion, not an object of the class. */
+        {.expression = "value.make()", .invocation = true},
         {"this.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_this", 0.70f, false, NULL},
         {"super.run()", true, NULL, "demo.Parent.run", "lsp_kt_super", 0.75f, false, NULL},
         {"this.label", false, "kotlin.String", NULL, NULL, 0, false, NULL},
-        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f, false, NULL},
-        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref", 0.90f, false, NULL},
+        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f,
+         false, NULL},
+        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref",
+         0.90f, false, NULL},
         {"value.label()", true, "kotlin.String", NULL, NULL, 0, false, NULL},
-        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref", 0.90f, true, NULL},
+        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref",
+         0.90f, true, NULL},
         {"it.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_lambda_it", 0.90f, false, NULL},
-        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false, NULL},
+        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false,
+         NULL},
         {"missing.toString()", true, NULL, "kotlin.Any.toString", "lsp_kt_any", 0.65f, false, NULL},
-        {"other.toRegex().trim()", true, "kotlin.String", "kotlin.String.trim",
-         "lsp_kt_method", 0.90f, false, "demo.Other.toRegex"},
+        {"other.toRegex().trim()", true, "kotlin.String", "kotlin.String.trim", "lsp_kt_method",
+         0.90f, false, "demo.Other.toRegex"},
         {"text.toRegex().matches(\"x\")", true, "kotlin.Boolean", "kotlin.text.Regex.matches",
          "lsp_kt_method", 0.90f, false, "kotlin.text.toRegex"},
         {.expression = "missing.unresolved()", .invocation = true},
@@ -6334,6 +6488,11 @@ TEST(ktlsp_navigation_regression) {
     cbm_registry_add_type(&registry, (CBMRegisteredType){
         .qualified_name = "demo.Singleton", .short_name = "Singleton", .is_object = true,
     });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+                                         .qualified_name = "demo.Box.Companion",
+                                         .short_name = "Companion",
+                                         .is_object = true,
+                                     });
     const CBMType *returns[] = {cbm_type_named(&arena, "demo.Answer"), NULL};
     const CBMType *signature = cbm_type_func(&arena, NULL, NULL, returns);
     const CBMRegisteredFunc methods[] = {
@@ -6432,18 +6591,18 @@ TEST(ktlsp_statement_blocks_regression) {
     const struct {
         const char *loop;
         bool for_body;
-        bool binds_item;
         int count;
         const char *targets[3];
     } cases[] = {
-        {"for (x in xs) {}", false, false, 0, {NULL}},
-        {"for (x in xs) {}", true, false, 0, {NULL}},
-        {"for (x in xs) { work()\n more()\n work() }", false, false, 3,
+        {"for (x in xs) {}", false, 0, {NULL}},
+        {"for (x in xs) {}", true, 0, {NULL}},
+        {"for (x in xs) { work()\n more()\n work() }",
+         false,
+         3,
          {"demo.work", "demo.more", "demo.work"}},
-        {"for (x in xs) { val item: demo.Box = box\n item.run() }", true, true, 1,
-         {"demo.Box.run"}},
-        {"for (x in xs) work()", true, false, 2, {"demo.work", "demo.work"}},
-        {"for (x in xs) box.run()", true, false, 2, {"demo.Box.run", "demo.Box.run"}},
+        {"for (x in xs) { val item: demo.Box = box\n item.run() }", true, 1, {"demo.Box.run"}},
+        {"for (x in xs) work()", true, 2, {"demo.work", "demo.work"}},
+        {"for (x in xs) box.run()", true, 2, {"demo.Box.run", "demo.Box.run"}},
     };
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -6499,10 +6658,8 @@ TEST(ktlsp_statement_blocks_regression) {
         } else {
             cbm_kotlin_visit_block_statements(&actual, &body);
         }
-        ASSERT_EQ(cases[i].binds_item, cbm_scope_contains(actual.current_scope, "item"));
-        if (cases[i].binds_item) {
-            ASSERT_TRUE(cbm_type_equal(box, cbm_scope_lookup(actual.current_scope, "item")));
-        }
+        /* A name of the block ends with it. */
+        ASSERT_FALSE(cbm_scope_contains(actual.current_scope, "item"));
         ASSERT_EQ(cases[i].count, calls.count);
         uint32_t previous = ts_node_start_byte(body);
         for (int j = 0; j < calls.count; j++) {

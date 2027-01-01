@@ -712,25 +712,42 @@ static bool cv_signature(const char *db_path, char *out, size_t n) {
 
 /* Rewrite `name` in `repo`, repair the incremental DB, index the same tree
  * from scratch, and compare. */
-static bool cv_edit_matches_full(const char *repo, const char *dbdir, const char *name,
-                                 const char *content, char *sig, size_t n) {
+static bool cv_write_or_delete(const char *repo, const cv_file_t *file) {
+    if (file->content) {
+        return cv_write(repo, file);
+    }
+    char path[600];
+    snprintf(path, sizeof(path), "%s/%s", repo, file->name);
+    return unlink(path) == 0;
+}
+
+static bool cv_edit_equals_full(const char *repo, const char *dbdir, const char *name,
+                                const char *content, char *sig, size_t n,
+                                cbm_incremental_route_t *route) {
     char inc_db[600];
     char full_db[600];
     snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
     snprintf(full_db, sizeof(full_db), "%s/full.db", dbdir);
     static char full_sig[8192];
     const cv_file_t file = {name, content};
-    cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    bool ok = cv_write(repo, &file) && cv_pipeline(repo, inc_db, &route);
-    if (route != CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR) {
-        fprintf(stderr, "  [incremental %s] route %d, not closure repair\n", name, (int)route);
-        ok = false;
-    }
+    bool ok = cv_write_or_delete(repo, &file) && cv_pipeline(repo, inc_db, route);
     unlink(full_db);
     ok = ok && cv_pipeline(repo, full_db, NULL) && cv_signature(inc_db, sig, n) &&
          cv_signature(full_db, full_sig, sizeof(full_sig));
     if (ok && strcmp(sig, full_sig) != 0) {
         fprintf(stderr, "  [incremental %s] repaired:\n%s  full:\n%s", name, sig, full_sig);
+        ok = false;
+    }
+    return ok;
+}
+
+/* The same for an edit that a repair of the changed files must handle. */
+static bool cv_edit_matches_full(const char *repo, const char *dbdir, const char *name,
+                                 const char *content, char *sig, size_t n) {
+    cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
+    bool ok = cv_edit_equals_full(repo, dbdir, name, content, sig, n, &route);
+    if (route != CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR) {
+        fprintf(stderr, "  [incremental %s] route %d, not closure repair\n", name, (int)route);
         ok = false;
     }
     return ok;
@@ -777,6 +794,683 @@ TEST(cv_incremental_variant_partners) {
                                      sig, sizeof(sig)));
     ASSERT_TRUE(strstr(sig, "cvinc.pick.Pick>cvinc.pick.alpha\n") &&
                 strstr(sig, "cvinc.pick.Pick>cvinc.pick.beta\n"));
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* The block of a Kotlin builder has the receiver that the builder declares, also when the
+ * builder is in another file and the receiver in a third one that the caller does not
+ * import. If only that receiver changes, an update corrects the callers: it indexes in
+ * full, as for every changed parameter type. */
+TEST(cv_incremental_kotlin_builder_receiver) {
+    char repo[300];
+    char dbdir[300];
+#define KENNEL(receiver)                                                                   \
+    "package kennel\nimport pets.*\nimport wild.Fox\nclass Kennel {\n    fun speak() {}\n" \
+    "    fun make(block: " receiver ".() -> Unit) {}\n    }\n"                             \
+    "fun build(block: " receiver ".() -> Unit) {}\n"
+    static const cv_file_t files[] = {
+        {"pets/Dog.kt", "package pets\nclass Dog {\n    fun speak() {}\n}\n"},
+        {"wild/Fox.kt", "package wild\nclass Fox {\n    fun speak() {}\n}\n"},
+        {"kennel/Kennel.kt", KENNEL("Dog")},
+        {"use/Use.kt", "package use\nimport kennel.Kennel\nimport kennel.build\n"
+                       "fun member(k: Kennel) { k.make { speak() } }\n"
+                       "fun top() { build { speak() } }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    static char sig[8192];
+    ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".member>cvinc.pets.Dog.Dog.speak\n"));
+    ASSERT_NOT_NULL(strstr(sig, ".top>cvinc.pets.Dog.Dog.speak\n"));
+    ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "kennel/Kennel.kt", KENNEL("Fox"), sig,
+                                    sizeof(sig), NULL));
+    ASSERT_NOT_NULL(strstr(sig, ".member>cvinc.wild.Fox.Fox.speak\n"));
+    ASSERT_NOT_NULL(strstr(sig, ".top>cvinc.wild.Fox.Fox.speak\n"));
+#undef KENNEL
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* Whether a method takes a call depends on its defaults. A default that comes or goes reaches
+ * the callers, also one that has no edge to the method. */
+TEST(cv_incremental_kotlin_default_argument) {
+    char repo[300];
+    char dbdir[300];
+#define SINK(type) "package a\nclass Sink {\n    fun put(k: String, n: " type ") {}\n}\n"
+    static const cv_file_t files[] = {
+        {"a/Sink.kt", SINK("Int")},
+        {"b/Use.kt", "package b\nimport a.*\nfun use(s: Sink) { s.put(\"a\") }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "a/Sink.kt", SINK("Int = 0"), sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".use>cvinc.a.Sink.Sink.put\n"));
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "a/Sink.kt", SINK("Int"), sig, sizeof(sig)));
+    ASSERT_NULL(strstr(sig, ".use>"));
+#undef SINK
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* A companion that comes, gets a name, loses it, changes for Java or goes: each update has
+ * the edges of a fresh index, and no function under its old name is left. */
+TEST(cv_incremental_kotlin_companion) {
+    char repo[300];
+    char dbdir[300];
+#define PLAIN(companion) "package cfg\nclass Plain {\n    fun own(): Int = 1\n" companion "}\n"
+#define COMPANION(name, mark) \
+    "    companion object" name " {\n        " mark "fun make(): Int = 1\n    }\n"
+    static const cv_file_t files[] = {
+        {"cfg/Plain.kt", PLAIN("")},
+        {"use/Use.kt", "package use\nimport cfg.Plain\nfun byClass(): Int = Plain.make()\n"
+                       "fun byName(): Int = Plain.Factory.make()\n"},
+        {"use/Call.java", "package use;\nimport cfg.Plain;\nclass Call {\n"
+                          "    int viaCompanion() { return Plain.Companion.make(); }\n}\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *content, *call, *gone;
+    } edits[] = {
+        {PLAIN(COMPANION("", "")), ".byClass>cvinc.cfg.Plain.Plain.Companion.make\n",
+         ".Factory.make"},
+        {PLAIN(COMPANION(" Factory", "")), ".byName>cvinc.cfg.Plain.Plain.Factory.make\n",
+         ".Companion.make"},
+        {PLAIN(COMPANION("", "")), ".viaCompanion>cvinc.cfg.Plain.Plain.Companion.make\n",
+         ".Factory.make"},
+        {PLAIN(COMPANION("", "@JvmStatic ")), ".byClass>cvinc.cfg.Plain.Plain.Companion.make\n",
+         ".Factory.make"},
+        {PLAIN(""), NULL, ".make"},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "cfg/Plain.kt", edits[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_TRUE(!edits[i].call || strstr(sig, edits[i].call));
+        ASSERT_NULL(strstr(sig, edits[i].gone));
+    }
+#undef PLAIN
+#undef COMPANION
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* `find().mate.eat()` depends on the type of `mate`, in a file that the caller neither
+ * imports nor has an edge to. */
+TEST(cv_incremental_kotlin_property_type) {
+    char repo[300];
+    char dbdir[300];
+#define PET(first, mate)                                       \
+    "package c\nimport a.Dog\nimport a.Cat\nimport d.Animal\n" \
+    "open class Pet(" first ") : Animal() {\n    " mate " = TODO()\n}\n"
+#define ANIMAL(old) \
+    "package d\nimport a.Dog\nimport a.Cat\nopen class Animal {\n    " old " = TODO()\n}\n"
+    static const cv_file_t files[] = {
+        {"a/Use.kt", "package a\nimport b.find\nfun prop() = find().mate.eat()\n"},
+        {"a/Prim.kt", "package a\nimport b.find\nfun prim() = find().first.eat()\n"},
+        {"a/Base.kt", "package a\nimport b.find\nfun base() = find().old.eat()\n"},
+        {"a/Dog.kt", "package a\nclass Dog {\n    fun eat(): Int = 1\n}\n"},
+        {"a/Cat.kt", "package a\nclass Cat {\n    fun eat(): Int = 2\n}\n"},
+        {"b/Make.kt", "package b\nimport c.Pet\nfun find(): Pet = TODO()\n"},
+        {"c/Pet.kt", PET("val first: Dog", "val mate: Dog")},
+        {"d/Animal.kt", ANIMAL("val old: Dog")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *path, *content, *call; /* the new call, if a type is known */
+    } edits[] = {
+        {"c/Pet.kt", PET("val first: Dog", "val mate: Cat"), ".prop>cvinc.a.Cat.Cat.eat\n"},
+        {"c/Pet.kt", PET("val first: Cat", "val mate: Cat"), ".prim>cvinc.a.Cat.Cat.eat\n"},
+        {"d/Animal.kt", ANIMAL("val old: Cat"), ".base>cvinc.a.Cat.Cat.eat\n"},
+        {"c/Pet.kt", PET("val first: Cat", "private val mate: Cat"), NULL},
+        {"c/Pet.kt", PET("private val first: Cat", "private val mate: Cat"), NULL},
+        {"c/Pet.kt", PET("val first: Dog", "val mate: Dog"), ".prop>cvinc.a.Dog.Dog.eat\n"},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(
+            cv_edit_matches_full(repo, dbdir, edits[i].path, edits[i].content, sig, sizeof(sig)));
+        ASSERT_TRUE(!edits[i].call || strstr(sig, edits[i].call));
+    }
+#undef PET
+#undef ANIMAL
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* If a class becomes visible or hidden, `Dog` can mean another class in a file whose
+ * callers do not write `Dog`. A nested class needs the name of the class around it. */
+TEST(cv_incremental_kotlin_class_visibility) {
+    char repo[300];
+    char dbdir[300];
+#define DOG(package, before) \
+    "package " package "\n" before "class Dog {\n    fun eat(): Int = 1\n}\n"
+    static const cv_file_t files[] = {
+        {"use/Use.kt", "package use\nimport own.fetch\nfun run() = fetch().eat()\n"},
+        {"own/Fetch.kt", "package own\nimport x.*\nimport y.*\nfun fetch(): Dog = TODO()\n"},
+        {"own/Dog.kt", DOG("own", "private ")},
+        {"x/Dog.kt", DOG("x", "")},
+        {"y/Dog.kt", DOG("y", "private ")},
+        {"own/Base.kt", "package own\nopen class Base {\n    class Dog {\n"
+                        "        fun eat(): Int = 2\n    }\n}\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    static char sig[8192];
+    ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".run>cvinc.x.Dog.Dog.eat\n"));
+    static const struct {
+        const char *path, *content, *call; /* NULL: no longer the class of x */
+    } edits[] = {
+        /* `Base.Dog` has the same registered name, so no class is certain. */
+        {"own/Dog.kt", DOG("own", ""), NULL},
+        {"own/Base.kt", "package own\nopen class Base\n", ".run>cvinc.own.Dog.Dog.eat\n"},
+        {"own/Dog.kt", DOG("own", "private "), ".run>cvinc.x.Dog.Dog.eat\n"},
+        {"y/Dog.kt", DOG("y", "internal "), NULL},
+        {"y/Dog.kt", DOG("y", "private "), ".run>cvinc.x.Dog.Dog.eat\n"},
+    };
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, edits[i].path, edits[i].content, sig,
+                                        sizeof(sig), NULL));
+        if (edits[i].call) {
+            ASSERT_NOT_NULL(strstr(sig, edits[i].call));
+        } else {
+            ASSERT_NULL(strstr(sig, ".run>cvinc.x.Dog.Dog.eat\n"));
+        }
+    }
+#undef DOG
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* A global using comes, changes and goes, and the files that it applies to stay as they
+ * are. */
+TEST(cv_incremental_csharp_global_using) {
+    char repo[300];
+    char dbdir[300];
+#define PROJECT(items) "<Project Sdk=\"Microsoft.NET.Sdk\">\n" items "</Project>\n"
+    static const cv_file_t files[] = {
+        {"src/Shop.csproj", PROJECT("")},
+        {"src/Tax.cs", "namespace Lib.Taxes;\npublic class Tax { public Tax(int n) {} "
+                       "public void Go() {} }\n"},
+        {"src/Fee.cs", "namespace Lib.Fees;\npublic class Tax { public Tax(int n) {} "
+                       "public void Go() {} }\n"},
+        {"src/Cart.cs", "namespace Shop;\npublic class Cart { public void Total() { "
+                        "var t = new Tax(1); t.Go(); } }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *name;
+        const char *content; /* NULL: the file goes */
+        const char *call;    /* NULL: nothing decides */
+    } steps[] = {
+        {"src/Usings.cs", "global using Lib.Taxes;\n", ".Total>cvinc.src.Tax.Tax.Go\n"},
+        {"src/Usings.cs", "global using Lib.Fees;\n", ".Total>cvinc.src.Fee.Tax.Go\n"},
+        /* Only the caller is read again, not the file with the using. */
+        {"src/Cart.cs",
+         "namespace Shop;\npublic class Cart { public void Total() { "
+         "var t = new Tax(1); int n = 2; t.Go(); } }\n",
+         ".Total>cvinc.src.Fee.Tax.Go\n"},
+        {"src/Usings.cs", NULL, NULL},
+        {"src/Shop.csproj", PROJECT("<ItemGroup><Using Include=\"Lib.Fees\" /></ItemGroup>\n"),
+         ".Total>cvinc.src.Fee.Tax.Go\n"},
+        {"src/Shop.csproj", PROJECT(""), NULL},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_TRUE(!steps[i].call || strstr(sig, steps[i].call));
+    }
+#undef PROJECT
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* The stored form of a project file does not show which files it links. While it links one
+ * with a global using, the call stays; else no using reaches the type. */
+TEST(cv_incremental_csharp_linked_using) {
+    char repo[300];
+    char dbdir[300];
+#define PROJECT(items) "<Project Sdk=\"Microsoft.NET.Sdk\">\n" items "</Project>\n"
+#define LINK(path) PROJECT("<ItemGroup><Compile Include=\"" path "\" /></ItemGroup>\n")
+    static const cv_file_t files[] = {
+        {"lib/Lib.csproj", PROJECT("")},
+        {"lib/Usings.cs", "global using Lib.Taxes;\n"},
+        {"lib/Tax.cs", "namespace Lib.Taxes;\npublic class Tax { public Tax(int n) {} "
+                       "public void Go() {} }\n"},
+        {"shop/Shop.csproj", PROJECT("")},
+        {"shop/Cart.cs", "namespace Shop;\npublic class Cart { public void Total() { "
+                         "var t = new Tax(1); t.Go(); } }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *name;
+        const char *content; /* NULL: the file goes */
+        bool call;
+    } steps[] = {
+        {"shop/Shop.csproj", LINK("../lib/Usings.cs"), true},
+        {"shop/Shop.csproj", LINK("Cart.cs"), false},
+        {"shop/Shop.csproj", LINK("$(Here)/Usings.cs"), true},
+        {"shop/Shop.csproj", PROJECT(""), false},
+        {"Directory.Build.props", PROJECT(""), false},
+        {"Directory.Build.props", LINK("$(MSBuildThisFileDirectory)lib/Usings.cs"), true},
+        {"Directory.Build.props", PROJECT(""), false},
+        {"shop/Shop.csproj", PROJECT("<Sdk Name=\"Acme.Sdk\" />\n"), true},
+        {"shop/Shop.csproj", PROJECT(""), false},
+        {"shop/Shop.csproj", LINK("../lib/Usings.cs"), true},
+        {"lib/Usings.cs", "// none\n", false},
+        {"lib/Usings.cs", "global using Lib.Taxes;\n", true},
+        {"lib/Usings.cs", NULL, false},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        bool equal = cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                         sizeof(sig), NULL);
+        bool call = strstr(sig, ".Total>cvinc.lib.Tax.Tax.Go\n") != NULL;
+        if (!equal || call != steps[i].call) {
+            printf("  step %d: equal %d, call %d\n", (int)i, equal, call);
+            FAIL("linked global using");
+        }
+    }
+#undef LINK
+#undef PROJECT
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* The stored definitions have no file path. A repair sets it again, and still
+ * knows that a file in `Lib` means the `Gear` of `Lib`, not of `Lib.Core`. */
+TEST(cv_incremental_csharp_folder_with_dot) {
+    char repo[300];
+    char dbdir[300];
+#define GEAR(body) "namespace Shop;\npublic class Gear {\n    public int Turn() { " body " }\n}\n"
+#define USE(body) \
+    "namespace Shop;\npublic class Use {\n    public void Run(Gear g) { " body " }\n}\n"
+#define KID(body) \
+    "namespace Shop;\npublic class Kid : Gear {\n    public void Own() { " body " }\n}\n"
+    static const cv_file_t files[] = {
+        {"Lib/Parts/Gear.cs", GEAR("return 1;")},
+        {"Lib.Core/Gear.cs", GEAR("return 2;")},
+        {"Lib/Use.cs", USE("g.Turn();")},
+        {"Lib/Kid.cs", KID("Turn();")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const cv_file_t edits[] = {
+        {"Lib/Use.cs", USE("int k = 1; g.Turn();")},
+        {"Lib/Kid.cs", KID("int k = 1; Turn();")},
+        {"Lib/Parts/Gear.cs", GEAR("return 3;")},
+        {"Lib.Core/Gear.cs", GEAR("return 4;")},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(
+            cv_edit_matches_full(repo, dbdir, edits[i].name, edits[i].content, sig, sizeof(sig)));
+        ASSERT_NOT_NULL(strstr(sig, ".Run>cvinc.Lib.Parts.Gear.Gear.Turn\n"));
+        ASSERT_NOT_NULL(strstr(sig, ".Own>cvinc.Lib.Parts.Gear.Gear.Turn\n"));
+        ASSERT_NULL(strstr(sig, ">cvinc.Lib.Core."));
+    }
+#undef GEAR
+#undef USE
+#undef KID
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* An import by name goes before a class of the own package, also for a parent. */
+TEST(cv_incremental_kotlin_parent_of_same_name) {
+    char repo[300];
+    char dbdir[300];
+#define CHILD(import, parent) "package shapes\n" import "class Child : " parent "()\n"
+    static const cv_file_t files[] = {
+        {"lib/Base.kt", "package lib\nopen class Base {\n    fun area(): Int = 1\n}\n"},
+        {"shapes/Base.kt", "package shapes\nopen class Base {\n    fun area(): Int = 2\n}\n"},
+        {"shapes/Child.kt", CHILD("import lib.Base\n", "Base")},
+        {"shapes/Round.java", "package shapes;\npublic class Round extends Base {\n}\n"},
+        {"use/Use.kt", "package use\nimport shapes.Child\nfun run(c: Child) { c.area() }\n"},
+        {"use/Java.kt", "package use\nimport shapes.Round\nfun java(r: Round) { r.area() }\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    static char sig[8192];
+    ASSERT_TRUE(cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".run>cvinc.lib.Base.Base.area\n"));
+    ASSERT_NOT_NULL(strstr(sig, ".java>cvinc.shapes.Base.Base.area\n"));
+    static const struct {
+        const char *content, *call;
+    } edits[] = {
+        {CHILD("", "Base"), ".run>cvinc.shapes.Base.Base.area\n"},
+        {CHILD("import lib.Base as Far\n", "Far"), ".run>cvinc.lib.Base.Base.area\n"},
+        {CHILD("import lib.*\n", "Base"), ".run>cvinc.shapes.Base.Base.area\n"},
+    };
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, "shapes/Child.kt", edits[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_NOT_NULL(strstr(sig, edits[i].call));
+    }
+#undef CHILD
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* A TypeScript function that moves into another function keeps its qualified
+ * name, but other files can no longer name it. A repair must read them again,
+ * in both directions. */
+TEST(cv_incremental_script_function_scope) {
+    char repo[300];
+    char dbdir[300];
+    static const char open_scope[] = "function describe(label: string) {\n"
+                                     "  return label;\n}\n\n"
+                                     "function Card() {\n  return describe('a');\n}\n";
+    static const char nested[] = "function Card() {\n  function describe(label: string) {\n"
+                                 "    return label;\n  }\n  return describe('a');\n}\n";
+    static const cv_file_t files[] = {
+        {"src/card.ts", open_scope},
+        {"src/util.ts", "export function helper() {}\n"},
+        /* The import makes `describe` a weak guess: it does not reach card.ts. */
+        {"src/card.test.ts", "import { helper } from './util';\n"
+                             "function check() {\n  helper();\n  describe('card');\n}\n"},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "src/card.ts", nested, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, "cvinc.src.card.Card>cvinc.src.card.describe\n"));
+    ASSERT_NULL(strstr(sig, ".check>cvinc.src.card."));
+    /* Back out: the file gains a name that doc links can mean, so the update
+     * may index in full. Only the result matters here. */
+    char inc_db[600];
+    snprintf(inc_db, sizeof(inc_db), "%s/inc.db", dbdir);
+    ASSERT_TRUE(cv_write(repo, &files[0]) && cv_pipeline(repo, inc_db, NULL) &&
+                cv_signature(inc_db, sig, sizeof(sig)));
+    ASSERT_NOT_NULL(strstr(sig, ".check>cvinc.src.card.describe\n"));
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* The same without any import in the calling file, where the guess is a strong one. */
+TEST(cv_incremental_script_function_scope_without_import) {
+    char repo[300];
+    char dbdir[300];
+#define OPEN "function price(a: string) {\n  return a;\n}\nfunction setup() {\n  price('a');\n}\n"
+#define NESTED                                                                               \
+    "function setup() {\n  function price(a: string) {\n    return a;\n  }\n  price('a');\n" \
+    "  return price;\n}\n"
+#define USER(line) "function check() {\n" line "  price('b');\n}\n"
+    static const cv_file_t files[] = {
+        {"src/shop.ts", OPEN},
+        {"src/pad.ts", "export function pad() {\n  return 0;\n}\n"},
+        {"src/user.ts", USER("")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    static const struct {
+        const char *path;
+        const char *text;
+        bool found;
+    } steps[] = {
+        {"src/user.ts", USER("  const k = 1;\n"), true},
+        {"src/shop.ts", NESTED, false},
+        {"src/user.ts", USER("  const k = 2;\n"), false},
+        /* The file now gives the name a value. */
+        {"src/user.ts", USER("  const price = make();\n"), true},
+        {"src/user.ts", USER(""), false},
+        {"src/shop.ts", OPEN, true},
+    };
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, steps[i].path, steps[i].text, sig, sizeof(sig),
+                                        &route));
+        /* The last step gives the file a name that doc links can mean: a full index is fine. */
+        ASSERT_TRUE(route == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR ||
+                    i + 1 == sizeof(steps) / sizeof(steps[0]));
+        ASSERT_NOT_NULL(strstr(sig, "cvinc.src.shop.setup>cvinc.src.shop.price\n"));
+        ASSERT_EQ(strstr(sig, ".check>cvinc.src.shop.price\n") != NULL, steps[i].found);
+    }
+#undef OPEN
+#undef NESTED
+#undef USER
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* `price` lies inside the first of two `setup` methods, which share one node.
+ * A repair of another file must still know that it is local. */
+TEST(cv_incremental_script_function_in_repeated_name) {
+    char repo[300];
+    char dbdir[300];
+#define USER(body)                   \
+    "import { pad } from './pad';\n" \
+    "function check() {\n  pad();\n" body "  price('card');\n}\n"
+    static const cv_file_t files[] = {
+        {"src/shop.ts", "export const a = {\n  setup() {\n"
+                        "    function price(label: string) {\n      return label;\n    }\n"
+                        "    return price('a');\n  },\n};\n"
+                        "export const b = {\n  setup() {\n    return 2;\n  },\n};\n"},
+        {"src/pad.ts", "export function pad() {\n  return 0;\n}\n"},
+        {"src/user.ts", USER("")},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static char sig[8192];
+    ASSERT_TRUE(cv_edit_matches_full(repo, dbdir, "src/user.ts", USER("  const k = 1;\n"), sig,
+                                     sizeof(sig)));
+#undef USER
+    ASSERT_NOT_NULL(strstr(sig, ".check>cvinc.src.pad.pad\n"));
+    ASSERT_NOT_NULL(strstr(sig, "cvinc.src.shop.setup>cvinc.src.shop.price\n"));
+    ASSERT_NULL(strstr(sig, ".check>cvinc.src.shop."));
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* A definition of one name in C++ and in Python: a call in Python means the second one,
+ * also when the shared node belongs to the C++ file (jiyuu#2099). */
+TEST(cv_incremental_two_languages) {
+    char repo[300];
+    char dbdir[300];
+#define CPP "int build(int a) {\n  int b = a;\n  int c = b;\n  return c;\n}\n"
+#define PY "def build(a):\n    return a\n"
+#define RUN "def go():\n    return build(1)\n"
+    static const cv_file_t files[] = {
+        {"src/tool.cpp", CPP}, {"src/tool.py", PY}, {"src/run.py", RUN}};
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *name;
+        const char *content; /* NULL: the file goes */
+        bool called;
+    } steps[] = {
+        {"src/run.py", RUN "# x\n", true}, {"src/tool.py", "X = 1\n", false},
+        {"src/tool.py", PY, true},         {"src/tool.cpp", "int x;\n", true},
+        {"src/tool.cpp", CPP, true},       {"src/tool.py", NULL, false},
+        {"src/tool.py", PY, true},         {"src/tool.cpp", NULL, true},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_EQ(strstr(sig, ".go>cvinc.src.tool.build\n") != NULL, steps[i].called);
+    }
+#undef CPP
+#undef PY
+#undef RUN
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* A script without an extension, a constant and a function share the name `price`. The
+ * constant counts for TypeScript as long as it is there, and no file for Go. */
+TEST(cv_incremental_constant_beside_script) {
+    char repo[300];
+    char dbdir[300];
+#define BASH "#!/usr/bin/env bash\nprice() {\n  echo 1\n}\n"
+#define TS "const w = (f: any) => f;\nexport const price = w(1);\n"
+#define PY "def price(l):\n    return l\n"
+#define USER "function check() {\n  price('c');\n}\n"
+    static const cv_file_t files[] = {{"src/shop", BASH},
+                                      {"src/shop.ts", TS},
+                                      {"src/shop.py", PY},
+                                      {"src/user.ts", USER},
+                                      {"src/user.go", "package u\n\nfunc gcheck() { price(1) }\n"},
+                                      {"src/run", "#!/usr/bin/env bash\nstart() {\n  price\n}\n"}};
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const struct {
+        const char *name;
+        const char *content; /* NULL: the file goes */
+        bool ts;
+        bool bash;
+    } steps[] = {
+        {"src/user.ts", USER "// x\n", true, true},
+        {"src/shop.ts", "export const tax = 1;\n", false, true},
+        {"src/shop.ts", TS, true, true},
+        {"src/shop.py", NULL, true, true},
+        {"src/shop", NULL, true, false},
+        {"src/shop.py", PY, true, false},
+        {"src/shop.ts", NULL, false, false},
+        {"src/shop", BASH, false, true},
+        {"src/shop.ts", TS, true, true},
+        {"src/shop", "#!/usr/bin/env bash\necho 1\n", true, false},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        bool equal = cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                         sizeof(sig), NULL);
+        bool ts = strstr(sig, ".check>cvinc.src.shop.price\n") != NULL;
+        bool bash = strstr(sig, ".start>cvinc.src.shop.price\n") != NULL;
+        if (!equal || ts != steps[i].ts || bash != steps[i].bash ||
+            strstr(sig, ".gcheck>cvinc.src.shop.price\n") != NULL) {
+            fprintf(stderr, "  step %d, equal %d:\n%s", (int)i, equal, sig);
+            FAIL("the callers of a shared name");
+        }
+    }
+#undef BASH
+#undef TS
+#undef PY
+#undef USER
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* The Ruby constant and the message share a node, which is in the .proto file. */
+TEST(cv_incremental_constant_beside_message) {
+    char repo[300];
+    char dbdir[300];
+#define RB "class Stress\n  M = Protos::M\n  def pack\n    M.new(1)\n    M.encode(2)\n  end\nend\n"
+#define PROTO "syntax = \"proto3\";\nmessage M {\n  int32 a = 1;\n}\n"
+    static const cv_file_t files[] = {{"src/stress.rb", RB}, {"src/stress.proto", PROTO}};
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    static const cv_file_t steps[] = {{"src/stress.rb", RB "# x\n"},
+                                      {"src/stress.proto", PROTO "// x\n"},
+                                      {"src/stress.proto", NULL},
+                                      {"src/stress.proto", PROTO}};
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                        sizeof(sig), NULL));
+        if (strstr(sig, "pack>cvinc.src.stress.M\n") == NULL && i != 2) {
+            fprintf(stderr, "  step %d:\n%s", (int)i, sig);
+            FAIL("the call to the constant is lost");
+        }
+    }
+#undef RB
+#undef PROTO
+    th_rmtree(repo);
+    th_rmtree(dbdir);
+    PASS();
+}
+
+/* A file beside `shop.ts` comes, changes and goes. The caller stays as it is, and
+ * `price` stays local to `shop.ts`, until the other file has one at the top level. */
+TEST(cv_incremental_script_twin_file) {
+    char repo[300];
+    char dbdir[300];
+#define SETUP "export const b = {\n  setup() {\n    return 2;\n  },\n};\n"
+#define TOP "export function price(label) {\n  return label;\n}\n"
+#define VUE(script) "<template><p /></template>\n<script>\n" script "</script>\n"
+#define USER "import { pad } from './pad';\nfunction check() {\n  pad();\n  price('card');\n}\n"
+    static const cv_file_t files[] = {
+        {"src/shop.ts", "export const a = {\n  setup() {\n"
+                        "    function price(label: string) {\n      return label;\n    }\n"
+                        "    return price('a');\n  },\n};\n"},
+        {"src/pad.ts", "export function pad() {\n  return 0;\n}\n"},
+        {"src/user.ts", USER},
+    };
+    ASSERT_TRUE(cv_incremental_base(repo, sizeof(repo), dbdir, sizeof(dbdir), files,
+                                    (int)(sizeof(files) / sizeof(files[0]))));
+    /* The node `price` of both files is in shop.py once that has one at the top level.
+     * It is still a name that a script can call, whatever file the disk lists first. */
+#define PY_SETUP "def setup():\n    return 2\n"
+#define PY_TOP "def price(label):\n    return label\n"
+    static const struct {
+        const char *name;
+        const char *content; /* NULL: the file goes */
+        int guessed;
+    } steps[] = {
+        {"src/shop.js", SETUP, 0},
+        {"src/shop.js", SETUP "// x\n", 0},
+        {"src/shop.js", "// gone\n", 0},
+        {"src/shop.js", SETUP TOP, 1},
+        {"src/shop.js", SETUP, 0},
+        {"src/shop.js", SETUP TOP, 1},
+        {"src/shop.js", NULL, 0},
+        {"src/shop.tsx", TOP, 1},
+        {"src/shop.tsx", NULL, 0},
+        {"src/shop.py", PY_SETUP, 0},
+        {"src/shop.py", PY_SETUP PY_TOP, 1},
+        {"src/user.ts", USER "// x\n", 1},
+        {"src/shop.py", PY_SETUP, 0},
+        {"src/shop.py", PY_SETUP PY_TOP, 1},
+        {"src/shop.py", NULL, 0},
+        {"src/shop.vue", VUE(SETUP), 0},
+        {"src/shop.vue", VUE("function open() {\n  function price(x) {\n    return x;\n  }\n}\n"),
+         0},
+        {"src/shop.vue", VUE(TOP), 1},
+        {"src/shop.vue", NULL, 0},
+    };
+    static char sig[8192];
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        ASSERT_TRUE(cv_edit_equals_full(repo, dbdir, steps[i].name, steps[i].content, sig,
+                                        sizeof(sig), NULL));
+        ASSERT_EQ(strstr(sig, ".check>cvinc.src.shop.price\n") != NULL, steps[i].guessed);
+        /* A call inside shop.ts, whatever lies beside it. */
+        ASSERT_NOT_NULL(strstr(sig, ".shop.setup>cvinc.src.shop.price\n"));
+    }
+#undef USER
+#undef VUE
+#undef SETUP
+#undef TOP
+#undef PY_SETUP
+#undef PY_TOP
     th_rmtree(repo);
     th_rmtree(dbdir);
     PASS();
@@ -844,5 +1538,21 @@ SUITE(conditional_variants) {
     RUN_TEST(cv_c_non_variants_keep_their_nodes);
     RUN_TEST(cv_no_cross_language_name_binding);
     RUN_TEST(cv_incremental_variant_partners);
+    RUN_TEST(cv_incremental_kotlin_builder_receiver);
+    RUN_TEST(cv_incremental_kotlin_default_argument);
+    RUN_TEST(cv_incremental_kotlin_companion);
+    RUN_TEST(cv_incremental_kotlin_property_type);
+    RUN_TEST(cv_incremental_kotlin_class_visibility);
+    RUN_TEST(cv_incremental_csharp_folder_with_dot);
+    RUN_TEST(cv_incremental_csharp_global_using);
+    RUN_TEST(cv_incremental_csharp_linked_using);
+    RUN_TEST(cv_incremental_kotlin_parent_of_same_name);
+    RUN_TEST(cv_incremental_script_function_scope);
+    RUN_TEST(cv_incremental_script_function_scope_without_import);
+    RUN_TEST(cv_incremental_script_function_in_repeated_name);
+    RUN_TEST(cv_incremental_two_languages);
+    RUN_TEST(cv_incremental_constant_beside_script);
+    RUN_TEST(cv_incremental_constant_beside_message);
+    RUN_TEST(cv_incremental_script_twin_file);
     RUN_TEST(cv_incremental_platform_files);
 }

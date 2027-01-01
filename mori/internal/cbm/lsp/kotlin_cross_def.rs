@@ -4,8 +4,12 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::ffi_output;
-use crate::go_eval::native::{Type, cbm_type_func, cbm_type_named};
+use crate::go_eval::native::{
+    Type, cbm_type_func, cbm_type_named, cbm_type_unknown,
+};
+use crate::kotlin_companion::companion_alias;
 use crate::kotlin_constructors::register_primary;
+use crate::kotlin_member_lookup::{kt_join_dot, parameters_name};
 use crate::kotlin_signature_types::{
     cbm_kotlin_cross_return_type, cbm_kotlin_signature_parse_type,
 };
@@ -36,8 +40,13 @@ pub(crate) struct Definition {
     nested: bool,
     min_args: c_int,
     max_args: c_int,
+    _lambda_receiver: Name,
+    _lambda_it: Name,
     primary: Name,
     parameter_names: Name,
+    member_args: u32,
+    private: bool,
+    companion_of: Name,
 }
 
 unsafe extern "C" {
@@ -52,6 +61,7 @@ unsafe extern "C" {
         qualified: Name,
         interface: bool,
         nested: bool,
+        alias: bool,
         bases: *const Name,
         field_map: *const c_void,
     );
@@ -171,9 +181,27 @@ unsafe fn register_cross_def(
                     def.qualified,
                     label == b"Interface" || def.interface,
                     def.nested,
+                    label == b"Type",
                     bases,
                     field_map,
                 );
+                if !def.companion_of.is_null()
+                    && let Some(alias) =
+                        companion_alias(arena.cast(), def.qualified)
+                {
+                    let bases = parents(arena, def.qualified);
+                    let short = c"Companion".as_ptr();
+                    cbm_kotlin_add_cross_type(
+                        reg,
+                        short,
+                        alias,
+                        false,
+                        true,
+                        false,
+                        bases,
+                        ptr::null(),
+                    );
+                }
                 if !def.primary.is_null() {
                     register_primary(
                         reg,
@@ -234,33 +262,127 @@ impl FieldList {
         }
     }
 
-    // The field QN comes from the definition row, since a property can have
-    // a module-level QN even when its receiver is a class.
-    unsafe fn append(&mut self, arena: *mut Arena, def: &Definition) {
-        // SAFETY: The arena and definition strings are live. The lists have
+    unsafe fn append(
+        &mut self,
+        arena: *mut Arena,
+        name: Name,
+        ty: Type,
+        qualified: Name,
+    ) {
+        // SAFETY: The arena, the type and both names are live. The lists have
         // room for the entry and its terminator after any required growth.
         unsafe {
             if self.count + 1 >= self.cap && !self.grow(arena) {
                 return;
             }
-            let ty = cbm_kotlin_cross_return_type(
-                arena.cast(),
-                def.returns,
-                def.namespace,
-            );
             let ty = if ty.is_null() {
                 cbm_type_named(arena.cast(), ffi_output::c_str(c"kotlin.Any"))
             } else {
                 ty
             };
             let i = self.count as usize;
-            ffi_output::write(self.names.add(i), def.name);
+            ffi_output::write(self.names.add(i), name);
             ffi_output::write(self.types.add(i), ty);
-            ffi_output::write(self.qns.add(i), def.qualified);
+            ffi_output::write(self.qns.add(i), qualified);
             self.count += 1;
             ffi_output::write(self.names.add(i + 1), ptr::null());
             ffi_output::write(self.types.add(i + 1), ptr::null());
             ffi_output::write(self.qns.add(i + 1), ptr::null());
+        }
+    }
+
+    /// Keep what the function in a property takes. A call looks it up with
+    /// [`function_parameters_of`](crate::kotlin_member_lookup::function_parameters_of).
+    unsafe fn append_parameters(
+        &mut self,
+        arena: *mut Arena,
+        name: Name,
+        parameters: Name,
+    ) {
+        // SAFETY: The arena is live and owns both strings.
+        unsafe {
+            let name = parameters_name(arena, name);
+            let ty = cbm_type_named(arena.cast(), parameters);
+            self.append(arena, name, ty, name);
+        }
+    }
+}
+
+/// The fields of a class, with a new list at its first field.
+unsafe fn fields_of<'a>(
+    map: *mut HashTable,
+    arena: *mut Arena,
+    class: Name,
+) -> Option<&'a mut FieldList> {
+    // SAFETY: The map and arena are live, and the map borrows the class name.
+    unsafe {
+        let fields = cbm_ht_get(map, class).cast::<FieldList>();
+        if !fields.is_null() {
+            return fields.as_mut();
+        }
+        let fields: *mut FieldList =
+            cbm_arena_alloc(arena, size_of::<FieldList>()).cast();
+        if fields.is_null() {
+            return None;
+        }
+        ffi_output::write(
+            fields,
+            FieldList {
+                names: ptr::null_mut(),
+                types: ptr::null_mut(),
+                qns: ptr::null_mut(),
+                count: 0,
+                cap: 0,
+            },
+        );
+        cbm_ht_set(map, class, fields.cast());
+        fields.as_mut()
+    }
+}
+
+/// Add the properties of a primary constructor, as `open:pets.Dog|-hid:Dog|~n:Int`. No
+/// other file can use a private one. A plain parameter is no property, and the property
+/// of a `vararg` is an array of its type.
+unsafe fn add_constructor_properties(
+    map: *mut HashTable,
+    arena: *mut Arena,
+    def: &Definition,
+) {
+    // SAFETY: The definition's strings are live, and the arena copies the names.
+    unsafe {
+        let list = CStr::from_ptr(def.primary).to_bytes();
+        for entry in list.split(|&byte| byte == b'|') {
+            let Some(colon) = entry.iter().position(|&byte| byte == b':') else {
+                continue;
+            };
+            let (name, ty) = (&entry[..colon], &entry[colon + 1..]);
+            let name = name.strip_prefix(b"=").unwrap_or(name);
+            if matches!(name, [] | [b'-' | b'~' | b'*', ..]) {
+                continue;
+            }
+            let copy = |text: &[u8]| {
+                cbm_arena_strndup(arena, text.as_ptr().cast(), text.len())
+            };
+            let name = copy(name);
+            let Some(fields) = fields_of(map, arena, def.qualified) else {
+                return;
+            };
+            // A type that is no plain name, such as that of a function, is unknown.
+            let function = ty.strip_prefix(b"?");
+            let ty = if function.is_some() {
+                cbm_type_unknown()
+            } else {
+                cbm_kotlin_cross_return_type(
+                    arena.cast(),
+                    copy(ty),
+                    def.namespace,
+                )
+            };
+            let qualified = kt_join_dot(arena.cast(), def.qualified, name);
+            fields.append(arena, name, ty, qualified);
+            if let Some(parameters @ [b'(', ..]) = function {
+                fields.append_parameters(arena, name, copy(parameters));
+            }
         }
     }
 }
@@ -282,31 +404,43 @@ unsafe fn bucket_fields(
             if def.qualified.is_null()
                 || def.name.is_null()
                 || def.label.is_null()
-                || CStr::from_ptr(def.label) != c"Variable"
-                || def.receiver.is_null()
-                || *def.receiver == 0
             {
                 continue;
             }
-            let mut fields = cbm_ht_get(map, def.receiver).cast::<FieldList>();
-            if fields.is_null() {
-                fields = cbm_arena_alloc(arena, size_of::<FieldList>()).cast();
-                if fields.is_null() {
-                    continue;
-                }
-                ffi_output::write(
-                    fields,
-                    FieldList {
-                        names: ptr::null_mut(),
-                        types: ptr::null_mut(),
-                        qns: ptr::null_mut(),
-                        count: 0,
-                        cap: 0,
-                    },
-                );
-                cbm_ht_set(map, def.receiver, fields.cast());
+            if !def.primary.is_null() {
+                add_constructor_properties(map, arena, &def);
             }
-            (*fields).append(arena, &def);
+            // The open file has its own private properties from its syntax tree.
+            if CStr::from_ptr(def.label) != c"Variable"
+                || def.receiver.is_null()
+                || *def.receiver == 0
+                || def.private
+            {
+                continue;
+            }
+            let function =
+                !def.returns.is_null() && *def.returns == b'?' as c_char;
+            let ty = if function {
+                ptr::null()
+            } else {
+                cbm_kotlin_cross_return_type(
+                    arena.cast(),
+                    def.returns,
+                    def.namespace,
+                )
+            };
+            // The definition row has the name, since a property can have a
+            // module-level QN even when its receiver is a class.
+            if let Some(fields) = fields_of(map, arena, def.receiver) {
+                fields.append(arena, def.name, ty, def.qualified);
+                if function {
+                    fields.append_parameters(
+                        arena,
+                        def.name,
+                        def.returns.add(1),
+                    );
+                }
+            }
         }
         map
     }

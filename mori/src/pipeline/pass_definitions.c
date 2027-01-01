@@ -10,6 +10,7 @@
  *
  * Depends on: extraction layer (cbm.h), graph_buffer, pipeline internals
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 
 enum { PD_RING = 4, PD_RING_MASK = 3 };
@@ -98,7 +99,22 @@ static char *read_file(const char *path, int *out_len, long *out_size,
         nread = (size_t)size;
     }
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
-    *out_len = (int)nread;
+    size_t text_len = nread;
+    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &text_len, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        if (out_status) {
+            *out_status = CBM_READ_OOM;
+        }
+        return NULL;
+    }
+    if (nread > 0 && text_len == 0) {
+        free(buf);
+        if (out_status) {
+            *out_status = CBM_READ_BINARY;
+        }
+        return NULL;
+    }
+    *out_len = (int)text_len;
     return buf;
 }
 
@@ -169,8 +185,12 @@ static void process_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *def, const
      * file's verdict only for functions, methods and the module: a variable,
      * field or class in a test file keeps is_test=false, and ranked as real
      * code it beat production candidates on proximity. Ranking only: the
-     * stored is_test property is untouched. */
-    if (node_id > 0 && cbm_label_is_registry_symbol(def->label)) {
+     * stored is_test property is untouched.
+     * A type and a folder can have one qualified name. If the node is the
+     * folder, the type is not registered, or references to it would lead to the
+     * folder. A repair registers the stored nodes and does not see it either. */
+    if (node_id > 0 && cbm_label_is_registry_symbol(def->label) &&
+        !cbm_pipeline_node_is_dir_container(cbm_gbuf_find_by_id(ctx->gbuf, node_id))) {
         if (cbm_def_props_generated(def->extra_props)) {
             cbm_registry_add_qn_only(ctx->registry, def->qualified_name, def->label);
         } else {
@@ -728,10 +748,13 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
                              itoa_log((int)(cap / (CBM_SZ_1K * CBM_SZ_1K))));
             } else if (rst == CBM_READ_OPEN_FAIL || rst == CBM_READ_OOM) {
                 cbm_pipeline_add_file_error(ctx->pipeline, rel, "read failed", "read");
+            } else if (rst == CBM_READ_BINARY) {
+                cbm_pipeline_add_file_error(ctx->pipeline, rel, "binary content", "binary");
             }
-            /* Proven empty files contain no invocation; other missing source
+            /* Empty and binary files contain no invocation; other missing source
              * cannot certify an active configured-definition mapping. */
-            if (rst != CBM_READ_EMPTY && !cbm_pipeline_test_extraction_ok(ctx, lang, NULL)) {
+            if (rst != CBM_READ_EMPTY && rst != CBM_READ_BINARY &&
+                !cbm_pipeline_test_extraction_ok(ctx, lang, NULL)) {
                 goto configured_failure;
             }
             continue;
@@ -853,8 +876,10 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
         for (int i = 0; namespaces && i < file_count; i++) {
             namespaces[i] = local_cache[i] ? local_cache[i]->namespace_name : NULL;
         }
+        mori_go_packages_t *go_packages = NULL;
         CBMHashTable *namespace_map =
-            namespaces ? cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count)
+            namespaces ? cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count,
+                                                            &go_packages)
                        : NULL;
         free(namespaces);
         for (int i = 0; i < file_count; i++) {
@@ -865,6 +890,7 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
             if (!result) {
                 continue;
             }
+            cbm_pipeline_name_go_imports(ctx, go_packages, files[i].rel_path, result, i);
             total_imports +=
                 create_import_edges_for_file(ctx, result, files[i].rel_path, namespace_map);
             create_channel_edges_for_file(ctx, result, files[i].rel_path);
@@ -872,6 +898,7 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
                                          result->diagram_arrows.count);
             cbm_pipeline_create_env_configures_for_file(ctx, result, files[i].rel_path);
         }
+        mori_go_packages_free(go_packages);
         /* Publish instead of free — see the twin in pass_parallel.c (#1355). */
         cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
         cbm_pipeline_set_nsmap(namespace_map);
@@ -885,6 +912,7 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
         }
     }
 
+    cbm_registry_mark_script_locals(ctx->registry, ctx->gbuf);
     cbm_registry_sort_names(ctx->registry);
     cbm_registry_build_swift_owners(ctx->registry, ctx->gbuf, ctx->repo_path, ctx->excluded_dirs,
                                     ctx->excluded_count);

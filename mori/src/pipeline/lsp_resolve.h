@@ -365,6 +365,13 @@ static inline int cbm_pipeline_invocation_site_rank(const CBMResolvedCall *resol
     return call->requires_lsp_resolution || call->source_origin != resolved->source_origin ? 0 : 1;
 }
 
+/* A Kotlin row that names a target which the call does not mean, or with the ending `_methods`
+ * the property that it means. It has no confidence, so it never gives an edge. */
+static inline bool cbm_pipeline_lsp_rejected(const CBMResolvedCall *resolved) {
+    return resolved->strategy &&
+           strncmp(resolved->strategy, "lsp_kt_rejected", strlen("lsp_kt_rejected")) == 0;
+}
+
 /* A resolver row that proves the call's receiver is a type OUTSIDE the project:
  * PHP `$r->m()` / `R::m()` where `R` is imported from a vendor namespace
  * (#1186). When its target has no graph node, it rules out every name-only
@@ -426,6 +433,33 @@ static inline bool cbm_pipeline_invocation_leaf_matches(const CBMResolvedCall *r
     /* Indirect resolvers retain the textual source leaf in reason. */
     return cbm_pipeline_invocation_reason_join_strategy(resolved->strategy) && resolved->reason &&
            call_leaf && strcmp(cbm_lsp_bare_segment(resolved->reason), call_leaf) == 0;
+}
+
+/* Whether the Go resolver saw `x` in the call `x.M()` as a local variable. Such an `x` is
+ * never the package that the file imports under the same name. Only for a callee with one
+ * dot, where the receiver is a plain name. */
+static inline bool cbm_pipeline_go_receiver_is_local(const CBMResolvedCallArray *arr,
+                                                     const CBMCall *call) {
+    const char *dot = call->callee_name ? strchr(call->callee_name, '.') : NULL;
+    if (!arr || !dot || strchr(dot + 1, '.') || call->site_end_byte <= call->site_start_byte) {
+        return false;
+    }
+    for (int i = 0; i < arr->count; i++) {
+        const CBMResolvedCall *rc = &arr->items[i];
+        if (rc->site_start_byte != call->site_start_byte ||
+            rc->site_end_byte != call->site_end_byte || rc->kind != CBM_RESOLVED_INVOCATION ||
+            !rc->strategy) {
+            continue;
+        }
+        if (strcmp(rc->strategy, "lsp_type_dispatch") == 0 ||
+            strcmp(rc->strategy, "lsp_embed_dispatch") == 0 ||
+            strcmp(rc->strategy, "lsp_interface_dispatch") == 0 ||
+            (rc->reason && (strcmp(rc->reason, "unknown_local_type") == 0 ||
+                            strcmp(rc->reason, "method_not_found") == 0))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* #606: a sub-floor `php_method_typed_unindexed` row still proves the receiver
@@ -1295,8 +1329,7 @@ static inline bool cbm_pipeline_node_in_callee_package(const cbm_gbuf_node_t *no
         }
         const char *rest = callee_qn + (dot - package); /* `.Dog.speak` */
         size_t rest_len = strlen(rest);
-        if (node_len <= rest_len ||
-            strcmp(node->qualified_name + node_len - rest_len, rest) != 0) {
+        if (node_len <= rest_len || strcmp(node->qualified_name + node_len - rest_len, rest) != 0) {
             return false;
         }
         /* A file is `<module>.<extension>.__file__`. */
@@ -1417,27 +1450,33 @@ static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_target_node_policy(
         }
         match = cand;
     }
-    if (match && tail_ambiguous) {
-        /* Several packages have this Class.method. The callee's own package
-         * decides, unless it has more than one, as with `actual` classes. */
-        const CBMHashTable *packages = cbm_pipeline_get_nsmap();
-        match = NULL;
-        for (int i = 0; packages && i < hit_count; i++) {
+    /* The declared package decides if several nodes fit, or if the only one that ends in the
+     * callee's last two parts is in another package: `app.tools.show` is the node
+     * `app.tools.T.show` in the file T.kt, and the file app/other/tools.kt has a node
+     * `app.other.tools.show`. More than one node in the package, as with `actual` functions,
+     * decides nothing. */
+    const CBMHashTable *packages = cbm_pipeline_get_nsmap();
+    bool ambiguous = match ? tail_ambiguous : callable_ambiguous;
+    if (packages && (ambiguous ||
+                     (match && !cbm_pipeline_node_in_callee_package(match, callee_qn, packages)))) {
+        const cbm_gbuf_node_t *own = NULL;
+        bool several = false;
+        for (int i = 0; i < hit_count && !several; i++) {
             const cbm_gbuf_node_t *cand = hits[i];
             if (!cand || !cand->label || !cand->qualified_name ||
                 (strcmp(cand->label, "Function") != 0 && strcmp(cand->label, "Method") != 0) ||
                 !cbm_pipeline_node_in_callee_package(cand, callee_qn, packages)) {
                 continue;
             }
-            if (match && match->id != cand->id) {
-                return NULL;
-            }
-            match = cand;
+            several = own && own->id != cand->id;
+            own = cand;
         }
-        return match;
+        if (own && !several) {
+            return own;
+        }
     }
     if (match) {
-        return match;
+        return tail_ambiguous ? NULL : match;
     }
     if (!allow_unique_callable_fallback) {
         return NULL;
@@ -1457,19 +1496,81 @@ static inline bool cbm_pipeline_qn_is_constructor(const char *qn) {
            strncmp(tail, dot + SKIP_ONE, len) == 0;
 }
 
+/* True if the class that a call constructs has a node of its own. A class and a function of
+ * one name in one file share the node of the function. */
+static inline bool cbm_pipeline_class_has_node(const cbm_gbuf_t *gbuf, const char *class_qn,
+                                               const CBMHashTable *packages) {
+    const char *dot = strrchr(class_qn, '.');
+    const cbm_gbuf_node_t **hits = NULL;
+    int count = 0;
+    if (cbm_gbuf_find_by_name(gbuf, dot ? dot + SKIP_ONE : class_qn, &hits, &count) != 0) {
+        return false;
+    }
+    for (int i = 0; i < count; i++) {
+        if (hits[i] && hits[i]->qualified_name && cbm_label_is_type_like(hits[i]->label) &&
+            cbm_pipeline_node_in_callee_package(hits[i], class_qn, packages)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* True if the lookup by name found the target that the Kotlin resolver has rejected for this
+ * call. Both passes then drop the guess. */
+static inline bool cbm_pipeline_kotlin_guess_rejected(CBMLanguage lang,
+                                                      const CBMResolvedCallArray *calls,
+                                                      const CBMCall *call, const cbm_gbuf_t *gbuf,
+                                                      const char *project_name,
+                                                      const char *guess_qn) {
+    if (lang != CBM_LANG_KOTLIN || !guess_qn || !guess_qn[0]) {
+        return false;
+    }
+    const cbm_gbuf_node_t *guess = cbm_gbuf_find_by_qn(gbuf, guess_qn);
+    for (int i = 0; i < calls->count; i++) {
+        const CBMResolvedCall *row = &calls->items[i];
+        if (!cbm_pipeline_lsp_rejected(row) || !row->callee_qn ||
+            cbm_pipeline_invocation_site_rank(row, call) != 2) {
+            continue;
+        }
+        if (strcmp(row->strategy, "lsp_kt_rejected_methods") == 0) {
+            if (guess && strcmp(guess->label, "Method") == 0) {
+                return true;
+            }
+            continue;
+        }
+        const cbm_gbuf_node_t *node =
+            cbm_pipeline_lsp_target_node_policy(gbuf, project_name, row->callee_qn, true, false);
+        if (node && strcmp(node->qualified_name, guess_qn) == 0) {
+            return true;
+        }
+        /* The function `app.show` is the node `app.T.show` in the file T.kt. */
+        if (guess &&
+            cbm_pipeline_node_in_callee_package(guess, row->callee_qn, cbm_pipeline_get_nsmap())) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* The node that a resolved call targets. A Kotlin call that constructs a class through its
  * primary constructor names the class. The search by name knows only callables, so it would
- * take the secondary constructor `Box.Box` for `Box`, which the resolver has ruled out. */
+ * take the secondary constructor `Box.Box` for `Box`, which the resolver has ruled out. It
+ * would also take a function `Box` of another file of the package, but the resolver reports
+ * that one as a function. */
 static inline const cbm_gbuf_node_t *cbm_pipeline_lsp_call_target_node(const cbm_gbuf_t *gbuf,
                                                                        const char *project_name,
                                                                        const CBMResolvedCall *lsp,
                                                                        bool allow_tail_match) {
     const cbm_gbuf_node_t *node =
         cbm_pipeline_lsp_target_node(gbuf, project_name, lsp->callee_qn, allow_tail_match);
+    const CBMHashTable *packages = cbm_pipeline_get_nsmap();
     if (node && lsp->strategy && strcmp(lsp->strategy, "lsp_kt_constructor") == 0 &&
-        strcmp(node->label, "Method") == 0 &&
-        cbm_pipeline_qn_is_constructor(node->qualified_name) &&
-        !cbm_pipeline_qn_is_constructor(lsp->callee_qn)) {
+        ((strcmp(node->label, "Function") == 0 &&
+          cbm_pipeline_node_in_callee_package(node, lsp->callee_qn, packages) &&
+          cbm_pipeline_class_has_node(gbuf, lsp->callee_qn, packages)) ||
+         (strcmp(node->label, "Method") == 0 &&
+          cbm_pipeline_qn_is_constructor(node->qualified_name) &&
+          !cbm_pipeline_qn_is_constructor(lsp->callee_qn)))) {
         return NULL;
     }
     return node;

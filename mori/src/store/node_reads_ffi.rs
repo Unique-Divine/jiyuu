@@ -176,7 +176,7 @@ unsafe extern "C" fn cbm_store_find_nodes_by_file_overlap(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_store_find_variant_spans_by_file(
+pub(crate) unsafe extern "C" fn cbm_store_find_variant_spans_by_file(
     store: Store,
     project: Text,
     file: Text,

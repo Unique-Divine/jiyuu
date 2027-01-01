@@ -4123,23 +4123,27 @@ static int find_jvm_modifiers(TSNode node, CBMLanguage lang, TSNode *out, int ma
     return cbm_find_children_by_kind(node, wrapper, out, max);
 }
 
+static bool kotlin_is_private(TSNode node, const char *source) {
+    TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
+    if (ts_node_is_null(modifiers)) {
+        return false;
+    }
+    TSNode visibility = cbm_find_child_by_kind(modifiers, "visibility_modifier");
+    if (ts_node_is_null(visibility)) {
+        return false;
+    }
+    uint32_t start = ts_node_start_byte(visibility);
+    size_t len = ts_node_end_byte(visibility) - start;
+    return len == strlen("private") && strncmp(source + start, "private", len) == 0;
+}
+
 static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition *def) {
     TSNode parent = ts_node_parent(node);
     const char *kind = ts_node_is_null(parent) ? "" : ts_node_type(parent);
     /* An object with functions can parse as an expression with a lambda, so
      * this asks for the top level and not for a class body. */
     def->is_nested = strcmp(kind, "source_file") != 0 && strcmp(kind, "ERROR") != 0;
-    TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
-    if (ts_node_is_null(modifiers)) {
-        return;
-    }
-    TSNode visibility = cbm_find_child_by_kind(modifiers, "visibility_modifier");
-    if (ts_node_is_null(visibility)) {
-        return;
-    }
-    uint32_t start = ts_node_start_byte(visibility);
-    size_t len = ts_node_end_byte(visibility) - start;
-    def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
+    def->is_private = kotlin_is_private(node, source);
 }
 
 extern const char *mori_kotlin_secondary_constructor(CBMArena *arena, TSNode node,
@@ -4181,6 +4185,50 @@ static void kotlin_set_arg_range(CBMArena *a, TSNode params, const char *source,
     }
     if (vararg) {
         def->max_args = -1;
+    }
+}
+
+extern const char *mori_kotlin_type_imports(CBMArena *arena, TSNode node, const char *source,
+                                            size_t source_len);
+extern void mori_kotlin_lambda(CBMArena *arena, TSNode node, const char *source, size_t source_len,
+                               const char **receiver, const char **it);
+extern const char *mori_kotlin_parents(CBMArena *arena, TSNode node, const char *source,
+                                       size_t source_len);
+extern void mori_kotlin_declared_type(CBMArena *arena, TSNode node, const char *source,
+                                      size_t source_len, const char **type, const char **receiver);
+extern void mori_kotlin_type_parameters(TSNode node, const char *source, size_t source_len,
+                                        const char **receiver, const char **types, int count);
+
+/* What other files need to read the types of a Kotlin declaration. */
+static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def) {
+    if (ctx->source_len < 0) {
+        return;
+    }
+    size_t len = (size_t)ctx->source_len;
+    def->usings = mori_kotlin_type_imports(ctx->arena, node, ctx->source, len);
+    def->companion_of = cbm_kotlin_companion_of(ctx, node);
+    if (strcmp(def->label, "Variable") == 0) {
+        mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
+                                  &def->receiver);
+    } else if (cbm_label_is_type_like(def->label)) {
+        if (strcmp(def->label, "Class") == 0) {
+            def->constructor_parameters =
+                mori_kotlin_primary_constructor(ctx->arena, node, ctx->source, len);
+        }
+        def->parent_types = mori_kotlin_parents(ctx->arena, node, ctx->source, len);
+    } else {
+        const char *receiver = NULL;
+        mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
+                                  &receiver);
+        /* As written, except for a type parameter. */
+        TSNode written = cbm_find_child_by_kind(node, "receiver_type");
+        if (!def->receiver && !ts_node_is_null(written)) {
+            def->receiver = cbm_node_text(ctx->arena, written, ctx->source);
+        }
+        mori_kotlin_type_parameters(node, ctx->source, len, &def->receiver,
+                                    def->signature_param_types, def->signature_param_count);
+        mori_kotlin_lambda(ctx->arena, node, ctx->source, len, &def->lambda_receiver,
+                           &def->lambda_it);
     }
 }
 
@@ -5242,14 +5290,25 @@ static void extract_go_multi_return(CBMArena *a, TSNode rt_node, const char *sou
     uint32_t nc = ts_node_child_count(rt_node);
     for (uint32_t i = 0; i < nc && *count < MAX_RETURN_TYPES_MINUS_1; i++) {
         TSNode child = ts_node_child(rt_node, i);
-        if (ts_node_is_null(child) || !ts_node_is_named(child)) {
+        if (ts_node_is_null(child) || !ts_node_is_named(child) ||
+            strcmp(ts_node_type(child), "comment") == 0) {
             continue;
         }
         if (strcmp(ts_node_type(child), "parameter_declaration") == 0) {
             TSNode tn = ts_node_child_by_field_name(child, TS_FIELD("type"));
-            if (!ts_node_is_null(tn)) {
-                add_cleaned_type(a, types, count, cbm_node_text(a, tn, source));
+            if (ts_node_is_null(tn)) {
+                continue;
             }
+            /* `(c, d *Cart)` has a result for each name. In `(c, d *, s *Shelf)`, `*Shelf` is
+             * not the type of all three. */
+            uint32_t parts = ts_node_has_error(child) ? 0 : ts_node_named_child_count(child);
+            int names = 0;
+            for (uint32_t part = 0; part < parts; part++) {
+                names += strcmp(ts_node_type(ts_node_named_child(child, part)), "identifier") == 0;
+            }
+            do {
+                add_cleaned_type(a, types, count, cbm_node_text(a, tn, source));
+            } while (--names > 0 && *count < MAX_RETURN_TYPES_MINUS_1);
         } else {
             add_cleaned_type(a, types, count, cbm_node_text(a, child, source));
         }
@@ -7181,6 +7240,7 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
 
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
         if (!ts_node_is_null(params)) {
             kotlin_set_arg_range(a, params, ctx->source, &def);
         }
@@ -7195,7 +7255,9 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
     // Receiver (Go methods)
     TSNode recv = ts_node_child_by_field_name(node, TS_FIELD("receiver"));
     if (!ts_node_is_null(recv)) {
-        def.receiver = cbm_node_text(a, recv, ctx->source);
+        if (!def.receiver) { /* Kotlin has it already, see kotlin_set_types */
+            def.receiver = cbm_node_text(a, recv, ctx->source);
+        }
         def.label = "Method";
         /* Derive parent_class from the receiver type so DEFINES_METHOD edges
          * (and downstream Go IMPLEMENTS/OVERRIDE) link the method to its owning
@@ -8277,11 +8339,8 @@ static void extract_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
             break;
         }
     }
-    if (ts_node_is_null(name_node)) {
-        return;
-    }
-
-    char *name = cbm_node_text(a, name_node, ctx->source);
+    char *name = ts_node_is_null(name_node) ? cbm_kotlin_companion_name(ctx, node)
+                                            : cbm_node_text(a, name_node, ctx->source);
     if (!name || !name[0]) {
         return;
     }
@@ -8300,8 +8359,10 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     // Top-level classes use the language-aware module QN so Java/Go don't double
     // the filename stem (Java `Outer` in Outer.java -> proj.Outer, not
     // proj.Outer.Outer); the nested prefix then yields proj.Outer.Inner.
-    const char *class_qn;
-    if (ctx->enclosing_class_qn) {
+    const char *class_qn = cbm_kotlin_companion_qn(ctx, node);
+    if (class_qn) {
+        /* A companion object is always known by its class. */
+    } else if (ctx->enclosing_class_qn) {
         class_qn = cbm_arena_sprintf(a, "%s.%s", ctx->enclosing_class_qn, name);
     } else {
         class_qn = cbm_fqn_compute_source_lang(a, ctx->project, ctx->rel_path, name, ctx->language);
@@ -8403,10 +8464,7 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     }
     if (ctx->language == CBM_LANG_KOTLIN) {
         kotlin_set_visibility(node, ctx->source, &def);
-        if (strcmp(def.label, "Class") == 0 && ctx->source_len >= 0) {
-            def.constructor_parameters = mori_kotlin_primary_constructor(
-                a, node, ctx->source, (size_t)ctx->source_len);
-        }
+        kotlin_set_types(ctx, node, &def);
     }
     if (ctx->language == CBM_LANG_SWIFT && ctx->module_qn) {
         TSNode kind_node = ts_node_child_by_field_name(node, TS_FIELD("declaration_kind"));
@@ -8460,7 +8518,12 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     fence_fields_named_like_methods(ctx, methods_from, fields_from);
 
     // Extract class-level variables (field declarations not already Fields)
-    extract_class_variables(ctx, node, class_qn, spec, fields_from);
+    if (!cbm_kotlin_companion_name(ctx, node) ||
+        !ts_node_is_null(cbm_find_child_by_kind(node, "type_identifier"))) {
+        /* The properties of a companion without a name are not stored. They would compete, by name
+         * alone, with a function: `private val Key = Key("a")`. */
+        extract_class_variables(ctx, node, class_qn, spec, fields_from);
+    }
 
     if (ctx->language == CBM_LANG_PYTHON) {
         extract_py_field_types(ctx, node, class_qn);
@@ -8932,6 +8995,8 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
             a, params, ctx->source, ctx->language, true, &def.signature_param_count);
         if (ctx->language == CBM_LANG_KOTLIN) {
             kotlin_set_arg_range(a, params, ctx->source, &def);
+            kotlin_set_types(ctx, child, &def);
+            def.is_private = kotlin_is_private(child, ctx->source);
         }
     }
 
@@ -9281,6 +9346,20 @@ static void extract_class_methods(CBMExtractCtx *ctx, TSNode class_node, const c
 
 // --- Rust impl block extraction ---
 
+/* The inline modules around an impl block, as `outer::inner`: the names in it are looked up
+ * from there. */
+static const char *rust_impl_module(CBMExtractCtx *ctx, TSNode node) {
+    const char *module = "";
+    for (TSNode at = ts_node_parent(node); !ts_node_is_null(at); at = ts_node_parent(at)) {
+        if (strcmp(ts_node_type(at), "mod_item") == 0) {
+            char *name = cbm_node_text(
+                ctx->arena, ts_node_child_by_field_name(at, TS_FIELD("name")), ctx->source);
+            module = module[0] ? cbm_arena_sprintf(ctx->arena, "%s::%s", name, module) : name;
+        }
+    }
+    return module;
+}
+
 static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec) {
     CBMArena *a = ctx->arena;
 
@@ -9332,6 +9411,7 @@ static void extract_rust_impl(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
             it.trait_name = trait_name;
             it.struct_name = type_name;
             it.struct_qn = type_qn;
+            it.module = rust_impl_module(ctx, node);
             cbm_impltrait_push(&ctx->result->impl_traits, a, it);
             impl_trait = trait_name;
         }
@@ -9896,6 +9976,11 @@ static void push_var_def_qn_doc(CBMExtractCtx *ctx, const char *name, const char
     def.end_line = ts_node_end_point(node).row + TS_LINE_OFFSET;
     def.is_exported = cbm_is_exported(name, ctx->language);
     def.docstring = doc;
+    if (ctx->language == CBM_LANG_KOTLIN &&
+        strcmp(ts_node_type(node), "property_declaration") == 0) {
+        kotlin_set_visibility(node, ctx->source, &def);
+        kotlin_set_types(ctx, node, &def);
+    }
     cbm_defs_push(&ctx->result->defs, a, def);
 }
 
@@ -10482,8 +10567,9 @@ static void extract_js_vars(CBMExtractCtx *ctx, TSNode node, CBMArena *a) {
                  * definition — extract_imports records local_name="foo". A
                  * Variable node here shadows call resolution onto the alias
                  * and orphans the imported callee (#871); ESM `import`
-                 * bindings emit no Variable either. Destructured requires
-                 * keep theirs: the import row only records the module. */
+                 * bindings emit no Variable either. Names taken out of
+                 * require() keep theirs: `module.exports = { a }` passes them on,
+                 * and calls go to the import row of the name first. */
                 if (is_require) {
                     continue;
                 }

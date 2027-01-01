@@ -1,7 +1,7 @@
 //! Literal manifest readers. The order of returned rows is part of package
 //! precedence, including duplicate Composer keys and Python's src-layout entry.
 
-use super::json::Document;
+use super::json::{Document, Value};
 use super::{PATH_LIMIT, c_bytes, dirname, trimmed_c_string};
 use std::ffi::{CStr, c_char, c_int};
 
@@ -18,6 +18,34 @@ pub(super) enum Manifest {
     Elixir,
     Ruby,
     Swift,
+}
+
+/// Keys of `package.json` in the map that no import can have. Their values are
+/// paths: the folder of a package, and the targets of `exports` by that folder,
+/// since two packages can have one name.
+pub(super) const FOLDER_KEY: &[u8] = b"=";
+pub(super) const EXPORT_KEY: &[u8] = b"=>";
+/// Before the folder and the name of a package from outside that the
+/// `package.json` in this folder asks for.
+pub(super) const DEPENDENCY_KEY: &[u8] = b"=-";
+/// Before each folder with a `package.json`, also one without a name.
+pub(super) const PACKAGE_KEY: &[u8] = b"=/";
+
+/// Does the version stand for a package from outside, not for a folder?
+fn from_outside(version: &[u8]) -> bool {
+    let folders: [&[u8]; 6] =
+        [b"workspace:", b"file:", b"link:", b"portal:", b"./", b"../"];
+    !folders.iter().any(|start| version.starts_with(start))
+}
+
+/// The file of an `exports` entry, without the types that go with it.
+fn export_target<'a>(value: Value<'a>, depth: u8) -> Option<&'a [u8]> {
+    value.string().or_else(|| {
+        [c"import", c"default", c"require"]
+            .into_iter()
+            .filter(|_| depth > 0)
+            .find_map(|key| export_target(value.get(key), depth - 1))
+    })
 }
 
 // Keep the native path limit, including for unusually wide Composer maps.
@@ -90,6 +118,24 @@ impl Manifest {
             Self::Node => {
                 if let Some(doc) = Document::read(source) {
                     let root = doc.root();
+                    for section in [
+                        c"dependencies",
+                        c"devDependencies",
+                        c"peerDependencies",
+                        c"optionalDependencies",
+                    ] {
+                        for (name, version) in root.get(section).pairs() {
+                            if let (Some(name), Some(version)) =
+                                (name.string(), version.string())
+                                && from_outside(version)
+                            {
+                                emit(
+                                    &[DEPENDENCY_KEY, dir, b"/", name].concat(),
+                                    dir,
+                                );
+                            }
+                        }
+                    }
                     if let Some(name) = root
                         .get(c"name")
                         .string()
@@ -122,8 +168,22 @@ impl Manifest {
                                 .unwrap_or(bytes.len());
                             emit(name, &bytes[..end]);
                         }
+                        emit(&[FOLDER_KEY, name].concat(), dir);
+                        for (key, value) in root.get(c"exports").pairs() {
+                            if let Some(sub) = key
+                                .string()
+                                .and_then(|key| key.strip_prefix(b"./"))
+                                && let Some(target) = export_target(value, 3)
+                            {
+                                emit(
+                                    &[EXPORT_KEY, dir, b"/", sub].concat(),
+                                    target.strip_prefix(b"./").unwrap_or(target),
+                                );
+                            }
+                        }
                     }
                 }
+                emit(&[PACKAGE_KEY, dir].concat(), dir);
             }
             Self::Go => {
                 let module = line_value(source, b"module ")

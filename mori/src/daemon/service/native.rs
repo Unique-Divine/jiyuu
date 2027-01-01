@@ -1,7 +1,7 @@
 //! The daemon service functions C calls.
 
 use std::{
-    ffi::{CStr, CString, OsStr, c_char, c_int, c_void},
+    ffi::{CStr, CString, OsStr, c_char, c_int},
     fs::{File, OpenOptions},
     mem::ManuallyDrop,
     os::{
@@ -18,7 +18,7 @@ use std::{
 use super::{
     Conflict, PROTOCOL_VERSION, Peer, Reason, conflict_log, read_exactly,
 };
-use crate::ffi_output;
+use crate::{ffi_output, sha256::Sha256};
 
 const VERSION_CAP: usize = 64;
 const FINGERPRINT_CAP: usize = 65;
@@ -57,21 +57,7 @@ struct NativeConflict {
     requested_protocol: u32,
 }
 
-/// `cbm_sha256_ctx`. The C hash uses the CPU's SHA instructions, and every
-/// process hashes its own image at startup.
-#[repr(C)]
-struct Sha256 {
-    state: [u32; 8],
-    bits: u64,
-    buffer: [u8; 64],
-    used: usize,
-    schedule: [u32; 64],
-}
-
 unsafe extern "C" {
-    fn cbm_sha256_init(context: *mut Sha256);
-    fn cbm_sha256_update(context: *mut Sha256, data: *const c_void, len: usize);
-    fn cbm_sha256_final(context: *mut Sha256, out: *mut u8);
     fn cbm_resolve_cache_dir() -> *const c_char;
     fn cbm_daemon_ipc_private_log_open(
         directory: *const c_char,
@@ -196,32 +182,15 @@ fn file_fingerprint(file: &File) -> Option<String> {
     if !before.is_file() {
         return None;
     }
-    let mut context = Sha256 {
-        state: [0; 8],
-        bits: 0,
-        buffer: [0; 64],
-        used: 0,
-        schedule: [0; 64],
-    };
-    // SAFETY: the context has the C layout, and init sets it up.
-    unsafe { cbm_sha256_init(&mut context) };
-    let complete = read_exactly(file, before.size(), |bytes| {
-        ffi_output::bytes(bytes);
-        // SAFETY: the context is initialized and the bytes are live.
-        unsafe {
-            cbm_sha256_update(&mut context, bytes.as_ptr().cast(), bytes.len())
-        };
-    });
+    let mut hash = Sha256::new();
+    let complete = read_exactly(file, before.size(), |bytes| hash.update(bytes));
     let after = file.metadata().ok()?;
     let identity =
         |status: &std::fs::Metadata| (status.dev(), status.ino(), status.size());
     if !complete || identity(&before) != identity(&after) {
         return None;
     }
-    let mut digest = [0u8; 32];
-    // SAFETY: the context is initialized and the digest holds 32 bytes.
-    unsafe { cbm_sha256_final(&mut context, digest.as_mut_ptr()) };
-    Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    Some(hash.hex())
 }
 
 /// Writes the fingerprint, or an empty string when there is none.

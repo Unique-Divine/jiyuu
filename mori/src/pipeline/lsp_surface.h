@@ -89,9 +89,23 @@ extern bool mori_rust_modules_find(const cbm_rust_modules_t *modules, const char
                                    bool from_crate, size_t supers, const char *path,
                                    size_t path_len, const char *name, char *out, size_t out_len);
 
-/* Adds one file's row to `modules`, if it is a Rust file. */
+/* Writes the file and the own name of the type that `path` means when it is written in the
+ * inline module `module` of `file`, such as `b::Card`. With `is_trait`, the path stands
+ * where only a trait can. False when it is not clear. */
+extern bool mori_rust_modules_written(const cbm_rust_modules_t *modules, const char *file,
+                                      const char *module, const char *path, bool is_trait,
+                                      char *out_file, char *out_name, size_t out_len);
+
+/* Whether `file` has an `impl` block for the type `name` of the file `type_file`. */
+extern bool mori_rust_modules_implements(const cbm_rust_modules_t *modules, const char *file,
+                                         const char *type_file, const char *name);
+
+/* Adds one file's row to `modules`, if it is a Rust file or a Cargo.toml. */
 void cbm_lsp_surface_add_rust_modules(cbm_rust_modules_t *modules,
                                       const cbm_lsp_surface_row_t *row);
+
+/* The modules of a whole project from its rows. */
+cbm_rust_modules_t *cbm_lsp_surface_rust_modules(const cbm_lsp_surface_row_t *rows, int count);
 
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Bracket each file callback, including skipped/error rows. Install only with

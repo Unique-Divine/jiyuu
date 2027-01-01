@@ -21,6 +21,9 @@
 #include <string.h>
 #include <time.h>
 #include <limits.h>
+#ifndef _WIN32
+#include <sys/stat.h> /* chmod */
+#endif
 
 /* glibc's _FORTIFY_SOURCE realpath() aborts unless the output buffer is at
  * least PATH_MAX bytes, independent of the actual path length. */
@@ -220,6 +223,90 @@ TEST(index_oversized_file_reported) {
     free(resp);
     rh_cleanup(&lp, store);
     PASS();
+}
+
+static int ri_binary_rows(const RProj *lp) {
+    cbm_store_t *store = cbm_store_open_path(lp->dbpath);
+    cbm_coverage_row_t *rows = NULL;
+    int count = 0;
+    int found = 0;
+    if (store && cbm_store_coverage_get(store, lp->project, &rows, &count) == CBM_STORE_OK) {
+        for (int i = 0; i < count; i++) {
+            found +=
+                strcmp(rows[i].kind, "binary") == 0 && strcmp(rows[i].rel_path, "fake.js") == 0;
+        }
+        cbm_store_free_coverage(rows, count);
+    }
+    if (store) {
+        cbm_store_close(store);
+    }
+    return found;
+}
+
+/* A picture with the name of a source file gives no functions, and the reply
+ * names it. Source in another encoding stays. An update that reads another file
+ * must not forget the picture. */
+static int ri_binary_file(int more_files) {
+    static const char png[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\2\b\b\6\0\0\0\n"
+                              "function fake() { real(); }\nreal();\n";
+    RProj lp;
+    memset(&lp, 0, sizeof(lp));
+    snprintf(lp.tmpdir, sizeof(lp.tmpdir), "/tmp/cbm_resil_XXXXXX");
+    if (!cbm_mkdtemp(lp.tmpdir)) {
+        FAIL("mkdtemp failed");
+    }
+    rh_to_fwd_slashes(lp.tmpdir);
+    ri_write_text(lp.tmpdir, "real.js", "export function real() { return 1; }\n");
+    ri_write_text(lp.tmpdir, "latin.js",
+                  "function gr\xf6\xdf"
+                  "e() { return 2; }\n");
+    for (int i = 0; i < more_files; i++) {
+        char name[32];
+        char text[64];
+        snprintf(name, sizeof(name), "more%d.js", i);
+        snprintf(text, sizeof(text), "function more%d() { return %d; }\n", i, i);
+        ri_write_text(lp.tmpdir, name, text);
+    }
+    char path[700];
+    snprintf(path, sizeof(path), "%s/fake.js", lp.tmpdir);
+    FILE *f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    ASSERT_EQ(fwrite(png, 1, sizeof(png) - 1, f), sizeof(png) - 1);
+    fclose(f);
+
+    char *resp = NULL;
+    cbm_store_t *store = ri_index_capture(&lp, &resp);
+    ASSERT_NOT_NULL(resp);
+    ASSERT_NOT_NULL(store);
+    ASSERT_NOT_NULL(strstr(resp, "\"status\":\"indexed\""));
+    ASSERT_NOT_NULL(strstr(resp, "fake.js"));
+    ASSERT_NOT_NULL(strstr(resp, "binary content"));
+    free(resp);
+    ASSERT_EQ(rh_count_label(store, lp.project, "Function"), 2 + more_files);
+    ASSERT_EQ(ri_binary_rows(&lp), 1);
+    cbm_store_close(store);
+
+    ri_write_text(lp.tmpdir, "real.js", "export function real() { return 1 + 1; }\n");
+    char args[700];
+    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", lp.tmpdir);
+    resp = cbm_mcp_handle_tool(lp.srv, "index_repository", args);
+    ASSERT_NOT_NULL(resp);
+    ASSERT_NOT_NULL(strstr(resp, "\"status\":\"indexed\""));
+    free(resp);
+    ASSERT_EQ(ri_binary_rows(&lp), 1);
+    store = cbm_store_open_path(lp.dbpath);
+    ASSERT_NOT_NULL(store);
+    ASSERT_EQ(rh_count_label(store, lp.project, "Function"), 2 + more_files);
+    rh_cleanup(&lp, store);
+    PASS();
+}
+
+TEST(index_binary_file_is_named) {
+    return ri_binary_file(0);
+}
+
+TEST(index_binary_file_is_named_in_a_parallel_build) {
+    return ri_binary_file(60);
 }
 
 /* INV(clean-run): a run with no failures reports skipped_count == 0 and emits
@@ -1008,8 +1095,191 @@ TEST(index_relative_repo_path_canonicalized) {
 #endif /* !_WIN32 */
 }
 
+#ifndef _WIN32
+static bool ri_lists(yyjson_val *files, const char *path) {
+    size_t idx = 0;
+    size_t max = 0;
+    yyjson_val *file = NULL;
+    yyjson_arr_foreach(files, idx, max, file) {
+        const char *found =
+            yyjson_get_str(yyjson_is_obj(file) ? yyjson_obj_get(file, "path") : file);
+        if (found && strcmp(found, path) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A file that Mori may not read is a gap. The reply names it after a full build
+ * as well as after an update, and never says that somebody left it out. */
+TEST(index_file_without_permission_is_named) {
+    RProj lp;
+    memset(&lp, 0, sizeof(lp));
+    snprintf(lp.tmpdir, sizeof(lp.tmpdir), "/tmp/cbm_resil_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(lp.tmpdir));
+    ri_write_text(lp.tmpdir, ".cbmignore", "left_out.py\n");
+    ri_write_text(lp.tmpdir, "left_out.py", "x = 1\n");
+    ri_write_text(lp.tmpdir, "good.py", "def alpha():\n    return 1\n");
+    ri_write_text(lp.tmpdir, "closed.py", "def beta():\n    return 2\n");
+    char path[700];
+    snprintf(path, sizeof(path), "%s/closed.py", lp.tmpdir);
+    ASSERT_EQ(chmod(path, 0), 0);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(lp.tmpdir);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    char *resp = NULL;
+    cbm_store_t *store = ri_index_capture(&lp, &resp);
+    ASSERT_NOT_NULL(store);
+    cbm_store_close(store); /* an open store keeps an update from being published */
+    char iargs[700];
+    snprintf(iargs, sizeof(iargs), "{\"repo_path\":\"%s\"}", lp.tmpdir);
+    char qargs[900];
+    snprintf(qargs, sizeof(qargs),
+             "{\"project\":\"%s\",\"diagnostics\":\"full\",\"format\":\"json\"}", lp.project);
+    /* A first build. Then the file had been indexed and is closed: an update.
+     * Then a new Python function in another file: a full build again. */
+    static const char *const routes[] = {"full", "repair", "full"};
+    for (int run = 0; run < 3; run++) {
+        if (run == 1) {
+            ASSERT_EQ(chmod(path, 0600), 0);
+            resp = cbm_mcp_handle_tool(lp.srv, "index_repository", iargs);
+            ASSERT_NOT_NULL(resp);
+            printf("    readable: %s\n", resp);
+            ASSERT_NOT_NULL(strstr(resp, "\"route\":\"repair\""));
+            ASSERT_NULL(strstr(resp, "closed.py"));
+            free(resp);
+            ASSERT_EQ(chmod(path, 0), 0);
+        } else if (run == 2) {
+            ri_write_text(lp.tmpdir, "good.py",
+                          "def alpha():\n    return 1\n\n\ndef gamma():\n    return 3\n");
+        }
+        if (run > 0) {
+            resp = cbm_mcp_handle_tool(lp.srv, "index_repository", iargs);
+        }
+        ASSERT_NOT_NULL(resp);
+        yyjson_doc *doc = yyjson_read(resp, strlen(resp), 0);
+        yyjson_val *reply = yyjson_obj_get(yyjson_doc_get_root(doc), "structuredContent");
+        printf("    run %d: %s\n", run, resp);
+        ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(reply, "status")), "indexed");
+        ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(reply, "route")), routes[run]);
+        yyjson_val *closed = yyjson_obj_get(reply, "unreadable_files");
+        ASSERT_EQ(yyjson_get_int(yyjson_obj_get(closed, "count")), 1);
+        ASSERT_TRUE(ri_lists(yyjson_obj_get(closed, "files"), "closed.py"));
+        ASSERT_EQ(yyjson_get_int(yyjson_obj_get(reply, "skipped_count")), 1);
+        ASSERT_EQ(yyjson_get_int(yyjson_obj_get(reply, "not_indexed_files_count")), 1);
+        yyjson_val *by_design = yyjson_obj_get(yyjson_obj_get(reply, "not_indexed_files"), "files");
+        ASSERT_TRUE(ri_lists(by_design, "left_out.py"));
+        ASSERT_FALSE(ri_lists(by_design, "closed.py"));
+        yyjson_doc_free(doc);
+        free(resp);
+
+        resp = cbm_mcp_handle_tool(lp.srv, "index_status", qargs);
+        ASSERT_NOT_NULL(resp);
+        doc = yyjson_read(resp, strlen(resp), 0);
+        reply = yyjson_obj_get(yyjson_doc_get_root(doc), "structuredContent");
+        yyjson_val *skipped = yyjson_obj_get(yyjson_obj_get(reply, "skipped"), "files");
+        ASSERT_TRUE(ri_lists(skipped, "closed.py"));
+        by_design = yyjson_obj_get(yyjson_obj_get(reply, "not_indexed"), "files");
+        ASSERT_TRUE(ri_lists(by_design, "left_out.py"));
+        ASSERT_FALSE(ri_lists(by_design, "closed.py"));
+        yyjson_doc_free(doc);
+        free(resp);
+    }
+    ASSERT_EQ(chmod(path, 0600), 0);
+    rh_cleanup(&lp, NULL);
+    PASS();
+}
+#endif
+
+/* A configuration that Mori cannot read or parse stops the run. The reply names the
+ * file, and the previous index only if there is one. The run after a repair works. */
+TEST(index_broken_configuration_is_named) {
+    RProj lp;
+    memset(&lp, 0, sizeof(lp));
+    snprintf(lp.tmpdir, sizeof(lp.tmpdir), "/tmp/cbm_resil_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(lp.tmpdir));
+    static const char good[] = "{\"extra_extensions\":{\".tsq\":\"typescript\"}}";
+    static const struct {
+        const char *what, *text;
+        bool closed, stops, is_new;
+    } steps[] = {
+        {"a comma too many", "{\"extra_extensions\":{\".tsq\":\"typescript\",}}", false, true,
+         false},
+        {"cut off", "{\"extra_extensions\":{", false, true, false},
+        {"empty", "", false, true, false},
+        {"closed", good, true, true, false},
+        {"repaired", good, false, false, false},
+        {"a project without an index", "{\"extra_extensions\":{", false, true, true},
+    };
+    ri_write_text(lp.tmpdir, ".codebase-memory.json", good);
+    ri_write_text(lp.tmpdir, "good.py", "def alpha():\n    return 1\n");
+    char *resp = NULL;
+    cbm_store_t *store = ri_index_capture(&lp, &resp);
+    ASSERT_NOT_NULL(store);
+    cbm_store_close(store);
+    free(resp);
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        char dir[600], path[700], args[700];
+        snprintf(dir, sizeof(dir), "%s%s", lp.tmpdir, steps[i].is_new ? "/new" : "");
+        if (steps[i].is_new) {
+            ASSERT_EQ(cbm_mkdir(dir), 0);
+            ri_write_text(dir, "good.py", "def beta():\n    return 1\n");
+        }
+        snprintf(path, sizeof(path), "%s/.codebase-memory.json", dir);
+        ri_write_text(dir, ".codebase-memory.json", steps[i].text);
+        if (steps[i].closed) {
+#ifdef _WIN32
+            continue;
+#else
+            ASSERT_EQ(chmod(path, 0), 0);
+            FILE *readable = fopen(path, "r");
+            if (readable) { /* such as root */
+                fclose(readable);
+                ASSERT_EQ(chmod(path, 0600), 0);
+                continue;
+            }
+#endif
+        }
+        snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", dir);
+        resp = cbm_mcp_handle_tool(lp.srv, "index_repository", args);
+#ifndef _WIN32
+        ASSERT_EQ(chmod(path, 0600), 0);
+#endif
+        ASSERT_NOT_NULL(resp);
+        yyjson_doc *doc = yyjson_read(resp, strlen(resp), 0);
+        yyjson_val *reply = yyjson_obj_get(yyjson_doc_get_root(doc), "structuredContent");
+        const char *status = yyjson_get_str(yyjson_obj_get(reply, "status"));
+        const char *file = yyjson_get_str(yyjson_obj_get(reply, "file"));
+        const char *hint = yyjson_get_str(yyjson_obj_get(reply, "hint"));
+        bool named = file && strcmp(file, ".codebase-memory.json") == 0 && hint &&
+                     strstr(hint, ".codebase-memory.json") && !strstr(hint, "Retry");
+        bool serves = hint && strstr(hint, "previous index") != NULL;
+        bool right =
+            status && (steps[i].stops ? strcmp(status, "aborted_previous_preserved") == 0 &&
+                                            named && serves == !steps[i].is_new
+                                      : strcmp(status, "indexed") == 0 && !file);
+        printf("    %s: %s%s\n", steps[i].what, resp, right ? "" : " WRONG");
+        wrong += !right;
+        yyjson_doc_free(doc);
+        free(resp);
+    }
+    rh_cleanup(&lp, NULL);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 SUITE(index_resilience) {
+    RUN_TEST(index_broken_configuration_is_named);
+#ifndef _WIN32
+    RUN_TEST(index_file_without_permission_is_named);
+#endif
     RUN_TEST(index_oversized_file_reported);
+    RUN_TEST(index_binary_file_is_named);
+    RUN_TEST(index_binary_file_is_named_in_a_parallel_build);
     RUN_TEST(index_clean_run_no_logfile);
     RUN_TEST(index_long_log_override_writes_no_cut_path);
     RUN_TEST(index_parse_partial_reported);

@@ -3,7 +3,7 @@
 use std::ffi::CStr;
 use std::ptr;
 
-use crate::go_types::{TypeMode, is_builtin};
+use crate::go_types::{TypeMode, is_builtin, result_types};
 use crate::native_tree::BorrowedNode;
 
 #[path = "go_eval_native.rs"]
@@ -396,27 +396,8 @@ fn parameters(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         .filter(|node| node.kind() == c"parameter_declaration")
 }
 
+/// The type of a function literal. The walk resolves the calls in its body.
 fn closure(file: &File<'_>, node: Node<'_>) -> Type {
-    if let Some(body) = node.field(c"body") {
-        let Some(_scope) = file.push_scope() else {
-            return file.unknown();
-        };
-        for param in parameters(node) {
-            let ty = parse(file, param.field(c"type"));
-            for ident in param
-                .named_children()
-                .filter(|node| node.kind() == c"identifier")
-            {
-                if let Some(name) =
-                    name(file, ident).filter(|name| *name != c"_")
-                {
-                    file.bind(name, ty);
-                }
-            }
-        }
-        file.walk(body);
-    }
-
     let mut params = [ptr::null(); MAX_CLOSURE_TYPES];
     let mut param_count = 0;
     for (slot, ty) in params
@@ -430,8 +411,8 @@ fn closure(file: &File<'_>, node: Node<'_>) -> Type {
     let mut return_count = 0;
     if let Some(result) = node.field(c"result") {
         if result.kind() == c"parameter_list" {
-            for (slot, row) in returns.iter_mut().zip(result.named_children()) {
-                *slot = parse(file, Some(row.field(c"type").unwrap_or(row)));
+            for (slot, ty) in returns.iter_mut().zip(result_types(result)) {
+                *slot = parse(file, Some(ty));
                 return_count += 1;
             }
         } else {

@@ -38,6 +38,7 @@ struct Definition {
     type_param_count: u8,
     partial: bool,
     usings: Name,
+    file_path: Name,
 }
 
 #[repr(C)]
@@ -64,6 +65,7 @@ struct TypeSeed {
     interface: bool,
     type_param_count: u8,
     partial: bool,
+    file_path: Name,
 }
 
 unsafe extern "C" {
@@ -84,6 +86,7 @@ unsafe extern "C" {
         arena: *mut Arena,
         registry: *const TypeRegistry,
         module: Name,
+        file_path: Name,
         returns: Name,
         params: *const Name,
         count: c_int,
@@ -92,6 +95,7 @@ unsafe extern "C" {
         arena: *mut Arena,
         registry: *const TypeRegistry,
         module: Name,
+        file_path: Name,
         namespace: Name,
     ) -> *mut CSharpContext;
     fn cbm_cs_type_row_count(registry: *const TypeRegistry) -> c_int;
@@ -283,6 +287,7 @@ unsafe fn add_type(
                 interface,
                 type_param_count: def.type_param_count,
                 partial: def.partial,
+                file_path: def.file_path,
             },
         );
     }
@@ -427,6 +432,7 @@ unsafe fn add_cross(
                 arena,
                 registry,
                 def.module,
+                def.file_path,
                 def.returns,
                 def.params,
                 def.param_count,
@@ -454,6 +460,7 @@ unsafe fn declaration_context(
             arena,
             registry,
             def.module,
+            def.file_path,
             def.namespace,
         );
         if ctx.is_null() {
@@ -503,6 +510,7 @@ unsafe fn resolve_parents(
         for (row, def) in rows {
             let same_file = last.filter(|(previous, _)| {
                 name(previous.module) == name(def.module)
+                    && name(previous.file_path) == name(def.file_path)
                     && name(previous.namespace) == name(def.namespace)
                     && name(previous.usings) == name(def.usings)
             });

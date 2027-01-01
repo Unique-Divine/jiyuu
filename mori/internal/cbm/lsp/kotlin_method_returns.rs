@@ -118,8 +118,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_stdlib_method_return_type(
                 c"kotlin.String"
             }
             b"size" | b"length" | b"count" | b"indexOf" | b"lastIndexOf"
-            | b"compareTo" | b"hashCode" | b"code" | b"sum" | b"sumOf"
-            | b"sumBy" => c"kotlin.Int",
+            | b"compareTo" | b"hashCode" | b"code" | b"sumBy" => c"kotlin.Int",
             b"isEmpty" | b"isNotEmpty" | b"isBlank" | b"isNotBlank"
             | b"contains" | b"containsAll" | b"containsKey"
             | b"containsValue" | b"startsWith" | b"endsWith" | b"equals"

@@ -7,6 +7,7 @@
 #include "lang_specs.h"       // CBMLangSpec, cbm_lang_spec, CBM_LANG_*
 #include "tree_sitter/api.h"  // TSNode, TSTreeCursor, ts_tree_cursor_*, ts_node_*
 #include "foundation/constants.h"
+#include "foundation/hash_table.h"
 #include "foundation/sanitized.h"
 #include "foundation/compat.h" // cbm_thread_cpu_time_ns
 #include <stdlib.h>
@@ -1371,6 +1372,10 @@ static const char *compute_class_qn(CBMExtractCtx *ctx, TSNode node, const WalkS
      * nested binding. */
     if (ctx->language == CBM_LANG_NIX) {
         return cbm_nix_binding_scope_qn(ctx, node, state ? state->enclosing_class_qn : NULL);
+    }
+    const char *companion = cbm_kotlin_companion_qn(ctx, node);
+    if (companion) {
+        return companion;
     }
     TSNode name_node = ts_node_child_by_field_name(node, TS_FIELD("name"));
     /* Newer tree-sitter-kotlin: class/object name is a type_identifier child. */
@@ -3136,6 +3141,106 @@ typedef struct {
 extern void mori_extract_type_assigns(const TSNode *node, const char *source, size_t source_len,
                                       bool assignment, bool rust, bool swift, RustTypeAssign out[2]);
 
+/* What a local Swift name holds. Rust has the same values in `Value`. */
+typedef enum {
+    SWIFT_NAME_OTHER,
+    SWIFT_NAME_OUTER,      /* what the same name means outside: `if let put` */
+    SWIFT_NAME_OWN_MEMBER, /* `let put = self.put` */
+} SwiftNameValue;
+
+typedef void (*StoreSwiftName)(void *context, const char *name, size_t len, uint32_t start,
+                               uint32_t end, SwiftNameValue value, uint32_t function_line);
+extern void mori_extract_swift_names(const TSNode *node, const char *source, size_t source_len,
+                                     void *context, StoreSwiftName store);
+
+/* The bytes in which a local Swift name is in scope. */
+typedef struct SwiftScope {
+    uint32_t start;
+    uint32_t end;
+    SwiftNameValue value;
+    struct SwiftScope *next;
+} SwiftScope;
+
+typedef struct {
+    CBMArena *arena;
+    const CBMDefArray *defs;
+    CBMHashTable *names; /* name -> SwiftScope list */
+} SwiftNames;
+
+/* Some local functions are in the graph. A call can then go to that definition. */
+static bool swift_function_is_defined(const CBMDefArray *defs, const char *name, uint32_t line) {
+    for (int i = 0; i < defs->count; i++) {
+        const CBMDefinition *def = &defs->items[i];
+        if (def->start_line == line && def->name && strcmp(def->name, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void store_swift_name(void *context, const char *name, size_t len, uint32_t start,
+                             uint32_t end, SwiftNameValue value, uint32_t function_line) {
+    SwiftNames *found = context;
+    CBM_MSAN_WRITTEN(name, len);
+    const char *key = cbm_arena_strndup(found->arena, name, len);
+    if (!key || (function_line && swift_function_is_defined(found->defs, key, function_line))) {
+        return;
+    }
+    SwiftScope *scope = cbm_arena_alloc(found->arena, sizeof(*scope));
+    if (scope) {
+        *scope = (SwiftScope){start, end, value, cbm_ht_get(found->names, key)};
+        cbm_ht_set(found->names, key, scope);
+    }
+}
+
+/* Collect the local names that a Swift node declares for the code inside it. */
+static void handle_swift_names(const CBMExtractCtx *ctx, TSNode node, CBMHashTable *names) {
+    static const char *const kinds[] = {
+        "statements",       "lambda_literal",       "if_statement", "while_statement",
+        "for_statement",    "switch_entry",         "catch_block",  "function_declaration",
+        "init_declaration", "subscript_declaration"};
+    const char *kind = ts_node_type(node);
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        if (strcmp(kind, kinds[i]) == 0) {
+            SwiftNames found = {ctx->arena, &ctx->result->defs, names};
+            mori_extract_swift_names(&node, ctx->source, (size_t)ctx->source_len, &found,
+                                     store_swift_name);
+            return;
+        }
+    }
+}
+
+/* Find what the innermost local name in scope holds. */
+static void mark_swift_local_callee(CBMCall *call, const SwiftScope *scopes) {
+    uint32_t limit = UINT32_MAX;
+    SwiftNameValue value = SWIFT_NAME_OUTER;
+    while (value == SWIFT_NAME_OUTER) {
+        const SwiftScope *inner = NULL;
+        for (const SwiftScope *s = scopes; s; s = s->next) {
+            if (call->site_start_byte >= s->start && call->site_start_byte < s->end &&
+                s->start < limit && (!inner || s->start > inner->start)) {
+                inner = s;
+            }
+        }
+        if (!inner) {
+            break;
+        }
+        call->callee_is_locally_bound = true;
+        value = inner->value;
+        limit = inner->start;
+    }
+    call->callee_holds_own_member = call->callee_is_locally_bound && value != SWIFT_NAME_OTHER;
+}
+
+static void mark_swift_local_callees(CBMFileResult *result, const CBMHashTable *names) {
+    for (int i = 0; i < result->calls.count; i++) {
+        CBMCall *call = &result->calls.items[i];
+        if (call->callee_name) {
+            mark_swift_local_callee(call, cbm_ht_get(names, call->callee_name));
+        }
+    }
+}
+
 static void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
                                 WalkState *state) {
     const bool assignment = cbm_kind_in_set(node, spec->assignment_node_types);
@@ -3184,6 +3289,131 @@ static void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSp
                                .scope_end_byte = row->scope_end_byte,
                                .constructed = type && row->constructed,
                            });
+    }
+}
+
+/* The property that a JS/TS node takes out of an object under its own name: `foo` in
+ * `{ foo }`, `{ foo = 1 }` and `{ foo: other }` on the left, and in `foo = form.foo`. */
+static TSNode script_unpacked_name(CBMExtractCtx *ctx, TSNode node) {
+    const TSNode none = {0};
+    const char *kind = ts_node_type(node);
+    if (strcmp(kind, "shorthand_property_identifier_pattern") == 0) {
+        return node;
+    }
+    if (strcmp(kind, "pair_pattern") == 0) {
+        TSNode key = ts_node_child_by_field_name(node, TS_FIELD("key"));
+        /* `{ "foo": other }`: the text without its quotes. */
+        return !ts_node_is_null(key) && strcmp(ts_node_type(key), "string") == 0
+                   ? cbm_find_child_by_kind(key, "string_fragment")
+                   : key;
+    }
+    TSNode name;
+    TSNode value;
+    if (strcmp(kind, "variable_declarator") == 0) {
+        name = ts_node_child_by_field_name(node, TS_FIELD("name"));
+        value = ts_node_child_by_field_name(node, TS_FIELD("value"));
+    } else if (strcmp(kind, "assignment_expression") == 0) {
+        name = ts_node_child_by_field_name(node, TS_FIELD("left"));
+        value = ts_node_child_by_field_name(node, TS_FIELD("right"));
+    } else {
+        return none;
+    }
+    if (ts_node_is_null(name) || ts_node_is_null(value) ||
+        strcmp(ts_node_type(name), "identifier") != 0 ||
+        strcmp(ts_node_type(value), "member_expression") != 0) {
+        return none;
+    }
+    TSNode property = ts_node_child_by_field_name(value, TS_FIELD("property"));
+    if (ts_node_is_null(property)) {
+        return none;
+    }
+    uint32_t start = ts_node_start_byte(name);
+    uint32_t len = ts_node_end_byte(name) - start;
+    uint32_t property_start = ts_node_start_byte(property);
+    bool same = ts_node_end_byte(property) - property_start == len &&
+                memcmp(ctx->source + start, ctx->source + property_start, len) == 0;
+    return same ? name : none;
+}
+
+static void collect_script_unpacked(CBMExtractCtx *ctx, TSNode node, CBMHashTable *names) {
+    TSNode name = script_unpacked_name(ctx, node);
+    if (!ts_node_is_null(name)) {
+        const char *text = cbm_node_text(ctx->arena, name, ctx->source);
+        if (text && text[0]) {
+            cbm_ht_set(names, text, (void *)text);
+        }
+    }
+}
+
+static void add_script_name(CBMExtractCtx *ctx, TSNode name, CBMHashTable *names) {
+    if (!ts_node_is_null(name) && strcmp(ts_node_type(name), "identifier") == 0) {
+        const char *text = cbm_node_text(ctx->arena, name, ctx->source);
+        if (text && text[0]) {
+            cbm_ht_set(names, text, (void *)text);
+        }
+    }
+}
+
+/* The names that a JS/TS node gives a value: `foo` in `const foo = start()`, in `foo = x`
+ * and in `const [on, foo] = toggle()`. */
+static void collect_script_given(CBMExtractCtx *ctx, TSNode node, CBMHashTable *names) {
+    const char *kind = ts_node_type(node);
+    TSNode name;
+    if (strcmp(kind, "variable_declarator") == 0) {
+        if (ts_node_is_null(ts_node_child_by_field_name(node, TS_FIELD("value")))) {
+            return;
+        }
+        name = ts_node_child_by_field_name(node, TS_FIELD("name"));
+    } else if (strcmp(kind, "assignment_expression") == 0) {
+        name = ts_node_child_by_field_name(node, TS_FIELD("left"));
+    } else {
+        return;
+    }
+    if (!ts_node_is_null(name) && strcmp(ts_node_type(name), "array_pattern") == 0) {
+        uint32_t count = ts_node_named_child_count(name);
+        for (uint32_t i = 0; i < count; i++) {
+            add_script_name(ctx, ts_node_named_child(name, i), names);
+        }
+        return;
+    }
+    add_script_name(ctx, name, names);
+}
+
+static void mark_given_callees(CBMFileResult *result, CBMHashTable *names) {
+    for (int i = 0; i < result->imports.count; i++) {
+        const char *name = result->imports.items[i].local_name;
+        if (name && name[0]) {
+            cbm_ht_set(names, name, (void *)name);
+        }
+    }
+    for (int i = 0; i < result->calls.count; i++) {
+        CBMCall *call = &result->calls.items[i];
+        if (call->callee_name && cbm_ht_has(names, call->callee_name)) {
+            call->callee_is_given = true;
+        }
+    }
+}
+
+/* After the walk: a function can stand above the declaration it uses. A Vue or Svelte file has
+ * a walk for each of its scripts, so a mark is only ever set. */
+static void mark_unpacked_names(CBMFileResult *result, const CBMHashTable *names) {
+    for (int i = 0; i < result->calls.count; i++) {
+        CBMCall *call = &result->calls.items[i];
+        if (call->callee_name && cbm_ht_has(names, call->callee_name)) {
+            call->callee_is_unpacked = true;
+        }
+    }
+    for (int i = 0; i < result->usages.count; i++) {
+        CBMUsage *usage = &result->usages.items[i];
+        if (usage->ref_name && cbm_ht_has(names, usage->ref_name)) {
+            usage->name_is_unpacked = true;
+        }
+    }
+    for (int i = 0; i < result->rw.count; i++) {
+        CBMReadWrite *rw = &result->rw.items[i];
+        if (rw->var_name && cbm_ht_has(names, rw->var_name)) {
+            rw->name_is_unpacked = true;
+        }
     }
 }
 
@@ -3250,6 +3480,12 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
     bool tf_module = ctx->language == CBM_LANG_HCL && ext &&
                      (strcmp(ext, ".tf") == 0 || strcmp(ext, ".tofu") == 0);
 
+    bool script = ctx->language == CBM_LANG_JAVASCRIPT || ctx->language == CBM_LANG_TYPESCRIPT ||
+                  ctx->language == CBM_LANG_TSX || ctx->language == CBM_LANG_ARKTS;
+    CBMHashTable *unpacked = script ? cbm_ht_create(CBM_SZ_64) : NULL;
+    CBMHashTable *given = script ? cbm_ht_create(CBM_SZ_64) : NULL;
+    CBMHashTable *swift_names = ctx->language == CBM_LANG_SWIFT ? cbm_ht_create(CBM_SZ_64) : NULL;
+
     for (;;) {
         TSNode node = ts_tree_cursor_current_node(&cursor);
         visited++;
@@ -3286,9 +3522,18 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
             handle_type_refs(ctx, node, spec, &state);
             handle_env_accesses(ctx, node, spec, &state);
             handle_type_assigns(ctx, node, spec, &state);
+            if (swift_names) {
+                handle_swift_names(ctx, node, swift_names);
+            }
             handle_string_refs(ctx, node, &state);
             handle_yaml_nested(ctx, node);
             scan_infra_bindings(ctx, node);
+            if (unpacked) {
+                collect_script_unpacked(ctx, node, unpacked);
+            }
+            if (given) {
+                collect_script_given(ctx, node, given);
+            }
 
             push_boundary_scopes(ctx, node, spec, &state, depth, &invocation);
         }
@@ -3318,6 +3563,18 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
         }
     }
 
+    if (unpacked) {
+        mark_unpacked_names(ctx->result, unpacked);
+        cbm_ht_free(unpacked);
+    }
+    if (given) {
+        mark_given_callees(ctx->result, given);
+        cbm_ht_free(given);
+    }
+    if (swift_names) {
+        mark_swift_local_callees(ctx->result, swift_names);
+        cbm_ht_free(swift_names);
+    }
     cbm_finalize_lexical_usages(ctx, &state);
     ctx->walk_nodes_visited = visited;
     ts_tree_cursor_delete(&occurrence_cursor);

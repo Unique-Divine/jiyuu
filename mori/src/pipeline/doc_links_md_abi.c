@@ -3,6 +3,7 @@
 
 #include "discover/discover.h"
 #include "doclink.h"
+#include "foundation/source_text.h"
 #include "foundation/compat_fs.h"
 #include "foundation/constants.h"
 #include "foundation/limits.h"
@@ -69,7 +70,7 @@ char *mori_md_read_member_file(const char *path, size_t *len) {
     }
     (void)fclose(f);
     *len = size >= 0 ? (size_t)size : 0;
-    return text;
+    return cbm_source_text(CBM_MEM_CLASS_OTHER, text, len, 1);
 }
 
 void mori_md_free_member_file(char *text) {

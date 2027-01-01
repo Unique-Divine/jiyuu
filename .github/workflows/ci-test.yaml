@@ -733,10 +733,10 @@ jobs:
         run: uv sync --frozen --group dev
         if: needs.changes.outputs.telegram == 'true'
       - name: Test
-        run: uv run --frozen pytest -q
+        run: uv run --frozen pytest -q -n auto --dist worksteal
         if: needs.changes.outputs.telegram == 'true'
       - name: Check formatting
-        run: uv run --frozen black --check main.py sanitize.py session_string_generator.py telegram_mcp tests
+        run: uv run --frozen black --check main.py sanitize.py session_string_generator.py telegram_mcp tests docker
         if: needs.changes.outputs.telegram == 'true'
       # uvx installs the published wheel without uv.lock, resolving the newest
       # versions the dependency ranges allow. Build and install the same way,
@@ -747,12 +747,29 @@ jobs:
           uv venv "$RUNNER_TEMP/telegram-fresh"
           uv pip install --python "$RUNNER_TEMP/telegram-fresh/bin/python" "$RUNNER_TEMP"/telegram-wheel/*.whl
           # -I and a neutral working directory keep the checkout off sys.path,
-          # so this imports only what the wheel installed. Importing
-          # telegram_mcp.runtime needs real Telegram config, so check the SDK
-          # API it uses and that every shipped module is present instead.
+          # so this imports only what the wheel installed. The imports need no
+          # Telegram login or settings.
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/telegram-fresh/bin/python" -I -c 'import importlib.util as u, mcp.server.fastmcp, telethon, telegram_mcp; mods = ["main", "sanitize", "session_string_generator", "telegram_mcp.runtime", "telegram_mcp.tools", "telegram_mcp.update_check"]; missing = [m for m in mods if u.find_spec(m) is None]; assert not missing, missing; print("wheel ok")'
+          "$RUNNER_TEMP/telegram-fresh/bin/python" -I -c 'import main, sanitize, session_string_generator, telegram_mcp.entrypoint, telegram_mcp.client, telegram_mcp.runner; print("wheel ok")'
         if: needs.changes.outputs.telegram == 'true'
+    needs: changes
+  # Builds the image and attaches two clients to one daemon with a fake Telegram.
+  telegram-docker:
+    if: needs.changes.outputs.telegram == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: mcp/telegram
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Install locked environment
+        run: uv sync --frozen --group dev
+      - name: Build and use the image
+        run: uv run --frozen pytest -q -s tests/docker_smoke.py
     needs: changes
   # Site manifests feed the MCP pages on uniquedivine.com. Listing Telegram's
   # tools imports the package, so this job needs its locked uv environment.

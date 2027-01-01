@@ -3,16 +3,19 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::{mem, ptr};
 
-use crate::go_eval::native::{Type, cbm_type_unknown};
+use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_constructors::context_source;
 use crate::kotlin_declarations::name_child;
 use crate::kotlin_inheritance::first_descendant;
+use crate::kotlin_member_lookup::parameters_name;
+use crate::kotlin_type_imports::function_parameters;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
     cbm_kotlin_type_node_text,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strndup};
 
 unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
@@ -24,6 +27,8 @@ const MAX_FIELDS: usize = 63;
 struct Field {
     name: *const c_char,
     ty: Type,
+    /// The entry for what the function in the property takes.
+    function: Option<(*const c_char, Type)>,
     private: bool,
 }
 
@@ -33,7 +38,12 @@ pub(crate) struct FieldList {
     pub(crate) types: *mut Type,
 }
 
-unsafe fn is_private(
+/// Whether the declaration is marked `private`.
+///
+/// # Safety
+///
+/// The declaration borrows the tree of the live context.
+pub(crate) unsafe fn is_private(
     ctx: *mut KotlinContext,
     declaration: BorrowedNode<'_>,
 ) -> bool {
@@ -48,6 +58,24 @@ unsafe fn is_private(
                     .any(|word| word == b"private")
         }
     })
+}
+
+// The context and arena are live. The property borrows their source tree.
+unsafe fn function_entry(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    name: *const c_char,
+    property: BorrowedNode<'_>,
+) -> Option<(*const c_char, Type)> {
+    // SAFETY: The context keeps its source alive, and the arena copies the text.
+    unsafe {
+        let text = function_parameters(property, context_source(ctx))?;
+        let text = cbm_arena_strndup(arena, text.as_ptr().cast(), text.len());
+        Some((
+            parameters_name(arena, name),
+            cbm_type_named(arena.cast(), text),
+        ))
+    }
 }
 
 // The context and arena are live. The parameter borrows their source tree.
@@ -84,7 +112,13 @@ unsafe fn constructor_field(
                 |node| cbm_kotlin_parse_type_node(ctx, arena, node.as_raw()),
             );
         let private = is_private(ctx, parameter);
-        Some(Field { name, ty, private })
+        let function = function_entry(ctx, arena, name, parameter);
+        Some(Field {
+            name,
+            ty,
+            function,
+            private,
+        })
     }
 }
 
@@ -126,7 +160,13 @@ unsafe fn body_field(
             ty
         };
         let private = is_private(ctx, property);
-        Some(Field { name, ty, private })
+        let function = function_entry(ctx, arena, name, property);
+        Some(Field {
+            name,
+            ty,
+            function,
+            private,
+        })
     }
 }
 
@@ -137,8 +177,10 @@ unsafe fn field_list<'a>(
     arena: *mut Arena,
     fields: impl Iterator<Item = &'a Field>,
 ) -> FieldList {
-    let (mut names, mut types): (Vec<_>, Vec<_>) =
-        fields.map(|field| (field.name, field.ty)).unzip();
+    let (mut names, mut types): (Vec<_>, Vec<_>) = fields
+        .flat_map(|field| [Some((field.name, field.ty)), field.function])
+        .flatten()
+        .unzip();
     let mut list = FieldList {
         names: ptr::null_mut(),
         types: ptr::null_mut(),

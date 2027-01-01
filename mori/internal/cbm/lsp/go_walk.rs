@@ -2,10 +2,11 @@
 
 use std::ffi::CStr;
 
-use super::bindings::{binding_name, statement, values};
+use super::bindings::{binding_name, body, statement, values};
 use super::members;
 use super::native::{File, TypeView};
 use super::{Node, builtin_call, evaluate, name, parse, qualified, spelling};
+use crate::go_cross::UNKNOWN_LOCAL_TYPE;
 
 const INVOCATION: u32 = 0;
 const REFERENCE: u32 = 1;
@@ -211,12 +212,21 @@ fn invoke_selector(file: &File<'_>, selector_node: Node<'_>, site: Node<'_>) {
         TypeView::Interface => Some(None),
         _ => {
             if matches!(file.view(recv), TypeView::Unknown) {
+                // A local variable is never the package of its name, also when
+                // only another file tells its type.
+                let local = operand.kind() == c"identifier"
+                    && name(file, operand)
+                        .is_some_and(|name| file.scope_lookup(name).is_some());
                 let operand = name(file, operand).unwrap_or(c"?");
                 unresolved(
                     file,
                     site,
                     qualified(file, operand, member),
-                    c"unknown_receiver_type",
+                    if local {
+                        UNKNOWN_LOCAL_TYPE
+                    } else {
+                        c"unknown_receiver_type"
+                    },
                 );
             }
             None
@@ -224,20 +234,9 @@ fn invoke_selector(file: &File<'_>, selector_node: Node<'_>, site: Node<'_>) {
     };
 
     if let Some(iface) = iface {
-        if let Some(concrete) = iface.and_then(|iface| {
-            members::concrete_interface_method(file, iface, member)
-        }) {
-            if let Some(target) = concrete.qualified_name {
-                file.emit(
-                    site,
-                    target,
-                    c"lsp_interface_resolve",
-                    0.95,
-                    None,
-                    INVOCATION,
-                );
-            }
-        } else if let Some(target) =
+        // Also when the file has only one type with these methods: others can be in other
+        // files, as the real server beside a generated stub.
+        if let Some(target) =
             qualified(file, iface.unwrap_or(c"interface"), member)
         {
             file.emit(
@@ -330,14 +329,15 @@ fn invalidate_aliases(file: &File<'_>, node: Node<'_>, depth: usize) {
     }
 }
 
-fn case_type(node: Node<'_>) -> bool {
-    matches!(
-        node.kind().to_bytes(),
-        b"type_identifier" | b"qualified_type" | b"pointer_type" | b"slice_type"
-    )
-}
-
 fn type_switch(file: &File<'_>, node: Node<'_>) {
+    let Some(_scope) = file.push_scope() else {
+        return;
+    };
+    for field in [c"initializer", c"value"] {
+        if let Some(child) = node.field(field) {
+            file.walk(child);
+        }
+    }
     let mut switch_name = None;
     let mut assigned = false;
     for child in node.children() {
@@ -357,20 +357,26 @@ fn type_switch(file: &File<'_>, node: Node<'_>) {
             evaluate(file, Some(child), 0);
         }
     }
-    for branch in node
-        .named_children()
-        .filter(|node| node.kind() == c"type_case")
-    {
+    for branch in node.named_children().filter(|node| {
+        matches!(node.kind().to_bytes(), b"type_case" | b"default_case")
+    }) {
         let Some(_scope) = file.push_scope() else {
             return;
         };
-        if let Some(name) = switch_name
-            && let Some(ty) =
-                branch.named_children().find(|node| case_type(*node))
-        {
-            file.bind(name, parse(file, Some(ty)));
+        if let Some(name) = switch_name {
+            let mut types = branch
+                .children()
+                .take_while(|node| node.kind() != c":")
+                .filter(|node| node.is_named() && node.kind() != c"comment");
+            // With several types, or none in the default case, the name keeps
+            // the type of the value.
+            let ty = match (types.next(), types.next()) {
+                (Some(ty), None) => parse(file, Some(ty)),
+                _ => evaluate(file, node.field(c"value"), 0),
+            };
+            file.bind(name, ty);
         }
-        for child in branch.named_children().filter(|node| !case_type(*node)) {
+        for child in branch.children().skip_while(|node| node.kind() != c":") {
             file.walk(child);
         }
     }
@@ -380,6 +386,8 @@ fn receive(file: &File<'_>, node: Node<'_>) {
     let Some(right) = node.field(c"right") else {
         return;
     };
+    // The received value comes before the names that it gives a type.
+    file.walk(right);
     let ty = evaluate(file, Some(right), 0);
     let received = match file.view(ty) {
         TypeView::Channel(elem) => elem,
@@ -422,8 +430,16 @@ fn select(file: &File<'_>, node: Node<'_>) {
 }
 
 pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
-    statement(file, node);
     let kind = node.kind().to_bytes();
+    // A new name counts only after its declaration: the right side of
+    // `time := time.Now()` is a call into the package.
+    let declares = matches!(
+        kind,
+        b"short_var_declaration" | b"var_spec" | b"const_spec" | b"range_clause"
+    );
+    if !declares {
+        statement(file, node);
+    }
     let scoped_statement = matches!(
         kind,
         b"if_statement" | b"for_statement" | b"expression_switch_statement"
@@ -438,10 +454,14 @@ pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
         b"call_expression" => invocation(file, node),
         b"type_switch_statement" => return type_switch(file, node),
         b"select_statement" => return select(file, node),
+        b"func_literal" => return body(file, node),
         _ => {}
     }
 
-    let _scope = if scoped_statement || kind == b"block" {
+    // Each case is a block of its own, also after a `fallthrough`.
+    let is_block =
+        matches!(kind, b"block" | b"expression_case" | b"default_case");
+    let _scope = if scoped_statement || is_block {
         let Some(scope) = file.push_scope() else {
             return;
         };
@@ -449,17 +469,10 @@ pub(super) fn resolve(file: &File<'_>, node: Node<'_>) {
     } else {
         None
     };
-    if scoped_statement && let Some(initializer) = node.field(c"initializer") {
-        statement(file, initializer);
-    }
-    if kind == b"for_statement"
-        && let Some(range) = node
-            .named_children()
-            .find(|node| node.kind() == c"range_clause")
-    {
-        statement(file, range);
-    }
     for child in node.children() {
         file.walk(child);
+    }
+    if declares {
+        statement(file, node);
     }
 }

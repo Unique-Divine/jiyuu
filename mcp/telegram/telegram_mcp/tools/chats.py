@@ -7,6 +7,7 @@ from telethon.tl.tlobject import TLObject, TLRequest
 
 from telethon import errors
 
+from telegram_mcp.connection import TelegramConnectionError
 from telegram_mcp.runtime import *
 
 
@@ -168,8 +169,7 @@ class CreateForumTopicRequest(TLRequest):
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Get Chats", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
-async def get_chats(account: str | None = None, page: int = 1, page_size: int = 20) -> str:
+async def get_chats(account: Account = None, page: int = 1, page_size: int = 20) -> str:
     """
     Get a paginated list of chats, including their latest message ID and date.
     Args:
@@ -232,9 +232,8 @@ async def get_chats(account: str | None = None, page: int = 1, page_size: int = 
         idempotentHint=True,
     )
 )
-@with_account(readonly=False)
 @validate_id("channel")
-async def subscribe_public_channel(channel: Union[int, str], account: str | None = None) -> str:
+async def subscribe_public_channel(channel: Union[int, str], account: Account = None) -> str:
     """
     Subscribe (join) to a public channel or supergroup by username or ID.
 
@@ -260,13 +259,12 @@ async def subscribe_public_channel(channel: Union[int, str], account: str | None
 
 
 @mcp.tool(annotations=ToolAnnotations(title="List Topics", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
 async def list_topics(
     chat_id: int,
     limit: int = 200,
     offset_topic: int = 0,
     search_query: str | None = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Retrieve forum topics from a supergroup with the forum feature enabled.
@@ -354,10 +352,9 @@ async def list_topics(
         title="Enable Forum Topics", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def enable_forum_topics(
-    chat_id: Union[int, str], tabs: bool = True, account: str | None = None
+    chat_id: Union[int, str], tabs: bool = True, account: Account = None
 ) -> str:
     """
     Enable Telegram forum topics for a supergroup.
@@ -401,14 +398,13 @@ async def enable_forum_topics(
         title="Create Forum Topic", openWorldHint=True, destructiveHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
 async def create_forum_topic(
     chat_id: Union[int, str],
     title: str,
     icon_color: int | None = None,
     icon_emoji_id: int | None = None,
-    account: str | None = None,
+    account: Account = None,
 ) -> str:
     """
     Create a Telegram forum topic in a forum-enabled supergroup.
@@ -486,8 +482,72 @@ def _extract_created_topic_id(result) -> Optional[int]:
     return None
 
 
+class _ExpiredCursor(Exception):
+    pass
+
+
+def _align_dialog_offset(iterator):
+    """Correct Telethon 1.46's next RPC at the end of its 100-dialog buffer."""
+    # Telethon pairs the last peer with the last dated message, even if
+    # they differ. Resume from one row and let its seen set drop overlaps.
+    request = iterator.request
+    last = iterator.buffer[-1]
+    request.exclude_pinned = not last.pinned
+    for row in reversed(iterator.buffer):
+        if row.date and row.pinned == last.pinned:
+            request.offset_peer = row.input_entity
+            request.offset_date = row.date
+            request.offset_id = row.message.id
+            return
+    # No dated row in this section. Keep the peer, not a pinned message.
+    request.offset_id = 0
+    request.offset_date = None
+
+
+async def _dialog_page(cl, limit: int, archived: bool | None, cursor: str):
+    """Continue the same Telethon iterator, including its buffer and resolved peers."""
+    if not 1 <= limit <= 100:
+        raise ValueError("Paged limit must be between 1 and 100")
+
+    # A new iterator with offset_date drops undated dialogs. Keep the SDK's
+    # own continuation instead. Claim a token before awaiting to prevent two
+    # readers from splitting a page. Each account owns at most eight scans.
+    if not hasattr(cl, "_mcp_dialog_scans"):
+        cl._mcp_dialog_scans = {}
+    scans = cl._mcp_dialog_scans
+    if cursor == "start":
+        iterator = aiter(cl.iter_dialogs(archived=archived))
+        pending = []
+    else:
+        scan = scans.pop(cursor, None)
+        if scan is None or scan[0] != archived:
+            raise _ExpiredCursor
+        _, iterator, pending = scan
+
+    def remember(token):
+        if len(scans) >= 8:
+            del scans[next(iter(scans))]
+        scans[token] = (archived, iterator, pending)
+
+    try:
+        while len(pending) <= limit:
+            dialog = await anext(iterator, None)
+            if dialog is None:
+                return pending, None
+            if hasattr(iterator, "request") and iterator.index == len(iterator.buffer):
+                _align_dialog_offset(iterator)
+            pending.append(dialog)
+    except Exception as error:
+        if cursor != "start" and is_wait_error(error):
+            remember(cursor)
+        raise
+    page, pending = pending[:limit], pending[limit:]
+    following = secrets.token_urlsafe(24)
+    remember(following)
+    return page, following
+
+
 @mcp.tool(annotations=ToolAnnotations(title="List Chats", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
 async def list_chats(
     chat_type: str | None = None,
     limit: int = 20,
@@ -495,12 +555,17 @@ async def list_chats(
     unmuted_only: bool = False,
     archived: bool | None = None,
     with_about: bool = False,
-    account: str | None = None,
+    account: Account = None,
+    cursor: str | None = None,
 ) -> str:
     """
     List available chats with metadata.
 
     Args:
+        cursor: Pass "start" for a page of 1 to 100 dialogs, then pass next_cursor
+            once with the same account and filters. Stop only at null, even if results
+            is empty. After cursor_expired, restart with "start" and deduplicate by chat_id.
+            Omit cursor for the original single-list response.
         chat_type: Filter by chat type ('user', 'group', 'channel', or None for all)
         limit: Maximum number of chats to retrieve from Telegram API (applied before filtering, so fewer results may be returned when filters are active).
         unread_only: If True, only return chats with unread messages.
@@ -524,7 +589,10 @@ async def list_chats(
     try:
         cl = get_client(account)
         await ensure_connected(cl)
-        dialogs = await cl.get_dialogs(limit=limit, archived=archived)
+        if cursor is None:
+            dialogs = await cl.get_dialogs(limit=limit, archived=archived)
+        else:
+            dialogs, next_cursor = await _dialog_page(cl, limit, archived, cursor)
 
         records = []
         for dialog in dialogs:
@@ -609,6 +677,8 @@ async def list_chats(
                     elif isinstance(entity, User):
                         full = await cl(functions.users.GetFullUserRequest(id=entity))
                         about_text = getattr(full.full_user, "about", "") or ""
+                except TelegramConnectionError:
+                    raise
                 except Exception as about_err:
                     logger.warning(
                         f"list_chats: failed to fetch about for {entity.id}: {about_err}"
@@ -619,10 +689,16 @@ async def list_chats(
 
             records.append(record)
 
+        if cursor is not None:
+            return format_tool_result(records, {"next_cursor": next_cursor})
         if not records:
             return "No chats found matching the criteria."
 
         return format_tool_result(records)
+    except _ExpiredCursor:
+        return json_result(
+            {"error": {"type": "cursor_expired", "message": "Restart with cursor=start"}}
+        )
     except Exception as e:
         return log_and_format_error(
             "list_chats",
@@ -638,9 +714,8 @@ async def list_chats(
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Get Chat", openWorldHint=True, readOnlyHint=True))
-@with_account(readonly=True)
 @validate_id("chat_id")
-async def get_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def get_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Get detailed information about a specific chat.
 
@@ -667,6 +742,8 @@ async def get_chat(chat_id: Union[int, str], account: str | None = None) -> str:
             try:
                 participants_count = (await cl.get_participants(entity, limit=0)).total
                 record["participants"] = participants_count
+            except TelegramConnectionError:
+                raise
             except Exception:
                 record["participants"] = None
 
@@ -707,6 +784,8 @@ async def get_chat(chat_id: Union[int, str], account: str | None = None) -> str:
                         "date": last_msg.date,
                         "text": sanitize_user_content(last_msg.message),
                     }
+        except TelegramConnectionError:
+            raise
         except Exception as diag_ex:
             logger.warning(f"Could not get dialog info for {chat_id}: {diag_ex}")
 
@@ -718,8 +797,7 @@ async def get_chat(chat_id: Union[int, str], account: str | None = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Search Public Chats", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def search_public_chats(query: str, limit: int = 20, account: str | None = None) -> str:
+async def search_public_chats(query: str, limit: int = 20, account: Account = None) -> str:
     """
     Search for public chats, channels, or bots by username or title.
     """
@@ -736,8 +814,7 @@ async def search_public_chats(query: str, limit: int = 20, account: str | None =
 @mcp.tool(
     annotations=ToolAnnotations(title="Resolve Username", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def resolve_username(username: str, account: str | None = None) -> str:
+async def resolve_username(username: str, account: Account = None) -> str:
     """
     Resolve a username to a user or chat ID.
     """
@@ -753,8 +830,7 @@ async def resolve_username(username: str, account: str | None = None) -> str:
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Full Chat", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
-async def get_full_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def get_full_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Get full info of a channel or group including description/about text.
 
@@ -805,9 +881,8 @@ async def get_full_chat(chat_id: Union[int, str], account: str | None = None) ->
         title="Mute Chat", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def mute_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def mute_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """Mute notifications for a chat."""
     try:
         cl = get_client(account)
@@ -830,9 +905,8 @@ async def mute_chat(chat_id: Union[int, str], account: str | None = None) -> str
         title="Unmute Chat", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def unmute_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def unmute_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """Unmute notifications for a chat."""
     try:
         cl = get_client(account)
@@ -855,9 +929,8 @@ async def unmute_chat(chat_id: Union[int, str], account: str | None = None) -> s
         title="Archive Chat", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def archive_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def archive_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Archive a chat.
     """
@@ -880,9 +953,8 @@ async def archive_chat(chat_id: Union[int, str], account: str | None = None) -> 
         title="Unarchive Chat", openWorldHint=True, destructiveHint=True, idempotentHint=True
     )
 )
-@with_account(readonly=False)
 @validate_id("chat_id")
-async def unarchive_chat(chat_id: Union[int, str], account: str | None = None) -> str:
+async def unarchive_chat(chat_id: Union[int, str], account: Account = None) -> str:
     """
     Unarchive a chat.
     """
@@ -903,10 +975,9 @@ async def unarchive_chat(chat_id: Union[int, str], account: str | None = None) -
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Common Chats", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("user_id")
 async def get_common_chats(
-    user_id: Union[int, str], limit: int = 100, max_id: int = 0, account: str | None = None
+    user_id: Union[int, str], limit: int = 100, max_id: int = 0, account: Account = None
 ) -> str:
     """
     List chats shared with a specific user.
@@ -960,10 +1031,9 @@ async def get_common_chats(
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Message Read By", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def get_message_read_by(
-    chat_id: Union[int, str], message_id: int, account: str | None = None
+    chat_id: Union[int, str], message_id: int, account: Account = None
 ) -> str:
     """
     List user IDs who have read a specific message.
@@ -1051,10 +1121,9 @@ async def get_message_read_by(
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Message Link", openWorldHint=True, readOnlyHint=True)
 )
-@with_account(readonly=True)
 @validate_id("chat_id")
 async def get_message_link(
-    chat_id: Union[int, str], message_id: int, thread: bool = False, account: str | None = None
+    chat_id: Union[int, str], message_id: int, thread: bool = False, account: Account = None
 ) -> str:
     """
     Export a t.me/... link for a specific message.

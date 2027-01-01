@@ -1349,8 +1349,8 @@ TEST(contract_edge_semantically_related) {
 
 /* ── P6 (continued): the remaining pipeline edge types ─────────────────
  *  TESTS + DEPENDS_ON are produced in any pipeline path. The service-protocol
- *  edges (GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS) and INFRA_MAPS are emitted ONLY
- *  in the PARALLEL path (file_count > 50), and FILE_CHANGES_WITH needs real git
+ *  edges (GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS) and INFRA_MAPS are tested in the
+ *  PARALLEL path (more than 50 files), and FILE_CHANGES_WITH needs real git
  *  history — so those use a padded / git-initialised fixture. All fixtures here
  *  were empirically verified to produce their edge against the prod binary. */
 
@@ -1768,8 +1768,7 @@ TEST(contract_edge_depends_on) {
 }
 
 /* Index `meaningful` files plus enough trivial pad files to cross the
- * MIN_FILES_FOR_PARALLEL (=50) threshold, forcing the PARALLEL pipeline path
- * (the only path that emits GRAPHQL_CALLS/GRPC_CALLS/TRPC_CALLS/INFRA_MAPS). */
+ * MIN_FILES_FOR_PARALLEL (=50) threshold, forcing the PARALLEL pipeline path. */
 enum { PARALLEL_PAD_FILES = 52 };
 
 static cbm_store_t *index_parallel_fixture(LangProj *lp, const LangFile *meaningful, int n_mean) {
@@ -1790,8 +1789,8 @@ static cbm_store_t *index_parallel_fixture(LangProj *lp, const LangFile *meaning
     return lang_index_files(lp, files, n);
 }
 
-/* GRAPHQL_CALLS + GRPC_CALLS + TRPC_CALLS + INFRA_MAPS — all parallel-path-only,
- * so they share one padded (>50-file) index. Each edge is triggered by an
+/* GRAPHQL_CALLS + GRPC_CALLS + TRPC_CALLS + INFRA_MAPS in the parallel path:
+ * they share one padded (>50-file) index. Each edge is triggered by an
  * independent in-repo symbol whose resolved QN carries the relevant library
  * substring; combining them in one repo doesn't couple them. */
 TEST(contract_edge_parallel_service_edges) {
@@ -1964,18 +1963,32 @@ TEST(contract_calls_keep_edges_in_service_named_project) {
 #define GO_MOD \
     { "go.mod", "module example.com/shop\n\ngo 1.21\n" }
 
+/* Mori resolves calls in another way with more than 50 files. False when the answer
+ * depends on that. */
+static bool same_in_a_small_project(const char *name, const LangFile *files, int count,
+                                    const char *sql, char *out, size_t out_sz) {
+    char small[1024];
+    bool ok = padded_index_text("/tmp/cbm_svc_XXXXXX", name, files, count, 60, sql, out, out_sz) &&
+              padded_index_text("/tmp/cbm_svc_XXXXXX", name, files, count, count, sql, small,
+                                sizeof(small));
+    if (strcmp(out, small) != 0) {
+        fprintf(stderr, "  60 files: %s\n  %d files: %s\n", out, count, small);
+        return false;
+    }
+    return ok;
+}
+
 /* Each call of a gRPC method with the .proto file that its route leads to, or
  * with "-" when no file does. */
 static bool grpc_links(const char *name, const LangFile *files, int count, char *out,
                        size_t out_sz) {
-    return padded_index_text(
-        "/tmp/cbm_grpc_XXXXXX", name, files, count, 60,
+    const char *sql =
         "SELECT group_concat(line, ' ') FROM (SELECT s.name || '>' || coalesce((SELECT "
         "group_concat(h.file_path, '+') FROM edges x JOIN nodes h ON h.id = x.source_id "
         "WHERE x.target_id = e.target_id AND x.type = 'HANDLES'), '-') AS line FROM edges e "
         "JOIN nodes s ON s.id = e.source_id WHERE e.type = 'GRPC_CALLS' "
-        "AND s.name LIKE 'Buy%' ORDER BY line);",
-        out, out_sz);
+        "AND s.name LIKE 'Buy%' ORDER BY line);";
+    return same_in_a_small_project(name, files, count, sql, out, out_sz);
 }
 
 /* jiyuu#2031: the route of a call through a generated client held the project
@@ -2006,6 +2019,212 @@ TEST(contract_grpc_client_meets_proto_route) {
                                          go[3]};
     ASSERT_TRUE(grpc_links(NULL, beside_generated, 5, got, sizeof(got)));
     ASSERT_STR_EQ(got, "Buy>-");
+    PASS();
+}
+
+/* A method with other parameters or results, or a field of the name, does not implement it. */
+TEST(contract_go_implements_by_the_number_of_values) {
+    const LangFile files[] = {
+        {"go.mod", "module example.com/shop\n\ngo 1.22\n"},
+        {"api.go", "package shop\n\ntype Reader interface{ Read(a int) int }\n\n"
+                   "type Span interface {\n\tAt(start, end int) (n int, err error)\n}\n"},
+        {"types.go",
+         "package shop\n\ntype Right struct{}\n\nfunc (Right) Read(n int) int { return n }\n\n"
+         "type Params struct{}\n\nfunc (Params) Read() int { return 0 }\n\n"
+         "type Results struct{}\n\nfunc (Results) Read(a int) {}\n\n"
+         "type Field struct{ Read func(a int) int }\n\n"
+         "type Window struct{}\n\nfunc (*Window) At(int, int) (int, error) { return 0, nil }\n\n"
+         "type Point struct{}\n\nfunc (*Point) At(start int) (n int, err error) { return 0, nil "
+         "}\n"}};
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, sizeof(files) / sizeof(files[0]),
+        "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT e.type || ':' || s.name || '>' "
+        "|| t.name AS line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = "
+        "e.target_id WHERE e.type IN ('IMPLEMENTS', 'OVERRIDE') ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "IMPLEMENTS:Right>Reader IMPLEMENTS:Window>Span OVERRIDE:At>At "
+                       "OVERRIDE:Read>Read");
+    PASS();
+}
+
+/* Which type and trait an impl names, when others have the same names. */
+TEST(contract_rust_impl_names_the_right_type) {
+#define CARD_IMPL(type) "impl Show for " type " {\n    fn show(&self) {}\n}\n"
+    const LangFile files[] = {
+        {"app/Cargo.toml", "[package]\nname = \"app\"\n\n[dependencies]\nkit = \"1\"\n"},
+        {"app/src/lib.rs", "pub use b::Card;\n"},
+        {"app/src/a.rs", "pub struct Card;\npub trait Show {}\n"},
+        {"app/src/b.rs", "pub struct Card;\n"},
+        {"app/src/c.rs", "pub struct Card;\n"},
+        {"app/src/show.rs", "pub trait Show {\n    fn show(&self);\n}\n"},
+        {"app/src/tag.rs", "pub struct Tag;\nuse crate::show::Show;\n" CARD_IMPL("Tag")},
+        {"app/src/by_use.rs", "use crate::b::Card;\nuse crate::show::Show;\n" CARD_IMPL("Card")},
+        {"app/src/by_path.rs", "use crate::show::Show;\n" CARD_IMPL("crate::c::Card")},
+        {"app/src/outside.rs", "use other::Card;\nuse crate::a::Show;\n" CARD_IMPL("Card")},
+        {"kit/Cargo.toml", "[package]\nname = \"my-kit\"\n\n[lib]\nname = \"kit\"\n"},
+        {"kit/src/lib.rs", "pub struct Card;\npub trait Show {}\n"},
+        {"app/src/by_crate.rs", "use kit::Card;\nuse crate::a::Show;\n" CARD_IMPL("Card")},
+        {"app/src/inline.rs",
+         "use crate::b::Card;\nmod inner {\n    use crate::a::{Card, Show};\n" CARD_IMPL(
+             "Card") "}\n"}};
+#undef CARD_IMPL
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, sizeof(files) / sizeof(files[0]),
+        "SELECT group_concat(line, ' ') FROM (SELECT s.file_path || ':' || s.name || '>' || "
+        "t.file_path AS line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON "
+        "t.id = e.target_id WHERE e.type = 'IMPLEMENTS' ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "app/src/a.rs:Card>app/src/a.rs app/src/b.rs:Card>app/src/show.rs "
+                       "app/src/c.rs:Card>app/src/show.rs "
+                       "app/src/tag.rs:Tag>app/src/show.rs kit/src/lib.rs:Card>app/src/a.rs");
+    PASS();
+}
+
+/* As in serde: a macro re-exports the traits, and structs here have their names. */
+TEST(contract_rust_impl_of_a_trait_never_goes_to_a_struct) {
+    const LangFile files[] = {
+        {"kit/Cargo.toml",
+         "[package]\nname = \"kit\"\n\n[dependencies]\nkit_core = { path = \"../kit_core\" }\n"},
+        {"kit/src/lib.rs", "macro_rules! root {\n    () => {\n        pub use kit_core::ser;\n    "
+                           "};\n}\nroot!();\nmod private;\n"},
+        {"kit/src/private.rs", "mod ser;\n"},
+        {"kit/src/private/ser.rs",
+         "use crate::ser;\nmod content {\n    use crate::ser;\n    pub struct Map;\n"
+         "    impl ser::Map for Map {}\n}\npub struct Flat;\nimpl ser::Map for Flat {}\n"},
+        {"kit_core/Cargo.toml", "[package]\nname = \"kit_core\"\n"},
+        {"kit_core/src/lib.rs", "pub mod ser;\n"},
+        {"kit_core/src/ser.rs", "pub trait Map {}\n"}};
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, sizeof(files) / sizeof(files[0]),
+        "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT s.name || '>' || t.label || "
+        "':' || t.file_path AS line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t "
+        "ON t.id = e.target_id WHERE e.type = 'IMPLEMENTS' ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "Flat>Interface:kit_core/src/ser.rs Map>Interface:kit_core/src/ser.rs");
+    PASS();
+}
+
+/* jiyuu#2031, second point: these edges depended on the number of files. */
+TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files) {
+    const LangFile files[] = {
+        GO_MOD,
+        {"pb/cart.pb.go", GO_CART_CLIENT("pb")},
+        {"cmd/buy.go", GO_CART_CALL("pb", "pb", "Buy")},
+        /* `Get` is also a verb of route registrations: an ordinary call. */
+        {"pb/stock.pb.go",
+         "package pb\n\ntype StockServiceClient interface {\n\tGet(id int) int\n}\n"},
+        {"cmd/look.go", "package cmd\n\nimport pb \"example.com/shop/pb\"\n\n"
+                        "func Look(client pb.StockServiceClient) int { return client.Get(2) }\n"},
+        /* A generated server handler calls the server, not the client. */
+        {"pb/ship_grpc.pb.go",
+         "package pb\n\ntype ShipServiceClient interface {\n\tShip(id int) int\n}\n\n"
+         "type ShipServiceServer interface {\n\tShip(id int) int\n"
+         "\tmustEmbedUnimplementedShipServiceServer()\n}\n\n"
+         "type UnimplementedShipServiceServer struct{}\n\n"
+         "func (UnimplementedShipServiceServer) Ship(id int) int { return 0 }\n"
+         "func (UnimplementedShipServiceServer) mustEmbedUnimplementedShipServiceServer() {}\n\n"
+         "func shipHandler(srv interface{}) int { return srv.(ShipServiceServer).Ship(1) }\n"},
+        {"client.ts",
+         "export function createTRPCProxyClient(opts: any): any {\n  return { invoke: () => opts "
+         "};\n"
+         "}\n\nexport function load(id: string) {\n  return createTRPCProxyClient({ id });\n}\n"}};
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, 7,
+        "SELECT group_concat(line, ' ') FROM (SELECT e.type || ':' || s.name || '>' || "
+        "replace(t.qualified_name, e.project || '.', '') AS "
+        "line FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+        "WHERE s.name IN ('Buy', 'Look', 'load', 'shipHandler') AND e.type LIKE '%CALLS' ORDER BY "
+        "line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "CALLS:Buy>pb.NewCartServiceClient CALLS:Look>pb.StockServiceClient.Get "
+                       "CALLS:shipHandler>pb.ShipServiceServer.Ship "
+                       "GRPC_CALLS:Buy>__grpc__CartService/GetCart "
+                       "TRPC_CALLS:load>__trpc__createTRPCProxyClient");
+    PASS();
+}
+
+/* A server handler calls the interface. The file also has the generated client, the stub
+ * that answers no call, or one real server, but the server can be in any other file. */
+TEST(contract_server_handler_calls_the_interface) {
+#define SERVICE(low, up)                                                              \
+    "package pb\n\ntype " up "ServiceClient interface {\n\t" up "(id int) int\n}\n\n" \
+    "type " low "ServiceClient struct{}\n\n"                                          \
+    "func (c *" low "ServiceClient) " up "(id int) int { return 0 }\n\n"              \
+    "type " up "ServiceServer interface {\n\t" up "(id int) int\n}\n\n"               \
+    "func " low "Handler(srv interface{}) int { return srv.(" up "ServiceServer)." up "(1) }\n"
+    const LangFile files[] = {
+        GO_MOD,
+        {"pb/ship.pb.go", SERVICE("ship", "Ship")},
+        {"pb/bill.pb.go",
+         SERVICE("bill", "Bill") "\ntype Desk struct{}\n\n"
+                                 "func (d *Desk) Bill(id int) int { return id }\n"},
+        {"pb/pack.pb.go",
+         SERVICE("pack", "Pack") "\ntype UnimplementedPackServiceServer struct{}\n\n"
+                                 "func (UnimplementedPackServiceServer) Pack(id int) int { "
+                                 "return 0 }\n"},
+        /* dRPC and Connect name the stub in their own way, and Connect has no client here. */
+        {"pb/fare_drpc.pb.go",
+         "package pb\n\ntype DRPCFareServer interface {\n\tFare(id int) int\n}\n\n"
+         "type DRPCFareUnimplementedServer struct{}\n\n"
+         "func (s *DRPCFareUnimplementedServer) Fare(id int) int { return 0 }\n\n"
+         "func fareHandler(srv interface{}) int { return srv.(DRPCFareServer).Fare(1) }\n"},
+        {"pb/ping.connect.go",
+         "package pb\n\ntype PingServiceHandler interface {\n\tPing(id int) int\n}\n\n"
+         "type UnimplementedPingServiceHandler struct{}\n\n"
+         "func (UnimplementedPingServiceHandler) Ping(id int) int { return 0 }\n\n"
+         "func pingHandler(svc PingServiceHandler) int { return svc.Ping(1) }\n"},
+        /* A file by hand, and a call on the generated type itself. */
+        {"desk/mail.go",
+         "package desk\n\nimport pb \"example.com/shop/pb\"\n\n"
+         "type MailServer interface {\n\tMail(id int) int\n}\n\n"
+         "type UnimplementedMailServer struct{}\n\n"
+         "func (UnimplementedMailServer) Mail(id int) int { return 0 }\n\n"
+         "func mailHandler(srv interface{}) int { return srv.(MailServer).Mail(1) }\n\n"
+         "func directHandler(s pb.UnimplementedPackServiceServer) int { return s.Pack(1) }\n"}};
+#undef SERVICE
+    char got[1024];
+    ASSERT_TRUE(same_in_a_small_project(
+        NULL, files, sizeof(files) / sizeof(files[0]),
+        "SELECT coalesce(group_concat(line, ' '), '') FROM (SELECT e.type || ':' || s.name || "
+        "'>' || replace(t.qualified_name, e.project || '.', '') AS line FROM edges e JOIN nodes "
+        "s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id WHERE s.name LIKE "
+        "'%Handler' AND e.type LIKE '%CALLS' ORDER BY line);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "CALLS:billHandler>pb.BillServiceServer.Bill "
+                       "CALLS:directHandler>pb.UnimplementedPackServiceServer.Pack "
+                       "CALLS:fareHandler>pb.DRPCFareServer.Fare "
+                       "CALLS:mailHandler>desk.MailServer.Mail "
+                       "CALLS:packHandler>pb.PackServiceServer.Pack "
+                       "CALLS:pingHandler>pb.PingServiceHandler.Ping "
+                       "CALLS:shipHandler>pb.ShipServiceServer.Ship");
+    PASS();
+}
+
+/* A small project keeps the calls of a generated file to the types of other files. */
+TEST(contract_small_project_types_calls_of_generated_files) {
+    const LangFile files[] = {
+        GO_MOD,
+        {"types/evidence.pb.go", "package types\n\ntype Evidence struct{ N int }\n\n"
+                                 "func (m *Evidence) Size() int { return m.N }\n\n"
+                                 "type EvidenceList struct{ N int }\n\n"
+                                 "func (m *EvidenceList) Size() int { return m.N }\n"},
+        {"types/vote.pb.go", "package types\n\ntype Vote struct{ N int }\n\n"
+                             "func (m *Vote) Size() int { return m.N }\n"},
+        {"types/block.pb.go",
+         "package types\n\ntype Block struct {\n\tEvidence EvidenceList\n\tVoteB *Vote\n}\n\n"
+         "func (m *Block) Measure() int { return m.Evidence.Size() + m.VoteB.Size() }\n"}};
+    char got[1024];
+    ASSERT_TRUE(padded_index_text(
+        "/tmp/cbm_svc_XXXXXX", NULL, files, 4, 4,
+        "SELECT group_concat(name, ' ') FROM (SELECT replace(t.qualified_name, e.project || '.', "
+        "'') AS name FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = "
+        "e.target_id WHERE s.name = 'Measure' AND e.type = 'CALLS' ORDER BY name);",
+        got, sizeof(got)));
+    ASSERT_STR_EQ(got, "types.EvidenceList.Size types.Vote.Size");
     PASS();
 }
 
@@ -2104,6 +2323,7 @@ SUITE(lang_contract) {
 
     /* Rich per-language invariants (P3). */
     RUN_TEST(contract_go_calls);
+    RUN_TEST(contract_go_implements_by_the_number_of_values);
     RUN_TEST(contract_rust_methods);
     RUN_TEST(contract_csharp_methods);
     RUN_TEST(contract_php_methods);
@@ -2157,5 +2377,10 @@ SUITE(lang_contract) {
     RUN_TEST(contract_calls_keep_edges_in_service_named_project);
     RUN_TEST(contract_grpc_client_meets_proto_route);
     RUN_TEST(contract_grpc_same_named_services_stay_apart);
+    RUN_TEST(contract_rust_impl_names_the_right_type);
+    RUN_TEST(contract_rust_impl_of_a_trait_never_goes_to_a_struct);
+    RUN_TEST(contract_rpc_edges_do_not_depend_on_the_number_of_files);
+    RUN_TEST(contract_server_handler_calls_the_interface);
+    RUN_TEST(contract_small_project_types_calls_of_generated_files);
     RUN_TEST(contract_edge_file_changes_with);
 }

@@ -7,7 +7,8 @@ use crate::go_eval::native::Type;
 use crate::kotlin_ast_signature::{
     argument_range, cbm_kotlin_ast_signature, child_kind,
 };
-use crate::kotlin_class_fields::class_fields;
+use crate::kotlin_class_fields::{class_fields, is_private};
+use crate::kotlin_companion::companion_alias;
 use crate::kotlin_constructors::{SECONDARY, register_source_primary};
 use crate::kotlin_declarations::{Declaration, name_child};
 use crate::kotlin_destructuring::cbm_kotlin_bind_destructuring;
@@ -23,7 +24,7 @@ use crate::kotlin_type_declaration::{
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_type_node_text};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_registry_lookup_method,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_method,
 };
 
 type Name = *const c_char;
@@ -37,14 +38,14 @@ struct DeclarationView {
 }
 
 #[repr(C)]
-struct ClassRow {
-    qualified: Name,
-    short: Name,
-    bases: *mut Name,
-    fields: *mut Name,
-    field_types: *mut Type,
-    interface: bool,
-    object: bool,
+pub(crate) struct ClassRow {
+    pub(crate) qualified: Name,
+    pub(crate) short: Name,
+    pub(crate) bases: *mut Name,
+    pub(crate) fields: *mut Name,
+    pub(crate) field_types: *mut Type,
+    pub(crate) interface: bool,
+    pub(crate) object: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -55,7 +56,10 @@ enum TypeKind {
 }
 
 unsafe extern "C" {
-    fn cbm_kotlin_add_ast_type(ctx: *mut KotlinContext, row: &ClassRow);
+    pub(crate) fn cbm_kotlin_add_ast_type(
+        ctx: *mut KotlinContext,
+        row: &ClassRow,
+    );
     fn cbm_kotlin_add_ast_member(
         ctx: *mut KotlinContext,
         name: Name,
@@ -65,6 +69,7 @@ unsafe extern "C" {
         decorators: *mut Name,
         min_args: c_int,
         max_args: c_int,
+        private: bool,
     );
 }
 
@@ -163,6 +168,30 @@ impl DeclarationView {
                 }
             }
             cbm_kotlin_add_ast_type(ctx, &row);
+            if companion
+                && !qualified.is_null()
+                && let Some(alias) =
+                    companion_alias(self.arena.cast(), qualified)
+            {
+                let bases = cbm_arena_alloc(self.arena, 2 * size_of::<Name>())
+                    .cast::<Name>();
+                if !bases.is_null() {
+                    bases.write(qualified);
+                    bases.add(1).write(ptr::null());
+                }
+                cbm_kotlin_add_ast_type(
+                    ctx,
+                    &ClassRow {
+                        qualified: alias,
+                        short: short_name(alias),
+                        bases,
+                        fields: ptr::null_mut(),
+                        field_types: ptr::null_mut(),
+                        interface: false,
+                        object: true,
+                    },
+                );
+            }
             if is_class && !row.interface {
                 register_source_primary(ctx, qualified, node);
             }
@@ -245,8 +274,15 @@ impl DeclarationView {
             };
             let (min_args, max_args) = argument_range(ctx, node);
             cbm_kotlin_add_ast_member(
-                ctx, name, qualified, owner, signature, decorators, min_args,
+                ctx,
+                name,
+                qualified,
+                owner,
+                signature,
+                decorators,
+                min_args,
                 max_args,
+                is_private(ctx, node),
             );
         }
     }

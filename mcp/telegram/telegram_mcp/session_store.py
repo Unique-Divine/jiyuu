@@ -10,11 +10,13 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -24,6 +26,8 @@ from telethon.sessions.abstract import Session
 
 MAX_PROFILE_BYTES = 4096
 CUSTODY_ID = 8274304175
+LOGIN_REQUIRED_EXIT = 77
+"""The exit status when the user has to log in. docker/serve.py waits on it."""
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 
 
@@ -35,6 +39,50 @@ class ProfileMissing(StoreError):
     """The helper confirmed that there is no entry for this label."""
 
 
+class AuthorizationInUse(StoreError):
+    """Another process on this machine holds the lock on the login."""
+
+
+class LoginRequired(StoreError):
+    """The user has to sign in to Telegram again."""
+
+
+def container_command() -> str | None:
+    """How the user runs telegram-mcp in this container. None outside a container.
+
+    The image sets this. In a container, only docker/serve.py starts daemons.
+    """
+    return os.environ.get("TELEGRAM_MCP_COMMAND")
+
+
+def drop_old_logins() -> list[str]:
+    """Remove the login settings of the old image, and name the ones that had a value."""
+    names = sorted(name for name in os.environ if name.startswith("TELEGRAM_SESSION_"))
+    return [name for name in names if os.environ.pop(name)]
+
+
+def shell_command(*args: str) -> str:
+    """The terminal command for a subcommand, which works without an install."""
+    if command := container_command():
+        return f"{command} {shlex.join(args)}"
+    home = os.environ.get("BOKU_HOME")
+    prefix = f"BOKU_HOME={shlex.quote(home)} " if home else ""
+    return f"{prefix}uvx uniquedivine-telegram-mcp@latest {shlex.join(args)}"
+
+
+def login_required(
+    label: str | None, problem: str = "was revoked or has expired"
+) -> LoginRequired:
+    account = "for one of the accounts" if label is None else f"for account '{label}'"
+    if label is None:
+        login = shell_command("login", "--profile", "LABEL").replace("LABEL", "<account>")
+    else:
+        login = shell_command("login", *(() if label == "default" else ("--profile", label)))
+    return LoginRequired(
+        f"The Telegram login {account} {problem}. Ask the user to run this in a terminal: {login}"
+    )
+
+
 def valid_name(name: str) -> str:
     if NAME.fullmatch(name) is None:
         raise StoreError("Invalid stored profile name")
@@ -42,8 +90,14 @@ def valid_name(name: str) -> str:
 
 
 def _state_dir(path: Path, *, private: bool = True) -> Path:
-    path.mkdir(mode=0o700, exist_ok=True)
-    metadata = path.lstat()
+    try:
+        path.mkdir(mode=0o700, exist_ok=True)
+        metadata = path.lstat()
+    except OSError as error:
+        raise StoreError(
+            f"Telegram MCP cannot use its state directory {path} ({error.strerror}). "
+            "Set BOKU_HOME to a folder that this user can write to."
+        ) from None
     forbidden = 0o077 if private else 0o022
     if (
         not stat.S_ISDIR(metadata.st_mode)
@@ -52,7 +106,7 @@ def _state_dir(path: Path, *, private: bool = True) -> Path:
     ):
         requirement = "private" if private else "writable only by its owner"
         raise StoreError(
-            f"Telegram MCP state directory must be {requirement} and owned by this user"
+            f"Telegram MCP state directory must be {requirement} and owned by this user: {path}"
         )
     return path
 
@@ -61,14 +115,18 @@ def _state_dir(path: Path, *, private: bool = True) -> Path:
 class State:
     tool: Path
 
-    @classmethod
-    def discover(cls) -> "State":
+    @staticmethod
+    def base_dir() -> Path:
         override = os.environ.get("BOKU_HOME")
         base = Path(override) if override else Path.home() / ".boku"
         if not base.is_absolute():
             raise StoreError("BOKU_HOME must be an absolute path")
+        return base
+
+    @classmethod
+    def discover(cls) -> "State":
         # Older call-history writers may have created these parents as 0755.
-        _state_dir(base, private=False)
+        base = _state_dir(cls.base_dir(), private=False)
         tool = _state_dir(base / "telegram-mcp", private=False)
         for name in ("secrets", "logs", "run"):
             _state_dir(tool / name)
@@ -77,6 +135,20 @@ class State:
     @property
     def socket(self) -> Path:
         return self.tool / "run" / "broker-v1.sock"
+
+    @property
+    def mcp_socket(self) -> Path:
+        return self.tool / "run" / "mcp.sock"
+
+    @property
+    def start_error(self) -> Path:
+        """Why the daemon last failed to start, for the client that is waiting."""
+        return self.tool / "run" / "start-error"
+
+    @property
+    def last_daemon(self) -> Path:
+        """What the latest daemon reports in /health, kept until `telegram-mcp stop`."""
+        return self.tool / "run" / "daemon.json"
 
 
 @dataclass(frozen=True, repr=False)
@@ -252,15 +324,23 @@ def lock_authorization(state: State, session: Session):
     if key is None or not key.key or len(key.key) != 256:
         raise StoreError("Telegram profile has no authorization")
     digest = hashlib.sha256(key.key).hexdigest()
-    return lock_file(
-        state,
-        f"authorization-{digest}.lock",
-        "Telegram authorization is already in use by this broker",
+    conflict = (
+        "Telegram authorization is already in use by another process on this machine, probably "
+        "an agent that still runs an older Telegram MCP. Close those agents, or reconnect "
+        "Telegram MCP in them, then retry."
     )
+    return lock_file(state, f"authorization-{digest}.lock", conflict, error=AuthorizationInUse)
 
 
 @contextmanager
-def lock_file(state: State, filename: str, conflict: str):
+def lock_file(
+    state: State,
+    filename: str,
+    conflict: str,
+    *,
+    timeout: float = 0,
+    error: type[StoreError] = StoreError,
+):
     import fcntl
 
     path = state.tool / "run" / filename
@@ -273,10 +353,16 @@ def lock_file(state: State, filename: str, conflict: str):
             or stat.S_IMODE(info.st_mode) & 0o077
         ):
             raise StoreError("Telegram authorization lock is not private")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise StoreError(conflict) from None
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise error(conflict) from None
+                time.sleep(min(remaining, 0.05))
         yield
     finally:
         os.close(fd)

@@ -1,9 +1,12 @@
 //! Discover package maps and resolve imports for native index runs.
 
+mod go_names;
 mod graph;
+mod import_file;
 pub(crate) mod json;
 mod manifest;
 mod namespace;
+mod package_file;
 mod php;
 mod python;
 mod resolve;
@@ -237,7 +240,9 @@ fn build(workers: &[PackageEntries], project: *const c_char) -> *mut HashTable {
             }
             let name = CStr::from_ptr(entry.name);
             let path = CStr::from_ptr(entry.path);
-            let value = if name.to_bytes().ends_with(b"\\") {
+            let value = if name.to_bytes().ends_with(b"\\")
+                || name.to_bytes().starts_with(manifest::FOLDER_KEY)
+            {
                 duplicate(path.to_bytes())
             } else {
                 cbm_pipeline_fqn_module(project, path.as_ptr())

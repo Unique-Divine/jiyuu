@@ -20,6 +20,14 @@ impl Document {
         .map(Self)
     }
 
+    /// Also reads comments and a comma after the last item.
+    pub fn read_config(bytes: &[u8]) -> Option<Self> {
+        NonNull::new(unsafe {
+            cbm_pkgmap_json_read_config(bytes.as_ptr().cast(), bytes.len())
+        })
+        .map(Self)
+    }
+
     pub fn root(&self) -> Value<'_> {
         Value(
             unsafe { cbm_pkgmap_json_root(self.0.as_ptr()) },
@@ -69,6 +77,10 @@ impl<'a> Value<'a> {
 
 unsafe extern "C" {
     fn cbm_pkgmap_json_read(bytes: *const c_char, len: usize) -> *mut c_void;
+    fn cbm_pkgmap_json_read_config(
+        bytes: *const c_char,
+        len: usize,
+    ) -> *mut c_void;
     fn cbm_pkgmap_json_free(doc: *mut c_void);
     fn cbm_pkgmap_json_root(doc: *const c_void) -> *const c_void;
     fn cbm_pkgmap_json_get(

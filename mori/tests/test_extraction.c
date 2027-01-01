@@ -6818,6 +6818,65 @@ TEST(js_imports) {
     PASS();
 }
 
+/* Names taken out of `require()` are imports of these names (jiyuu#2147). The module keeps its own
+ * row: a receiver often has its name. */
+TEST(js_require_names) {
+    static const struct {
+        const char *source;
+        const char *locals[4];
+        const char *members[4];
+    } cases[] = {
+        {"const { body } = require('./draft');", {"draft", "body"}, {NULL, "body"}},
+        {"let { body: text } = require('./draft');", {"draft", "text"}, {NULL, "body"}},
+        {"var { body = noop, other: o = noop } = require('./draft');",
+         {"draft", "body", "o"},
+         {NULL, "body", "other"}},
+        {"const body = require('./draft').body;", {"draft", "body"}, {NULL, "body"}},
+        {"const body = require('./draft').default;", {"draft", "body"}, {NULL, "(default)"}},
+        {"const draft = require('./draft');", {"draft"}, {NULL}},
+        /* The name of the module itself. */
+        {"const { draft, body } = require('./draft');", {"draft", "body"}, {"draft", "body"}},
+        /* Only the names of the first level are exports. */
+        {"const { inner: { deep }, body } = require('./draft');",
+         {"draft", "body"},
+         {NULL, "body"}},
+        {"const { inner: { deep } } = require('./draft');", {"draft"}, {NULL}},
+        {"const { ...rest } = require('./draft');", {"draft"}, {NULL}},
+        /* One name from two places means nothing for the whole file; the same place twice does. */
+        {"function f() { const { a } = require('./draft'); }\n"
+         "function g() { const { b: a } = require('./draft'); }",
+         {"draft", "draft"},
+         {NULL}},
+        {"function f() { const { a } = require('./draft'); }\n"
+         "function g() { const { a } = require('./draft'); }",
+         {"draft", "a", "draft", "a"},
+         {NULL, "a", NULL, "a"}},
+        {"require('./draft').body('a');", {"draft"}, {NULL}},
+        {"require('./draft');", {"draft"}, {NULL}},
+    };
+    static const CBMLanguage langs[] = {CBM_LANG_JAVASCRIPT, CBM_LANG_TYPESCRIPT};
+    for (size_t l = 0; l < sizeof(langs) / sizeof(langs[0]); l++) {
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            CBMFileResult *r = extract(cases[i].source, langs[l], "t", l ? "use.ts" : "use.js");
+            ASSERT_NOT_NULL(r);
+            int count = 0;
+            while (count < 4 && cases[i].locals[count]) {
+                count++;
+            }
+            ASSERT_EQ(r->imports.count, count);
+            for (int k = 0; k < count; k++) {
+                const CBMImport *imp = &r->imports.items[k];
+                const char *member = imp->is_default ? "(default)" : imp->member;
+                ASSERT_STR_EQ(imp->local_name, cases[i].locals[k]);
+                ASSERT_STR_EQ(member ? member : "", cases[i].members[k] ? cases[i].members[k] : "");
+                ASSERT_STR_EQ(imp->module_path, "./draft");
+            }
+            cbm_free_result(r);
+        }
+    }
+    PASS();
+}
+
 TEST(go_imports) {
     CBMFileResult *r =
         extract("package main\n\nimport \"fmt\"\nimport (\n    \"os\"\n    net \"net/http\"\n)\n",
@@ -15647,6 +15706,36 @@ TEST(extract_compact_is_idempotent_and_survives_empty_results) {
 
 /* ── Result spill (result_spill.c): park -> load is a faithful round trip ── */
 
+/* A name that the pipeline gives to an import of a parked result is there in
+ * every later load. */
+TEST(extract_spill_keeps_a_given_import_name) {
+    CBMFileResult *r = extract("package use\n\nimport (\n\t\"fmt\"\n\t\"example.com/shop/v2\"\n)\n",
+                               CBM_LANG_GO, "t", "use.go");
+    ASSERT_NOT_NULL(r);
+    ASSERT_STR_EQ(r->namespace_name, "use");
+    ASSERT_EQ(r->imports.count, 2);
+    ASSERT_TRUE(r->imports.items[1].local_name_from_path);
+    cbm_result_compact(r);
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/cbm_spill_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(dir));
+    cbm_result_spill_t *sp = cbm_result_spill_open(dir, 1, 2);
+    ASSERT_NOT_NULL(sp);
+    ASSERT_TRUE(cbm_result_spill_park(sp, 0, 1, r));
+    cbm_result_spill_name_import(sp, 0, 1, "ignored"); /* an empty slot */
+    cbm_result_spill_name_import(sp, 1, 1, "shop");
+    for (int i = 0; i < 2; i++) {
+        CBMFileResult *back = cbm_result_spill_load(sp, 1);
+        ASSERT_NOT_NULL(back);
+        ASSERT_STR_EQ(back->imports.items[0].local_name, "fmt");
+        ASSERT_STR_EQ(back->imports.items[1].local_name, "shop");
+        cbm_free_result(back);
+    }
+    cbm_result_spill_close(sp);
+    cbm_rmdir(dir);
+    PASS();
+}
+
 TEST(extract_spill_round_trip_keeps_every_field) {
     CBMFileResult *r = extract(COMPACT_PY_SRC, CBM_LANG_PYTHON, "t", "svc.py");
     CBMFileResult *ref = extract(COMPACT_PY_SRC, CBM_LANG_PYTHON, "t", "svc.py");
@@ -17270,7 +17359,7 @@ TEST(spawn_patterns_extracted_calls) {
         {"subprocess.check_output", "make"},
         {"system", "rm"},
         {"os/exec.Command", "kubectl"},
-        {"spawn", "node"},
+        {"child_process.spawn", "node"},
     };
     const size_t file_count = sizeof(fixtures) / sizeof(fixtures[0]);
     const size_t expected_count = sizeof(expected) / sizeof(expected[0]);
@@ -17385,6 +17474,7 @@ SUITE(extraction) {
     RUN_TEST(extract_compact_keeps_every_field_and_shrinks_the_arena);
     RUN_TEST(extract_compact_is_idempotent_and_survives_empty_results);
     RUN_TEST(extract_spill_round_trip_keeps_every_field);
+    RUN_TEST(extract_spill_keeps_a_given_import_name);
     RUN_TEST(extract_spill_refuses_below_the_free_disk_floor);
     RUN_TEST(extract_lsp_skipped_file_gets_no_walk);
     RUN_TEST(extract_walk_truncated_when_a_node_budget_is_set);
@@ -17771,6 +17861,7 @@ SUITE(extraction) {
     RUN_TEST(python_imports);
     RUN_TEST(python_package_relative_import_paths);
     RUN_TEST(js_imports);
+    RUN_TEST(js_require_names);
     RUN_TEST(go_imports);
     RUN_TEST(go_cgo_pseudo_import_dropped);
     RUN_TEST(bash_imports_are_sourced_files_only);

@@ -1,5 +1,6 @@
 /* ABI for C layouts and yyjson's inline API used by the Rust package map. */
 #include "discover/discover.h"
+#include "foundation/source_text.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
 #include "foundation/constants.h"
@@ -7,6 +8,7 @@
 #include "foundation/win_utf8.h"
 #include "native_tree_ffi.h"
 #include "pipeline/pkgmap_bridge.h"
+#include "result_spill.h"
 #include <sys/stat.h>
 
 void *cbm_pkgmap_tracked_calloc(size_t size) {
@@ -32,6 +34,11 @@ const char *cbm_pkgmap_file_at(const cbm_file_info_t *files, int index, const ch
 
 yyjson_doc *cbm_pkgmap_json_read(const char *source, size_t len) {
     return yyjson_read(source, len, 0);
+}
+
+/* A tsconfig.json can have comments and a comma after the last item. */
+yyjson_doc *cbm_pkgmap_json_read_config(const char *source, size_t len) {
+    return yyjson_read(source, len, YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS);
 }
 
 void cbm_pkgmap_json_free(yyjson_doc *doc) {
@@ -84,6 +91,10 @@ char *cbm_pkgmap_read_manifest(const char *path, int *out_len) {
     size_t nread = fread(buf, SKIP_ONE, (size_t)size, f);
     (void)fclose(f);
     buf[nread] = '\0';
+    buf = cbm_source_text(CBM_MEM_CLASS_EXTRACT, buf, &nread, SKIP_ONE);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }
@@ -276,9 +287,28 @@ bool cbm_pkgmap_skip_dir(const char *name, const char *rel, char *const *exclude
            cbm_pipeline_relpath_is_excluded(rel, excluded, count);
 }
 
+void cbm_pipeline_name_go_imports(const cbm_pipeline_ctx_t *ctx,
+                                  const mori_go_packages_t *go_packages, const char *rel,
+                                  CBMFileResult *result, int slot) {
+    for (int i = 0; i < result->imports.count; i++) {
+        CBMImport *import = &result->imports.items[i];
+        char *name = mori_go_import_name(go_packages, ctx, rel, import);
+        if (!name) {
+            continue;
+        }
+        const char *stored = cbm_arena_strdup(&result->arena, name);
+        if (stored) {
+            import->local_name = stored;
+            cbm_result_spill_name_import(ctx->spill, slot, i, name);
+        }
+        mori_go_import_name_free(name);
+    }
+}
+
 CBMHashTable *cbm_pipeline_namespace_map_for_run(const cbm_pipeline_ctx_t *ctx,
                                                  const char *const *namespaces,
-                                                 const cbm_file_info_t *files, int count) {
+                                                 const cbm_file_info_t *files, int count,
+                                                 mori_go_packages_t **go_packages) {
     int total = ctx->package_names ? ctx->package_count : count;
     const cbm_file_info_t *all = ctx->package_names ? ctx->package_files : files;
     const char **rels = calloc((size_t)total + 1, sizeof(*rels));
@@ -295,6 +325,7 @@ CBMHashTable *cbm_pipeline_namespace_map_for_run(const cbm_pipeline_ctx_t *ctx,
             names[i] = !extracted ? namespaces[i] : fresh ? *fresh : ctx->package_names[i];
         }
         map = cbm_pipeline_namespace_map_build_names(ctx->project_name, names, rels, total);
+        *go_packages = mori_go_packages_build(ctx->project_name, names, rels, total);
     }
     cbm_ht_free(extracted);
     free(rels);

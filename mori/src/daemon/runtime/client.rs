@@ -735,12 +735,34 @@ unsafe extern "C" fn cbm_daemon_runtime_client_connect(
     timeout_ms: u32,
     result_out: *mut ConnectResult,
 ) -> *mut Client {
+    // SAFETY: C lends every argument for the call.
+    unsafe {
+        cbm_daemon_runtime_client_connect_patient(
+            endpoint, identity, timeout_ms, timeout_ms, result_out,
+        )
+    }
+}
+
+/// Like cbm_daemon_runtime_client_connect, with a separate limit for the
+/// daemon's answer. The connect limit covers a socket that is missing or
+/// refuses, and a daemon that dies closes the connection at once.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_daemon_runtime_client_connect_patient(
+    endpoint: *const Endpoint,
+    identity: *const Identity,
+    connect_timeout_ms: u32,
+    answer_timeout_ms: u32,
+    result_out: *mut ConnectResult,
+) -> *mut Client {
     // SAFETY: C lends the endpoint, identity and output for the call.
     let (result, connection, identity, request) = unsafe {
         let Some(result) = cleared(result_out) else {
             return null_mut();
         };
-        if endpoint.is_null() || timeout_ms == WAIT_FOREVER {
+        if endpoint.is_null()
+            || connect_timeout_ms == WAIT_FOREVER
+            || answer_timeout_ms == WAIT_FOREVER
+        {
             return null_mut();
         }
         let identity = identity.as_ref();
@@ -748,7 +770,8 @@ unsafe extern "C" fn cbm_daemon_runtime_client_connect(
         else {
             return null_mut();
         };
-        let Some(connection) = Connection::connect(endpoint, timeout_ms) else {
+        let Some(connection) = Connection::connect(endpoint, connect_timeout_ms)
+        else {
             return null_mut();
         };
         (result, connection, identity, request)
@@ -760,10 +783,12 @@ unsafe extern "C" fn cbm_daemon_runtime_client_connect(
     // closes without reading this HELLO. If the close comes first, the send
     // fails while the daemon's reason is still queued here.
     let received = if sent {
-        connection.receive_bounded(timeout_ms, wire::HELLO_RESPONSE_SIZE)
+        connection.receive_bounded(answer_timeout_ms, wire::HELLO_RESPONSE_SIZE)
     } else {
-        connection
-            .receive_after_failed_send(timeout_ms, wire::HELLO_RESPONSE_SIZE)
+        connection.receive_after_failed_send(
+            answer_timeout_ms,
+            wire::HELLO_RESPONSE_SIZE,
+        )
     };
     let valid = received
         .response(op::HELLO)

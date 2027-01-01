@@ -55,10 +55,6 @@ cbm_pipeline_t *cbm_pipeline_new(const char *repo_path, const char *db_path, cbm
  * When enabled, the pipeline writes a compressed artifact after indexing. */
 void cbm_pipeline_set_persistence(cbm_pipeline_t *p, bool enabled);
 
-/* This run starts from the index in the checkout. If it changes nothing but the
- * Git data, the files of that index stay as they are. */
-void cbm_pipeline_set_imported(cbm_pipeline_t *p, bool imported);
-
 /* The repair of this run refreshed the Git data and nothing else. */
 void cbm_pipeline_note_git_only(cbm_pipeline_t *p);
 
@@ -109,6 +105,11 @@ int cbm_pipeline_background_worker_width(int foreground, int headroom);
  * of the generic pipeline-error hint. Valid until the next cbm_pipeline_run or
  * cbm_pipeline_free(). Returns "" for NULL p. */
 const char *cbm_pipeline_export_error(const cbm_pipeline_t *p);
+
+/* The path in the project of the file that stopped the last run, because Mori
+ * could not read or parse it, or "". Steps of the run write it. */
+enum { CBM_PIPELINE_STOPPED_BY_SIZE = 4096 };
+char *cbm_pipeline_stopped_by(cbm_pipeline_t *p);
 
 /* Free a pipeline and all its internal state. NULL-safe. */
 void cbm_pipeline_free(cbm_pipeline_t *p);
@@ -181,7 +182,7 @@ typedef struct {
                    * "parse timeout", "read failed"). For phase "parse_partial"
                    * this carries the 1-based line-range list ("12-40,88-90")
                    * of the unparseable regions. */
-    char *phase;  /* "read" | "extract" | "oversized" | "parse_partial".
+    char *phase;  /* "read" | "extract" | "oversized" | "binary" | "parse_partial".
                    * "parse_partial" (#963) is NOT a skip: the file WAS indexed
                    * but contains tree-sitter ERROR/MISSING regions whose
                    * constructs are absent from the graph (best-effort signal —
@@ -533,6 +534,11 @@ bool cbm_suppress_external_import_shadow(const char *callee_name, const char *st
                                          const CBMHashTable *indexed_packages,
                                          const CBMHashTable *declared_packages);
 
+/* The name for the guard above to look up in the imports. In Go a file imports packages
+ * and not their members, so it is `time` for `time.Parse`. Otherwise the callee itself.
+ * `buf` holds the result when it is a part of the callee. */
+const char *cbm_import_bound_name(bool is_go, const char *callee_name, char *buf, size_t buf_len);
+
 /* True when the tree itself declares the package that `module_path` is in.
  * `declared_packages` is the pipeline namespace map; NULL gives false. */
 bool cbm_registry_names_declared_package(const CBMHashTable *declared_packages,
@@ -547,15 +553,14 @@ bool cbm_registry_names_declared_package(const CBMHashTable *declared_packages,
 bool cbm_go_suppress_weak_method_match(bool is_go, bool is_method, const char *strategy,
                                        double confidence);
 
-/* A bare Go `init` (a call or reference that is not the member half of a
- * selector) is always a local name: Go forbids referring to a package init
- * function, and a method or field needs a selector. True when such a name
- * resolved onto a Function (every Go Function named init is a package init;
- * any registry strategy) or onto a Method or Field found by a weak short-name
- * strategy. lsp_* answers are kept. Go only. Pure; unit-tested in
+/* A bare Go name (a call or reference that is not the member half of a selector)
+ * never means a method or a field. True when a weak short-name strategy found one
+ * for it, as for the conversion `int64(n)`. A bare `init` is always a local name,
+ * because Go forbids referring to a package init function: also true for any Function
+ * of that name. lsp_* answers are kept. Go only. Pure; unit-tested in
  * test_registry.c; wired in pass_calls.c, pass_usages.c and pass_parallel.c. */
-bool cbm_go_suppress_bare_init_bind(bool is_go, bool is_member, const char *name,
-                                    const char *strategy, const char *target_label);
+bool cbm_go_suppress_bare_bind(bool is_go, bool is_member, const char *name, const char *strategy,
+                               const char *target_label);
 
 /* Import-binding counterpart (#2127). True when the callee's root identifier
  * is bound by an import of this file whose module chain contradicts the

@@ -1,5 +1,6 @@
 //! Plan an incremental closure repair against the previous generation.
 
+use crate::closed_files::TAKEN_OVER;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::slice;
@@ -40,6 +41,7 @@ unsafe extern "C" fn mori_closure_classify_manifest(
     context: *mut c_void,
     discovered: PathFn,
     try_seed_alias: PathFn,
+    closed: PathFn,
 ) -> *const c_char {
     // SAFETY: the caller lends an exclusive request for this call.
     let delta = unsafe { &mut *delta };
@@ -92,6 +94,9 @@ unsafe extern "C" fn mori_closure_classify_manifest(
         if old_digest == Some(digest) {
             continue;
         }
+        if old_digest == Some(TAKEN_OVER.as_bytes()) {
+            return c"closed_file_opened".as_ptr();
+        }
         // A commit or a branch switch changes no file by itself. The repair
         // refreshes the Branch node and the file history from Git.
         if path == git_context {
@@ -114,10 +119,18 @@ unsafe extern "C" fn mori_closure_classify_manifest(
     }
 
     let mut end = changed;
+    let mut closed_found = false;
     for row in stored {
         // SAFETY: this string belongs to a validated, live manifest row.
         let path = unsafe { CStr::from_ptr(row.path).to_bytes() };
         if fresh_paths.contains(path) {
+            continue;
+        }
+        // A file that Mori may not read any more is still there. It changes no
+        // other file, and its rows stay.
+        // SAFETY: the context and path stay live through the callback.
+        if unsafe { closed(context, row.path) } {
+            closed_found = true;
             continue;
         }
         // Preserve the C treatment of absent rows, including virtual rows.
@@ -132,12 +145,12 @@ unsafe extern "C" fn mori_closure_classify_manifest(
         }
     }
 
-    if end == 0 && !governed_seeded && !git_moved {
+    if end == 0 && !governed_seeded && !git_moved && !closed_found {
         return c"no_file_delta".as_ptr();
     }
     delta.changed_count = changed as c_int;
     delta.deleted_count = (end - changed) as c_int;
-    delta.git_only = end == 0 && !governed_seeded;
+    delta.git_only = end == 0 && !governed_seeded && !closed_found;
     std::ptr::null()
 }
 
@@ -321,108 +334,14 @@ struct SurfacePlan {
     _opaque: [u8; 0],
 }
 
-#[repr(C)]
-struct SurfacePartitionRows {
-    path: *const c_char,
-    stored: *const c_void,
-    fresh: *const c_void,
-    /// The previous generation did not have this file.
-    added: bool,
-}
-
-type PartitionRowCheck =
-    unsafe extern "C" fn(*mut SurfacePlan, *const SurfacePartitionRows) -> bool;
-type PartitionAppend = unsafe extern "C" fn(*mut SurfacePlan, *const c_char);
-
-#[repr(C)]
-struct SurfacePartitionOps {
-    allocate: unsafe extern "C" fn(*mut SurfacePlan) -> bool,
-    lookup: unsafe extern "C" fn(
-        *mut SurfacePlan,
-        c_int,
-        bool,
-    ) -> *const SurfacePartitionRows,
-    namespace_decline: unsafe extern "C" fn(
-        *mut SurfacePlan,
-        *const SurfacePartitionRows,
-    ) -> *const c_char,
-    equal_hash: PartitionRowCheck,
-    adds_names: PartitionRowCheck,
-    scope_repairable: PartitionRowCheck,
-    append_body: PartitionAppend,
-    append_changed: PartitionAppend,
-    append_deleted: PartitionAppend,
-    mark_deleted_scope_changed: unsafe extern "C" fn(*mut SurfacePlan),
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_closure_partition_targets(
-    state: *mut SurfacePlan,
-    changed: c_int,
-    deleted: c_int,
-    ops: &SurfacePartitionOps,
-) -> *const c_char {
-    // SAFETY: Native code owns the state, target block, and removed-name
-    // scratch. Each lookup returns a native-initialized tuple, live until the
-    // next lookup. We read its pointers without dereferencing the rows or path
-    // and pass the same native tuple to callbacks.
-    unsafe {
-        if !(ops.allocate)(state) {
-            return c"alloc".as_ptr();
-        }
-        for i in 0..changed {
-            let rows = (ops.lookup)(state, i, false);
-            if (*rows).fresh.is_null()
-                || ((*rows).stored.is_null() && !(*rows).added)
-            {
-                return c"missing_surface_row".as_ptr();
-            }
-            if (*rows).added {
-                (ops.append_changed)(state, (*rows).path);
-                continue;
-            }
-            let decline = (ops.namespace_decline)(state, rows);
-            if !decline.is_null() {
-                return decline;
-            }
-            if (ops.equal_hash)(state, rows) {
-                (ops.append_body)(state, (*rows).path);
-                continue;
-            }
-            if (ops.adds_names)(state, rows) {
-                return c"added_definition_names".as_ptr();
-            }
-            if !(ops.scope_repairable)(state, rows) {
-                return c"doc_scope_changed".as_ptr();
-            }
-            (ops.append_changed)(state, (*rows).path);
-        }
-        for i in 0..deleted {
-            let rows = (ops.lookup)(state, i, true);
-            let decline = (ops.namespace_decline)(state, rows);
-            if !decline.is_null() {
-                return decline;
-            }
-            (ops.append_deleted)(state, (*rows).path);
-            if !(*rows).stored.is_null() && !(ops.scope_repairable)(state, rows)
-            {
-                (ops.mark_deleted_scope_changed)(state);
-            }
-        }
-    }
-    std::ptr::null()
-}
-
 type SurfaceCheck = unsafe extern "C" fn(*mut SurfacePlan) -> *const c_char;
 
 #[repr(C)]
 struct SurfaceOps {
     load_stored: SurfaceCheck,
     load_doc_links: SurfaceCheck,
-    index_rows: SurfaceCheck,
     probe: SurfaceCheck,
     partition_targets: SurfaceCheck,
-    release_row_index: unsafe extern "C" fn(*mut SurfacePlan),
     query_dependents: unsafe extern "C" fn(*mut SurfacePlan, bool) -> bool,
     release_targets: unsafe extern "C" fn(*mut SurfacePlan),
     deleted_doc_scope_changed: unsafe extern "C" fn(*const SurfacePlan) -> bool,
@@ -440,7 +359,6 @@ unsafe extern "C" fn mori_closure_probe_surfaces_and_dependents(
             for check in [
                 ops.load_stored,
                 ops.load_doc_links,
-                ops.index_rows,
                 ops.probe,
                 ops.partition_targets,
             ] {
@@ -451,7 +369,6 @@ unsafe extern "C" fn mori_closure_probe_surfaces_and_dependents(
             }
             std::ptr::null()
         })();
-        (ops.release_row_index)(state);
 
         // A failed query takes precedence over a deleted file's scope change.
         let decline = if decline.is_null()
@@ -650,11 +567,6 @@ mod tests {
         std::ptr::null()
     }
 
-    unsafe extern "C" fn release_index(state: *mut SurfacePlan) {
-        // SAFETY: the test lends its live trace through each callback.
-        unsafe { (*state.cast::<Trace>()).operations.push("release_index") }
-    }
-
     unsafe extern "C" fn query(
         state: *mut SurfacePlan,
         body_only: bool,
@@ -687,10 +599,8 @@ mod tests {
         let ops = SurfaceOps {
             load_stored: pass,
             load_doc_links: pass,
-            index_rows: pass,
             probe: pass,
             partition_targets: pass,
-            release_row_index: release_index,
             query_dependents: query,
             release_targets,
             deleted_doc_scope_changed: deleted_scope_changed,
@@ -716,14 +626,11 @@ mod tests {
             assert!(!decline.is_null());
             assert_eq!(unsafe { CStr::from_ptr(decline) }, expected);
             if fail_query == Some(false) {
-                assert_eq!(
-                    trace.operations,
-                    ["release_index", "surface", "release_targets"]
-                );
+                assert_eq!(trace.operations, ["surface", "release_targets"]);
             } else {
                 assert_eq!(
                     trace.operations,
-                    ["release_index", "surface", "body", "release_targets"]
+                    ["surface", "body", "release_targets"]
                 );
             }
         }

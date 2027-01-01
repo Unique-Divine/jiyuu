@@ -48,6 +48,7 @@ typedef struct {
     cbm_path_alias_t *entries;
     int count;
     char *base_url; /* compilerOptions.baseUrl or equivalent; NULL if unset */
+    bool base_is_root; /* baseUrl is the project folder; base_url is NULL then */
 } cbm_path_alias_map_t;
 
 /* A directory-scoped alias map. dir_prefix is the path of the config file
@@ -65,6 +66,7 @@ typedef struct {
 typedef struct {
     cbm_path_alias_scope_t *scopes;
     int count;
+    char *extended; /* digest of all files that a config extends; NULL if none */
 } cbm_path_alias_collection_t;
 
 /* Walk repo_path for known build-config files and build a collection of
@@ -86,6 +88,9 @@ void cbm_path_alias_collection_free(cbm_path_alias_collection_t *coll);
 const cbm_path_alias_map_t *cbm_path_alias_find_for_file(const cbm_path_alias_collection_t *coll,
                                                          const char *rel_path);
 
+/* The map's baseUrl, relative to the repo root, or NULL. Borrowed. */
+const char *cbm_path_alias_base_url(const cbm_path_alias_map_t *map);
+
 /* Resolve module_path against map. Returns a heap-allocated repo-relative
  * path (caller frees), or NULL when no alias entry matches and no
  * baseUrl fallback applies. Common JS/TS extensions (.ts, .tsx, .js,
@@ -98,5 +103,20 @@ char *cbm_path_alias_resolve(const cbm_path_alias_map_t *map, const char *module
 enum { CBM_PATH_ALIAS_RESULT_MAX = 4096 };
 bool cbm_path_alias_resolve_into(const cbm_path_alias_map_t *map, const char *module_path,
                                  char *out, size_t cap);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that path_alias.rs replaces, for comparison. */
+cbm_path_alias_collection_t *cbm_load_path_aliases_excluded_c(const char *repo_path,
+                                                              char **excluded_dirs,
+                                                              int excluded_count);
+cbm_path_alias_collection_t *cbm_load_path_aliases_c(const char *repo_path);
+void cbm_path_alias_collection_free_c(cbm_path_alias_collection_t *coll);
+const cbm_path_alias_map_t *cbm_path_alias_find_for_file_c(const cbm_path_alias_collection_t *coll,
+                                                           const char *rel_path);
+const char *cbm_path_alias_base_url_c(const cbm_path_alias_map_t *map);
+char *cbm_path_alias_resolve_c(const cbm_path_alias_map_t *map, const char *module_path);
+bool cbm_path_alias_resolve_into_c(const cbm_path_alias_map_t *map, const char *module_path,
+                                   char *out, size_t cap);
+#endif
 
 #endif /* CBM_PATH_ALIAS_H */

@@ -94,17 +94,17 @@ server off the site.
 
 Each entry in a manifest's `envVars` has fields `name`, `required`, and
 `secret`, and optionally `note`, all part of schema version 1. A `note` is
-plain text of at most 300 characters that names alternatives, such as
-Telegram's several ways to supply a session. The generator rejects a note
+plain text of at most 300 characters that explains the variable or names
+alternatives to it. The generator rejects a note
 that looks like a value: an assignment such as `NAME=value`, a Slack
 `xoxc-` style token, a long hex or base64 run, or a known secret prefix.
 
 The generator reads only package manifests, tool modules, and READMEs inside
 each server folder. It follows symlinks before checking, refuses symlinked
 server folders and tool modules, and refuses any env, token, session,
-cookie, or log file. It runs with Bun's `.env` loading off. Telegram's tools
-are listed with synthetic credentials in a scrubbed environment, from a
-temporary directory that also receives any log file the server opens.
+cookie, or log file. It runs with Bun's `.env` loading off. Python tools are
+listed in a scrubbed environment, from a temporary directory that also receives
+any log file the server opens.
 
 ## Source Baselines
 

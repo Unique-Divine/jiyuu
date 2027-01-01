@@ -13,6 +13,9 @@
 #include <stdio.h>
 #include <store/store.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #if !defined(CBM_ENABLE_TEST_SEAMS) || !CBM_ENABLE_TEST_SEAMS
 #error "pipeline_frozen requires the canonical CBM_ENABLE_TEST_SEAMS build"
@@ -1814,6 +1817,174 @@ static void pf_cancel_during_snapshot(const cbm_pipeline_frozen_route_event_t *e
     }
 }
 
+/* Rust and C collect the same rows, in ordinary and frozen runs, with each
+ * configuration, after a cancel, and with a settings file that is closed. */
+TEST(pipeline_frozen_manifest_matches_c) {
+    ASSERT_EQ(pf_init_status, 0);
+    pf_fixture_t f = {0};
+    ASSERT_TRUE(pf_open(&f));
+    ASSERT_TRUE(pf_source_write(&f, "ordinary.c", pf_ordinary));
+    ASSERT_TRUE(pf_source_write(&f, "go.mod", "module shop\n"));
+    ASSERT_TRUE(pf_source_write(&f, "tsconfig.json",
+                                "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"src/*\"]}}}"));
+    atomic_int cancelled;
+    atomic_init(&cancelled, 0);
+    cbm_git_context_t git = pf_git(&f);
+    cbm_pipeline_frozen_inputs_t in = pf_inputs(&f, NULL, &git, &cancelled);
+    cbm_pipeline_frozen_t *owner = NULL;
+    ASSERT_EQ(cbm_pipeline_frozen_create(&in, &owner), CBM_PIPELINE_FROZEN_OK);
+    cbm_pipeline_t *frozen = (cbm_pipeline_t *)cbm_pipeline_frozen_diagnostics(owner);
+    ASSERT_NOT_NULL(frozen);
+    char full[512];
+    char settings[512];
+    ASSERT_TRUE(pf_path(full, sizeof(full), f.source, "ordinary.c"));
+    ASSERT_TRUE(pf_path(settings, sizeof(settings), f.source, "go.mod"));
+    char rel[] = "ordinary.c";
+    cbm_file_info_t file = {.path = full, .rel_path = rel};
+    enum { OPEN, CLOSED, CANCELLED, STATES };
+    int passed = 0, failed = 0;
+    bool equal = true, aliases = true;
+    for (int state = OPEN; state < STATES; state++) {
+#ifndef _WIN32
+        ASSERT_EQ(chmod(settings, state == CLOSED ? 0 : 0644), 0);
+#endif
+        atomic_store(&cancelled, state == CANCELLED);
+        for (int kind = 0; kind < 8; kind++) {
+            const cbm_manifest_inputs_t inputs = {
+                .project = PF_PROJECT,
+                .root = f.source,
+                .files = &file,
+                .file_count = kind & 1,
+                .workers = 2,
+                .git_digest = PF_EMPTY,
+                .global_config = kind & 2 ? PF_DISABLED : NULL,
+                .project_config = kind & 2 ? PF_ABSENT : NULL,
+                .frozen = kind & 4 ? frozen : NULL,
+            };
+            cbm_file_hash_t *rows[2] = {NULL, NULL};
+            int count[2] = {0, 0};
+            int rc[2];
+            for (int rust = 0; rust < 2; rust++)
+                rc[rust] = cbm_pipeline_test_manifest(rust, &inputs, &rows[rust], &count[rust]);
+            bool same = rc[0] == rc[1] && count[0] == count[1];
+            bool alias = false;
+            for (int i = 0; same && i < count[0]; i++) {
+                const cbm_file_hash_t *c = &rows[0][i], *r = &rows[1][i];
+                same = pf_text(r->project, c->project) && pf_text(r->rel_path, c->rel_path) &&
+                       pf_text(r->sha256, c->sha256) && r->mtime_ns == c->mtime_ns &&
+                       r->size == c->size;
+                alias = alias || pf_text(r->rel_path, "tsconfig.json");
+            }
+            printf("    state %d, kind %d: rc %d %d, rows %d %d\n", state, kind, rc[0], rc[1],
+                   count[0], count[1]);
+            equal = equal && same;
+            aliases = aliases && (rc[0] != 0 || alias);
+            passed += rc[0] == 0;
+            failed += rc[0] != 0;
+            cbm_pipeline_free_semantic_manifest(rows[0], count[0]);
+            cbm_pipeline_free_semantic_manifest(rows[1], count[1]);
+        }
+    }
+    cbm_pipeline_frozen_free(owner);
+    ASSERT_TRUE(pf_close(&f));
+    ASSERT_TRUE(equal);
+    ASSERT_TRUE(aliases);
+    ASSERT_GT(passed, 8);
+    ASSERT_GT(failed, 3);
+    PASS();
+}
+
+/* A path that comes twice, more than 64 files, and a cancel at every look for one. */
+TEST(pipeline_frozen_manifest_cancels_as_c) {
+    ASSERT_EQ(pf_init_status, 0);
+    pf_fixture_t f = {0};
+    ASSERT_TRUE(pf_open(&f));
+    enum { PADDED = 80, ALL = PADDED + 6 };
+    static char names[ALL][64], fulls[ALL][1024];
+    static cbm_file_info_t files[ALL];
+    ASSERT_TRUE(pf_source_write(&f, "go.mod", "module shop\n"));
+    ASSERT_TRUE(pf_source_write(&f, "other.txt", "another text\n"));
+    ASSERT_TRUE(pf_source_write(&f, "tsconfig.json",
+                                "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"src/*\"]}}}"));
+    ASSERT_TRUE(pf_source_write(&f, "jsconfig.json",
+                                "{\"compilerOptions\":{\"paths\":{\"#/*\":[\"x/*\"]}}}"));
+    /* The listed path of these four is other.txt, so the digest tells which row won. */
+    const char *twice[] = {"tsconfig.json", "go.mod", "jsconfig.json", "go.mod", "", "b.c"};
+    for (int i = 0; i < ALL; i++) {
+        snprintf(names[i], sizeof(names[i]), "%s", i < 6 ? twice[i] : "");
+        if (i >= 6)
+            snprintf(names[i], sizeof(names[i]), "z%d.c", (i * 37) % 97);
+        if (i >= 5)
+            ASSERT_TRUE(pf_source_write(&f, names[i], names[i]));
+        ASSERT_TRUE(pf_path(fulls[i], sizeof(fulls[i]), f.source,
+                            i < 5 ? (i == 3 ? "go.mod" : "other.txt") : names[i]));
+        files[i] = (cbm_file_info_t){.path = fulls[i], .rel_path = names[i]};
+    }
+    atomic_int cancelled;
+    atomic_init(&cancelled, 0);
+    cbm_git_context_t git = pf_git(&f);
+    cbm_pipeline_frozen_inputs_t in = pf_inputs(&f, NULL, &git, &cancelled);
+    const int sizes[] = {0, 5, ALL};
+    int runs = 0, stopped = 0, differ = 0, stopped_total = 0;
+    for (int kind = 0; kind < 12; kind++) {
+        bool is_frozen = kind & 1, bad = kind >= 6;
+        int size = sizes[(kind / 2) % 3], checks = 1;
+        for (int stop = 0; stop <= (is_frozen ? checks : 0); stop++) {
+            cbm_file_hash_t *rows[2];
+            int count[2], rc[2], seen[2];
+            for (int rust = 0; rust < 2; rust++) {
+                cbm_pipeline_frozen_t *owner = NULL;
+                ASSERT_EQ(cbm_pipeline_frozen_create(&in, &owner), CBM_PIPELINE_FROZEN_OK);
+                files[2].path = bad ? NULL : fulls[2];
+                const cbm_manifest_inputs_t inputs = {
+                    .project = PF_PROJECT,
+                    .root = f.source,
+                    .files = files,
+                    .file_count = size,
+                    .workers = kind < 2 ? 0 : 3,
+                    .git_digest = PF_EMPTY,
+                    .project_config = PF_ABSENT,
+                    .frozen = is_frozen ? (cbm_pipeline_t *)cbm_pipeline_frozen_diagnostics(owner)
+                                        : NULL};
+                rows[rust] = (cbm_file_hash_t *)&f;
+                count[rust] = -7;
+                cbm_pipeline_test_frozen_cancel_at(stop);
+                rc[rust] = cbm_pipeline_test_manifest(rust, &inputs, &rows[rust], &count[rust]);
+                seen[rust] = cbm_pipeline_test_frozen_checks();
+                cbm_pipeline_test_frozen_cancel_at(0);
+                if (rc[rust]) {
+                    ASSERT_TRUE(rows[rust] == (cbm_file_hash_t *)&f && count[rust] == -7);
+                }
+                cbm_pipeline_frozen_free(owner);
+            }
+            if (!stop)
+                checks = seen[0];
+            bool same = rc[0] == rc[1] && count[0] == count[1] && seen[0] == seen[1];
+            for (int i = 0; same && !rc[0] && i < count[0]; i++) {
+                const cbm_file_hash_t *c = &rows[0][i], *r = &rows[1][i];
+                same = pf_text(r->project, c->project) && pf_text(r->rel_path, c->rel_path) &&
+                       pf_text(r->sha256, c->sha256) && r->mtime_ns == c->mtime_ns &&
+                       r->size == c->size;
+            }
+            if (!same || !stop)
+                printf("    kind %d stop %d: rc %d %d, rows %d %d, checks %d %d\n", kind, stop,
+                       rc[0], rc[1], count[0], count[1], seen[0], seen[1]);
+            runs++;
+            differ += !same;
+            stopped += stop && rc[0];
+            stopped_total += stop > 0;
+            for (int k = 0; k < 2; k++)
+                if (!rc[k])
+                    cbm_pipeline_free_semantic_manifest(rows[k], count[k]);
+        }
+    }
+    printf("    runs %d, stopped %d of %d, different %d\n", runs, stopped, stopped_total, differ);
+    ASSERT_TRUE(pf_close(&f));
+    ASSERT_EQ(differ, 0);
+    ASSERT_GT(stopped, 1000);
+    PASS();
+}
+
 TEST(pipeline_frozen_snapshot_manifest_cancel_and_retry) {
     ASSERT_EQ(pf_init_status, 0);
     pf_fixture_t f = {0};
@@ -2060,6 +2231,260 @@ TEST(pipeline_frozen_missing_listed_file_is_input_changed) {
     PASS();
 }
 
+/* Each case changes one input of a valid set, so each rule decides alone. */
+TEST(pipeline_frozen_inputs_match_c) {
+    static char limit[4097]; /* 4,095 bytes fit, 4,096 do not */
+    static char over[4098];
+    static char listed[4097];
+    memset(limit, 'a', 4095);
+    memset(over, 'a', 4096);
+    memset(listed, 'a', 4096);
+    limit[0] = over[0] = '/';
+    char sha40[41], sha64[65], sha41[42], other[41], late[41];
+    memset(sha40, 'a', 40), memset(sha64, 'F', 64), memset(sha41, '0', 41), memset(other, 'g', 40);
+    memset(late, 'a', 39), memcpy(late + 39, "g", 2);
+    sha40[40] = sha64[64] = sha41[41] = other[40] = '\0';
+    const char *const texts[] = {
+        NULL,    "",     "/",           "/a/b",     "a/b",
+        "C:\\a", "C:/a", "C:",          "\\\\s\\a", "//s/a",
+        "1:/a",  "shop", "a..b",        ".a",       "a b",
+        limit,   over,   sha40,         sha64,      sha41,
+        other,   "..",   "caf\xc3\xa9", late,       "0123456789abcdefABCDEF0123456789abcdef01"};
+    const char *const paths[] = {NULL,   "",       "a.c",     "a/b.c", "/a",   "a/",  "a//b",
+                                 ".",    "..",     "./a",     "a/.",   "a/..", "...", "a\\b",
+                                 ".a/b", "a/../b", limit + 1, listed,  "\xff"};
+    static const uint64_t values[] = {
+        0, 1, 10000000, 10000001, UINT64_C(1) << 40, (UINT64_C(1) << 40) + 1, UINT64_MAX};
+    enum {
+        TEXTS = sizeof(texts) / sizeof(texts[0]),
+        PATHS = sizeof(paths) / sizeof(paths[0]),
+        VALUES = sizeof(values) / sizeof(values[0])
+    };
+#ifdef _WIN32
+    char *root = "C:/a";
+#else
+    char *root = "/a";
+#endif
+    const cbm_git_context_t git = {.is_git = true,
+                                   .root_exists = true,
+                                   .input_path = "",
+                                   .worktree_root = "",
+                                   .git_dir = "",
+                                   .git_common_dir = "",
+                                   .canonical_root = "r",
+                                   .branch = "b",
+                                   .branch_slug = "s",
+                                   .head_sha = sha40,
+                                   .base_sha = sha40};
+    const cbm_pipeline_frozen_inputs_t valid = {.source_root = root,
+                                                .candidate_db_path = root,
+                                                .project = "shop",
+                                                .config_state = CBM_USERCONFIG_SOURCE_ABSENT,
+                                                .pinned_git = &git};
+    int accepted = 0;
+    int refused = 0;
+#define PF_SAME(in)                                                \
+    do {                                                           \
+        bool c = cbm_pipeline_test_frozen_inputs(false, (in));     \
+        ASSERT_EQ(c, cbm_pipeline_test_frozen_inputs(true, (in))); \
+        c ? accepted++ : refused++;                                \
+    } while (0)
+    ASSERT_TRUE(cbm_pipeline_test_frozen_inputs(false, &valid));
+    PF_SAME(&valid);
+    PF_SAME(NULL);
+    for (int i = 0; i < TEXTS; i++) {
+        for (int field = 0; field < 13; field++) {
+            cbm_pipeline_frozen_inputs_t in = valid;
+            cbm_git_context_t g = git;
+            in.pinned_git = &g;
+            const char **const own[] = {&in.source_root, &in.candidate_db_path, &in.project,
+                                        &in.base_db_path};
+            char **const of_git[] = {&g.input_path,     &g.worktree_root,  &g.git_dir,
+                                     &g.git_common_dir, &g.canonical_root, &g.branch,
+                                     &g.branch_slug,    &g.head_sha,       &g.base_sha};
+            if (field < 4) {
+                *own[field] = texts[i];
+            } else {
+                *of_git[field - 4] = (char *)texts[i];
+            }
+            PF_SAME(&in);
+        }
+        cbm_pipeline_frozen_inputs_t in = valid;
+        cbm_git_context_t g = git;
+        in.pinned_git = &g;
+        g.head_sha = g.base_sha = (char *)texts[i];
+        PF_SAME(&in);
+    }
+    for (int i = 0; i < PATHS; i++) {
+        for (int language = -1; language <= CBM_LANG_COUNT + 1; language += CBM_LANG_COUNT / 2) {
+            for (int place = 0; place < 3; place++) {
+                cbm_pipeline_frozen_file_t files[] = {
+                    {"a.c", CBM_LANG_C}, {"b.c", CBM_LANG_C}, {"c.c", CBM_LANG_C}};
+                files[place] = (cbm_pipeline_frozen_file_t){paths[i], (CBMLanguage)language};
+                cbm_pipeline_frozen_inputs_t in = valid;
+                in.files = files;
+                for (in.file_count = 0; in.file_count <= 3; in.file_count++) {
+                    PF_SAME(&in);
+                }
+            }
+        }
+    }
+    static const int languages[] = {-1, 0, CBM_LANG_COUNT - 1, CBM_LANG_COUNT, CBM_LANG_COUNT + 1};
+    for (size_t i = 0; i < sizeof(languages) / sizeof(languages[0]); i++) {
+        cbm_pipeline_frozen_file_t file = {"a.c", (CBMLanguage)languages[i]};
+        cbm_pipeline_frozen_inputs_t in = valid;
+        in.files = &file;
+        in.file_count = 1;
+        PF_SAME(&in);
+        in.file_count = (size_t)INT_MAX + 1; /* refused before a file is read */
+        PF_SAME(&in);
+        in.files = NULL;
+        PF_SAME(&in);
+    }
+    for (int i = 0; i < VALUES * 8; i++) { /* a limit that is off may hold any value */
+        cbm_index_limit_u64_t limits[4] = {{0}};
+        limits[i % 4] = (cbm_index_limit_u64_t){i < VALUES * 4, values[i / 4 % VALUES]};
+        cbm_pipeline_frozen_inputs_t in = valid;
+        in.resource_policy =
+            (cbm_index_resource_policy_t){limits[0], limits[1], limits[2], limits[3]};
+        PF_SAME(&in);
+    }
+    for (int i = 0; i < 12 + 16; i++) {
+        cbm_pipeline_frozen_inputs_t in = valid;
+        cbm_git_context_t g = git;
+        in.pinned_git = &g;
+        if (i < 12) {
+            in.config_state = (cbm_userconfig_source_state_t)(i / 4);
+            in.config_bytes = i & 1 ? "{}" : NULL;
+            in.config_len = i & 2 ? 2 : 0;
+        } else {
+            int flags = i - 12;
+            g.is_git = flags & 1;
+            g.root_exists = flags & 2;
+            g.is_worktree = flags & 4;
+            g.is_detached = flags & 8;
+        }
+        PF_SAME(&in);
+    }
+    cbm_pipeline_frozen_inputs_t no_git = valid;
+    no_git.pinned_git = NULL;
+    PF_SAME(&no_git);
+#undef PF_SAME
+    ASSERT_GT(accepted, 50);
+    ASSERT_GT(refused, 50);
+    PASS();
+}
+
+/* Real folders, files and links, in every pair of a root and a destination. */
+TEST(pipeline_frozen_directories_match_c) {
+    enum { SIZE = 4096 };
+    pf_fixture_t f;
+    ASSERT_TRUE(pf_open(&f));
+    static const char *const files[] = {
+        "destination/taken.db",       "destination/wal.db-wal",        "destination/shm.db-shm",
+        "destination/old.db-journal", "source/sub/keep.txt",           "source2/keep.txt",
+        "destination/more/keep.txt",  "destination/folder.db/keep.txt"};
+    char at[SIZE];
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        ASSERT_TRUE(pf_path(at, sizeof(at), f.home, files[i]));
+        ASSERT_EQ(th_write_file(at, "x"), 0);
+    }
+    char *name = malloc(400); /* longer than a file name may be */
+    ASSERT_NOT_NULL(name);
+    memcpy(name, "destination/", 12);
+    memset(name + 12, 'n', 387);
+    name[399] = '\0';
+#ifndef _WIN32
+    char link[SIZE];
+    ASSERT_TRUE(pf_path(link, sizeof(link), f.home, "to-source"));
+    ASSERT_EQ(symlink(f.source, link), 0);
+    ASSERT_TRUE(pf_path(link, sizeof(link), f.home, "to-destination"));
+    ASSERT_EQ(symlink(f.destination, link), 0);
+#endif
+    const char *const roots[] = {"source",
+                                 "source/",
+                                 "source/sub",
+                                 "source2",
+                                 ".",
+                                 "missing",
+                                 "destination/taken.db",
+                                 "to-source",
+                                 "to-source/sub",
+                                 "destination",
+                                 "source/../source2"};
+    const char *const dbs[] = {"destination/new.db",
+                               "destination/taken.db",
+                               "destination/wal.db",
+                               "destination/shm.db",
+                               "destination/old.db",
+                               "destination/folder.db",
+                               "destination/more/new.db",
+                               "destination//new.db",
+                               "destination/",
+                               "destination/.",
+                               "destination/..",
+                               "destination/...",
+                               "destination/../source/new.db",
+                               "destination/taken.db/new.db",
+                               "source/new.db",
+                               "source/sub/new.db",
+                               "source2/new.db",
+                               "missing/new.db",
+                               "to-destination/new.db",
+                               "to-destination/more/new.db",
+                               "to-source/sub/new.db",
+                               "new.db",
+                               name,
+                               NULL,
+                               NULL,
+                               NULL};
+    enum { ROOTS = sizeof(roots) / sizeof(roots[0]), DBS = sizeof(dbs) / sizeof(dbs[0]) };
+    static const char *const bare[] = {"new.db", "/cbm-no-such-file.db", ""};
+    int found[CBM_PIPELINE_FROZEN_PIPELINE_ERROR + 1] = {0};
+    char first[2][SIZE] = {{0}};
+    for (int r = 0; r <= ROOTS; r++) {
+        char root[SIZE] = "/";
+        ASSERT_TRUE(r == ROOTS || pf_path(root, sizeof(root), f.home, roots[r]));
+        for (int d = 0; d < DBS; d++) {
+            char db[SIZE];
+            if (dbs[d]) {
+                ASSERT_TRUE(pf_path(db, sizeof(db), f.home, dbs[d]));
+            } else {
+                snprintf(db, sizeof(db), "%s", bare[d - (DBS - 3)]);
+            }
+            for (int later = 0; later < 4; later++) { /* the folders of before, then others */
+                char c[2][SIZE] = {{0}};
+                if (later) {
+                    memcpy(c, first, sizeof(c));
+                }
+                if (later > 1) {
+                    strcat(c[later - 2], "x");
+                }
+                char rust[2][SIZE];
+                memcpy(rust, c, sizeof(c));
+                int want =
+                    cbm_pipeline_test_frozen_directories(false, root, db, c[0], c[1], later == 0);
+                ASSERT_EQ(want, cbm_pipeline_test_frozen_directories(true, root, db, rust[0],
+                                                                     rust[1], later == 0));
+                ASSERT_STR_EQ(c[0], rust[0]);
+                ASSERT_STR_EQ(c[1], rust[1]);
+                found[want]++;
+                if (!later) {
+                    memcpy(first, c, sizeof(c));
+                }
+            }
+        }
+    }
+    free(name);
+    ASSERT_TRUE(pf_close(&f));
+    ASSERT_GT(found[CBM_PIPELINE_FROZEN_OK], 20);
+    ASSERT_GT(found[CBM_PIPELINE_FROZEN_INVALID], 20);
+    ASSERT_GT(found[CBM_PIPELINE_FROZEN_DEST_EXISTS], 20);
+    ASSERT_GT(found[CBM_PIPELINE_FROZEN_INPUT_CHANGED], 20);
+    ASSERT_GT(found[CBM_PIPELINE_FROZEN_IO], 20);
+    PASS();
+}
+
 /* A list that cannot name files in the source root is refused at create. */
 TEST(pipeline_frozen_rejects_malformed_file_lists) {
     pf_fixture_t f;
@@ -2210,6 +2635,8 @@ SUITE(pipeline_frozen) {
     RUN_TEST(pipeline_frozen_stage_outcome_order);
     RUN_TEST(pipeline_frozen_reconcile_outcome_order);
     RUN_TEST(pipeline_frozen_snapshot_manifest_cancel_and_retry);
+    RUN_TEST(pipeline_frozen_manifest_matches_c);
+    RUN_TEST(pipeline_frozen_manifest_cancels_as_c);
     RUN_TEST(pipeline_frozen_reconcile_late_file_limit_preserves_destination);
     RUN_TEST(pipeline_frozen_reconcile_missing_listed_file_is_io);
     RUN_TEST(pipeline_frozen_preserves_artifacts_and_destination_namespace);
@@ -2224,6 +2651,8 @@ SUITE(pipeline_frozen) {
     RUN_TEST(pipeline_frozen_indexes_exactly_the_listed_files);
     RUN_TEST(pipeline_frozen_keeps_an_explicit_empty_file_list);
     RUN_TEST(pipeline_frozen_missing_listed_file_is_input_changed);
+    RUN_TEST(pipeline_frozen_inputs_match_c);
+    RUN_TEST(pipeline_frozen_directories_match_c);
     RUN_TEST(pipeline_frozen_rejects_malformed_file_lists);
     RUN_TEST(pipeline_frozen_base_repairs_or_rebuilds_to_the_full_graph);
     cbm_work_arena_release();

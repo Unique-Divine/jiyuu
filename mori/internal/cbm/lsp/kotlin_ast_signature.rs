@@ -5,6 +5,8 @@ use std::{mem, ptr};
 
 use crate::go_eval::native::{Type, cbm_type_func, cbm_type_unknown};
 use crate::kotlin_constructors::arena_list;
+use crate::kotlin_declarations::name_child;
+use crate::kotlin_dsl_receiver::is_type_parameter;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
 };
@@ -34,6 +36,29 @@ pub(crate) fn type_kind(node: BorrowedNode<'_>) -> bool {
     )
 }
 
+/// The type that a function extends, as `Dog` in `fun Dog.bark()`.
+fn extension_receiver<'tree>(
+    function: BorrowedNode<'tree>,
+    name: BorrowedNode<'tree>,
+) -> Option<BorrowedNode<'tree>> {
+    function.field(c"receiver").or_else(|| {
+        // The pinned grammar inlines the receiver before the function name.
+        let name_start = name.range().start;
+        function
+            .named_children()
+            .take_while(|child| child.range().start < name_start)
+            .find(|&child| type_kind(child))
+    })
+}
+
+/// Whether a function extends a type, as `fun Dog.bark()` does.
+pub(crate) fn is_extension(function: BorrowedNode<'_>) -> bool {
+    function
+        .field(c"name")
+        .or_else(|| name_child(function))
+        .is_some_and(|name| extension_receiver(function, name).is_some())
+}
+
 /// # Safety
 ///
 /// The caller lends a live context and two nodes from its source tree.
@@ -53,15 +78,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_extension_receiver_text(
             BorrowedNode::from_root(name),
         )
     };
-    let receiver = function.field(c"receiver").or_else(|| {
-        // The pinned grammar inlines the receiver before the function name.
-        let name_start = name.range().start;
-        function
-            .named_children()
-            .take_while(|child| child.range().start < name_start)
-            .find(|&child| type_kind(child))
-    });
-    receiver.map_or(ptr::null_mut(), |node| {
+    extension_receiver(function, name).map_or(ptr::null_mut(), |node| {
         // SAFETY: The receiver borrows the same tree and source context.
         unsafe { cbm_kotlin_type_node_text(ctx, node.as_raw()) }
     })
@@ -115,6 +132,9 @@ unsafe fn parameter_types(
                     .into_iter()
                     .find_map(|kind| child_kind(parameter, kind))
             });
+            // A type parameter is no class of the same name.
+            let node =
+                node.filter(|&node| !is_type_parameter(ctx, function, node));
             let ty = node.map_or_else(
                 || cbm_type_unknown(),
                 |node| cbm_kotlin_parse_type_node(ctx, arena, node.as_raw()),

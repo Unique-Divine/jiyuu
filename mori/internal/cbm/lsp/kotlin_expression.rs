@@ -5,7 +5,6 @@ use std::io::{Write, stderr};
 use std::ptr::null;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
-use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
@@ -19,12 +18,15 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_unary_operator_method, direct_token, kotlin_lookup_method,
     kotlin_resolve_function_name, kt_materialized_constructor_qn, kt_type_qn_of,
 };
-use crate::kotlin_member_lookup::ancestors;
+use crate::kotlin_if_smart_cast::in_branches;
+use crate::kotlin_member_lookup::common_parent;
 use crate::kotlin_names::is_class;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
     cbm_kotlin_type_node_text, kotlin_resolve_class_name,
 };
+use crate::kotlin_type_tests::TypeTests;
+use crate::kotlin_when_smart_cast::in_entries;
 use crate::native_scope::{
     Scope, cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
 };
@@ -129,6 +131,44 @@ unsafe fn debug_name<'a>(name: Name) -> std::borrow::Cow<'a, str> {
     }
 }
 
+/// Whether the operator compares, which gives a `Boolean` whatever its method returns.
+fn is_comparison(node: BorrowedNode<'_>, method: Name) -> bool {
+    if method.is_null() {
+        return direct_token(node, c"===") || direct_token(node, c"!==");
+    }
+    // SAFETY: The method of an operator is a static string.
+    let method = unsafe { CStr::from_ptr(method) };
+    method == c"equals" || method == c"compareTo"
+}
+
+/// What Kotlin gives for `+ - * / %` with these two types, if both are numbers or `Char`.
+fn arithmetic(
+    left: &CStr,
+    right: &CStr,
+    method: &CStr,
+) -> Option<&'static CStr> {
+    let rank = |name: &CStr| match name.to_bytes() {
+        b"kotlin.Byte" | b"kotlin.Short" | b"kotlin.Int" => Some(0),
+        b"kotlin.Long" => Some(1),
+        b"kotlin.Float" => Some(2),
+        b"kotlin.Double" => Some(3),
+        _ => None,
+    };
+    if left == c"kotlin.Char" {
+        return match (method.to_bytes(), right.to_bytes()) {
+            (b"minus", b"kotlin.Char") => Some(c"kotlin.Int"),
+            (b"plus" | b"minus", b"kotlin.Int") => Some(c"kotlin.Char"),
+            _ => None,
+        };
+    }
+    match rank(left)?.max(rank(right)?) {
+        0 => Some(c"kotlin.Int"),
+        1 => Some(c"kotlin.Long"),
+        2 => Some(c"kotlin.Float"),
+        _ => Some(c"kotlin.Double"),
+    }
+}
+
 impl ExpressionContext {
     unsafe fn infer(
         &self,
@@ -161,24 +201,19 @@ impl ExpressionContext {
     unsafe fn common_type(&self, branches: &[Type]) -> Type {
         // SAFETY: The names live in the arena, and the registry is live.
         unsafe {
-            let mut types = branches.iter().filter(|&&ty| !type_is_nothing(ty));
-            let Some(&first) = types.next().or(branches.first()) else {
+            let types = branches.iter().filter(|&&ty| !type_is_nothing(ty));
+            let Some(&first) = types.clone().next().or(branches.first()) else {
                 return cbm_type_unknown();
             };
             let names: Option<Vec<&CStr>> =
                 types.map(|&ty| type_name(ty)).collect();
-            let (Some(name), Some(others)) = (type_name(first), names) else {
+            let Some(names) = names else {
                 return cbm_type_unknown();
             };
-            if others.iter().all(|&other| other == name) {
+            if names.iter().all(|&name| name == names[0]) {
                 return first;
             }
-            let mut common = ancestors(self.registry, name);
-            for other in others {
-                let shared = ancestors(self.registry, other);
-                common.retain(|class| shared.contains(class));
-            }
-            common.first().map_or_else(
+            common_parent(self.registry, &names).map_or_else(
                 || cbm_type_unknown(),
                 |class| cbm_type_named(self.arena.cast(), class.as_ptr()),
             )
@@ -193,14 +228,14 @@ impl ExpressionContext {
         // SAFETY: The tree and native context stay live, and type names are
         // NUL-terminated strings in the arena.
         unsafe {
-            let (Some(then), Some(otherwise)) =
-                (node.field(c"consequence"), node.field(c"alternative"))
-            else {
+            if node.field(c"alternative").is_none() {
                 return cbm_type_unknown();
-            };
-            self.common_type(
-                &[then, otherwise].map(|branch| self.branch_type(ctx, branch)),
-            )
+            }
+            let mut types = Vec::new();
+            in_branches(ctx, self.arena, self.scope_slot, node, |branch| {
+                types.push(self.branch_type(ctx, branch));
+            });
+            self.common_type(&types)
         }
     }
 
@@ -219,8 +254,11 @@ impl ExpressionContext {
             )
         };
         if !is_block(block) {
-            // SAFETY: The branch borrows the live context's tree.
-            return unsafe { self.infer(ctx, Some(block)) };
+            // SAFETY: The branch borrows the live context's tree. The callback reads
+            // the scope of the branch, which has its casts.
+            return unsafe {
+                cbm_kotlin_eval_expression_type(ctx, block.as_raw())
+            };
         }
         let Some(value) = last_child(block) else {
             // SAFETY: The unknown type is static.
@@ -236,6 +274,10 @@ impl ExpressionContext {
             let outer = *self.scope_slot;
             let scope = cbm_scope_push(self.arena, outer);
             *self.scope_slot = scope;
+            let tests = TypeTests {
+                ctx,
+                arena: self.arena,
+            };
             for statement in block.named_children() {
                 match statement.kind().to_bytes() {
                     b"property_declaration" => {
@@ -251,6 +293,9 @@ impl ExpressionContext {
                         }
                     }
                     _ => {}
+                }
+                if !statement.same_as(value) {
+                    tests.after_statement(scope, statement);
                 }
             }
             let ty = cbm_kotlin_eval_expression_type(ctx, value.as_raw());
@@ -302,6 +347,12 @@ impl ExpressionContext {
                         cbm_kotlin_parse_type_node(ctx, self.arena, ty.as_raw())
                     },
                 ),
+                // Like the two branches of an `if`: `a ?: return` is `a`.
+                b"elvis_expression" => {
+                    let sides = [node.named_child(0), last_child(node)]
+                        .map(|side| self.infer(ctx, side));
+                    self.common_type(&sides)
+                }
                 b"is_expression" => named(c"kotlin.Boolean"),
                 b"binary_expression"
                 | b"additive_expression"
@@ -319,6 +370,50 @@ impl ExpressionContext {
                     } else {
                         operator(ctx, node, lhs, method)
                     };
+                    if is_comparison(node, method) {
+                        return named(c"kotlin.Boolean");
+                    }
+                    // The type of a call on the right would be worked out once more for
+                    // each operator around it.
+                    let right = last_child(node).filter(|right| {
+                        let kind = right.kind().to_bytes();
+                        kind.ends_with(b"_literal")
+                            || kind.ends_with(b"identifier")
+                    });
+                    if let (false, Some(left), Some(right)) =
+                        (method.is_null(), type_name(lhs), right)
+                    {
+                        let right = match right.kind().to_bytes() {
+                            b"integer_literal" | b"hex_literal"
+                            | b"bin_literal" => Some(c"kotlin.Int"),
+                            b"long_literal" => Some(c"kotlin.Long"),
+                            b"real_literal" => {
+                                let text = cbm_kotlin_type_node_text(
+                                    ctx,
+                                    right.as_raw(),
+                                );
+                                let float = !text.is_null()
+                                    && CStr::from_ptr(text)
+                                        .to_bytes()
+                                        .ends_with(b"f");
+                                Some(if float {
+                                    c"kotlin.Float"
+                                } else {
+                                    c"kotlin.Double"
+                                })
+                            }
+                            b"simple_identifier" => type_name(cbm_scope_lookup(
+                                self.scope,
+                                cbm_kotlin_type_node_text(ctx, right.as_raw()),
+                            )),
+                            _ => None,
+                        };
+                        if let Some(number) = right.and_then(|right| {
+                            arithmetic(left, right, CStr::from_ptr(method))
+                        }) {
+                            return named(number);
+                        }
+                    }
                     if result.is_null() { lhs } else { result }
                 }
                 b"unary_expression"
@@ -386,27 +481,15 @@ impl ExpressionContext {
                         return self.if_type(ctx, node);
                     }
                     if kind == b"when_expression" {
-                        let outer = *self.scope_slot;
-                        if let Some(subject) = child_kind(node, c"when_subject")
-                            && child_kind(subject, c"variable_declaration")
-                                .is_some()
-                        {
-                            // Only the entries see `x` in `when (val x = ..)`.
-                            *self.scope_slot = cbm_scope_push(self.arena, outer);
-                            cbm_kotlin_walk_bind_property(ctx, subject.as_raw());
-                        }
-                        let branches: Vec<Type> = node
-                            .named_children()
-                            .filter(|child| child.kind() == c"when_entry")
-                            .map(|entry| {
-                                last_child(entry).map_or_else(
-                                    || cbm_type_unknown(),
-                                    |branch| self.branch_type(ctx, branch),
-                                )
-                            })
-                            .collect();
-                        *self.scope_slot = outer;
-                        return self.common_type(&branches);
+                        let mut types = Vec::new();
+                        in_entries(
+                            ctx,
+                            self.arena,
+                            self.scope_slot,
+                            node,
+                            |branch| types.push(self.branch_type(ctx, branch)),
+                        );
+                        return self.common_type(&types);
                     }
                     if node.named_child_count() == 1 {
                         self.infer(ctx, node.named_child(0))
@@ -442,7 +525,15 @@ impl ExpressionContext {
                         c"kotlin.Nothing".as_ptr(),
                     );
                 }
-                b"it" if !self.it_type.is_null() => return self.it_type,
+                b"it" if !self.it_type.is_null() => {
+                    // A type test can know more than the signature of the block.
+                    let cast = cbm_scope_lookup(self.scope, name);
+                    return if cbm_type_is_unknown(cast) {
+                        self.it_type
+                    } else {
+                        cast
+                    };
+                }
                 _ => {}
             }
             let ty = cbm_scope_lookup(self.scope, name);
@@ -716,4 +807,33 @@ unsafe extern "C" fn cbm_kotlin_infer_expression(
 ) -> Type {
     // SAFETY: The tree and native context stay live through callbacks.
     unsafe { view.infer(ctx, Some(BorrowedNode::from_root(node))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::arithmetic;
+
+    #[test]
+    fn numbers_give_the_wider_type() {
+        for (left, method, right, result) in [
+            (c"Int", c"plus", c"Long", Some(c"kotlin.Long")),
+            (c"Byte", c"plus", c"Short", Some(c"kotlin.Int")),
+            (c"Int", c"times", c"Double", Some(c"kotlin.Double")),
+            (c"Long", c"div", c"Float", Some(c"kotlin.Float")),
+            (c"Char", c"minus", c"Char", Some(c"kotlin.Int")),
+            (c"Char", c"plus", c"Int", Some(c"kotlin.Char")),
+            (c"String", c"plus", c"Int", None),
+            (c"Int", c"plus", c"Money", None),
+        ] {
+            let full = |name: &std::ffi::CStr| {
+                let name = [b"kotlin.", name.to_bytes()].concat();
+                std::ffi::CString::new(name).expect("a name without NUL")
+            };
+            assert_eq!(
+                arithmetic(&full(left), &full(right), method),
+                result,
+                "{left:?} {method:?} {right:?}"
+            );
+        }
+    }
 }
