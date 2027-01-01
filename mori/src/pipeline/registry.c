@@ -2611,12 +2611,14 @@ static const char *skip_platform(const char *part, const char *end) {
     return part;
 }
 
-/* Is there a symbol `value` beside the one that `qn` names up to `end`? */
-static bool declared_beside(const cbm_registry_t *r, const char *qn, const char *end,
+/* Is there a variable `value` beside the symbol that `qn` names up to `end`? */
+static bool variable_beside(const cbm_registry_t *r, const char *qn, const char *end,
                             const char *value) {
     char beside[CBM_SZ_512];
     int len = snprintf(beside, sizeof(beside), "%.*s.%s", (int)(end - qn), qn, value);
-    return len > 0 && (size_t)len < sizeof(beside) && cbm_registry_label_of(r, beside) != NULL;
+    const char *label =
+        len > 0 && (size_t)len < sizeof(beside) ? cbm_registry_label_of(r, beside) : NULL;
+    return label && strcmp(label, "Variable") == 0;
 }
 
 static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, size_t base_len,
@@ -2626,15 +2628,8 @@ static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, size_t
         return BELOW_NAMED;
     }
     const char *end = qn + strlen(qn) - suffix_len;
-    /* An index file passes `pick` on, and the function lies in the file of
-     * `export const pick = { near }` or of `export const pick = new Act()`. */
-    bool method = label && strcmp(label, "Method") == 0;
-    const char *class_dot = end;
-    while (method && class_dot > qn + base_len && *class_dot != '.') {
-        class_dot--;
-    }
-    if (declared_beside(r, qn, end, value) ||
-        (method && *class_dot == '.' && declared_beside(r, qn, class_dot, value))) {
+    /* An index file passes `pick` on from the file of `export const pick = { near }`. */
+    if (variable_beside(r, qn, end, value)) {
         return BELOW_NAMED;
     }
     const char *below = qn + base_len;
@@ -2654,8 +2649,18 @@ static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, size_t
     if (in_file >= end) {
         return in_file > below ? BELOW_NAMED : BELOW_NO;
     }
+    if (!label || strcmp(label, "Method") != 0) {
+        return BELOW_NO;
+    }
+    /* A class of the imported file, or of the file of `export const pick = new Act()`. */
+    const char *class_dot = end;
+    while (class_dot > below && *class_dot != '.') {
+        class_dot--;
+    }
     bool one_part = segment_len(in_file, end) == (size_t)(end - in_file);
-    return one_part && method ? BELOW_ONE_CLASS : BELOW_NO;
+    return one_part || (*class_dot == '.' && variable_beside(r, qn, class_dot, value))
+               ? BELOW_ONE_CLASS
+               : BELOW_NO;
 }
 
 /* import_map_suffix fallback: a QN that starts with resolved+"." and ends with
@@ -2663,8 +2668,9 @@ static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, size_t
  * by_name index and tail-check the (few) candidates instead of cbm_ht_foreach
  * over the WHOLE exact table — that scan ran per unresolved call and dominated
  * elasticsearch's resolve phase (94% of samples: 700k-entry foreach + strlen per
- * entry). `value`: see imported_value. Then a file or class with this name decides,
- * or a file that declares it, or else the only class of the file that has the method. */
+ * entry). `value`: see imported_value. Then a file or class with this name decides, or
+ * a function beside a variable with this name, or else the only class with the method in
+ * the imported file or beside such a variable. */
 static cbm_resolution_t resolve_below_import(const cbm_registry_t *r, const char *resolved,
                                              const char *suffix, const char *value) {
     char base[CBM_SZ_512];

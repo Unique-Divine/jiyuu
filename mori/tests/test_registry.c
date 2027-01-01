@@ -973,6 +973,9 @@ TEST(resolve_import_map_suffix_of_one_value) {
                 {"pick", "p.server.in.one.pick", "Variable", false},
                 {"turn", "p.server.in.two.Act.turn", "Method", false},
                 {"lever", "p.server.in.two.lever", "Variable", false},
+                {"bend", "p.server.in.two.Act.bend", "Method", false},
+                {"bend", "p.server.in.two.Arm.bend", "Method", false},
+                {"Arm", "p.server.in.two.Arm", "Class", false},
                 {"read", "p.server.in.Act.read", "Function", false},
                 {"book", "p.server.in.book", "Variable", false}};
     cbm_registry_t *r = cbm_registry_new();
@@ -995,6 +998,9 @@ TEST(resolve_import_map_suffix_of_one_value) {
                 {"grip", "grip.near", NULL},
                 {"lever", "lever.turn", "p.server.in.two.Act.turn"},
                 {"grip", "grip.turn", NULL},
+                {"lever", "lever.bend", NULL},
+                {"Arm", "Arm.bend", "p.server.in.two.Arm.bend"},
+                {"Arm", "Arm.turn", NULL},
                 {"book", "book.read", NULL}};
     const char *vals[] = {"p.server"};
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
