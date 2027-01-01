@@ -1255,13 +1255,13 @@ static cbm_resolution_t calls_registry_resolution(cbm_pipeline_ctx_t *ctx, const
                                                   const char **imp_vals, int imp_count,
                                                   CBMLanguage lang, bool rust_external,
                                                   bool php_vendor_call, bool jvm_external,
-                                                  bool caller_test) {
+                                                  bool caller_test, const CBMImportArray *imports) {
     cbm_resolution_t res = {0};
     if (!rust_external && !php_vendor_call && !jvm_external) {
         /* Python LEGB fallback first (MUST match pass_parallel.c). */
         res = cbm_registry_resolve_call_scoped(ctx->registry, call->callee_name, module_qn,
                                                imp_keys, imp_vals, imp_count, lang,
-                                               call->enclosing_func_qn, caller_test);
+                                               call->enclosing_func_qn, caller_test, imports);
         /* Cross-language veto: a name-only guess never binds another
          * language's symbol (a JS app.get must not become Python's
          * builtins.dict.get). The vetoed answer becomes EMPTY here, before
@@ -1433,9 +1433,10 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
                                     lang, lsp->strategy, lsp->callee_qn, ctx->project_name);
     cbm_resolution_t res = {0};
     if (swift_candidates >= 0) {
-        res = calls_registry_resolution(ctx, call, module_qn, imp_keys, imp_vals, imp_count, lang,
-                                        rust_external, php_vendor_call, jvm_external,
-                                        cbm_pipeline_caller_is_test(source_node, rel, lang));
+        res =
+            calls_registry_resolution(ctx, call, module_qn, imp_keys, imp_vals, imp_count, lang,
+                                      rust_external, php_vendor_call, jvm_external,
+                                      cbm_pipeline_caller_is_test(source_node, rel, lang), imports);
         /* MUST match pass_parallel.c. */
         if (cbm_pipeline_kotlin_guess_rejected(lang, lsp_calls, call, ctx->gbuf, ctx->project_name,
                                                res.qualified_name)) {
