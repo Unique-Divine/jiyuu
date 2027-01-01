@@ -53,7 +53,8 @@ const BY_FILE: [(&str, &str); 4] = [
 
 /// The nodes of the file, its folders, and what it links to that belongs to no
 /// file, such as a route. The build has the last two only if another file
-/// needs them.
+/// needs them. With `OR` in place of `UNION`, SQLite reads every node of the
+/// project for each file.
 const NODES: &str = "
     WITH own AS (
         SELECT id FROM nodes WHERE project = ?1 AND file_path = ?2
@@ -63,14 +64,16 @@ const NODES: &str = "
     )
     SELECT project, label, name, qualified_name, file_path, start_line,
            end_line, properties
-    FROM nodes n
-    WHERE project = ?1 AND (
-        id IN own
-        OR (label = 'Folder'
-            AND substr(?2, 1, length(file_path) + 1) = file_path || '/')
-        OR (id IN linked AND NOT EXISTS (
+    FROM nodes
+    WHERE id IN (
+        SELECT id FROM own
+        UNION SELECT id FROM nodes
+        WHERE project = ?1 AND label = 'Folder'
+            AND substr(?2, 1, length(file_path) + 1) = file_path || '/'
+        UNION SELECT n.id FROM linked JOIN nodes n ON n.id = linked.id
+        WHERE NOT EXISTS (
             SELECT 1 FROM file_hashes h
-            WHERE h.project = ?1 AND h.rel_path = n.file_path)))";
+            WHERE h.project = ?1 AND h.rel_path = n.file_path))";
 
 /// The links of the file and of its folders, by the names of their ends.
 const EDGES: &str = "
