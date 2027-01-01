@@ -3141,6 +3141,106 @@ typedef struct {
 extern void mori_extract_type_assigns(const TSNode *node, const char *source, size_t source_len,
                                       bool assignment, bool rust, bool swift, RustTypeAssign out[2]);
 
+/* What a local Swift name holds. Rust has the same values in `Value`. */
+typedef enum {
+    SWIFT_NAME_OTHER,
+    SWIFT_NAME_OUTER,      /* what the same name means outside: `if let put` */
+    SWIFT_NAME_OWN_MEMBER, /* `let put = self.put` */
+} SwiftNameValue;
+
+typedef void (*StoreSwiftName)(void *context, const char *name, size_t len, uint32_t start,
+                               uint32_t end, SwiftNameValue value, uint32_t function_line);
+extern void mori_extract_swift_names(const TSNode *node, const char *source, size_t source_len,
+                                     void *context, StoreSwiftName store);
+
+/* The bytes in which a local Swift name is in scope. */
+typedef struct SwiftScope {
+    uint32_t start;
+    uint32_t end;
+    SwiftNameValue value;
+    struct SwiftScope *next;
+} SwiftScope;
+
+typedef struct {
+    CBMArena *arena;
+    const CBMDefArray *defs;
+    CBMHashTable *names; /* name -> SwiftScope list */
+} SwiftNames;
+
+/* Some local functions are in the graph. A call can then go to that definition. */
+static bool swift_function_is_defined(const CBMDefArray *defs, const char *name, uint32_t line) {
+    for (int i = 0; i < defs->count; i++) {
+        const CBMDefinition *def = &defs->items[i];
+        if (def->start_line == line && def->name && strcmp(def->name, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void store_swift_name(void *context, const char *name, size_t len, uint32_t start,
+                             uint32_t end, SwiftNameValue value, uint32_t function_line) {
+    SwiftNames *found = context;
+    CBM_MSAN_WRITTEN(name, len);
+    const char *key = cbm_arena_strndup(found->arena, name, len);
+    if (!key || (function_line && swift_function_is_defined(found->defs, key, function_line))) {
+        return;
+    }
+    SwiftScope *scope = cbm_arena_alloc(found->arena, sizeof(*scope));
+    if (scope) {
+        *scope = (SwiftScope){start, end, value, cbm_ht_get(found->names, key)};
+        cbm_ht_set(found->names, key, scope);
+    }
+}
+
+/* Collect the local names that a Swift node declares for the code inside it. */
+static void handle_swift_names(const CBMExtractCtx *ctx, TSNode node, CBMHashTable *names) {
+    static const char *const kinds[] = {
+        "statements",       "lambda_literal",       "if_statement", "while_statement",
+        "for_statement",    "switch_entry",         "catch_block",  "function_declaration",
+        "init_declaration", "subscript_declaration"};
+    const char *kind = ts_node_type(node);
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        if (strcmp(kind, kinds[i]) == 0) {
+            SwiftNames found = {ctx->arena, &ctx->result->defs, names};
+            mori_extract_swift_names(&node, ctx->source, (size_t)ctx->source_len, &found,
+                                     store_swift_name);
+            return;
+        }
+    }
+}
+
+/* Find what the innermost local name in scope holds. */
+static void mark_swift_local_callee(CBMCall *call, const SwiftScope *scopes) {
+    uint32_t limit = UINT32_MAX;
+    SwiftNameValue value = SWIFT_NAME_OUTER;
+    while (value == SWIFT_NAME_OUTER) {
+        const SwiftScope *inner = NULL;
+        for (const SwiftScope *s = scopes; s; s = s->next) {
+            if (call->site_start_byte >= s->start && call->site_start_byte < s->end &&
+                s->start < limit && (!inner || s->start > inner->start)) {
+                inner = s;
+            }
+        }
+        if (!inner) {
+            break;
+        }
+        call->callee_is_locally_bound = true;
+        value = inner->value;
+        limit = inner->start;
+    }
+    call->callee_holds_own_member = call->callee_is_locally_bound && value != SWIFT_NAME_OTHER;
+}
+
+static void mark_swift_local_callees(CBMFileResult *result, const CBMHashTable *names) {
+    for (int i = 0; i < result->calls.count; i++) {
+        CBMCall *call = &result->calls.items[i];
+        if (call->callee_name) {
+            mark_swift_local_callee(call, cbm_ht_get(names, call->callee_name));
+        }
+    }
+}
+
 static void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
                                 WalkState *state) {
     const bool assignment = cbm_kind_in_set(node, spec->assignment_node_types);
@@ -3384,6 +3484,7 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
                   ctx->language == CBM_LANG_TSX || ctx->language == CBM_LANG_ARKTS;
     CBMHashTable *unpacked = script ? cbm_ht_create(CBM_SZ_64) : NULL;
     CBMHashTable *given = script ? cbm_ht_create(CBM_SZ_64) : NULL;
+    CBMHashTable *swift_names = ctx->language == CBM_LANG_SWIFT ? cbm_ht_create(CBM_SZ_64) : NULL;
 
     for (;;) {
         TSNode node = ts_tree_cursor_current_node(&cursor);
@@ -3421,6 +3522,9 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
             handle_type_refs(ctx, node, spec, &state);
             handle_env_accesses(ctx, node, spec, &state);
             handle_type_assigns(ctx, node, spec, &state);
+            if (swift_names) {
+                handle_swift_names(ctx, node, swift_names);
+            }
             handle_string_refs(ctx, node, &state);
             handle_yaml_nested(ctx, node);
             scan_infra_bindings(ctx, node);
@@ -3466,6 +3570,10 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
     if (given) {
         mark_given_callees(ctx->result, given);
         cbm_ht_free(given);
+    }
+    if (swift_names) {
+        mark_swift_local_callees(ctx->result, swift_names);
+        cbm_ht_free(swift_names);
     }
     cbm_finalize_lexical_usages(ctx, &state);
     ctx->walk_nodes_visited = visited;
