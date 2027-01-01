@@ -5824,6 +5824,8 @@ TEST(ktlsp_class_registration_occurrences) {
         {"demo.Outer.Nested", "Nested", false, false, NULL, NULL, NULL},
         {"demo.Outer.Alone", "Alone", false, true, NULL, NULL, NULL},
         {"demo.Outer.Tools", "Tools", false, true, NULL, NULL, NULL},
+        /* `Outer.Companion` finds the members of a companion with its own name. */
+        {"demo.Outer.Companion", "Companion", false, true, "demo.Outer.Tools", NULL, NULL},
     };
     static const struct {
         const char *qualified;
@@ -5865,6 +5867,12 @@ TEST(ktlsp_class_registration_occurrences) {
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 546, 565,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Tools.build", "lsp_kt_static", 0.80f, 570, 583,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 570, 591,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.nestedTarget", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 711, 724,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.nestedTarget", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 729, 742,
@@ -5884,6 +5892,12 @@ TEST(ktlsp_class_registration_occurrences) {
         {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 506, 522,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "demo.Outer.Nested.label", "lsp_kt_method", 0.90f, 527, 541,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Alone.label", "lsp_kt_static", 0.90f, 546, 565,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.Tools.build", "lsp_kt_static", 0.80f, 570, 583,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.inspect", "demo.Outer.label", "lsp_kt_method", 0.90f, 570, 591,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.inspect", "remote.Remote.label", "lsp_kt_method", 0.90f, 596, 610,
          CBM_RESOLVED_INVOCATION, NULL, NULL},
@@ -6293,20 +6307,28 @@ TEST(ktlsp_navigation_regression) {
         {"value.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
         {"value?.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
         {"value.ext()", true, "demo.Answer", "demo.ext", "lsp_kt_extension", 0.90f, false, NULL},
-        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f, false, NULL},
-        {"value.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f, false, NULL},
+        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f,
+         false, NULL},
+        {"Box.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f,
+         false, NULL},
+        /* Only the class reaches its companion, not an object of the class. */
+        {.expression = "value.make()", .invocation = true},
         {"this.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_this", 0.70f, false, NULL},
         {"super.run()", true, NULL, "demo.Parent.run", "lsp_kt_super", 0.75f, false, NULL},
         {"this.label", false, "kotlin.String", NULL, NULL, 0, false, NULL},
-        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f, false, NULL},
-        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref", 0.90f, false, NULL},
+        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f,
+         false, NULL},
+        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref",
+         0.90f, false, NULL},
         {"value.label()", true, "kotlin.String", NULL, NULL, 0, false, NULL},
-        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref", 0.90f, true, NULL},
+        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref",
+         0.90f, true, NULL},
         {"it.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_lambda_it", 0.90f, false, NULL},
-        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false, NULL},
+        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false,
+         NULL},
         {"missing.toString()", true, NULL, "kotlin.Any.toString", "lsp_kt_any", 0.65f, false, NULL},
-        {"other.toRegex().trim()", true, "kotlin.String", "kotlin.String.trim",
-         "lsp_kt_method", 0.90f, false, "demo.Other.toRegex"},
+        {"other.toRegex().trim()", true, "kotlin.String", "kotlin.String.trim", "lsp_kt_method",
+         0.90f, false, "demo.Other.toRegex"},
         {"text.toRegex().matches(\"x\")", true, "kotlin.Boolean", "kotlin.text.Regex.matches",
          "lsp_kt_method", 0.90f, false, "kotlin.text.toRegex"},
         {.expression = "missing.unresolved()", .invocation = true},
@@ -6334,6 +6356,11 @@ TEST(ktlsp_navigation_regression) {
     cbm_registry_add_type(&registry, (CBMRegisteredType){
         .qualified_name = "demo.Singleton", .short_name = "Singleton", .is_object = true,
     });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+                                         .qualified_name = "demo.Box.Companion",
+                                         .short_name = "Companion",
+                                         .is_object = true,
+                                     });
     const CBMType *returns[] = {cbm_type_named(&arena, "demo.Answer"), NULL};
     const CBMType *signature = cbm_type_func(&arena, NULL, NULL, returns);
     const CBMRegisteredFunc methods[] = {
