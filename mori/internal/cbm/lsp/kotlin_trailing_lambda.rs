@@ -88,6 +88,9 @@ struct LambdaTypes {
     scoped: bool,
     /// Whether these are the types that the function gives, also if it gives no `this`.
     known: bool,
+    /// Whether the function is known to pass `it`. A named parameter needs more than the guess
+    /// that an unknown function passes the object before the dot.
+    passes_it: bool,
 }
 
 /// A lambda around a call, with the object around it. The chain ends at the first lambda
@@ -120,6 +123,7 @@ impl LambdaTypes {
         it: ptr::null(),
         scoped: false,
         known: false,
+        passes_it: false,
     };
     /// For a function that gives its lambda no receiver.
     const NO_RECEIVER: Self = Self {
@@ -342,6 +346,7 @@ unsafe fn declared_types(
             it: it.unwrap_or(ptr::null()),
             scoped: false,
             known: this.is_null() || !cbm_type_is_unknown(this),
+            passes_it: true,
         })
     }
 }
@@ -440,13 +445,17 @@ unsafe fn lambda_types(
                     return types;
                 }
                 match CStr::from_ptr(member).to_bytes() {
-                    b"let" | b"also" | b"takeIf" | b"takeUnless" => {
+                    b"let" | b"also" | b"takeIf" | b"takeUnless" | b"use" => {
                         LambdaTypes {
                             it: known(outer),
+                            passes_it: true,
                             ..LambdaTypes::NO_RECEIVER
                         }
                     }
-                    b"apply" | b"run" => value(outer),
+                    b"apply" | b"run" => LambdaTypes {
+                        it: known_or_outer(outer),
+                        ..value(outer)
+                    },
                     _ => LambdaTypes {
                         // The lambda of `forEach`, `map` and the like has no receiver,
                         // so `this` stays the one around the call.
@@ -455,8 +464,7 @@ unsafe fn lambda_types(
                         } else {
                             known_or_outer(outer)
                         },
-                        // What it passes instead, such as an element, is not known.
-                        it: cbm_type_unknown(),
+                        it: known_or_outer(outer),
                         known: is_library_type(class),
                         ..LambdaTypes::OUTER
                     },
@@ -623,6 +631,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
                 this_type,
                 types.this,
                 types.it,
+                types.passes_it,
                 lambda.as_raw(),
             );
             cbm_kotlin_swap_known_blocks(ctx, block.next);

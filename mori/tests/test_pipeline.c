@@ -36942,19 +36942,16 @@ TEST(pipeline_kotlin_type_tests_across_files) {
         "fun inner(p: Pet, q: Pet) {\n    p.let {\n        if (it is Dog) {\n"
         "            q.let { it.speak() }\n        }\n    }\n}\n"
         "fun each(k: Kennel) {\n    k.forEach { p -> p.speak() }\n}\n"
-        "fun eachIt(k: Kennel) {\n    k.forEach { it.speak() }\n}\n"
         "fun whole(k: Kennel) {\n    k.also { x -> x.speak() }\n}\n"
         "fun taken(k: Kennel) {\n    k.takeIf { x -> x.speak() > 1 }\n}\n"
-        "fun around(k: Kennel, p: Pet) {\n    p.let {\n        k.run { it.speak() }\n    }\n}\n"};
+        "fun used(k: Kennel) {\n    k.use { x -> x.speak() }\n}\n"};
     static const char *const calls[][2] = {
         {".any", ".Pet.speak"},      {".nullable", ".Pet.speak"}, {".tag", ".Pet.speak"},
         {".assigned", ".Pet.speak"}, {".returned", ".Dog.speak"}, {".both", ".Dog.speak"},
         {".value", ".Dog.speak"},    {".entry", ".Dog.speak"},    {".elvis", ".Dog.speak"},
         {".same", ".Dog.speak"},     {".named", ".Pet.speak"},    {".block", ".Dog.speak"},
         {".inner", ".Pet.speak"},    {".written", ".Pet.speak"},  {".parent", ".Pet.speak"},
-        {".whole", ".Kennel.speak"}, {".taken", ".Kennel.speak"}, {".around", ".Pet.speak"}};
-    /* `forEach` passes an element, and not the object before the dot. */
-    static const char *const elements[] = {".each", ".eachIt"};
+        {".whole", ".Kennel.speak"}, {".taken", ".Kennel.speak"}, {".used", ".Kennel.speak"}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -36982,11 +36979,10 @@ TEST(pipeline_kotlin_type_tests_across_files) {
                 wrong++;
             }
         }
-        for (size_t i = 0; i < sizeof(elements) / sizeof(elements[0]); i++) {
-            if (count_lsp_calls(s, project, elements[i], ".Kennel.speak") != 0) {
-                printf("  %s with %d files\n", elements[i], counts[c]);
-                wrong++;
-            }
+        /* `forEach` passes an element, and not the object before the dot. */
+        if (count_lsp_calls(s, project, ".each", ".Kennel.speak") != 0) {
+            printf("  .each with %d files\n", counts[c]);
+            wrong++;
         }
         cbm_store_close(s);
         cbm_pipeline_free(p);

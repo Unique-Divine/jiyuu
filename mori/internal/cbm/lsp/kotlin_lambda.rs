@@ -34,6 +34,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
     this_type: *mut Type,
     lambda_this: Type,
     lambda_it: Type,
+    passes_it: bool,
     lambda: &RawNode,
 ) {
     if lambda.is_null() {
@@ -53,7 +54,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
         }
         if let Some(parameters) = child_kind(lambda, c"lambda_parameters") {
             // `{ p -> }` names what would be `it`.
-            let named_it = (parameters.named_child_count() == 1
+            let named_it = (passes_it
+                && parameters.named_child_count() == 1
                 && !lambda_it.is_null())
             .then_some(lambda_it);
             for parameter in parameters.named_children() {
