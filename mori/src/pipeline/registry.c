@@ -1306,10 +1306,22 @@ static bool same_module_receiver_guard_lang(CBMLanguage lang) {
            lang == CBM_LANG_SVELTE || lang == CBM_LANG_ASTRO;
 }
 
-void cbm_script_trust_imported_name(CBMLanguage lang, const char *callee_name,
-                                    const CBMImportArray *imports, cbm_resolution_t *res) {
+static bool registered_in_test(const cbm_registry_t *r, const char *qn) {
+    const qn_array_t *arr = cbm_ht_get(r->by_name, simple_name(qn));
+    for (int i = 0; arr && i < arr->count; i++) {
+        if (strcmp(arr->items[i], qn) == 0) {
+            return qn_test_flags(arr)[i] != 0;
+        }
+    }
+    return false;
+}
+
+void cbm_script_trust_imported_name(const cbm_registry_t *r, CBMLanguage lang,
+                                    const char *callee_name, const CBMImportArray *imports,
+                                    bool caller_test, cbm_resolution_t *res) {
     if (!same_module_receiver_guard_lang(lang) || !callee_name || !imports || !res->strategy ||
-        strcmp(res->strategy, "unique_name") != 0) {
+        strcmp(res->strategy, "unique_name") != 0 ||
+        (!caller_test && registered_in_test(r, res->qualified_name))) {
         return;
     }
     for (int i = 0; i < imports->count; i++) {

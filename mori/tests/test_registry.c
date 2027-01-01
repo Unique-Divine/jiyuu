@@ -1018,6 +1018,7 @@ TEST(resolve_unique_name_of_a_script_keeps_its_confidence) {
     cbm_registry_add(r, "stepOnce", "p.app.use.Runner.stepOnce", "Method", false);
     cbm_registry_add(r, "Runner", "p.app.use.Runner", "Class", false);
     cbm_registry_add(r, "near", "p.far.away.near", "Function", false);
+    cbm_registry_add(r, "fixed", "p.far.test.globals.fixed", "Function", true);
     /* `app/index.ts` has the symbols `p.app.name`, and so has `app/beside.ts` below it. */
     cbm_registry_add(r, "Entry", "p.app.Entry", "Class", false);
     cbm_registry_add(r, "begin", "p.app.Entry.begin", "Method", false);
@@ -1060,8 +1061,20 @@ TEST(resolve_unique_name_of_a_script_keeps_its_confidence) {
         res = cbm_registry_resolve_call_lang(r, "near", "p.app.use", keys, vals, 1,
                                              CBM_LANG_TYPESCRIPT);
         ASSERT_TRUE(res.confidence < 0.4);
-        cbm_script_trust_imported_name(rows[i].lang, "near", &imports, &res);
+        cbm_script_trust_imported_name(r, rows[i].lang, "near", &imports, false, &res);
         ASSERT_EQ(res.confidence > 0.74, rows[i].full);
+    }
+
+    /* Only a test may trust a name of a test. */
+    CBMImport fixed = {.local_name = "fixed", .member = "fixed", .module_path = "@acme/kit"};
+    CBMImportArray imports = {.items = &fixed, .count = 1, .cap = 1};
+    for (int test = 0; test < 2; test++) {
+        res = cbm_registry_resolve_call_lang(r, "fixed", "p.app.use", keys, vals, 1,
+                                             CBM_LANG_TYPESCRIPT);
+        ASSERT_STR_EQ(res.strategy, "unique_name");
+        ASSERT_TRUE(res.confidence < 0.4);
+        cbm_script_trust_imported_name(r, CBM_LANG_TYPESCRIPT, "fixed", &imports, test == 1, &res);
+        ASSERT_EQ(res.confidence > 0.74, test == 1);
     }
     cbm_registry_free(r);
     PASS();
