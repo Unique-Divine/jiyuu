@@ -35,6 +35,11 @@ yyjson_doc *cbm_pkgmap_json_read(const char *source, size_t len) {
     return yyjson_read(source, len, 0);
 }
 
+/* A tsconfig.json can have comments and a comma after the last item. */
+yyjson_doc *cbm_pkgmap_json_read_config(const char *source, size_t len) {
+    return yyjson_read(source, len, YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS);
+}
+
 void cbm_pkgmap_json_free(yyjson_doc *doc) {
     yyjson_doc_free(doc);
 }
