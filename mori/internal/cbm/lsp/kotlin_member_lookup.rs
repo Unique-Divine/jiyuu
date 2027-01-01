@@ -266,6 +266,33 @@ pub(crate) unsafe fn overload_for(
     }
 }
 
+/// The class that a `typealias` stands for, or the class itself.
+///
+/// # Safety
+///
+/// The registry is live or null and owns the name of the result.
+pub(crate) unsafe fn unaliased(
+    registry: *const TypeRegistry,
+    mut class: &CStr,
+) -> &CStr {
+    // An alias can name another one, but valid code has no long chain.
+    for _ in 0..8 {
+        // SAFETY: The caller lends the registry for this lookup.
+        unsafe {
+            let row = cbm_registry_lookup_type(registry, class.as_ptr());
+            if row.is_null() {
+                break;
+            }
+            let alias = cbm_kotlin_type_members(row).alias_of;
+            if alias.is_null() {
+                break;
+            }
+            class = CStr::from_ptr(alias);
+        }
+    }
+    class
+}
+
 /// A registered class and everything that it extends, the nearest first. The
 /// class `Any` says nothing, so it is left out.
 ///
@@ -288,6 +315,7 @@ pub(crate) unsafe fn ancestors(
                 continue;
             }
             for parent in names(cbm_kotlin_type_members(row).embedded_types) {
+                let parent = unaliased(registry, parent);
                 if parent != c"kotlin.Any" && !found.contains(&parent) {
                     found.push(parent);
                 }

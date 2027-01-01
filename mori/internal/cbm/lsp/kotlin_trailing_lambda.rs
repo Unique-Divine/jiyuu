@@ -11,6 +11,8 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method,
     kotlin_resolve_function_name, kt_type_qn_of,
 };
+use crate::kotlin_function_body::{PARENT_DEPTH, PropertyBinder};
+use crate::kotlin_inheritance::cbm_kotlin_inheritance;
 use crate::kotlin_lambda::cbm_kotlin_process_lambda;
 use crate::kotlin_member_lookup::ancestors;
 use crate::kotlin_names::is_class;
@@ -26,7 +28,6 @@ use crate::native_type_registry::{
 
 unsafe extern "C" {
     fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
-    fn cbm_scope_pop(scope: *mut c_void) -> *mut c_void;
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
     fn cbm_type_is_unknown(ty: Type) -> bool;
     fn cbm_kotlin_swap_known_blocks(
@@ -611,9 +612,23 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
                 ctx,
                 if known { &raw const block } else { ptr::null() },
             );
+            let outer_scope = *scope;
             if types.scoped {
                 *scope = cbm_scope_push(arena, *scope);
                 cbm_scope_bind(*scope, ffi_output::c_str(c"this"), types.this);
+            }
+            // The grammar reads the body of `object : Base() { .. }` as a lambda.
+            if callee.kind() == c"object_literal" {
+                *scope = cbm_scope_push(arena, *scope);
+                let parents =
+                    cbm_kotlin_inheritance(ctx, arena, callee.as_raw(), true);
+                let binder = PropertyBinder {
+                    ctx,
+                    arena,
+                    registry,
+                    scope: *scope,
+                };
+                binder.parents(parents, PARENT_DEPTH);
             }
             cbm_kotlin_process_lambda(
                 ctx,
@@ -626,9 +641,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
                 lambda.as_raw(),
             );
             cbm_kotlin_swap_known_blocks(ctx, block.next);
-            if types.scoped {
-                *scope = cbm_scope_pop(*scope);
-            }
+            *scope = outer_scope;
         }
     }
 }

@@ -1078,6 +1078,52 @@ TEST(ktlsp_primary_constructor_parameters) {
     ASSERT_TRUE(ktlsp_call_reaches(hides, "class Method", "f.speak()", "test.Main.Owl.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(hides, "class Init", "f.speak()", "test.Main.Owl.speak"));
     ASSERT_TRUE(ktlsp_call_reaches(hides, "class Child", "f.speak()", "test.Main.Owl.speak"));
+    /* A parent can be nested, named by an alias, or belong to an object expression. */
+    const char *nested =
+        "class Fox { fun speak(): Int = 1 }\n"
+        "class Owl { fun speak(): Int = 2 }\n"
+        "val f: Owl = Owl()\n"
+        "class Out {\n    open class Base {\n        val f = Fox()\n    }\n\n"
+        "    class Sibling : Base() {\n        fun go() {\n"
+        "            f.speak()\n        }\n    }\n}\n"
+        "class Dotted : Out.Base() {\n    fun go() {\n        f.speak()\n    }\n}\n"
+        "open class Plain {\n    val f = Fox()\n}\n"
+        "typealias Al = Plain\n"
+        "class Named : Al() {\n    fun go() {\n        f.speak()\n    }\n}\n"
+        "class Holder {\n    val o = object : Plain() { fun go() { f.speak() } }\n}\n"
+        "class Next {\n    fun go() {\n        f.speak()\n    }\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Sibling", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Dotted", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Named", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Holder", "f.speak()", "test.Main.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(nested, "class Next", "f.speak()", "test.Main.Owl.speak"));
+    /* A class does not see its own nested classes in its list of parents, but an
+     * object expression sees those of the class around it. */
+    const char *own =
+        "package app\n"
+        "class Fox { fun speak(): Int = 1 }\n"
+        "class Owl { fun speak(): Int = 2 }\n"
+        "open class Base {\n    val f = Fox()\n}\n"
+        "class Same : Base() {\n    class Base {\n        val f = Owl()\n    }\n"
+        "    fun go() {\n        f.speak()\n    }\n}\n"
+        "open class Mid : Base() {\n    class Base {\n        val f = Owl()\n    }\n}\n"
+        "class Below : Mid() {\n    fun go() {\n        f.speak()\n    }\n}\n"
+        "class Out {\n    open class Base {\n        val f = Owl()\n    }\n\n"
+        "    class Full : app.Base() {\n        fun go() {\n"
+        "            f.speak()\n        }\n    }\n\n"
+        "    val o = object : Base() { fun near() { f.speak() } }\n}\n";
+    ASSERT_TRUE(ktlsp_call_reaches(own, "class Same", "f.speak()", "app.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(own, "class Below", "f.speak()", "app.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(own, "class Full", "f.speak()", "app.Fox.speak"));
+    ASSERT_TRUE(ktlsp_call_reaches(own, "fun near", "f.speak()", "app.Owl.speak"));
+    /* A class also sees the companion of a parent that an alias names. */
+    const char *shared = "open class Plain {\n    companion object {\n"
+                         "        fun tool(): Int = 1\n    }\n}\n"
+                         "class Other {\n    fun tool(): Int = 2\n}\n"
+                         "typealias Al = Plain\n"
+                         "class Named : Al() {\n    fun go() {\n        tool()\n    }\n}\n";
+    ASSERT_TRUE(
+        ktlsp_call_reaches(shared, "class Named", "tool()", "test.Main.Plain.Companion.tool"));
     /* A property ends with its class. */
     const char *leak = "class Fox { fun speak(): Int = 1 }\n"
                        "class A { val f = Fox() }\n"
