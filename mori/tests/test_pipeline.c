@@ -5129,6 +5129,238 @@ TEST(incremental_file_without_permission_does_not_stop_the_run) {
     th_rmtree(tmp);
     PASS();
 }
+
+/* A file that loses its permission is no deleted file. Here, a deleted Go file
+ * would mean a full build, because go.mod gives its package a path. */
+TEST(incremental_file_that_loses_its_permission_is_not_deleted) {
+    static const char of_file[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'pay/pay.go'";
+    static const char calls[] = "SELECT COUNT(*) FROM edges e JOIN nodes n ON n.id = e.target_id "
+                                "WHERE e.type = 'CALLS' AND n.file_path = 'pay/pay.go'";
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'pay/pay.go' AND detail = 'no-permission'";
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_closed_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "go.mod", "module shop\n\ngo 1.22\n");
+    write_temp_file(tmp, "pay/pay.go", "package pay\n\nfunc Pay() int { return 1 }\n");
+    write_temp_file(tmp, "main.go",
+                    "package main\n\nimport \"shop/pay\"\n\nfunc main() { pay.Pay() }\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/closed.db", tmp);
+    snprintf(path, sizeof(path), "%s/pay/pay.go", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int nodes = k8s_inc_count(db, of_file);
+    int edges = k8s_inc_count(db, calls);
+    ASSERT_GT(nodes, 0);
+    ASSERT_EQ(edges, 1);
+
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    for (int run = 0; run < 2; run++) {
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+        ASSERT_EQ(k8s_inc_count(db, calls), edges);
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, calls), edges);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* A deleted file goes, as before. */
+    ASSERT_EQ(remove(path), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* A full build that starts for another reason takes over what the index has of a
+ * file that Mori may not read. Each new Python function starts one. */
+TEST(full_build_keeps_a_file_that_may_not_be_read) {
+    static const char of_file[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'lib/x.py'";
+    static const char links[] = "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+                                "JOIN nodes t ON t.id = e.target_id "
+                                "WHERE s.file_path = 'lib/x.py' OR t.file_path = 'lib/x.py'";
+    static const char calls[] = "SELECT COUNT(*) FROM edges e JOIN nodes t ON t.id = e.target_id "
+                                "WHERE e.type = 'CALLS' AND t.file_path = 'lib/x.py'";
+    static const char folder[] = "SELECT COUNT(*) FROM nodes WHERE label = 'Folder'";
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'lib/x.py' AND detail = 'no-permission'";
+    static const char *const sources[] = {
+        "def z():\n    return 3\n\n\ndef z1():\n    return 4\n",
+        "def z():\n    return 3\n\n\ndef z2():\n    return 5\n\n\ndef z3():\n    return 6\n",
+        "def z():\n    return 3\n\n\ndef z4():\n    return 7\n",
+        "def z():\n    return 3\n\n\ndef z5():\n    return 8\n",
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_full_keep_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "lib/x.py", "def x():\n    return 1\n\n\ndef x2():\n    return x()\n");
+    write_temp_file(tmp, "y.py", "from lib.x import x\n\n\ndef y():\n    return x()\n");
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/keep.db", tmp);
+    snprintf(path, sizeof(path), "%s/lib/x.py", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int nodes = k8s_inc_count(db, of_file);
+    int edges = k8s_inc_count(db, links);
+    int called = k8s_inc_count(db, calls);
+    int folders = k8s_inc_count(db, folder);
+    ASSERT_GT(nodes, 2);
+    ASSERT_EQ(called, 2);
+    ASSERT_GT(folders, 0);
+
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    /* The second one has to take over what the first one took over. */
+    for (int run = 0; run < 2; run++) {
+        write_temp_file(tmp, "z.py", sources[run]);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+        ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+        ASSERT_EQ(k8s_inc_count(db, links), edges);
+        ASSERT_EQ(k8s_inc_count(db, calls), called);
+        ASSERT_EQ(k8s_inc_count(db, folder), folders);
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    /* A partial update must not forget that the other files were linked without
+     * this one. The run that can read it again links them anew. */
+    write_temp_file(tmp, "y.py", "from lib.x import x\n\n\ndef y():\n    a = x()\n    return a\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, calls), called);
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+    ASSERT_EQ(k8s_inc_count(db, links), edges);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* Somebody keeps the file out: then its permission does not matter. */
+    take_permission(path);
+    write_temp_file(tmp, ".cbmignore", "lib/x.py\n");
+    write_temp_file(tmp, "z.py", sources[2]);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    write_temp_file(tmp, ".cbmignore", "\n");
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), nodes);
+
+    ASSERT_EQ(remove(path), 0);
+    write_temp_file(tmp, "z.py", sources[3]);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, of_file), 0);
+    th_rmtree(tmp);
+    PASS();
+}
+
+/* The same for a whole folder, with a file in it that has a syntax error. */
+TEST(full_build_keeps_a_folder_that_may_not_be_read) {
+    static const char *const counts[] = {
+        "SELECT COUNT(*) FROM nodes WHERE file_path LIKE 'web%'",
+        "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+        "JOIN nodes t ON t.id = e.target_id "
+        "WHERE s.file_path LIKE 'web%' OR t.file_path LIKE 'web%'",
+        "SELECT COUNT(*) FROM index_coverage WHERE rel_path = 'web/deep/b.py' "
+        "AND kind LIKE 'parse_%'",
+        "SELECT COUNT(*) FROM nodes WHERE project LIKE '%::missed'",
+    };
+    static const char named[] = "SELECT COUNT(*) FROM index_coverage "
+                                "WHERE rel_path = 'web' AND detail = 'no-permission'";
+    enum { COUNTS = sizeof(counts) / sizeof(counts[0]) };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_full_keep_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "web/a.py", "def a():\n    return 1\n\n\ndef a2():\n    return a()\n");
+    write_temp_file(tmp, "web/deep/b.py", "def b():\n    return 1\n\n\ndef bad(:\n");
+    write_temp_file(tmp, "y.py", "from web.a import a\n\n\ndef y():\n    return a()\n");
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n");
+    char db[512];
+    char path[512];
+    snprintf(db, sizeof(db), "%s/keep.db", tmp);
+    snprintf(path, sizeof(path), "%s/web", tmp);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int before[COUNTS];
+    for (int i = 0; i < COUNTS; i++) {
+        before[i] = k8s_inc_count(db, counts[i]);
+        ASSERT_GT(before[i], 0);
+    }
+
+    take_permission(path);
+    if (access(path, R_OK) == 0) { /* such as root */
+        ASSERT_EQ(chmod(path, 0700), 0);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every folder");
+    }
+    /* No edit, then a full build, then no edit. */
+    for (int run = 0; run < 3; run++) {
+        if (run == 1) {
+            write_temp_file(tmp, "z.py", "def z():\n    return 3\n\n\ndef z1():\n    return 4\n");
+        }
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        if (run == 1) {
+            ASSERT_EQ(cbm_pipeline_incremental_test_last_route(),
+                      CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+        }
+        for (int i = 0; i < COUNTS; i++) {
+            ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+        }
+        ASSERT_EQ(k8s_inc_count(db, named), 1);
+    }
+
+    ASSERT_EQ(chmod(path, 0700), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    for (int i = 0; i < COUNTS; i++) {
+        ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+    }
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    /* Mori may list this folder but not enter it or the one in it. */
+    ASSERT_EQ(chmod(path, 0400), 0);
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n\n\ndef listed():\n    return 4\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    for (int i = 0; i < COUNTS; i++) {
+        ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+    }
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+    ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM nodes WHERE name = 'listed'"), 1);
+
+    /* The closed folder is all that is left. */
+    take_permission(path);
+    char gone[512];
+    snprintf(gone, sizeof(gone), "%s/y.py", tmp);
+    ASSERT_EQ(remove(gone), 0);
+    snprintf(gone, sizeof(gone), "%s/z.py", tmp);
+    ASSERT_EQ(remove(gone), 0);
+    int of_folder = k8s_inc_count(db, counts[0]);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, counts[0]), of_folder);
+    ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM nodes WHERE file_path = 'z.py'"), 0);
+    ASSERT_EQ(chmod(path, 0700), 0);
+    th_rmtree(tmp);
+    PASS();
+}
 #endif
 
 /* Deleting the only file that starts a program leaves no Process node
@@ -48648,6 +48880,9 @@ SUITE(pipeline_semantic_manifest_repro) {
 #ifndef _WIN32
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
     RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
+    RUN_TEST(incremental_file_that_loses_its_permission_is_not_deleted);
+    RUN_TEST(full_build_keeps_a_file_that_may_not_be_read);
+    RUN_TEST(full_build_keeps_a_folder_that_may_not_be_read);
 #endif
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);
