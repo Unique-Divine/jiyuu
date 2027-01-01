@@ -37761,7 +37761,7 @@ TEST(pipeline_kotlin_parents_without_a_package) {
         ASSERT_NOT_NULL(s);
         const char *project = cbm_pipeline_project_name(p);
         for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
-            int found = count_calls_with(s, project, calls[i].caller, calls[i].callee, "");
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
             if (found != calls[i].count) {
                 printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
                        calls[i].callee);
