@@ -65,6 +65,10 @@ unsafe extern "C" {
     ) -> Type;
     fn cbm_kotlin_bare_bound_call(ty: Type) -> BoundCall;
     fn cbm_kotlin_is_private(row: *const RegisteredFunc) -> bool;
+    fn cbm_kotlin_navigation_is_object(
+        registry: *const TypeRegistry,
+        owner: Name,
+    ) -> bool;
     fn cbm_kotlin_type_is_alias(
         registry: *const TypeRegistry,
         qn: *const c_char,
@@ -536,14 +540,20 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             } else {
                 (c"lsp_kt_constructor", target.confidence)
             };
-            cbm_kotlin_emit_bare_call(
-                ctx,
-                site,
-                target.qualified,
-                ffi_output::c_str(strategy),
-                ptr::null(),
-                confidence,
-            );
+            // The pass over one file may not see the function. If it named the object, the
+            // function of the other pass would count as a contradiction.
+            if may_construct
+                || !cbm_kotlin_navigation_is_object(view.registry, class)
+            {
+                cbm_kotlin_emit_bare_call(
+                    ctx,
+                    site,
+                    target.qualified,
+                    ffi_output::c_str(strategy),
+                    ptr::null(),
+                    confidence,
+                );
+            }
             return cbm_type_named(view.arena.cast(), class);
         }
 
