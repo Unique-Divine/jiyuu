@@ -23,6 +23,7 @@
 #include "lsp/php_lsp.h"
 #include "lsp/go_lsp.h" /* CBMLSPDef for cbm_parallel_resolve cross-LSP inputs */
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct cbm_pipeline_frozen cbm_pipeline_frozen_t;
