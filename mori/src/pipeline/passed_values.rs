@@ -157,6 +157,17 @@ impl<'t, K: Fn(&[u8]) -> Option<Kind>> Search<'t, K> {
             .filter_map(|entry| split(entry, b'@'))
         {
             let (alias, origin) = split(what, b'=').unwrap_or((what, what));
+            if part.is_empty() {
+                if alias != name {
+                    continue;
+                }
+                if origin.starts_with(b"{") || origin.starts_with(b"new ") {
+                    named.push(Value::Made(scope, origin));
+                } else {
+                    named.extend(self.local(scope, origin, depth - 1, seen));
+                }
+                continue;
+            }
             for target in self.targets(scope, part) {
                 match (alias == name, alias, origin) {
                     (true, _, b"*") => named.push(Value::All(target)),
@@ -190,6 +201,7 @@ impl<'t, K: Fn(&[u8]) -> Option<Kind>> Search<'t, K> {
         scope: &'t [u8],
         name: &[u8],
         depth: usize,
+        seen: &mut Vec<(&'t [u8], Vec<u8>)>,
     ) -> Vec<Value<'t>> {
         if let Some(value) = self.declared(scope, name) {
             return vec![value];
@@ -197,10 +209,19 @@ impl<'t, K: Fn(&[u8]) -> Option<Kind>> Search<'t, K> {
         self.targets(scope, name)
             .flat_map(|target| match (self.kind)(target) {
                 Some(kind) => vec![Value::Symbol(target.to_vec(), kind)],
-                None if depth > 0 => self.exported(target, name, depth - 1),
+                None if depth > 0 => self.passed(target, name, depth - 1, seen),
                 None => Vec::new(),
             })
             .collect()
+    }
+
+    fn inside(
+        &self,
+        scope: &'t [u8],
+        name: &[u8],
+        depth: usize,
+    ) -> Vec<Value<'t>> {
+        self.local(scope, name, depth, &mut Vec::new())
     }
 
     /// The one function that `member` of these values is.
@@ -244,9 +265,9 @@ impl<'t, K: Fn(&[u8]) -> Option<Kind>> Search<'t, K> {
     ) -> Option<Vec<u8>> {
         match split(text, b'.') {
             Some((object, member)) => {
-                self.through(self.local(scope, object, depth), member, depth)
+                self.through(self.inside(scope, object, depth), member, depth)
             }
-            None => self.callable(self.local(scope, text, depth)),
+            None => self.callable(self.inside(scope, text, depth)),
         }
     }
 
@@ -259,7 +280,7 @@ impl<'t, K: Fn(&[u8]) -> Option<Kind>> Search<'t, K> {
     ) -> Option<Vec<u8>> {
         if let Some(class) = text.strip_prefix(b"new ") {
             return single(
-                self.local(scope, class, depth).into_iter().filter_map(
+                self.inside(scope, class, depth).into_iter().filter_map(
                     |value| match value {
                         Value::Symbol(class, Kind::Class) => {
                             self.method(&class, member)
@@ -276,7 +297,7 @@ impl<'t, K: Fn(&[u8]) -> Option<Kind>> Search<'t, K> {
                 let found = match split(object, b'.') {
                     Some(_) => None,
                     None => self.through(
-                        self.local(scope, object, depth),
+                        self.inside(scope, object, depth),
                         member,
                         depth,
                     ),
@@ -377,6 +398,35 @@ mod tests {
             Some("p.mailer.Mailer.send".to_owned())
         );
         assert_eq!(find(&table, ["p.hub", "unknown", "send"]), None);
+    }
+
+    #[test]
+    fn values_of_the_file_itself() {
+        let table = table(
+            &[
+                ("p.made", "default=new Mailer@;area=mail@;Toc@"),
+                ("p.lib", "mail=default@made;area@made;Toc@made"),
+            ],
+            &[
+                ("p.made", "Mailer", "p.mailer"),
+                ("p.made", "Toc", "p.toc"),
+                ("p.toc", "insert", "p.toc.insert"),
+                ("p.toc", "remove", "p.toc.remove"),
+                ("p.lib", "made", "p.made"),
+            ],
+            &[
+                ("p.made.mail", "new Mailer"),
+                ("p.toc.Toc", "{...Base,insert=}"),
+                ("p.toc.Base", "{insert,remove}"),
+            ],
+        );
+        let send = Some("p.mailer.Mailer.send".to_owned());
+        let remove = Some("p.toc.remove.remove".to_owned());
+        assert_eq!(find(&table, ["p.lib", "mail", "send"]), send);
+        assert_eq!(find(&table, ["p.lib", "area", "send"]), send);
+        assert_eq!(find(&table, ["p.lib", "Toc", "remove"]), remove);
+        // The object has an `insert` of its own, before that of the base.
+        assert_eq!(find(&table, ["p.lib", "Toc", "insert"]), None);
     }
 
     #[test]

@@ -39,21 +39,26 @@ fn reference<'s>(node: Node<'_>, source: &'s [u8]) -> Option<&'s [u8]> {
 /// `*@selectors;area=mail@post`: every name of `./selectors`, and `mail` of
 /// `./post` under the name `area`. `all=*@post` is the object of all names of
 /// `./post`. After the `@` is the local name that the
-/// import edge of this statement has.
+/// import edge of this statement has. It is empty if the value is of this file:
+/// `area=mail@`, `default=new Mailer@`.
 fn passed_on(root: Node<'_>, source: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
+    let mut own = Vec::new();
     for statement in root
         .children()
         .filter(|node| node.kind() == c"export_statement")
     {
-        let Some(path) = statement
-            .field(c"source")
-            .and_then(|path| path.text(source))
-            .map(|path| path_last(strip_quotes(path)))
-            .filter(|path| !path.is_empty() && !path.contains(&b';'))
-        else {
+        let path = match statement.field(c"source") {
+            Some(path) => path
+                .text(source)
+                .map(|path| path_last(strip_quotes(path)))
+                .filter(|path| !path.is_empty() && !path.contains(&b';')),
+            None => Some(&b""[..]),
+        };
+        let Some(path) = path else {
             continue;
         };
+        let out = if path.is_empty() { &mut own } else { &mut out };
         let mut add = |parts: &[&[u8]]| {
             if !out.is_empty() {
                 out.push(b';');
@@ -66,6 +71,19 @@ fn passed_on(root: Node<'_>, source: &[u8]) -> Vec<u8> {
             .children()
             .find(|node| node.kind() == c"export_clause");
         let Some(clause) = clause else {
+            if path.is_empty() {
+                // Only `export default` has a value.
+                let value = statement.field(c"value").and_then(without_type);
+                let text = value.map(|value| {
+                    reference(value, source)
+                        .filter(|name| plain_name(name))
+                        .map_or_else(|| made_of(value, source), <[u8]>::to_vec)
+                });
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    add(&[b"default=", &text]);
+                }
+                continue;
+            }
             // `export * as all from` makes an object of the file.
             let object = statement
                 .children()
@@ -99,6 +117,13 @@ fn passed_on(root: Node<'_>, source: &[u8]) -> Vec<u8> {
             }
         }
     }
+    // A long list of own names does not cost the names of other files.
+    if !own.is_empty() && out.len() + own.len() < LIMIT {
+        if !out.is_empty() {
+            out.push(b';');
+        }
+        out.extend(own);
+    }
     out
 }
 
@@ -116,8 +141,9 @@ pub(crate) fn without_type(mut value: Node<'_>) -> Option<Node<'_>> {
     Some(value)
 }
 
-/// `new Mailer`, or `{...base,near,far=other.far}` for an object. Members with
-/// another value are left out. Empty if nothing leads to a function.
+/// `new Mailer`, or `{...base,near,far=other.far,own=}` for an object. Nothing
+/// is known of the value of `own`, but it hides that of `base`. Empty if nothing
+/// leads to a function.
 fn made_of(value: Node<'_>, source: &[u8]) -> Vec<u8> {
     let Some(value) = without_type(value) else {
         return Vec::new();
@@ -132,6 +158,7 @@ fn made_of(value: Node<'_>, source: &[u8]) -> Vec<u8> {
         return Vec::new();
     }
     let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut leads = false;
     for member in value.named_children() {
         let part = match member.kind().to_bytes() {
             b"spread_element" => member
@@ -149,14 +176,21 @@ fn made_of(value: Node<'_>, source: &[u8]) -> Vec<u8> {
                     .filter(|key| plain_name(key));
                 let from = member
                     .field(c"value")
-                    .and_then(|from| reference(from, source));
-                key.zip(from).map(|(key, from)| [key, b"=", from].concat())
+                    .and_then(|from| reference(from, source))
+                    .unwrap_or_default();
+                key.map(|key| [key, b"=", from].concat())
             }
+            b"method_definition" => member
+                .field(c"name")
+                .and_then(|name| name.text(source))
+                .filter(|name| plain_name(name))
+                .map(|name| [name, b"="].concat()),
             _ => None,
         };
+        leads |= part.as_ref().is_some_and(|part| !part.ends_with(b"="));
         parts.extend(part);
     }
-    if parts.is_empty() {
+    if !leads {
         return Vec::new();
     }
     [b"{", parts.join(&b',').as_slice(), b"}"].concat()

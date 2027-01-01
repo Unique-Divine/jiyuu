@@ -21007,7 +21007,7 @@ TEST(pipeline_call_on_an_object_of_functions_from_another_file) {
                          "export const Toc = { insert, drop: remove };\n"},
         /* Methods with the names that are called, in the same folder. */
         {"toc/wrong.ts", "export class Wrong {\n  insert() {}\n  remove() {}\n  drop() {}\n"
-                         "  send() {}\n  getState() {}\n}\n"},
+                         "  send() {}\n  getState() {}\n  near() {}\n}\n"},
         {"use_folder.ts", USE("in_folder", "{ Toc } from './toc'", "Toc.insert('a')")},
         {"use_key.ts", USE("by_key", "{ Toc } from './toc'", "Toc.drop('a')")},
         {"use_as.ts", USE("by_alias", "{ Toc as T } from './toc'", "T.insert('a')")},
@@ -21034,6 +21034,29 @@ TEST(pipeline_call_on_an_object_of_functions_from_another_file) {
         {"lib/index.ts", "export { mail, mail as area } from './post';\n"},
         {"use_mail.ts", USE("by_class", "{ mail } from './lib'", "mail.send()")},
         {"use_area.ts", USE("by_area", "{ area } from './lib'", "area.send()")},
+        {"lib/made.ts", "import { Mailer } from './mailer';\nexport default new Mailer();\n"},
+        {"lib/all.ts", "export * from './post';\nexport { default as made } from './made';\n"},
+        {"use_default.ts", USE("by_default", "{ made } from './lib/all'", "made.send()")},
+        {"use_all.ts", USE("by_all", "{ mail } from './lib/all'", "mail.send()")},
+        /* Imported first, then exported. */
+        {"again.ts", "import { Toc } from './toc';\nexport { Toc, Toc as Twice };\n"},
+        {"use_again.ts", USE("by_again", "{ Toc } from './again'", "Toc.insert('a')")},
+        {"use_twice.ts", USE("by_twice", "{ Twice } from './again'", "Twice.insert('a')")},
+        /* The object has an `insert` of its own, before that of `Toc`. */
+        {"hides.ts", "import { Toc } from './toc';\n"
+                     "export const Hides = { ...Toc, insert: (s) => s };\n"},
+        {"use_hides.ts", USE("by_hidden", "{ Hides } from './hides'", "Hides.insert('a')")},
+        /* Two files declare the value, and the index file exports one. */
+        {"two/one.ts", "import { insert } from '../toc/insert';\n"
+                       "export const pick = { near: insert };\n"},
+        {"two/two.ts", "import { remove } from '../toc/insert';\n"
+                       "export const pick = { near: remove };\n"},
+        {"two/index.ts", "export { pick } from './two';\n"},
+        {"use_two.ts", USE("by_two", "{ pick } from './two'", "pick.near('a')")},
+        {"far/one.ts", "export const pick = make();\nexport function near() {}\n"},
+        {"far/two.ts", "export const pick = make();\nexport function near() {}\n"},
+        {"far/index.ts", "export { pick } from './two';\n"},
+        {"use_far.ts", USE("by_far", "{ pick } from './far'", "pick.near()")},
         /* Nothing says what these values are. */
         {"store/index.ts", "import { create } from 'zustand';\nexport const useStore = create();\n"
                            "export const sent = create();\n"},
@@ -21071,12 +21094,23 @@ TEST(pipeline_call_on_an_object_of_functions_from_another_file) {
         {".by_member", ".toc.insert.remove", {0, 1}},
         {".by_class", ".Mailer.send", {1, 1}},
         {".by_area", ".Mailer.send", {1, 1}},
+        {".by_default", ".Mailer.send", {1, 1}},
+        {".by_all", ".Mailer.send", {1, 1}},
+        {".by_again", ".toc.insert.insert", {1, 0}},
+        {".by_again", ".toc.insert.remove", {0, 1}},
+        {".by_twice", ".toc.insert.insert", {1, 0}},
+        {".by_twice", ".toc.insert.remove", {0, 1}},
+        {".by_hidden", ".toc.insert.insert", {0, 0}},
+        {".by_two", ".toc.insert.remove", {1, 1}},
+        {".by_two", ".toc.insert.insert", {0, 0}},
+        {".by_far", ".one.near", {0, 0}},
         {".by_store", ".getState", {0, 0}},
         {".by_result", ".send", {0, 0}},
         {"", ".Wrong.insert", {0, 0}},
         {"", ".Wrong.remove", {0, 0}},
         {"", ".Wrong.drop", {0, 0}},
         {"", ".Wrong.send", {0, 0}},
+        {"", ".Wrong.near", {0, 0}},
     };
     int wrong = 0;
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
