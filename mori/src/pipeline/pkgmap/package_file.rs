@@ -3,7 +3,7 @@
 
 use super::graph::{Node, Resolution, lookup, pkgmap};
 use super::manifest::{DEPENDENCY_KEY, EXPORT_KEY, FOLDER_KEY};
-use super::resolve::module_file;
+use super::resolve::{aliased, module_file};
 use super::{HashTable, dirname, join};
 use crate::import_path::{
     below_root, package_name, sources, split_package, stem,
@@ -103,24 +103,35 @@ pub(super) fn below_package<'a>(
 }
 
 /// `@/focus/tools` names no package, so it is an alias. If the settings do not
-/// say where it leads, it is the file `focus/tools` in the nearest folder above
-/// the importing script. Another package can have the same path, so the search
-/// ends at the folder with the `package.json`.
+/// say where it leads, it is the file `focus/tools` in a folder above the
+/// importing script, if only one of them has it. Another package can have the
+/// same path, so the search ends at the folder with the `package.json`. If the
+/// settings know the alias, only the place they name counts.
 pub(super) fn above<'a>(
     res: &Resolution<'a>,
     source: &[u8],
     path: &[u8],
 ) -> Option<&'a Node> {
     let wanted = below_root(path)?;
+    // A `baseUrl` alone puts a folder before the whole path.
+    if let Some(known) = aliased(&res.modules, path)
+        .filter(|known| !known.bytes().ends_with(path))
+    {
+        return at(res, known.bytes());
+    }
     let mut folder = dirname(source);
+    let mut only = None;
     loop {
         let found = at(res, &join(folder, wanted))
             .filter(|node| node.path() != Some(source));
-        if found.is_some()
-            || folder.is_empty()
+        if found.is_some() && only.is_some() {
+            return None;
+        }
+        only = only.or(found);
+        if folder.is_empty()
             || res.file(&join(folder, b"package.json")).is_some()
         {
-            return found;
+            return only;
         }
         folder = dirname(folder);
     }

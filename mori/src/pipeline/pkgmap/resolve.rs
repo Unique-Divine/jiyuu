@@ -15,17 +15,20 @@ use std::ptr::null;
 const COMPANION: &[u8] = b"Companion";
 
 /// Where an alias of `tsconfig.json` leads, or its `baseUrl`.
-fn aliased_qn(res: &ModuleContext<'_>, path: &[u8]) -> Option<Text> {
+pub(super) fn aliased(res: &ModuleContext<'_>, path: &[u8]) -> Option<Text> {
     let source = res.source.filter(|_| !res.aliases.is_null())?;
     let aliases =
         unsafe { cbm_path_alias_find_for_file(res.aliases, source.as_ptr()) };
     if aliases.is_null() {
         return None;
     }
-    let aliased = with_c_string(path, |path| {
+    with_c_string(path, |path| {
         Text::new(unsafe { cbm_path_alias_resolve(aliases, path.as_ptr()) })
-    })?;
-    fqn_module(res.project, aliased.bytes())
+    })
+}
+
+fn aliased_qn(res: &ModuleContext<'_>, path: &[u8]) -> Option<Text> {
+    fqn_module(res.project, aliased(res, path)?.bytes())
 }
 
 pub(super) fn module_qn(res: &ModuleContext<'_>, path: &[u8]) -> *mut c_char {

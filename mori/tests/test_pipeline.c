@@ -20757,6 +20757,104 @@ TEST(pipeline_new_source_moves_the_imports_of_its_package) {
     PASS();
 }
 
+/* `@/x/tool` is the file `x/tool` in the one folder above the importing file that has it, unless
+ * the settings know the alias. The project has no package.json, so the search ends at its folder.
+ */
+TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
+#define ONE(name) "export function " name "(a) {\n  return a;\n}\n"
+#define USE(path, name) \
+    "import { act } from '" path "';\nexport function " name "() {\n  return act(1);\n}\n"
+    static const char *const files[][2] = {
+        {"free/src/x/tool.ts", ONE("act")},
+        {"free/src/deep/use.ts", USE("@/x/tool", "by_free")},
+        {"top/tool.ts", ONE("act")},
+        {"free/src/deep/high.ts", USE("~/top/tool", "by_top")},
+        {"free/src/deep/hash.ts", USE("#/x/tool", "by_hash")},
+        {"free/src/deep/none.ts", USE("@/missing/tool", "by_none")},
+        /* A known alias leads to src, although a nearer folder has the path too. */
+        {"known/tsconfig.json", "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"./src/*\"]}}}"},
+        {"known/src/x/tool.ts", ONE("act")},
+        {"known/src/x/tool.part.ts", ONE("act")},
+        {"known/src/deep/x/tool.ts", ONE("act")},
+        {"known/src/deep/x/tool.part.ts", ONE("act")},
+        {"known/src/deep/use.ts", USE("@/x/tool", "by_known")},
+        {"known/src/deep/dotted.ts", USE("@/x/tool.part", "by_dotted")},
+        {"known/src/deep/gone/tool.ts", ONE("act")},
+        {"known/src/deep/lost.ts", USE("@/gone/tool", "by_lost")},
+        /* A baseUrl does not say what the alias is. */
+        {"base/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \".\"}}"},
+        {"base/src/x/tool.ts", ONE("act")},
+        {"base/src/deep/use.ts", USE("@/x/tool", "by_base")},
+    };
+    /* A second file for the alias. It appears, and goes again. */
+    static const char second[] = "free/src/deep/x/tool.ts";
+    static const struct {
+        const char *from;
+        const char *to;
+        int count[2];
+    } want[] = {
+        {".free.src.deep.use.ts.__file__", ".free.src.x.tool", {1, 0}},
+        {".free.src.deep.use.ts.__file__", ".free.src.deep.x.tool", {0, 0}},
+        {".hash.ts.__file__", "tool", {0, 0}},
+        {".high.ts.__file__", ".top.tool", {1, 1}},
+        {".none.ts.__file__", "tool", {0, 0}},
+        {".known.src.deep.use.ts.__file__", ".known.src.x.tool", {1, 1}},
+        {".known.src.deep.use.ts.__file__", ".known.src.deep.x.tool", {0, 0}},
+        {".dotted.ts.__file__", ".known.src.x.tool.part", {1, 1}},
+        {".dotted.ts.__file__", ".known.src.deep.x.tool.part", {0, 0}},
+        {".lost.ts.__file__", "tool", {0, 0}},
+        {".base.src.deep.use.ts.__file__", ".base.src.x.tool", {1, 1}},
+    };
+    int wrong = 0;
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_unknown_alias_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        for (int run = 0; run < 3; run++) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/%s", tmp, second);
+            if (run == 1) {
+                write_temp_file(tmp, second, ONE("act"));
+            } else if (run == 2) {
+                ASSERT_EQ(remove(path), 0);
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/updated.db", tmp);
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                int count = count_edges_with(s, project, "IMPORTS", want[i].from, want[i].to, NULL);
+                if (count != want[i].count[run == 1]) {
+                    printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from,
+                           want[i].to, count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+#undef ONE
+#undef USE
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A package that package.json asks for is none of the project's files, though one has its name.
  * Packages of the project and aliases can be asked for too, and keep their files. */
 TEST(pipeline_import_of_a_dependency) {
@@ -49952,6 +50050,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_import_of_a_file_below_a_package);
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
     RUN_TEST(pipeline_import_of_a_dependency);
+    RUN_TEST(pipeline_import_by_an_alias_that_no_setting_knows);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
