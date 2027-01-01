@@ -3817,11 +3817,11 @@ static bool closure_manifest_discovered(void *data, const char *path) {
 
 /* Did the scan leave the file out only because Mori may not read it or a folder
  * above it? */
-static bool closure_manifest_closed(void *data, const char *path) {
-    const closure_manifest_context_t *context = data;
+/* The file, or a folder above it, gives no permission to read it. */
+static bool closure_path_closed(const cbm_pipeline_t *pipeline, const char *path) {
     cbm_ignored_file_t *left_out = NULL;
     int count = 0;
-    cbm_pipeline_get_ignored(context->pipeline, &left_out, &count, NULL);
+    cbm_pipeline_get_ignored(pipeline, &left_out, &count, NULL);
     for (int i = 0; i < count; i++) {
         size_t length = strlen(left_out[i].rel_path);
         if (strncmp(left_out[i].rel_path, path, length) == 0 &&
@@ -3831,6 +3831,11 @@ static bool closure_manifest_closed(void *data, const char *path) {
         }
     }
     return false;
+}
+
+static bool closure_manifest_closed(void *data, const char *path) {
+    const closure_manifest_context_t *context = data;
+    return closure_path_closed(context->pipeline, path);
 }
 
 static bool closure_manifest_seed_alias(void *data, const char *path) {
@@ -5775,6 +5780,7 @@ typedef struct {
     /* Stored files that discovery missed and that are not surely gone. */
     const cbm_file_hash_t *kept;
     int kept_count;
+    const cbm_pipeline_t *pipeline;
 } closure_publish_t;
 
 /* Keep the SQLite statement and native row layout on the storage side. The
@@ -5851,6 +5857,13 @@ static int closure_install_stage(const closure_publish_t *run, char *stage,
             if (count > 0 && bsearch(&run->kept[i], manifest, (size_t)count, sizeof(*manifest),
                                      compare_manifest_paths)) {
                 continue; /* the manifest has the file, with its digest */
+            }
+            /* Such a file never has nodes. Without aliases it is no input either, and a
+             * row for it would start a repair in every run. A closed file can still
+             * have them: its row tells a later run to look at the calls again. */
+            if (closure_is_alias_config(NULL, run->kept[i].rel_path) &&
+                !closure_path_closed(run->pipeline, run->kept[i].rel_path)) {
+                continue;
             }
             cbm_file_hash_t *row = &rows[generation.manifest_count++];
             *row = run->kept[i];
@@ -7238,6 +7251,7 @@ static int closure_execute_publish(closure_run_t *run) {
         .generation = &generation,
         .kept = run->mode_skipped,
         .kept_count = run->mode_skipped_count,
+        .pipeline = run->pipeline,
     };
     cbm_log_info("incremental.closure_publish", "implementation", "rust");
     int result = mori_closure_publish(&publish, &closure_publish_ops, run->pipeline, run->project,
