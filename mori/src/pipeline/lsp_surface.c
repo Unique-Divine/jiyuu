@@ -53,13 +53,15 @@
  * before it, the star imports for the other types are in "us", and a function has the
  * receiver and the `it` of its last lambda in "lr" and "li".
  * 9, Kotlin files only: a companion object and its members have the class in "co".
+ * 10, Kotlin files only: a property that holds a function has what it takes after the `?` of
+ * its type, as in "?(Int,?)".
  * An index without files of these two languages stays valid. */
 static uint32_t surface_codec_version(uint32_t language) {
     switch (language) {
     case CBM_LANG_CSHARP:
         return 6;
     case CBM_LANG_KOTLIN:
-        return 9;
+        return 10;
     default:
         return 4;
     }

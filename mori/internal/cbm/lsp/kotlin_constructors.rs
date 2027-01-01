@@ -135,7 +135,10 @@ pub(crate) unsafe fn register_primary(
                 .iter()
                 .position(|&byte| byte == b':')
                 .unwrap_or(entry.len());
-            let ty = entry.get(end + 1..).unwrap_or(b"?");
+            let ty = match entry.get(end + 1..) {
+                None | Some([b'?', ..]) => b"?",
+                Some(ty) => ty,
+            };
             names.push(copy(&entry[..end]));
             types.push(cbm_type_named(arena.cast(), copy(ty)));
             vararg |= marks.contains(&b'*');
@@ -164,6 +167,22 @@ pub(crate) unsafe fn register_primary(
     }
 }
 
+/// The text of the file.
+///
+/// # Safety
+///
+/// The context is live and keeps its source for `'a`.
+pub(crate) unsafe fn context_source<'a>(ctx: *const KotlinContext) -> &'a [u8] {
+    // SAFETY: The caller lends the context, whose source has this many bytes.
+    unsafe {
+        let view = cbm_kotlin_constructor_view(ctx);
+        std::slice::from_raw_parts(
+            view.source.cast::<u8>(),
+            usize::try_from(view.source_len).unwrap_or(0),
+        )
+    }
+}
+
 /// Register the primary constructor of a class in the file of the context.
 ///
 /// # Safety
@@ -177,11 +196,9 @@ pub(crate) unsafe fn register_source_primary(
     // SAFETY: The context keeps its source and its registry alive.
     unsafe {
         let view = cbm_kotlin_constructor_view(ctx);
-        let source = std::slice::from_raw_parts(
-            view.source.cast::<u8>(),
-            usize::try_from(view.source_len).unwrap_or(0),
-        );
-        if let Some(entries) = primary_constructor(node, source, None) {
+        if let Some(entries) =
+            primary_constructor(node, context_source(ctx), None)
+        {
             register_primary(view.registry, view.arena, class, &entries);
         }
     }
@@ -209,7 +226,7 @@ struct Argument<'a> {
 }
 
 /// A library class that no other class extends. A value of another class never fits it.
-fn is_final(name: &[u8]) -> bool {
+pub(crate) fn is_final(name: &[u8]) -> bool {
     matches!(
         name,
         b"Array"
@@ -986,6 +1003,25 @@ impl KnownArguments {
                 })
             }
             .is_some_and(|score| score.0 < Fit::Types)
+    }
+
+    /// Whether the function in a property can take them, by its parameters as
+    /// [`function_parameters`](crate::kotlin_type_imports::function_parameters) writes them.
+    pub(crate) fn fit_property(&self, parameters: &[u8]) -> bool {
+        let list = parameters
+            .strip_prefix(b"(")
+            .and_then(|list| list.strip_suffix(b")"))
+            .unwrap_or(b"*");
+        if list == b"*" {
+            return true;
+        }
+        let names = list
+            .split(|&byte| byte == b',')
+            .filter(|name| !name.is_empty());
+        names.clone().count() == self.arguments.len()
+            && names
+                .zip(&self.arguments)
+                .all(|(name, argument)| accepts(Known::Class(name), argument.ty))
     }
 
     /// Whether the function can take them.
