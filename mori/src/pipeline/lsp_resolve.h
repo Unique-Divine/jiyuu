@@ -365,10 +365,11 @@ static inline int cbm_pipeline_invocation_site_rank(const CBMResolvedCall *resol
     return call->requires_lsp_resolution || call->source_origin != resolved->source_origin ? 0 : 1;
 }
 
-/* A Kotlin row that names a target which cannot take the arguments of the call. It has no
- * confidence, so it never gives an edge. */
+/* A Kotlin row that names a target which the call does not mean, or with the ending `_methods`
+ * the property that it means. It has no confidence, so it never gives an edge. */
 static inline bool cbm_pipeline_lsp_rejected(const CBMResolvedCall *resolved) {
-    return resolved->strategy && strcmp(resolved->strategy, "lsp_kt_rejected") == 0;
+    return resolved->strategy &&
+           strncmp(resolved->strategy, "lsp_kt_rejected", strlen("lsp_kt_rejected")) == 0;
 }
 
 /* A resolver row that proves the call's receiver is a type OUTSIDE the project:
@@ -1502,6 +1503,12 @@ static inline bool cbm_pipeline_kotlin_guess_rejected(CBMLanguage lang,
         const CBMResolvedCall *row = &calls->items[i];
         if (!cbm_pipeline_lsp_rejected(row) || !row->callee_qn ||
             cbm_pipeline_invocation_site_rank(row, call) != 2) {
+            continue;
+        }
+        if (strcmp(row->strategy, "lsp_kt_rejected_methods") == 0) {
+            if (guess && strcmp(guess->label, "Method") == 0) {
+                return true;
+            }
             continue;
         }
         const cbm_gbuf_node_t *node =

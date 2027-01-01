@@ -1416,6 +1416,27 @@ pub(crate) unsafe fn callee(
     }
 }
 
+/// Record that a call means this property, so that the lookup by name does not bring up a
+/// method of any class. A top-level function stays possible, since the type of the property
+/// may not take the arguments.
+pub(crate) unsafe fn reject_methods(
+    ctx: *mut KotlinContext,
+    site: &RawNode,
+    property: *const c_char,
+) {
+    // SAFETY: The caller lends the context and the name.
+    unsafe {
+        cbm_kotlin_emit_bare_call(
+            ctx,
+            site,
+            property,
+            c"lsp_kt_rejected_methods".as_ptr(),
+            ptr::null(),
+            0.0,
+        );
+    }
+}
+
 /// Record that a call does not mean this function, so that the lookup by name does not
 /// bring it back.
 pub(crate) unsafe fn reject(

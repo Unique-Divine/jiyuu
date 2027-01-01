@@ -35383,6 +35383,7 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun givenProperty() { build { given { own(1) } } }\n"
         "fun number() { build { near { install(1) } } }\n"
         "fun hidden() { build { engine { hide(1) } } }\n"
+        "fun written(far: Far, given: Given) {\n    far.own(1)\n    given.own(1)\n}\n"
         "class Owner {\n    private fun keep(a: Int) {}\n"
         "    fun inside() { engine { keep(1) } }\n}\n"};
     static const struct {
@@ -35397,7 +35398,7 @@ TEST(pipeline_kotlin_known_block_objects) {
                  {".mine", ".Client.tune", 1},         {".property", ".Builder.own", 0},
                  {".farProperty", ".Builder.own", 0},  {".givenProperty", ".Builder.own", 0},
                  {".number", ".Builder.install", 1},   {".hidden", ".Builder.hide", 0},
-                 {".inside", ".Owner.keep", 1}};
+                 {".written", ".Builder.own", 0},      {".inside", ".Owner.keep", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

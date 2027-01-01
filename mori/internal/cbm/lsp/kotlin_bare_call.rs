@@ -11,12 +11,12 @@ use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
-use crate::kotlin_member_lookup::property_type;
+use crate::kotlin_member_lookup::{kt_join_dot, property_type};
 use crate::kotlin_names::{
     Around, call_return, called_function, callee, cannot_take,
     function_confidence, imports_other, is_class, is_extension_of,
     is_function_like_class, is_plain_function_as_likely,
-    needs_no_other_receiver, reject,
+    needs_no_other_receiver, reject, reject_methods,
 };
 use crate::kotlin_trailing_lambda::{
     KnownBlock, UNDECIDED, argument_count, around_library_builders,
@@ -131,7 +131,7 @@ unsafe fn yields_to_member(
 
 /// Whether a property of the object takes a call of its name, so that Kotlin looks no
 /// further. A value of a known type without `invoke` cannot be called.
-unsafe fn has_callable_property(
+pub(crate) unsafe fn has_callable_property(
     ctx: *mut KotlinContext,
     registry: *const TypeRegistry,
     object: Name,
@@ -417,28 +417,29 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             let function =
                 called_function(ctx, CStr::from_ptr(name), arguments, &around);
             if !is_extension_of(ctx, CStr::from_ptr(name), function, this_qn) {
-                // The lookup by name must not bring back a method that is ruled out here.
-                let mut ends =
-                    has_callable_property(ctx, view.registry, this_qn, name);
+                let calls_property = |object| {
+                    let found =
+                        has_callable_property(ctx, view.registry, object, name);
+                    if found {
+                        let property =
+                            kt_join_dot(view.arena.cast(), object, name);
+                        reject_methods(ctx, site, property);
+                    }
+                    found
+                };
+                if calls_property(this_qn) {
+                    return cbm_type_unknown();
+                }
                 for &object in &outer {
                     let row = method_on(ctx, site, object, name);
-                    if !row.is_null()
-                        && (ends || is_hidden(row, view.enclosing_class))
-                    {
+                    if is_hidden(row, view.enclosing_class) {
                         reject(ctx, site, row);
                     } else if let Some(result) = call_method(ctx, site, row) {
                         return result;
                     }
-                    ends = ends
-                        || has_callable_property(
-                            ctx,
-                            view.registry,
-                            object,
-                            name,
-                        );
-                }
-                if ends {
-                    return cbm_type_unknown();
+                    if calls_property(object) {
+                        return cbm_type_unknown();
+                    }
                 }
             }
         }
