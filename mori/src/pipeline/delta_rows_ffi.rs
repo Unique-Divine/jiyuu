@@ -1,6 +1,7 @@
 //! C entry points of [`crate::delta_rows`]. Failures are -1, as in C.
 
 use crate::delta_rows::{self as rows, SavedEdge};
+use crate::go_value_files::files;
 use rusqlite::{Connection, ffi::sqlite3};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
@@ -246,4 +247,33 @@ unsafe extern "C" fn cbm_delta_drop_edges_from_label(
             ))
         })
     }
+}
+
+/// Give every file to `add`. `method` is the qualified name. Returns whether
+/// the index could be read.
+///
+/// # Safety
+/// The store is live, both strings are terminated, and `add` takes `context`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_go_value_files(
+    store: Store,
+    project: *const c_char,
+    method: *const c_char,
+    add: unsafe extern "C" fn(*mut c_void, *const c_char),
+    context: *mut c_void,
+) -> bool {
+    // SAFETY: the caller upholds it.
+    let found = unsafe {
+        connection(store)
+            .and_then(|db| files(&db, bytes(project), bytes(method)).ok())
+    };
+    let Some(found) = found else { return false };
+    for path in found {
+        // SAFETY: `owned` makes a string that this call takes back.
+        unsafe {
+            let path = CString::from_raw(owned(path));
+            add(context, path.as_ptr());
+        }
+    }
+    true
 }

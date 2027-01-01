@@ -96,8 +96,9 @@ pub(crate) fn properties(project: &[u8], node: &Stored<'_>) -> Vec<u8> {
 ///
 /// The first case keeps what a call through an HTTP client needs, the second
 /// and third what Swift overloads and extensions need, the fourth the mark that
-/// keeps a call to a Rust method with several implementations weak, the last
-/// what a method lookup in a base class needs. A generated member keeps its
+/// keeps a call to a Rust method with several implementations weak, the fifth
+/// what tells whether a Go method fits an interface, the last what a method
+/// lookup in a base class needs. A generated member keeps its
 /// mark, so that it stays out of the index of short names, and a test keeps its
 /// verdict, so that it ranks below other code. A function keeps all its
 /// places, because another function can lie inside any of them.
@@ -124,6 +125,11 @@ const PROXIES: &str = r#"SELECT id, label, name, qualified_name, file_path,
     WHEN label = 'Method' AND instr(properties, '"several_impls"') > 0
     THEN json_object(
         'several_impls', json_extract(properties, '$.several_impls'))
+    WHEN label = 'Method' AND file_path LIKE '%.go'
+        AND instr(properties, '"signature"') > 0
+    THEN json_object(
+        'signature', json_extract(properties, '$.signature'),
+        'return_type', json_extract(properties, '$.return_type'))
     WHEN instr(properties, '"base_classes"') > 0
     THEN json_object('base_classes', json_extract(properties, '$.base_classes'))
     END,

@@ -2491,6 +2491,8 @@ typedef struct {
     bool hit;
 } closure_scan_file_t;
 extern bool mori_go_same_counts(const char *stored_props, const char *fresh_props);
+extern bool mori_go_value_files(cbm_store_t *store, const char *project, const char *method,
+                                void (*add)(void *ctx, const char *path), void *ctx);
 extern bool mori_closure_kotlin_types(const char *stored, const char *fresh,
                                       void (*add)(void *ctx, const char *name), void *ctx);
 extern bool mori_closure_kotlin_type_scope_changed(const char *stored, const char *fresh);
@@ -2615,6 +2617,7 @@ typedef struct {
     CBMHashTable *fresh_locals;
     CBMHashTable *stored_go_methods; /* their properties by qualified name */
     closure_names_t *names;
+    closure_names_t *go_methods;
     cbm_store_t *store;
     const char *project;
 } closure_name_walk_t;
@@ -2652,8 +2655,7 @@ static bool closure_name_stored(closure_name_walk_t *walk, const cbm_gbuf_node_t
     return stored;
 }
 
-/* A Go method with another number of values, or one that was a field, can make its type
- * implement an interface. The graph has no edge between the two yet. */
+/* A Go method with another number of values, or one that was a field. */
 static bool closure_go_method_changed(const closure_name_walk_t *walk,
                                       const cbm_gbuf_node_t *node) {
     if (strcmp(node->label, "Method") != 0 || !node->file_path ||
@@ -2675,8 +2677,10 @@ static void closure_names_visit_fresh(const cbm_gbuf_node_t *node, void *userdat
     bool scope_changed = cbm_ht_has(walk->stored, node->qualified_name) &&
                          cbm_ht_has(walk->stored_locals, node->qualified_name) !=
                              cbm_ht_has(walk->fresh_locals, node->qualified_name);
-    if (scope_changed || closure_go_method_changed(walk, node) ||
-        !closure_name_stored(walk, node)) {
+    if (closure_go_method_changed(walk, node)) {
+        closure_names_add(walk->go_methods, node->qualified_name, CLOSURE_NAME_DEFINITION);
+    }
+    if (scope_changed || !closure_name_stored(walk, node)) {
         closure_names_add_definition(walk->names, node->label, node->name, node->qualified_name);
     }
 }
@@ -3835,6 +3839,7 @@ typedef struct {
     CBMHashTable *row_deps;
     CBMHashTable *stored_paths; /* files of the previous generation */
     closure_names_t names;
+    closure_names_t go_methods; /* qualified names of those with other values */
     char **changed_paths;
     int n_changed;
     int n_deleted;
@@ -3893,6 +3898,7 @@ static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
     run->row_deps = cbm_ht_create(CBM_SZ_64);
     run->stored_paths = cbm_ht_create((size_t)run->stored_count * PAIR_LEN + CBM_SZ_64);
     cbm_arena_init(&run->names.arena);
+    cbm_arena_init(&run->go_methods.arena);
     if (!run->files_by_path || !run->closure_set || !run->removed_names || !run->row_deps ||
         !run->stored_paths) {
         return "alloc";
@@ -4478,6 +4484,7 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
         .fresh = cbm_ht_create(CBM_SZ_256),
         .stored_go_methods = cbm_ht_create(CBM_SZ_256),
         .names = &run->names,
+        .go_methods = &run->go_methods,
         .store = run->store,
         .project = run->project,
     };
@@ -5091,8 +5098,38 @@ static void closure_names_add_kotlin(void *names, const char *name) {
 /* Add the files whose text can refer to a name that this change gives or takes
  * away (closure_names.rs), or to a Kotlin name with another type
  * (closure_kotlin_types.rs), to the dependents. */
+/* Read a file again, unless it is on a list already. */
+static void closure_add_go_file(void *ctx, const char *path) {
+    closure_plan_run_t *run = ctx;
+    if (closure_path_listed(run->changed_paths, run->n_changed + run->n_deleted, path) ||
+        closure_path_listed(run->dependents, run->dependent_count, path)) {
+        return;
+    }
+    char **grown =
+        realloc(run->dependents, ((size_t)run->dependent_count + SKIP_ONE) * sizeof(*grown));
+    char *copy = strdup(path);
+    if (grown) {
+        run->dependents = grown;
+    }
+    if (!grown || !copy) {
+        free(copy);
+        run->go_methods.failed = true;
+        return;
+    }
+    run->dependents[run->dependent_count++] = copy;
+}
+
 static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     int delta = run->n_changed + run->n_deleted;
+    for (size_t i = 0; i < run->go_methods.count; i++) {
+        if (!mori_go_value_files(run->store, run->project, run->go_methods.items[i].text,
+                                 closure_add_go_file, run)) {
+            return "go_methods_unreadable";
+        }
+    }
+    if (run->go_methods.failed) {
+        return "alloc";
+    }
     for (int i = 0; i < delta; i++) {
         const char *rel = run->changed_paths[i];
         bool deleted = i >= run->n_changed;
@@ -5659,6 +5696,8 @@ static int closure_plan_finish(closure_plan_run_t *run, const char *decline) {
     cbm_ht_free(run->stored_paths);
     free(run->names.items);
     cbm_arena_destroy(&run->names.arena);
+    free(run->go_methods.items);
+    cbm_arena_destroy(&run->go_methods.arena);
     surface_name_set_free(run->removed_names);
     if (decline) {
         cbm_log_info("incremental.closure_decline", "reason", decline, "elapsed_ms",

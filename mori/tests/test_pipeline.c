@@ -15637,6 +15637,8 @@ TEST(pipeline_delta_preseed_matches_c) {
         " (8,'shop','Class','Sub','shop.b.Sub','b.py',1,2,'{\"base_classes\":[\"Base\",\"B\"]}'),"
         " (9,'shop','Method','Reset','shop.order.Reset','order.go',7,8,"
         "'{\"parent_class\":\"shop.order.Order\",\"is_test\":true}'),"
+        " (20,'shop','Method','Len','shop.order.Order.Len','order.go',9,9,"
+        "'{\"signature\":\"(a \\\"b\\\" int)\",\"return_type\":\"int\",\"x\":1}'),"
         " (10,'shop','Method','id','shop.R.id','R.java',1,1,"
         "'{\"generated\":\"record \\\"accessor\\\" \\\\\",\"parent_class\":\"shop.R\"}'),"
         " (11,'shop','Method','odd','shop.odd','R.java',1,1,"
@@ -46327,6 +46329,7 @@ TEST(pipeline_go_method_values_repair) {
         FAIL("git unavailable");
     }
 #define GO_API(values) "package api\n\ntype Reader interface {\n\tRead(" values ") int\n}\n"
+#define GO_FILE "package disk\n\ntype File struct{}\n\n"
 #define GO_READ(values, result) \
     "package disk\n\nfunc (f *File) Read(" values ") " result " {\n\tpanic(0)\n}\n"
     static const char *const base[][2] = {
@@ -46334,39 +46337,68 @@ TEST(pipeline_go_method_values_repair) {
         {"api/api.go", GO_API("a int")},
         {"disk/file.go", "package disk\n\ntype File struct{}\n"},
         {"disk/read.go", GO_READ("a int", "int")},
+        {"mem/buf.go", "package mem\n\ntype Buf struct{}\n"},
+        {"mem/read.go", "package mem\n\nfunc (b *Buf) Read(a, b int) int {\n\tpanic(0)\n}\n"},
         {"pad/pad.go", "package pad\n\nfunc Pad() int { return 1 }\n"},
     };
     static const struct {
-        const char *file[2];
-        int edges;
+        const char *file[4];
+        int edges;     /* of File, which changes */
+        int untouched; /* of Buf, which fits an interface with two parameters only */
+        const char *method; /* the file with the method, if not disk/read.go */
     } steps[] = {
+        {{"disk/read.go", GO_READ("a int", "int") "\nfunc help() {}\n"}, 1},
+        {{"api/api.go", GO_API("a int") "\n// A comment.\n"}, 1},
+        {{"disk/file.go", "package disk\n\ntype File struct{}\n\nfunc (f *File) Size() {}\n"}, 1},
         {{"disk/read.go", GO_READ("a, b int", "int")}, 0},
         {{"disk/read.go", GO_READ("n int", "int")}, 1},
         {{"disk/read.go", GO_READ("a int", "")}, 0},
         {{"disk/read.go", GO_READ("a int", "int")}, 1},
-        {{"api/api.go", GO_API("a, b int")}, 0},
+        {{"api/api.go", GO_API("a, b int")}, 0, 1},
         {{"api/api.go", GO_API("a /* b, c */ int")}, 1},
         {{"disk/read.go", GO_READ("a int", "(n int, err error)")}, 0},
         {{"disk/read.go", GO_READ("größe int", "(int /* a, b */)")}, 1},
+        /* No type fits the interface, then one does. */
+        {{"api/api.go", GO_API("a, b, c int")}, 0},
+        {{"api/api.go", GO_API("a int")}, 1},
+        /* The method moves to another file and back. */
+        {{"disk/read.go", "package disk\n\nfunc help() {}\n", "disk/file.go",
+          GO_FILE "func (f *File) Read(a int) int { return a }\n"},
+         1,
+         .method = "disk/file.go"},
+        {{"disk/file.go", GO_FILE, "disk/read.go", GO_READ("a int", "int")}, 1},
+        /* A new name on one side, then on the other. */
+        {{"disk/read.go", "package disk\n\nfunc (f *File) Scan(a int) int { return a }\n"}, 0},
+        {{"api/api.go", "package api\n\ntype Reader interface {\n\tScan(a int) int\n}\n"}, 1},
+        {{"api/api.go", GO_API("a int")}, 0},
+        {{"disk/read.go", GO_READ("a int", "int")}, 1},
+        /* One more method: the type lacks it, has it, has another one, has it. */
+        {{"api/api.go", GO_API("a int) int\n\tSize(")}, 0},
+        {{"disk/file.go", GO_FILE "func (f *File) Size() int { return 0 }\n"}, 1},
+        {{"api/api.go", GO_API("a int) int\n\tSize(unit int")}, 0},
+        {{"disk/file.go", GO_FILE "func (f *File) Size(unit int) int { return 0 }\n"}, 1},
     };
 #undef GO_API
 #undef GO_READ
+#undef GO_FILE
     commit_fixture_t f;
     ASSERT_EQ(commit_fixture_setup(&f), 0);
     /* An edge between the two similar methods would bring in the other file as well. */
     f.few_similar = true;
-    ASSERT_EQ(tree_write(&f, base, 5), 0);
+    ASSERT_EQ(tree_write(&f, base, sizeof(base) / sizeof(base[0])), 0);
     ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
     ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "disk/file.go", "api/api.go"), 1);
     for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        const char *method = steps[i].method ? steps[i].method : "disk/read.go";
         cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
-        ASSERT_EQ(tree_write(&f, &steps[i].file, 1), 0);
+        ASSERT_EQ(tree_write(&f, (const char *const(*)[2])steps[i].file, 2), 0);
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
         ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "disk/file.go", "api/api.go"),
                   steps[i].edges);
-        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "disk/read.go", "api/api.go"),
-                  steps[i].edges);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", method, "api/api.go"), steps[i].edges);
+        ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "mem/buf.go", "api/api.go"),
+                  steps[i].untouched);
         ASSERT_EQ(commit_graph_differences(&f), 0);
     }
     th_rmtree(f.root);

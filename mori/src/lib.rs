@@ -1789,6 +1789,9 @@ mod delta_rows_ffi;
 #[path = "pipeline/edge_writers.rs"]
 mod edge_writers;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/go_value_files.rs"]
+mod go_value_files;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/existing_generation.rs"]
 mod existing_generation;
 #[cfg(any(feature = "native-engine-abi", test))]
