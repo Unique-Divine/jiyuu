@@ -8,6 +8,7 @@ use crate::kotlin_ast_signature::{
     argument_range, cbm_kotlin_ast_signature, cbm_kotlin_extension_receiver_text,
 };
 use crate::kotlin_declarations::name_child;
+use crate::kotlin_dsl_receiver::cbm_kotlin_method_dsl_receiver;
 use crate::kotlin_function_parameters::cbm_kotlin_bind_function_parameters;
 use crate::kotlin_member_lookup::kt_join_dot;
 use crate::kotlin_type_node::{
@@ -33,6 +34,7 @@ unsafe extern "C" {
         qualified_name: *const c_char,
         receiver: *const c_char,
         signature: Type,
+        decorators: *mut *const c_char,
         min_args: c_int,
         max_args: c_int,
     );
@@ -99,6 +101,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_register_function_declaration(
             qualified_name,
             receiver,
             signature,
+            cbm_kotlin_method_dsl_receiver(ctx, arena, declaration),
             min_args,
             max_args,
         );
@@ -146,6 +149,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_local_function(
             qualified_name,
             ptr::null(),
             ptr::null(),
+            ptr::null_mut(),
             -1,
             -1,
         );
@@ -162,6 +166,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_local_function(
             alias,
             ptr::null(),
             ptr::null(),
+            ptr::null_mut(),
             -1,
             -1,
         );

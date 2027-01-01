@@ -895,16 +895,19 @@ const CBMType *cbm_kotlin_eval_expression_type(KotlinLSPContext *ctx, const TSNo
 
 void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
                                       const char *qualified_name, const char *receiver,
-                                      const CBMType *signature, int min_args, int max_args);
+                                      const CBMType *signature, const char **decorators,
+                                      int min_args, int max_args);
 
 void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
                                       const char *qualified_name, const char *receiver,
-                                      const CBMType *signature, int min_args, int max_args) {
+                                      const CBMType *signature, const char **decorators,
+                                      int min_args, int max_args) {
     CBMRegisteredFunc function = {
         .short_name = short_name,
         .qualified_name = qualified_name,
         .receiver_type = receiver,
         .signature = signature,
+        .decorator_qns = decorators,
         .min_args = min_args,
         .max_args = max_args,
         .flags = min_args < 0 ? 0 : CBM_FUNC_FLAG_KOTLIN_ARGS,

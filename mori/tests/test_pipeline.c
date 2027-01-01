@@ -37141,6 +37141,105 @@ TEST(pipeline_kotlin_known_block_objects) {
     PASS();
 }
 
+/* The block of an extension function has the object that the declaration names. An overload
+ * without a block is not the one. A test that means `assertEquals` of `kotlin.test` gets no
+ * function of the project, although the object of the block has an extension of this name. */
+TEST(pipeline_kotlin_extension_block_objects) {
+    enum { FILES = 9, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "app/net/Net.kt",      "app/ses/Ses.kt",     "app/db/Db.kt",
+        "app/use/Use.kt",      "app/use/Library.kt", "app/use/Without.kt",
+        "app/use/Imported.kt", "app/use/Star.kt",    "app/use/Local.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.net\ninterface Message\nclass Request : Message {\n    fun own(a: Int) {}\n}\n"
+        "class Client\nfun Client.get(builder: Request) {}\n"
+        "fun Client.get(block: Request.() -> Unit): Int = 1\n"
+        "fun Client.get(url: String, block: Request.() -> Unit): Int = 1\n"
+        "fun Client.post(url: String, block: Request.() -> Unit = {}): Int = 1\n"
+        "fun Message.header(name: String) {}\n"
+        "fun app(block: Engine.() -> Unit) {}\nclass Engine {\n    val client: Client = "
+        "Client()\n}\n",
+        "package app.ses\nclass Sessions {\n    fun own(a: Int) {}\n}\nfun Sessions.header(name: "
+        "String) {}\n",
+        "package app.db\nclass Session\nclass Db\nfun Db.tx(block: Session.() -> Unit) {}\n"
+        "fun Session.assertEquals(a: Any, b: Any) {}\n",
+        "package app.use\nimport app.net.*\nimport app.ses.*\n"
+        "fun onlyBlock(c: Client) { c.get { header(\"a\") } }\n"
+        "fun withUrl(c: Client) { c.get(\"/\") { header(\"a\") } }\n"
+        "fun defaultBlock(c: Client) { c.post(\"/\") { header(\"a\") } }\n"
+        "fun memberOfIt(c: Client) { c.get(\"/\") { own(1) } }\n"
+        "fun inChain(c: Client) { c.get(\"/\") { header(\"a\") }.let { it.hashCode() } }\n"
+        "fun inBlock() { app { client.get(\"/\") { header(\"a\") } } }\n",
+        "package app.use\nimport app.db.Db\nimport app.db.tx\nimport kotlin.test.assertEquals\n"
+        "fun library(d: Db) { d.tx { assertEquals(1, 2) } }\n",
+        "package app.use\nimport app.db.Db\nimport app.db.tx\n"
+        "fun without(d: Db) { d.tx { assertEquals(1, 2) } }\n",
+        "package app.use\nimport app.db.Db\nimport app.db.tx\nimport app.db.assertEquals\n"
+        "fun imported(d: Db) { d.tx { assertEquals(1, 2) } }\n",
+        "package app.use\nimport app.db.*\nfun star(d: Db) { d.tx { assertEquals(1, 2) } }\n",
+        "package app.use\nimport app.net.*\nfun local(c: Client) {\n    fun own(a: Int) {}\n"
+        "    c.get(\"/\") { own(1) }\n}\n"};
+    static const struct {
+        const char *caller, *callee;
+        int count;
+    } calls[] = {{".onlyBlock", ".Net.header", 1},    {".withUrl", ".Net.header", 1},
+                 {".withUrl", ".Ses.header", 0},      {".defaultBlock", ".Net.header", 1},
+                 {".memberOfIt", ".Request.own", 1},  {".inChain", ".Net.header", 1},
+                 {".inBlock", ".Net.header", 1},      {".library", ".Db.assertEquals", 0},
+                 {".without", ".Db.assertEquals", 0}, {".imported", ".Db.assertEquals", 1},
+                 {".star", ".Db.assertEquals", 1},    {".local", ".Sessions.own", 0}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            /* A target that is ruled out gets no guess by name either. */
+            int found = calls[i].count
+                            ? count_lsp_calls(s, project, calls[i].caller, calls[i].callee)
+                            : count_calls_with(s, project, calls[i].caller, calls[i].callee, "");
+            if (found != calls[i].count) {
+                printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
+                       calls[i].callee);
+                wrong++;
+            }
+        }
+        /* The resolver leaves these to the lookup by name. */
+        static const char *guessed[][2] = {
+            {".aroundBlock", ".fix"}, {".ownExtension", ".Scope.tie"}, {".titleProperty", ".own"}};
+        for (size_t i = 0; i < sizeof(guessed) / sizeof(guessed[0]); i++) {
+            if (count_calls_with(s, project, guessed[i][0], guessed[i][1], "") != 1) {
+                printf("  %s with %d files has no edge to %s\n", guessed[i][0], counts[c],
+                       guessed[i][1]);
+                wrong++;
+            }
+        }
+        /* The property itself is the target where the file shows it. */
+        if (count_calls_with(s, project, ".property", ".Blocks.own", "") != 1) {
+            printf("  .property with %d files does not reach the property\n", counts[c]);
+            wrong++;
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* Type tests on classes of another file. The padding files make the second run a parallel one. */
 TEST(pipeline_kotlin_type_tests_across_files) {
     enum { FILES = 2, PADDING = 60 };
@@ -50091,6 +50190,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_several_functions_fit);
     RUN_TEST(pipeline_kotlin_library_lambda_keeps_receiver);
     RUN_TEST(pipeline_kotlin_known_block_objects);
+    RUN_TEST(pipeline_kotlin_extension_block_objects);
     RUN_TEST(pipeline_kotlin_type_tests_across_files);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);

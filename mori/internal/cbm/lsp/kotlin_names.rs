@@ -121,6 +121,13 @@ impl FunctionName {
         }
     }
 
+    /// Whether the function is an extension, of this file or of another one.
+    pub(crate) unsafe fn extends(&self) -> bool {
+        // SAFETY: The registry owns the names.
+        !self.extension_of.is_null()
+            || !self.receiver.is_null() && unsafe { self.is_extension() }
+    }
+
     /// Whether another file can call this row by its bare name with this many
     /// arguments. Without a call, any number fits.
     unsafe fn takes(&self, arguments: Option<c_int>) -> bool {
@@ -1478,6 +1485,22 @@ pub(crate) unsafe fn own_extension(
     name: &CStr,
     arguments: c_int,
 ) -> *const RegisteredFunc {
+    // SAFETY: The caller keeps the contract.
+    unsafe { own_extension_with(ctx, receiver, name, arguments, |_| true) }
+}
+
+/// [`own_extension`] among the overloads that `accept` takes.
+///
+/// # Safety
+///
+/// The caller lends a live context and C strings.
+pub(crate) unsafe fn own_extension_with(
+    ctx: *mut KotlinContext,
+    receiver: &CStr,
+    name: &CStr,
+    arguments: c_int,
+    accept: impl Fn(*const RegisteredFunc) -> bool,
+) -> *const RegisteredFunc {
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
         let scope = cbm_kotlin_name_context(ctx);
@@ -1494,6 +1517,7 @@ pub(crate) unsafe fn own_extension(
             !row.extension_of.is_null()
                 && distance(row).is_some()
                 && row.takes(Some(arguments))
+                && accept(row.function)
         };
         let named = |qn| scope.named(name, qn, fits);
         if let Some(qn) = scope.imported_name(ctx, name, Kind::Function) {

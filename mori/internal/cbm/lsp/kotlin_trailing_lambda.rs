@@ -17,7 +17,9 @@ use crate::kotlin_expression_nodes::{
 };
 use crate::kotlin_lambda::cbm_kotlin_process_lambda;
 use crate::kotlin_member_lookup::ancestors;
-use crate::kotlin_names::{is_class, own_extension};
+use crate::kotlin_names::{
+    cbm_kotlin_function_name, is_class, own_extension_with,
+};
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
@@ -385,6 +387,35 @@ unsafe fn method_types(
     }
 }
 
+/// The types that an extension of the project gives its lambda. `None` when the class has a
+/// method of this name, which goes first. An overload without a lambda is not the one.
+unsafe fn extension_types(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    class: *const c_char,
+    name: *const c_char,
+    call: BorrowedNode<'_>,
+) -> Option<LambdaTypes> {
+    // SAFETY: The names and the registry of the context are live.
+    unsafe {
+        if class.is_null() {
+            return None;
+        }
+        let method = kotlin_lookup_method(ctx, class, name);
+        if !method.is_null() && !cbm_kotlin_function_name(method).extends() {
+            return None;
+        }
+        let extension = own_extension_with(
+            ctx,
+            CStr::from_ptr(class),
+            CStr::from_ptr(name),
+            argument_count(call)?,
+            |row| declared_types(arena, row).is_some(),
+        );
+        declared_types(arena, extension)
+    }
+}
+
 /// The value of the first argument of a call.
 fn first_argument(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     let suffix = child_kind(call, c"call_suffix").unwrap_or(call);
@@ -434,6 +465,11 @@ unsafe fn lambda_types(
                     return LambdaTypes::OUTER;
                 }
                 let class = kt_type_qn_of(outer);
+                if let Some(types) =
+                    extension_types(ctx, arena, class, member, call)
+                {
+                    return types;
+                }
                 if let Some(mut types) = method_types(
                     ctx,
                     arena,
@@ -444,20 +480,6 @@ unsafe fn lambda_types(
                     if !types.this.is_null() && cbm_type_is_unknown(types.this) {
                         types.this = undecided_type(arena, class);
                     }
-                    return types;
-                }
-                if !class.is_null()
-                    && let Some(arguments) = argument_count(call)
-                    && let Some(types) = declared_types(
-                        arena,
-                        own_extension(
-                            ctx,
-                            CStr::from_ptr(class),
-                            CStr::from_ptr(member),
-                            arguments,
-                        ),
-                    )
-                {
                     return types;
                 }
                 match CStr::from_ptr(member).to_bytes() {
