@@ -27372,6 +27372,65 @@ TEST(pipeline_swift_in_scope_binding_issue2436) {
     return swift_call_pairs_case(files, 2, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
 }
 
+/* A call without a receiver can run the closure in a property, a parameter or a local value.
+ * It must not go to a class that only has a method of that name. */
+TEST(pipeline_swift_closure_value_is_no_method) {
+    const char *files[] = {
+        "Types.swift",
+        "class Out {\n"
+        "    func put(_ a: Int) {}\n"
+        "    func push(_ a: Int) {}\n"
+        "    func send(_ a: Int) {}\n"
+        "}\n"
+        "class Base {\n"
+        "    var put: (Int) -> Void = { _ in }\n"
+        "    func send(_ a: Int) {}\n"
+        "}\n",
+        "Calls.swift",
+        "class Near {\n"
+        "    var put: (Int) -> Void = { _ in }\n"
+        "    func own() { put(1) }\n"
+        "    func inClosure() { [1].forEach { a in put(a) } }\n"
+        "    func other() { push(1) }\n"
+        "}\n"
+        "class Maybe {\n"
+        "    var put: ((Int) -> Void)?\n"
+        "    func optional() { put?(1) }\n"
+        "}\n"
+        "class Child: Base {\n"
+        "    func inherited() { put(1) }\n"
+        "    func method() { send(1) }\n"
+        "}\n"
+        "class Both {\n"
+        "    var put: Int = 1\n"
+        "    func put(_ a: Int) {}\n"
+        "    func both() { put(1) }\n"
+        "}\n"
+        "class Inner {\n"
+        "    struct Part { var push: Int = 1 }\n"
+        "    func outside() { push(1) }\n"
+        "}\n"
+        "func parameter(put: (Int) -> Void) { put(1) }\n"
+        "func local() {\n"
+        "    let put: (Int) -> Void = { _ in }\n"
+        "    put(1)\n"
+        "}\n",
+    };
+    const swift_call_pair_t pairs[] = {
+        {"Calls.Near.own()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.inClosure()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.other()", "Types.Out.push(_:Int)", 1},
+        {"Calls.Maybe.optional()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Child.inherited()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Child.method()", "Types.Base.send(_:Int)", 1},
+        {"Calls.Both.both()", "Calls.Both.put(_:Int)", 1},
+        {"Calls.Inner.outside()", "Types.Out.push(_:Int)", 1},
+        {"Calls.parameter(put:(Int)=>Void)", "Types.Out.put(_:Int)", 0},
+        {"Calls.local()", "Types.Out.put(_:Int)", 0},
+    };
+    return swift_call_pairs_case(files, 2, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
+}
+
 TEST(pipeline_swift_return_identity_issue2061) {
     const char *returns[] = {"pick()=>Int", "pick()=>String"};
     return swift_declaration_identity_case(
@@ -47954,6 +48013,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_swift_try_initializer_types_receiver_issue2061);
     RUN_TEST(pipeline_swift_constructor_receiver_keeps_label_match_issue2061);
     RUN_TEST(pipeline_swift_in_scope_binding_issue2436);
+    RUN_TEST(pipeline_swift_closure_value_is_no_method);
     RUN_TEST(pipeline_swift_default_before_required_candidates_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_unresolved_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_parallel_fallback_issue2061);

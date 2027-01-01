@@ -5310,6 +5310,66 @@ static bool swift_keeps_label_match(const swift_inference_t *context, swift_orig
     return origin == SWIFT_ORIGIN_CONSTRUCTED || origin == SWIFT_ORIGIN_INFERRED;
 }
 
+/* The graph files a property under the module and names its class only in `parent_class`. */
+static bool swift_has_property(const cbm_gbuf_t *graph, const char *class_qn, const char *name) {
+    const cbm_gbuf_node_t **nodes = NULL;
+    int count = 0;
+    if (cbm_gbuf_find_by_name(graph, name, &nodes, &count) != 0) {
+        return false;
+    }
+    char parent[CBM_SZ_4K];
+    int n = snprintf(parent, sizeof(parent), "\"parent_class\":\"%s\"", class_qn);
+    if (n < 0 || (size_t)n >= sizeof(parent)) {
+        return false;
+    }
+    for (int i = 0; i < count; i++) {
+        if (strcmp(nodes[i]->label, "Variable") == 0 && nodes[i]->properties_json &&
+            strstr(nodes[i]->properties_json, parent)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Whether a call without a receiver runs the closure in a local value, a parameter or a
+ * property. Swift takes a local name first, then the members of the class. Among those, a
+ * method that fits wins. `out` is scratch space. */
+static bool swift_calls_value(const swift_inference_t *context, const CBMCall *call,
+                              const char **out, int out_cap) {
+    const CBMFileResult *file = context->file;
+    const char *name = call->callee_name;
+    if (!file || !context->graph || strchr(name, '.')) {
+        return false;
+    }
+    char class_qn[CBM_SZ_4K];
+    swift_enclosing_class(call, class_qn);
+    bool property = false;
+    for (int i = 0; i < file->type_assigns.count; i++) {
+        const CBMTypeAssign *a = &file->type_assigns.items[i];
+        int rank = swift_assignment_rank(a, name, call, class_qn, NULL, false);
+        if (rank == SWIFT_SCOPE_LOCAL && a->scope_end_byte) {
+            return true;
+        }
+        property = property || rank == SWIFT_SCOPE_CLASS;
+    }
+    if (!class_qn[0] || (context->module_qn && strcmp(class_qn, context->module_qn) == 0)) {
+        return false;
+    }
+    const char *types[SWIFT_MAX_ANCESTORS] = {class_qn};
+    int count = SKIP_ONE;
+    for (int i = 0; i < count; i++) {
+        const char *owner = types[i];
+        if (swift_owner_candidates(context->registry, context->graph, file, context->module_qn,
+                                   call, name, out, out_cap, &owner) != 0) {
+            return false;
+        }
+        property = property || swift_has_property(context->graph, types[i], name) ||
+                   swift_has_property(context->graph, owner, name);
+        swift_parent_types(context->registry, context->graph, owner, types, &count);
+    }
+    return property;
+}
+
 static int swift_candidates_for_file(const swift_inference_t *context, swift_binding_work_t *work,
                                      const CBMCall *call, const char **out, int out_cap) {
     const cbm_registry_t *r = context->registry;
@@ -5319,6 +5379,9 @@ static int swift_candidates_for_file(const swift_inference_t *context, swift_bin
     int import_count = context->import_count;
     if (!r || !call || !call->callee_name || !out || out_cap < SKIP_ONE) {
         return 0;
+    }
+    if (swift_calls_value(context, call, out, out_cap)) {
+        return SWIFT_INCOMPATIBLE;
     }
     if (swift_call_uses_named_receiver(file, call)) {
         const cbm_gbuf_t *graph = context->graph;
