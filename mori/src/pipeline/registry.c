@@ -5361,8 +5361,12 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
     }
     char class_qn[CBM_SZ_4K];
     swift_enclosing_class(call, class_qn);
+    /* In a global function the name around it is the module. In a computed property the module
+     * itself is the caller. Neither names a class. */
+    const char *module_qn = context->module_qn;
     bool has_class =
-        class_qn[0] && !(context->module_qn && strcmp(class_qn, context->module_qn) == 0);
+        class_qn[0] && !(module_qn && (strcmp(class_qn, module_qn) == 0 ||
+                                       strcmp(call->enclosing_func_qn, module_qn) == 0));
     const char *types[SWIFT_MAX_ANCESTORS] = {class_qn};
     const char *property = NULL;
     int count = has_class ? SKIP_ONE : 0;
@@ -5391,8 +5395,8 @@ static int swift_value_candidates(const swift_inference_t *context, const CBMCal
         bool found = node && strcmp(node->label, "Variable") == 0;
         bool in_class =
             found && node->properties_json && strstr(node->properties_json, "\"parent_class\":");
-        /* The body of a computed property has no class here. A local name that holds the property
-         * then takes the one of this file. */
+        /* Without a known class, a local name that holds the property takes the one of this file.
+         */
         if (holds_property ? has_class : in_class) {
             found = in_class && has_class && swift_class_binds(file, call, class_qn, name);
         }
