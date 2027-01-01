@@ -156,6 +156,8 @@ def _configure_broker_tools(server: FastMCP) -> None:
     # These tools create groups, add members, or join chats outside the
     # managed journal. Existing messaging, photo, invite-link, and admin
     # tools remain available.
+    if isinstance(server, runtime.TelegramMCP):
+        server.broker_mode = True
     for name in (
         "create_group",
         "create_channel",

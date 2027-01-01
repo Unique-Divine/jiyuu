@@ -1094,7 +1094,9 @@ def arguments(group: Group, route: Route, args: Args, ctx: Context | None) -> Ar
     return values
 
 
-async def dispatch(name: str, args: Args, ctx: Context | None = None) -> str:
+async def dispatch(
+    name: str, args: Args, ctx: Context | None = None, *, broker: bool = False
+) -> str:
     group = TOOLS[name]
     action = group.select(args)
     parsed = args.copy()
@@ -1106,5 +1108,18 @@ async def dispatch(name: str, args: Args, ctx: Context | None = None) -> str:
         return call_history.failed(
             f"{prefix} {' '.join(errors)} Nothing was changed.", "validation_error"
         )
+    if (
+        broker
+        and name == "chat_manage"
+        and action in {"create_group", "create_channel", "join", "join_by_invite"}
+    ):
+        return call_history.failed(
+            "This operation is unavailable in shared mode.", "operation_unavailable"
+        )
     route = group.routes[action]
-    return await route.handler(**arguments(group, route, parsed, ctx))
+    call_history.record_dispatch()
+    try:
+        return await route.handler(**arguments(group, route, parsed, ctx))
+    except Exception as error:
+        call_history.record_error(error)
+        raise

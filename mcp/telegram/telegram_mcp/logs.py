@@ -25,6 +25,7 @@ AGENT_VARIABLES = ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
 CALL_FIELDS = (
     "requestId",
     "tool",
+    "action",
     "agent",
     "agentId",
     "accountId",

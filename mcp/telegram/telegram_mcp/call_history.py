@@ -321,9 +321,11 @@ class History:
         transport: str | None = None,
         agent: str | None = None,
         agent_id: str | None = None,
+        action: str | None = None,
     ) -> Call:
         """Start a call with an already allowlisted method from the caller's registry."""
         fields = {
+            "action": action,
             "method": method if _METHOD.fullmatch(method) else "unknown",
             "requestId": _id(request_id) or str(uuid4()),
             "parentId": _id(parent_id),
@@ -637,6 +639,11 @@ def record_failure(outcome: str, code: str | None = None, wait_s: int | None = N
         call._failure = (outcome, code, wait_s)
 
 
+def record_dispatch() -> None:
+    if (call := _active_call.get()) is not None:
+        call.dispatch()
+
+
 def record_error(error: BaseException) -> None:
     """Keep the exception behind this call's failure. Only its class and locations are saved."""
     call = _active_call.get()
@@ -784,13 +791,16 @@ def install_mcp_hook(server: FastMCP) -> None:
         history = current()
         if history is None:
             return await original_handler(req)
-        tool = server._tool_manager.get_tool(req.params.name)
+        name = req.params.name
+        group = getattr(server, "public_tools", {}).get(name)
+        tool = server._tool_manager.get_tool(name)
         if tool is not None:
             instrument_tool(tool)
         agent, agent_id = _agent(server)
         call = history.call(
             "mcp",
-            tool.name if tool is not None else "unknown",
+            name if tool is not None or group is not None else "unknown",
+            action=group.select(req.params.arguments or {}) if group and group.selector else None,
             agent=agent,
             agent_id=agent_id,
         )
@@ -813,14 +823,18 @@ def install_mcp_hook(server: FastMCP) -> None:
                 answer = _own_error(call, tool, answer or "")
                 result.content = [TextContent(type="text", text=answer)]
                 result.structuredContent = None
-            if call._answer is not None and answer == call._answer:
+            if (
+                call._answer is not None
+                and result.content
+                and getattr(result.content[0], "text", None) == call._answer
+            ):
                 # An agent may repeat a failed call, so a change that was made, or may
                 # have been, is not marked.
                 code = call._failure[1] if call._failure is not None else None
                 result.isError = not call._may_have_changed and code != "outcome_unknown"
             if response.root.isError:
                 protocol = "error"
-        if tool is None:
+        if tool is None and group is None:
             call.finish("denied", code="unknown_method", protocol_outcome=protocol)
         elif protocol == "error":
             call.finish("error", code="tool_error", protocol_outcome=protocol)

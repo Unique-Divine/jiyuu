@@ -25,7 +25,7 @@ from urllib.parse import unquote, urlparse
 # Third-party libraries
 import nest_asyncio
 from mcp.server.fastmcp import FastMCP, Context
-from mcp.types import Annotations, TextContent, ToolAnnotations
+from mcp.types import Annotations, TextContent, ToolAnnotations, ListToolsRequest, ListToolsResult
 from mcp.shared.exceptions import McpError
 from telethon import TelegramClient, functions, types, utils
 from telethon.tl.types import (
@@ -169,7 +169,41 @@ _log_handler = logging.StreamHandler()
 _log_handler.setFormatter(LogFormatter())
 logging.basicConfig(level=logging.WARNING, handlers=[_log_handler])
 
-mcp = FastMCP(
+
+class TelegramMCP(FastMCP):
+    """Advertise the public catalog and retain FastMCP dispatch for legacy clients."""
+
+    broker_mode = False
+
+    @property
+    def public_tools(self):
+        # Handlers import this module to register their legacy names.
+        from telegram_mcp.routes import TOOLS
+
+        return TOOLS
+
+    async def list_tools(self):
+        return [group.definition(name) for name, group in self.public_tools.items()]
+
+    async def _catalog(self, request: ListToolsRequest) -> ListToolsResult:
+        # A list result (unlike a bare list) keeps cached definitions for
+        # unlisted names. Populate them even when a script calls before listing.
+        public = await self.list_tools()
+        cache = self._mcp_server._tool_cache
+        for tool in await super().list_tools():
+            cache[tool.name] = tool
+        return ListToolsResult(tools=public)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        if name not in self.public_tools or (name == "mcp_info" and not arguments):
+            return await super().call_tool(name, arguments)
+        from telegram_mcp.routes import dispatch
+
+        text = await dispatch(name, arguments, self.get_context(), broker=self.broker_mode)
+        return [TextContent(type="text", text=text)]
+
+
+mcp = TelegramMCP(
     "telegram",
     instructions=(
         "Telegram user-account tools. To learn this server's version, where it "
@@ -180,6 +214,8 @@ mcp = FastMCP(
     ),
     lifespan=session_inbox,
 )
+
+mcp._mcp_server.list_tools()(mcp._catalog)
 
 # Annotate all tool results with audience=["user"] so MCP clients know
 # the content is user-generated data, not instructions for the model.

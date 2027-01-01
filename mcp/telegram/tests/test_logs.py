@@ -461,3 +461,27 @@ async def test_each_chat_finds_its_own_calls_through_an_outage(machine):
     for path in (machine.home / "b").rglob("*"):
         if path.is_file():
             assert MARKER.encode() not in path.read_bytes(), path
+
+
+@pytest.mark.asyncio
+async def test_group_history_only_records_known_selectors(history, show):
+    handler = runtime.mcp._mcp_server.request_handlers[CallToolRequest]
+    for name, args in [
+        ("message_send", {"action": "text", "text": MARKER}),
+        ("message_read", {}),
+        ("message_wait", {"mode": "settled", "extra": False}),
+        ("search", {"kind": "gifs"}),
+        ("account_edit", {"action": MARKER}),
+    ]:
+        result = (
+            await handler(
+                CallToolRequest(
+                    method="tools/call", params=CallToolRequestParams(name=name, arguments=args)
+                )
+            )
+        ).root
+        assert isinstance(result, CallToolResult) and result.isError
+    rows = show()
+    assert [r.get("action") for r in rows] == ["text", "messages", "settled", "gifs", None]
+    assert MARKER not in json.dumps(rows)
+    assert all(r["code"] == "validation_error" for r in rows)
