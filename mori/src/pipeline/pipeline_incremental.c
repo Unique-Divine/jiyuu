@@ -1495,6 +1495,22 @@ static bool removed_name_put(void *ud, const char *name, size_t len) {
  * link source files or name an SDK? (csharp_doc_links/units/links.rs) */
 extern bool mori_cs_project_may_link(const char *defs_json);
 
+/* Whether the change of the "dl" scope reaches only files that use this one or a name
+ * that goes to `put`. fresh_json is NULL for a deleted file. */
+bool cbm_closure_scope_is_local(const char *stored_json, const char *fresh_json,
+                                cbm_doclink_name_fn put, void *removed) {
+    char *stored_dl = NULL;
+    char *fresh_dl = NULL;
+    bool local =
+        surface_dl_scope(stored_json, &stored_dl) &&
+        (!fresh_json || surface_dl_scope(fresh_json, &fresh_dl)) &&
+        cbm_doclinks_scope_delta(stored_dl, fresh_dl, put, removed) == CBM_DOCLINK_DELTA_LOCAL;
+    cbm_free(CBM_MEM_CLASS_OTHER, stored_dl);
+    cbm_free(CBM_MEM_CLASS_OTHER, fresh_dl);
+    return local;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The doc-link view of one changed (fresh_json set) or deleted (fresh_json
  * NULL) file: the names it no longer declares go to `removed`. false when the
  * change cannot be repaired file by file (the rules above) or the stored data
@@ -1513,6 +1529,7 @@ static bool doc_scope_repairable(const char *stored_json, const char *fresh_json
     cbm_free(CBM_MEM_CLASS_OTHER, fresh_dl);
     return ok;
 }
+#endif
 
 /* A file to read again. The key is borrowed from its row. */
 static void doc_row_put(void *out_paths, const char *rel) {
@@ -2400,7 +2417,7 @@ static void closure_names_put(void *data, const char *name, size_t len, int kind
  * package or a C# project.
  * shortcut: only languages with a test in pipeline_new_files_repair are here;
  * add one together with its case there. */
-static bool closure_language_writes_names(CBMLanguage language) {
+bool cbm_closure_language_writes_names(CBMLanguage language) {
     switch (language) {
     case CBM_LANG_GO:
     case CBM_LANG_PYTHON:
@@ -2433,9 +2450,9 @@ static bool closure_language_is_data(CBMLanguage language) {
     }
 }
 
-static bool closure_file_is_traceable(const char *rel_path) {
+bool cbm_closure_file_is_traceable(const char *rel_path) {
     CBMLanguage language = cbm_language_for_filename(rel_path);
-    return closure_language_writes_names(language) || closure_language_is_data(language);
+    return cbm_closure_language_writes_names(language) || closure_language_is_data(language);
 }
 
 extern void *cbm_rust_definitions_open(cbm_store_t *store, const char *project, char *const *paths,
@@ -3762,8 +3779,7 @@ static const char *refuse_stem_marks(const char *project, const cbm_file_info_t 
 /* A Python file whose namespace metadata changed, or is unreadable, declines
  * the closure before any hash cutoff: its importers' bindings follow the
  * namespace order. A deleted file passes NULL for fresh_json. */
-static const char *closure_python_namespace_decline(const char *stored_json,
-                                                    const char *fresh_json) {
+const char *cbm_closure_namespace_decline(const char *stored_json, const char *fresh_json) {
     int change = cbm_lsp_surface_python_change(stored_json, fresh_json);
     if (change < 0) {
         return "python_namespace_metadata_invalid";
@@ -4422,7 +4438,6 @@ typedef struct {
 typedef struct {
     closure_plan_run_t *run;
     CBMHashTable *rows_by_path;
-    closure_partition_rows_t partition_rows;
     const char **dep_targets;
     const char **body_targets;
     int dep_target_count;
@@ -4430,6 +4445,7 @@ typedef struct {
     bool gone_scope_changed;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     const cbm_surface_partition_test_input_t *test_partition;
+    closure_partition_rows_t partition_rows;
 #endif
 } closure_surface_plan_t;
 
@@ -4586,6 +4602,7 @@ static bool closure_partition_allocate(closure_surface_plan_t *state) {
     return true;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static const closure_partition_rows_t *closure_partition_lookup(closure_surface_plan_t *state,
                                                                 int index, bool deleted) {
     closure_plan_run_t *run = state->run;
@@ -4614,8 +4631,8 @@ static const char *closure_partition_namespace(closure_surface_plan_t *state,
     if (state->run->stored_paths && rows->stored && !rows->fresh) {
         return NULL; /* a deleted file: its names are looked up in the text */
     }
-    return closure_python_namespace_decline(rows->stored ? rows->stored->defs_json : NULL,
-                                            rows->fresh ? rows->fresh->defs_json : NULL);
+    return cbm_closure_namespace_decline(rows->stored ? rows->stored->defs_json : NULL,
+                                         rows->fresh ? rows->fresh->defs_json : NULL);
 }
 
 static bool closure_partition_equal_hash(closure_surface_plan_t *state,
@@ -4639,7 +4656,7 @@ static bool closure_partition_adds_names(closure_surface_plan_t *state,
         adds = cbm_rust_surface_adds_names(rows->stored->defs_json, rows->fresh->defs_json);
     }
     CBMLanguage lang = cbm_language_for_filename(rows->path);
-    return adds < 0 || (adds && !closure_language_writes_names(lang)) ||
+    return adds < 0 || (adds && !cbm_closure_language_writes_names(lang)) ||
            (lang == CBM_LANG_KOTLIN && mori_closure_kotlin_type_scope_changed(
                                            rows->stored->defs_json, rows->fresh->defs_json));
 }
@@ -4670,26 +4687,10 @@ static void closure_partition_append_deleted(closure_surface_plan_t *state, cons
 
 static void closure_partition_mark_deleted_scope_changed(closure_surface_plan_t *state) {
     closure_partition_trace(state, 'T', NULL);
-    if (!state->run->stored_paths || !closure_file_is_traceable(state->partition_rows.path)) {
+    if (!state->run->stored_paths || !cbm_closure_file_is_traceable(state->partition_rows.path)) {
         state->gone_scope_changed = true;
     }
 }
-
-extern const char *mori_closure_partition_targets(closure_surface_plan_t *state, int changed,
-                                                  int deleted, const closure_partition_ops_t *ops);
-
-static const closure_partition_ops_t closure_partition_ops = {
-    .allocate = closure_partition_allocate,
-    .lookup = closure_partition_lookup,
-    .namespace_decline = closure_partition_namespace,
-    .equal_hash = closure_partition_equal_hash,
-    .adds_names = closure_partition_adds_names,
-    .scope_repairable = closure_partition_scope_repairable,
-    .append_body = closure_partition_append_body,
-    .append_changed = closure_partition_append_changed,
-    .append_deleted = closure_partition_append_deleted,
-    .mark_deleted_scope_changed = closure_partition_mark_deleted_scope_changed,
-};
 
 /* Whether a Rust file that came or went puts other files into other modules: a crate
  * root, or a file with `#[path]`. Their imports can then lead elsewhere, and so can those
@@ -4735,21 +4736,113 @@ static bool closure_rust_modules_moved(const closure_surface_plan_t *state) {
     return moved;
 }
 
+/* The order of the checks before they were in Rust. */
+static const char *closure_partition_in_c(closure_surface_plan_t *state) {
+    const closure_plan_run_t *run = state->run;
+    for (int i = 0; i < run->n_changed; i++) {
+        const closure_partition_rows_t *rows = closure_partition_lookup(state, i, false);
+        if (!rows->fresh || (!rows->stored && !rows->added)) {
+            return "missing_surface_row";
+        }
+        if (rows->added) {
+            closure_partition_append_changed(state, rows->path);
+            continue;
+        }
+        const char *decline = closure_partition_namespace(state, rows);
+        if (decline) {
+            return decline;
+        }
+        if (closure_partition_equal_hash(state, rows)) {
+            closure_partition_append_body(state, rows->path);
+            continue;
+        }
+        if (closure_partition_adds_names(state, rows)) {
+            return "added_definition_names";
+        }
+        if (!closure_partition_scope_repairable(state, rows)) {
+            return "doc_scope_changed";
+        }
+        closure_partition_append_changed(state, rows->path);
+    }
+    for (int i = 0; i < run->n_deleted; i++) {
+        const closure_partition_rows_t *rows = closure_partition_lookup(state, i, true);
+        const char *decline = closure_partition_namespace(state, rows);
+        if (decline) {
+            return decline;
+        }
+        closure_partition_append_deleted(state, rows->path);
+        if (rows->stored && !closure_partition_scope_repairable(state, rows)) {
+            closure_partition_mark_deleted_scope_changed(state);
+        }
+    }
+    return closure_rust_modules_moved(state) ? "rust_module_path_changed" : NULL;
+}
+#endif
+
+/* Matches Partition in surface_partition.rs. */
+typedef struct {
+    const char *const *paths; /* the changed files, then the deleted ones */
+    int changed;
+    int deleted;
+    const cbm_lsp_surface_row_t *stored;
+    int stored_count;
+    const cbm_lsp_surface_row_t *fresh;
+    int fresh_count;
+    const CBMHashTable *stored_paths;
+    void *removed;
+    cbm_doclink_name_fn put;
+    const char **dep_targets;
+    const char **body_targets;
+    int dep_count;
+    int body_count;
+    int surface_changed;
+    bool deleted_scope_changed;
+} closure_partition_t;
+extern const char *cbm_rust_partition_surfaces(closure_partition_t *partition);
+
+static const char *closure_partition(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
+    if (!closure_partition_allocate(state)) {
+        return "alloc";
+    }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_load(&closure_definitions_in_c)) {
+        return closure_partition_in_c(state);
+    }
+#endif
+    closure_partition_t partition = {
+        .paths = (const char *const *)run->changed_paths,
+        .changed = run->n_changed,
+        .deleted = run->n_deleted,
+        .stored = run->plan->stored_rows,
+        .stored_count = run->plan->stored_count,
+        .fresh = run->probe_rows,
+        .fresh_count = run->probe_count,
+        .stored_paths = run->stored_paths,
+        .removed = run->removed_names,
+        .put = removed_name_put,
+        .dep_targets = state->dep_targets,
+        .body_targets = state->body_targets,
+    };
+    const char *why = cbm_rust_partition_surfaces(&partition);
+    state->dep_target_count = partition.dep_count;
+    state->body_target_count = partition.body_count;
+    state->gone_scope_changed = partition.deleted_scope_changed;
+    run->n_surface_changed += partition.surface_changed;
+    return why;
+}
+
 static const char *closure_surface_partition_targets(closure_surface_plan_t *state) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_partition_observer_t observer = closure_partition_next_observer;
     closure_partition_next_observer = (closure_partition_observer_t){0};
 #endif
-    const char *why = mori_closure_partition_targets(state, state->run->n_changed,
-                                                     state->run->n_deleted, &closure_partition_ops);
+    const char *why = closure_partition(state);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     if (observer.observe) {
         observer.observe(observer.userdata, why);
     }
 #endif
-    if (!why && closure_rust_modules_moved(state)) {
-        why = "rust_module_path_changed";
-    }
     return why;
 }
 
@@ -4774,8 +4867,7 @@ bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_
         surface_name_set_free(run.removed_names);
         return false;
     }
-    const char *why = mori_closure_partition_targets(&state, run.n_changed, run.n_deleted,
-                                                     &closure_partition_ops);
+    const char *why = closure_partition(&state);
     cbm_surface_partition_test_result_t result = {
         .decline = why,
         .dep_targets = state.dep_targets,
@@ -4853,9 +4945,9 @@ static cbm_path_language_t closure_path_language(const char *rel) {
     case CBM_LANG_JAVASCRIPT:
         return CBM_PATH_LANGUAGE_SCRIPT;
     default:
-        return closure_language_writes_names(language) ? CBM_PATH_LANGUAGE_CODE
-               : closure_language_is_data(language)    ? CBM_PATH_LANGUAGE_DATA
-                                                       : CBM_PATH_LANGUAGE_UNKNOWN;
+        return cbm_closure_language_writes_names(language) ? CBM_PATH_LANGUAGE_CODE
+               : closure_language_is_data(language)        ? CBM_PATH_LANGUAGE_DATA
+                                                           : CBM_PATH_LANGUAGE_UNKNOWN;
     }
 }
 
@@ -4959,7 +5051,7 @@ static const char *closure_names_add_path(closure_plan_run_t *run, const char *r
     const char *slash = strrchr(rel, '/');
     const char *base = slash ? slash + SKIP_ONE : rel;
     CBMLanguage language = cbm_language_for_filename(rel);
-    bool code = closure_language_writes_names(language);
+    bool code = cbm_closure_language_writes_names(language);
     if (!code && !closure_language_is_data(language)) {
         return deleted ? NULL : "new_file_language";
     }
