@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
@@ -55,6 +57,46 @@ def test_journal_scopes_cap_and_dispatch_identity_to_the_owner():
     assert blocked is not None and blocked["errorCode"] == "daily_cap"
     assert other.guard(action, now_ms(), reserve=True) is None
     assert other.snapshot(now_ms())["addsToday"] == 1
+
+
+def journal_mode(db):
+    return db.execute("PRAGMA journal_mode").fetchone()[0]
+
+
+def test_journal_is_in_wal_and_syncs_every_commit():
+    journal = Journal(State.discover(), "42")
+    with closing(sqlite3.connect(journal.path)) as db:
+        assert journal_mode(db) == "wal"
+    with journal.connect() as db:
+        assert db.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
+
+
+def test_old_journal_converts_to_wal_with_its_rows():
+    state = State.discover()
+    journal = Journal(state, "42")
+    action = Action.parse(create_request())
+    assert journal.guard(action, now_ms(), reserve=True) is None
+    with closing(sqlite3.connect(journal.path)) as old:
+        assert old.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        # A reader blocks the conversion. Starting still works.
+        old.execute("BEGIN")
+        rows = old.execute("SELECT * FROM dispatch_v1").fetchall()
+        assert len(rows) == 1
+        Journal(state, "42")
+        assert journal_mode(old) == "delete"
+    restarted = Journal(state, "42")
+    with restarted.connect() as db:
+        assert journal_mode(db) == "wal"
+        assert db.execute("SELECT * FROM dispatch_v1").fetchall() == rows
+
+
+def test_journal_can_be_read_during_a_write():
+    state = State.discover()
+    journal = Journal(state, "42")
+    with journal.connect() as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        writer.execute("INSERT INTO dispatch_v1 VALUES ('42','1','1','add_bot',?)", (now_ms(),))
+        assert Journal(state, "42").snapshot(now_ms())["addsToday"] == 0
 
 
 def test_trial_records_a_short_premium_wait_and_resumes_at_deadline(monkeypatch):

@@ -16508,6 +16508,77 @@ TEST(pipeline_settled_manifest_matches_c) {
     PASS();
 }
 
+static int input_digest_differs(const char *path, int *found) {
+    char hex[2][65] = {"", ""};
+    int64_t mtime[2] = {0, 0};
+    int64_t size[2] = {0, 0};
+    int rc[2];
+    for (int rust = 0; rust < 2; rust++) {
+        rc[rust] = cbm_pipeline_test_hash_input(rust, path, hex[rust], &mtime[rust], &size[rust]);
+    }
+    *found += rc[0] == 0;
+    return rc[0] != rc[1] || strcmp(hex[0], hex[1]) != 0 || mtime[0] != mtime[1] ||
+           size[0] != size[1];
+}
+
+TEST(pipeline_input_digests_match_c) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_digest_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char path[512];
+    int found = 0;
+    /* Around the blocks of the hash and of the reads. */
+    static const size_t sizes[] = {0, 1, 55, 56, 63, 64, 65, 65535, 65536, 65537, 200000};
+    enum { SIZES = sizeof(sizes) / sizeof(sizes[0]) };
+    static char text[200000];
+    for (size_t i = 0; i < sizeof(text); i++) {
+        text[i] = (char)(i * 31 + i / 251);
+    }
+    for (int i = 0; i < SIZES; i++) {
+        snprintf(path, sizeof(path), "%s/\xc3\xa9 %d.go", tmp, i);
+        FILE *file = cbm_fopen(path, "wb");
+        ASSERT_NOT_NULL(file);
+        ASSERT_EQ(fwrite(text, 1, sizes[i], file), sizes[i]);
+        ASSERT_EQ(fclose(file), 0);
+        ASSERT_EQ(input_digest_differs(path, &found), 0);
+    }
+    ASSERT_EQ(found, SIZES);
+    ASSERT_EQ(input_digest_differs(tmp, &found), 0);
+#ifndef _WIN32
+    char link[512];
+    snprintf(link, sizeof(link), "%s/link.go", tmp);
+    ASSERT_EQ(symlink(path, link), 0);
+    ASSERT_EQ(input_digest_differs(link, &found), 0);
+    ASSERT_EQ(chmod(path, 0), 0);
+    int readable = 0;
+    ASSERT_EQ(input_digest_differs(path, &readable), 0);
+#endif
+    snprintf(path, sizeof(path), "%s/none.go", tmp);
+    ASSERT_EQ(input_digest_differs(path, &found), 0);
+    ASSERT_EQ(found, SIZES);
+    th_rmtree(tmp);
+
+    char hex[2][65];
+    char last[65] = "";
+    static char *const values[] = {NULL, "", "main", "feature/\xc3\xa9"};
+    for (int i = 0; i < 16 * 256; i++) {
+        cbm_git_context_t git = {.is_git = i & 1,
+                                 .is_worktree = i & 2,
+                                 .is_detached = i & 4,
+                                 .root_exists = i & 8,
+                                 .branch = values[i >> 4 & 3],
+                                 .branch_slug = values[i >> 6 & 3],
+                                 .head_sha = values[i >> 8 & 3],
+                                 .base_sha = values[i >> 10 & 3]};
+        cbm_pipeline_test_git_digest(false, i ? &git : NULL, hex[0]);
+        cbm_pipeline_test_git_digest(true, i ? &git : NULL, hex[1]);
+        ASSERT_STR_EQ(hex[1], hex[0]);
+        ASSERT_STR_NEQ(hex[1], last);
+        memcpy(last, hex[1], sizeof(last));
+    }
+    PASS();
+}
+
 TEST(pipeline_infra_routes_match_c) {
     static const char *const files[] = {"push.yaml",
                                         "a/b.yml",
@@ -19914,6 +19985,146 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
         }
         ASSERT_EQ(named_edge_count(s, project, "USAGE", "reference", "reset"), 1);
         ASSERT_EQ(named_edge_count(s, project, "USAGE", "global", "reset"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
+static int count_edges_with(cbm_store_t *s, const char *project, const char *type,
+                            const char *caller_suffix, const char *callee_suffix,
+                            const char *fragment);
+
+/* A name that an import takes is no symbol with the name of a part of its path (jiyuu#2161). If the
+ * symbol lies in the file that the path names, the import goes to the module of this file. */
+TEST(pipeline_import_names_no_symbol_of_its_path) {
+#define USE(import, name, call) import "\nexport function " name "() {\n  return " call ";\n}\n"
+#define TWO(name)                                                           \
+    "export function " name "() {\n  return 1;\n}\nexport function of" name \
+    "(a) {\n  return a;\n}\n"
+    static const char *const files[][2] = {
+        {"lib/signal.ts", TWO("signal")},
+        {"lib/other.ts", TWO("other")},
+        /* Packages. */
+        {"app/pkg.ts", USE("import { start } from 'signal-kit/signal';", "pkg", "start(0)")},
+        {"app/scoped.ts", USE("import { start } from '@acme/signal';", "scoped", "start(0)")},
+        {"app/builtin.ts", USE("import { start } from 'node:signal';", "builtin", "start(0)")},
+        /* The name itself, a default import and a namespace stay as they were. */
+        {"app/itself.ts", USE("import { signal } from 'node:signal';", "itself", "signal()")},
+        {"app/whole.ts", USE("import signal from 'node:signal';", "whole", "signal()")},
+        /* Files that only their symbol shows: the folder has a dot, or an alias is not declared. */
+        {".tool/release.ts", TWO("release")},
+        {".tool/test/near.ts",
+         USE("import { ofrelease } from '../release';", "near", "ofrelease(1)")},
+        {"pkg/src/shared/gauge.ts", TWO("gauge")},
+        {"pkg/src/user/alias.ts",
+         USE("import { ofgauge } from '@/shared/gauge';", "alias", "ofgauge(1)")},
+        {"pkg/src/user/as_default.ts",
+         USE("import { default as tl } from '@/shared/gauge';", "as_default", "tl()")},
+        {"pkg/src/lever/index.ts", TWO("lever")},
+        {"pkg/src/user/index_file.ts",
+         USE("import { oflever } from '~/lever';", "index_file", "oflever(1)")},
+        {"pkg/src/meter/core.ts", TWO("meter")},
+        {"pkg/src/meter/index.ts", "export * from './core';\n"},
+        {"pkg/src/user/barrel.ts",
+         USE("import { ofmeter } from '@/meter';", "barrel", "ofmeter(1)")},
+        /* The entry of a package is not built, and a single name below baseUrl. */
+        {"packages/dial/package.json", "{\"name\": \"@acme/dial\", \"main\": \"dist/index.js\"}"},
+        {"packages/dial/src/index.ts", TWO("dial")},
+        {"packages/app/entry.ts",
+         USE("import { ofdial } from '@acme/dial';", "entry", "ofdial(1)")},
+        /* A symbol with the name of the package shows no file: a test has one too. */
+        {"packages/relay/package.json", "{\"name\": \"@acme/relay\", \"main\": \"dist/index.js\"}"},
+        {"packages/relay/src/create.ts", TWO("create")},
+        {"packages/relay/src/index.ts", "export * from './create';\n"},
+        {"packages/relay/src/a.test.ts", TWO("relay")},
+        {"packages/app/relay_use.ts",
+         USE("import { ofcreate } from '@acme/relay';", "relay_use", "ofcreate(1)")},
+        {"packages/crank/package.json", "{\"name\": \"@acme/crank\", \"main\": \"dist/main.js\"}"},
+        {"packages/crank/src/main.ts", TWO("crank")},
+        {"packages/crank/src/a.test.ts", TWO("crank")},
+        {"packages/app/crank_use.ts",
+         USE("import { ofcrank } from '@acme/crank';", "crank_use", "ofcrank(1)")},
+        {"site/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \"src\"}}"},
+        {"site/src/knob.ts", TWO("knob")},
+        {"site/src/user/base.ts", USE("import { ofknob } from 'knob';", "base", "ofknob(1)")},
+        {"pkg/src/user/sub.ts",
+         USE("import { ofgauge } from '@acme/pkg/shared/gauge';", "sub", "ofgauge(1)")},
+    };
+#undef TWO
+#undef USE
+    static const struct {
+        const char *type;
+        const char *from;
+        const char *to;
+        int count;
+    } want[] = {
+        {"CALLS", ".pkg.pkg", ".signal", 0},
+        {"CALLS", ".scoped.scoped", ".signal", 0},
+        {"CALLS", ".builtin.builtin", ".signal", 0},
+        {"IMPORTS", ".builtin.ts.__file__", ".signal", 0},
+        {"CALLS", ".itself.itself", ".lib.signal.signal", 1},
+        {"CALLS", ".whole.whole", ".lib.signal.signal", 1},
+        {"CALLS", ".near.near", "release.ofrelease", 1},
+        {"CALLS", ".near.near", "release.release", 0},
+        {"IMPORTS", ".near.ts.__file__", "release.release", 0},
+        {"IMPORTS", ".near.ts.__file__", ".release.ts.__file__", 1},
+        {"CALLS", ".alias.alias", ".shared.gauge.ofgauge", 1},
+        {"CALLS", ".alias.alias", ".shared.gauge.gauge", 0},
+        {"IMPORTS", ".alias.ts.__file__", ".shared.gauge", 1},
+        {"CALLS", ".as_default.as_default", ".shared.gauge.gauge", 1},
+        {"CALLS", ".sub.sub", ".shared.gauge.ofgauge", 1},
+        {"CALLS", ".index_file.index_file", ".lever.oflever", 1},
+        {"CALLS", ".index_file.index_file", ".lever.lever", 0},
+        {"IMPORTS", ".index_file.ts.__file__", ".src.lever", 1},
+        {"IMPORTS", ".barrel.ts.__file__", ".src.meter", 1},
+        {"CALLS", ".barrel.barrel", ".meter.core.meter", 0},
+        {"CALLS", ".entry.entry", ".dial.src.ofdial", 1},
+        {"CALLS", ".entry.entry", ".dial.src.dial", 0},
+        {"IMPORTS", ".entry.ts.__file__", ".dial.src", 1},
+        {"IMPORTS", ".relay_use.ts.__file__", ".relay.src", 1},
+        {"CALLS", ".relay_use.relay_use", ".create.ofcreate", 1},
+        {"IMPORTS", ".crank_use.ts.__file__", ".crank.src.main", 1},
+        {"CALLS", ".crank_use.crank_use", ".src.main.ofcrank", 1},
+        {"CALLS", ".base.base", ".src.knob.ofknob", 1},
+        {"CALLS", ".base.base", ".src.knob.knob", 0},
+        {"IMPORTS", ".base.ts.__file__", ".src.knob", 1},
+        {"IMPORTS", ".sub.ts.__file__", ".shared.gauge", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/imports.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int count = count_edges_with(s, project, want[i].type, want[i].from, want[i].to, NULL);
+            if (count != want[i].count) {
+                printf("  %d fillers: %s %s -> %s: %d\n", fillers, want[i].type, want[i].from,
+                       want[i].to, count);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);
         th_rmtree(tmp);
@@ -30337,12 +30548,13 @@ static int count_lsp_calls(cbm_store_t *s, const char *project, const char *call
     return count_calls_with(s, project, caller_suffix, callee_suffix, "lsp");
 }
 
-/* As count_lsp_calls, with any properties fragment (NULL = every CALLS edge). */
-static int count_calls_with(cbm_store_t *s, const char *project, const char *caller_suffix,
-                            const char *callee_suffix, const char *fragment) {
+/* Edges of one type between nodes with these QN suffixes and this properties fragment. */
+static int count_edges_with(cbm_store_t *s, const char *project, const char *type,
+                            const char *caller_suffix, const char *callee_suffix,
+                            const char *fragment) {
     cbm_edge_t *edges = NULL;
     int edge_count = 0;
-    cbm_store_find_edges_by_type(s, project, "CALLS", &edges, &edge_count);
+    cbm_store_find_edges_by_type(s, project, type, &edges, &edge_count);
     int hits = 0;
     for (int i = 0; i < edge_count; i++) {
         cbm_node_t src = {0};
@@ -30366,6 +30578,12 @@ static int count_calls_with(cbm_store_t *s, const char *project, const char *cal
     if (edges)
         cbm_store_free_edges(edges, edge_count);
     return hits;
+}
+
+/* As count_lsp_calls, with any properties fragment (NULL = every CALLS edge). */
+static int count_calls_with(cbm_store_t *s, const char *project, const char *caller_suffix,
+                            const char *callee_suffix, const char *fragment) {
+    return count_edges_with(s, project, "CALLS", caller_suffix, callee_suffix, fragment);
 }
 
 static int check_python_crossfile_typed_field_calls_issue1277(bool parallel) {
@@ -35232,7 +35450,7 @@ TEST(pipeline_kotlin_several_functions_fit) {
         "class Door { fun open(a: Int) {} }\ninterface Cache { fun reader(): Int }\n"
         "class MemCache : Cache { override fun reader(): Int = 1 }\n",
         "package app.use\nimport app.plug.*\nimport app.plug.build.host\n"
-        "fun memberFirst() { host { install(1) } }\nfun otherCount() { host { start(1) } }\n"
+        "fun memberFirst() { host { install(1) } }\nfun otherCount() { unknown { start(1) } }\n"
         "fun Host.noBlock() { install(1) }\n"
         "fun Host.inBlock() { host { install(1) } }\nfun noObject() { start(1) }\n",
         "package app.use\nimport app.plug.install\nimport app.plug.build.host\n"
@@ -35346,6 +35564,97 @@ TEST(pipeline_kotlin_several_functions_fit) {
         /* `() -> T` is as unknown as `T`, so both constructors take it. */
         ASSERT_TRUE(
             cross_file_call_has_strategy(s, project, "undecided", "Later", "\"confidence\":0.65"));
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* The signature of a function names the object of its block, `Client.() -> Unit`. Then an
+ * extension of that class is certain, although another class has a method of the name. A
+ * method of the object comes first, then one of a block further out. A block of an unknown
+ * function leaves the call open. A property with a function type in a nearer object ends the
+ * search, and a private method further out is out of reach. The padding files make the second run a
+ * parallel one. */
+TEST(pipeline_kotlin_known_block_objects) {
+    enum { FILES = 4, PADDING = 60 };
+    const char *files[FILES + PADDING] = {"app/net/Client.kt", "app/build/Builder.kt",
+                                          "app/build/Sub.kt", "app/use/Blocks.kt"};
+    const char *contents[FILES + PADDING] = {
+        "package app.net\nclass Client\nclass Http {\n    fun config(a: Int) {}\n}\n"
+        "fun Client.config(a: Int) {}\nfun Client.install(a: Int) {}\n"
+        "fun Client.tune(a: Int) {}\nfun engine(block: Client.() -> Unit) {}\n",
+        "package app.build\nopen class Builder {\n    fun install(a: Int) {}\n"
+        "    fun own(a: Int) {}\n    private fun hide(a: Int) {}\n}\n"
+        "fun build(block: Builder.() -> Unit) {}\n",
+        "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n"
+        "class Far {\n    val own: (Int) -> Unit = {}\n}\nfun far(block: Far.() -> Unit) {}\n"
+        "class Given(val own: (Int) -> Unit)\nfun given(block: Given.() -> Unit) {}\n"
+        "fun near(block: app.use.Near.() -> Unit) {}\n",
+        "package app.use\nimport app.net.*\nimport app.build.*\n"
+        "fun known() { engine { config(1) } }\n"
+        "fun nested() { engine { build { config(1) } } }\n"
+        "fun nearest() { build { engine { install(1) } } }\n"
+        "fun further() { build { engine { own(1) } } }\n"
+        "fun member() { build { install(1) } }\n"
+        "fun inherited() { sub { install(1) } }\n"
+        "fun Sub.receiver() { install(1) }\n"
+        "fun open() { engine { unknown { config(1) } } }\n"
+        "val local = build { fun Client.mine() { tune(1) } }\n"
+        "class Near {\n    val own: (Int) -> Unit = {}\n    val install: Int = 1\n}\n"
+        "fun property() { build { near { own(1) } } }\n"
+        "fun farProperty() { build { far { own(1) } } }\n"
+        "fun givenProperty() { build { given { own(1) } } }\n"
+        "fun number() { build { near { install(1) } } }\n"
+        "fun hidden() { build { engine { hide(1) } } }\n"
+        "class Owner {\n    private fun keep(a: Int) {}\n"
+        "    fun inside() { engine { keep(1) } }\n}\n"};
+    static const struct {
+        const char *caller, *callee;
+        int count;
+    } calls[] = {{".known", ".Client.config", 1},      {".nested", ".Client.config", 1},
+                 {".nearest", ".Client.install", 1},   {".nearest", ".Builder.install", 0},
+                 {".further", ".Builder.own", 1},      {".member", ".Builder.install", 1},
+                 {".member", ".Client.install", 0},    {".inherited", ".Builder.install", 1},
+                 {".inherited", ".Client.install", 0}, {".receiver", ".Builder.install", 1},
+                 {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0},
+                 {".mine", ".Client.tune", 1},         {".property", ".Builder.own", 0},
+                 {".farProperty", ".Builder.own", 0},  {".givenProperty", ".Builder.own", 0},
+                 {".number", ".Builder.install", 1},   {".hidden", ".Builder.hide", 0},
+                 {".inside", ".Owner.keep", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].count) {
+                printf("  %s with %d files: %d edges to %s\n", calls[i].caller, counts[c], found,
+                       calls[i].callee);
+                wrong++;
+            }
+        }
+        /* The property itself is the target where the file shows it. */
+        if (count_calls_with(s, project, ".property", ".Blocks.own", "") != 1) {
+            printf("  .property with %d files does not reach the property\n", counts[c]);
+            wrong++;
+        }
         cbm_store_close(s);
         cbm_pipeline_free(p);
         teardown_lang_repo();
@@ -47561,6 +47870,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
+    RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
     RUN_TEST(pipeline_kotlin_surface_has_type_names);
@@ -47748,6 +48058,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_function_imports);
     RUN_TEST(pipeline_kotlin_several_functions_fit);
     RUN_TEST(pipeline_kotlin_library_lambda_keeps_receiver);
+    RUN_TEST(pipeline_kotlin_known_block_objects);
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
@@ -48009,6 +48320,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_file_structure_matches_c);
     RUN_TEST(pipeline_infra_routes_match_c);
     RUN_TEST(pipeline_settled_manifest_matches_c);
+    RUN_TEST(pipeline_input_digests_match_c);
     RUN_TEST(pipeline_unresolved_calls_match_c);
     RUN_TEST(pipeline_unresolved_limit_matches_c);
     RUN_TEST(pipeline_absent_files_match_c);
