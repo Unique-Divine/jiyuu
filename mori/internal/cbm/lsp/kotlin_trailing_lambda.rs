@@ -10,7 +10,9 @@ use crate::kotlin_call_dispatch::{
     TypedCall, cbm_kotlin_eval_call_expression, with_typed_call,
 };
 use crate::kotlin_constructors::cbm_kotlin_redirect_calls;
-use crate::kotlin_dsl_receiver::{LAMBDA_IT, LAMBDA_RECEIVER, UNKNOWN};
+use crate::kotlin_dsl_receiver::{
+    LAMBDA_IT, LAMBDA_RECEIVER, LAMBDA_WITHOUT_IT, UNKNOWN,
+};
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method,
     kotlin_resolve_function_name, kt_type_qn_of,
@@ -357,6 +359,20 @@ unsafe fn declared_types(
     }
 }
 
+/// Whether the function is marked with `LAMBDA_WITHOUT_IT`.
+unsafe fn passes_no_it(function: *const RegisteredFunc) -> bool {
+    if function.is_null() {
+        return false;
+    }
+    // SAFETY: The null-terminated decorator list belongs to the live registry.
+    unsafe {
+        let decorators = cbm_kotlin_registered_func_decorators(function);
+        !decorators.is_null()
+            && !(*decorators).is_null()
+            && CStr::from_ptr(*decorators) == LAMBDA_WITHOUT_IT
+    }
+}
+
 /// The types that a method of the project gives its lambda. Without a record of its
 /// lambda it gives `missing`. `None`
 /// for a method that is not found and for one of the library.
@@ -425,10 +441,24 @@ unsafe fn lambda_types(
         let known = |ty: Type| {
             if ty.is_null() { cbm_type_unknown() } else { ty }
         };
-        let unknown_block = LambdaTypes::unknown_block(scope, this);
+        let in_callee = in_callee(ctx);
+        // What an unknown function passes is not the `it` around it.
+        let unknown_it = if in_callee {
+            cbm_type_unknown()
+        } else {
+            ptr::null()
+        };
+        let unknown_block = LambdaTypes {
+            it: unknown_it,
+            ..LambdaTypes::unknown_block(scope, this)
+        };
+        // `run`, `apply` and `with` pass no `it`, so it stays the one around the call.
         let value = |ty: Type| {
             if ty.is_null() || cbm_type_is_unknown(ty) {
-                unknown_block
+                LambdaTypes {
+                    it: ptr::null(),
+                    ..unknown_block
+                }
             } else {
                 LambdaTypes {
                     this: ty,
@@ -472,8 +502,7 @@ unsafe fn lambda_types(
                         }
                     }
                     b"apply" | b"run" => LambdaTypes {
-                        // They pass no `it`, so it stays the one around the call.
-                        it: if in_callee(ctx) {
+                        it: if in_callee {
                             ptr::null()
                         } else {
                             known_or_outer(outer)
@@ -489,9 +518,8 @@ unsafe fn lambda_types(
                             known_or_outer(outer)
                         },
                         // The object before the dot is only a guess for `it`.
-                        it: if in_callee(ctx) && !known_or_outer(outer).is_null()
-                        {
-                            cbm_type_unknown()
+                        it: if in_callee {
+                            unknown_it
                         } else {
                             known_or_outer(outer)
                         },
@@ -520,27 +548,30 @@ unsafe fn lambda_types(
                     }
                 }
                 let qn = kotlin_resolve_function_name(ctx, name);
-                if !qn.is_null()
-                    && !registry.is_null()
-                    && let Some(types) = declared_types(
-                        arena,
-                        cbm_registry_lookup_func(registry, qn),
-                    )
-                {
-                    return types;
+                if !qn.is_null() && !registry.is_null() {
+                    let function = cbm_registry_lookup_func(registry, qn);
+                    if let Some(types) = declared_types(arena, function) {
+                        return types;
+                    }
+                    if passes_no_it(function) {
+                        return LambdaTypes {
+                            it: ptr::null(),
+                            ..unknown_block
+                        };
+                    }
                 }
                 let library = qn.is_null()
                     || CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.");
                 if library && CStr::from_ptr(name) == c"with" {
-                    return first_argument(call).map_or(
-                        unknown_block,
+                    return value(first_argument(call).map_or(
+                        ptr::null(),
                         |argument| {
-                            value(cbm_kotlin_eval_expression_type(
+                            cbm_kotlin_eval_expression_type(
                                 ctx,
                                 argument.as_raw(),
-                            ))
+                            )
                         },
-                    );
+                    ));
                 }
                 if library
                     && let Some(builder) = library_builder(CStr::from_ptr(name))
@@ -560,7 +591,10 @@ unsafe fn lambda_types(
                     unknown_block
                 }
             }
-            _ => LambdaTypes::OUTER,
+            _ => LambdaTypes {
+                it: unknown_it,
+                ..LambdaTypes::OUTER
+            },
         }
     }
 }
