@@ -4,7 +4,7 @@ use std::ffi::c_void;
 
 use crate::kotlin_assignments::cbm_kotlin_invalidate_branch_aliases;
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_eval_expression_type};
-use crate::kotlin_type_tests::TypeTests;
+use crate::kotlin_type_tests::{TypeTests, condition};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
 
@@ -51,14 +51,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_if_expression(
 ) {
     // SAFETY: The context's tree remains live throughout this call.
     let expression = unsafe { BorrowedNode::from_root(node) };
-    let condition = expression
-        .field(c"condition")
-        .or_else(|| {
-            expression
-                .children()
-                .find(|child| child.kind() == c"condition")
-        })
-        .or_else(|| expression.named_children().next());
+    let condition = condition(expression);
     let branches = [(c"consequence", true), (c"alternative", false)];
 
     // SAFETY: All callbacks borrow the live context, current scope, and tree.
@@ -92,5 +85,6 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_if_expression(
             cbm_kotlin_resolve_call_child(ctx, condition.as_raw());
         }
         cbm_kotlin_invalidate_branch_aliases(ctx, *scope, node);
+        TypeTests { ctx, arena }.end_casts(*scope, expression);
     }
 }

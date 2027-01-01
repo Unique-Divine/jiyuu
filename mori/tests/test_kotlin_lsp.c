@@ -688,45 +688,85 @@ TEST(ktlsp_nested_class_names) {
  * give the nearest common parent, unless the declared type says more. */
 TEST(ktlsp_open_type_tests) {
     static const char *const tests[][2] = {
-        {"when (p) { is Dog -> p.speak() }", "test.Main.Dog.speak"},
-        {"when (p) { is Dog, is Cat -> p.speak() }", "test.Main.Pet.speak"},
-        {"when (p) { !is Dog -> p.speak() }", "test.Main.Pet.speak"},
-        {"when (p) { in setOf<Dog>() -> p.speak() }", "test.Main.Pet.speak"},
-        {"when (val x = p) { is Dog -> x.speak() }", "test.Main.Dog.speak"},
-        {"when (val x = p) { is Dog, is Cat -> x.speak() }", "test.Main.Pet.speak"},
-        {"when (val x = p) { !is Dog -> x.speak() }", "test.Main.Pet.speak"},
-        {"if (p is Dog) { p.speak() }", "test.Main.Dog.speak"},
-        {"if (p !is Dog) { p.speak() }", "test.Main.Pet.speak"},
-        {"if (p is Dog && a) { p.speak() }", "test.Main.Dog.speak"},
-        {"if (a && (p is Dog)) { p.speak() }", "test.Main.Dog.speak"},
-        {"if (p is Dog || a) { p.speak() }", "test.Main.Pet.speak"},
-        {"if (p !is Dog) { } else { p.speak() }", "test.Main.Dog.speak"},
-        {"if (p !is Dog && a) { } else { p.speak() }", "test.Main.Pet.speak"},
-        {"if (d is Pet) { d.speak() }", "test.Main.Dog.speak"},
-        {"when { p is Dog -> p.speak() }", "test.Main.Dog.speak"},
-        {"when { p is Dog && a -> p.speak() }", "test.Main.Dog.speak"},
-        {"when { p !is Dog -> 1\n else -> p.speak() }", "test.Main.Dog.speak"},
-        {"when (p) { !is Dog -> 1\n else -> p.speak() }", "test.Main.Dog.speak"},
-        {"when (p) { is Dog -> 1\n else -> p.speak() }", "test.Main.Pet.speak"},
-        {"if (p is Tag) { p.speak() }", "test.Main.Pet.speak"},
-        {"if (p is Tag) { p.label() }", "test.Main.Tag.label"},
-        {"if (a && p is Tag && p is Dog) { p.speak() }", "test.Main.Dog.speak"},
-        {"when (p) { is Tag -> p.speak() }", "test.Main.Pet.speak"},
-        {"when (o) { is Dog, is Cat -> o.speak() }", "test.Main.Pet.speak"},
+        {"when (p) { is Dog -> p.speak() }", "Dog.speak"},
+        {"when (p) { is Dog, is Cat -> p.speak() }", "Pet.speak"},
+        {"when (p) { !is Dog -> p.speak() }", "Pet.speak"},
+        {"when (p) { in setOf<Dog>() -> p.speak() }", "Pet.speak"},
+        {"when (val x = p) { is Dog -> x.speak() }", "Dog.speak"},
+        {"when (val x = p) { is Dog, is Cat -> x.speak() }", "Pet.speak"},
+        {"when (val x = p) { !is Dog -> x.speak() }", "Pet.speak"},
+        {"if (p is Dog) { p.speak() }", "Dog.speak"},
+        {"if (p !is Dog) { p.speak() }", "Pet.speak"},
+        {"if (p is Dog && a) { p.speak() }", "Dog.speak"},
+        {"if (a && (p is Dog)) { p.speak() }", "Dog.speak"},
+        {"if (p is Dog || a) { p.speak() }", "Pet.speak"},
+        {"if (p !is Dog) { } else { p.speak() }", "Dog.speak"},
+        {"if (p !is Dog && a) { } else { p.speak() }", "Pet.speak"},
+        {"if (d is Pet) { d.speak() }", "Dog.speak"},
+        {"when { p is Dog -> p.speak() }", "Dog.speak"},
+        {"when { p is Dog && a -> p.speak() }", "Dog.speak"},
+        {"when { p !is Dog -> 1\n else -> p.speak() }", "Dog.speak"},
+        {"when (p) { !is Dog -> 1\n else -> p.speak() }", "Dog.speak"},
+        {"when (p) { is Dog -> 1\n else -> p.speak() }", "Pet.speak"},
+        {"if (p is Tag) { p.speak() }", "Pet.speak"},
+        {"if (p is Tag) { p.label() }", "Tag.label"},
+        {"if (a && p is Tag && p is Dog) { p.speak() }", "Dog.speak"},
+        {"when (p) { is Tag -> p.speak() }", "Pet.speak"},
+        {"when (o) { is Dog, is Cat -> o.speak() }", "Pet.speak"},
+        {"when (t) { is Dog, is Cat -> t.speak() }", "Pet.speak"},
         {"when (o) { is Dog, !is Cat -> o.speak() }", NULL},
         {"when (o) { is Dog, is Rock -> o.speak() }", NULL},
-        {"when (d) { is Dog, is Cat -> d.speak() }", "test.Main.Dog.speak"},
+        {"when (d) { is Dog, is Cat -> d.speak() }", "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog && a) { v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = v.mate\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = Dog()\n v.speak() }", "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = Dog()\n v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v.speak()\n v = next(v) }", "Dog.speak"},
+        {"var v: Pet = p\n if (v is Dog) { v = next(v.speak()) }", "Dog.speak"},
+        {"var v: Pet = p\n if (v !is Dog) { } else { v = next(v)\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n when (v) { !is Dog -> 1\n else -> { v = next(v)\n v.speak() } }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { if (a) { v = next(v) }\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { for (i in 0..3) { v.speak()\n v = next(v) } }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { while (a) { v.speak()\n v = next(v) } }", "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { try { v = next(v) } finally { }\n v.speak() }",
+         "Pet.speak"},
+        {"var v: Pet = p\n if (v is Dog) { later { v = next(v) }\n v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n later { v = next(v) }\n if (v is Dog) { v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n fun set() { v = next(v) }\n if (v is Dog) { v.speak() }", "Pet.speak"},
+        {"var v: Pet = p\n run { v = next(v) }\n if (v is Dog) { v.speak() }", "Dog.speak"},
+        {"var v: Pet = p\n later { v = next(v)\n if (v is Dog) { v.speak() } }", "Dog.speak"},
+        {"a && p is Dog && p.speak() > 1", "Dog.speak"},
+        {"val x = p !is Dog || p.speak() > 1", "Dog.speak"},
+        {"p is Dog || p.speak() > 1", "Pet.speak"},
+        {"while (p is Dog) { p.speak() }", "Dog.speak"},
+        {"while (p is Dog) { }\n p.speak()", "Pet.speak"},
+        {"if (p !is Dog) return\n p.speak()", "Dog.speak"},
+        {"if (p !is Dog) { later { }\n throw E() }\n p.speak()", "Dog.speak"},
+        {"if (p is Dog) { } else return\n p.speak()", "Dog.speak"},
+        {"if (p !is Dog && a) return\n p.speak()", "Pet.speak"},
+        {"if (p is Dog) return\n p.speak()", "Pet.speak"},
+        {"if (a) { if (p !is Dog) return }\n p.speak()", "Pet.speak"},
+        {"try { if (p !is Dog) return\n later { } } finally { }\n p.speak()", "Pet.speak"},
+        {"for (i in 0..3) { if (p !is Dog) continue\n p.speak() }", "Dog.speak"},
     };
-    for (size_t k = 0; k < sizeof(tests) / sizeof(tests[0]); k++) {
+    bool failed = false;
+    /* With a package, `Any` is not found under its plain name. */
+    for (size_t i = 0; i < 2 * sizeof(tests) / sizeof(tests[0]); i++) {
+        size_t k = i / 2;
         char source[1024];
         snprintf(source, sizeof(source),
-                 "open class Pet { open fun speak(): Int = 1 }\n"
+                 "%sopen class Pet { open fun speak(): Int = 1\n val mate: Pet = Pet() }\n"
                  "class Dog : Pet() { override fun speak(): Int = 2 }\n"
                  "class Cat : Pet() { override fun speak(): Int = 3 }\n"
                  "class Rock { fun speak(): Int = 4 }\n"
                  "interface Tag { fun label(): Int }\n"
-                 "fun go(p: Pet, o: Any, d: Dog, a: Boolean) { %s }\n",
-                 tests[k][0]);
+                 "fun next(p: Any): Pet = Pet()\n"
+                 "fun later(block: () -> Unit) {}\n"
+                 "fun go(p: Pet, o: Any, d: Dog, t: Tag, a: Boolean) { %s }\n",
+                 i % 2 ? "package app\n" : "", tests[k][0]);
         const char *label = strstr(tests[k][0], "p.label()");
         char call[] = "p.speak()";
         if (label) {
@@ -734,14 +774,18 @@ TEST(ktlsp_open_type_tests) {
         } else {
             call[0] = strstr(tests[k][0], ".speak()")[-1];
         }
-        if (tests[k][1]) {
-            ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", call, tests[k][1]));
-            continue;
+        static const char *const all[] = {"Dog.speak", "Cat.speak", "Rock.speak"};
+        const char *package = i % 2 ? "app" : "test.Main";
+        char callee[64];
+        for (size_t c = 0; c < (tests[k][1] ? 1 : 3); c++) {
+            snprintf(callee, sizeof(callee), "%s.%s", package, tests[k][1] ? tests[k][1] : all[c]);
+            if (ktlsp_call_reaches(source, "fun go", call, callee) != (tests[k][1] != NULL)) {
+                printf("  wrong for %s: %s\n", callee, tests[k][0]);
+                failed = true;
+            }
         }
-        ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", call, "test.Main.Dog.speak"));
-        ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", call, "test.Main.Cat.speak"));
-        ASSERT_FALSE(ktlsp_call_reaches(source, "fun go", call, "test.Main.Rock.speak"));
     }
+    ASSERT_FALSE(failed);
     PASS();
 }
 
@@ -4066,7 +4110,8 @@ TEST(ktlsp_if_smart_cast_regression) {
         ctx.current_scope = cbm_scope_push(&arena, parent);
         cbm_kotlin_apply_if_smart_cast(&ctx, &arena, ctx.current_scope, &condition,
                                          cases[i].then_branch);
-        ASSERT_EQ(cases[i].narrows, ctx.current_scope->binding_count);
+        /* The cast name, and its type before the cast. */
+        ASSERT_EQ(cases[i].narrows ? 2 : 0, ctx.current_scope->binding_count);
         ASSERT_TRUE(cbm_type_equal(cases[i].narrows ? narrowed : original,
                                    cbm_scope_lookup(ctx.current_scope, "x")));
         ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(parent, "x")));
@@ -4122,7 +4167,8 @@ TEST(ktlsp_when_smart_cast_regression) {
         ctx.current_scope = cbm_scope_push(&arena, parent);
         cbm_kotlin_bind_when_entry(&ctx, &arena, ctx.current_scope, subject_name, &entry);
         const char *narrowed = cases[i].narrowed;
-        ASSERT_EQ(narrowed != NULL, ctx.current_scope->binding_count);
+        /* The cast name, and its type before the cast. */
+        ASSERT_EQ(narrowed ? 2 : 0, ctx.current_scope->binding_count);
         const CBMType *expected = narrowed ? cbm_type_named(&arena, narrowed) : original;
         ASSERT_TRUE(cbm_type_equal(expected, cbm_scope_lookup(ctx.current_scope, "x")));
         ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(parent, "x")));
@@ -6501,18 +6547,18 @@ TEST(ktlsp_statement_blocks_regression) {
     const struct {
         const char *loop;
         bool for_body;
-        bool binds_item;
         int count;
         const char *targets[3];
     } cases[] = {
-        {"for (x in xs) {}", false, false, 0, {NULL}},
-        {"for (x in xs) {}", true, false, 0, {NULL}},
-        {"for (x in xs) { work()\n more()\n work() }", false, false, 3,
+        {"for (x in xs) {}", false, 0, {NULL}},
+        {"for (x in xs) {}", true, 0, {NULL}},
+        {"for (x in xs) { work()\n more()\n work() }",
+         false,
+         3,
          {"demo.work", "demo.more", "demo.work"}},
-        {"for (x in xs) { val item: demo.Box = box\n item.run() }", true, true, 1,
-         {"demo.Box.run"}},
-        {"for (x in xs) work()", true, false, 2, {"demo.work", "demo.work"}},
-        {"for (x in xs) box.run()", true, false, 2, {"demo.Box.run", "demo.Box.run"}},
+        {"for (x in xs) { val item: demo.Box = box\n item.run() }", true, 1, {"demo.Box.run"}},
+        {"for (x in xs) work()", true, 2, {"demo.work", "demo.work"}},
+        {"for (x in xs) box.run()", true, 2, {"demo.Box.run", "demo.Box.run"}},
     };
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -6568,10 +6614,8 @@ TEST(ktlsp_statement_blocks_regression) {
         } else {
             cbm_kotlin_visit_block_statements(&actual, &body);
         }
-        ASSERT_EQ(cases[i].binds_item, cbm_scope_contains(actual.current_scope, "item"));
-        if (cases[i].binds_item) {
-            ASSERT_TRUE(cbm_type_equal(box, cbm_scope_lookup(actual.current_scope, "item")));
-        }
+        /* A name of the block ends with it. */
+        ASSERT_FALSE(cbm_scope_contains(actual.current_scope, "item"));
         ASSERT_EQ(cases[i].count, calls.count);
         uint32_t previous = ts_node_start_byte(body);
         for (int j = 0; j < calls.count; j++) {
