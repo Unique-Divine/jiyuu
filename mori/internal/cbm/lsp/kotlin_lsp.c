@@ -722,6 +722,7 @@ typedef struct {
     const char *const *embedded_types;
     const char *alias_of;
     const char *qualified;
+    bool interface;
 } CBMKotlinTypeMembers;
 
 CBMKotlinTypeMembers cbm_kotlin_type_members(const CBMRegisteredType *type);
@@ -742,6 +743,7 @@ CBMKotlinTypeMembers cbm_kotlin_type_members(const CBMRegisteredType *type) {
         .embedded_types = type->embedded_types,
         .alias_of = type->alias_of,
         .qualified = type->qualified_name,
+        .interface = type->is_interface,
     };
 }
 
@@ -1064,6 +1066,7 @@ typedef struct {
     const char *class_qn;
     const char *super_qn;
     const CBMType *const *it_type;
+    const CBMScope *scope;
 } KotlinNavigationView;
 
 extern const CBMType *cbm_kotlin_evaluate_navigation(KotlinLSPContext *ctx,
@@ -1103,8 +1106,13 @@ void cbm_kotlin_emit_navigation_property(KotlinLSPContext *ctx, const char *owne
 static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ctx, TSNode node,
                                                             TSNode site) {
     const KotlinNavigationView view = {
-        ctx->arena, ctx->registry, ctx->cross_field_map, ctx->enclosing_class_qn,
-        ctx->enclosing_super_qn, &ctx->it_type,
+        ctx->arena,
+        ctx->registry,
+        ctx->cross_field_map,
+        ctx->enclosing_class_qn,
+        ctx->enclosing_super_qn,
+        &ctx->it_type,
+        ctx->current_scope,
     };
     return cbm_kotlin_evaluate_navigation(ctx, &view, &node, &site);
 }
@@ -1388,6 +1396,7 @@ typedef struct {
     const char *parameter_names;
     uint32_t member_args;
     bool is_private;
+    const char *companion_of;
 } KotlinCrossDefinition;
 
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index);
@@ -1426,6 +1435,7 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
         .lambda_receiver = d->lambda_receiver,
         .lambda_it = d->lambda_it,
         .is_private = d->is_private,
+        .companion_of = d->companion_of,
     };
 }
 

@@ -432,8 +432,8 @@ TEST(doc_mentions_jvm_kotlin_scope_blob) {
     ASSERT(jt_has_line(s, "M\t10\tc\t\t0\tmember\t\tString\t\t=\t1\tparam"));
     /* a nested type's node is flat: named below the file's module */
     ASSERT(jt_has_line(s, "T\t13\t13\tc\tAlias.Nested\t\t\tNested\t1\t"));
-    /* an unnamed companion and its members: declared, no definitions */
-    ASSERT(jt_has_line(s, "T\t14\t16\tC\tAlias.Companion\t\t\t-\t0\t"));
+    /* an unnamed companion has a node, its properties have none */
+    ASSERT(jt_has_line(s, "T\t14\t16\tC\tAlias.Companion\t\t\t=\t1\t"));
     ASSERT(jt_has_line(s, "M\t15\tv\t\t2\tLIMIT\t\t-\t\t-\t0\t"));
     ASSERT(jt_has_line(s, "M\t17\tc\tK\t0\tAlias\t\tInt\t\t=\t1\tx"));
     /* an extension: its receiver as written; a type parameter stands for its
@@ -1146,7 +1146,7 @@ TEST(doc_mentions_jvm_kotlin_families_and_reasons) {
     ASSERT_NOT_NULL(strstr(jt_props, "\"tier\":\"exact\""));
     ASSERT_EQ(jt_edge(db, widget, "far.Helper.Helper.run"), 1);
     /* a member of the companion object, named through its class */
-    ASSERT_EQ(jt_edge(db, widget, "k.Gadget.Factory.create"), 1);
+    ASSERT_EQ(jt_edge(db, widget, "k.Gadget.Gadget.Factory.create"), 1);
     /* a type alias has a node of its own */
     ASSERT_EQ(jt_edge(db, widget, "k.Gadget.Alias"), 1);
     /* throws */
@@ -1331,7 +1331,7 @@ TEST(doc_mentions_jvm_kotlin_levels) {
               0);
     /* 3 */
     ASSERT_EQ(jt_edge(db, "kl.K3.K3.m", "kl.K3.K3.own"), 1);
-    ASSERT_EQ(jt_edge(db, "kl.K3.K3.m", "kl.K3.Tools.make"), 1);
+    ASSERT_EQ(jt_edge(db, "kl.K3.K3.m", "kl.K3.K3.Tools.make"), 1);
     ASSERT_EQ(jt_edge(db, "kl.K3.K3.m", "kl.K3.K3Base.inherited"), 1);
     ASSERT_EQ(jt_edge(db, "kl.K3.K3.m", "kl.K3.K3.shared"), 1);
     ASSERT_EQ(jt_edge(db, "kl.K3.K3.m", "kl.K3.K3Base.shared"), 0);
@@ -1357,7 +1357,7 @@ TEST(doc_mentions_jvm_kotlin_levels) {
     ASSERT_EQ(jt_edge(db, "kl.K9.K9", "far.Thing.Thing"), 1);
     ASSERT_NOT_NULL(strstr(jt_props, "\"tier\":\"exact\""));
     ASSERT_EQ(jt_edge(db, "kl.K9.K9", "far.Funs.topFun"), 1);
-    ASSERT_EQ(jt_edge(db, "kl.K9.K9", "kl.K3.Tools.make"), 1);
+    ASSERT_EQ(jt_edge(db, "kl.K9.K9", "kl.K3.K3.Tools.make"), 1);
     ASSERT_EQ(jt_edge(db, "kl.K9.K9", "kl.K3.K3Base.inherited"), 1);
     ASSERT_EQ(jt_edge(db, "kl.K9.K9", "kl.K3.K3.shared"), 1);
     ASSERT_EQ(jt_edge(db, "kl.K9.K9", "kl.K3.K3Base.shared"), 0);
@@ -1785,8 +1785,78 @@ TEST(doc_mentions_jvm_kotlin_open_supertypes) {
     /* the companion object's supertypes count: its members are in the
      * class's scope. What the companion declares itself binds */
     ASSERT_EQ(jt_rows(db, k4, "helper", "external"), 1);
-    ASSERT_EQ(jt_edge(db, "gk.K4.Locked.m", "gk.K4.Lock.close"), 1);
+    ASSERT_EQ(jt_edge(db, "gk.K4.Locked.m", "gk.K4.Locked.Lock.close"), 1);
     ASSERT_EQ(dm_mentions_from(db, "gk.K4.Locked.m"), 1);
+    jt_end(&r);
+    PASS();
+}
+
+/* A KDoc link finds a function of a companion object by the class, by the companion, by its
+ * own name inside the class and through an import, with and without a name of the companion. */
+TEST(doc_mentions_jvm_kotlin_companion_names) {
+    jt_repo_t r;
+    ASSERT(jt_begin(&r, "kcompnames"));
+    jt_write(&r, "src/main/kotlin/kn/Named.kt",
+             "package kn\n"
+             "\n"
+             "class Named {\n"
+             "    companion object Factory {\n"
+             "        fun build() {}\n"
+             "    }\n"
+             "    /** [build] */\n"
+             "    fun bare() {}\n"
+             "    /** [Factory.build] */\n"
+             "    fun short() {}\n"
+             "}\n"
+             "class Plain {\n"
+             "    companion object {\n"
+             "        fun make() {}\n"
+             "    }\n"
+             "    /** [make] */\n"
+             "    fun bare() {}\n"
+             "}\n"
+             "class Other {\n"
+             "    companion object {\n"
+             "        fun make() {}\n"
+             "    }\n"
+             "}\n");
+    jt_write(&r, "src/main/kotlin/kn/Same.kt",
+             "package kn\n"
+             "\n"
+             "/** [Named.build] and [Plain.make] */\n"
+             "class ByClass\n"
+             "/** [Named.Factory.build] and [Plain.Companion.make] */\n"
+             "class ByCompanion\n"
+             "/** [Named.Factory] and [Plain.Companion] */\n"
+             "class ToCompanion\n");
+    jt_write(&r, "src/main/kotlin/far/Far.kt",
+             "package far\n"
+             "\n"
+             "import kn.Named\n"
+             "import kn.Named.Factory\n"
+             "import kn.Plain\n"
+             "\n"
+             "/** [Named.build] and [Plain.make] */\n"
+             "class FarClass\n"
+             "/** [Factory.build] */\n"
+             "class FarCompanion\n");
+    ASSERT_EQ(dm_index(r.repo, r.db, NULL), 0);
+    const char *db = r.db;
+    const char *build = "kn.Named.Named.Factory.build";
+    const char *make = "kn.Named.Plain.Companion.make";
+    ASSERT_EQ(jt_edge(db, "kn.Named.Named.bare", build), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Named.Named.short", build), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Named.Plain.bare", make), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Same.ByClass", build), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Same.ByClass", make), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Same.ByCompanion", build), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Same.ByCompanion", make), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Same.ToCompanion", "kn.Named.Named.Factory"), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Same.ToCompanion", "kn.Named.Plain.Companion"), 1);
+    ASSERT_EQ(jt_edge(db, "far.Far.FarClass", build), 1);
+    ASSERT_EQ(jt_edge(db, "far.Far.FarClass", make), 1);
+    ASSERT_EQ(jt_edge(db, "far.Far.FarCompanion", build), 1);
+    ASSERT_EQ(jt_edge(db, "kn.Same.ByClass", "kn.Named.Other.Companion.make"), 0);
     jt_end(&r);
     PASS();
 }
@@ -3653,6 +3723,7 @@ SUITE(doc_mentions_jvm) {
     RUN_TEST(doc_mentions_jvm_java_uncompared_level);
     RUN_TEST(doc_mentions_jvm_kotlin_given_members);
     RUN_TEST(doc_mentions_jvm_kotlin_open_supertypes);
+    RUN_TEST(doc_mentions_jvm_kotlin_companion_names);
     RUN_TEST(doc_mentions_jvm_kotlin_companion_inherits);
     RUN_TEST(doc_mentions_jvm_kotlin_extension_guard);
     RUN_TEST(doc_mentions_jvm_root_supertype_written);

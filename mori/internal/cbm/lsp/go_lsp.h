@@ -77,6 +77,8 @@ typedef struct {
     const char *lambda_it;
     /* Kotlin secondary constructors only: "|"-separated parameter names. */
     const char *parameter_names;
+    /* Kotlin only, as in CBMDefinition. */
+    const char *companion_of;
     /* The file from the root of the project. Not stored with the definition: whoever
      * collects or loads definitions sets it. */
     const char *file_path;
