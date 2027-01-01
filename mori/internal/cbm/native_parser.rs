@@ -685,11 +685,15 @@ fn kotlin_words<'tree>(
     }
 }
 
-/// The ends of the classes that the grammar took for an infix call, as in
-/// `internal abstract class Pet { }` with another declaration after it. No real
-/// name is `class`, `interface` or `object`, since Kotlin reserves these words.
-fn kotlin_lost_class_ends(root: BorrowedNode<'_>, source: &[u8]) -> Vec<usize> {
-    let mut ends = Vec::new();
+/// What to insert so that the grammar reads `internal abstract class Pet { }` as a class, in
+/// source order. It takes such a class for an infix call, mostly if another declaration
+/// follows. `()` after the name and `;` after the end rule that out. No real name is `class`,
+/// `interface` or `object`, since Kotlin reserves these words.
+fn kotlin_class_repairs(
+    root: BorrowedNode<'_>,
+    source: &[u8],
+) -> Vec<(usize, &'static str)> {
+    let mut repairs = Vec::new();
     for expression in root
         .children()
         .filter(|child| child.kind() == c"infix_expression")
@@ -697,26 +701,31 @@ fn kotlin_lost_class_ends(root: BorrowedNode<'_>, source: &[u8]) -> Vec<usize> {
         let mut words = Vec::new();
         kotlin_words(expression, &mut words);
         for (index, word) in words.iter().enumerate() {
-            let keyword = matches!(
-                word.text(source),
-                Some(b"class" | b"interface" | b"object")
-            );
-            let name = words
+            let constructor = match word.text(source) {
+                Some(b"class" | b"interface") => "()",
+                Some(b"object") => "",
+                _ => continue,
+            };
+            let Some(name) = words
                 .get(index + 1)
-                .filter(|name| keyword && name.kind() == c"simple_identifier");
-            if let Some(name) = name {
-                let body = words
-                    .get(index + 2)
-                    .filter(|body| body.kind() == c"lambda_literal");
-                ends.push(body.unwrap_or(name).range().end);
+                .filter(|name| name.kind() == c"simple_identifier")
+            else {
+                continue;
+            };
+            let body = words
+                .get(index + 2)
+                .filter(|body| body.kind() == c"lambda_literal");
+            if !constructor.is_empty() {
+                repairs.push((name.range().end, constructor));
             }
+            repairs.push((body.unwrap_or(name).range().end, ";"));
         }
     }
-    ends
+    repairs
 }
 
-/// Parse again with a `;` after each class that the grammar took for an infix
-/// call, then remove it from the tree, so every range still fits the source.
+/// Parse again with the repairs of [`kotlin_class_repairs`], then remove them from the tree,
+/// so every range still fits the source. The `()` stays as a constructor without text.
 ///
 /// # Safety
 ///
@@ -733,45 +742,47 @@ unsafe fn repair_kotlin_classes(
         return original;
     }
     // SAFETY: The caller supplies the live tree and the bytes it was parsed from.
-    let (bytes, ends) = unsafe {
+    let (bytes, repairs) = unsafe {
         let bytes =
             std::slice::from_raw_parts(source.cast::<u8>(), len as usize);
         let root = ts_tree_root_node(original);
-        let ends = kotlin_lost_class_ends(BorrowedNode::from_root(&root), bytes);
-        (bytes, ends)
+        let repairs =
+            kotlin_class_repairs(BorrowedNode::from_root(&root), bytes);
+        (bytes, repairs)
     };
-    if ends.is_empty() {
+    if repairs.is_empty() {
         return original;
     }
-    let mut closed = Vec::with_capacity(bytes.len() + ends.len());
+    let mut repaired = Vec::with_capacity(bytes.len() + 2 * repairs.len());
     let mut copied = 0;
-    for &end in &ends {
-        closed.extend_from_slice(&bytes[copied..end]);
-        closed.push(b';');
-        copied = end;
+    for &(at, text) in &repairs {
+        repaired.extend_from_slice(&bytes[copied..at]);
+        repaired.extend_from_slice(text.as_bytes());
+        copied = at;
     }
-    closed.extend_from_slice(&bytes[copied..]);
+    repaired.extend_from_slice(&bytes[copied..]);
     // SAFETY: The parser is idle, and the buffer lives through the parse.
     unsafe {
         ts_parser_reset(parser);
         let tree = cbm_parse_source(
             parser,
-            closed.as_ptr().cast(),
-            closed.len() as u32,
+            repaired.as_ptr().cast(),
+            repaired.len() as u32,
             options,
         );
         if tree.is_null() {
             return original;
         }
-        for end in ends {
-            let start_point = source_end(&bytes[..end]);
+        // The edits before this one are gone already, so each starts at its place in the source.
+        for (at, text) in repairs {
+            let start_point = source_end(&bytes[..at]);
             let edit = InputEdit {
-                start_byte: end as u32,
-                old_end_byte: end as u32 + 1,
-                new_end_byte: end as u32,
+                start_byte: at as u32,
+                old_end_byte: (at + text.len()) as u32,
+                new_end_byte: at as u32,
                 start_point,
                 old_end_point: Point {
-                    column: start_point.column + 1,
+                    column: start_point.column + text.len() as u32,
                     ..start_point
                 },
                 new_end_point: start_point,

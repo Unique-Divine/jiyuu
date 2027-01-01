@@ -37726,6 +37726,12 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                         "private enum class Four {\n"
                         "    A\n"
                         "}\n"
+                        "fun between() {}\n"
+                        "actual open class Five {\n"
+                        "    private companion object {\n"
+                        "        val N = 1\n"
+                        "    }\n"
+                        "}\n"
                         "fun last() {}\n";
     snprintf(names[HEADERS + 1], sizeof(names[HEADERS + 1]), "Infix.kt");
     contents[HEADERS + 1] = "package infix\n"
@@ -37742,9 +37748,12 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
     static const struct {
         const char *name;
         int start, end;
-    } bare[] = {{"Bare.One", 2, 2},       {"Bare.Two", 3, 3},   {"Bare.Three", 4, 6},
-                {"Bare.Three.run", 5, 5}, {"Bare.Four", 7, 9},  {"Bare.last", 10, 10},
-                {"Infix.shouldBe", 2, 2}, {"Infix.both", 3, 3}, {"Infix.After", 4, 4}};
+    } bare[] = {{"Bare.One", 2, 2},    {"Bare.Two", 3, 3},
+                {"Bare.Three", 4, 6},  {"Bare.Three.run", 5, 5},
+                {"Bare.Four", 7, 9},   {"Bare.between", 10, 10},
+                {"Bare.Five", 11, 15}, {"Bare.Five.Companion", 12, 14},
+                {"Bare.last", 16, 16}, {"Infix.shouldBe", 2, 2},
+                {"Infix.both", 3, 3},  {"Infix.After", 4, 4}};
     static const int counts[] = {FILES, FILES + PADDING};
     int wrong = 0;
     for (int c = 0; c < 2; c++) {
