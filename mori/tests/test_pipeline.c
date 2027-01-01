@@ -21119,7 +21119,8 @@ TEST(pipeline_import_of_a_single_name_below_base_url) {
 #define USE(import, path, call) \
     "import " import " from '" path "';\nexport function run() {\n  return " call "(1);\n}\n"
 #define BASE(base) "{\"compilerOptions\": {\"baseUrl\": \"" base "\"}}"
-#define LISTED "{\"dependencies\": {\"kit\": \"1\", \"gear\": \"1\", \"none\": \"1\"}}"
+#define LISTED \
+    "{\"dependencies\": {\"kit\": \"1\", \"@else/kit\": \"1\", \"gear\": \"1\", \"none\": \"1\"}}"
     static const char *const files[][2] = {
         /* The project folder itself. A file beside the importing one does not count. */
         {"package.json", LISTED},
