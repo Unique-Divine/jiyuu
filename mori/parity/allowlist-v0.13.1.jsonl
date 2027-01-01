@@ -5,3 +5,11 @@
 {"layer": "L3", "key": "lsp_surface.defs_json.pkg", "group": "{{project}}|*.go", "repos": ["fx-polyglot"], "reason": "Issue #2231 stores the name in the package line of a Go file"}
 {"layer": "L3", "key": "lsp_surface.defs_json.lsp", "group": "{{project}}|*.go", "repos": ["fx-polyglot"], "reason": "Issue #2231: each definition of a Go file repeats the package name in its ns field"}
 {"layer": "L3", "key": "lsp_surface.surface_sha", "group": "{{project}}|*.go", "repos": ["fx-polyglot"], "reason": "Issue #2231: the hash of a Go row covers the new pkg and ns fields"}
+{"layer": "L3", "key": "lsp_surface.defs_json.v", "group": "{{project}}|web/client.ts", "repos": ["fx-polyglot"], "reason": "Issue #2224 raises the form of JavaScript and TypeScript rows from 4 to 5"}
+{"layer": "L3", "key": "lsp_surface.defs_json.v", "group": "{{project}}|lib/math.ts", "repos": ["fx-lib"], "reason": "Issue #2224 raises the form of JavaScript and TypeScript rows from 4 to 5"}
+{"layer": "L3", "key": "lsp_surface.defs_json.v", "group": "{{project}}|lib/stats.test.ts", "repos": ["fx-lib"], "reason": "Issue #2224 raises the form of JavaScript and TypeScript rows from 4 to 5"}
+{"layer": "L3", "key": "lsp_surface.defs_json.v", "group": "{{project}}|lib/stats.ts", "repos": ["fx-lib"], "reason": "Issue #2224 raises the form of JavaScript and TypeScript rows from 4 to 5"}
+{"layer": "L3", "key": "lsp_surface.surface_sha", "group": "{{project}}|web/client.ts", "repos": ["fx-polyglot"], "reason": "Issue #2224: the hash of a TypeScript row covers the new form number"}
+{"layer": "L3", "key": "lsp_surface.surface_sha", "group": "{{project}}|lib/math.ts", "repos": ["fx-lib"], "reason": "Issue #2224: the hash of a TypeScript row covers the new form number"}
+{"layer": "L3", "key": "lsp_surface.surface_sha", "group": "{{project}}|lib/stats.test.ts", "repos": ["fx-lib"], "reason": "Issue #2224: the hash of a TypeScript row covers the new form number"}
+{"layer": "L3", "key": "lsp_surface.surface_sha", "group": "{{project}}|lib/stats.ts", "repos": ["fx-lib"], "reason": "Issue #2224: the hash of a TypeScript row covers the new form number"}

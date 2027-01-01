@@ -10537,6 +10537,20 @@ static void js_mark_default_export_client(CBMExtractCtx *ctx, int mod_idx) {
     ts_tree_cursor_delete(&cursor);
 }
 
+extern const char *cbm_rust_passed_on(TSNode root, CBMArena *arena, const char *source);
+extern const char *cbm_rust_made_of(TSNode value, CBMArena *arena, const char *source);
+
+/* Keeps what a file passes on, or what a variable is made of, for calls from other files. */
+static void js_keep_text(CBMArena *a, CBMDefinition *def, const char *key, const char *text) {
+    const char **props = text ? cbm_arena_alloc(a, (PAIR_LEN + SKIP_ONE) * sizeof(*props)) : NULL;
+    if (props) {
+        props[0] = key;
+        props[SKIP_ONE] = text;
+        props[PAIR_LEN] = NULL;
+        def->extra_props = props;
+    }
+}
+
 // JS/TS variable extraction: skip function-assigned declarators.
 static void extract_js_vars(CBMExtractCtx *ctx, TSNode node, CBMArena *a) {
     uint32_t n = ts_node_named_child_count(node);
@@ -10578,6 +10592,10 @@ static void extract_js_vars(CBMExtractCtx *ctx, TSNode node, CBMArena *a) {
                 if (ctx->result->defs.count > before &&
                     js_is_axios_create_call(value, ctx->source)) {
                     js_mark_axios_client(a, &ctx->result->defs.items[before], value, ctx->source);
+                }
+                if (ctx->result->defs.count > before) {
+                    js_keep_text(a, &ctx->result->defs.items[before], CBM_PROP_MADE_OF,
+                                 cbm_rust_made_of(value, a, ctx->source));
                 }
             }
         }
@@ -14286,5 +14304,12 @@ void cbm_extract_definitions(CBMExtractCtx *ctx) {
         ctx->language == CBM_LANG_TSX || ctx->language == CBM_LANG_ARKTS) {
         /* Same language set as extract_js_vars, which marks the bindings. */
         js_mark_default_export_client(ctx, mod_idx);
+        /* cbm_defs_push leaves out a name that is no name, so there may be no module. */
+        CBMDefinition *module =
+            mod_idx < ctx->result->defs.count ? &ctx->result->defs.items[mod_idx] : NULL;
+        if (module && strcmp(module->label, "Module") == 0) {
+            js_keep_text(a, module, CBM_PROP_PASSES_ON,
+                         cbm_rust_passed_on(ctx->root, a, ctx->source));
+        }
     }
 }

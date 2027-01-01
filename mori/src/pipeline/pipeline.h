@@ -375,6 +375,19 @@ bool cbm_def_props_generated(const char *const *extra_props);
  * string property. Pure; unit-tested in test_registry.c. */
 bool cbm_node_props_generated(const char *properties_json);
 
+/* A script file can pass on what other files have: `export { mail } from './post'`, or
+ * `export const Toc = { insert }` with an imported `insert`. Call this for each file before its
+ * imports are linked. True if the file does so. Then hand over each of its imports, with the
+ * qualified name of a symbol of the file, and calls through such a value are found. */
+bool cbm_registry_passed_file(cbm_registry_t *r, const char *project, const char *rel,
+                              const CBMFileResult *result);
+void cbm_registry_passed_import(cbm_registry_t *r, const char *project, const char *rel,
+                                const char *file_qn, const char *local, const char *target_qn,
+                                const char *target_label, const char *target_file);
+/* The same for all files of a stored index. An update calls it before it links the files that it
+ * reads again. False if the index cannot be read. */
+bool cbm_registry_seed_passed(cbm_registry_t *r, cbm_store_t *store, const char *project);
+
 /* The confidence of a call to a node: at most a name match when the node stands
  * for several implementations of a trait (cbm.h CBM_PROP_SEVERAL_IMPLS), because
  * the type of the argument would have to choose among them. */

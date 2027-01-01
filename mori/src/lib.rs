@@ -1445,6 +1445,9 @@ mod csharp_imports;
 #[path = "../internal/cbm/es_imports.rs"]
 mod es_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/hidden_names.rs"]
+mod hidden_names;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/java_imports.rs"]
 mod java_imports;
 #[cfg(feature = "native-engine-abi")]
@@ -1462,6 +1465,16 @@ mod lua_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/native_imports.rs"]
 mod native_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/passed_values.rs"]
+mod passed_value_texts;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+#[path = "pipeline/passed_values.rs"]
+mod passed_values;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/passed_values_ffi.rs"]
+mod passed_values_ffi;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/php_imports.rs"]
 mod php_imports;

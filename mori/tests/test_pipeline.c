@@ -21204,6 +21204,463 @@ TEST(pipeline_new_source_moves_the_imports_of_its_package) {
     PASS();
 }
 
+/* `Toc.insert()` reaches the function that `insert` is in the object `Toc`, also if the object is
+ * built in one file, the function is in a second, and a third passes the object on. */
+TEST(pipeline_call_on_an_object_of_functions_from_another_file) {
+#define USE(name, import, call) \
+    "import " import ";\nexport function " name "() {\n  return " call ";\n}\n"
+    static const char *const files[][2] = {
+        {"toc/insert.ts", "export function insert(s) {\n  return s;\n}\n"
+                          "export function remove(s) {\n  return s;\n}\n"},
+        {"toc/index.ts", "import { insert, remove } from './insert';\n"
+                         "export const Toc = { insert, drop: remove };\n"},
+        /* Methods with the names that are called, in the same folder. */
+        {"toc/wrong.ts", "export class Wrong {\n  insert() {}\n  remove() {}\n  drop() {}\n"
+                         "  send() {}\n  getState() {}\n  near() {}\n}\n"},
+        {"use_folder.ts", USE("in_folder", "{ Toc } from './toc'", "Toc.insert('a')")},
+        {"use_key.ts", USE("by_key", "{ Toc } from './toc'", "Toc.drop('a')")},
+        {"use_as.ts", USE("by_alias", "{ Toc as T } from './toc'", "T.insert('a')")},
+        {"hub.ts", "export { Toc, Toc as Index } from './toc';\n"},
+        {"use_hub.ts", USE("by_hub", "{ Toc } from './hub'", "Toc.insert('a')")},
+        {"use_renamed.ts", USE("renamed", "{ Index } from './hub'", "Index.insert('a')")},
+        {"star.ts", "export * from './hub';\n"},
+        {"use_star.ts", USE("by_star", "{ Toc } from './star'", "Toc.insert('a')")},
+        {"single.ts", "import { insert } from './toc/insert';\nexport const One = { insert };\n"},
+        {"use_single.ts", USE("one_file", "{ One } from './single'", "One.insert('a')")},
+        {"space.ts", "export * as All from './toc/insert';\n"},
+        {"use_space.ts", USE("by_space", "{ All } from './space'", "All.insert('a')")},
+        {"own.ts", "function insert(s) {\n  return s;\n}\nexport const Own = { insert };\n"},
+        {"use_own.ts", USE("same_file", "{ Own } from './own'", "Own.insert('a')")},
+        {"fixed.ts", "export class Fixed {\n  static insert(s) {\n    return s;\n  }\n}\n"},
+        {"use_fixed.ts", USE("by_static", "{ Fixed } from './fixed'", "Fixed.insert('a')")},
+        {"more.ts", "import { Toc } from './toc';\n"
+                    "export const More = { ...Toc, put: Toc.insert };\n"},
+        {"use_spread.ts", USE("by_spread", "{ More } from './more'", "More.insert('a')")},
+        {"use_member.ts", USE("by_member", "{ More } from './more'", "More.put('a')")},
+        /* A value made by a class of another file. */
+        {"lib/mailer.ts", "export class Mailer {\n  send() {}\n}\n"},
+        {"lib/post.ts", "import { Mailer } from './mailer';\nexport const mail = new Mailer();\n"},
+        {"lib/index.ts", "export { mail, mail as area } from './post';\n"},
+        {"use_mail.ts", USE("by_class", "{ mail } from './lib'", "mail.send()")},
+        {"use_area.ts", USE("by_area", "{ area } from './lib'", "area.send()")},
+        {"lib/made.ts", "import { Mailer } from './mailer';\nexport default new Mailer();\n"},
+        {"lib/all.ts", "export * from './post';\nexport { default as made } from './made';\n"},
+        {"use_default.ts", USE("by_default", "{ made } from './lib/all'", "made.send()")},
+        {"use_all.ts", USE("by_all", "{ mail } from './lib/all'", "mail.send()")},
+        /* Imported first, then exported. */
+        {"again.ts", "import { Toc } from './toc';\nexport { Toc, Toc as Twice };\n"},
+        {"use_again.ts", USE("by_again", "{ Toc } from './again'", "Toc.insert('a')")},
+        {"use_twice.ts", USE("by_twice", "{ Twice } from './again'", "Twice.insert('a')")},
+        /* The object has an `insert` of its own, before that of `Toc`. */
+        {"hides.ts", "import { Toc } from './toc';\n"
+                     "export const Hides = { ...Toc, insert: (s) => s };\n"},
+        {"use_hides.ts", USE("by_hidden", "{ Hides } from './hides'", "Hides.insert('a')")},
+        /* The path of these files is no name, so they have no module node. */
+        {".rc.mjs", "import { insert } from './toc/insert';\nexport default insert;\n"},
+        {".kit/main.ts", "export { Toc } from '../toc';\nexport function main() {}\n"},
+        {"1.ts", "export * from './toc';\n"},
+        /* Two files declare the value, and the index file exports one. */
+        {"two/one.ts", "import { insert } from '../toc/insert';\n"
+                       "export const pick = { near: insert };\n"},
+        {"two/two.ts", "import { remove } from '../toc/insert';\n"
+                       "export const pick = { near: remove };\n"},
+        {"two/index.ts", "export { pick } from './two';\n"},
+        {"use_two.ts", USE("by_two", "{ pick } from './two'", "pick.near('a')")},
+        {"far/one.ts", "export const pick = make();\nexport function near() {}\n"},
+        {"far/two.ts", "export const pick = make();\nexport function near() {}\n"},
+        {"far/index.ts", "export { pick } from './two';\n"},
+        {"use_far.ts", USE("by_far", "{ pick } from './far'", "pick.near()")},
+        /* Nothing says what these values are. */
+        {"store/index.ts", "import { create } from 'zustand';\nexport const useStore = create();\n"
+                           "export const sent = create();\n"},
+        {"store/state.test.ts", "export function getState() {}\nexport function send() {}\n"},
+        {"use_store.ts", USE("by_store", "{ useStore } from './store'", "useStore.getState()")},
+        {"use_sent.ts", USE("by_result", "{ sent } from './store'", "sent.send()")},
+    };
+#undef USE
+    static const char after[] = "import { insert, remove } from './insert';\n"
+                                "export const Toc = { insert: remove, drop: insert };\n";
+    /* How many calls there are before and after toc/index.ts changes. */
+    static const struct {
+        const char *from;
+        const char *to;
+        int count[2];
+    } want[] = {
+        {".in_folder", ".toc.insert.insert", {1, 0}},
+        {".in_folder", ".toc.insert.remove", {0, 1}},
+        {".by_key", ".toc.insert.remove", {1, 0}},
+        {".by_key", ".toc.insert.insert", {0, 1}},
+        {".by_alias", ".toc.insert.insert", {1, 0}},
+        {".by_hub", ".toc.insert.insert", {1, 0}},
+        {".by_hub", ".toc.insert.remove", {0, 1}},
+        {".renamed", ".toc.insert.insert", {1, 0}},
+        {".renamed", ".toc.insert.remove", {0, 1}},
+        {".by_star", ".toc.insert.insert", {1, 0}},
+        {".by_star", ".toc.insert.remove", {0, 1}},
+        {".one_file", ".toc.insert.insert", {1, 1}},
+        {".by_space", ".toc.insert.insert", {1, 1}},
+        {".same_file", ".own.insert", {1, 1}},
+        {".by_static", ".Fixed.insert", {1, 1}},
+        {".by_spread", ".toc.insert.insert", {1, 0}},
+        {".by_spread", ".toc.insert.remove", {0, 1}},
+        {".by_member", ".toc.insert.insert", {1, 0}},
+        {".by_member", ".toc.insert.remove", {0, 1}},
+        {".by_class", ".Mailer.send", {1, 1}},
+        {".by_area", ".Mailer.send", {1, 1}},
+        {".by_default", ".Mailer.send", {1, 1}},
+        {".by_all", ".Mailer.send", {1, 1}},
+        {".by_again", ".toc.insert.insert", {1, 0}},
+        {".by_again", ".toc.insert.remove", {0, 1}},
+        {".by_twice", ".toc.insert.insert", {1, 0}},
+        {".by_twice", ".toc.insert.remove", {0, 1}},
+        {".by_hidden", ".toc.insert.insert", {0, 0}},
+        {".by_two", ".toc.insert.remove", {1, 1}},
+        {".by_two", ".toc.insert.insert", {0, 0}},
+        {".by_far", ".one.near", {0, 0}},
+        {".by_store", ".getState", {0, 0}},
+        {".by_result", ".send", {0, 0}},
+        {"", ".Wrong.insert", {0, 0}},
+        {"", ".Wrong.remove", {0, 0}},
+        {"", ".Wrong.drop", {0, 0}},
+        {"", ".Wrong.send", {0, 0}},
+        {"", ".Wrong.near", {0, 0}},
+    };
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_object_functions_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        /* A full index, an update of a caller alone, one of the object, and a fresh index. */
+        for (int run = 0; run < 4; run++) {
+            if (run == 1) {
+                write_temp_file(tmp, "use_hub.ts",
+                                "import { Toc } from './hub';\n// again\nexport function by_hub() "
+                                "{\n  return Toc.insert('b');\n}\n");
+            } else if (run == 2) {
+                write_temp_file(tmp, "toc/index.ts", after);
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/%s.db", tmp, run == 3 ? "fresh" : "updated");
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                /* A wanted call is certain, and a wrong one is not even a guess. */
+                bool wanted = want[i].count[0] || want[i].count[1];
+                int count = count_edges_with(s, project, "CALLS", want[i].from, want[i].to,
+                                             wanted ? "\"confidence\":0.95" : NULL);
+                if (count != want[i].count[run > 1]) {
+                    printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from,
+                           want[i].to, count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A call on a value that other files pass on, each case in a folder of its own. It reaches one
+ * function or class for certain, or nothing. */
+TEST(pipeline_call_on_a_passed_value_is_certain_or_none) {
+#define RUN(body) "import { Toc } from './hub';\nimport { make } from 'pkg';\n" body
+#define CALL RUN("export function run() {\n  return Toc.insert(1);\n}\n")
+#define OBJECT(text) "import { insert } from './insert';\n" text
+#define HUB "export { Toc } from './toc';\n"
+#define FN(name) "export function " name "(s) {\n  return s;\n}\n"
+#define KIT "import { insert } from '../toc/insert';\nexport const Toc = { insert };\n"
+    static const struct {
+        const char *what;
+        const char *want; /* NULL: no strong call */
+        const char *use;
+        const char *hub;
+        const char *toc;
+        const char *insert;
+        const char *more_path;
+        const char *more;
+    } cases[] = {
+        {"plain", ".toc.insert.insert", CALL, HUB, NULL, NULL, NULL, NULL},
+        /* Something at the call hides the import. */
+        {"parameter", NULL, RUN("export function run(Toc) {\n  return Toc.insert(1);\n}\n"), HUB,
+         NULL, NULL, NULL, NULL},
+        {"default parameter", NULL,
+         RUN("export function run(Toc = 1) {\n  return Toc.insert(1);\n}\n"), HUB, NULL, NULL, NULL,
+         NULL},
+        {"arrow parameter", NULL, RUN("export const run = Toc => Toc.insert(1);\n"), HUB, NULL,
+         NULL, NULL, NULL},
+        {"outer parameter", NULL,
+         RUN("export function run(Toc) {\n  return () => Toc.insert(1);\n}\n"), HUB, NULL, NULL,
+         NULL, NULL},
+        {"local", NULL,
+         RUN("export function run() {\n  const Toc = make();\n  return Toc.insert(1);\n}\n"), HUB,
+         NULL, NULL, NULL, NULL},
+        {"var below", NULL,
+         RUN("export function run() {\n  if (make()) {\n    var Toc = make();\n  }\n"
+             "  return Toc.insert(1);\n}\n"),
+         HUB, NULL, NULL, NULL, NULL},
+        {"taken out", NULL,
+         RUN("export function run(p) {\n  const { a: [Toc] } = p;\n  return Toc.insert(1);\n}\n"),
+         HUB, NULL, NULL, NULL, NULL},
+        {"parameter taken out", NULL,
+         RUN("export function run({ Toc, ...x }) {\n  return Toc.insert(1);\n}\n"), HUB, NULL, NULL,
+         NULL, NULL},
+        {"loop", NULL,
+         RUN("export function run(l) {\n  for (const Toc of l) {\n    Toc.insert(1);\n  }\n}\n"),
+         HUB, NULL, NULL, NULL, NULL},
+        {"counting loop", NULL,
+         RUN("export function run(l) {\n  for (let Toc = l; Toc; ) {\n    Toc.insert(1);\n  "
+             "}\n}\n"),
+         HUB, NULL, NULL, NULL, NULL},
+        {"callback", NULL,
+         RUN("export function run(l) {\n  l.forEach((Toc) => {\n    Toc.insert(1);\n  });\n}\n"),
+         HUB, NULL, NULL, NULL, NULL},
+        {"catch", NULL,
+         RUN("export function run() {\n  try {\n    make();\n  } catch (Toc) {\n"
+             "    Toc.insert(1);\n  }\n}\n"),
+         HUB, NULL, NULL, NULL, NULL},
+        /* Here nothing does. */
+        {"after a block", ".toc.insert.insert",
+         RUN("export function run() {\n  {\n    const Toc = 1;\n  }\n  return Toc.insert(1);\n}\n"),
+         HUB, NULL, NULL, NULL, NULL},
+        {"other function", ".toc.insert.insert",
+         RUN("function two(Toc) {\n  return Toc;\n}\n"
+             "export function run() {\n  return Toc.insert(1);\n}\n"),
+         HUB, NULL, NULL, NULL, NULL},
+        {"a property and a key", ".toc.insert.insert",
+         RUN("export function run(x) {\n  const { Toc: y } = x;\n  x({ Toc, y });\n"
+             "  return Toc.insert(1);\n}\n"),
+         HUB, NULL, NULL, NULL, NULL},
+        /* The last member with a name counts, also if its value is unknown. */
+        {"spread of an arrow", NULL, CALL, HUB,
+         OBJECT("import { Base } from '../base';\nexport const Toc = { insert, ...Base };\n"), NULL,
+         "base.ts", "export const Base = { insert: (s) => s };\n"},
+        {"spread of a method", NULL, CALL, HUB,
+         OBJECT("import { Base } from '../base';\nexport const Toc = { insert, ...Base };\n"), NULL,
+         "base.ts",
+         "import { remove } from './toc/insert';\n"
+         "export const Base = { insert(s) { return s; }, remove };\n"},
+        {"spread without it", ".toc.insert.insert", CALL, HUB,
+         OBJECT("import { Base } from '../base';\nexport const Toc = { insert, ...Base };\n"), NULL,
+         "base.ts", "import { remove } from './toc/insert';\nexport const Base = { remove };\n"},
+        {"spread of a call", NULL, CALL, HUB, OBJECT("export const Toc = { insert, ...make() };\n"),
+         NULL, NULL, NULL},
+        {"string key", NULL, CALL, HUB,
+         OBJECT("const Base = { insert };\nexport const Toc = { ...Base, 'insert': (s) => s };\n"),
+         NULL, NULL, NULL},
+        {"computed string", NULL, CALL, HUB,
+         OBJECT("const Base = { insert };\n"
+                "export const Toc = { ...Base, ['insert']: (s) => s };\n"),
+         NULL, NULL, NULL},
+        {"computed name", NULL, CALL, HUB,
+         OBJECT("const Base = { insert };\nexport const Toc = { ...Base, [KEY]: (s) => s };\n"),
+         NULL, NULL, NULL},
+        {"function under a string key", ".toc.insert.insert", CALL, HUB,
+         "import { insert as put } from './insert';\nexport const Toc = { 'insert': put };\n", NULL,
+         NULL, NULL},
+        /* The import has another name in its file. */
+        {"renamed import", ".toc.insert.remove", CALL, HUB,
+         "import { remove as insert } from './insert';\nexport const Toc = { insert };\n", NULL,
+         NULL, NULL},
+        {"swapped imports", ".toc.insert.remove", CALL, HUB,
+         "import { insert as remove, remove as insert } from './insert';\n"
+         "export const Toc = { insert, remove };\n",
+         NULL, NULL, NULL},
+        {"default import", ".toc.insert.insert", CALL, HUB,
+         "import insert from './insert';\nexport const Toc = { insert };\n",
+         "export default function insert(s) {\n  return s;\n}\n", NULL, NULL},
+        {"default under another name", ".toc.insert.other", CALL, HUB,
+         "import insert from './insert';\nexport const Toc = { insert };\n",
+         FN("insert") "export default function other(s) {\n  return s;\n}\n", NULL, NULL},
+        {"default without a name", NULL, CALL, HUB,
+         "import insert from './insert';\nexport const Toc = { insert };\n",
+         FN("insert") "export default (s) => s;\n", NULL, NULL},
+        {"default object", ".toc.insert.remove", CALL, HUB,
+         "import Base from '../base';\nexport const Toc = { ...Base };\n", NULL, "base.ts",
+         "import { insert, remove } from './toc/insert';\nexport const Base = { insert };\n"
+         "export default { insert: remove };\n"},
+        {"renamed class", ".toc.insert.Real.insert", CALL, HUB,
+         "import { Real as Mailer } from './insert';\nexport const Toc = new Mailer();\n",
+         "export class Mailer {\n  insert() {}\n}\nexport class Real {\n  insert() {}\n}\n", NULL,
+         NULL},
+        /* The import gives the default export, or all names of the file. */
+        {"default of the caller", ".toc.insert.insert",
+         "import Toc from './hub';\nexport function run() {\n  return Toc.insert(1);\n}\n",
+         "import { remove } from './toc/insert';\nexport const Toc = { insert: remove };\n"
+         "export { Toc as default } from './toc';\n",
+         NULL, NULL, NULL, NULL},
+        {"class and default class", ".toc.insert.Real.insert", CALL, HUB,
+         "import Mailer from './insert';\nexport const Toc = new Mailer();\n",
+         "export class Mailer {\n  insert() {}\n}\n"
+         "export default class Real {\n  insert() {}\n}\n",
+         NULL, NULL},
+        {"all names of a file", ".toc.insert.insert", CALL,
+         "import * as Toc from './kit';\nexport { Toc };\n", NULL, NULL, "kit.ts",
+         "import { remove } from './toc/insert';\nexport { insert } from './toc/insert';\n"
+         "export const Toc = { insert: remove };\n"},
+        {"member of all names", ".toc.insert.insert", CALL, HUB,
+         "import * as all from '../kit';\nexport const Toc = { insert: all.insert };\n", NULL,
+         "kit.ts",
+         "import { remove } from './toc/insert';\nexport { insert } from './toc/insert';\n"
+         "export const all = { insert: remove };\n"},
+        /* Two paths that end alike. */
+        {"same end", ".toc.insert.insert", CALL,
+         "export { Toc } from './a/kit';\nexport { Toc as Two } from './toc/kit';\n", NULL, NULL,
+         "a/kit.ts", KIT},
+        {"same end, unknown", NULL, CALL,
+         "export { Toc } from './a/kit';\nexport { Toc as Two } from './b/kit';\n",
+         "export const Toc = make();\n", NULL, "b/kit.ts", KIT},
+        {"same end, index", NULL, CALL,
+         "export { Toc } from './toc/index';\nexport { Toc as Two } from './b/index';\n",
+         "export const Toc = { insert: (s) => s };\n", NULL, "b/index.ts", KIT},
+        {"missing file", NULL, CALL, HUB,
+         "import { gone } from './gone';\n"
+         "export const Toc = { insert: gone };\n",
+         NULL, "other/gone.ts", FN("gone")},
+        {"package", NULL, CALL, "export { Toc } from 'toc';\n", NULL, NULL, NULL, NULL},
+        /* A name of its own goes before those of `export *`. */
+        {"star", ".toc.insert.insert", CALL, "export * from './toc';\n", NULL, NULL, NULL, NULL},
+        {"own name before star", NULL, CALL, "export * from './toc';\nexport const Toc = make();\n",
+         NULL, NULL, NULL, NULL},
+        {"own clause before star", NULL, CALL,
+         "export * from './toc';\nconst mine = make();\nexport { mine as Toc };\n", NULL, NULL,
+         NULL, NULL},
+        {"outside before star", NULL, CALL,
+         "export * from './toc';\nexport { Toc } from 'outside';\n", NULL, NULL, NULL, NULL},
+        {"two stars", NULL, CALL, "export * from './toc';\nexport * from './base';\n", NULL, NULL,
+         "base.ts", "export const Toc = make();\n"},
+        /* The value changes. */
+        {"let", NULL, CALL, HUB, OBJECT("export let Toc = { insert };\nToc = make();\n"), NULL,
+         NULL, NULL},
+        {"let in a function", NULL, CALL, HUB,
+         OBJECT("export let Toc = { insert };\nexport function set(x) {\n  [Toc] = x;\n}\n"), NULL,
+         NULL, NULL},
+        {"member", NULL, CALL, HUB,
+         OBJECT("export const Toc = { insert };\nToc.insert = make();\n"), NULL, NULL, NULL},
+        {"member by key", NULL, CALL, HUB,
+         OBJECT("export const Toc = { insert };\nToc[KEY] = make();\n"), NULL, NULL, NULL},
+        {"assign", NULL, CALL, HUB,
+         OBJECT("export const Toc = { insert };\nObject.assign(Toc, make());\n"), NULL, NULL, NULL},
+        {"other member", ".toc.insert.insert", CALL, HUB,
+         OBJECT("export const Toc = { insert };\nToc.title = 'a';\n"), NULL, NULL, NULL},
+    };
+#undef RUN
+#undef CALL
+#undef HUB
+#undef KIT
+    enum { CASES = sizeof(cases) / sizeof(cases[0]) };
+    int wrong = 0;
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_passed_value_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    for (int i = 0; i < CASES; i++) {
+        const char *parts[][2] = {
+            {"use.ts", cases[i].use},
+            {"hub.ts", cases[i].hub},
+            {"toc/index.ts",
+             cases[i].toc ? cases[i].toc : OBJECT("export const Toc = { insert };\n")},
+            {"toc/insert.ts", cases[i].insert ? cases[i].insert : FN("insert") FN("remove")},
+            {cases[i].more_path, cases[i].more},
+            /* A rival for each name. */
+            {"wrong/rival.ts", "export class Rival {\n  insert() {}\n  remove() {}\n}\n"},
+        };
+        for (size_t k = 0; k < sizeof(parts) / sizeof(parts[0]); k++) {
+            char path[128];
+            if (parts[k][0]) {
+                snprintf(path, sizeof(path), "c%02d/%s", i, parts[k][0]);
+                write_temp_file(tmp, path, parts[k][1]);
+            }
+        }
+    }
+#undef OBJECT
+#undef FN
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/index.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    for (int i = 0; i < CASES; i++) {
+        static const char *const strong[] = {"\"confidence\":0.95", "\"confidence\":0.9,",
+                                             "\"confidence\":0.85", "\"confidence\":0.75"};
+        char caller[64];
+        char target[128];
+        snprintf(caller, sizeof(caller), ".c%02d.use.run", i);
+        snprintf(target, sizeof(target), ".c%02d%s", i, cases[i].want ? cases[i].want : "");
+        int all = 0;
+        for (size_t k = 0; k < sizeof(strong) / sizeof(strong[0]); k++) {
+            all += count_edges_with(s, project, "CALLS", caller, "", strong[k]);
+        }
+        int right = count_edges_with(s, project, "CALLS", caller, target, strong[0]);
+        if (all != (cases[i].want ? 1 : 0) || (cases[i].want && right != 1)) {
+            printf("  %s: %d strong calls, %d right\n", cases[i].what, all, right);
+            wrong++;
+        }
+    }
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A class gets the method that a caller behind an index file calls. The update reads the file of
+ * the class and the file with `new Mailer()` again, but not the index file between them. */
+TEST(pipeline_update_gives_a_passed_value_a_new_method) {
+    static const char *const files[][2] = {
+        {"lib/mailer.ts", "export class Mailer {\n  other() {}\n}\n"},
+        {"lib/post.ts", "import { Mailer } from './mailer';\nexport const mail = new Mailer();\n"},
+        {"lib/index.ts", "export { mail } from './post';\n"},
+        {"wrong.ts", "export class Wrong {\n  send() {}\n}\n"},
+        {"use.ts", "import { mail } from './lib';\nexport function run() {\n  mail.send();\n}\n"},
+    };
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_new_method_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i][0], files[i][1]);
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/index.db", tmp);
+    for (int run = 0; run < 2; run++) {
+        if (run == 1) {
+            write_temp_file(tmp, "lib/mailer.ts",
+                            "export class Mailer {\n  other() {}\n  send() {}\n}\n");
+        }
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(count_edges_with(s, cbm_pipeline_project_name(p), "CALLS", ".use.run",
+                                   ".Mailer.send", "\"confidence\":0.95"),
+                  run);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+    }
+    th_rmtree(tmp);
+    PASS();
+}
+
 /* `@/x/tool` is the file `x/tool` in the one folder above the importing file that has it, unless
  * the settings know the alias. The project has no package.json, so the search ends at its folder.
  */
@@ -40296,7 +40753,8 @@ TEST(pipeline_surface_version_is_per_language) {
     static const struct {
         CBMLanguage language;
         int version;
-    } current[] = {{CBM_LANG_CSHARP, 6}, {CBM_LANG_KOTLIN, 10}, {CBM_LANG_GO, 4}};
+    } current[] = {{CBM_LANG_CSHARP, 6},     {CBM_LANG_KOTLIN, 10},    {CBM_LANG_GO, 4},
+                   {CBM_LANG_JAVASCRIPT, 5}, {CBM_LANG_TYPESCRIPT, 5}, {CBM_LANG_TSX, 5}};
     CBMArena arena;
     cbm_arena_init(&arena);
     int wrong = 0;
@@ -40357,6 +40815,52 @@ TEST(pipeline_csharp_old_surface_rebuilds) {
     ASSERT_NOT_NULL(s);
     const char *project = cbm_pipeline_project_name(p);
     ASSERT_EQ(count_calls_with(s, project, ".Plain", ".Box.Box.Box", "cs_ctor"), 1);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
+/* An index from before script files said what they pass on is read again in full. */
+TEST(pipeline_script_old_surface_rebuilds) {
+    const char *files[] = {"insert.ts", "toc.ts", "use.ts"};
+    const char *contents[] = {
+        "export function insert(s) {\n  return s;\n}\n",
+        "import { insert } from './insert';\nexport const Toc = { insert };\n",
+        "export function plain() {}\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 3), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+
+    sqlite3 *raw = NULL;
+    ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw,
+                           "UPDATE lsp_surface SET defs_json = replace(replace(defs_json, "
+                           "'\"v\":5', '\"v\":4'), '\"pv\":{\"Toc\":\"{insert}\"}', '\"old\":0') "
+                           "WHERE rel_path = 'toc.ts' AND instr(defs_json, '{insert}') > 0",
+                           NULL, NULL, NULL),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_changes(raw), 1);
+    sqlite3_close(raw);
+    write_temp_file(g_lang_tmpdir, "use.ts",
+                    "import { Toc } from './toc';\n"
+                    "export function plain() {\n  return Toc.insert('a');\n}\n");
+
+    p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *reason = NULL;
+    ASSERT_STR_EQ(cbm_pipeline_route(p, &reason), "full");
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_EQ(
+        count_edges_with(s, project, "CALLS", ".plain", ".insert.insert", "\"confidence\":0.95"),
+        1);
     cbm_store_close(s);
     cbm_pipeline_free(p);
     teardown_lang_repo();
@@ -48654,6 +49158,11 @@ TEST(pipeline_changed_definitions_match_c) {
         {"js/js_base.ts", "export function outer() {\n  const a = 1;\n  function targetjs() {\n"
                           "    return a;\n  }\n  return targetjs();\n}\n"},
         {"js/js_base.ts", NULL},
+        /* An object that passes on another function. */
+        {"js/kit.js",
+         "import { targetjs } from './js_base';\nexport const kit = { run: targetjs };\n"},
+        {"js/kit.js",
+         "import { extrajs } from './js_base';\nexport const kit = { run: extrajs };\n"},
         {"ts/ts_base.py", "def targetts():\n    return 7\n"},
         {"ts/ts_base.py", NULL},
         {"ts/ts_base.ts", "export function outer() {\n  const a = 1;\n  function extrats() {\n"
@@ -48694,9 +49203,9 @@ TEST(pipeline_changed_definitions_match_c) {
         {"py/binds.py", NULL},
     };
     /* What the sorting of the files can decline, apart from damaged rows. */
-    static const char *const reasons[] = {"python_namespace_changed", "package_changed",
-                                          "added_definition_names", "doc_scope_changed",
-                                          "rust_module_path_changed"};
+    static const char *const reasons[] = {"passed_values_changed", "python_namespace_changed",
+                                          "package_changed",       "added_definition_names",
+                                          "doc_scope_changed",     "rust_module_path_changed"};
     enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
     int declined[REASONS] = {0};
     enum { STEPS = 6, MORE = sizeof(more) / sizeof(more[0]) };
@@ -51034,6 +51543,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_import_of_a_file_below_a_package);
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
     RUN_TEST(pipeline_import_of_a_dependency);
+    RUN_TEST(pipeline_call_on_an_object_of_functions_from_another_file);
+    RUN_TEST(pipeline_call_on_a_passed_value_is_certain_or_none);
+    RUN_TEST(pipeline_update_gives_a_passed_value_a_new_method);
     RUN_TEST(pipeline_import_of_a_single_name_below_base_url);
     RUN_TEST(pipeline_update_of_an_extended_config);
     RUN_TEST(pipeline_import_by_an_alias_that_no_setting_knows);
@@ -51042,6 +51554,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_types_of_other_files);
     RUN_TEST(pipeline_kotlin_surface_has_type_names);
     RUN_TEST(pipeline_surface_version_is_per_language);
+    RUN_TEST(pipeline_script_old_surface_rebuilds);
     RUN_TEST(pipeline_csharp_old_surface_rebuilds);
     RUN_TEST(pipeline_kotlin_stores_constructor_parameters);
     RUN_TEST(pipeline_csharp_constructor_needs_visible_type);

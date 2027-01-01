@@ -3783,6 +3783,9 @@ static const char *refuse_stem_marks(const char *project, const cbm_file_info_t 
  * the closure before any hash cutoff: its importers' bindings follow the
  * namespace order. A deleted file passes NULL for fresh_json. */
 const char *cbm_closure_namespace_decline(const char *stored_json, const char *fresh_json) {
+    if (cbm_lsp_surface_passed_changed(stored_json, fresh_json)) {
+        return "passed_values_changed";
+    }
     int change = cbm_lsp_surface_python_change(stored_json, fresh_json);
     if (change < 0) {
         return "python_namespace_metadata_invalid";
@@ -6362,6 +6365,11 @@ static bool closure_snapshot_inbound(void *data) {
         }
         run->purged_definitions = run->purged_definitions || defines;
     }
+    /* The purge takes away the imports of a retained file that lead into a changed one. */
+    run->registry = cbm_registry_new();
+    if (!run->registry || !cbm_registry_seed_passed(run->registry, run->staging, run->project)) {
+        return false;
+    }
     return cbm_delta_snapshot_inbound(run->staging, run->project, run->purge_paths,
                                       run->purge_count, &run->snapshot, &run->snapshot_count) == 0;
 }
@@ -6562,12 +6570,10 @@ static bool closure_rehydrate_load_envjoin(closure_rehydrate_run_t *rehydrate) {
 static bool closure_rehydrate_seed_registry(closure_rehydrate_run_t *rehydrate) {
     closure_run_t *run = rehydrate->run;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (run->test_rehydrate_schedule.fault != 'R')
-#endif
-    {
-        run->registry = cbm_registry_new();
+    if (run->test_rehydrate_schedule.fault == 'R') {
+        cbm_registry_free(run->registry);
+        run->registry = NULL;
     }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_observe_rehydrate_step(run, 'R', run->registry ? 0 : -1);
 #endif
     if (!run->registry) {

@@ -986,7 +986,11 @@ TEST(resolve_import_map_suffix_of_one_value) {
                 {"bend", "p.server.in.two.Arm.bend", "Method", false},
                 {"Arm", "p.server.in.two.Arm", "Class", false},
                 {"read", "p.server.in.Act.read", "Function", false},
-                {"book", "p.server.in.book", "Variable", false}};
+                {"book", "p.server.in.book", "Variable", false},
+                {"swap", "p.server.in.one.swap", "Function", false},
+                {"knob", "p.server.in.one.knob", "Variable", false},
+                {"swap", "p.server.in.two.swap", "Function", false},
+                {"knob", "p.server.in.two.knob", "Variable", false}};
     cbm_registry_t *r = cbm_registry_new();
     for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
         cbm_registry_add(r, defs[i].name, defs[i].qn, defs[i].label, defs[i].is_test);
@@ -1017,7 +1021,8 @@ TEST(resolve_import_map_suffix_of_one_value) {
                 {"Fake", "Fake.greet", NULL},
                 {"Arm", "Arm.bend", "p.server.in.two.Arm.bend"},
                 {"Arm", "Arm.turn", NULL},
-                {"book", "book.read", NULL}};
+                {"book", "book.read", NULL},
+                {"knob", "knob.swap", NULL}};
     const char *vals[] = {"p.server"};
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
         const char *keys[] = {rows[i].local};
@@ -1028,7 +1033,7 @@ TEST(resolve_import_map_suffix_of_one_value) {
             import.is_default = form == 1;
             cbm_resolution_t res =
                 cbm_registry_resolve_call_scoped(r, rows[i].callee, "p.app.use", keys, vals, 1,
-                                                 CBM_LANG_TYPESCRIPT, NULL, false, &imports);
+                                                 CBM_LANG_TYPESCRIPT, NULL, false, &imports, false);
             bool below = res.strategy && strcmp(res.strategy, "import_map_suffix") == 0;
             ASSERT_EQ(below, form == 2 || rows[i].want != NULL);
             if (form < 2 && below) {
@@ -1037,17 +1042,40 @@ TEST(resolve_import_map_suffix_of_one_value) {
         }
         import.member = rows[i].local;
         import.is_default = false;
-        cbm_resolution_t res = cbm_registry_resolve_call_scoped(
-            r, rows[i].callee, "p.app.use", keys, vals, 1, CBM_LANG_PYTHON, NULL, false, &imports);
+        cbm_resolution_t res =
+            cbm_registry_resolve_call_scoped(r, rows[i].callee, "p.app.use", keys, vals, 1,
+                                             CBM_LANG_PYTHON, NULL, false, &imports, false);
         ASSERT_STR_EQ(res.strategy, "import_map_suffix");
     }
     /* `import { pick as hold }`: the file declares `pick`. */
     const char *keys[] = {"hold"};
     CBMImport import = {.local_name = "hold", .module_path = "./server", .member = "pick"};
     CBMImportArray imports = {.items = &import, .count = 1, .cap = 1};
-    cbm_resolution_t res = cbm_registry_resolve_call_scoped(
-        r, "hold.near", "p.app.use", keys, vals, 1, CBM_LANG_TYPESCRIPT, NULL, false, &imports);
+    cbm_resolution_t res =
+        cbm_registry_resolve_call_scoped(r, "hold.near", "p.app.use", keys, vals, 1,
+                                         CBM_LANG_TYPESCRIPT, NULL, false, &imports, false);
     ASSERT_STR_EQ(res.qualified_name, "p.server.in.one.near");
+    cbm_registry_free(r);
+    PASS();
+}
+
+/* The only method with a name is in a test below the imported folder. A call from product
+ * code is not meant for it, one from a test can be. */
+TEST(resolve_unique_method_of_a_test_below_an_import) {
+    cbm_registry_t *r = cbm_registry_new();
+    cbm_registry_add(r, "record", "p.server.mocks.Tape.record", "Method", true);
+    const char *keys[] = {"client"};
+    const char *vals[] = {"p.server"};
+    CBMImport import = {.local_name = "client", .module_path = "./server", .member = "client"};
+    CBMImportArray imports = {.items = &import, .count = 1, .cap = 1};
+    for (int caller_test = 0; caller_test < 2; caller_test++) {
+        cbm_resolution_t res = cbm_registry_resolve_call_scoped(
+            r, "client.record", caller_test ? "p.app.use.test" : "p.app.use", keys, vals, 1,
+            CBM_LANG_TYPESCRIPT, NULL, caller_test, &imports, false);
+        ASSERT_STR_EQ(res.qualified_name, "p.server.mocks.Tape.record");
+        ASSERT_STR_EQ(res.strategy, "unique_name");
+        ASSERT_EQ(res.confidence >= 0.6, caller_test);
+    }
     cbm_registry_free(r);
     PASS();
 }
@@ -4221,6 +4249,7 @@ SUITE(registry) {
     RUN_TEST(resolve_caps_unresolvably_ambiguous_names);
     RUN_TEST(resolve_import_map_suffix);
     RUN_TEST(resolve_import_map_suffix_of_one_value);
+    RUN_TEST(resolve_unique_method_of_a_test_below_an_import);
     RUN_TEST(resolve_unique_name_of_a_script_keeps_its_confidence);
     /* Import reachability */
     RUN_TEST(resolve_is_import_reachable);

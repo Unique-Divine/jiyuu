@@ -376,6 +376,11 @@ typedef struct {
  * value is the trait as written. */
 #define CBM_PROP_SEVERAL_IMPLS "several_impls"
 
+/* JS/TS: what a Module passes on from other files, and what a Variable is made of.
+ * The form of both texts is in passed_values.rs. */
+#define CBM_PROP_PASSES_ON "passes_on"
+#define CBM_PROP_MADE_OF "made_of"
+
 /* Argument captured from a call expression */
 typedef struct {
     const char *expr;      // raw expression text ("payload.info", "MY_URL", "'hello'")
@@ -458,6 +463,8 @@ typedef struct {
                                      // dependency (#1128). Not an import (no IMPORTS
                                      // edge): read by the same-module bound-receiver
                                      // guard. Default false.
+    bool receiver_is_hidden;         // JS/TS member call x.foo() where a parameter or a local
+                                     // variable hides the import x. Default false.
     bool receiver_is_self_attribute; // Python member call whose receiver is an attribute
                                      // chain rooted at self/cls but not self/cls itself
                                      // (self.compiler.apply_converters()). An object the

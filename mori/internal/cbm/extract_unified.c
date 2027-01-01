@@ -3394,6 +3394,63 @@ static void mark_given_callees(CBMFileResult *result, CBMHashTable *names) {
     }
 }
 
+extern void cbm_rust_hidden_names(TSNode root, const char *source, const char *const *names,
+                                  size_t count, void *context,
+                                  void (*emit)(void *, const char *, uint32_t, uint32_t));
+
+typedef struct {
+    CBMCallArray *calls;
+    int first;
+} hidden_calls_t;
+
+static void mark_hidden_receiver(void *context, const char *name, uint32_t start, uint32_t end) {
+    const hidden_calls_t *hidden = context;
+    size_t len = strlen(name);
+    for (int i = hidden->first; i < hidden->calls->count; i++) {
+        CBMCall *call = &hidden->calls->items[i];
+        if (call->callee_name && strncmp(call->callee_name, name, len) == 0 &&
+            call->callee_name[len] == '.' && call->site_start_byte >= start &&
+            call->site_end_byte <= end) {
+            call->receiver_is_hidden = true;
+        }
+    }
+}
+
+/* `first_call`: of this walk. */
+static void mark_hidden_receivers(CBMExtractCtx *ctx, int first_call) {
+    CBMFileResult *result = ctx->result;
+    size_t imports = (size_t)result->imports.count;
+    const char **names = imports ? cbm_arena_alloc(ctx->arena, imports * sizeof(*names)) : NULL;
+    CBMHashTable *known = names ? cbm_ht_create(CBM_SZ_64) : NULL;
+    if (!known) {
+        return;
+    }
+    for (size_t i = 0; i < imports; i++) {
+        const char *name = result->imports.items[i].local_name;
+        if (name && name[0]) {
+            cbm_ht_set(known, name, (void *)name);
+        }
+    }
+    size_t count = 0;
+    for (int i = first_call; i < result->calls.count; i++) {
+        const char *callee = result->calls.items[i].callee_name;
+        const char *dot = callee ? strchr(callee, '.') : NULL;
+        char root[CBM_SZ_256];
+        if (!dot || (size_t)(dot - callee) >= sizeof(root)) {
+            continue;
+        }
+        snprintf(root, sizeof(root), "%.*s", (int)(dot - callee), callee);
+        const char *name = cbm_ht_get(known, root);
+        if (name) {
+            names[count++] = name;
+            cbm_ht_delete(known, root);
+        }
+    }
+    cbm_ht_free(known);
+    hidden_calls_t hidden = {.calls = &result->calls, .first = first_call};
+    cbm_rust_hidden_names(ctx->root, ctx->source, names, count, &hidden, mark_hidden_receiver);
+}
+
 /* After the walk: a function can stand above the declaration it uses. A Vue or Svelte file has
  * a walk for each of its scripts, so a mark is only ever set. */
 static void mark_unpacked_names(CBMFileResult *result, const CBMHashTable *names) {
@@ -3484,6 +3541,7 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
                   ctx->language == CBM_LANG_TSX || ctx->language == CBM_LANG_ARKTS;
     CBMHashTable *unpacked = script ? cbm_ht_create(CBM_SZ_64) : NULL;
     CBMHashTable *given = script ? cbm_ht_create(CBM_SZ_64) : NULL;
+    int first_call = ctx->result->calls.count;
     CBMHashTable *swift_names = ctx->language == CBM_LANG_SWIFT ? cbm_ht_create(CBM_SZ_64) : NULL;
 
     for (;;) {
@@ -3570,6 +3628,7 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
     if (given) {
         mark_given_callees(ctx->result, given);
         cbm_ht_free(given);
+        mark_hidden_receivers(ctx, first_call);
     }
     if (swift_names) {
         mark_swift_local_callees(ctx->result, swift_names);

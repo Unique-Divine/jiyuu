@@ -321,7 +321,7 @@ cbm_resolution_t cbm_registry_resolve_call_lang(const cbm_registry_t *r, const c
  * `scope_qn` (cbm_registry_resolve_lexical, "lexical_scope"); otherwise, or
  * when there is no such local, cbm_registry_resolve_call_lang. `caller_test`:
  * the calling definition's test verdict, as for cbm_registry_resolve_ref.
- * `imports`: of the calling file, or NULL. */
+ * `imports`: of the calling file, or NULL. `receiver_is_hidden`: CBMCall. */
 /* cbm_registry_resolve_call_scoped for one call of a file. In Go, a local variable hides an
  * import of its name. */
 cbm_resolution_t cbm_pipeline_resolve_call_by_name(const cbm_registry_t *registry,
@@ -334,7 +334,8 @@ cbm_resolution_t cbm_pipeline_resolve_call_by_name(const cbm_registry_t *registr
 cbm_resolution_t cbm_registry_resolve_call_scoped(
     const cbm_registry_t *r, const char *callee_name, const char *module_qn,
     const char **import_map_keys, const char **import_map_vals, int import_map_count,
-    CBMLanguage lang, const char *scope_qn, bool caller_test, const CBMImportArray *imports);
+    CBMLanguage lang, const char *scope_qn, bool caller_test, const CBMImportArray *imports,
+    bool receiver_is_hidden);
 /* The test verdict of the code making a reference, by the same three rules the
  * registry ranks candidates with: the extractor's verdict stored on the
  * caller's node (cbm_node_is_test), the extractor's file rule
