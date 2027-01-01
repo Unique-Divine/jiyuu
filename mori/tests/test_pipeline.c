@@ -27526,6 +27526,10 @@ TEST(pipeline_swift_closure_value_is_no_method) {
     const swift_call_pair_t pairs[] = {
         {"Calls.Near.own()", "Types.Out.put(_:Int)", 0},
         {"Calls.Near.inClosure()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.own()", "Calls.put", 1},
+        {"Calls.Near.inClosure()", "Calls.put", 1},
+        {"Calls.Child.inherited()", "Types.put", 1},
+        {"Calls.parameter(put:(Int)=>Void)", "Calls.put", 0},
         {"Calls.Near.other()", "Types.Out.push(_:Int)", 1},
         {"Calls.Maybe.optional()", "Types.Out.put(_:Int)", 0},
         {"Calls.Child.inherited()", "Types.Out.put(_:Int)", 0},
