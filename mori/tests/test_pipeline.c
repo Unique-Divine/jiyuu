@@ -27781,6 +27781,7 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         "class Out {\n"
         "    func put(_ a: Int) {}\n"
         "    func push(_ a: Int) {}\n"
+        "    func fire(_ a: Int) {}\n"
         "}\n",
         "Calls.swift",
         "let push: (Int) -> Void = { _ in }\n"
@@ -27790,6 +27791,7 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         "    static let maybe: ((Int) -> Void)? = nil\n"
         "    static let all: [(Int) -> Void] = []\n"
         "    static let pair: ((Int) -> Void, Int) = (one, 1)\n"
+        "    static let both: ((Int) -> Void, Int)? = nil\n"
         "    func closureParameter() {\n"
         "        let run: ((Int) -> Void) -> Void = { put in put(1) }\n"
         "        run { _ in }\n"
@@ -27825,6 +27827,16 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         "    }\n"
         "    func ifCase() {\n"
         "        if case .some(let put) = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func ifCaseLet() {\n"
+        "        if case let .some(put) = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func whileCaseLet() {\n"
+        "        while case let .some(put) = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func guardCaseLet() {\n"
+        "        guard case let (put, _)? = Near.both else { return }\n"
+        "        put(1)\n"
         "    }\n"
         "    func guardLet() {\n"
         "        guard let put = Near.maybe else { return }\n"
@@ -27887,41 +27899,56 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         "}\n",
         "Own.swift",
         "class Own {\n"
-        "    var put: ((Int) -> Void)?\n"
-        "    func put(_ a: Int) {}\n"
+        "    var fire: ((Int) -> Void)?\n"
+        "    func fire(_ a: Int) {}\n"
         "    func ifSelf() {\n"
-        "        if let put = self.put { put(1) }\n"
+        "        if let fire = self.fire { fire(1) }\n"
         "    }\n"
         "    func ifShort() {\n"
-        "        if let put { put(1) }\n"
+        "        if let fire { fire(1) }\n"
         "    }\n"
         "    func guardSelf() {\n"
-        "        guard let put = self.put else { return }\n"
-        "        put(1)\n"
+        "        guard let fire = self.fire else { return }\n"
+        "        fire(1)\n"
         "    }\n"
         "    func plain() {\n"
-        "        let put = put\n"
-        "        put?(1)\n"
+        "        let fire = fire\n"
+        "        fire?(1)\n"
+        "    }\n"
+        "    func plainSelf() {\n"
+        "        let fire = self.fire\n"
+        "        fire?(1)\n"
+        "    }\n"
+        "    func guardSame() {\n"
+        "        guard let fire = fire else { return }\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func guardShort() {\n"
+        "        guard let fire else { return }\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func afterCondition(flag: Int?) {\n"
+        "        if let flag, let fire = self.fire { fire(flag) }\n"
         "    }\n"
         "    func otherValue() {\n"
-        "        if let put = Near.maybe { put(1) }\n"
+        "        if let fire = Near.maybe { fire(1) }\n"
         "    }\n"
         "    func withDefault() {\n"
-        "        let put = self.put ?? Near.one\n"
-        "        put(1)\n"
+        "        let fire = self.fire ?? Near.one\n"
+        "        fire(1)\n"
         "    }\n"
-        "    func parameter(put: ((Int) -> Void)?) {\n"
-        "        if let put { put(1) }\n"
+        "    func parameter(fire: ((Int) -> Void)?) {\n"
+        "        if let fire { fire(1) }\n"
         "    }\n"
         "}\n"
         "class Heir: Own {\n"
         "    func inherited() {\n"
-        "        if let put = self.put { put(1) }\n"
+        "        if let fire = self.fire { fire(1) }\n"
         "    }\n"
         "}\n"
         "class Without {\n"
         "    func noProperty() {\n"
-        "        if let put = self.put { put(1) }\n"
+        "        if let fire = self.fire { fire(1) }\n"
         "    }\n"
         "}\n",
     };
@@ -27938,6 +27965,9 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         {"Calls.Near.second()", "Types.Out.put(_:Int)", 0},
         {"Calls.Near.ifLet()", "Types.Out.put(_:Int)", 0},
         {"Calls.Near.ifCase()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.ifCaseLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.whileCaseLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.guardCaseLet()", "Types.Out.put(_:Int)", 0},
         {"Calls.Near.guardLet()", "Types.Out.put(_:Int)", 0},
         {"Calls.Near.loop()", "Types.Out.put(_:Int)", 0},
         {"Calls.Near.tuple()", "Types.Out.put(_:Int)", 0},
@@ -27951,28 +27981,36 @@ TEST(pipeline_swift_local_name_is_no_method_issue2215) {
         {"Calls.Near.afterBlock()", "Types.Out.put(_:Int)", 1},
         {"Calls.Near.otherCase()", "Types.Out.put(_:Int)", 1},
         {"Calls.Near.compared()", "Types.Out.put(_:Int)", 1},
-        {"Own.Own.ifSelf()", "Own.put", 1},
-        {"Own.Own.ifSelf()", "Own.Own.put(_:Int)", 0},
-        {"Own.Own.ifShort()", "Own.put", 1},
-        {"Own.Own.ifShort()", "Own.Own.put(_:Int)", 0},
-        {"Own.Own.guardSelf()", "Own.put", 1},
-        {"Own.Own.guardSelf()", "Own.Own.put(_:Int)", 0},
-        {"Own.Own.plain()", "Own.put", 1},
-        {"Own.Own.plain()", "Own.Own.put(_:Int)", 0},
-        {"Own.Heir.inherited()", "Own.put", 1},
-        {"Own.Heir.inherited()", "Own.Own.put(_:Int)", 0},
-        {"Own.Own.otherValue()", "Own.put", 0},
-        {"Own.Own.otherValue()", "Own.Own.put(_:Int)", 0},
-        {"Own.Own.otherValue()", "Types.Out.put(_:Int)", 0},
-        {"Own.Own.withDefault()", "Own.put", 0},
-        {"Own.Own.withDefault()", "Own.Own.put(_:Int)", 0},
-        {"Own.Own.withDefault()", "Types.Out.put(_:Int)", 0},
-        {"Own.Own.parameter(put:((Int)=>Void)?)", "Own.put", 0},
-        {"Own.Own.parameter(put:((Int)=>Void)?)", "Own.Own.put(_:Int)", 0},
-        {"Own.Own.parameter(put:((Int)=>Void)?)", "Types.Out.put(_:Int)", 0},
-        {"Own.Without.noProperty()", "Own.put", 0},
-        {"Own.Without.noProperty()", "Own.Own.put(_:Int)", 0},
-        {"Own.Without.noProperty()", "Types.Out.put(_:Int)", 0},
+        {"Own.Own.ifSelf()", "Own.fire", 1},
+        {"Own.Own.ifSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.ifShort()", "Own.fire", 1},
+        {"Own.Own.ifShort()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.guardSelf()", "Own.fire", 1},
+        {"Own.Own.guardSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.plain()", "Own.fire", 1},
+        {"Own.Own.plain()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Heir.inherited()", "Own.fire", 1},
+        {"Own.Heir.inherited()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.plainSelf()", "Own.fire", 1},
+        {"Own.Own.plainSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.guardSame()", "Own.fire", 1},
+        {"Own.Own.guardSame()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.guardShort()", "Own.fire", 1},
+        {"Own.Own.guardShort()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.afterCondition(flag:Int?)", "Own.fire", 1},
+        {"Own.Own.afterCondition(flag:Int?)", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.otherValue()", "Own.fire", 0},
+        {"Own.Own.otherValue()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.otherValue()", "Types.Out.fire(_:Int)", 0},
+        {"Own.Own.withDefault()", "Own.fire", 0},
+        {"Own.Own.withDefault()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.withDefault()", "Types.Out.fire(_:Int)", 0},
+        {"Own.Own.parameter(fire:((Int)=>Void)?)", "Own.fire", 0},
+        {"Own.Own.parameter(fire:((Int)=>Void)?)", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.parameter(fire:((Int)=>Void)?)", "Types.Out.fire(_:Int)", 0},
+        {"Own.Without.noProperty()", "Own.fire", 0},
+        {"Own.Without.noProperty()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Without.noProperty()", "Types.Out.fire(_:Int)", 0},
     };
     return swift_call_pairs_case(files, 3, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
 }

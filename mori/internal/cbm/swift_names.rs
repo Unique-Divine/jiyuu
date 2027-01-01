@@ -109,7 +109,11 @@ impl<Store: FnMut(&[u8], usize, usize, Value, u32)> Names<'_, Store> {
     /// in `if let a = b, c`.
     fn conditions(&mut self, statement: BorrowedNode<'_>, end: usize) {
         let parts: Vec<_> = statement.child_fields().collect();
+        // In `case let .some(a)` the `let` stands before the pattern, for all names up to `=`.
+        let mut binds = false;
         for (i, &(part, field)) in parts.iter().enumerate() {
+            binds = part.kind() == c"value_binding_pattern"
+                || binds && part.kind() != c"=";
             let mut rest = parts[i + 1..]
                 .iter()
                 .map(|(part, _)| *part)
@@ -123,7 +127,7 @@ impl<Store: FnMut(&[u8], usize, usize, Value, u32)> Names<'_, Store> {
                 let value = self.value(part, value.or(Some(part)));
                 self.put_value(part, start, end, value);
             } else if part.kind() == c"pattern" {
-                self.pattern(part, false, start, end);
+                self.pattern(part, binds, start, end);
             }
         }
     }
@@ -147,17 +151,13 @@ impl<Store: FnMut(&[u8], usize, usize, Value, u32)> Names<'_, Store> {
                                 value = Some(part);
                             }
                         }
+                        let start = end(value.unwrap_or(part));
                         match self.value(part, value) {
                             Value::Other => {
-                                self.pattern(part, true, end(statement), close);
+                                self.pattern(part, true, start, close);
                             }
                             same => {
-                                self.put_value(
-                                    part,
-                                    end(statement),
-                                    close,
-                                    same,
-                                );
+                                self.put_value(part, start, close, same);
                             }
                         }
                     }
