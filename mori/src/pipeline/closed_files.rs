@@ -13,7 +13,15 @@ pub(crate) const TAKEN_OVER: &str =
     "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
 /// Other rows of the file.
-const BY_FILE: [(&str, &str); 3] = [
+const BY_FILE: [(&str, &str); 4] = [
+    // The scan of this run says why a file is not indexed.
+    (
+        "SELECT project, rel_path, kind, detail FROM index_coverage
+         WHERE project = ?1 AND rel_path = ?2
+           AND kind NOT LIKE 'not\\_indexed%' ESCAPE '\\'",
+        "INSERT OR IGNORE INTO index_coverage (project, rel_path, kind, detail)
+         VALUES (?1, ?2, ?3, ?4)",
+    ),
     (
         "SELECT project, rel_path, surface_sha, defs_json, ref_bloom, config_ctx
          FROM lsp_surface WHERE project = ?1 AND rel_path = ?2",
@@ -129,8 +137,15 @@ fn copy(
     Ok(())
 }
 
-/// Add the rows of `paths` in `old` to `new`, a complete build without them.
-/// Returns how many of the files `old` knows.
+/// The files of `old` at `path` or below it.
+const FILES: &str = "
+    SELECT rel_path FROM file_hashes
+    WHERE project = ?1 AND (
+        rel_path = ?2
+        OR substr(rel_path, 1, length(?2) + 1) = ?2 || '/')";
+
+/// Add the rows of `paths`, which are files or folders, in `old` to `new`, a
+/// complete build without them. Returns how many files that were.
 pub(crate) fn keep(
     old: &Connection,
     new: &Connection,
@@ -138,12 +153,16 @@ pub(crate) fn keep(
     paths: &[&[u8]],
 ) -> Result<usize> {
     let change = new.unchecked_transaction()?;
-    let mut known = Vec::new();
+    let mut known: Vec<Vec<u8>> = Vec::new();
+    let mut files = old.prepare(FILES)?;
     for &path in paths {
+        let rows = files.query_map([project, path].map(Text), |row| {
+            Ok(row.get_ref(0)?.as_bytes()?.to_vec())
+        })?;
+        known.extend(rows.collect::<Result<Vec<_>>>()?);
+    }
+    for path in &known {
         let file = [project, path];
-        if !has_digest(old, file)? {
-            continue;
-        }
         // The digest comes first, because links ask for it.
         copy(
             old,
@@ -158,7 +177,6 @@ pub(crate) fn keep(
             file,
             &[TAKEN_OVER],
         )?;
-        known.push(path);
         copy(
             old,
             new,
@@ -188,7 +206,7 @@ pub(crate) fn keep(
         )?;
     }
     // Two such files can link to each other, so all nodes come first.
-    for &path in &known {
+    for path in &known {
         let file = [project, path];
         copy(old, new, [EDGES, LINK], file, &[TAKEN_OVER])?;
         for (select, insert) in BY_FILE {
@@ -197,13 +215,6 @@ pub(crate) fn keep(
     }
     change.commit()?;
     Ok(known.len())
-}
-
-fn has_digest(old: &Connection, file: [&[u8]; 2]) -> Result<bool> {
-    old.prepare_cached(
-        "SELECT 1 FROM file_hashes WHERE project = ?1 AND rel_path = ?2",
-    )?
-    .exists(file.map(Text))
 }
 
 #[cfg(feature = "native-engine-abi")]
@@ -279,6 +290,8 @@ mod tests {
                 vector);
             CREATE TABLE lsp_surface (project, rel_path, surface_sha,
                 defs_json, ref_bloom, config_ctx, PRIMARY KEY (project, rel_path));
+            CREATE TABLE index_coverage (project, rel_path, kind, detail,
+                PRIMARY KEY (project, rel_path, kind));
             CREATE TABLE doc_link_candidates (project, section_qn, target_qn,
                 rank, score, p, evidence);
             CREATE TABLE doc_link_unresolved (project, rel_path, line, syntax,
@@ -326,7 +339,10 @@ mod tests {
                     (4, 'p', 4, 2, 'CALLS', '{}'), (5, 'p', 2, 5, 'HANDLES', '{}'),
                     (6, 'p', 3, 4, 'CALLS', '{}');
                 INSERT INTO node_vectors VALUES (2, 'p', x'0102');
-                INSERT INTO lsp_surface VALUES ('p', 'd/a.py', 's', '[]', NULL, '');",
+                INSERT INTO lsp_surface VALUES ('p', 'd/a.py', 's', '[]', NULL, '');
+                INSERT INTO index_coverage VALUES
+                    ('p', 'd/a.py', 'parse_partial', '3-4'),
+                    ('p', 'd/a.py', 'not_indexed_file', 'old reason');",
             ]
             .concat(),
         );
@@ -341,8 +357,9 @@ mod tests {
             .concat(),
         );
         let paths: [&[u8]; 2] = [b"d/a.py", b"never/seen.py"];
-        for _ in 0..2 {
-            assert_eq!(keep(&old, &new, b"p", &paths).unwrap(), 1);
+        let folder: [&[u8]; 1] = [b"d"];
+        for paths in [&paths[..], &folder] {
+            assert_eq!(keep(&old, &new, b"p", paths).unwrap(), 1);
             assert_eq!(
                 edges(&new),
                 ["a CALLS b", "a HANDLES r", "b CALLS a", "d CONTAINS a"]
@@ -362,6 +379,10 @@ mod tests {
             "a0102"
         );
         assert_eq!(one("SELECT rel_path FROM lsp_surface"), "d/a.py");
+        assert_eq!(
+            one("SELECT group_concat(kind || detail) FROM index_coverage"),
+            "parse_partial3-4"
+        );
     }
 
     #[test]
@@ -378,6 +399,7 @@ mod tests {
             .concat(),
         );
         let new = index("");
+        assert_eq!(keep(&old, &new, b"p", &[b"a", b"b."]).unwrap(), 0);
         assert_eq!(keep(&old, &new, b"p", &[b"a.py", b"b.py"]).unwrap(), 2);
         assert_eq!(edges(&new), ["a CALLS b", "b CALLS a"]);
     }

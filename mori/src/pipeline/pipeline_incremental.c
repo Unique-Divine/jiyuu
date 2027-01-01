@@ -3769,15 +3769,19 @@ static bool closure_manifest_discovered(void *data, const char *path) {
     return cbm_ht_get(context->files_by_path, path) != NULL;
 }
 
-/* Did the scan leave the file out only because Mori may not read it? */
+/* Did the scan leave the file out only because Mori may not read it or a folder
+ * above it? */
 static bool closure_manifest_closed(void *data, const char *path) {
     const closure_manifest_context_t *context = data;
     cbm_ignored_file_t *left_out = NULL;
     int count = 0;
     cbm_pipeline_get_ignored(context->pipeline, &left_out, &count, NULL);
     for (int i = 0; i < count; i++) {
-        if (strcmp(left_out[i].rel_path, path) == 0) {
-            return strcmp(left_out[i].reason, "no-permission") == 0;
+        size_t length = strlen(left_out[i].rel_path);
+        if (strncmp(left_out[i].rel_path, path, length) == 0 &&
+            (path[length] == '\0' || path[length] == '/') &&
+            strcmp(left_out[i].reason, "no-permission") == 0) {
+            return true;
         }
     }
     return false;

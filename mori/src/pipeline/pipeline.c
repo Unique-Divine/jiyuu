@@ -4016,6 +4016,20 @@ static bool stage_replace_doc_links(cbm_stage_write_t *run, const cbm_doc_link_r
            CBM_STORE_OK;
 }
 
+/* Write the coverage rows once more, because the store makes the graph of files
+ * with gaps from them. */
+static bool stage_refresh_coverage(cbm_store_t *store, const char *project) {
+    cbm_coverage_row_t *rows = NULL;
+    int count = 0;
+    cbm_coverage_meta_t meta = {0};
+    bool ok = cbm_store_coverage_get(store, project, &rows, &count) == CBM_STORE_OK &&
+              cbm_store_coverage_meta_get(store, project, &meta) == CBM_STORE_OK &&
+              cbm_store_coverage_replace_ex(store, project, rows, count, &meta) == CBM_STORE_OK;
+    cbm_store_coverage_meta_clear(&meta);
+    cbm_store_free_coverage(rows, count);
+    return ok;
+}
+
 /* A full build has nothing of a file that Mori may not read. What the index had
  * of it stays. Without that index, the reply still names the file. */
 static void stage_keep_closed_files(cbm_stage_write_t *run) {
@@ -4040,6 +4054,9 @@ static void stage_keep_closed_files(cbm_stage_write_t *run) {
             cbm_log_warn("pipeline.closed_files", "kept", "none", "reason", "read_or_write_failed");
         } else if (kept > 0) {
             cbm_log_info("pipeline.closed_files", "kept", itoa_buf(kept));
+            if (!stage_refresh_coverage(run->store, p->project_name)) {
+                cbm_log_warn("pipeline.closed_files", "coverage", "refresh_failed");
+            }
             cbm_pipeline_set_committed_counts(p, cbm_store_count_nodes(run->store, p->project_name),
                                               cbm_store_count_edges(run->store, p->project_name));
         }
@@ -4966,9 +4983,12 @@ static int pipeline_discover(cbm_pipeline_t *p, const cbm_discover_opts_t *opts,
         return rc;
     }
     /* An empty index must not replace a good one, and a frozen index must have
-     * every file. */
+     * every file. A closed folder does not stop a run: what the index has of it
+     * stays. */
     for (int i = 0; i < p->ignored_count; i++) {
-        if (strcmp(p->ignored_files[i].reason, "no-permission") == 0) {
+        char path[CBM_SZ_4K];
+        (void)snprintf(path, sizeof(path), "%s/%s", p->repo_path, p->ignored_files[i].rel_path);
+        if (strcmp(p->ignored_files[i].reason, "no-permission") == 0 && !cbm_is_dir(path)) {
             cbm_log_error("pipeline.err", "reason", "no_permission", "path",
                           p->ignored_files[i].rel_path);
             return CBM_DISCOVER_ERROR;
