@@ -70,6 +70,11 @@ typedef struct {
 } spill_file_t;
 
 typedef struct {
+    int import;
+    char *name;
+} spill_import_name_t;
+
+typedef struct {
     int writer;       /* -1 = empty */
     uint64_t offset;  /* record start in that writer's file */
     uint64_t rec_len; /* header + block */
@@ -81,6 +86,9 @@ typedef struct {
      * string per parked file is a rounding error against the result it
      * replaces. */
     char *namespace_name;
+    /* Names that the pipeline gave to imports after the result was parked. */
+    spill_import_name_t *import_names;
+    int import_name_count;
 } spill_slot_t;
 
 struct cbm_result_spill {
@@ -361,6 +369,10 @@ CBMFileResult *cbm_result_spill_load(const cbm_result_spill_t *sp, int slot) {
         cbm_free_result(r);
         return NULL;
     }
+    for (int i = 0; i < s->import_name_count; i++) {
+        const spill_import_name_t *given = &s->import_names[i];
+        r->imports.items[given->import].local_name = cbm_arena_strdup(&r->arena, given->name);
+    }
     atomic_fetch_add_explicit((_Atomic int64_t *)&sp->loads, 1, memory_order_relaxed);
     return r;
 }
@@ -413,6 +425,23 @@ const char *cbm_result_spill_namespace(const cbm_result_spill_t *sp, int slot) {
     return sp->slots[slot].namespace_name;
 }
 
+void cbm_result_spill_name_import(cbm_result_spill_t *sp, int slot, int import, const char *name) {
+    if (!cbm_result_spill_has(sp, slot)) {
+        return;
+    }
+    spill_slot_t *s = &sp->slots[slot];
+    spill_import_name_t *names = cbm_realloc(CBM_MEM_CLASS_OTHER, s->import_names,
+                                             (size_t)(s->import_name_count + 1) * sizeof(*names));
+    if (!names) {
+        return;
+    }
+    s->import_names = names;
+    char *copy = cbm_mem_strdup(CBM_MEM_CLASS_OTHER, name);
+    if (copy) {
+        names[s->import_name_count++] = (spill_import_name_t){import, copy};
+    }
+}
+
 void cbm_result_spill_close(cbm_result_spill_t *sp) {
     if (!sp) {
         return;
@@ -433,6 +462,10 @@ void cbm_result_spill_close(cbm_result_spill_t *sp) {
     if (sp->slots) {
         for (int i = 0; i < sp->slot_count; i++) {
             cbm_free(CBM_MEM_CLASS_OTHER, sp->slots[i].namespace_name);
+            for (int n = 0; n < sp->slots[i].import_name_count; n++) {
+                cbm_free(CBM_MEM_CLASS_OTHER, sp->slots[i].import_names[n].name);
+            }
+            cbm_free(CBM_MEM_CLASS_OTHER, sp->slots[i].import_names);
         }
     }
     cbm_free(CBM_MEM_CLASS_OTHER, sp->slots);
