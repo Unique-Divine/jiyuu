@@ -4,7 +4,8 @@
 //! come from the index that the build replaces.
 
 use crate::delta_rows::Text;
-use rusqlite::{Connection, Result, ToSql, types::ToSqlOutput, types::ValueRef};
+use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::{Connection, OptionalExtension, Result, ToSql, params};
 
 /// No file has this digest. The build linked the other files without this one,
 /// so the run that can read it again builds in full. It is
@@ -95,17 +96,16 @@ const EDGES: &str = "
         UNION SELECT id FROM edges WHERE target_id IN own
         UNION SELECT id FROM edges WHERE target_id IN folders)";
 
-/// A link that starts in another file counts only if that file is the same.
-const LINK: &str = "
-    INSERT OR IGNORE INTO edges
-    (project, source_id, target_id, type, properties)
-    SELECT ?1, s.id, t.id, ?4, ?5
+/// The ends of a link in the new index. A link that starts in another file
+/// counts only if that file is the same.
+const ENDS: &str = "
+    SELECT s.id, t.id
     FROM nodes s
     JOIN nodes t ON t.project = ?1 AND t.qualified_name = ?3
     WHERE s.project = ?1 AND s.qualified_name = ?2
-      AND (?7 IS NULL OR EXISTS (
+      AND (?5 IS NULL OR EXISTS (
           SELECT 1 FROM file_hashes
-          WHERE project = ?1 AND rel_path = ?6 AND sha256 IN (?7, ?8)))";
+          WHERE project = ?1 AND rel_path = ?4 AND sha256 IN (?5, ?6)))";
 
 struct Column<'a>(ValueRef<'a>);
 
@@ -136,6 +136,46 @@ fn copy(
             insert.raw_bind_parameter(count + at + 1, text)?;
         }
         insert.raw_execute()?;
+    }
+    Ok(())
+}
+
+/// Insert the links of the file in `old`. One statement that finds the ends and
+/// inserts takes ten times as long. It could insert many rows, so SQLite first
+/// copies each page that it changes, and a page has 64 KB.
+fn copy_links(
+    old: &Connection,
+    new: &Connection,
+    file: [&[u8]; 2],
+) -> Result<()> {
+    let mut select = old.prepare_cached(EDGES)?;
+    let mut ends = new.prepare_cached(ENDS)?;
+    let mut insert = new.prepare_cached(
+        "INSERT OR IGNORE INTO edges
+         (project, source_id, target_id, type, properties)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    let mut rows = select.query(file.map(Text))?;
+    while let Some(row) = rows.next()? {
+        let column = |at| row.get_ref(at).map(Column);
+        let (project, kind, properties) = (column(0)?, column(3)?, column(4)?);
+        let found = ends
+            .query_row(
+                params![
+                    project,
+                    column(1)?,
+                    column(2)?,
+                    column(5)?,
+                    column(6)?,
+                    TAKEN_OVER
+                ],
+                |ids| Ok((ids.get::<_, i64>(0)?, ids.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        if let Some((source, target)) = found {
+            insert
+                .execute(params![project, source, target, kind, properties])?;
+        }
     }
     Ok(())
 }
@@ -211,7 +251,7 @@ pub(crate) fn keep(
     // Two such files can link to each other, so all nodes come first.
     for path in &known {
         let file = [project, path];
-        copy(old, new, [EDGES, LINK], file, &[TAKEN_OVER])?;
+        copy_links(old, new, file)?;
         for (select, insert) in BY_FILE {
             copy(old, new, [select, insert], file, &[])?;
         }
@@ -270,7 +310,7 @@ fn is_version(old: &Connection, project: &[u8], version: i32) -> Result<bool> {
         "SELECT 1 FROM index_coverage_meta
          WHERE project = ?1 AND coverage_version = ?2",
     )?
-    .exists(rusqlite::params![Text(project), version])
+    .exists(params![Text(project), version])
 }
 
 #[cfg(test)]
