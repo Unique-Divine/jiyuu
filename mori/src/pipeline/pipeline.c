@@ -2379,9 +2379,9 @@ static bool want_string_refs(const CBMFileResult *header) {
     return header->string_refs.count > 0;
 }
 
-static void cbm_pipeline_process_infra_bindings(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
-                                                const cbm_file_info_t *files,
-                                                CBMFileResult **result_cache, int file_count) {
+void cbm_pipeline_process_infra_bindings(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
+                                         const cbm_file_info_t *files, CBMFileResult **result_cache,
+                                         int file_count) {
     int bindings = 0;
     for (int i = 0; i < file_count; i++) {
         bool loaded = false;

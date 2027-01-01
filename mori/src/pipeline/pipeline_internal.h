@@ -2680,6 +2680,10 @@ bool cbm_pipeline_names_infra_route(const CBMStringRef *sr);
 void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
                                        const cbm_file_info_t *files, CBMFileResult **result_cache,
                                        int file_count);
+/* The Routes and links of subscriptions, after the Routes above. */
+void cbm_pipeline_process_infra_bindings(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
+                                         const cbm_file_info_t *files, CBMFileResult **result_cache,
+                                         int file_count);
 /* infra_routes.rs: which URLs in configuration files are routes. */
 bool cbm_rust_infra_values_file(const char *rel);
 bool cbm_rust_infra_route_file(const char *rel);

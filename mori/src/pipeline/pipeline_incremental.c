@@ -4168,42 +4168,58 @@ static bool closure_make_infra_routes(closure_plan_run_t *run, closure_route_fil
         return false;
     }
     cbm_pipeline_extract_infra_routes(NULL, set->gbuf, set->files, set->cache, set->count);
+    cbm_pipeline_process_infra_bindings(NULL, set->gbuf, set->files, set->cache, set->count);
     return true;
 }
 
 typedef struct {
-    closure_plan_run_t *run;
+    sqlite3_stmt *same;
+    const char *project;
     bool differ;
 } closure_route_compare_t;
 
-/* A binding can have stored a Route of the same name, which has no key. */
+static bool route_has_key(const char *properties) {
+    return properties && strstr(properties, "\"key_path\"");
+}
+
+/* A webhook key and a subscription can name the same URL. The file of the stored
+ * Route tells whose it is, and within one file the key. */
 static void closure_compare_fresh_route(const cbm_gbuf_node_t *node, void *data) {
     static const char prefix[] = "__route__infra__";
     closure_route_compare_t *compare = data;
-    if (node->qualified_name &&
-        strncmp(node->qualified_name, prefix, sizeof(prefix) - SKIP_ONE) == 0) {
-        compare->differ |=
-            closure_gql_store_count(compare->run->store,
-                                    "SELECT EXISTS(SELECT 1 FROM nodes WHERE project = ?1 AND"
-                                    " qualified_name = ?2 AND"
-                                    " instr(properties, '\"key_path\"') > 0)",
-                                    compare->run->project, node->qualified_name) != SKIP_ONE;
+    if (compare->differ || !node->qualified_name ||
+        strncmp(node->qualified_name, prefix, sizeof(prefix) - SKIP_ONE) != 0) {
+        return;
     }
+    sqlite3_bind_text(compare->same, 1, compare->project, CBM_NOT_FOUND, SQLITE_STATIC);
+    sqlite3_bind_text(compare->same, 2, node->qualified_name, CBM_NOT_FOUND, SQLITE_STATIC);
+    sqlite3_bind_text(compare->same, 3, node->file_path, CBM_NOT_FOUND, SQLITE_STATIC);
+    sqlite3_bind_int(compare->same, 4, route_has_key(node->properties_json));
+    compare->differ = sqlite3_step(compare->same) != SQLITE_ROW;
+    sqlite3_reset(compare->same);
 }
 
-/* Whether the store has other infra Routes than these. A Route without a key
- * comes from a binding and does not depend on other files. */
+/* Whether the store has other infra Routes than these. A stored Route without a
+ * key comes from a subscription, whose file may not be among those read. */
 static bool closure_infra_routes_differ(closure_plan_run_t *run, const cbm_gbuf_t *fresh) {
-    closure_route_compare_t compare = {.run = run};
+    sqlite3 *db = cbm_store_get_db(run->store);
+    closure_route_compare_t compare = {.project = run->project};
+    if (sqlite3_prepare_v2(db,
+                           "SELECT 1 FROM nodes WHERE project = ?1 AND qualified_name = ?2 AND"
+                           " file_path = ?3 AND (instr(properties, '\"key_path\"') > 0) = ?4",
+                           CBM_NOT_FOUND, &compare.same, NULL) != SQLITE_OK) {
+        return true;
+    }
     cbm_gbuf_foreach_node(fresh, closure_compare_fresh_route, &compare);
+    sqlite3_finalize(compare.same);
     sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(cbm_store_get_db(run->store),
+    int rc = sqlite3_prepare_v2(db,
                                 "SELECT qualified_name FROM nodes WHERE project = ?1 AND"
                                 " label = 'Route' AND qualified_name GLOB '__route__infra__*' AND"
                                 " instr(properties, '\"key_path\"') > 0",
                                 CBM_NOT_FOUND, &stmt, NULL);
     if (rc == SQLITE_OK) {
-        sqlite3_bind_text(stmt, SKIP_ONE, run->project, CBM_NOT_FOUND, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 1, run->project, CBM_NOT_FOUND, SQLITE_STATIC);
         while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
             compare.differ |=
                 !cbm_gbuf_find_by_qn(fresh, (const char *)sqlite3_column_text(stmt, 0));
