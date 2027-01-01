@@ -5630,27 +5630,48 @@ static const char *closure_plan_check_graphql_plan(closure_plan_run_t *run) {
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-/* Why the last plan declined, or the files that it reads again, one per line. */
+/* Why the last plan declined, or the files that it reads again, one per line. After
+ * them the names that it looked for and the files with a stored link, with a `=`. */
 static char closure_last_plan[CBM_SZ_64K];
+static size_t closure_last_plan_used;
 
 const char *cbm_pipeline_test_last_plan(void) {
     return closure_last_plan;
 }
 
-static void closure_plan_note(const closure_plan_t *plan, const char *decline) {
-    size_t used = (size_t)snprintf(closure_last_plan, sizeof(closure_last_plan), "%s\n",
-                                   decline ? decline : "repair");
-    for (int i = 0; !decline && i < plan->count && used < sizeof(closure_last_plan); i++) {
-        used += (size_t)snprintf(closure_last_plan + used, sizeof(closure_last_plan) - used, "%s\n",
-                                 plan->files[i].rel_path);
+static void closure_plan_note_line(const char *what, const char *text, int kind) {
+    size_t room = sizeof(closure_last_plan) - closure_last_plan_used;
+    int length =
+        kind ? snprintf(closure_last_plan + closure_last_plan_used, room, "%s%s %d\n", what, text,
+                        kind)
+             : snprintf(closure_last_plan + closure_last_plan_used, room, "%s%s\n", what, text);
+    if (length > 0 && (size_t)length < room) {
+        closure_last_plan_used += (size_t)length;
+    }
+}
+
+static void closure_plan_note(const closure_plan_run_t *run, const char *decline) {
+    closure_last_plan_used = 0;
+    closure_plan_note_line("", decline ? decline : "repair", 0);
+    for (int i = 0; !decline && i < run->plan->count; i++) {
+        closure_plan_note_line("", run->plan->files[i].rel_path, 0);
+    }
+    for (size_t i = 0; i < run->names.count; i++) {
+        closure_plan_note_line("= name ", run->names.items[i].text, run->names.items[i].kind);
+    }
+    for (size_t i = 0; i < run->go_methods.count; i++) {
+        closure_plan_note_line("= method ", run->go_methods.items[i].text, 0);
+    }
+    for (int i = 0; i < run->dependent_count; i++) {
+        closure_plan_note_line("= linked ", run->dependents[i], 0);
     }
 }
 #else
-#define closure_plan_note(plan, decline) ((void)0)
+#define closure_plan_note(run, decline) ((void)0)
 #endif
 
 static int closure_plan_finish(closure_plan_run_t *run, const char *decline) {
-    closure_plan_note(run->plan, decline);
+    closure_plan_note(run, decline);
     if (!decline) {
         run->plan->n_changed = run->n_changed;
         run->plan->n_dependents = run->dependent_count;

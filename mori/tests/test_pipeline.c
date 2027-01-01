@@ -47543,7 +47543,16 @@ TEST(pipeline_changed_definitions_match_c) {
             snprintf(plan[rust], sizeof(plan[rust]), "%s", cbm_pipeline_test_last_plan());
         }
         bool same = route[0] == route[1] && strcmp(plan[0], plan[1]) == 0;
-        bool repair = strncmp(plan[1], "repair\n", 7) == 0;
+        /* Keep only the list of files. */
+        char *facts = strstr(plan[1], "\n= ");
+        char *c_facts = strstr(plan[0], "\n= ");
+        if (facts) {
+            *facts++ = '\0';
+        }
+        if (c_facts) {
+            *c_facts++ = '\0';
+        }
+        bool repair = strncmp(plan[1], "repair", 6) == 0;
         bool user = repair && language < LANGUAGES && strstr(plan[1], "/use.") != NULL;
         /* The unrelated file, or one of another language. */
         bool stray = repair && language < LANGUAGES && languages[language].by_name &&
@@ -47559,7 +47568,8 @@ TEST(pipeline_changed_definitions_match_c) {
         printf("  %s step %d: route %d %d, %s, files %d, user %d\n", changed, step, (int)route[0],
                (int)route[1], repair ? "repair" : strtok(plan[1], "\n"), files, (int)user);
         if (!same || stray) {
-            printf("  C: %s\n  Rust: %s\n", plan[0], plan[1]);
+            printf("  C: %s\n%s  Rust: %s\n%s", plan[0], c_facts ? c_facts : "", plan[1],
+                   facts ? facts : "");
         }
         different += !same;
         strays += stray;
