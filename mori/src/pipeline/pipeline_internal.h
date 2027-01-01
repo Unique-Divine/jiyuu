@@ -2178,6 +2178,7 @@ typedef struct {
     const char *global_config; /* digests, NULL if not available */
     const char *project_config;
     cbm_pipeline_t *frozen; /* NULL in an ordinary run */
+    char *stopped_by;       /* gets the path of a file without a digest, or NULL */
 } cbm_manifest_inputs_t;
 /* index_manifest_collect.rs: 0, or an error that leaves the outputs. */
 int cbm_rust_build_manifest(const cbm_manifest_inputs_t *inputs, cbm_file_hash_t **out,

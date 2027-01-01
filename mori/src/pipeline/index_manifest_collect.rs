@@ -8,7 +8,7 @@ use super::{
 use crate::delta_rows_ffi::{bytes, list};
 use crate::path_alias::ffi::{
     cbm_load_path_aliases_excluded, cbm_path_alias_collection_free,
-    rows as scopes,
+    rows as scopes, text_file,
 };
 use crate::settings_walk::{ffi::walk_settings, join};
 use crate::sha256::Sha256;
@@ -33,7 +33,12 @@ struct Inputs {
     project_config: *const c_char,
     /// Null in an ordinary run.
     frozen: *mut c_void,
+    /// Null, or room for `STOPPED_BY_SIZE` bytes.
+    stopped_by: *mut c_char,
 }
+
+/// `CBM_PIPELINE_STOPPED_BY_SIZE`.
+const STOPPED_BY_SIZE: usize = 4096;
 
 unsafe extern "C" {
     fn cbm_pipeline_frozen_manifest_dispatch(pipeline: *mut c_void);
@@ -134,7 +139,11 @@ unsafe fn add_alias_files(
                     .filter(|file| !file.source_rel_path.is_null())
                     .try_for_each(|file| {
                         let path = file.source_rel_path;
-                        let full = join(bytes(inputs.root), bytes(path))?;
+                        // The row has the path of a link and the digest of
+                        // the text behind it.
+                        let root = bytes(inputs.root);
+                        let full = text_file(root, join(root, bytes(path))?)
+                            .ok_or(ERROR)?;
                         let full = CString::new(full).map_err(|_| ERROR)?;
                         result(add_file(
                             rows,
@@ -198,7 +207,22 @@ unsafe extern "C" fn cbm_rust_build_manifest(
     // SAFETY: C lends the inputs and the outputs for the build.
     unsafe {
         build(
-            |rows| collect(rows, inputs).err().unwrap_or(0),
+            |rows| {
+                let status = collect(rows, inputs).err().unwrap_or(0);
+                // An earlier build of this run may have left a name.
+                let path = rows
+                    .stopped_by
+                    .as_deref()
+                    .filter(|path| path.count_bytes() < STOPPED_BY_SIZE)
+                    .unwrap_or_default();
+                if !inputs.stopped_by.is_null() {
+                    inputs.stopped_by.copy_from_nonoverlapping(
+                        path.as_ptr(),
+                        path.count_bytes() + 1,
+                    );
+                }
+                status
+            },
             inputs.frozen,
             out,
             count,
