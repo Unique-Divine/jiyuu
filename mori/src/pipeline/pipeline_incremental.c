@@ -3653,7 +3653,6 @@ static bool closure_manifest_discovered(void *data, const char *path) {
 
 /* Did the scan leave the file out only because Mori may not read it or a folder
  * above it? */
-/* The file, or a folder above it, gives no permission to read it. */
 static bool closure_path_closed(const cbm_pipeline_t *pipeline, const char *path) {
     cbm_ignored_file_t *left_out = NULL;
     int count = 0;
@@ -3669,6 +3668,7 @@ static bool closure_path_closed(const cbm_pipeline_t *pipeline, const char *path
     return false;
 }
 
+/* The same question for the comparison of the lists. */
 static bool closure_manifest_closed(void *data, const char *path) {
     const closure_manifest_context_t *context = data;
     return closure_path_closed(context->pipeline, path);
