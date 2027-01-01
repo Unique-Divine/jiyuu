@@ -439,8 +439,8 @@ static cbm_userconfig_t *userconfig_load(const char *repo_path, bool retain_sour
     userconfig_source_digest("not-applicable", NULL, 0, cfg->project_source_sha256);
     if (repo_path && repo_path[0]) {
         char project_path[PATH_BUF_SZ];
-        int path_len =
-            snprintf(project_path, sizeof(project_path), "%s/.codebase-memory.json", repo_path);
+        int path_len = snprintf(project_path, sizeof(project_path),
+                                "%s/" CBM_USERCONFIG_PROJECT_FILE, repo_path);
         int rc;
         if (retain_source) {
             if (path_len < 0 || (size_t)path_len >= sizeof(project_path)) {
