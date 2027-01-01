@@ -10,7 +10,6 @@ use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
 use crate::kotlin_call_dispatch::cbm_kotlin_eval_call_expression;
-use crate::kotlin_companion;
 use crate::kotlin_declarations::name_child;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_binary_operator_method,
@@ -653,7 +652,6 @@ impl ExpressionContext {
         unsafe {
             let text = cbm_kotlin_type_node_text(ctx, lhs.as_raw());
             let mut owner = null();
-            let mut companion = None;
             if !text.is_null() {
                 let class = kotlin_resolve_class_name(ctx, text);
                 if !class.is_null()
@@ -661,11 +659,6 @@ impl ExpressionContext {
                     && is_class(ctx, class)
                 {
                     owner = class;
-                    companion = kotlin_companion::companion(
-                        self.arena.cast(),
-                        self.registry,
-                        class,
-                    );
                 }
             }
             // The grammar uses a type-shaped node for both Type::member and value::member.
@@ -701,10 +694,7 @@ impl ExpressionContext {
                     c"kotlin.reflect.KClass".as_ptr(),
                 );
             }
-            let mut method = kotlin_lookup_method(ctx, owner, member);
-            if let (true, Some(companion)) = (method.is_null(), companion) {
-                method = kotlin_lookup_method(ctx, companion, member);
-            }
+            let method = kotlin_lookup_method(ctx, owner, member);
             let target = if method.is_null() {
                 null()
             } else {

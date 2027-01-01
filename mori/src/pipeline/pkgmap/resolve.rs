@@ -536,6 +536,14 @@ fn generic<'a>(
     lang: Language,
     php: bool,
 ) -> Option<&'a Node> {
+    // Some callers have no map at hand, although this run has one.
+    if let Some(target) = namespaces
+        .or_else(|| unsafe { nsmap() })
+        .and_then(|map| companion_target(res, path, map))
+    {
+        return Some(target);
+    }
+
     if let Some(target) = res.module(path).filter(|node| !php || node.php()) {
         if module_file(target)
             && let (Some(qn), Some(sym)) =
@@ -581,13 +589,6 @@ fn generic<'a>(
         return Some(node);
     }
 
-    // Some callers have no map at hand, although this run has one.
-    if let Some(target) = namespaces
-        .or_else(|| unsafe { nsmap() })
-        .and_then(|map| companion_target(res, path, map))
-    {
-        return Some(target);
-    }
     if let Some(target) =
         namespaces.and_then(|map| namespace_target(res, map, path, php))
     {
