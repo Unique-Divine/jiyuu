@@ -5336,6 +5336,16 @@ TEST(full_build_keeps_a_folder_that_may_not_be_read) {
     }
     ASSERT_EQ(k8s_inc_count(db, named), 0);
 
+    /* Mori may list this folder but not enter it or the one in it. */
+    ASSERT_EQ(chmod(path, 0400), 0);
+    write_temp_file(tmp, "z.py", "def z():\n    return 3\n\n\ndef listed():\n    return 4\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    for (int i = 0; i < COUNTS; i++) {
+        ASSERT_EQ(k8s_inc_count(db, counts[i]), before[i]);
+    }
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+    ASSERT_EQ(k8s_inc_count(db, "SELECT COUNT(*) FROM nodes WHERE name = 'listed'"), 1);
+
     /* The closed folder is all that is left. */
     take_permission(path);
     char gone[512];

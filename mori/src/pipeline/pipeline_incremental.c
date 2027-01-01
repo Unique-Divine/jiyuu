@@ -404,6 +404,11 @@ static int semantic_manifest_walk_controls(semantic_manifest_builder_t *builder,
     enum { MANIFEST_WALK_MAX_DEPTH = 64 };
     if (depth >= MANIFEST_WALK_MAX_DEPTH)
         return 0;
+    /* The scan names a folder that Mori may not enter, also if Mori may list
+     * it, and the run goes on without it. */
+    if (depth > 0 && !builder->frozen && cbm_rust_folder_denied(abs_dir)) {
+        return 0;
+    }
     cbm_dir_t *dir = cbm_opendir(abs_dir);
     if (!dir) {
         /* A nested directory we can't open has no control files to
