@@ -114,14 +114,17 @@ pub(crate) fn each_callable(root: Node<'_>, mut visit: impl FnMut(Node<'_>)) {
     });
 }
 
-/// Visit every declaration below `root` that takes names out of `require(…)`.
-/// Unlike `import`, `require(…)` can stand at any depth.
+/// Visit every declaration below `root` that takes names out of `require(…)` or
+/// `await import(…)`. Unlike an `import` statement, they can stand at any depth.
 pub(crate) fn each(
     root: Node<'_>,
     source: &[u8],
     mut visit: impl FnMut(Node<'_>, Node<'_>, Node<'_>),
 ) {
-    if !source.windows(8).any(|bytes| bytes == b"require(") {
+    if !source
+        .windows(7)
+        .any(|bytes| bytes == b"require" || bytes == b"import(")
+    {
         return;
     }
     each_node(root, |node| {
