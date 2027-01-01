@@ -222,6 +222,9 @@ mod semantic_edges;
 #[path = "../internal/cbm/service_patterns.rs"]
 mod service_patterns;
 #[cfg(feature = "native-engine-abi")]
+#[path = "foundation/sha256.rs"]
+mod sha256;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/shell_pass.rs"]
 mod shell_pass;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -1807,6 +1810,9 @@ mod index_route;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/infra_routes.rs"]
 mod infra_routes;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/input_digest.rs"]
+mod input_digest;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
