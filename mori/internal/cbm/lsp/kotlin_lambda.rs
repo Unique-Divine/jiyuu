@@ -6,8 +6,6 @@ use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_cast_end::mark_block;
 use crate::kotlin_declarations::name_child;
-use crate::kotlin_expression_nodes::kt_type_qn_of;
-use crate::kotlin_trailing_lambda::is_library_type;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
 };
@@ -54,11 +52,9 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
             *this_type = lambda_this;
         }
         if let Some(parameters) = child_kind(lambda, c"lambda_parameters") {
-            // `{ p -> }` names what would be `it`. For a block of a library class, such as
-            // the one of `forEach`, that type is the collection and not its element.
+            // `{ p -> }` names what would be `it`.
             let named_it = (parameters.named_child_count() == 1
-                && !lambda_it.is_null()
-                && !is_library_type(kt_type_qn_of(lambda_it)))
+                && !lambda_it.is_null())
             .then_some(lambda_it);
             for parameter in parameters.named_children() {
                 let Some(node) = name_child(parameter) else {

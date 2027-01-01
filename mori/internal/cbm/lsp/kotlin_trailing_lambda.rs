@@ -440,14 +440,13 @@ unsafe fn lambda_types(
                     return types;
                 }
                 match CStr::from_ptr(member).to_bytes() {
-                    b"let" | b"also" => LambdaTypes {
-                        it: known(outer),
-                        ..LambdaTypes::NO_RECEIVER
-                    },
-                    b"apply" | b"run" => LambdaTypes {
-                        it: known_or_outer(outer),
-                        ..value(outer)
-                    },
+                    b"let" | b"also" | b"takeIf" | b"takeUnless" => {
+                        LambdaTypes {
+                            it: known(outer),
+                            ..LambdaTypes::NO_RECEIVER
+                        }
+                    }
+                    b"apply" | b"run" => value(outer),
                     _ => LambdaTypes {
                         // The lambda of `forEach`, `map` and the like has no receiver,
                         // so `this` stays the one around the call.
@@ -456,7 +455,8 @@ unsafe fn lambda_types(
                         } else {
                             known_or_outer(outer)
                         },
-                        it: known_or_outer(outer),
+                        // What it passes instead, such as an element, is not known.
+                        it: cbm_type_unknown(),
                         known: is_library_type(class),
                         ..LambdaTypes::OUTER
                     },
@@ -545,7 +545,7 @@ unsafe fn is_whole_class(
 }
 
 /// Whether the class is one of the Kotlin library, such as `kotlin.collections.Set`.
-pub(crate) unsafe fn is_library_type(class: *const c_char) -> bool {
+unsafe fn is_library_type(class: *const c_char) -> bool {
     // SAFETY: The class name is null or a live string.
     !class.is_null()
         && unsafe { CStr::from_ptr(class) }

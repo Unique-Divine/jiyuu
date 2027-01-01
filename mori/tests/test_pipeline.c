@@ -36509,7 +36509,10 @@ TEST(pipeline_kotlin_type_tests_across_files) {
         "class Dog : Pet() {\n    override fun speak(): Int = 2\n}\n"
         "class Cat : Pet() {\n    override fun speak(): Int = 3\n}\n"
         "interface Tag {\n    fun label(): Int\n}\n"
-        "fun next(p: Pet): Pet = p\n",
+        "fun next(p: Pet): Pet = p\n"
+        "class Kennel(val pets: List<Pet>) : Iterable<Pet> {\n"
+        "    override fun iterator(): Iterator<Pet> = pets.iterator()\n"
+        "    fun speak(): Int = 9\n}\n",
         "package app\n"
         "fun any(o: Any) {\n    when (o) { is Dog, is Cat -> o.speak() }\n}\n"
         "fun nullable(o: Any?) {\n    when (o) { is Dog, is Cat -> o.speak() }\n}\n"
@@ -36529,13 +36532,21 @@ TEST(pipeline_kotlin_type_tests_across_files) {
         "fun parent(d: Dog?, c: Cat): Int {\n    val e = d ?: c\n    return e.speak()\n}\n"
         "fun block(p: Pet): Int = p.let { if (it !is Dog) 0 else it.speak() }\n"
         "fun inner(p: Pet, q: Pet) {\n    p.let {\n        if (it is Dog) {\n"
-        "            q.let { it.speak() }\n        }\n    }\n}\n"};
+        "            q.let { it.speak() }\n        }\n    }\n}\n"
+        "fun each(k: Kennel) {\n    k.forEach { p -> p.speak() }\n}\n"
+        "fun eachIt(k: Kennel) {\n    k.forEach { it.speak() }\n}\n"
+        "fun whole(k: Kennel) {\n    k.also { x -> x.speak() }\n}\n"
+        "fun taken(k: Kennel) {\n    k.takeIf { x -> x.speak() > 1 }\n}\n"
+        "fun around(k: Kennel, p: Pet) {\n    p.let {\n        k.run { it.speak() }\n    }\n}\n"};
     static const char *const calls[][2] = {
         {".any", ".Pet.speak"},      {".nullable", ".Pet.speak"}, {".tag", ".Pet.speak"},
         {".assigned", ".Pet.speak"}, {".returned", ".Dog.speak"}, {".both", ".Dog.speak"},
         {".value", ".Dog.speak"},    {".entry", ".Dog.speak"},    {".elvis", ".Dog.speak"},
         {".same", ".Dog.speak"},     {".named", ".Pet.speak"},    {".block", ".Dog.speak"},
-        {".inner", ".Pet.speak"},    {".written", ".Pet.speak"},  {".parent", ".Pet.speak"}};
+        {".inner", ".Pet.speak"},    {".written", ".Pet.speak"},  {".parent", ".Pet.speak"},
+        {".whole", ".Kennel.speak"}, {".taken", ".Kennel.speak"}, {".around", ".Pet.speak"}};
+    /* `forEach` passes an element, and not the object before the dot. */
+    static const char *const elements[] = {".each", ".eachIt"};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -36560,6 +36571,12 @@ TEST(pipeline_kotlin_type_tests_across_files) {
             if (right != 1 || all != 1) {
                 printf("  %s with %d files: %d of %d edges to %s\n", calls[i][0], counts[c], right,
                        all, calls[i][1]);
+                wrong++;
+            }
+        }
+        for (size_t i = 0; i < sizeof(elements) / sizeof(elements[0]); i++) {
+            if (count_lsp_calls(s, project, elements[i], ".Kennel.speak") != 0) {
+                printf("  %s with %d files\n", elements[i], counts[c]);
                 wrong++;
             }
         }
