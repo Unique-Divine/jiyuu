@@ -22,7 +22,8 @@ pub(super) enum Manifest {
 
 // Keep the native path limit, including for unusually wide Composer maps.
 /// Keys of `package.json` in the map that no import can have. Their values are
-/// paths: the folder of the package, and the targets of `exports` in it.
+/// paths: the folder of a package, and the targets of `exports` by that folder,
+/// since two packages can have one name.
 pub(super) const FOLDER_KEY: &[u8] = b"=";
 pub(super) const EXPORT_KEY: &[u8] = b"=>";
 
@@ -145,7 +146,7 @@ impl Manifest {
                                 && let Some(target) = export_target(value, 3)
                             {
                                 emit(
-                                    &[EXPORT_KEY, name, b"/", sub].concat(),
+                                    &[EXPORT_KEY, dir, b"/", sub].concat(),
                                     target.strip_prefix(b"./").unwrap_or(target),
                                 );
                             }

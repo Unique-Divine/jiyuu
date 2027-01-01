@@ -19879,6 +19879,10 @@ TEST(pipeline_import_of_a_file_below_a_package) {
          "\"./dist/hue.js\"}}, \"./x/*\": \"./dist/parts/*.js\"}}"},
         {"packages/ex/src/hue.ts", WORDS("shade")},
         {"packages/ex/src/parts/low.ts", WORDS("fade")},
+        /* A second package with the name, further down: its exports do not count. */
+        {"packages/old/ex/package.json", "{\"name\": \"@acme/ex\", \"exports\": "
+                                         "{\"./tone\": \"./src/parts/low.js\"}}"},
+        {"app/tone.ts", USE("@acme/ex/tone", "tone", "fade")},
         {"app/named.ts", USE("@acme/ex/color", "named", "shade")},
         {"app/pattern.ts", USE("@acme/ex/x/low", "pattern", "fade")},
     };
@@ -19900,6 +19904,7 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"CALLS", ".short.short_path", ".src.deep.hue.tint", 1},
         {"CALLS", ".named.named", ".ex.src.hue.shade", 1},
         {"CALLS", ".pattern.pattern", ".src.parts.low.fade", 1},
+        {"IMPORTS", ".tone.ts.__file__", ".ex.src", 0},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
     for (int fillers = 0; fillers <= 52; fillers += 52) {

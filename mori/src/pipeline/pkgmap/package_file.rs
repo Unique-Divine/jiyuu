@@ -38,8 +38,8 @@ fn at<'a>(res: &Resolution<'a>, path: &[u8]) -> Option<&'a Node> {
 
 /// What `exports` of the package gives for `rest`: the target of the same
 /// path, or of the longest pattern `locale/*` with the rest in place of `*`.
-fn exported(map: &HashTable, name: &[u8], rest: &[u8]) -> Option<Vec<u8>> {
-    let key = |sub: &[u8]| [EXPORT_KEY, name, b"/", sub].concat();
+fn exported(map: &HashTable, folder: &[u8], rest: &[u8]) -> Option<Vec<u8>> {
+    let key = |sub: &[u8]| [EXPORT_KEY, folder, b"/", sub].concat();
     if let Some(target) = lookup(map, &key(rest)) {
         return Some(target.to_vec());
     }
@@ -63,7 +63,7 @@ pub(super) fn below_package<'a>(
     // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
     let map = unsafe { pkgmap() }?;
     let folder = lookup(map, &[FOLDER_KEY, name].concat())?;
-    let target = exported(map, name, rest);
+    let target = exported(map, folder, rest);
     Some(
         target
             .iter()
