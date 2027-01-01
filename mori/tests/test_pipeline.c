@@ -20987,6 +20987,11 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
          USE("import { default as signal } from 'signal';", "as_other", "signal()")},
         {"app/space.ts", USE("import * as signal from 'signal-kit/signal';", "space", "signal()")},
         {"app/plain.ts", USE("import signal from '@/lib/signal';", "plain", "signal()")},
+        /* A package is not the file with its name beside the importing file. */
+        {"app/cog.js", "function ofcog(a) {\n  return a;\n}\nmodule.exports = { ofcog };\n"},
+        {"app/bare.ts", USE("import { ofcog } from 'cog';", "bare", "ofcog(1)")},
+        {"app/bare_taken.js", USE("const { ofcog } = require('cog');", "bare_taken", "ofcog(1)")},
+        {"app/near_taken.js", USE("const { ofcog } = require('./cog');", "near_taken", "ofcog(1)")},
         /* A file with the name of the path is not its own import, nor is its neighbor. */
         {"app/dial.ts", USE("import { ofdial } from '@acme/dial';", "own_name", "ofdial(1)")},
         {"run.config.ts", USE("import { start } from 'run/config';", "own_config", "start(0)")},
@@ -21063,6 +21068,10 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"IMPORTS", ".dial.ts.__file__", ".app.dial", 0},
         {"IMPORTS", ".dial.ts.__file__", ".packages.dial.src", 1},
         {"CALLS", ".dial.own_name", ".dial.src.ofdial", 1},
+        {"IMPORTS", ".bare.ts.__file__", ".app.cog", 0},
+        {"IMPORTS", ".bare_taken.js.__file__", ".app.cog", 0},
+        {"IMPORTS", ".near_taken.js.__file__", ".app.cog", 2},
+        {"CALLS", ".near_taken.near_taken", ".app.cog.ofcog", 1},
         {"IMPORTS", ".run.config.ts.__file__", ".run.config", 0},
         {"IMPORTS", ".beside.ts.__file__", ".signal", 0},
         {"IMPORTS", ".beside_alias.ts.__file__", ".lib.signal", 1},
