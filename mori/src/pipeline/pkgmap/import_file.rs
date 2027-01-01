@@ -6,22 +6,14 @@ use super::resolve::{module_file, split_last};
 use super::{dirname, join};
 use crate::import_path::{ends_with_import, stem};
 
-/// Is `file` part of the package of this project that `path` names? Its entry,
-/// such as `dist/index.js`, may not be in the index, but its folder is.
+/// Is `file` part of the package of this project with the name `path`? Its
+/// entry, such as `dist/index.js`, may not be in the index, but its folder is.
+/// A path below the package names a file itself.
 fn in_package(res: &Resolution<'_>, path: &[u8], file: &[u8]) -> bool {
     // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
-    let Some(map) = (unsafe { pkgmap() }) else {
+    let entry = unsafe { pkgmap() }.and_then(|map| lookup(map, path));
+    let Some(mut qn) = entry else {
         return false;
-    };
-    let mut package = path;
-    let mut qn = loop {
-        if let Some(entry) = lookup(map, package) {
-            break entry;
-        }
-        let Some((outer, _)) = split_last(package, b'/') else {
-            return false;
-        };
-        package = outer;
     };
     while let Some((outer, _)) = split_last(qn, b'.') {
         if let Some(node) = res.graph.qn(outer) {
