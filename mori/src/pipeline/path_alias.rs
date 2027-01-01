@@ -541,9 +541,6 @@ pub(crate) mod ffi {
                 Some((map?, config))
             })
             .collect();
-        let is_empty = |map: &Map| {
-            map.count == 0 && map.base_url.is_null() && !map.base_is_root
-        };
         if maps.iter().all(|(map, _)| is_empty(map)) {
             return null();
         }
@@ -617,16 +614,24 @@ pub(crate) mod ffi {
         release(all);
     }
 
-    /// The aliases of the nearest folder above the file, or null.
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn cbm_path_alias_find_for_file(
+    fn is_empty(map: &Map) -> bool {
+        map.count == 0 && map.base_url.is_null() && !map.base_is_root
+    }
+
+    /// The aliases of the nearest folder above the file that `wanted` is true
+    /// for, or null.
+    ///
+    /// # Safety
+    /// Both are null or alive.
+    unsafe fn find_scope(
         all: *const Aliases,
         file: *const c_char,
+        wanted: impl Fn(&Map) -> bool,
     ) -> *const Map {
         if file.is_null() {
             return null();
         }
-        // SAFETY: C lends the list and the path for the call.
+        // SAFETY: the caller upholds it.
         unsafe {
             let Some(all) = all.as_ref() else {
                 return null();
@@ -636,13 +641,35 @@ pub(crate) mod ffi {
                 .iter()
                 .find(|scope| {
                     let folder = bytes(scope.dir_prefix);
-                    folder.is_empty()
+                    let is_above = folder.is_empty()
                         || file.strip_prefix(folder).is_some_and(|rest| {
                             rest.is_empty() || rest.starts_with(b"/")
-                        })
+                        });
+                    is_above && scope.map.as_ref().is_some_and(&wanted)
                 })
                 .map_or(null(), |scope| scope.map)
         }
+    }
+
+    /// The aliases of the nearest folder above the file, or null.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_path_alias_find_for_file(
+        all: *const Aliases,
+        file: *const c_char,
+    ) -> *const Map {
+        // SAFETY: C lends the list and the path for the call.
+        unsafe { find_scope(all, file, |_| true) }
+    }
+
+    /// As [`cbm_path_alias_find_for_file`], past each configuration that has no
+    /// aliases and no base folder.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_path_alias_find_past_empty(
+        all: *const Aliases,
+        file: *const c_char,
+    ) -> *const Map {
+        // SAFETY: as above.
+        unsafe { find_scope(all, file, |map| !is_empty(map)) }
     }
 
     #[unsafe(no_mangle)]

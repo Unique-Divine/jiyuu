@@ -88,6 +88,10 @@ void cbm_path_alias_collection_free(cbm_path_alias_collection_t *coll);
 const cbm_path_alias_map_t *cbm_path_alias_find_for_file(const cbm_path_alias_collection_t *coll,
                                                          const char *rel_path);
 
+/* As cbm_path_alias_find_for_file, past each scope without aliases and a baseUrl. */
+const cbm_path_alias_map_t *cbm_path_alias_find_past_empty(const cbm_path_alias_collection_t *coll,
+                                                           const char *rel_path);
+
 /* The map's baseUrl, relative to the repo root, or NULL. Borrowed. */
 const char *cbm_path_alias_base_url(const cbm_path_alias_map_t *map);
 

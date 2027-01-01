@@ -79,7 +79,16 @@ pub(super) fn outside(source: &[u8], path: &[u8]) -> bool {
         }
         folder = dirname(folder);
     };
-    asked && lookup(map, &[FOLDER_KEY, name].concat()).is_none()
+    asked && !in_project(name)
+}
+
+/// Is the package that `path` names one of the project?
+pub(super) fn in_project(path: &[u8]) -> bool {
+    // SAFETY: as above.
+    let map = unsafe { pkgmap() };
+    package_name(path).zip(map).is_some_and(|(name, map)| {
+        lookup(map, &[FOLDER_KEY, name].concat()).is_some()
+    })
 }
 
 /// The module at `path`, or the folder if `path` names one with an `index`

@@ -21389,6 +21389,88 @@ TEST(pipeline_update_of_an_extended_config) {
     PASS();
 }
 
+/* A nearer tsconfig.json without aliases ends those further up, except for the packages of the
+ * project, whose package.json may name only built files. */
+TEST(pipeline_alias_past_a_nearer_config) {
+#define FN(name) "export function " name "(a) {\n  return a;\n}\n"
+#define USE(name, path) \
+    "import { " name " } from '" path "';\nexport function run() {\n  return " name "(1);\n}\n"
+    static const char *const files[][2] = {
+        {"package.json", "{\"name\": \"form\", \"main\": \"dist/index.js\"}"},
+        {"tsconfig.json",
+         "{\"compilerOptions\": {\"paths\": {\"form\": [\"./src\"], \"kit\": [\"./src/kit\"], "
+         "\"@acme/server\": [\"./packages/server/src\"], \"@/*\": [\"./src/*\"]}}}"},
+        {"src/index.ts", FN("form")},
+        {"src/kit.ts", FN("kit")},
+        {"src/part.ts", FN("part")},
+        {"src/near.ts", USE("kit", "kit")},
+        {"packages/server/package.json",
+         "{\"name\": \"@acme/server\", \"main\": \"dist/index.js\"}"},
+        {"packages/server/src/index.ts", FN("serve")},
+        /* As in tRPC, and as in React Hook Form, where both packages have one name. */
+        {"app/package.json", "{\"name\": \"form\", \"dependencies\": {\"form\": \"file:..\", "
+                             "\"@acme/server\": \"npm:@acme/server\", \"kit\": \"1\"}}"},
+        {"app/tsconfig.json", "{\"compilerOptions\": {\"strict\": true}}"},
+        {"app/self.ts", USE("form", "form")},
+        {"app/server.ts", USE("serve", "@acme/server")},
+        {"app/listed.ts", USE("kit", "kit")},
+        {"app/prefix.ts", USE("part", "@/part")},
+    };
+#undef FN
+#undef USE
+    static const struct {
+        const char *from;
+        const char *to;
+        int calls;
+    } want[] = {
+        {".src.near.run", ".src.kit.kit", 1},
+        {".app.self.run", ".form", 1},
+        {".app.server.run", ".serve", 1},
+        {".app.listed.run", ".kit", 0},
+    };
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 60; fillers += 60) {
+        char tmp[256];
+        char path[512];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_past_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            snprintf(path, sizeof(path), "pad/filler%d.js", i);
+            write_temp_file(tmp, path, "function pad() {}\n");
+        }
+        snprintf(path, sizeof(path), "%s/past.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int calls =
+                count_calls_with(s, project, want[i].from, want[i].to, "\"confidence\":0.95");
+            if (calls != want[i].calls) {
+                printf("  %d fillers: %s -> %s: %d\n", fillers, want[i].from, want[i].to, calls);
+                wrong++;
+            }
+        }
+        /* Not a listed package, so only the link of the import goes. */
+        int imports = count_edges_with(s, project, "IMPORTS", ".app.prefix.ts.__file__", "", NULL);
+        if (imports != 0) {
+            printf("  %d fillers: prefix.ts has %d imports\n", fillers, imports);
+            wrong++;
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A package that package.json asks for is none of the project's files, though one has its name.
  * Packages of the project and aliases can be asked for too, and keep their files. */
 TEST(pipeline_import_of_a_dependency) {
@@ -50845,6 +50927,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_import_of_a_dependency);
     RUN_TEST(pipeline_import_of_a_single_name_below_base_url);
     RUN_TEST(pipeline_update_of_an_extended_config);
+    RUN_TEST(pipeline_alias_past_a_nearer_config);
     RUN_TEST(pipeline_import_by_an_alias_that_no_setting_knows);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);

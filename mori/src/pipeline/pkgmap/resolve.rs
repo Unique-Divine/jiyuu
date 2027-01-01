@@ -3,7 +3,7 @@
 
 use super::graph::*;
 use super::import_file::target_at;
-use super::package_file::outside;
+use super::package_file::{in_project, outside};
 use super::{
     HashTable, PATH_LIMIT, c_bytes, cbm_pipeline_fqn_module, dirname, duplicate,
     join, limit,
@@ -14,16 +14,26 @@ use std::ptr::null;
 
 const COMPANION: &[u8] = b"Companion";
 
-/// Where an alias of `tsconfig.json` leads, or its `baseUrl`.
+/// Where an alias of `tsconfig.json` leads, or its `baseUrl`. Only the nearest
+/// configuration counts. But if it has neither, an alias further up can still
+/// say where the source of a package of the project is: its `package.json`
+/// often names only built files, which are not in the project.
 pub(super) fn aliased(res: &ModuleContext<'_>, path: &[u8]) -> Option<Text> {
     let source = res.source.filter(|_| !res.aliases.is_null())?;
-    let aliases =
+    let resolve = |aliases| {
+        with_c_string(path, |path| {
+            Text::new(unsafe { cbm_path_alias_resolve(aliases, path.as_ptr()) })
+        })
+    };
+    let nearest =
         unsafe { cbm_path_alias_find_for_file(res.aliases, source.as_ptr()) };
-    if aliases.is_null() {
-        return None;
-    }
-    with_c_string(path, |path| {
-        Text::new(unsafe { cbm_path_alias_resolve(aliases, path.as_ptr()) })
+    resolve(nearest).or_else(|| {
+        in_project(path)
+            .then(|| unsafe {
+                cbm_path_alias_find_past_empty(res.aliases, source.as_ptr())
+            })
+            .filter(|&aliases| aliases != nearest)
+            .and_then(resolve)
     })
 }
 

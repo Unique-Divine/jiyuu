@@ -381,6 +381,10 @@ unsafe extern "C" {
         aliases: *const c_void,
         source: *const c_char,
     ) -> *const c_void;
+    pub(super) fn cbm_path_alias_find_past_empty(
+        aliases: *const c_void,
+        source: *const c_char,
+    ) -> *const c_void;
     fn cbm_path_alias_base_folder(aliases: *const c_void) -> *const c_char;
     pub(super) fn cbm_path_alias_resolve(
         aliases: *const c_void,
