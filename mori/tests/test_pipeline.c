@@ -47831,6 +47831,136 @@ static const char *own_names(char *out, size_t size, const char *text, const cha
 /* In each language with a surface, one file defines functions, one uses them and
  * one has nothing to do with them. Rust and C must take the same route and read
  * the same files again, and not the third one. */
+bool cbm_helm_values_name_in_c(const char *base);
+bool cbm_is_kustomize_file_in_c(const char *name);
+bool cbm_is_k8s_manifest_in_c(const char *name, const char *content);
+bool cbm_build_path_in_c(const char *rel);
+bool cbm_gqlgen_is_config_path_in_c(const char *rel_path);
+bool cbm_graphql_text_defines_schema_in_c(const char *text, size_t len);
+bool cbm_go_text_has_method_in_c(const char *text, size_t len, const char *receiver_suffix);
+
+/* Up to `most` of the parts, one after the other. */
+static size_t random_text(unsigned *seed, const char *const *parts, int count, int most, char *out,
+                          size_t size) {
+    size_t len = 0;
+    out[0] = '\0';
+    *seed = *seed * 1103515245u + 12345u;
+    for (int left = (int)(*seed >> 16) % (most + 1); left > 0; left--) {
+        *seed = *seed * 1103515245u + 12345u;
+        const char *part = parts[(*seed >> 16) % (unsigned)count];
+        size_t add = strlen(part);
+        if (len + add >= size) {
+            break;
+        }
+        memcpy(out + len, part, add + 1);
+        len += add;
+    }
+    return len;
+}
+
+TEST(pipeline_file_kinds_match_c) {
+    static const char *const names[] = {"values",
+                                        "-",
+                                        ".yaml",
+                                        ".yml",
+                                        ".",
+                                        "prod",
+                                        "kustomization",
+                                        "Kustomization",
+                                        ".YAML",
+                                        "a/",
+                                        "/",
+                                        "docker-",
+                                        "compose",
+                                        "skaffold",
+                                        "_",
+                                        "gqlgen",
+                                        ".gqlgen",
+                                        ".md",
+                                        "x"};
+    static const char *const texts[] = {"type",
+                                        "extend",
+                                        "query",
+                                        "input",
+                                        "schema",
+                                        "Q",
+                                        " ",
+                                        "\n",
+                                        "{",
+                                        "}",
+                                        "(",
+                                        ")",
+                                        "[",
+                                        "]",
+                                        "\"",
+                                        "\"\"\"",
+                                        "\\",
+                                        "#",
+                                        "$",
+                                        "@",
+                                        "_",
+                                        "func",
+                                        "func (",
+                                        "\t",
+                                        "r *queryResolver",
+                                        "Resolver",
+                                        "r *queryResolver )",
+                                        "apiVersion:",
+                                        "APIVERSION:",
+                                        "apiVersion",
+                                        "é",
+                                        "1"};
+    enum { ROUNDS = 200000, KINDS = 8 };
+    static const char *const kinds[KINDS] = {"values", "kustomization", "manifest", "build",
+                                             "gqlgen", "schema",        "method",   "resolver"};
+    int hits[KINDS] = {0}, different = 0;
+    unsigned seed = 11;
+    for (int round = 0; round < ROUNDS; round++) {
+        char name[128], text[256];
+        random_text(&seed, names, sizeof(names) / sizeof(names[0]), 5, name, sizeof(name));
+        size_t len =
+            random_text(&seed, texts, sizeof(texts) / sizeof(texts[0]), 9, text, sizeof(text));
+        const bool found[KINDS][2] = {
+            {cbm_helm_values_name_in_c(name), cbm_helm_values_name(name)},
+            {cbm_is_kustomize_file_in_c(name), cbm_is_kustomize_file(name)},
+            {cbm_is_k8s_manifest_in_c(name, text), cbm_is_k8s_manifest(name, text)},
+            {cbm_build_path_in_c(name), cbm_build_path(name)},
+            {cbm_gqlgen_is_config_path_in_c(name), cbm_gqlgen_is_config_path(name)},
+            {cbm_graphql_text_defines_schema_in_c(text, len),
+             cbm_graphql_text_defines_schema(text, len)},
+            {cbm_go_text_has_method_in_c(text, len, NULL), cbm_go_text_has_method(text, len, NULL)},
+            {cbm_go_text_has_method_in_c(text, len, "Resolver"),
+             cbm_go_text_has_method(text, len, "Resolver")},
+        };
+        for (int kind = 0; kind < KINDS; kind++) {
+            hits[kind] += found[kind][0];
+            if (found[kind][0] != found[kind][1] && different++ < 20) {
+                printf("  %s: C %d, Rust %d\n    name %s\n    text %s\n", kinds[kind],
+                       found[kind][0], found[kind][1], name, text);
+            }
+        }
+    }
+    ASSERT_EQ(different, 0);
+    for (int kind = 0; kind < KINDS; kind++) {
+        printf("  %s: %d\n", kinds[kind], hits[kind]);
+        ASSERT_GT(hits[kind], 20);
+        ASSERT_LT(hits[kind], ROUNDS / 2);
+    }
+    /* A manifest is known by its first 4,096 bytes. */
+    static char large[5000];
+    for (int at = 4070; at < 4100; at++) {
+        memset(large, 'x', sizeof(large) - 1);
+        memcpy(large + at, "apiVersion:", 11);
+        ASSERT_EQ(cbm_is_k8s_manifest_in_c("a.yaml", large), cbm_is_k8s_manifest("a.yaml", large));
+    }
+    ASSERT_EQ(cbm_helm_values_name(NULL), cbm_helm_values_name_in_c(NULL));
+    ASSERT_EQ(cbm_build_path(NULL), cbm_build_path_in_c(NULL));
+    ASSERT_EQ(cbm_gqlgen_is_config_path(NULL), cbm_gqlgen_is_config_path_in_c(NULL));
+    ASSERT_EQ(cbm_graphql_text_defines_schema(NULL, 3), false);
+    ASSERT_EQ(cbm_go_text_has_method(NULL, 3, NULL), false);
+    PASS();
+}
+
 TEST(pipeline_definition_order_matches_c) {
     enum { PATHS = 12, FILES = 10, PARTS = 14, ROUNDS = 5000 };
     char names[PATHS][8];
@@ -50731,6 +50861,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
     RUN_TEST(pipeline_go_method_values_repair);
     RUN_TEST(pipeline_definition_order_matches_c);
+    RUN_TEST(pipeline_file_kinds_match_c);
     RUN_TEST(pipeline_changed_definitions_match_c);
     RUN_TEST(pipeline_new_files_repair);
     RUN_TEST(pipeline_commit_keeps_override_links);

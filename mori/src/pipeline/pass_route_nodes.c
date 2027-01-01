@@ -1034,6 +1034,11 @@ enum {
     GQLGEN_MAX_SCHEMA_GLOBS = 64,
 };
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that file_kinds.rs replaces, for comparison. */
+bool cbm_gqlgen_is_config_path_in_c(const char *rel_path);
+bool cbm_graphql_text_defines_schema_in_c(const char *text, size_t len);
+bool cbm_go_text_has_method_in_c(const char *text, size_t len, const char *receiver_suffix);
 static const char *const gqlgen_config_names[] = {
     "gqlgen.yml",
     "gqlgen.yaml",
@@ -1041,7 +1046,7 @@ static const char *const gqlgen_config_names[] = {
     ".gqlgen.yaml",
 };
 
-bool cbm_gqlgen_is_config_path(const char *rel_path) {
+bool cbm_gqlgen_is_config_path_in_c(const char *rel_path) {
     if (!rel_path) {
         return false;
     }
@@ -1081,7 +1086,7 @@ static size_t gql_skip_string(const char *text, size_t len, size_t i) {
     return i < len ? i + SKIP_ONE : len;
 }
 
-bool cbm_graphql_text_defines_schema(const char *text, size_t len) {
+bool cbm_graphql_text_defines_schema_in_c(const char *text, size_t len) {
     static const char *const kinds[] = {"type",  "interface", "input",     "enum",   "union",
                                         "scalar", "directive", "schema", "extend"};
     int depth = 0; /* braces and parentheses */
@@ -1116,7 +1121,7 @@ bool cbm_graphql_text_defines_schema(const char *text, size_t len) {
     return false;
 }
 
-bool cbm_go_text_has_method(const char *text, size_t len, const char *receiver_suffix) {
+bool cbm_go_text_has_method_in_c(const char *text, size_t len, const char *receiver_suffix) {
     static const char FUNC[] = "func";
     const char *suffix = receiver_suffix ? receiver_suffix : "";
     size_t fl = sizeof(FUNC) - SKIP_ONE;
@@ -1148,6 +1153,7 @@ bool cbm_go_text_has_method(const char *text, size_t len, const char *receiver_s
     }
     return false;
 }
+#endif
 
 static char *gqlgen_strndup(const char *s, size_t n) {
     char *out = cbm_alloc(CBM_MEM_CLASS_OTHER, n + SKIP_ONE);

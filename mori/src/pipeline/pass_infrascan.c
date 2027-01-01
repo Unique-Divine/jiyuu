@@ -32,18 +32,6 @@ enum {
 
 /* ── Internal helpers ────────────────────────────────────────────── */
 
-static void to_lower(const char *src, char *dst, size_t dst_sz) {
-    size_t i;
-    size_t len = strlen(src);
-    if (len >= dst_sz) {
-        len = dst_sz - SKIP_ONE;
-    }
-    for (i = 0; i < len; i++) {
-        dst[i] = (char)tolower((unsigned char)src[i]);
-    }
-    dst[i] = '\0';
-}
-
 /* Case-insensitive substring search */
 static const char *ci_strstr(const char *haystack, const char *needle) {
     if (!*needle) {
@@ -78,7 +66,23 @@ static int count_alnum_dash(const char *s) {
 
 /* ── File identification ────────────────────────────────────────── */
 
-bool cbm_is_kustomize_file(const char *name) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that file_kinds.rs replaces, for comparison. */
+bool cbm_is_kustomize_file_in_c(const char *name);
+bool cbm_is_k8s_manifest_in_c(const char *name, const char *content);
+static void to_lower(const char *src, char *dst, size_t dst_sz) {
+    size_t i;
+    size_t len = strlen(src);
+    if (len >= dst_sz) {
+        len = dst_sz - SKIP_ONE;
+    }
+    for (i = 0; i < len; i++) {
+        dst[i] = (char)tolower((unsigned char)src[i]);
+    }
+    dst[i] = '\0';
+}
+
+bool cbm_is_kustomize_file_in_c(const char *name) {
     if (!name) {
         return false;
     }
@@ -90,8 +94,8 @@ bool cbm_is_kustomize_file(const char *name) {
     return strcmp(lower, "kustomization.yml") == 0;
 }
 
-bool cbm_is_k8s_manifest(const char *name, const char *content) {
-    if (!name || !content || cbm_is_kustomize_file(name)) {
+bool cbm_is_k8s_manifest_in_c(const char *name, const char *content) {
+    if (!name || !content || cbm_is_kustomize_file_in_c(name)) {
         return false;
     }
     enum { K8S_PEEK_SZ = 4097 };
@@ -101,6 +105,7 @@ bool cbm_is_k8s_manifest(const char *name, const char *content) {
     buf[n] = '\0';
     return ci_strstr(buf, "apiVersion:") != NULL;
 }
+#endif
 
 /* ── Secret detection ───────────────────────────────────────────── */
 

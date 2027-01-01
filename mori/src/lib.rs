@@ -1807,6 +1807,9 @@ mod existing_generation;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/file_access.rs"]
 mod file_access;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/file_kinds.rs"]
+mod file_kinds;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/file_structure.rs"]
 mod file_structure;

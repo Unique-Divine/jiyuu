@@ -1171,7 +1171,10 @@ static void ci_compose(const ci_t *c, TSNode root, const char *dir, const ci_env
     }
 }
 
-bool cbm_build_path(const char *rel) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that file_kinds.rs replaces, for comparison. */
+bool cbm_build_path_in_c(const char *rel);
+bool cbm_build_path_in_c(const char *rel) {
     if (!rel || !ci_yaml_ext(rel)) {
         return false;
     }
@@ -1185,6 +1188,7 @@ bool cbm_build_path(const char *rel) {
     size_t cl = strlen("compose");
     return strncmp(b, "compose", cl) == 0 && (b[cl] == '.' || b[cl] == '-' || b[cl] == '_');
 }
+#endif
 
 static void ci_build_walk(CBMArena *a, const char *rel, const char *src, size_t len,
                           const char *dotenv, ci_t proto);

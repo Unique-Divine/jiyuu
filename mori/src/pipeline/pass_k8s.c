@@ -3179,7 +3179,10 @@ static int64_t k8s_external_chart(k8s_dep_link_t *l, const char *name, const cha
 
 /* ── A chart's own edges (PHASE 2 P2.4) ────────────────────────────── */
 
-bool cbm_helm_values_name(const char *base) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that file_kinds.rs replaces, for comparison. */
+bool cbm_helm_values_name_in_c(const char *base);
+bool cbm_helm_values_name_in_c(const char *base) {
     size_t vl = K8S_SLEN("values");
     if (!base || strncmp(base, "values", vl) != 0) {
         return false;
@@ -3194,6 +3197,7 @@ bool cbm_helm_values_name(const char *base) {
     }
     return strcmp(r, ".yaml") == 0 || strcmp(r, ".yml") == 0;
 }
+#endif
 
 /* Is `rel` a values file directly in chart dir `dir`? */
 static bool k8s_chart_values_file(const char *rel, const char *dir) {
