@@ -233,10 +233,8 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             return cbm_type_unknown();
         }
 
-        let owner = kt_type_qn_of(cbm_kotlin_eval_expression_type(
-            ctx,
-            receiver.as_raw(),
-        ));
+        let object = cbm_kotlin_eval_expression_type(ctx, receiver.as_raw());
+        let owner = kt_type_qn_of(object);
         if !owner.is_null() && !view.registry.is_null() {
             // `Plain.make()` means the companion of the class, never a method of it.
             let companion = if names_class(ctx, view, receiver, owner) {
@@ -410,6 +408,15 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
             if !target.is_null() {
                 emit(ctx, site, target, c"lsp_kt_extension", 0.85);
                 return cbm_type_unknown();
+            }
+            // The library functions that return the object itself.
+            if called
+                && matches!(
+                    CStr::from_ptr(member).to_bytes(),
+                    b"also" | b"apply" | b"takeIf" | b"takeUnless"
+                )
+            {
+                return object;
             }
         }
 

@@ -1266,6 +1266,58 @@ TEST(ktlsp_lambdas_in_a_long_chain) {
     PASS();
 }
 
+/* `also`, `apply`, `takeIf` and `takeUnless` return the object before the dot. A function of
+ * the project with such a name comes first, and its own type counts. */
+TEST(ktlsp_scope_function_returns_its_object) {
+    static const struct {
+        const char *body;
+        int kennels;
+        int pets;
+    } cases[] = {
+        {"k.also { }.speak()", 1, 0},
+        {"k.apply { }.speak()", 1, 0},
+        {"k.takeIf { true }?.speak()", 1, 0},
+        {"k.takeUnless { true }?.speak()", 1, 0},
+        {"val x = Kennel().apply { }\n    x.speak()", 1, 0},
+        {"val x = k.also { }\n    x.speak()", 1, 0},
+        {"k.also { it.speak() }.also { it.speak() }", 2, 0},
+        {"k.also { it.speak() }.apply { speak() }.takeIf { it.speak() }?.speak()", 4, 0},
+        {"k.also(::println).speak()", 1, 0},
+        {"k.let { Pet() }.speak()", 0, 0},
+        {"k.missing { }.speak()", 0, 0},
+        {"h.also { }.speak()", 0, 1},
+        {"p.apply { }.speak()", 0, 1},
+        {"c.takeIf { true }.speak()", 0, 1},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "class Pet {\n    fun speak(): Int = 1\n}\n"
+                 "class Kennel {\n    fun speak(): Int = 9\n}\n"
+                 "class House {\n    fun speak(): Int = 5\n"
+                 "    fun also(b: (House) -> Unit): Pet = Pet()\n}\n"
+                 "class Cage {\n    fun speak(): Int = 7\n}\n"
+                 "fun Cage.takeIf(b: (Cage) -> Boolean): Pet = Pet()\n"
+                 "fun used(k: Kennel, h: House, p: Pet, c: Cage) {\n    %s\n}\n",
+                 cases[i].body);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int kennels = count_resolved(r, "used", "Kennel.speak");
+        int pets = count_resolved(r, "used", "Pet.speak");
+        int others =
+            count_resolved(r, "used", "House.speak") + count_resolved(r, "used", "Cage.speak");
+        if (kennels != cases[i].kennels || pets != cases[i].pets || others != 0) {
+            printf("  %s: Kennel %d of %d, Pet %d of %d, others %d\n", cases[i].body, kennels,
+                   cases[i].kennels, pets, cases[i].pets, others);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* ── 12. Scope functions ───────────────────────────────────── */
 
 TEST(ktlsp_scope_let) {
@@ -6861,6 +6913,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_lambda_it_object);
     RUN_TEST(ktlsp_lambda_before_a_call);
     RUN_TEST(ktlsp_lambdas_in_a_long_chain);
+    RUN_TEST(ktlsp_scope_function_returns_its_object);
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
     RUN_TEST(ktlsp_lambda_receiver_from_declaration);
