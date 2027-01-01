@@ -882,8 +882,10 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
         for (int i = 0; namespaces && i < file_count; i++) {
             namespaces[i] = local_cache[i] ? local_cache[i]->namespace_name : NULL;
         }
+        mori_go_packages_t *go_packages = NULL;
         CBMHashTable *namespace_map =
-            namespaces ? cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count)
+            namespaces ? cbm_pipeline_namespace_map_for_run(ctx, namespaces, files, file_count,
+                                                            &go_packages)
                        : NULL;
         free(namespaces);
         for (int i = 0; i < file_count; i++) {
@@ -894,6 +896,7 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
             if (!result) {
                 continue;
             }
+            cbm_pipeline_name_go_imports(ctx, go_packages, files[i].rel_path, result, i);
             total_imports +=
                 create_import_edges_for_file(ctx, result, files[i].rel_path, namespace_map);
             create_channel_edges_for_file(ctx, result, files[i].rel_path);
@@ -901,6 +904,7 @@ int cbm_pipeline_pass_definitions(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t
                                          result->diagram_arrows.count);
             cbm_pipeline_create_env_configures_for_file(ctx, result, files[i].rel_path);
         }
+        mori_go_packages_free(go_packages);
         /* Publish instead of free — see the twin in pass_parallel.c (#1355). */
         cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
         cbm_pipeline_set_nsmap(namespace_map);
