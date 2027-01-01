@@ -3883,6 +3883,7 @@ typedef struct {
     int n_row_dependents;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     const cbm_closure_members_test_input_t *member_test;
+    int linked_count; /* the first dependents: those with a stored link */
 #endif
 } closure_plan_run_t;
 
@@ -4831,7 +4832,11 @@ static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t
         .deleted_doc_scope_changed = closure_surface_deleted_doc_scope_changed,
     };
     closure_surface_plan_t state = {.run = run};
-    return mori_closure_probe_surfaces_and_dependents(&state, &ops);
+    const char *decline = mori_closure_probe_surfaces_and_dependents(&state, &ops);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    run->linked_count = run->dependent_count;
+#endif
+    return decline;
 }
 
 static cbm_path_language_t closure_path_language(const char *rel) {
@@ -5667,7 +5672,7 @@ static void closure_plan_note(const closure_plan_run_t *run, const char *decline
     for (size_t i = 0; i < run->go_methods.count; i++) {
         closure_plan_note_line("= method ", run->go_methods.items[i].text, 0);
     }
-    for (int i = 0; i < run->dependent_count; i++) {
+    for (int i = 0; i < run->linked_count; i++) {
         closure_plan_note_line("= linked ", run->dependents[i], 0);
     }
 }
