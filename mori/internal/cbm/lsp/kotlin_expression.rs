@@ -5,7 +5,6 @@ use std::io::{Write, stderr};
 use std::ptr::null;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
-use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_bare_call::{
     cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
 };
@@ -19,12 +18,15 @@ use crate::kotlin_expression_nodes::{
     cbm_kotlin_unary_operator_method, direct_token, kotlin_lookup_method,
     kotlin_resolve_function_name, kt_materialized_constructor_qn, kt_type_qn_of,
 };
+use crate::kotlin_if_smart_cast::in_branches;
 use crate::kotlin_member_lookup::common_parent;
 use crate::kotlin_names::is_class;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
     cbm_kotlin_type_node_text, kotlin_resolve_class_name,
 };
+use crate::kotlin_type_tests::TypeTests;
+use crate::kotlin_when_smart_cast::in_entries;
 use crate::native_scope::{
     Scope, cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
 };
@@ -226,14 +228,14 @@ impl ExpressionContext {
         // SAFETY: The tree and native context stay live, and type names are
         // NUL-terminated strings in the arena.
         unsafe {
-            let (Some(then), Some(otherwise)) =
-                (node.field(c"consequence"), node.field(c"alternative"))
-            else {
+            if node.field(c"alternative").is_none() {
                 return cbm_type_unknown();
-            };
-            self.common_type(
-                &[then, otherwise].map(|branch| self.branch_type(ctx, branch)),
-            )
+            }
+            let mut types = Vec::new();
+            in_branches(ctx, self.arena, self.scope_slot, node, |branch| {
+                types.push(self.branch_type(ctx, branch));
+            });
+            self.common_type(&types)
         }
     }
 
@@ -252,8 +254,11 @@ impl ExpressionContext {
             )
         };
         if !is_block(block) {
-            // SAFETY: The branch borrows the live context's tree.
-            return unsafe { self.infer(ctx, Some(block)) };
+            // SAFETY: The branch borrows the live context's tree. The callback reads
+            // the scope of the branch, which has its casts.
+            return unsafe {
+                cbm_kotlin_eval_expression_type(ctx, block.as_raw())
+            };
         }
         let Some(value) = last_child(block) else {
             // SAFETY: The unknown type is static.
@@ -269,6 +274,10 @@ impl ExpressionContext {
             let outer = *self.scope_slot;
             let scope = cbm_scope_push(self.arena, outer);
             *self.scope_slot = scope;
+            let tests = TypeTests {
+                ctx,
+                arena: self.arena,
+            };
             for statement in block.named_children() {
                 match statement.kind().to_bytes() {
                     b"property_declaration" => {
@@ -284,6 +293,9 @@ impl ExpressionContext {
                         }
                     }
                     _ => {}
+                }
+                if !statement.same_as(value) {
+                    tests.after_statement(scope, statement);
                 }
             }
             let ty = cbm_kotlin_eval_expression_type(ctx, value.as_raw());
@@ -463,27 +475,15 @@ impl ExpressionContext {
                         return self.if_type(ctx, node);
                     }
                     if kind == b"when_expression" {
-                        let outer = *self.scope_slot;
-                        if let Some(subject) = child_kind(node, c"when_subject")
-                            && child_kind(subject, c"variable_declaration")
-                                .is_some()
-                        {
-                            // Only the entries see `x` in `when (val x = ..)`.
-                            *self.scope_slot = cbm_scope_push(self.arena, outer);
-                            cbm_kotlin_walk_bind_property(ctx, subject.as_raw());
-                        }
-                        let branches: Vec<Type> = node
-                            .named_children()
-                            .filter(|child| child.kind() == c"when_entry")
-                            .map(|entry| {
-                                last_child(entry).map_or_else(
-                                    || cbm_type_unknown(),
-                                    |branch| self.branch_type(ctx, branch),
-                                )
-                            })
-                            .collect();
-                        *self.scope_slot = outer;
-                        return self.common_type(&branches);
+                        let mut types = Vec::new();
+                        in_entries(
+                            ctx,
+                            self.arena,
+                            self.scope_slot,
+                            node,
+                            |branch| types.push(self.branch_type(ctx, branch)),
+                        );
+                        return self.common_type(&types);
                     }
                     if node.named_child_count() == 1 {
                         self.infer(ctx, node.named_child(0))

@@ -35685,10 +35685,13 @@ TEST(pipeline_kotlin_type_tests_across_files) {
         "fun assigned(x: Pet) {\n    var p = x\n    if (p is Dog) {\n"
         "        p = next(p)\n        p.speak()\n    }\n}\n"
         "fun returned(p: Pet) {\n    if (p !is Dog) return\n    p.speak()\n}\n"
-        "fun both(p: Pet): Boolean = p is Dog && p.speak() > 1\n"};
+        "fun both(p: Pet): Boolean = p is Dog && p.speak() > 1\n"
+        "fun value(p: Pet): Int = if (p !is Dog) 0 else p.speak()\n"
+        "fun entry(p: Pet) {\n    val n = when (p) { !is Dog -> 0\n else -> p.speak() }\n}\n"};
     static const char *const calls[][2] = {{".any", ".Pet.speak"},      {".nullable", ".Pet.speak"},
                                            {".tag", ".Pet.speak"},      {".assigned", ".Pet.speak"},
-                                           {".returned", ".Dog.speak"}, {".both", ".Dog.speak"}};
+                                           {".returned", ".Dog.speak"}, {".both", ".Dog.speak"},
+                                           {".value", ".Dog.speak"},    {".entry", ".Dog.speak"}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
