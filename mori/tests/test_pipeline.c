@@ -35045,7 +35045,9 @@ TEST(pipeline_kotlin_several_functions_fit) {
 /* The signature of a function names the object of its block, `Client.() -> Unit`. Then an
  * extension of that class is certain, although another class has a method of the name. A
  * method of the object comes first, then one of a block further out. A block of an unknown
- * function leaves the call open. The padding files make the second run a parallel one. */
+ * function leaves the call open. A property with a function type in a nearer object ends the
+ * search, and a private method further out is out of reach. The padding files make the second run a
+ * parallel one. */
 TEST(pipeline_kotlin_known_block_objects) {
     enum { FILES = 4, PADDING = 60 };
     const char *files[FILES + PADDING] = {"app/net/Client.kt", "app/build/Builder.kt",
@@ -35055,8 +35057,11 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun Client.config(a: Int) {}\nfun Client.install(a: Int) {}\n"
         "fun Client.tune(a: Int) {}\nfun engine(block: Client.() -> Unit) {}\n",
         "package app.build\nopen class Builder {\n    fun install(a: Int) {}\n"
-        "    fun own(a: Int) {}\n}\nfun build(block: Builder.() -> Unit) {}\n",
-        "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n",
+        "    fun own(a: Int) {}\n    private fun hide(a: Int) {}\n}\n"
+        "fun build(block: Builder.() -> Unit) {}\n",
+        "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n"
+        "class Far {\n    val own: (Int) -> Unit = {}\n}\nfun far(block: Far.() -> Unit) {}\n"
+        "fun near(block: app.use.Near.() -> Unit) {}\n",
         "package app.use\nimport app.net.*\nimport app.build.*\n"
         "fun known() { engine { config(1) } }\n"
         "fun nested() { engine { build { config(1) } } }\n"
@@ -35066,7 +35071,14 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun inherited() { sub { install(1) } }\n"
         "fun Sub.receiver() { install(1) }\n"
         "fun open() { engine { unknown { config(1) } } }\n"
-        "val local = build { fun Client.mine() { tune(1) } }\n"};
+        "val local = build { fun Client.mine() { tune(1) } }\n"
+        "class Near {\n    val own: (Int) -> Unit = {}\n    val install: Int = 1\n}\n"
+        "fun property() { build { near { own(1) } } }\n"
+        "fun farProperty() { build { far { own(1) } } }\n"
+        "fun number() { build { near { install(1) } } }\n"
+        "fun hidden() { build { engine { hide(1) } } }\n"
+        "class Owner {\n    private fun keep(a: Int) {}\n"
+        "    fun inside() { engine { keep(1) } }\n}\n"};
     static const struct {
         const char *caller, *callee;
         int count;
@@ -35076,7 +35088,9 @@ TEST(pipeline_kotlin_known_block_objects) {
                  {".member", ".Client.install", 0},    {".inherited", ".Builder.install", 1},
                  {".inherited", ".Client.install", 0}, {".receiver", ".Builder.install", 1},
                  {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0},
-                 {".mine", ".Client.tune", 1}};
+                 {".mine", ".Client.tune", 1},         {".property", ".Builder.own", 0},
+                 {".farProperty", ".Builder.own", 0},  {".number", ".Builder.install", 1},
+                 {".hidden", ".Builder.hide", 0},      {".inside", ".Owner.keep", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -35102,6 +35116,11 @@ TEST(pipeline_kotlin_known_block_objects) {
                        calls[i].callee);
                 wrong++;
             }
+        }
+        /* The property itself is the target where the file shows it. */
+        if (count_calls_with(s, project, ".property", ".Blocks.own", "") != 1) {
+            printf("  .property with %d files does not reach the property\n", counts[c]);
+            wrong++;
         }
         cbm_store_close(s);
         cbm_pipeline_free(p);

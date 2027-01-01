@@ -11,6 +11,7 @@ use crate::kotlin_constructors::constructor_target;
 use crate::kotlin_expression_nodes::{
     cbm_kotlin_registered_func_qn, kotlin_lookup_method, kt_type_qn_of,
 };
+use crate::kotlin_member_lookup::property_type;
 use crate::kotlin_names::{
     Around, call_return, called_function, callee, cannot_take,
     function_confidence, imports_other, is_class, is_extension_of,
@@ -55,6 +56,11 @@ unsafe extern "C" {
         function: *const RegisteredFunc,
     ) -> Type;
     fn cbm_kotlin_bare_bound_call(ty: Type) -> BoundCall;
+    fn cbm_kotlin_is_private(row: *const RegisteredFunc) -> bool;
+    fn cbm_kotlin_type_is_alias(
+        registry: *const TypeRegistry,
+        qn: *const c_char,
+    ) -> bool;
     pub(crate) fn cbm_kotlin_emit_bare_call(
         ctx: *mut KotlinContext,
         call: &RawNode,
@@ -123,22 +129,100 @@ unsafe fn yields_to_member(
     }
 }
 
-unsafe fn dispatch_receiver(
+/// Whether a property of the object takes a call of its name, so that Kotlin looks no
+/// further. A value of a known type without `invoke` cannot be called.
+unsafe fn has_callable_property(
+    ctx: *mut KotlinContext,
+    registry: *const TypeRegistry,
+    object: Name,
+    name: Name,
+) -> bool {
+    if registry.is_null() || object.is_null() {
+        return false;
+    }
+    // SAFETY: The registry owns its rows, and the names are live.
+    unsafe {
+        let Some(ty) = property_type(
+            registry,
+            CStr::from_ptr(object),
+            CStr::from_ptr(name),
+        ) else {
+            return false;
+        };
+        let value = known_qn(ty);
+        value.is_null()
+            // From another file, a function type has its text as its name.
+            || CStr::from_ptr(value).to_bytes().contains(&b'(')
+            || cbm_kotlin_type_is_alias(registry, value)
+            || !kotlin_lookup_method(ctx, value, ffi_output::c_str(c"invoke"))
+                .is_null()
+    }
+}
+
+/// The method that a call without a receiver means on this object, or null.
+unsafe fn method_on(
     ctx: *mut KotlinContext,
     site: &RawNode,
     owner: Name,
     name: Name,
-) -> Option<Type> {
+) -> *const RegisteredFunc {
     if owner.is_null() {
-        return None;
+        return ptr::null();
     }
     // SAFETY: The assigned receiver, call site and context are live.
     unsafe {
         let arguments = argument_count(BorrowedNode::from_root(site));
         let row = callee(ctx, owner, name, arguments, site);
         if row.is_null() || is_plain_function_as_likely(ctx, row, site) {
-            return None;
+            return ptr::null();
         }
+        row
+    }
+}
+
+/// Whether the method is private to a class that the call is not in.
+unsafe fn is_hidden(row: *const RegisteredFunc, enclosing_class: Name) -> bool {
+    // SAFETY: A non-null row and its name belong to the live registry.
+    unsafe {
+        if row.is_null() || !cbm_kotlin_is_private(row) {
+            return false;
+        }
+        let qn = cbm_kotlin_registered_func_qn(row);
+        if qn.is_null() || enclosing_class.is_null() {
+            return true;
+        }
+        let qn = CStr::from_ptr(qn).to_bytes();
+        let Some(dot) = qn.iter().rposition(|&byte| byte == b'.') else {
+            return true;
+        };
+        // A class nested in the owner sees the method too.
+        !CStr::from_ptr(enclosing_class)
+            .to_bytes()
+            .strip_prefix(&qn[..dot])
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"."))
+    }
+}
+
+unsafe fn dispatch_receiver(
+    ctx: *mut KotlinContext,
+    site: &RawNode,
+    owner: Name,
+    name: Name,
+) -> Option<Type> {
+    // SAFETY: The caller lends the receiver, the call site and the context.
+    unsafe { call_method(ctx, site, method_on(ctx, site, owner, name)) }
+}
+
+unsafe fn call_method(
+    ctx: *mut KotlinContext,
+    site: &RawNode,
+    row: *const RegisteredFunc,
+) -> Option<Type> {
+    if row.is_null() {
+        return None;
+    }
+    // SAFETY: The registry of the live context owns the row.
+    unsafe {
         let qn = cbm_kotlin_registered_func_qn(row);
         if qn.is_null() {
             return None;
@@ -333,11 +417,18 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             let function =
                 called_function(ctx, CStr::from_ptr(name), arguments, &around);
             if !is_extension_of(ctx, CStr::from_ptr(name), function, this_qn) {
+                if has_callable_property(ctx, view.registry, this_qn, name) {
+                    return cbm_type_unknown();
+                }
                 for &object in &outer {
-                    if let Some(result) =
-                        dispatch_receiver(ctx, site, object, name)
+                    let row = method_on(ctx, site, object, name);
+                    if !is_hidden(row, view.enclosing_class)
+                        && let Some(result) = call_method(ctx, site, row)
                     {
                         return result;
+                    }
+                    if has_callable_property(ctx, view.registry, object, name) {
+                        return cbm_type_unknown();
                     }
                 }
             }
