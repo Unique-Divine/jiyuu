@@ -151,26 +151,63 @@ fn old_line(line: &[u8]) -> Values {
     )
 }
 
+/// The text of each `//` comment that is not inside a `/* */` comment.
+fn line_comments(head: &[u8]) -> Vec<&[u8]> {
+    const LONGEST: usize = 1024;
+    let mut inside = false;
+    let mut comments = Vec::new();
+    for line in head.split(|&b| b == b'\n') {
+        let mut rest = line.trim_ascii();
+        loop {
+            if inside {
+                let Some(end) = rest.windows(2).position(|w| w == b"*/") else {
+                    break;
+                };
+                rest = rest[end + 2..].trim_ascii_start();
+                inside = false;
+            } else if let Some(text) = rest.strip_prefix(b"//") {
+                if text.len() <= LONGEST {
+                    comments.push(text);
+                }
+                break;
+            } else if let Some(text) = rest.strip_prefix(b"/*") {
+                rest = text;
+                inside = true;
+            } else {
+                break;
+            }
+        }
+    }
+    comments
+}
+
+/// The part before the last blank line. An old constraint stands there.
+fn before_blank_line(head: &[u8]) -> &[u8] {
+    let (mut start, mut end) = (0, 0);
+    for line in head.split_inclusive(|&b| b == b'\n') {
+        if line.ends_with(b"\n") && line.trim_ascii().is_empty() {
+            end = start;
+        }
+        start += line.len();
+    }
+    &head[..end]
+}
+
 /// Can a build without tags of its own contain the file? `head` is the source
 /// before the `package` line. A line that Go cannot read leaves no file out.
 pub(crate) fn can_build(head: &[u8]) -> bool {
-    const LONGEST: usize = 1024;
-    let comments = || {
-        head.split(|&b| b == b'\n')
-            .map(<[u8]>::trim_ascii)
-            .filter(|line| line.len() <= LONGEST)
-            .filter_map(|line| line.strip_prefix(b"//"))
-    };
     let after = |line: &'_ [u8], word: &[u8]| {
         line.strip_prefix(word).is_some_and(|rest| {
             rest.first().is_some_and(u8::is_ascii_whitespace)
         })
     };
-    if let Some(line) = comments().find(|line| after(line, b"go:build")) {
+    let comments = line_comments(head);
+    if let Some(line) = comments.iter().find(|line| after(line, b"go:build")) {
         let mut expression = Expression(&line[b"go:build".len()..]);
         return expression.any().is_none_or(|value| value.yes);
     }
-    comments()
+    line_comments(before_blank_line(head))
+        .into_iter()
         .map(<[u8]>::trim_ascii_start)
         .filter(|line| after(line, b"+build"))
         .all(|line| old_line(&line[b"+build".len()..]).yes)
@@ -200,6 +237,11 @@ mod tests {
             ("// +build linux,ignore darwin\n\n", true),
             ("// +build linux\n// +build tools\n\n", false),
             ("//go:build linux\n// +build ignore\n\n", true),
+            ("/* text\n//go:build ignore\n*/\n\n", true),
+            ("/* text */\n//go:build ignore\n", false),
+            ("/* a */ /* b\n*/\n// +build ignore\r\n\r\n", false),
+            ("// +build ignore\n", true),
+            ("// +build ignore\n\n// Package shop sells.\n", false),
         ] {
             assert_eq!(can_build(head.as_bytes()), expected, "{head:?}");
         }
