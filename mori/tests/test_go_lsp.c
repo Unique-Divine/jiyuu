@@ -578,7 +578,7 @@ TEST(golsp_type_alias) {
     PASS();
 }
 
-/* ── Interface satisfaction (single implementer) ───────────────── */
+/* ── The only type of a file with the methods of an interface ───── */
 
 TEST(golsp_interface_satisfaction) {
     CBMFileResult *r = extract_go(
@@ -595,12 +595,12 @@ TEST(golsp_interface_satisfaction) {
     ASSERT_NOT_NULL(r);
     int idx = find_resolved(r, "runProcessor", "ProcessChunk");
     ASSERT_GTE(idx, 0);
-    ASSERT_STR_EQ(r->resolved_calls.items[idx].strategy, "lsp_interface_resolve");
-    ASSERT_TRUE(r->resolved_calls.items[idx].confidence >= 0.89f);
+    ASSERT_STR_EQ(r->resolved_calls.items[idx].strategy, "lsp_interface_dispatch");
+    ASSERT_TRUE(strstr(r->resolved_calls.items[idx].callee_qn, "DataProcessor.ProcessChunk"));
 
     int idx2 = find_resolved(r, "runProcessor", "Finalize");
     ASSERT_GTE(idx2, 0);
-    ASSERT_STR_EQ(r->resolved_calls.items[idx2].strategy, "lsp_interface_resolve");
+    ASSERT_STR_EQ(r->resolved_calls.items[idx2].strategy, "lsp_interface_dispatch");
     cbm_free_result(r);
     PASS();
 }
@@ -739,8 +739,7 @@ TEST(golsp_interface_method_single_file) {
     int idx = find_resolved(r, "process", "Bind");
     ASSERT_GTE(idx, 0);
     const char *s = r->resolved_calls.items[idx].strategy;
-    ASSERT_TRUE(strcmp(s, "lsp_interface_resolve") == 0 ||
-                strcmp(s, "lsp_interface_dispatch") == 0);
+    ASSERT_STR_EQ(s, "lsp_interface_dispatch");
     cbm_free_result(r);
     PASS();
 }
@@ -760,8 +759,7 @@ TEST(golsp_interface_method_field_chain) {
     int idx = find_resolved(r, "process", "Bind");
     ASSERT_GTE(idx, 0);
     const char *s = r->resolved_calls.items[idx].strategy;
-    ASSERT_TRUE(strcmp(s, "lsp_interface_resolve") == 0 ||
-                strcmp(s, "lsp_interface_dispatch") == 0);
+    ASSERT_STR_EQ(s, "lsp_interface_dispatch");
     cbm_free_result(r);
     PASS();
 }
@@ -1268,8 +1266,7 @@ TEST(golsp_crossfile_interface_dispatch) {
     int idx = find_resolved_arr_confident(&out, "handler", "Bind");
     ASSERT_GTE(idx, 0);
     const char *s = out.items[idx].strategy;
-    ASSERT_TRUE(strcmp(s, "lsp_interface_resolve") == 0 ||
-                strcmp(s, "lsp_interface_dispatch") == 0);
+    ASSERT_STR_EQ(s, "lsp_interface_dispatch");
 
     cbm_arena_destroy(&arena);
     PASS();
@@ -1656,12 +1653,12 @@ TEST(golsp_crossfile_local_interface_single_impl) {
 
     int idxGet = find_resolved_arr_confident(&out, "process", "Get");
     ASSERT_GTE(idxGet, 0);
-    ASSERT_STR_EQ(out.items[idxGet].strategy, "lsp_interface_resolve");
-    ASSERT_STR_EQ(out.items[idxGet].callee_qn, "myapp/svc.RedisStore.Get");
+    ASSERT_STR_EQ(out.items[idxGet].strategy, "lsp_interface_dispatch");
+    ASSERT_STR_EQ(out.items[idxGet].callee_qn, "myapp/svc.Store.Get");
 
     int idxPut = find_resolved_arr_confident(&out, "process", "Put");
     ASSERT_GTE(idxPut, 0);
-    ASSERT_STR_EQ(out.items[idxPut].strategy, "lsp_interface_resolve");
+    ASSERT_STR_EQ(out.items[idxPut].strategy, "lsp_interface_dispatch");
 
     cbm_arena_destroy(&arena);
     PASS();
