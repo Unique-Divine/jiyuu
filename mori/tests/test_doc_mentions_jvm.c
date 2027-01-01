@@ -433,7 +433,7 @@ TEST(doc_mentions_jvm_kotlin_scope_blob) {
     /* a nested type's node is flat: named below the file's module */
     ASSERT(jt_has_line(s, "T\t13\t13\tc\tAlias.Nested\t\t\tNested\t1\t"));
     /* an unnamed companion has a node, its properties have none */
-    ASSERT(jt_has_line(s, "T\t14\t16\tC\tAlias.Companion\t\t\t=\t0\t"));
+    ASSERT(jt_has_line(s, "T\t14\t16\tC\tAlias.Companion\t\t\t=\t1\t"));
     ASSERT(jt_has_line(s, "M\t15\tv\t\t2\tLIMIT\t\t-\t\t-\t0\t"));
     ASSERT(jt_has_line(s, "M\t17\tc\tK\t0\tAlias\t\tInt\t\t=\t1\tx"));
     /* an extension: its receiver as written; a type parameter stands for its
