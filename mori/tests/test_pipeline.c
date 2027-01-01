@@ -46714,7 +46714,7 @@ TEST(pipeline_go_method_values_repair) {
         const char *file[4];
         int edges;     /* of File, which changes */
         int untouched; /* of Buf, which fits an interface with two parameters only */
-        bool full;     /* a full index, as for every change of this kind */
+        bool full;     /* a full index, not an update of some files */
         const char *method; /* the file with the method, if not disk/read.go */
     } steps[] = {
         {{"disk/read.go", GO_READ("a int", "int") "\nfunc help() {}\n"}, .edges = 1},
@@ -46726,12 +46726,12 @@ TEST(pipeline_go_method_values_repair) {
         {{"disk/read.go", GO_READ("a int", "int")}, .edges = 1},
         {{"api/api.go", GO_API("a, b int")}, .untouched = 1},
         {{"api/api.go", GO_API("a /* b, c */ int")}, .edges = 1},
-        {{"disk/read.go", GO_READ("a int", "(n int, err error)")}, .full = true},
+        {{"disk/read.go", GO_READ("a int", "(n int, err error)")}, .edges = 0},
         {{"disk/read.go", GO_READ("größe int", "(int /* a, b */)")}, .edges = 1},
         /* No type fits the interface, then one does. */
         {{"api/api.go", GO_API("a, b, c int")}, .edges = 0},
         {{"api/api.go", GO_API("a int")}, .edges = 1},
-        /* From here on a type gets or loses a member, which takes a full index.
+        /* A type that gets or loses a member takes a full index.
          * The method moves to another file and back. */
         {{"disk/read.go", "package disk\n\nfunc help() {}\n", "disk/file.go",
           GO_FILE "func (f *File) Read(a int) int { return a }\n"},
@@ -46754,10 +46754,8 @@ TEST(pipeline_go_method_values_repair) {
         {{"disk/file.go", GO_FILE "func (f *File) Size() int { return 0 }\n"},
          .edges = 1,
          .full = true},
-        {{"api/api.go", GO_API("a int) int\n\tSize(unit int")}, .full = true},
-        {{"disk/file.go", GO_FILE "func (f *File) Size(unit int) int { return 0 }\n"},
-         .edges = 1,
-         .full = true},
+        {{"api/api.go", GO_API("a int) int\n\tSize(unit int")}, .edges = 0},
+        {{"disk/file.go", GO_FILE "func (f *File) Size(unit int) int { return 0 }\n"}, .edges = 1},
     };
 #undef GO_API
 #undef GO_READ
@@ -46769,13 +46767,14 @@ TEST(pipeline_go_method_values_repair) {
     ASSERT_EQ(tree_write(&f, base, sizeof(base) / sizeof(base[0])), 0);
     ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
     ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "disk/file.go", "api/api.go"), 1);
+    int other_routes = 0;
     for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
         const char *method = steps[i].method ? steps[i].method : "disk/read.go";
         cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
         ASSERT_EQ(tree_write(&f, (const char *const(*)[2])steps[i].file, 2), 0);
         ASSERT_EQ(commit_index(&f, f.db, &route), 0);
         printf("  step %zu: route %d\n", i, (int)route);
-        ASSERT_EQ(route == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR, !steps[i].full);
+        other_routes += (route == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR) == steps[i].full;
         ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "disk/file.go", "api/api.go"),
                   steps[i].edges);
         ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", method, "api/api.go"), steps[i].edges);
@@ -46783,6 +46782,7 @@ TEST(pipeline_go_method_values_repair) {
                   steps[i].untouched);
         ASSERT_EQ(commit_graph_differences(&f), 0);
     }
+    ASSERT_EQ(other_routes, 0);
     th_rmtree(f.root);
     PASS();
 }
