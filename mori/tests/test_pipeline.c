@@ -16570,6 +16570,7 @@ TEST(pipeline_delta_loads_match_c) {
 typedef struct {
     int fault; /* the step that fails, or -1 */
     int files[3];
+    int calls;
     char trace[16];
     int count;
 } related_trace_t;
@@ -16584,6 +16585,12 @@ static int related_defines(void *data, int file) {
     related_trace_t *trace = data;
     related_note(trace, (char)('0' + file));
     return trace->files[file];
+}
+
+static int related_calls(void *data) {
+    related_trace_t *trace = data;
+    related_note(trace, 'C');
+    return trace->calls;
 }
 
 static int related_step(void *data, cbm_related_step_t step) {
@@ -16643,7 +16650,8 @@ TEST(pipeline_emptied_folders_match_c) {
 
 /* Every combination of the inputs, with each step failing once. */
 TEST(pipeline_related_steps_match_c) {
-    static const cbm_related_ops_t ops = {.defines = related_defines, .step = related_step};
+    static const cbm_related_ops_t ops = {
+        .defines = related_defines, .calls = related_calls, .step = related_step};
     static const int files[][3] = {{0, 0, 0}, {0, 1, 0}, {0, -1, 1}, {1, 0, 0}};
     int whole_runs = 0;
     int document_runs = 0;
@@ -16651,12 +16659,13 @@ TEST(pipeline_related_steps_match_c) {
         for (int purged = -1; purged <= 1; purged++) {
             for (int changed = 0; changed <= 3; changed++) {
                 for (int fast = 0; fast < 2; fast++) {
-                    for (int fault = -1; fault <= CBM_RELATED_DOCUMENTS; fault++) {
+                    for (int at = 0; at < 3 * (CBM_RELATED_DOCUMENTS + 2); at++) {
+                        int fault = at / 3 - 1;
                         related_trace_t trace[2];
                         bool whole[2];
                         int rc[2];
                         for (int side = 0; side < 2; side++) {
-                            trace[side] = (related_trace_t){.fault = fault};
+                            trace[side] = (related_trace_t){.fault = fault, .calls = at % 3 - 1};
                             memcpy(trace[side].files, files[f], sizeof(files[f]));
                             rc[side] = side == 0
                                            ? cbm_rust_related_steps(&trace[0], &ops, purged,
@@ -47404,6 +47413,120 @@ TEST(pipeline_semantic_batched_matches_unbatched) {
     PASS();
 }
 
+/* The vectors of an update are those of a new index, also if the edited file defines
+ * nothing itself. `mark` first changes the stored ones, to see whether they stay. */
+static int vectors_after_edit(const char *repo, const char *db, const char *file, const char *text,
+                              bool mark, bool *kept, bool *equal) {
+    if (mark) {
+        cbm_store_t *store = cbm_store_open_path(db);
+        int rc = store ? cbm_store_exec(store, "UPDATE token_vectors SET idf = 77;") : -1;
+        cbm_store_close(store);
+        if (rc != CBM_STORE_OK) {
+            return -1;
+        }
+    }
+    write_temp_file(repo, file, text);
+    XlangEnvSave saved = xlang_env_select(true);
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    int rc = p ? cbm_pipeline_run(p) : -1;
+    cbm_pipeline_free(p);
+    int route = (int)cbm_pipeline_incremental_test_last_route();
+    xlang_env_restore(&saved);
+    char fresh[512];
+    snprintf(fresh, sizeof(fresh), "%s.fresh", db);
+    p = cbm_pipeline_new(repo, fresh, CBM_MODE_FULL);
+    rc = rc == 0 && p ? cbm_pipeline_run(p) : -1;
+    cbm_pipeline_free(p);
+    cbm_store_t *a = cbm_store_open_path(db);
+    cbm_store_t *b = cbm_store_open_path(fresh);
+    sqlite3_stmt *st = NULL;
+    if (rc == 0 && a && b &&
+        sqlite3_prepare_v2(cbm_store_get_db(a), "SELECT COUNT(*) FROM token_vectors WHERE idf = 77",
+                           -1, &st, NULL) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW) {
+        *kept = sqlite3_column_int(st, 0) > 0;
+        int nodes = 0;
+        int tokens = 0;
+        *equal = sem_same_rows(cbm_store_get_db(a), cbm_store_get_db(b),
+                               "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
+                               "JOIN nodes n ON n.id = v.node_id ORDER BY n.qualified_name",
+                               &nodes, NULL) &&
+                 sem_same_rows(cbm_store_get_db(a), cbm_store_get_db(b),
+                               "SELECT token, hex(vector), idf FROM token_vectors ORDER BY token",
+                               &tokens, NULL) &&
+                 nodes > 0 && tokens > 0;
+    } else {
+        route = -1;
+    }
+    sqlite3_finalize(st);
+    cbm_store_close(a);
+    cbm_store_close(b);
+    cbm_unlink(fresh);
+    return route;
+}
+
+TEST(pipeline_update_vectors_follow_calls_without_definitions) {
+    static const struct {
+        const char *shop, *shop_text, *caller, *before, *comment, *after;
+    } cases[] = {
+        {"t.go",
+         "package shop\n\ntype Shelf struct{}\n\nfunc (s *Shelf) Add(n string) {}\n\n"
+         "type Cart struct{}\n\nfunc (c *Cart) Add(n string) {}\n\n"
+         "func Get() *Shelf { return nil }\n\nfunc GetCart() *Cart { return nil }\n\n"
+         "func Both() (*Cart, *Shelf) { return nil, nil }\n",
+         "a.go",
+         "package shop\n\nvar (\n\tone, two = Get(), GetCart()\n"
+         "\tF = func(s *Shelf) {\n\t\ts.Add(\"a\")\n\t}\n)\n",
+         "package shop\n\n// words\nvar (\n\tone, two = Get(), GetCart()\n"
+         "\tF = func(s *Shelf) {\n\t\ts.Add(\"a\")\n\t}\n)\n",
+         "package shop\n\n// words\nvar (\n\tone, two = Both()\n"
+         "\tF = func(s *Shelf) {\n\t\ts.Add(\"a\")\n\t}\n)\n"},
+        {"t.ts",
+         "export function getShelf() { return 1; }\nexport function getCart() { return 2; }\n"
+         "export function both() { return 3; }\n",
+         "a.ts", "import { both, getCart, getShelf } from './t';\n\ngetShelf();\ngetCart();\n",
+         "import { both, getCart, getShelf } from './t';\n\n// words\ngetShelf();\ngetCart();\n",
+         "import { both, getCart, getShelf } from './t';\n\n// words\nboth();\n"},
+        {"t.py",
+         "def get_shelf():\n    return 1\n\n\ndef get_cart():\n    return 2\n\n\n"
+         "def both():\n    return 3\n",
+         "a.py", "from t import both, get_cart, get_shelf\n\nget_shelf()\nget_cart()\n",
+         "from t import both, get_cart, get_shelf\n\n# words\nget_shelf()\nget_cart()\n",
+         "from t import both, get_cart, get_shelf\n\n# words\nboth()\n"},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char repo[] = "/tmp/cbm_call_vectors_XXXXXX", db[256];
+        ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+        snprintf(db, sizeof(db), "%s/index.db", repo);
+        write_temp_file(repo, "go.mod", "module example.com/shop\n\ngo 1.22\n");
+        write_temp_file(repo, cases[c].shop, cases[c].shop_text);
+        write_temp_file(repo, cases[c].caller, cases[c].before);
+        cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        int rc = cbm_pipeline_run(p);
+        cbm_pipeline_free(p);
+        ASSERT_EQ(rc, 0);
+
+        bool kept = false, equal = false;
+        int route =
+            vectors_after_edit(repo, db, cases[c].caller, cases[c].after, false, &kept, &equal);
+        printf("%s: call equal %d; ", cases[c].caller, equal);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_TRUE(equal);
+        route = vectors_after_edit(repo, db, cases[c].caller, cases[c].before, true, &kept, &equal);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_FALSE(kept);
+        ASSERT_TRUE(equal);
+        /* No call changes, so the vectors stay as they are. */
+        route =
+            vectors_after_edit(repo, db, cases[c].caller, cases[c].comment, true, &kept, &equal);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_TRUE(kept);
+        th_rmtree(repo);
+    }
+    PASS();
+}
+
 /* CBM_SEM_PAIR_SIGNALS (+ _FLOOR) is the semantic engine's measuring
  * harness: it records each scored pair with its signal values, from a floor
  * below the threshold up. Recording must never change the graph: the same
@@ -51484,6 +51607,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_semantic_edges_no_functions);
     RUN_TEST(pipeline_semantic_batched_matches_unbatched);
     RUN_TEST(pipeline_semantic_pair_signals_never_change_the_graph);
+    RUN_TEST(pipeline_update_vectors_follow_calls_without_definitions);
     RUN_TEST(pipeline_semantic_edges_carry_p);
     RUN_TEST(pipeline_semantic_edge_bounds);
     RUN_TEST(pipeline_semantic_real_inputs);

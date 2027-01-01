@@ -6138,6 +6138,13 @@ static const closure_publish_ops_t closure_publish_ops = {
  *
  * Takes ownership of changed_files/deleted/mode_skipped/old_cov/plan and
  * closes `store` (the routing read connection). */
+/* The calls of the files that a repair reads again (repair_calls.rs). */
+typedef struct cbm_repair_calls cbm_repair_calls_t;
+extern cbm_repair_calls_t *cbm_rust_repair_calls(cbm_store_t *store, const char *project,
+                                                 const char *const *paths, int count);
+extern int cbm_rust_repair_calls_changed(const cbm_repair_calls_t *calls, cbm_store_t *store);
+extern void cbm_rust_repair_calls_free(cbm_repair_calls_t *calls);
+
 typedef struct {
     cbm_pipeline_t *pipeline;
     const char *db_path;
@@ -6181,6 +6188,7 @@ typedef struct {
     const char **purge_paths;
     bool *purge_stored;         /* the index held purge_paths[i] */
     bool purged_definitions;    /* a purged file held a definition */
+    cbm_repair_calls_t *calls;  /* of the purged files, without purged_definitions */
     bool doc_candidates_merged; /* the staged rows are complete */
     int purge_count;
     cbm_coverage_row_t *cov;
@@ -6397,6 +6405,13 @@ static bool closure_snapshot_inbound(void *data) {
             return false;
         }
         run->purged_definitions = run->purged_definitions || defines;
+    }
+    if (!run->purged_definitions) {
+        run->calls = cbm_rust_repair_calls(run->staging, run->project,
+                                           (const char *const *)run->purge_paths, run->purge_count);
+        if (!run->calls) {
+            return false;
+        }
     }
     return cbm_delta_snapshot_inbound(run->staging, run->project, run->purge_paths,
                                       run->purge_count, &run->snapshot, &run->snapshot_count) == 0;
@@ -7102,6 +7117,11 @@ static int closure_related_defines(void *data, int file) {
     return cbm_delta_file_defines(run->staging, run->project, run->purge_paths[file], &stored);
 }
 
+static int closure_related_calls(void *data) {
+    closure_run_t *run = ((closure_related_t *)data)->run;
+    return cbm_rust_repair_calls_changed(run->calls, run->staging);
+}
+
 static int closure_related_load(closure_related_t *related) {
     closure_run_t *run = related->run;
     int rc = related->ctx.gbuf
@@ -7176,6 +7196,7 @@ static int closure_patch_relatedness(void *data) {
     closure_run_t *run = data;
     static const cbm_related_ops_t ops = {
         .defines = closure_related_defines,
+        .calls = closure_related_calls,
         .step = closure_related_step,
     };
     closure_related_t related = {
@@ -7212,6 +7233,9 @@ int cbm_pipeline_test_related_steps_c(void *data, const cbm_related_ops_t *ops, 
     int defines = purged;
     for (int i = 0; i < changed && defines == 0; i++) {
         defines = ops->defines(data, i);
+    }
+    if (defines == 0) {
+        defines = ops->calls(data);
     }
     *whole = defines != 0;
     int rc = defines >= 0 ? ops->step(data, CBM_RELATED_LOAD) : CBM_NOT_FOUND;
@@ -7525,6 +7549,7 @@ static void closure_execute_finish(closure_run_t *run, int result) {
     free(run->cov);
     free(run->purge_paths);
     free(run->purge_stored);
+    cbm_rust_repair_calls_free(run->calls);
     if (run->registry) {
         cbm_registry_free(run->registry);
     }

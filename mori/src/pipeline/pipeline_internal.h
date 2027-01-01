@@ -2583,6 +2583,8 @@ typedef enum {
 typedef struct {
     /* 1 if a changed file holds a definition, 0 if not, negative on an error. */
     int (*defines)(void *data, int file);
+    /* The same for the calls that the repair changed. Asked if no file defines any. */
+    int (*calls)(void *data);
     int (*step)(void *data, cbm_related_step_t step);
 } cbm_related_ops_t;
 /* `whole` tells whether the passes ran over the whole graph. */

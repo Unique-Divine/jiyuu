@@ -1872,6 +1872,9 @@ mod purge_folders;
 #[path = "pipeline/relatedness.rs"]
 mod relatedness;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/repair_calls.rs"]
+mod repair_calls;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/repair_refusals.rs"]
 mod repair_refusals;
 #[cfg(feature = "native-engine-abi")]

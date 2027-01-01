@@ -2,8 +2,9 @@
 //!
 //! One definition changes the word weights, and with them the vectors, scores
 //! and document candidates of all others. A repair that touched one therefore
-//! runs these passes over the whole graph. Without one, only the changed
-//! documents need new candidates.
+//! runs these passes over the whole graph. So does a changed call, since a vector
+//! holds the names of callers and callees. Otherwise only the changed documents
+//! need new candidates.
 
 use std::ffi::c_int;
 
@@ -28,16 +29,21 @@ pub(crate) enum Step {
 
 /// Run the steps. `purged` is 1 if the repair removed a definition, 0 if not
 /// and negative if that is unknown. `defines` says the same of one changed
-/// file. Returns the result and whether the whole graph was the scope.
+/// file, and `calls` of the calls that the repair changed. Returns the result and
+/// whether the whole graph was the scope.
 fn run(
     purged: c_int,
     changed: c_int,
     fast: bool,
     defines: impl FnMut(c_int) -> c_int,
+    calls: impl FnOnce() -> c_int,
     mut step: impl FnMut(Step) -> c_int,
 ) -> (c_int, bool) {
     let found = match purged {
-        0 => (0..changed).map(defines).find(|&found| found != 0),
+        0 => (0..changed)
+            .map(defines)
+            .chain(std::iter::once_with(calls))
+            .find(|&found| found != 0),
         known => Some(known),
     };
     let whole = found.is_some();
@@ -78,6 +84,7 @@ mod ffi {
     #[repr(C)]
     struct Operations {
         defines: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
+        calls: unsafe extern "C" fn(*mut c_void) -> c_int,
         step: unsafe extern "C" fn(*mut c_void, Step) -> c_int,
     }
 
@@ -99,6 +106,7 @@ mod ffi {
                 changed,
                 fast,
                 |file| (ops.defines)(data, file),
+                || (ops.calls)(data),
                 |step| (ops.step)(data, step),
             );
             whole.write(scope);
@@ -118,6 +126,16 @@ mod tests {
         fast: bool,
         fault: Option<Step>,
     ) -> (c_int, bool, String, usize) {
+        trace_calls(purged, files, 0, fast, fault)
+    }
+
+    fn trace_calls(
+        purged: c_int,
+        files: &[c_int],
+        calls: c_int,
+        fast: bool,
+        fault: Option<Step>,
+    ) -> (c_int, bool, String, usize) {
         let mut steps = String::new();
         let mut asked = 0;
         let (rc, whole) = run(
@@ -128,6 +146,7 @@ mod tests {
                 asked += 1;
                 files[file as usize]
             },
+            || calls,
             |step| {
                 steps.push(b"LRTSEOWD"[step as usize] as char);
                 if fault == Some(step) { 7 } else { 0 }
@@ -150,6 +169,14 @@ mod tests {
     fn other_changes_only_need_new_document_candidates() {
         let documents = (0, false, "LRD".to_owned(), 2);
         assert_eq!(trace(0, &[0, 0], false, None), documents);
+    }
+
+    #[test]
+    fn a_changed_call_runs_every_pass() {
+        let every = (0, true, "LRTSEOW".to_owned(), 2);
+        assert_eq!(trace_calls(0, &[0, 0], 1, false, None), every);
+        let stopped = (FAILED, true, String::new(), 2);
+        assert_eq!(trace_calls(0, &[0, 0], -1, false, None), stopped);
     }
 
     #[test]

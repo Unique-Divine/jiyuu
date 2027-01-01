@@ -7,7 +7,7 @@ use rusqlite::{
 use std::collections::HashSet;
 
 /// Paths bound to one statement.
-const CHUNK: usize = 200;
+pub(crate) const CHUNK: usize = 200;
 
 /// A text parameter. Paths and names are bytes, not always UTF-8.
 pub(crate) struct Text<'a>(pub(crate) &'a [u8]);
@@ -28,12 +28,12 @@ pub(crate) struct SavedEdge {
 }
 
 /// `?2,?3,...` for the paths of one chunk. `?1` is the project.
-fn placeholders(count: usize) -> String {
+pub(crate) fn placeholders(count: usize) -> String {
     let names: Vec<_> = (2..count + 2).map(|i| format!("?{i}")).collect();
     names.join(",")
 }
 
-fn bind<'a>(
+pub(crate) fn bind<'a>(
     project: &'a [u8],
     rest: &[&'a [u8]],
 ) -> impl Iterator<Item = Text<'a>> {
