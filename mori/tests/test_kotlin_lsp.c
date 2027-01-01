@@ -1268,25 +1268,31 @@ TEST(ktlsp_lambdas_in_a_long_chain) {
 
 /* Inside a chain, `it` has a type only from a function that is known to pass one. */
 TEST(ktlsp_it_of_an_unknown_function_in_a_chain) {
-    CBMFileResult *r =
-        extract_kotlin("class Pet { fun speak(): Int = 1 }\n"
-                       "class Kennel { fun speak(): Int = 9 }\n"
-                       "fun unknown(k: Kennel) = k.later { it.speak() }.done()\n"
-                       "fun inner(k: Kennel) = k.let { a -> a.later { it.speak() } }.done()\n"
-                       "fun passed(k: Kennel) = k.let { it.speak() }.done()\n"
-                       "fun around(p: Pet, k: Kennel) = p.let { k.run { it.speak() }.done() }\n"
-                       "fun element(pets: List<Pet>) = pets.map { it.toString() }.done()\n"
-                       "fun outer(p: Pet) = p.let { lib.items.map { it.speak() } }.done()\n"
-                       "fun bare(p: Pet) = p.let { odd { it.speak() }.done() }\n"
-                       "fun parameter(p: Pet) = p.let { odd { k -> it.speak() }.done() }\n"
-                       "fun inside(p: Pet) = p.let { with(lib.make()) { it.speak() }.done() }\n"
-                       "fun text(p: Pet) = p.let { buildString { append(it.speak()) }.done() }\n"
-                       "fun declared(b: () -> Int): Int = b()\n"
-                       "fun none(p: Pet) = p.let { declared { it.speak() }.done() }\n"
-                       "fun builder(b: Kennel.() -> Int): Int = 0\n"
-                       "fun receiver(p: Pet) = p.let { builder { it.speak() }.done() }\n"
-                       "fun passing(b: (Kennel) -> Int): Int = 0\n"
-                       "fun own(p: Pet) = p.let { passing { it.speak() }.done() }\n");
+    CBMFileResult *r = extract_kotlin(
+        "class Pet { fun speak(): Int = 1 }\n"
+        "class Kennel { fun speak(): Int = 9 }\n"
+        "fun unknown(k: Kennel) = k.later { it.speak() }.done()\n"
+        "fun inner(k: Kennel) = k.let { a -> a.later { it.speak() } }.done()\n"
+        "fun passed(k: Kennel) = k.let { it.speak() }.done()\n"
+        "fun around(p: Pet, k: Kennel) = p.let { k.run { it.speak() }.done() }\n"
+        "fun element(pets: List<Pet>) = pets.map { it.toString() }.done()\n"
+        "fun outer(p: Pet) = p.let { lib.items.map { it.speak() } }.done()\n"
+        "fun bare(p: Pet) = p.let { odd { it.speak() }.done() }\n"
+        "fun parameter(p: Pet) = p.let { odd { k -> it.speak() }.done() }\n"
+        "fun inside(p: Pet) = p.let { with(lib.make()) { it.speak() }.done() }\n"
+        "fun text(p: Pet) = p.let { buildString { append(it.speak()) }.done() }\n"
+        "fun declared(b: () -> Int): Int = b()\n"
+        "fun none(p: Pet) = p.let { declared { it.speak() }.done() }\n"
+        "fun builder(b: Kennel.() -> Int): Int = 0\n"
+        "fun receiver(p: Pet) = p.let { builder { it.speak() }.done() }\n"
+        "fun passing(b: (Kennel) -> Int): Int = 0\n"
+        "fun own(p: Pet) = p.let { passing { it.speak() }.done() }\n"
+        /* Extensions of the project with the names of library functions. */
+        "class Bird { fun speak(): Int = 3 }\n"
+        "fun Kennel.apply(b: (Bird) -> Int): Int = 0\n"
+        "fun named(p: Pet, k: Kennel) = p.let { k.apply { it.speak() }.done() }\n"
+        "fun Kennel.takeIf(b: () -> Int): Int = 0\n"
+        "fun nothing(p: Pet, k: Kennel) = p.let { k.takeIf { it.speak() }.done() }\n");
     ASSERT_NOT_NULL(r);
     ASSERT_EQ(count_resolved(r, "unknown", "speak"), 0);
     ASSERT_EQ(count_resolved(r, "inner", "speak"), 0);
@@ -1299,7 +1305,9 @@ TEST(ktlsp_it_of_an_unknown_function_in_a_chain) {
     ASSERT_EQ(count_resolved(r, "outer", "speak"), 0);
     ASSERT_EQ(count_resolved(r, "bare", "speak"), 0);
     ASSERT_EQ(count_resolved(r, "own", "Pet.speak"), 0);
-    static const char *const keeps[] = {"parameter", "inside", "text", "none", "receiver"};
+    ASSERT_EQ(count_resolved(r, "named", "speak"), 0);
+    static const char *const keeps[] = {"parameter", "inside",   "text",
+                                        "none",      "receiver", "nothing"};
     int lost = 0;
     for (size_t i = 0; i < sizeof(keeps) / sizeof(keeps[0]); i++) {
         if (count_resolved(r, keeps[i], "Pet.speak") != 1) {

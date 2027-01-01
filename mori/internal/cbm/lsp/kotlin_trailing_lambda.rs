@@ -19,7 +19,7 @@ use crate::kotlin_expression_nodes::{
 };
 use crate::kotlin_lambda::cbm_kotlin_process_lambda;
 use crate::kotlin_member_lookup::ancestors;
-use crate::kotlin_names::is_class;
+use crate::kotlin_names::{is_class, own_extension};
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
@@ -405,6 +405,53 @@ unsafe fn method_types(
     }
 }
 
+/// The types for an extension of the project that has the name of a library function, such as
+/// `fun Cat.run(b: (Car) -> Int)`. Kotlin takes it before the one of the library.
+unsafe fn own_scope_function(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    class: *const c_char,
+    name: *const c_char,
+    call: BorrowedNode<'_>,
+) -> Option<LambdaTypes> {
+    if class.is_null() {
+        return None;
+    }
+    // SAFETY: The names and the registry of the context are live.
+    unsafe {
+        let name = CStr::from_ptr(name);
+        if !matches!(
+            name.to_bytes(),
+            b"let"
+                | b"also"
+                | b"apply"
+                | b"run"
+                | b"takeIf"
+                | b"takeUnless"
+                | b"use"
+        ) {
+            return None;
+        }
+        let own = own_extension(
+            ctx,
+            CStr::from_ptr(class),
+            name,
+            argument_count(call)?,
+        );
+        if own.is_null() {
+            return None;
+        }
+        Some(declared_types(arena, own).unwrap_or_else(|| LambdaTypes {
+            it: if passes_no_it(own) {
+                ptr::null()
+            } else {
+                cbm_type_unknown()
+            },
+            ..LambdaTypes::unknown()
+        }))
+    }
+}
+
 /// The value of the first argument of a call.
 fn first_argument(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     let suffix = child_kind(call, c"call_suffix").unwrap_or(call);
@@ -491,6 +538,12 @@ unsafe fn lambda_types(
                     if !types.this.is_null() && cbm_type_is_unknown(types.this) {
                         types.this = undecided_type(arena, class);
                     }
+                    return types;
+                }
+                if in_callee
+                    && let Some(types) =
+                        own_scope_function(ctx, arena, class, member, call)
+                {
                     return types;
                 }
                 match CStr::from_ptr(member).to_bytes() {
