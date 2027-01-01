@@ -20163,6 +20163,10 @@ TEST(pipeline_import_of_a_file_below_a_package) {
          "import { Panel as Inner } from '@acme/kit/Panel';\n"
          "import Box from '../packages/kit/Card';\n"
          "export function element() {\n  return <Inner a={<Box a={1} />} />;\n}\n"},
+        /* A component of an outside package is no function of the project. */
+        {"other/away.ts", WORDS("link")},
+        {"app/outside.tsx", "import Link from 'next/link';\nexport function outside() {\n"
+                            "  return <Link href=\"/\" />;\n}\n"},
         {"app/part.vue",
          "<script setup lang=\"ts\">\n" AS("@acme/kit/within", "part", "{ within as near }",
                                            "near") "</script>\n"},
@@ -20244,6 +20248,7 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"CALLS", ".second.second", ".kit.within.beside", 1},
         {"CALLS", ".default.by_default", ".kit.blend.blend", 1},
         {"CALLS", ".as_default.as_default", ".kit.blend.blend", 1},
+        {"CALLS", ".outside.outside", ".other.away.link", 0},
         {"CALLS", ".element.element", ".kit.Panel.Panel", 1},
         {"CALLS", ".element.element", ".kit.Card.Card", 1},
         {"CALLS", ".part.part", ".kit.within.within", 1},
