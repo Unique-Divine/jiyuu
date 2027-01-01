@@ -244,6 +244,8 @@ unsafe extern "C" fn mori_go_encode_results(
 ) -> *const c_char {
     // SAFETY: The C caller lends a non-null, NUL-terminated signature.
     let raw = unsafe { CStr::from_ptr(raw) }.to_bytes();
+    let code = std::str::from_utf8(raw).map(without_comments);
+    let raw = code.as_ref().map_or(raw, |code| code.as_bytes());
     let Some(list) = ResultTypes::parse(raw) else {
         return ptr::null();
     };
@@ -429,6 +431,23 @@ mod tests {
         assert_eq!(result, output.as_ptr().cast());
         // SAFETY: The encoder returned a NUL-terminated pointer to output.
         assert_eq!(unsafe { CStr::from_ptr(result) }.to_bytes(), b"*T|error");
+        for raw in [
+            c"(/* a, b */ *T, error)",
+            c"(\n\t*T, // a, b\n\terror,\n)",
+            c"(t /* x */ *T, err error /* y */)",
+        ] {
+            // SAFETY: As above.
+            let result = unsafe {
+                mori_go_encode_results(raw.as_ptr(), context, allocate)
+            };
+            assert!(!result.is_null(), "{raw:?}");
+            // SAFETY: As above.
+            assert_eq!(
+                unsafe { CStr::from_ptr(result) },
+                c"*T|error",
+                "{raw:?}"
+            );
+        }
         // SAFETY: The callback contract above also applies to this larger input.
         let too_large = unsafe {
             mori_go_encode_results(

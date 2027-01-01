@@ -3,7 +3,7 @@
 use std::ffi::CStr;
 use std::ptr;
 
-use crate::go_types::{TypeMode, is_builtin};
+use crate::go_types::{TypeMode, is_builtin, result_types};
 use crate::native_tree::BorrowedNode;
 
 #[path = "go_eval_native.rs"]
@@ -411,8 +411,8 @@ fn closure(file: &File<'_>, node: Node<'_>) -> Type {
     let mut return_count = 0;
     if let Some(result) = node.field(c"result") {
         if result.kind() == c"parameter_list" {
-            for (slot, row) in returns.iter_mut().zip(result.named_children()) {
-                *slot = parse(file, Some(row.field(c"type").unwrap_or(row)));
+            for (slot, ty) in returns.iter_mut().zip(result_types(result)) {
+                *slot = parse(file, Some(ty));
                 return_count += 1;
             }
         } else {
