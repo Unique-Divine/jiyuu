@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Generator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import io
@@ -161,6 +161,11 @@ class Journal:
         finally:
             os.close(fd)
         with self.connect() as db:
+            # SQLite ignores the timeout when two processes convert an old file
+            # together. The one that fails can use the file, and a later start
+            # retries.
+            with suppress(sqlite3.OperationalError):
+                db.execute("PRAGMA journal_mode=WAL")
             db.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS dispatch_v1 (
@@ -206,6 +211,8 @@ class Journal:
     @contextmanager
     def connect(self) -> Generator[sqlite3.Connection, None, None]:
         with closing(sqlite3.connect(self.path, timeout=1)) as db:
+            # A power cut must not lose the record of a message already sent.
+            db.execute("PRAGMA synchronous=FULL")
             yield db
 
     def _usage(self, db: sqlite3.Connection, now: int) -> tuple[int, int | None]:
