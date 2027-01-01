@@ -36,7 +36,7 @@ fn is_control(folder: &[u8], name: &[u8]) -> bool {
 }
 
 /// Whether the file decides how other files resolve, or which are indexed.
-fn is_setting(path: &[u8]) -> bool {
+pub(crate) fn is_setting(path: &[u8]) -> bool {
     let slash = path.iter().rposition(|&b| b == b'/');
     let (folder, name) = match slash {
         Some(at) => (&path[..at], &path[at + 1..]),

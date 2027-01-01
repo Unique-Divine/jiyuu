@@ -181,7 +181,7 @@ impl Report<'_> {
         );
     }
 
-    /// Files that Mori may not read. Returns how many.
+    /// Files and folders that Mori may not read. Returns how many.
     fn put_unreadable(&self, out: &mut Object<'_>) -> usize {
         let (files, _) = self.pipeline.ignored();
         let unreadable = || files.iter().filter(|file| is_unreadable(file));
@@ -197,7 +197,7 @@ impl Report<'_> {
                     .with("files", paths)
                     .with("count", count)
                     .with("truncated", count > MAX_EXAMPLES)
-                    .with("note", "No read permission. An update keeps what the index has of these files, and a full build leaves them out. Without a file such as go.mod or tsconfig.json, links between other files are missing. Without an ignore file such as .gitignore, nothing is indexed. Allow reading, or name the file in .cbmignore, then run index_repository again."),
+                    .with("note", "No read permission for these files or folders. The index keeps what it has of them, which can be out of date. What it never had is missing. Without a file such as go.mod or tsconfig.json, links between other files are missing. Without an ignore file such as .gitignore, nothing is indexed. Allow reading, or name the file in .cbmignore, then run index_repository again."),
             );
         }
         count

@@ -1,4 +1,4 @@
-//! Files that Mori may not read. They stay out of the index, and the rest of the
+//! Files and folders that Mori may not read. They stay out of the index, and the rest of the
 //! project goes in.
 
 #[cfg(feature = "native-engine-abi")]
@@ -30,6 +30,15 @@ pub(crate) fn is_denied(path: &Path) -> bool {
         .is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
 }
 
+/// Whether Mori may not list the folder, or not open what is in it.
+#[cfg(feature = "native-engine-abi")]
+pub(crate) fn is_folder_denied(path: &Path) -> bool {
+    let denied =
+        |error: std::io::Error| error.kind() == ErrorKind::PermissionDenied;
+    path.read_dir().is_err_and(denied)
+        || path.join(".").metadata().is_err_and(denied)
+}
+
 /// Whether the file says which files stay out. Without it, Mori would index
 /// what somebody wants to keep out, so a run cannot go on.
 fn is_ignore_file(name: &[u8]) -> bool {
@@ -47,6 +56,13 @@ mod ffi {
         // SAFETY: C lends the terminated path for this call.
         let path = unsafe { CStr::from_ptr(path) };
         crate::settings::ffi::path(path).is_some_and(super::is_denied)
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_rust_folder_denied(path: *const c_char) -> bool {
+        // SAFETY: C lends the terminated path for this call.
+        let path = unsafe { CStr::from_ptr(path) };
+        crate::settings::ffi::path(path).is_some_and(super::is_folder_denied)
     }
 
     #[unsafe(no_mangle)]
