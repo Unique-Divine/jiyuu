@@ -2653,7 +2653,7 @@ static below_fit_t one_value_fit(const cbm_registry_t *r, const char *qn, size_t
         return BELOW_NO;
     }
     /* A class of the imported file, or of the file of `export const pick = new Act()`. */
-    const char *class_dot = end;
+    const char *class_dot = end - SKIP_ONE;
     while (class_dot > below && *class_dot != '.') {
         class_dot--;
     }
