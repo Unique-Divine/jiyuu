@@ -225,6 +225,90 @@ TEST(index_oversized_file_reported) {
     PASS();
 }
 
+static int ri_binary_rows(const RProj *lp) {
+    cbm_store_t *store = cbm_store_open_path(lp->dbpath);
+    cbm_coverage_row_t *rows = NULL;
+    int count = 0;
+    int found = 0;
+    if (store && cbm_store_coverage_get(store, lp->project, &rows, &count) == CBM_STORE_OK) {
+        for (int i = 0; i < count; i++) {
+            found +=
+                strcmp(rows[i].kind, "binary") == 0 && strcmp(rows[i].rel_path, "fake.js") == 0;
+        }
+        cbm_store_free_coverage(rows, count);
+    }
+    if (store) {
+        cbm_store_close(store);
+    }
+    return found;
+}
+
+/* A picture with the name of a source file gives no functions, and the reply
+ * names it. Source in another encoding stays. An update that reads another file
+ * must not forget the picture. */
+static int ri_binary_file(int more_files) {
+    static const char png[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\2\b\b\6\0\0\0\n"
+                              "function fake() { real(); }\nreal();\n";
+    RProj lp;
+    memset(&lp, 0, sizeof(lp));
+    snprintf(lp.tmpdir, sizeof(lp.tmpdir), "/tmp/cbm_resil_XXXXXX");
+    if (!cbm_mkdtemp(lp.tmpdir)) {
+        FAIL("mkdtemp failed");
+    }
+    rh_to_fwd_slashes(lp.tmpdir);
+    ri_write_text(lp.tmpdir, "real.js", "export function real() { return 1; }\n");
+    ri_write_text(lp.tmpdir, "latin.js",
+                  "function gr\xf6\xdf"
+                  "e() { return 2; }\n");
+    for (int i = 0; i < more_files; i++) {
+        char name[32];
+        char text[64];
+        snprintf(name, sizeof(name), "more%d.js", i);
+        snprintf(text, sizeof(text), "function more%d() { return %d; }\n", i, i);
+        ri_write_text(lp.tmpdir, name, text);
+    }
+    char path[700];
+    snprintf(path, sizeof(path), "%s/fake.js", lp.tmpdir);
+    FILE *f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    ASSERT_EQ(fwrite(png, 1, sizeof(png) - 1, f), sizeof(png) - 1);
+    fclose(f);
+
+    char *resp = NULL;
+    cbm_store_t *store = ri_index_capture(&lp, &resp);
+    ASSERT_NOT_NULL(resp);
+    ASSERT_NOT_NULL(store);
+    ASSERT_NOT_NULL(strstr(resp, "\"status\":\"indexed\""));
+    ASSERT_NOT_NULL(strstr(resp, "fake.js"));
+    ASSERT_NOT_NULL(strstr(resp, "binary content"));
+    free(resp);
+    ASSERT_EQ(rh_count_label(store, lp.project, "Function"), 2 + more_files);
+    ASSERT_EQ(ri_binary_rows(&lp), 1);
+    cbm_store_close(store);
+
+    ri_write_text(lp.tmpdir, "real.js", "export function real() { return 1 + 1; }\n");
+    char args[700];
+    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", lp.tmpdir);
+    resp = cbm_mcp_handle_tool(lp.srv, "index_repository", args);
+    ASSERT_NOT_NULL(resp);
+    ASSERT_NOT_NULL(strstr(resp, "\"status\":\"indexed\""));
+    free(resp);
+    ASSERT_EQ(ri_binary_rows(&lp), 1);
+    store = cbm_store_open_path(lp.dbpath);
+    ASSERT_NOT_NULL(store);
+    ASSERT_EQ(rh_count_label(store, lp.project, "Function"), 2 + more_files);
+    rh_cleanup(&lp, store);
+    PASS();
+}
+
+TEST(index_binary_file_is_named) {
+    return ri_binary_file(0);
+}
+
+TEST(index_binary_file_is_named_in_a_parallel_build) {
+    return ri_binary_file(60);
+}
+
 /* INV(clean-run): a run with no failures reports skipped_count == 0 and emits
  * NO "skipped" object and NO "logfile" (a logfile is written only on skips). */
 TEST(index_clean_run_no_logfile) {
@@ -1115,6 +1199,8 @@ SUITE(index_resilience) {
     RUN_TEST(index_file_without_permission_is_named);
 #endif
     RUN_TEST(index_oversized_file_reported);
+    RUN_TEST(index_binary_file_is_named);
+    RUN_TEST(index_binary_file_is_named_in_a_parallel_build);
     RUN_TEST(index_clean_run_no_logfile);
     RUN_TEST(index_long_log_override_writes_no_cut_path);
     RUN_TEST(index_parse_partial_reported);

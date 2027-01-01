@@ -276,14 +276,22 @@ static char *read_file(const char *path, int *out_len, long *out_size,
     size_t nread = fread(buf, SKIP_ONE, (size_t)size, f);
     (void)fclose(f);
     buf[nread] = '\0';
-    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &nread, SKIP_ONE);
+    size_t text_len = nread;
+    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &text_len, SKIP_ONE);
     if (!buf) {
         if (out_status) {
             *out_status = CBM_READ_OOM;
         }
         return NULL;
     }
-    *out_len = (int)nread;
+    if (nread > 0 && text_len == 0) {
+        free(buf);
+        if (out_status) {
+            *out_status = CBM_READ_BINARY;
+        }
+        return NULL;
+    }
+    *out_len = (int)text_len;
     return buf;
 }
 
@@ -949,8 +957,10 @@ static void pp_extract_file(extract_ctx_t *ec, int worker_id, int file_idx, int 
             }
         } else if (rst == CBM_READ_OPEN_FAIL || rst == CBM_READ_OOM) {
             pp_err_add(errs, fi->rel_path, "read failed", "read");
+        } else if (rst == CBM_READ_BINARY) {
+            pp_err_add(errs, fi->rel_path, "binary content", "binary");
         }
-        if (rst != CBM_READ_EMPTY) {
+        if (rst != CBM_READ_EMPTY && rst != CBM_READ_BINARY) {
             (void)cbm_pipeline_test_extraction_ok(ec->pctx, fi->language, NULL);
         }
         return;

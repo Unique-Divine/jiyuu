@@ -28182,6 +28182,275 @@ TEST(pipeline_swift_closure_value_is_no_method) {
     return swift_call_pairs_case(files, 2, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
 }
 
+/* A local name hides the methods of other classes, in the bytes where it is in scope (#2215). */
+TEST(pipeline_swift_local_name_is_no_method_issue2215) {
+    const char *files[] = {
+        "Types.swift",
+        "class Out {\n"
+        "    func put(_ a: Int) {}\n"
+        "    func push(_ a: Int) {}\n"
+        "    func fire(_ a: Int) {}\n"
+        "    func show(_ a: Int) {}\n"
+        "    func hide(_ a: Int) {}\n"
+        "}\n",
+        "Calls.swift",
+        "let push: (Int) -> Void = { _ in }\n"
+        "func global() { push(1) }\n"
+        "class Near {\n"
+        "    static let one: (Int) -> Void = { _ in }\n"
+        "    static let maybe: ((Int) -> Void)? = nil\n"
+        "    static let all: [(Int) -> Void] = []\n"
+        "    static let pair: ((Int) -> Void, Int) = (one, 1)\n"
+        "    static let both: ((Int) -> Void, Int)? = nil\n"
+        "    func closureParameter() {\n"
+        "        let run: ((Int) -> Void) -> Void = { put in put(1) }\n"
+        "        run { _ in }\n"
+        "    }\n"
+        "    func typedClosureParameter() {\n"
+        "        let run = { (put: (Int) -> Void) in put(1) }\n"
+        "    }\n"
+        "    func secondParameter() {\n"
+        "        let run: (Int, (Int) -> Void) -> Void = { a, put in put(a) }\n"
+        "    }\n"
+        "    func capture() {\n"
+        "        let run = { [put = Near.one] in put(1) }\n"
+        "    }\n"
+        "    func localFunction() {\n"
+        "        put(1)\n"
+        "        func put(_ a: Int) {}\n"
+        "        [1].forEach { a in put(a) }\n"
+        "    }\n"
+        "    func untyped() {\n"
+        "        let put = { (a: Int) in }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func fromValue() {\n"
+        "        let put = Near.one\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func second() {\n"
+        "        let a = 1, put = Near.one\n"
+        "        put(a)\n"
+        "    }\n"
+        "    func ifLet() {\n"
+        "        if let put = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func ifCase() {\n"
+        "        if case .some(let put) = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func ifCaseLet() {\n"
+        "        if case let .some(put) = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func whileCaseLet() {\n"
+        "        while case let .some(put) = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func guardCaseLet() {\n"
+        "        guard case let (put, _)? = Near.both else { return }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func guardLet() {\n"
+        "        guard let put = Near.maybe else { return }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func loop() {\n"
+        "        for put in Near.all { put(1) }\n"
+        "    }\n"
+        "    func tuple() {\n"
+        "        let (put, n) = Near.pair\n"
+        "        put(n)\n"
+        "    }\n"
+        "    func switchCase() {\n"
+        "        switch Near.maybe {\n"
+        "        case .some(let put): put(1)\n"
+        "        default: break\n"
+        "        }\n"
+        "    }\n"
+        "    func nested() {\n"
+        "        let put = Near.one\n"
+        "        func inner() { put(1) }\n"
+        "        inner()\n"
+        "    }\n"
+        "    init(put: (Int) -> Void) {\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func whileLet() {\n"
+        "        while let put = Near.maybe { put(1) }\n"
+        "    }\n"
+        "    func caught() {\n"
+        "        do { try risky() } catch let put { put(1) }\n"
+        "    }\n"
+        "    func afterClosure() {\n"
+        "        let run: ((Int) -> Void) -> Void = { put in }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func beforeValue() {\n"
+        "        put(1)\n"
+        "        let put = Near.one\n"
+        "    }\n"
+        "    func elseBranch() {\n"
+        "        if let put = Near.maybe { _ = put } else { put(1) }\n"
+        "    }\n"
+        "    func afterBlock() {\n"
+        "        do { func put(_ a: Int) {} }\n"
+        "        put(1)\n"
+        "    }\n"
+        "    func otherCase() {\n"
+        "        switch Near.maybe {\n"
+        "        case .some(let put): _ = put\n"
+        "        default: put(1)\n"
+        "        }\n"
+        "    }\n"
+        "    func compared() {\n"
+        "        switch 1 {\n"
+        "        case put: put(1)\n"
+        "        default: break\n"
+        "        }\n"
+        "    }\n"
+        "}\n",
+        "Own.swift",
+        "class Own {\n"
+        "    var fire: ((Int) -> Void)?\n"
+        "    func fire(_ a: Int) {}\n"
+        "    func ifSelf() {\n"
+        "        if let fire = self.fire { fire(1) }\n"
+        "    }\n"
+        "    func ifShort() {\n"
+        "        if let fire { fire(1) }\n"
+        "    }\n"
+        "    func guardSelf() {\n"
+        "        guard let fire = self.fire else { return }\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func plain() {\n"
+        "        let fire = fire\n"
+        "        fire?(1)\n"
+        "    }\n"
+        "    func plainSelf() {\n"
+        "        let fire = self.fire\n"
+        "        fire?(1)\n"
+        "    }\n"
+        "    func guardSame() {\n"
+        "        guard let fire = fire else { return }\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func guardShort() {\n"
+        "        guard let fire else { return }\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func weakSelf() {\n"
+        "        run { [weak self] in if let fire = self?.fire { fire(1) } }\n"
+        "    }\n"
+        "    func run(_ a: () -> Void) {}\n"
+        "    func unwrapped() {\n"
+        "        let fire = self.fire!\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func afterCondition(flag: Int?) {\n"
+        "        if let flag, let fire = self.fire { fire(flag) }\n"
+        "    }\n"
+        "    func otherValue() {\n"
+        "        if let fire = Near.maybe { fire(1) }\n"
+        "    }\n"
+        "    func withDefault() {\n"
+        "        let fire = self.fire ?? Near.one\n"
+        "        fire(1)\n"
+        "    }\n"
+        "    func parameter(fire: ((Int) -> Void)?) {\n"
+        "        if let fire { fire(1) }\n"
+        "    }\n"
+        "}\n"
+        "struct Panel {\n"
+        "    var show: ((Int) -> Void)?\n"
+        "    var body: Int {\n"
+        "        if let show = self.show { show(1) }\n"
+        "        return 1\n"
+        "    }\n"
+        "    var other: Int {\n"
+        "        if let hide = Near.maybe { hide(1) }\n"
+        "        return 1\n"
+        "    }\n"
+        "}\n"
+        "class Heir: Own {\n"
+        "    func inherited() {\n"
+        "        if let fire = self.fire { fire(1) }\n"
+        "    }\n"
+        "}\n"
+        "class Without {\n"
+        "    func noProperty() {\n"
+        "        if let fire = self.fire { fire(1) }\n"
+        "    }\n"
+        "}\n",
+    };
+    const swift_call_pair_t pairs[] = {
+        {"Calls.global()", "Types.Out.push(_:Int)", 0},
+        {"Calls.global()", "Calls.push", 1},
+        {"Calls.Near.closureParameter()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.typedClosureParameter()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.secondParameter()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.capture()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.localFunction()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.untyped()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.fromValue()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.second()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.ifLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.ifCase()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.ifCaseLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.whileCaseLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.guardCaseLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.guardLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.loop()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.tuple()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.switchCase()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.nested()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.whileLet()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.caught()", "Types.Out.put(_:Int)", 0},
+        {"Calls.Near.afterClosure()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.beforeValue()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.elseBranch()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.afterBlock()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.otherCase()", "Types.Out.put(_:Int)", 1},
+        {"Calls.Near.compared()", "Types.Out.put(_:Int)", 1},
+        {"Own.Own.ifSelf()", "Own.fire", 1},
+        {"Own.Own.ifSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.ifShort()", "Own.fire", 1},
+        {"Own.Own.ifShort()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.guardSelf()", "Own.fire", 1},
+        {"Own.Own.guardSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.plain()", "Own.fire", 1},
+        {"Own.Own.plain()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Heir.inherited()", "Own.fire", 1},
+        {"Own.Heir.inherited()", "Own.Own.fire(_:Int)", 0},
+        {"Own", "Own.show", 1},
+        {"Own", "Types.Out.show(_:Int)", 0},
+        {"Own", "Types.Out.hide(_:Int)", 0},
+        {"Own.Own.weakSelf()", "Own.fire", 1},
+        {"Own.Own.weakSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.unwrapped()", "Own.fire", 1},
+        {"Own.Own.unwrapped()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.plainSelf()", "Own.fire", 1},
+        {"Own.Own.plainSelf()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.guardSame()", "Own.fire", 1},
+        {"Own.Own.guardSame()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.guardShort()", "Own.fire", 1},
+        {"Own.Own.guardShort()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.afterCondition(flag:Int?)", "Own.fire", 1},
+        {"Own.Own.afterCondition(flag:Int?)", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.otherValue()", "Own.fire", 0},
+        {"Own.Own.otherValue()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.otherValue()", "Types.Out.fire(_:Int)", 0},
+        {"Own.Own.withDefault()", "Own.fire", 0},
+        {"Own.Own.withDefault()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.withDefault()", "Types.Out.fire(_:Int)", 0},
+        {"Own.Own.parameter(fire:((Int)=>Void)?)", "Own.fire", 0},
+        {"Own.Own.parameter(fire:((Int)=>Void)?)", "Own.Own.fire(_:Int)", 0},
+        {"Own.Own.parameter(fire:((Int)=>Void)?)", "Types.Out.fire(_:Int)", 0},
+        {"Own.Without.noProperty()", "Own.fire", 0},
+        {"Own.Without.noProperty()", "Own.Own.fire(_:Int)", 0},
+        {"Own.Without.noProperty()", "Types.Out.fire(_:Int)", 0},
+    };
+    return swift_call_pairs_case(files, 3, pairs, (int)(sizeof(pairs) / sizeof(pairs[0])));
+}
+
 TEST(pipeline_swift_return_identity_issue2061) {
     const char *returns[] = {"pick()=>Int", "pick()=>String"};
     return swift_declaration_identity_case(
@@ -49001,6 +49270,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_swift_constructor_receiver_keeps_label_match_issue2061);
     RUN_TEST(pipeline_swift_in_scope_binding_issue2436);
     RUN_TEST(pipeline_swift_closure_value_is_no_method);
+    RUN_TEST(pipeline_swift_local_name_is_no_method_issue2215);
     RUN_TEST(pipeline_swift_default_before_required_candidates_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_unresolved_issue2061);
     RUN_TEST(pipeline_swift_incompatible_overload_parallel_fallback_issue2061);
