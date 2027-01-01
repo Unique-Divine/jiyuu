@@ -2,6 +2,7 @@
  * test_artifact.c — Tests for persistent artifact export/import.
  */
 #include "test_framework.h"
+#include "test_helpers.h"
 #include "sqlite3.h" /* vendored/sqlite3 — seed a legacy project_summaries row in ADR tests */
 #include "store/store.h"
 #include "pipeline/artifact.h"
@@ -938,6 +939,32 @@ TEST(artifact_schema_version_mismatch) {
     snprintf(import_db, sizeof(import_db), "%s/imported.db", g_tmpdir);
     int rc = cbm_artifact_import(g_repo, import_db, NULL);
     ASSERT_NEQ(rc, 0);
+
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
+/* Leaves no zero bytes where the locals of the next call go. */
+static __attribute__((noinline)) void fill_stack(void) {
+    volatile unsigned char used[CBM_SZ_64K];
+    for (size_t i = 0; i < sizeof(used); i++) {
+        used[i] = 0xA5;
+    }
+}
+
+/* Both cases end before the database is opened, so nothing was read that could be freed. */
+TEST(artifact_describes_nothing_without_a_readable_description) {
+    setup_artifact_test();
+    create_test_db(g_db);
+    fill_stack();
+    ASSERT_FALSE(cbm_artifact_describes(g_db, g_repo, "test-proj"));
+
+    ASSERT_EQ(cbm_artifact_export(g_db, g_repo, "test-proj", CBM_ARTIFACT_FAST), 0);
+    char meta[1024];
+    snprintf(meta, sizeof(meta), "%s/.codebase-memory/artifact.json", g_repo);
+    ASSERT_EQ(th_write_file(meta, "{\"schema_version\": 999, \"original_size\": 1000}"), 0);
+    fill_stack();
+    ASSERT_FALSE(cbm_artifact_describes(g_db, g_repo, "test-proj"));
 
     cleanup_dir(g_tmpdir);
     PASS();
@@ -2002,6 +2029,7 @@ SUITE(artifact) {
     RUN_TEST(artifact_metadata_matches_c);
     RUN_TEST(artifact_snapshot_matches_c);
     RUN_TEST(artifact_schema_version_mismatch);
+    RUN_TEST(artifact_describes_nothing_without_a_readable_description);
     RUN_TEST(artifact_import_missing);
     RUN_TEST(artifact_gitattributes_created);
     RUN_TEST(artifact_roundtrip_non_ascii_paths);
