@@ -48,7 +48,7 @@ fn typed_names(surface: &str) -> Option<BTreeSet<(String, String)>> {
 }
 
 /// The names whose types differ between two surfaces of one file.
-fn changed(stored: &str, fresh: &str) -> Option<BTreeSet<String>> {
+pub(crate) fn changed(stored: &str, fresh: &str) -> Option<BTreeSet<String>> {
     let (stored, fresh) = (typed_names(stored)?, typed_names(fresh)?);
     Some(
         stored
