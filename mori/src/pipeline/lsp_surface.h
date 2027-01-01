@@ -90,10 +90,11 @@ extern bool mori_rust_modules_find(const cbm_rust_modules_t *modules, const char
                                    size_t path_len, const char *name, char *out, size_t out_len);
 
 /* Writes the file and the own name of the type that `path` means when it is written in the
- * inline module `module` of `file`, such as `b::Card`. False when it is not clear. */
+ * inline module `module` of `file`, such as `b::Card`. With `is_trait`, the path stands
+ * where only a trait can. False when it is not clear. */
 extern bool mori_rust_modules_written(const cbm_rust_modules_t *modules, const char *file,
-                                      const char *module, const char *path, char *out_file,
-                                      char *out_name, size_t out_len);
+                                      const char *module, const char *path, bool is_trait,
+                                      char *out_file, char *out_name, size_t out_len);
 
 /* Whether `file` has an `impl` block for the type `name` of the file `type_file`. */
 extern bool mori_rust_modules_implements(const cbm_rust_modules_t *modules, const char *file,
