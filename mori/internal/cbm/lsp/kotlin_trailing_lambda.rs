@@ -37,7 +37,6 @@ unsafe extern "C" {
         ctx: *mut KotlinContext,
         blocks: *const KnownBlock,
     ) -> *const KnownBlock;
-    fn cbm_kotlin_resolve_outer_call(ctx: *mut KotlinContext, call: &RawNode);
     fn cbm_kotlin_resolve_call_child(ctx: *mut KotlinContext, child: &RawNode);
     fn cbm_kotlin_enclosing_class(ctx: *const KotlinContext) -> *const c_char;
     fn cbm_kotlin_navigation_member_text(
@@ -591,19 +590,39 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
     let call = unsafe { BorrowedNode::from_root(call) };
     // SAFETY: The callbacks borrow the live tree and context.
     unsafe {
-        cbm_kotlin_resolve_outer_call(ctx, call.as_raw());
-        // In `a.let { .. }.b()` the callee of the last call holds the one before. The line
-        // above resolves each of them, but not what their arguments and lambdas hold.
+        // In `a.let { .. }.b()` the callee of the last call holds the one before. Each call
+        // is typed once, from the one before it, and only then its arguments are read.
         let chain: Vec<_> =
             std::iter::successors(Some(call), |call| call_before(*call))
                 .collect();
-        let mut typed = None;
+        let mut before = None;
         for call in chain.into_iter().rev() {
+            let around = swap_typed_call(ctx, before.as_ref());
+            let ty = cbm_kotlin_eval_call_expression(ctx, call.as_raw());
+            cbm_kotlin_swap_typed_call(ctx, around);
             walk_arguments(
-                ctx, arena, registry, scope, it_type, this_type, &mut typed,
+                ctx,
+                arena,
+                registry,
+                scope,
+                it_type,
+                this_type,
+                before.as_ref(),
                 call,
             );
+            before = Some(TypedCall { call, ty });
         }
+    }
+}
+
+/// Makes the type of a call known to the evaluation, and returns what was known before.
+unsafe fn swap_typed_call(
+    ctx: *mut KotlinContext,
+    call: Option<&TypedCall<'_>>,
+) -> *const TypedCall<'static> {
+    // SAFETY: The caller sets the former call again before this one ends.
+    unsafe {
+        cbm_kotlin_swap_typed_call(ctx, call.map_or(ptr::null(), ptr::from_ref))
     }
 }
 
@@ -622,16 +641,16 @@ fn call_before(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     }
 }
 
-/// Walks the arguments of one call and its lambda. `typed` is a call before it in the chain.
-unsafe fn walk_arguments<'tree>(
+/// Walks the arguments of one call and its lambda. `before` is the call before it in the chain.
+unsafe fn walk_arguments(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     registry: *const TypeRegistry,
     scope: *mut *mut c_void,
     it_type: *mut Type,
     this_type: *mut Type,
-    typed: &mut Option<TypedCall<'tree>>,
-    call: BorrowedNode<'tree>,
+    before: Option<&TypedCall<'_>>,
+    call: BorrowedNode<'_>,
 ) {
     // SAFETY: The callbacks borrow the live tree and context.
     unsafe {
@@ -646,22 +665,13 @@ unsafe fn walk_arguments<'tree>(
             && let Some(callee) =
                 call.indexed_children().find(|child| child.is_named())
         {
-            // The calls before this lambda are already reported, and the type of the last
-            // of them comes from that of the one before the lambda that was here last.
+            // What is before this lambda is already reported.
             let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
-            let outer_typed = cbm_kotlin_swap_typed_call(
-                ctx,
-                typed.as_ref().map_or(ptr::null(), ptr::from_ref),
-            );
-            if let Some(before) = call_before(call) {
-                let ty = cbm_kotlin_eval_call_expression(ctx, before.as_raw());
-                let typed = typed.insert(TypedCall { call: before, ty });
-                cbm_kotlin_swap_typed_call(ctx, typed);
-            }
+            let around = swap_typed_call(ctx, before);
             let types = lambda_types(
                 ctx, arena, registry, *scope, *this_type, call, callee,
             );
-            cbm_kotlin_swap_typed_call(ctx, outer_typed);
+            cbm_kotlin_swap_typed_call(ctx, around);
             cbm_kotlin_redirect_calls(ctx, calls);
             let outer = *this_type;
             let block = KnownBlock {

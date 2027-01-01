@@ -87,7 +87,6 @@ static void kt_resolve_calls_in_node(KotlinLSPContext *ctx, TSNode node) {
                            cbm_lsp_max_walk_depth(), ctx->resolved_calls, &node);
 }
 
-static const CBMType *kt_eval_call_expression_type(KotlinLSPContext *ctx, TSNode node);
 static const CBMType *kt_eval_navigation_expression_type(KotlinLSPContext *ctx, TSNode node);
 static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ctx, TSNode node,
                                                             TSNode site);
@@ -1072,10 +1071,6 @@ const CBMType *cbm_kotlin_eval_navigation_call(KotlinLSPContext *ctx, const TSNo
     return kt_eval_navigation_expression_type_at(ctx, *callee, *call);
 }
 
-static const CBMType *kt_eval_call_expression_type(KotlinLSPContext *ctx, TSNode node) {
-    return cbm_kotlin_eval_call_expression(ctx, &node);
-}
-
 extern void cbm_kotlin_select_navigation_member(const TSNode *nav, TSNode *out);
 
 /* Keep the trailing named child and unwrap a navigation suffix when present. */
@@ -1195,15 +1190,9 @@ void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *stat
     kt_process_statement(ctx, *statement);
 }
 
-void cbm_kotlin_resolve_outer_call(KotlinLSPContext *ctx, const TSNode *call);
 void cbm_kotlin_resolve_call_child(KotlinLSPContext *ctx, const TSNode *child);
 char *cbm_kotlin_navigation_member_text(KotlinLSPContext *ctx, const TSNode *navigation);
 const char *const *cbm_kotlin_registered_func_decorators(const CBMRegisteredFunc *fn);
-
-void cbm_kotlin_resolve_outer_call(KotlinLSPContext *ctx, const TSNode *call) {
-    cbm_ffi_ts_node_written(call);
-    (void)kt_eval_call_expression_type(ctx, *call);
-}
 
 void cbm_kotlin_resolve_call_child(KotlinLSPContext *ctx, const TSNode *child) {
     cbm_ffi_ts_node_written(child);

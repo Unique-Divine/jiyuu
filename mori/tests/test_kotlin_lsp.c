@@ -1191,6 +1191,11 @@ TEST(ktlsp_lambda_before_a_call) {
         {"k.add(k.speak()).add(k.speak()).hashCode()", 2, 2},
         {"k.add(k.let { it.speak() }.hashCode()).hashCode()", 1, 1},
         {"k.speak().hashCode()", 1, 0},
+        {"k.each { it.speak() }?.each { it.speak() }?.hashCode()", 2, 2},
+        {"k.each { it.speak() }!!.each { it.speak() }!!.hashCode()", 2, 2},
+        {"k\n        // first\n        .each { it.speak() } // second\n"
+         "        /* third */\n        .each { it.speak() }\n        .hashCode()",
+         2, 2},
         /* Links with the same text, each with its own type: Kennel, Pet, Kennel. */
         {"k.next { it.speak() }.next { it.speak() }.next { it.speak() }", 2, 0},
         {"k.next { it.speak() }; k.owner.next { it.speak() }.next { it.speak() }", 2, 0},
@@ -1229,28 +1234,35 @@ TEST(ktlsp_lambda_before_a_call) {
     PASS();
 }
 
-/* A chain of thousands of calls is read to its end, and nothing in it counts twice. */
+/* A chain is read to its end whatever its length is, and nothing in it counts twice. */
 TEST(ktlsp_lambdas_in_a_long_chain) {
-    enum { LINKS = 3000 };
+    static const int lengths[] = {15, 16, 17, 32, 33, 100, 3000};
     static const char head[] = "class Kennel {\n    fun speak(): Int = 9\n"
                                "    fun each(b: (Kennel) -> Unit): Kennel = this\n}\n"
                                "fun chained(k: Kennel) {\n    k";
     static const char link[] = "\n        .each { it.speak() }";
-    char *source = malloc(sizeof(head) + LINKS * sizeof(link) + sizeof("\n}\n"));
-    ASSERT_NOT_NULL(source);
-    char *end = stpcpy(source, head);
-    for (int i = 0; i < LINKS; i++) {
-        end = stpcpy(end, link);
+    int wrong = 0;
+    for (size_t c = 0; c < sizeof(lengths) / sizeof(lengths[0]); c++) {
+        int length = lengths[c];
+        char *source = malloc(sizeof(head) + (size_t)length * sizeof(link) + sizeof("\n}\n"));
+        ASSERT_NOT_NULL(source);
+        char *end = stpcpy(source, head);
+        for (int i = 0; i < length; i++) {
+            end = stpcpy(end, link);
+        }
+        strcpy(end, "\n}\n");
+        CBMFileResult *r = extract_kotlin(source);
+        free(source);
+        ASSERT_NOT_NULL(r);
+        int speaks = count_resolved(r, "chained", "Kennel.speak");
+        int links = count_resolved(r, "chained", "Kennel.each");
+        cbm_free_result(r);
+        if (speaks != length || links != length) {
+            printf("  %d of %d calls, %d of %d links\n", speaks, length, links, length);
+            wrong++;
+        }
     }
-    strcpy(end, "\n}\n");
-    CBMFileResult *r = extract_kotlin(source);
-    free(source);
-    ASSERT_NOT_NULL(r);
-    int speaks = count_resolved(r, "chained", "Kennel.speak");
-    int links = count_resolved(r, "chained", "Kennel.each");
-    cbm_free_result(r);
-    ASSERT_EQ(speaks, LINKS);
-    ASSERT_EQ(links, LINKS);
+    ASSERT_EQ(wrong, 0);
     PASS();
 }
 
