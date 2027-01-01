@@ -195,7 +195,7 @@ TOOLS = {
         },
         {
             "": Route(
-                tools.list_chats,
+                tools.chats._list_chats,
                 "",
                 "type unread unmuted archived with_about limit cursor page",
                 rename={"type": "chat_type", "unread": "unread_only", "unmuted": "unmuted_only"},
@@ -223,17 +223,17 @@ TOOLS = {
         {
             "info": Route(tools.get_chat, "chat_id"),
             "full": Route(tools.get_full_chat, "chat_id"),
-            "resolve": Route(tools.resolve_username, "username"),
+            "resolve": Route(tools.chats._resolve_username, "username"),
             "members": Route(
                 tools.get_participants,
                 "chat_id",
                 "limit page",
                 rename={"limit": "page_size"},
             ),
-            "admins": Route(tools.get_admins, "chat_id"),
+            "admins": Route(tools.groups._get_admins, "chat_id"),
             "banned": Route(tools.get_banned_users, "chat_id"),
             "topics": Route(
-                tools.list_topics,
+                tools.chats._list_topics,
                 "chat_id",
                 "query limit cursor",
                 rename={"query": "search_query", "cursor": "offset_topic"},
@@ -292,19 +292,21 @@ TOOLS = {
         },
         {
             "messages": Route(
-                tools.get_history,
+                tools.messages._get_history,
                 "chat_id",
                 "query since until order limit cursor page",
                 rename={"cursor": "before_id"},
             ),
             "context": Route(tools.get_message_context, "chat_id message_id", "context_size"),
-            "pinned": Route(tools.get_pinned_messages, "chat_id", "limit"),
-            "scheduled": Route(tools.get_scheduled_messages, "chat_id"),
-            "buttons": Route(tools.list_inline_buttons, "chat_id", "message_id limit"),
-            "media": Route(tools.get_media_info, "chat_id message_id"),
-            "reactions": Route(tools.get_message_reactions, "chat_id message_id", "limit"),
-            "readers": Route(tools.get_message_read_by, "chat_id message_id"),
-            "link": Route(tools.get_message_link, "chat_id message_id", "thread"),
+            "pinned": Route(tools.messages._get_pinned_messages, "chat_id", "limit"),
+            "scheduled": Route(tools.messages._get_scheduled_messages, "chat_id"),
+            "buttons": Route(tools.messages._list_inline_buttons, "chat_id", "message_id limit"),
+            "media": Route(tools.media._get_media_info, "chat_id message_id"),
+            "reactions": Route(
+                tools.messages._get_message_reactions, "chat_id message_id", "limit"
+            ),
+            "readers": Route(tools.chats._get_message_read_by, "chat_id message_id"),
+            "link": Route(tools.chats._get_message_link, "chat_id message_id", "thread"),
         },
         "view",
         "messages",
@@ -322,14 +324,14 @@ TOOLS = {
         },
         {
             "profile": Route(
-                tools.get_full_user,
+                tools.profile._get_full_user,
                 "",
                 "user_id",
                 rename={"user_id": "username"},
             ),
             "photos": Route(tools.get_user_photos, "user_id", "limit"),
             "chats": Route(
-                tools.get_common_chats,
+                tools.chats._get_common_chats,
                 "user_id",
                 "limit cursor",
                 rename={"cursor": "max_id"},
@@ -352,7 +354,7 @@ TOOLS = {
         },
         {
             "messages": Route(
-                tools.search_global,
+                tools.messages._search_global,
                 "query",
                 "limit page",
                 rename={"limit": "page_size"},
@@ -374,14 +376,14 @@ TOOLS = {
             "folder_id": {"type": "integer", "description": "For folder."},
         },
         {
-            "contacts": Route(tools.export_contacts, "", "query with_chats"),
-            "contact_ids": Route(tools.get_contact_ids),
-            "accounts": Route(tools.list_accounts),
+            "contacts": Route(tools.contacts._export_contacts, "", "query with_chats"),
+            "contact_ids": Route(tools.contacts._get_contact_ids),
+            "accounts": Route(tools.accounts._list_accounts),
             "blocked": Route(tools.get_blocked_users),
-            "folders": Route(tools.list_folders),
+            "folders": Route(tools.folders._list_folders),
             "folder": Route(tools.get_folder, "folder_id"),
-            "drafts": Route(tools.get_drafts),
-            "privacy": Route(tools.get_privacy_settings),
+            "drafts": Route(tools.messages._get_drafts),
+            "privacy": Route(tools.profile._get_privacy_settings),
             "stickers": Route(tools.get_sticker_sets),
         },
         "view",
@@ -460,7 +462,7 @@ TOOLS = {
         },
         {
             "text": Route(
-                tools.send_message,
+                tools.messages._send_message,
                 "chat_id text",
                 "format reply_to send_at",
                 rename={"text": "message", "format": "parse_mode"},
@@ -484,7 +486,7 @@ TOOLS = {
                 rename={"phone": "phone_number"},
             ),
             "forward": Route(
-                tools.forward_message,
+                tools.messages._forward_message,
                 "chat_id from_chat_id message_ids",
                 "expand_album",
                 rename={"chat_id": "to_chat_id", "message_ids": "message_id"},
@@ -517,7 +519,7 @@ TOOLS = {
         },
         {
             "files": Route(
-                tools.send_file,
+                tools.media._send_file,
                 "chat_id paths",
                 "text format",
                 rename={"paths": "file_path", "text": "caption"},
@@ -579,7 +581,7 @@ TOOLS = {
         },
         {
             "edit": Route(
-                tools.edit_message,
+                tools.messages._edit_message,
                 "chat_id message_id text",
                 "format",
                 rename={"text": "new_text"},
@@ -609,7 +611,7 @@ TOOLS = {
         },
         {
             "messages": Route(
-                tools.delete_messages_bulk,
+                tools.messages._delete_messages_bulk,
                 "chat_id message_ids for_everyone",
                 "",
                 rename={"for_everyone": "revoke"},
@@ -840,7 +842,7 @@ TOOLS = {
                 "history_messages",
                 rename={"chat_id": "group_id"},
             ),
-            "invite_link": Route(tools.get_invite_link, "chat_id"),
+            "invite_link": Route(tools.groups._get_invite_link, "chat_id"),
             "new_invite_link": Route(tools.export_chat_invite, "chat_id"),
         },
         "action",
@@ -1023,6 +1025,14 @@ def arguments(group: Group, route: Route, args: Args, ctx: Context | None) -> Ar
     values = {route.rename.get(k, k): v for k, v in args.items() if k != group.selector}
     if "ctx" in inspect.signature(route.handler).parameters:
         values["ctx"] = ctx
+    if "format" in values:
+        values["parse_mode"] = values.pop("format")
+    if values.get("parse_mode") == "plain":
+        values["parse_mode"] = None
+    if "paths" in args and len(args["paths"]) == 1:
+        values["file_path"] = args["paths"][0]
+    if values.get("expand_album"):
+        values["message_id"] = values["message_id"][0]
     if "button" in values:
         button = values.pop("button")
         values["button_text" if isinstance(button, str) else "button_index"] = button

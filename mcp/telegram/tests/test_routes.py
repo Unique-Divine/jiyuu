@@ -87,3 +87,106 @@ def test_replacements_and_presence():
     assert len(rights) == 12 and rights["pin_messages"] and sum(rights.values()) == 1
     permissions = mapped("chat_manage", "set_permissions", members_may=[])
     assert len(permissions) == 11 and not any(permissions.values())
+
+
+@pytest.mark.asyncio
+async def test_combined_send_and_partial_forward(monkeypatch):
+    from telegram_mcp.tools import messages
+    from telethon import types
+    import json
+
+    calls = []
+
+    class Client:
+        async def send_message(self, peer, text, **options):
+            calls.append(options)
+
+        async def forward_messages(self, to, ids, source):
+            calls.append(ids)
+            return [object(), None]
+
+    client = Client()
+
+    async def resolve(identifier, client):
+        return types.User(id=identifier)
+
+    monkeypatch.setattr(messages, "get_client", lambda account: client)
+    monkeypatch.setattr(messages, "resolve_entity", resolve)
+    await dispatch(
+        "message_send",
+        dict(action="text", chat_id=11, text="Hi", send_at=2100000000, reply_to=42, format="html"),
+    )
+    assert calls[0]["reply_to"] == 42 and calls[0]["parse_mode"] == "html"
+    assert calls[0]["schedule"].timestamp() == 2100000000
+    result = await dispatch(
+        "message_send", dict(action="forward", chat_id=22, from_chat_id=11, message_ids=[4, 9])
+    )
+    assert calls[1] == [4, 9] and json.loads(result)["unconfirmed"] == [9]
+
+
+@pytest.mark.asyncio
+async def test_delete_preflights_whole_peer_and_honors_scope(monkeypatch):
+    from telegram_mcp.tools import messages
+    from telethon import types
+
+    requests = []
+
+    class Client:
+        async def get_messages(self, entity, ids):
+            return [
+                types.Message(id=i, date=None, peer_id=types.PeerUser(i), message="test")
+                for i in ids
+            ]
+
+        async def __call__(self, request):
+            requests.append(request)
+
+    async def resolve(identifier, client):
+        return types.User(id=identifier)
+
+    async def connected(client):
+        pass
+
+    monkeypatch.setattr(messages, "get_client", lambda account: Client())
+    monkeypatch.setattr(messages, "ensure_connected", connected)
+    monkeypatch.setattr(messages, "resolve_entity", resolve)
+    args = dict(action="messages", chat_id=7, for_everyone=False)
+    assert "[8]" in await dispatch("message_delete", dict(args, message_ids=[7, 8]))
+    assert not requests
+    await dispatch("message_delete", dict(args, message_ids=[7]))
+    assert len(requests) == 1 and requests[0].revoke is False
+
+
+@pytest.mark.asyncio
+async def test_history_dates_page_and_direction(monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    from telegram_mcp.tools import messages
+    from telethon import types
+
+    class Client:
+        async def iter_messages(self, entity, reverse, offset_id=0, **kwargs):
+            for i in sorted((2, 5, 8, 11, 14), reverse=not reverse):
+                if offset_id and (i <= offset_id if reverse else i >= offset_id):
+                    continue
+                yield types.Message(
+                    id=i,
+                    date=datetime(2026, 1, i, tzinfo=timezone.utc),
+                    peer_id=types.PeerUser(7),
+                    message="test",
+                )
+
+    async def resolve(identifier, client):
+        return types.User(id=identifier, first_name="Example")
+
+    monkeypatch.setattr(messages, "get_client", lambda account: Client())
+    monkeypatch.setattr(messages, "resolve_entity", resolve)
+    for order, expected in [("oldest", [5, 8, 11]), ("newest", [11, 8, 5])]:
+        args = dict(chat_id=7, since="2026-01-05", until="2026-01-11", order=order, limit=2)
+        first = json.loads(await dispatch("message_read", args))
+        second = json.loads(
+            await dispatch("message_read", dict(args, cursor=first["next_cursor"]))
+        )
+        assert [r["id"] for r in first["results"] + second["results"]] == expected
+        assert second["next_cursor"] is None and second["contact_name"] == "Example"
+        assert json.loads(await dispatch("message_read", dict(args, page=2))) == second

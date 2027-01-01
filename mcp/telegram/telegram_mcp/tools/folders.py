@@ -10,6 +10,10 @@ async def list_folders(account: Account = None) -> str:
     Get all dialog folders (filters) with their IDs, names, and emoji.
     Returns a list of folders that can be used with other folder tools.
     """
+    return await _list_folders(account=account, legacy=True)
+
+
+async def _list_folders(account: Account = None, legacy: bool = False) -> str:
     try:
         cl = get_client(account)
         await ensure_connected(cl)
@@ -59,7 +63,7 @@ async def list_folders(account: Account = None) -> str:
                 }
                 folders.append(folder_data)
 
-        if not folders:
+        if legacy and not folders:
             return "No folders found. Create one with create_folder tool."
 
         return json.dumps(

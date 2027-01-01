@@ -30,6 +30,25 @@ async def send_file(
             Pass a list of 2-10 paths to send them as one Telegram media group.
         caption: Optional caption for the file or media group.
     """
+    return await _send_file(
+        chat_id=chat_id,
+        file_path=file_path,
+        caption=caption,
+        ctx=ctx,
+        account=account,
+        parse_mode="markdown",
+    )
+
+
+@validate_id("chat_id")
+async def _send_file(
+    chat_id: Union[int, str],
+    file_path: Union[str, List[str]],
+    caption: str | None = None,
+    ctx: Optional[Context] = None,
+    account: Account = None,
+    parse_mode: str | None = None,
+) -> str:
     try:
         if isinstance(file_path, list):
             return await _send_album(
@@ -38,6 +57,7 @@ async def send_file(
                 caption=caption,
                 ctx=ctx,
                 account=account,
+                parse_mode=parse_mode,
             )
 
         cl = get_client(account)
@@ -49,7 +69,12 @@ async def send_file(
         if path_error:
             return failed(path_error, "validation_error")
         entity = await resolve_entity(chat_id, cl)
-        await cl.send_file(entity, str(safe_path), caption=caption or "")
+        await cl.send_file(
+            entity,
+            str(safe_path),
+            caption=caption or "",
+            parse_mode=parse_mode,
+        )
         return f"File sent to chat {chat_id} from {safe_path}."
     except Exception as e:
         return log_and_format_error(
@@ -63,6 +88,7 @@ async def _send_album(
     caption: str | None = None,
     ctx: Optional[Context] = None,
     account: Account = None,
+    parse_mode: str | None = "markdown",
 ) -> str:
     if not 2 <= len(file_paths) <= 10:
         return failed("Albums must contain between 2 and 10 files.", "validation_error")
@@ -80,7 +106,12 @@ async def _send_album(
         safe_paths.append(str(safe_path))
 
     entity = await resolve_entity(chat_id, cl)
-    await cl.send_file(entity, safe_paths, caption=caption or "")
+    await cl.send_file(
+        entity,
+        safe_paths,
+        caption=caption or "",
+        parse_mode=parse_mode,
+    )
     return f"Album sent to chat {chat_id} with {len(safe_paths)} files."
 
 
@@ -285,11 +316,22 @@ async def get_media_info(
         chat_id: The chat ID or username.
         message_id: The message ID.
     """
+    return await _get_media_info(
+        chat_id=chat_id, message_id=message_id, account=account, legacy=True
+    )
+
+
+@validate_id("chat_id")
+async def _get_media_info(
+    chat_id: Union[int, str], message_id: int, account: Account = None, legacy: bool = False
+) -> str:
     try:
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
         msg = await single_message(cl.get_messages(entity, ids=message_id))
 
+        if not legacy:
+            return json_result({"media": str(msg.media) if msg and msg.media else None})
         if not msg or not msg.media:
             return "No media found in the specified message."
 
