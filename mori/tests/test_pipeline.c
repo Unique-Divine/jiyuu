@@ -16760,6 +16760,106 @@ static cbm_file_hash_t *settle_rows(const char *const *paths, int paths_count,
     return rows;
 }
 
+/* Rust finds the same settings files as the C code that it replaces. */
+TEST(pipeline_settings_walk_matches_c) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_settings_walk_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    static const char *const files[] = {
+        "go.mod",
+        ".gitignore",
+        ".cbmignore",
+        "main.go",
+        "a/go.mod",
+        "a/.cbmignore",
+        "a/x.gemspec",
+        "a/out/go.mod",
+        "a/outer/package.json",
+        "node_modules/p/package.json",
+        ".git/go.mod",
+        "b/api.dockerignore",
+        "b/Cargo.toml/inner.txt",
+        "b/tsconfig.json",
+    };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        write_temp_file(tmp, files[i], files[i]);
+    }
+    /* One folder below the depth limit, and one beyond it. */
+    char deep[256] = "";
+    for (int i = 0; i < 64; i++) {
+        size_t used = strlen(deep);
+        snprintf(deep + used, sizeof(deep) - used, "d/");
+        if (i >= 62) {
+            char file[300];
+            snprintf(file, sizeof(file), "%sgo.mod", deep);
+            write_temp_file(tmp, file, "module deep\n");
+        }
+    }
+#ifndef _WIN32
+    char path[512];
+    snprintf(path, sizeof(path), "%s/c", tmp);
+    ASSERT_EQ(mkdir(path, 0755), 0);
+    snprintf(path, sizeof(path), "%s/c/go.mod", tmp);
+    ASSERT_EQ(symlink("../go.mod", path), 0);
+    snprintf(path, sizeof(path), "%s/c/loop", tmp);
+    ASSERT_EQ(symlink("..", path), 0);
+#endif
+    char *excluded[] = {"a/out", ""};
+    char missing[512];
+    char plain[512];
+    snprintf(missing, sizeof(missing), "%s/missing", tmp);
+    snprintf(plain, sizeof(plain), "%s/main.go", tmp);
+    const char *const roots[] = {tmp, tmp, missing, plain};
+    int found[4] = {0};
+    for (int closed = 0; closed < 4; closed++) {
+#ifndef _WIN32
+        /* A package file and a folder that Mori may not read. Then it may list
+         * the folder but not enter it. Then also a closed ignore file. */
+        if (closed) {
+            snprintf(path, sizeof(path), "%s/%s", tmp, closed < 3 ? "a/go.mod" : ".gitignore");
+            ASSERT_EQ(chmod(path, 0), 0);
+            snprintf(path, sizeof(path), "%s/b", tmp);
+            ASSERT_EQ(chmod(path, closed == 2 ? 0400 : 0), 0);
+        }
+#endif
+        for (int i = 0; i < 4; i++) {
+            cbm_file_hash_t *rows[2] = {NULL, NULL};
+            int count[2] = {0, 0};
+            int rc[2];
+            for (int rust = 0; rust < 2; rust++) {
+                rc[rust] = cbm_pipeline_test_walk_settings(rust, roots[i], excluded, i == 1 ? 2 : 0,
+                                                           &rows[rust], &count[rust]);
+            }
+            bool equal = rc[0] == rc[1] && count[0] == count[1];
+            for (int k = 0; equal && k < count[0]; k++) {
+                const cbm_file_hash_t *c = &rows[0][k];
+                const cbm_file_hash_t *r = &rows[1][k];
+                equal = strcmp(c->project, r->project) == 0 &&
+                        strcmp(c->rel_path, r->rel_path) == 0 &&
+                        strcmp(c->sha256, r->sha256) == 0 && c->mtime_ns == r->mtime_ns &&
+                        c->size == r->size;
+            }
+            printf("    closed %d, root %d: rc %d %d, files %d %d\n", closed, i, rc[0], rc[1],
+                   count[0], count[1]);
+            if (!closed) {
+                found[i] = rc[1] == 0 ? count[1] : -1;
+            }
+            cbm_pipeline_free_semantic_manifest(rows[0], count[0]);
+            cbm_pipeline_free_semantic_manifest(rows[1], count[1]);
+            ASSERT_TRUE(equal);
+        }
+    }
+#ifndef _WIN32
+    ASSERT_EQ(chmod(path, 0755), 0);
+#endif
+    th_rmtree(tmp);
+    ASSERT_EQ(found[0], 9);
+    ASSERT_EQ(found[1], 8);
+    ASSERT_EQ(found[2], -1);
+    ASSERT_EQ(found[3], -1);
+    PASS();
+}
+
 TEST(pipeline_settled_manifest_matches_c) {
     static const char *const names[] = {".gitignore",     ".cbmignore",    ".codebase-memory.json",
                                         "package.json",   "go.mod",        "Cargo.toml",
@@ -49229,6 +49329,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_infra_routes_match_c);
     RUN_TEST(pipeline_settled_manifest_matches_c);
     RUN_TEST(pipeline_input_digests_match_c);
+    RUN_TEST(pipeline_settings_walk_matches_c);
     RUN_TEST(pipeline_unresolved_calls_match_c);
     RUN_TEST(pipeline_unresolved_limit_matches_c);
     RUN_TEST(pipeline_absent_files_match_c);

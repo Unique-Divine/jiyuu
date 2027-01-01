@@ -41,7 +41,7 @@ pub(crate) fn is_folder_denied(path: &Path) -> bool {
 
 /// Whether the file says which files stay out. Without it, Mori would index
 /// what somebody wants to keep out, so a run cannot go on.
-fn is_ignore_file(name: &[u8]) -> bool {
+pub(crate) fn is_ignore_file(name: &[u8]) -> bool {
     let names: [&[u8]; 2] = [b".gitignore", b".cbmignore"];
     names.contains(&name) || name.ends_with(b".dockerignore")
 }
