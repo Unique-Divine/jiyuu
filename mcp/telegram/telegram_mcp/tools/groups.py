@@ -169,13 +169,15 @@ async def create_group(
         cl = get_client(account)
         # Convert user IDs to entities
         users = []
-        for user_id in user_ids:
+        for position, user_id in enumerate(user_ids, 1):
             try:
                 user = await resolve_entity(user_id, cl)
                 users.append(user)
             except EntityNotFound as e:
                 return failed(
-                    f"Error: Could not find user with ID {user_id}", "chat_not_found", error=e
+                    f"Error: Could not find user {position} of user_ids.",
+                    "chat_not_found",
+                    error=e,
                 )
 
         users = _distinct_users(users)
@@ -249,13 +251,15 @@ async def invite_to_group(
         entity = await resolve_entity(group_id, cl)
         users_to_add = []
 
-        for user_id in user_ids:
+        for position, user_id in enumerate(user_ids, 1):
             try:
                 user = await resolve_entity(user_id, cl)
                 users_to_add.append(user)
             except EntityNotFound as e:
                 return failed(
-                    f"Error: User with ID {user_id} could not be found.", "chat_not_found", error=e
+                    f"Error: Could not find user {position} of user_ids.",
+                    "chat_not_found",
+                    error=e,
                 )
 
         users_to_add = _distinct_users(users_to_add)
@@ -1274,7 +1278,7 @@ async def get_banned_users(chat_id: Union[int, str], account: Account = None) ->
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(title="Get Invite Link", openWorldHint=True, readOnlyHint=True)
+    annotations=ToolAnnotations(title="Get Invite Link", openWorldHint=True, destructiveHint=False)
 )
 @validate_id("chat_id")
 async def get_invite_link(chat_id: Union[int, str], account: Account = None) -> str:
@@ -1294,10 +1298,10 @@ async def get_invite_link(chat_id: Union[int, str], account: Account = None) -> 
         except AttributeError:
             # If the function doesn't exist in the current Telethon version
             logger.warning("ExportChatInviteRequest not available, using alternative method")
-        except TelegramConnectionError:
+        except errors.ServerError:
             raise
-        except Exception as e1:
-            # If that fails, log and try alternative approach
+        except errors.RPCError as e1:
+            # Telegram refused, so the chat's existing link is the next best
             logger.warning(f"ExportChatInviteRequest failed ({type(e1).__name__})")
 
         # Last resort: Try directly fetching chat info
@@ -1428,7 +1432,9 @@ async def join_chat_by_link(link: str, account: Account = None) -> str:
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(title="Export Chat Invite", openWorldHint=True, readOnlyHint=True)
+    annotations=ToolAnnotations(
+        title="Export Chat Invite", openWorldHint=True, destructiveHint=False
+    )
 )
 @validate_id("chat_id")
 async def export_chat_invite(chat_id: Union[int, str], account: Account = None) -> str:

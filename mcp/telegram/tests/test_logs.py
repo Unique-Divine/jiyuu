@@ -9,12 +9,19 @@ import os
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolRequest, CallToolRequestParams, Implementation, ToolAnnotations
+from mcp.types import (
+    CallToolRequest,
+    CallToolRequestParams,
+    CallToolResult,
+    Implementation,
+    TextContent,
+)
 import pytest
-from telethon import errors
+from telethon import TelegramClient, errors, functions, types
 
 from telegram_mcp import call_history, connection, logs, runtime
 from telegram_mcp.call_history import History, failed, tool_call
+from telegram_mcp.request_policy import PolicyTelegramClient
 
 CLAUDE = "aaaaaaaa-1111-4111-8111-111111111111"
 CODEX = "bbbbbbbb-2222-7222-8222-222222222222"
@@ -180,9 +187,7 @@ def test_each_error_has_a_reason_and_an_id(history, show, error, code):
 async def results(history, *tools):
     server = FastMCP("fixture")
     for tool in tools:
-        server.tool(annotations=ToolAnnotations(readOnlyHint=tool.__name__.startswith("get")))(
-            tool
-        )
+        server.tool()(tool)
     call_history.install_mcp_hook(server)
     handler = server._mcp_server.request_handlers[CallToolRequest]
     return [
@@ -213,24 +218,82 @@ async def test_only_a_complete_failure_is_an_mcp_error(history, show):
     assert [row["outcome"] for row in show()] == ["denied", "error", "completed"]
 
 
+EXHAUSTED = ValueError("Request was unsuccessful 5 time(s)")
+READ = functions.users.GetFullUserRequest(types.InputUserSelf())
+WRITE = functions.messages.ExportChatInviteRequest(types.InputPeerSelf())
+
+
 @pytest.mark.asyncio
-async def test_a_change_that_may_have_happened_is_not_an_mcp_error(history, show):
-    lost = connection.OutcomeUnknown("It may have gone through. Check first.")
-    slow = asyncio.TimeoutError()
+@pytest.mark.parametrize(
+    "replies, marked",
+    [
+        # The lookup before a change fails, so nothing changed.
+        ([(READ, asyncio.TimeoutError())], True),
+        ([(READ, EXHAUSTED)], True),
+        # Telegram refuses the change, or it was never sent.
+        ([(WRITE, errors.ChatAdminRequiredError(None))], True),
+        ([(WRITE, errors.FloodWaitError(None, 60))], True),
+        ([(WRITE, connection.TelegramOffline("offline"))], True),
+        ([(WRITE, ValueError("Could not find the input entity"))], True),
+        # The answer to the change is missing.
+        ([(WRITE, asyncio.TimeoutError())], False),
+        ([(WRITE, EXHAUSTED)], False),
+        ([(WRITE, errors.ServerError(None, "x"))], False),
+        ([(WRITE, connection.OutcomeUnknown("lost"))], False),
+        # The change was made, and something after it failed.
+        ([(WRITE, None), (READ, errors.ChannelPrivateError(None))], False),
+    ],
+)
+@pytest.mark.parametrize("caught", [True, False])
+async def test_only_a_failure_that_changed_nothing_is_an_mcp_error(
+    history, monkeypatch, replies, marked, caught
+):
+    answers = iter([reply for _, reply in replies])
 
-    async def send_message() -> str:
-        return runtime.log_and_format_error("send_message", lost)
+    async def reply(self, request, ordered=False, flood_sleep_threshold=None):
+        if (answer := next(answers)) is not None:
+            raise answer
 
-    async def send_file() -> str:
-        return runtime.log_and_format_error("send_file", slow)
+    monkeypatch.setattr(TelegramClient, "__call__", reply)
+    client = object.__new__(PolicyTelegramClient)
 
-    async def get_chat() -> str:
-        return runtime.log_and_format_error("get_chat", slow)
+    async def change() -> str:
+        try:
+            for request, _ in replies:
+                await client(request)
+        except Exception as error:
+            if caught:
+                return runtime.log_and_format_error("change", error)
+            raise
+        return "done"
 
-    found = await results(history, send_message, send_file, get_chat)
-    assert [result.isError for result in found] == [False, False, True]
-    assert json.loads(found[0].content[0].text)["error"]["sent"] == "unknown"
-    assert [row["code"] for row in show()] == ["outcome_unknown", "timeout", "timeout"]
+    (result,) = await results(history, change)
+    assert result.isError is marked
+    assert json.loads(result.content[0].text)["error"]["requestId"]
+
+
+@pytest.mark.asyncio
+async def test_arguments_that_do_not_fit_are_not_repeated(history, show):
+    server = FastMCP("fixture")
+
+    @server.tool()
+    async def send_message(chat_id: int, message: str) -> str:
+        return "sent"
+
+    call_history.install_mcp_hook(server)
+    handler = server._mcp_server.request_handlers[CallToolRequest]
+    for name, arguments, code, named in [
+        ("send_message", {"message": MARKER}, "validation_error", "chat_id"),
+        ("send_message", {"chat_id": 1, "message": [MARKER]}, "validation_error", "message"),
+        (MARKER, {}, "unknown_method", "no tool"),
+    ]:
+        params = CallToolRequestParams(name=name, arguments=arguments)
+        result = (await handler(CallToolRequest(method="tools/call", params=params))).root
+        assert isinstance(result, CallToolResult) and isinstance(result.content[0], TextContent)
+        error = json.loads(result.content[0].text)["error"]
+        assert result.isError and MARKER not in result.model_dump_json()
+        assert error["type"] == code and named in error["message"] and error["requestId"]
+    assert [row["outcome"] for row in show()] == ["denied"] * 3
 
 
 @pytest.mark.asyncio
@@ -266,7 +329,8 @@ async def test_a_lookup_that_telegram_could_not_answer_is_not_a_wrong_id(monkeyp
 
 def test_connection_errors_keep_only_safe_text():
     assert connection._describe(RuntimeError(MARKER)) == "RuntimeError"
-    assert connection._describe(OSError(101, "Network is unreachable")).endswith("unreachable")
+    assert connection._describe(connection.StoreError(MARKER)) == "StoreError"
+    assert connection._describe(OSError(101, MARKER)) == "OSError: Network is unreachable"
 
 
 @pytest.mark.asyncio

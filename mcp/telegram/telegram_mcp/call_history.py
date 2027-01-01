@@ -125,7 +125,6 @@ DENIED = frozenset(
         "validation_error",
     }
 )
-UNCONFIRMED = frozenset({"outcome_unknown", "telegram_unavailable", "timeout"})
 _NAME = re.compile(r"(mcp|worker|broker|rpc)-(\d{4}-\d{2}-\d{2})(?:\.(\d{5}))?\.jsonl")
 _AGENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
 AGENT_HEADER = "x-telegram-agent"
@@ -544,13 +543,15 @@ class Call:
         self._failure: tuple[str, str | None, int | None] | None = None
         self._error: BaseException | None = None
         self._answer: str | None = None
-        self._uncaught = False
+        self._dispatched = False
+        self._may_have_changed = False
         self._finished = False
 
     def _event(self, event: str, **extra: Any) -> None:
         self.history._record(event, self.surface, **self._fields, **extra)
 
     def dispatch(self) -> None:
+        self._dispatched = True
         self._event("call.dispatch", outcome="dispatched")
 
     def finish(
@@ -589,7 +590,7 @@ def _where(error: BaseException) -> list[str] | None:
         ours = [
             frame
             for frame in frames
-            if frame.filename.startswith(package) and frame.name != "__call__"
+            if frame.filename.startswith(package) and frame.name not in {"__call__", "_traced"}
         ]
         # The innermost frame is often in a library, and says what really failed.
         places = [
@@ -620,6 +621,13 @@ def record_account(account: int | None) -> None:
     normalized = _positive_id(account)
     if call is not None and normalized is not None and len(call._accounts) < 64:
         call._accounts.add(normalized)
+
+
+def record_change() -> None:
+    """Telegram made, or may have made, a change for the current call."""
+    call = _active_call.get()
+    if call is not None:
+        call._may_have_changed = True
 
 
 def record_failure(outcome: str, code: str | None = None, wait_s: int | None = None) -> None:
@@ -714,6 +722,33 @@ def _agent(server: FastMCP) -> tuple[str | None, str | None]:
         return None, None
 
 
+def _own_error(call: Call, tool: Any, text: str) -> str:
+    """Our answer in place of the MCP library's, whose text can quote the arguments."""
+    with tool_call(call):
+        if call._dispatched:
+            name = type(call._error).__name__ if call._error is not None else None
+            answer = error_json(
+                "tool_error", "Telegram MCP could not finish this call.", detail=name
+            )
+            call._answer = answer
+            record_failure("error", "tool_error")  # Keeps a more exact reason.
+            return answer
+        if tool is None:
+            answer = error_json("unknown_method", "This server has no tool with that name.")
+            return failed(answer, "unknown_method")
+        # Each problem starts with a line such as `chat_id.int`. Only names from the
+        # tool's own schema are repeated.
+        named = {line.split(".")[0] for line in text.splitlines()}
+        wrong = [name for name in tool.parameters.get("properties", {}) if name in named]
+        listed = f": {', '.join(wrong)}" if wrong else ""
+        answer = error_json(
+            "validation_error",
+            f"Some arguments are missing or have the wrong type{listed}. "
+            "Check them against the tool's input schema.",
+        )
+        return failed(answer, "validation_error")
+
+
 def install_mcp_hook(server: FastMCP) -> None:
     """Wrap tools/call at the server so all its transports record the call once."""
     import asyncio
@@ -727,8 +762,6 @@ def install_mcp_hook(server: FastMCP) -> None:
             return await result
         except Exception as error:  # The MCP library turns it into text.
             record_error(error)
-            if (call := _active_call.get()) is not None:
-                call._uncaught = True
             raise
 
     def instrument_tool(tool: Any) -> None:
@@ -773,26 +806,17 @@ def install_mcp_hook(server: FastMCP) -> None:
 
         protocol = "ok"
         if isinstance(response.root, CallToolResult):
-            content = response.root.content
-            if call._uncaught:
-                # The MCP library puts the exception's own text here.
-                with tool_call(call):
-                    text = error_json(
-                        "tool_error",
-                        "Telegram MCP could not finish this call.",
-                        detail=type(call._error).__name__,
-                    )
-                response.root.content = [TextContent(type="text", text=text)]
-                response.root.structuredContent = None
-            elif (
-                call._answer is not None
-                and len(content) == 1
-                and getattr(content[0], "text", None) == call._answer
-            ):
+            result = response.root
+            answer = getattr(result.content[0], "text", None) if len(result.content) == 1 else None
+            if result.isError:
+                answer = _own_error(call, tool, answer or "")
+                result.content = [TextContent(type="text", text=answer)]
+                result.structuredContent = None
+            if call._answer is not None and answer == call._answer:
+                # An agent may repeat a failed call, so a change that was made, or may
+                # have been, is not marked.
                 code = call._failure[1] if call._failure is not None else None
-                read_only = tool is not None and tool.annotations and tool.annotations.readOnlyHint
-                # Telegram may have made this change, so it is not a plain failure.
-                response.root.isError = code not in UNCONFIRMED or bool(read_only)
+                result.isError = not call._may_have_changed and code != "outcome_unknown"
             if response.root.isError:
                 protocol = "error"
         if tool is None:

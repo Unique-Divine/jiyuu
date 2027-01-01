@@ -180,7 +180,7 @@ async def get_contact_chats(contact_id: Union[int, str], account: Account = None
         # Get contact info
         contact = await resolve_entity(contact_id, cl)
         if not isinstance(contact, User):
-            return failed(f"ID {contact_id} is not a user/contact.", "validation_error")
+            return failed("This ID is not a user/contact.", "validation_error")
 
         contact_name = sanitize_name(
             f"{getattr(contact, 'first_name', '')} {getattr(contact, 'last_name', '')}".strip()
@@ -254,7 +254,7 @@ async def get_last_interaction(contact_id: Union[int, str], account: Account = N
         # Get contact info
         contact = await resolve_entity(contact_id, cl)
         if not isinstance(contact, User):
-            return failed(f"ID {contact_id} is not a user/contact.", "validation_error")
+            return failed("This ID is not a user/contact.", "validation_error")
 
         contact_name = sanitize_name(
             f"{getattr(contact, 'first_name', '')} {getattr(contact, 'last_name', '')}".strip()
@@ -337,7 +337,7 @@ async def add_contact(
                 # Extract user from the result
                 if not resolve_result.users:
                     return failed(
-                        f"Error: User with username @{username_clean} not found.",
+                        "Error: Nobody uses this username.",
                         "username_not_found",
                     )
 

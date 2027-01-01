@@ -12,6 +12,7 @@ still exist, and ``pyproject.toml`` pins the Telethon minor version.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import time
 from contextvars import ContextVar
@@ -103,7 +104,15 @@ def format_connection_error(error: TelegramConnectionError) -> str:
     return call_history.failed(text, error.kind, error=error)
 
 
-_SAFE_PREFIXES = ("Get", "Search", "Resolve", "Check", "SaveFilePart", "SaveBigFilePart")
+_SAFE_PREFIXES = (
+    "Get",
+    "Search",
+    "Resolve",
+    "Check",
+    "SaveFilePart",
+    "SaveBigFilePart",
+    "UploadMedia",
+)
 # Sends a button press to a bot.
 _UNSAFE = frozenset({"GetBotCallbackAnswerRequest"})
 
@@ -179,10 +188,13 @@ def _describe(error: BaseException) -> str:
     if str(error).startswith("Connection to Telegram failed"):
         # Telethon adds its own retry count, which is always 0 here.
         return "couldn't connect"
-    if isinstance(error, (OSError, errors.FloodWaitError, StoreError)):
-        return f"{type(error).__name__}: {error}".splitlines()[0].rstrip(": ")
-    # Other texts can quote what Telegram sent, such as an answer that can't be parsed.
-    return type(error).__name__
+    # Agents see this, so it never includes the error's own text.
+    name = type(error).__name__
+    if isinstance(error, errors.FloodWaitError):
+        return f"{name}: Telegram asked for a wait of {error.seconds} seconds"
+    if isinstance(error, OSError) and error.errno is not None and error.errno > 0:
+        return f"{name}: {os.strerror(error.errno)}"
+    return name
 
 
 def _log(text: str) -> None:

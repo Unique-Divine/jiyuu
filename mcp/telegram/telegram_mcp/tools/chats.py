@@ -1006,7 +1006,7 @@ async def get_message_read_by(
                 "chat_private",
             )
         except PeerIdInvalidError:
-            return failed(f"Invalid chat: {chat_id}.", "chat_not_found")
+            return failed("Invalid chat.", "chat_not_found")
 
         # result is a list of ReadParticipantDate objects in newer Telethon,
         # or a list of user IDs (ints) in older layers. Handle both.

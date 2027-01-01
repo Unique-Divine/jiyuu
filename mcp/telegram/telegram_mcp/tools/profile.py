@@ -176,7 +176,7 @@ async def set_privacy_settings(
         # Get the appropriate key class
         if key not in key_mapping:
             return failed(
-                f"Error: Unsupported privacy key '{key}'. Supported keys: {', '.join(key_mapping.keys())}",
+                f"Error: Unsupported privacy key. Supported keys: {', '.join(key_mapping.keys())}",
                 "validation_error",
             )
 
@@ -330,7 +330,7 @@ async def get_bot_info(bot_username: str, account: Account = None) -> str:
         cl = get_client(account)
         entity = await resolve_entity(bot_username, cl)
         if not entity:
-            return failed(f"Bot with username {bot_username} not found.", "not_found")
+            return failed("Bot not found.", "not_found")
 
         result = await cl(functions.users.GetFullUserRequest(id=entity))
 

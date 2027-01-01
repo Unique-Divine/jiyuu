@@ -143,6 +143,20 @@ async def test_invite_export_uses_existing_raw_request(monkeypatch, handler):
 
 
 @pytest.mark.asyncio
+async def test_an_invite_link_that_may_exist_is_not_replaced_by_a_fallback(monkeypatch):
+    client = configure(monkeypatch, groups, basic_chat())
+
+    async def slow(self, request):
+        self.requests.append(request)
+        raise TimeoutError
+
+    monkeypatch.setattr(type(client), "__call__", slow)
+    answer = json.loads(await groups.get_invite_link(chat_id=-42))["error"]
+    assert answer["type"] == "timeout"
+    assert len(client.requests) == 1
+
+
+@pytest.mark.asyncio
 async def test_basic_chat_edits_use_resolved_positive_id(monkeypatch):
     client = configure(monkeypatch, groups, basic_chat())
     assert json.loads(await groups.edit_chat_title(chat_id="@example", title="Updated")) == {

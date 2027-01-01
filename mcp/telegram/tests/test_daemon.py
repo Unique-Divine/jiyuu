@@ -219,7 +219,7 @@ async def test_each_connection_sends_from_its_own_account(machine):
         await send(work, "named", account="default")
         assert sends.read_text() == "123:named\n"
         error = await send(work, "unknown", account="home", fails=True)
-        assert "Unknown account 'home'. Available accounts: default, work" in error
+        assert "Unknown account. Available accounts: default, work" in error
         assert sends.read_text() == "123:named\n"
 
         await kill_daemon(machine, work)
@@ -230,7 +230,7 @@ async def test_each_connection_sends_from_its_own_account(machine):
         # Without its own account, the connection goes on with the first one.
         await send(work, "fallback")
         assert sends.read_text().endswith("123:fallback\n")
-        assert "Unknown account 'work'" in await send(work, "strict", account="work", fails=True)
+        assert "Unknown account." in await send(work, "strict", account="work", fails=True)
         assert "strict" not in sends.read_text()
 
 
@@ -273,7 +273,10 @@ async def test_a_flood_wait_at_start_is_waited_out(machine):
     async with connect(machine) as client:
         for _ in range(3):
             message = json.loads(await call(client, "get_me", fails=True))["error"]["message"]
-            assert "Telegram is offline (FloodWaitError: A wait of 3600 seconds" in message
+            assert (
+                "Telegram is offline (FloodWaitError: Telegram asked for a wait of 3600 seconds"
+                in message
+            )
         assert len(machine.pids("floods")) == 1
 
 
@@ -732,7 +735,7 @@ async def test_unknown_account_lists_the_valid_ones(machine):
     async with connect(machine) as client:
         error = json.loads(await call(client, "get_me", account="work", fails=True))["error"]
         assert error["type"] == "unknown_account"
-        assert error["message"] == "Unknown account 'work'. Available accounts: default"
+        assert error["message"] == "Unknown account. Available accounts: default"
 
 
 @pytest.mark.asyncio

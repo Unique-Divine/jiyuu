@@ -427,8 +427,8 @@ The daemon's own log is separate. It has warnings and start problems. Command
 The files are in `$BOKU_HOME/telegram-mcp/logs`, or `~/.boku/telegram-mcp/logs`
 if `BOKU_HOME` is unset. They are named by UTC day, such as
 `mcp-2027-01-31.jsonl`. The daemon keeps up to 30 days and 100 MiB. Messages,
-search text, tool inputs and error text are never recorded. The daemon's log
-leaves them out too, apart from the text of network errors.
+search text, tool inputs and error text are never recorded, here or in the
+daemon's log.
 
 Versions before 3.1.1 also wrote `mcp_errors.log` in that directory, which did
 hold tool inputs. The daemon deletes it 30 days after its last entry. You can

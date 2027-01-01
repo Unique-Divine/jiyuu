@@ -74,6 +74,7 @@ from telegram_mcp.client_identity import ACCOUNT_HEADER, client_identity_kwargs
 from telegram_mcp.connection import TelegramConnectionError, format_connection_error
 from telegram_mcp.request_policy import (
     CLIENT_FLOOD_SLEEP_THRESHOLD,
+    RETRIES_EXHAUSTED_PREFIX,
     PolicyTelegramClient,
     RequestLimited,
     RequestTimedOut,
@@ -375,7 +376,7 @@ def account_label(account: str | None = None) -> str:
     label = current_account() if account is None else account.lower()
     if label not in clients:
         call_history.record_failure("denied", "unknown_account")
-        raise AccountError(f"Unknown account '{label}'. Available accounts: {', '.join(clients)}")
+        raise AccountError(f"Unknown account. Available accounts: {', '.join(clients)}")
     return label
 
 
@@ -465,7 +466,6 @@ NOT_FOUND = (
 # Telethon 1.42 ``TelegramClient._call`` resends a request after ServerError,
 # TimedOutError, and similar errors, then raises a ValueError with this prefix
 # unless the client sets ``raise_last_call_error``.
-RETRIES_EXHAUSTED_PREFIX = "Request was unsuccessful "
 KNOWN_ERRORS: tuple[tuple[tuple[type[BaseException], ...], str, str], ...] = (
     (
         (
@@ -613,7 +613,7 @@ def validate_id(*param_names_to_validate):
                         if not (-(2**63) <= value <= 2**63 - 1):
                             return (
                                 None,
-                                f"Invalid {p_name}: {value}. ID is out of the valid integer range.",
+                                f"Invalid {p_name}. The ID is out of the valid integer range.",
                             )
                         return value, None
 
@@ -624,7 +624,7 @@ def validate_id(*param_names_to_validate):
                             if not (-(2**63) <= int_value <= 2**63 - 1):
                                 return (
                                     None,
-                                    f"Invalid {p_name}: {value}. ID is out of the valid integer range.",
+                                    f"Invalid {p_name}. The ID is out of the valid integer range.",
                                 )
                             return int_value, None
                         except ValueError:
@@ -633,13 +633,13 @@ def validate_id(*param_names_to_validate):
                             else:
                                 return (
                                     None,
-                                    f"Invalid {p_name}: '{value}'. Must be a valid integer ID, or a username string.",
+                                    f"Invalid {p_name}. Must be a valid integer ID, or a username string.",
                                 )
 
                     # Handle other invalid types
                     return (
                         None,
-                        f"Invalid {p_name}: {value}. Type must be an integer or a string.",
+                        f"Invalid {p_name}. Type must be an integer or a string.",
                     )
 
                 if isinstance(param_value, list):
