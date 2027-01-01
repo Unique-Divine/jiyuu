@@ -336,8 +336,15 @@ impl Coverage {
             }
             .push(row);
         }
+        // Discovery counts the files that it may not read as well.
+        let unreadable = skipped
+            .iter()
+            .filter(|row| row.kind().to_bytes() == b"not_indexed_unreadable")
+            .count();
         let ignored_total = ignored_total
-            .and_then(|total| usize::try_from(total).ok())
+            .and_then(|total| {
+                usize::try_from(total).ok()?.checked_sub(unreadable)
+            })
             .filter(|&total| total >= files.len());
         let files_count = ignored_total.unwrap_or(files.len());
         let files_shown = files.len().min(limit);

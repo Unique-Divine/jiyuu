@@ -101,6 +101,13 @@ enum Kind {
     Function,
 }
 
+/// # Safety
+/// The context is live, and the registry lives as long as it does.
+pub(crate) unsafe fn registry(ctx: *const KotlinContext) -> *const TypeRegistry {
+    // SAFETY: The caller lends the context.
+    unsafe { cbm_kotlin_name_context(ctx).registry }
+}
+
 impl FunctionName {
     /// Whether a row with a receiver is a top-level extension of the file itself.
     unsafe fn is_extension(&self) -> bool {

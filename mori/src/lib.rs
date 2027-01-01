@@ -129,6 +129,9 @@ mod git_history;
 #[path = "graph_buffer/mod.rs"]
 mod graph_buffer;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/import_path.rs"]
+mod import_path;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/importance.rs"]
 mod importance;
 #[cfg(feature = "native-engine-abi")]
@@ -653,6 +656,10 @@ mod kotlin_method_returns;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_names.rs"]
 mod kotlin_names;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_tests.rs"]
+mod kotlin_type_tests;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_ast_signature.rs"]
@@ -1774,6 +1781,9 @@ mod edge_writers;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/existing_generation.rs"]
 mod existing_generation;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/file_access.rs"]
+mod file_access;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/file_structure.rs"]
 mod file_structure;

@@ -540,6 +540,8 @@ extern int mori_discover_collect(const char *repo_path, const cbm_discover_opts_
                                  const mori_discover_outputs_t *outputs);
 extern bool mori_discover_push_file(mori_discover_results_t *results, const cbm_file_info_t *file);
 extern bool mori_discover_push_excluded(mori_discover_results_t *results, const char *rel_path);
+extern bool cbm_rust_file_denied(const char *path);
+extern bool cbm_rust_is_setting(const char *rel_path);
 extern bool mori_discover_push_ignored(mori_discover_results_t *results, const char *rel_path,
                                        const char *reason);
 
@@ -1060,6 +1062,15 @@ static void walk_dir_process_file(const cbm_discover_selection_t *entry,
     CBMLanguage lang = detect_file_language(entry->name, entry->abs_path);
     if (lang == CBM_LANG_COUNT && sphinx_is_rst(&entry->frame->sphinx, entry->name)) {
         lang = CBM_LANG_RST;
+    }
+    /* A file that Mori may not read stays out, and the reply names it. So does a
+     * setting, without which links between other files can be missing. */
+    if (out->results && (lang != CBM_LANG_COUNT || cbm_rust_is_setting(rel)) &&
+        cbm_rust_file_denied(entry->abs_path)) {
+        if (!mori_discover_push_ignored(out->results, rel, "no-permission")) {
+            out->failed = true;
+        }
+        return;
     }
     if (lang == CBM_LANG_COUNT) {
         return;

@@ -142,6 +142,30 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
     ptr::null()
 }
 
+/// The nearest class or interface that all of these are or extend.
+///
+/// # Safety
+///
+/// The registry is live or null and owns the names of the result.
+pub(crate) unsafe fn common_parent<'a>(
+    registry: *const TypeRegistry,
+    classes: &[&'a CStr],
+) -> Option<&'a CStr> {
+    let (&first, others) = classes.split_first()?;
+    if others.iter().all(|&other| other == first) {
+        return Some(first);
+    }
+    // SAFETY: The caller lends the registry.
+    unsafe {
+        let mut common = ancestors(registry, first);
+        for other in others {
+            let shared = ancestors(registry, other);
+            common.retain(|class| shared.contains(class));
+        }
+        common.first().copied()
+    }
+}
+
 struct ArgumentFit<'a> {
     class: &'a CStr,
     arguments: c_int,

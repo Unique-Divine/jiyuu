@@ -1,15 +1,12 @@
 //! Resolve Kotlin `if` bodies and bind their smart casts.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::c_void;
 
-use crate::go_eval::native::Type;
 use crate::kotlin_assignments::cbm_kotlin_invalidate_branch_aliases;
-use crate::kotlin_type_node::{
-    KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
-    cbm_kotlin_type_node_text,
-};
+use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_eval_expression_type};
+use crate::kotlin_type_tests::TypeTests;
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, cbm_arena_strdup};
+use crate::native_type_registry::Arena;
 
 unsafe extern "C" {
     fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
@@ -19,8 +16,6 @@ unsafe extern "C" {
         block: &RawNode,
     );
     fn cbm_kotlin_resolve_call_child(ctx: *mut KotlinContext, child: &RawNode);
-    fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
-    fn cbm_type_is_unknown(ty: Type) -> bool;
 }
 
 /// # Safety
@@ -33,51 +28,14 @@ unsafe extern "C" fn cbm_kotlin_apply_if_smart_cast(
     condition: &RawNode,
     then_branch: bool,
 ) {
-    if condition.is_null() || !then_branch {
+    if condition.is_null() {
         return;
     }
     // SAFETY: The non-null node comes from the caller's live tree.
-    let condition = unsafe { BorrowedNode::from_root(condition) };
-    match condition.kind().to_bytes() {
-        b"is_expression" => {}
-        b"check_expression" => {
-            // SAFETY: The context owns the source and the extracted C string.
-            let text =
-                unsafe { cbm_kotlin_type_node_text(ctx, condition.as_raw()) };
-            if text.is_null() {
-                return;
-            }
-            let text = unsafe { CStr::from_ptr(text) }.to_bytes();
-            // `x in y` is no type test, and `x !is A` leaves the type open.
-            if !text.windows(4).any(|bytes| bytes == b" is ") {
-                return;
-            }
-        }
-        _ => return,
-    }
-    let Some(left) = condition.indexed_children().find(|child| child.is_named())
-    else {
-        return;
-    };
-    let Some(right) =
-        condition.indexed_children().rfind(|child| child.is_named())
-    else {
-        return;
-    };
-    if !matches!(left.kind().to_bytes(), b"identifier" | b"simple_identifier") {
-        return;
-    }
-    // SAFETY: Both nodes are from the context's tree. The bound type and name
-    // are arena-owned and live with the scope.
     unsafe {
-        let name = cbm_kotlin_type_node_text(ctx, left.as_raw());
-        if name.is_null() {
-            return;
-        }
-        let ty = cbm_kotlin_parse_type_node(ctx, arena, right.as_raw());
-        if !cbm_type_is_unknown(ty) {
-            cbm_scope_bind(scope, cbm_arena_strdup(arena, name), ty);
-        }
+        let tests = TypeTests { ctx, arena };
+        let condition = BorrowedNode::from_root(condition);
+        tests.bind(scope, &tests.facts(condition, then_branch));
     }
 }
 

@@ -1,19 +1,17 @@
 //! Walk Kotlin `when` entries in their lexical scopes.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{c_char, c_void};
 use std::ptr;
 
-use crate::go_eval::native::Type;
 use crate::kotlin_assignments::cbm_kotlin_invalidate_branch_aliases;
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_declarations::name_child;
-use crate::kotlin_inheritance::first_descendant;
 use crate::kotlin_type_node::{
-    KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
-    cbm_kotlin_type_node_text,
+    KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
+use crate::kotlin_type_tests::{TypeFact, TypeTests};
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, cbm_arena_strdup};
+use crate::native_type_registry::Arena;
 
 unsafe extern "C" {
     fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
@@ -27,8 +25,6 @@ unsafe extern "C" {
         block: &RawNode,
     );
     fn cbm_kotlin_resolve_call_child(ctx: *mut KotlinContext, child: &RawNode);
-    fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
-    fn cbm_type_is_unknown(ty: Type) -> bool;
 }
 
 /// # Safety
@@ -42,41 +38,55 @@ unsafe extern "C" fn cbm_kotlin_bind_when_entry(
     subject_name: *const c_char,
     entry: &RawNode,
 ) {
-    if entry.is_null() || subject_name.is_null() {
+    if entry.is_null() {
         return;
     }
     // SAFETY: The entry borrows the caller's live tree.
     let entry = unsafe { BorrowedNode::from_root(entry) };
-    // With `is A, is B` or `!is A` the type is still open.
-    let mut conditions = entry
-        .named_children()
-        .filter(|child| child.kind() == c"when_condition");
-    let (Some(condition), None) = (conditions.next(), conditions.next()) else {
-        return;
-    };
-    let Some(test) = child_kind(condition, c"type_test") else {
-        return;
-    };
-    let Some(ty) = first_descendant(test, c"type", 2)
-        .or_else(|| first_descendant(test, c"user_type", 2))
-    else {
-        return;
-    };
-    // SAFETY: The nodes and the subject borrow the live context, and the scope
-    // retains arena-owned values.
+    let tests = TypeTests { ctx, arena };
+    // SAFETY: The nodes and the subject borrow the live context.
+    unsafe { tests.bind(scope, &entry_facts(tests, subject_name, entry, true)) };
+}
+
+/// What the conditions of an entry say if it is taken, or if it is not.
+///
+/// # Safety
+/// The entry belongs to the context's tree, and the subject is null or a live
+/// C string.
+unsafe fn entry_facts(
+    tests: TypeTests,
+    subject_name: *const c_char,
+    entry: BorrowedNode<'_>,
+    taken: bool,
+) -> Vec<TypeFact> {
+    let mut conditions: Vec<_> = entry.named_children().collect();
+    conditions.pop();
+    // A guard or a parse error can also decide whether the entry is taken.
+    if conditions
+        .iter()
+        .any(|node| node.kind() != c"when_condition")
+    {
+        if !taken {
+            return Vec::new();
+        }
+        conditions.retain(|node| node.kind() == c"when_condition");
+    }
+    // SAFETY: The conditions belong to the same tree.
     unsafe {
-        let text = cbm_kotlin_type_node_text(ctx, test.as_raw());
-        if text.is_null() || CStr::from_ptr(text).to_bytes().starts_with(b"!") {
-            return;
+        if !subject_name.is_null() {
+            return if conditions.is_empty() {
+                Vec::new()
+            } else {
+                tests.subject_facts(subject_name, &conditions, taken)
+            };
         }
-        let narrowed = cbm_kotlin_parse_type_node(ctx, arena, ty.as_raw());
-        if !cbm_type_is_unknown(narrowed) {
-            cbm_scope_bind(
-                scope,
-                cbm_arena_strdup(arena, subject_name),
-                narrowed,
-            );
-        }
+        let [condition] = conditions[..] else {
+            return Vec::new();
+        };
+        condition
+            .named_children()
+            .next()
+            .map_or_else(Vec::new, |test| tests.facts(test, taken))
     }
 }
 
@@ -120,11 +130,15 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_when_expression(
                     .cast_const();
             }
         }
+        let tests = TypeTests { ctx, arena };
+        // An entry runs only if the ones before it were not taken.
+        let mut before = Vec::new();
         for entry in expression
             .named_children()
             .filter(|child| child.kind() == c"when_entry")
         {
             *scope = cbm_scope_push(arena, *scope);
+            tests.bind(*scope, &before);
             cbm_kotlin_bind_when_entry(
                 ctx,
                 arena,
@@ -141,6 +155,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_when_expression(
                 }
             }
             *scope = cbm_scope_pop(*scope);
+            before.extend(entry_facts(tests, subject_name, entry, false));
         }
         *scope = outer;
         cbm_kotlin_invalidate_branch_aliases(ctx, *scope, node);
