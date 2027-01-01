@@ -5643,6 +5643,9 @@ typedef struct {
     const cbm_lsp_surface_row_t *fresh_rows;
     int fresh_count;
     const cbm_pipeline_generation_t *generation;
+    /* Stored files that discovery missed and that are not surely gone. */
+    const cbm_file_hash_t *kept;
+    int kept_count;
 } closure_publish_t;
 
 /* Keep the SQLite statement and native row layout on the storage side. The
@@ -5690,6 +5693,12 @@ static bool closure_publish_cancelled(cbm_pipeline_t *p) {
     return atomic_load(cbm_pipeline_cancelled_ptr(p)) != 0;
 }
 
+/* The order in which a manifest is stored. */
+static int compare_manifest_paths(const void *left, const void *right) {
+    return strcmp(((const cbm_file_hash_t *)left)->rel_path,
+                  ((const cbm_file_hash_t *)right)->rel_path);
+}
+
 static int closure_install_stage(const closure_publish_t *run, char *stage,
                                  const cbm_file_hash_t *manifest, int count) {
     struct timespec t;
@@ -5697,7 +5706,32 @@ static int closure_install_stage(const closure_publish_t *run, char *stage,
     cbm_pipeline_generation_t generation = *run->generation;
     generation.manifest = manifest;
     generation.manifest_count = count;
+    /* The nodes of a kept file stay, so its row must stay too. No file has this
+     * digest: the next run checks the file again, and reads it if it can, also if
+     * its text is the old one. Files that it calls may have changed since. */
+    cbm_file_hash_t *rows = NULL;
+    if (run->kept_count > 0) {
+        rows = malloc((size_t)(count + run->kept_count) * sizeof(*rows));
+        if (!rows) {
+            cbm_pipeline_discard_stage(stage);
+            free(stage);
+            return CBM_PIPELINE_ABORT_PRESERVE_DB;
+        }
+        memcpy(rows, manifest, (size_t)count * sizeof(*rows));
+        for (int i = 0; i < run->kept_count; i++) {
+            if (count > 0 && bsearch(&run->kept[i], manifest, (size_t)count, sizeof(*manifest),
+                                     compare_manifest_paths)) {
+                continue; /* the manifest has the file, with its digest */
+            }
+            cbm_file_hash_t *row = &rows[generation.manifest_count++];
+            *row = run->kept[i];
+            row->project = generation.project;
+            row->sha256 = CBM_FILE_HASH_KEPT;
+        }
+        generation.manifest = rows;
+    }
     int rc = cbm_pipeline_publish_staged(stage, &generation, false, true);
+    free(rows);
     cbm_log_info("delta.publish_total", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
     return rc;
 }
@@ -7070,6 +7104,8 @@ static int closure_execute_publish(closure_run_t *run) {
         .fresh_rows = run->cr.fresh_rows,
         .fresh_count = run->cr.fresh_count,
         .generation = &generation,
+        .kept = run->mode_skipped,
+        .kept_count = run->mode_skipped_count,
     };
     cbm_log_info("incremental.closure_publish", "implementation", "rust");
     int result = mori_closure_publish(&publish, &closure_publish_ops, run->pipeline, run->project,
