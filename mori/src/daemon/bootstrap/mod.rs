@@ -131,6 +131,7 @@ type Probe = unsafe extern "C" fn(
     *const c_void,
     *const BuildIdentity,
     u32,
+    u32,
     *mut Native,
     *mut ConnectResult,
 ) -> c_int;
@@ -498,12 +499,17 @@ impl Attempt<'_> {
         // SAFETY: Every field is valid when zeroed.
         self.connect = unsafe { zeroed() };
         self.client = null_mut();
+        // Keep waiting for the answer once the daemon has the connection. If
+        // this client hung up and tried again, it would be the daemon's last
+        // client to leave, and a slow daemon would end without serving it.
+        let remaining = self.deadline.saturating_sub(now_ms()) as u32;
         let status = unsafe {
             self.calls.ops.probe.unwrap()(
                 self.calls.ops.context,
                 config.endpoint,
                 config.identity,
                 config.connect_timeout_ms,
+                config.connect_timeout_ms.max(remaining),
                 lend_mut(&mut self.client),
                 lend_mut(&mut self.connect),
             )

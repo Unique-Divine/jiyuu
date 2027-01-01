@@ -204,13 +204,19 @@ fn stdlib_return(qn: &CStr) -> Option<&'static CStr> {
 }
 
 /// Whether an object can be the receiver of this call that the resolver does not know:
-/// in a lambda, in an object expression, in a nested class, or in a local function of an
-/// extension. The object is known in the `known` lambdas nearest to the call.
+/// in a lambda, in an object expression, in a nested class, in a local extension function,
+/// or in a local function of an extension. The object is known in the `known` lambdas
+/// nearest to the call.
 fn has_other_receiver(call: BorrowedNode<'_>, mut known: usize) -> bool {
     let (mut classes, mut functions) = (0, 0);
+    let mut in_extension = false;
     let mut node = call;
     while let Some(parent) = node.parent() {
         match parent.kind().to_bytes() {
+            // The extension around the call is a local one.
+            b"lambda_literal" | b"function_declaration" if in_extension => {
+                return true;
+            }
             b"lambda_literal" if known > 0 => known -= 1,
             b"lambda_literal" | b"object_literal" | b"anonymous_function" => {
                 return true;
@@ -218,7 +224,8 @@ fn has_other_receiver(call: BorrowedNode<'_>, mut known: usize) -> bool {
             b"class_body" | b"enum_class_body" => classes += 1,
             b"function_declaration" => {
                 functions += 1;
-                if functions > 1 && is_extension(parent) {
+                in_extension = is_extension(parent);
+                if functions > 1 && in_extension {
                     return true;
                 }
             }

@@ -1778,6 +1778,9 @@ mod existing_generation;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/file_structure.rs"]
 mod file_structure;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/frozen_destination.rs"]
+mod frozen_destination;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/frozen_driver.rs"]
 mod frozen_driver;
