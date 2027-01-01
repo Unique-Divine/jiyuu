@@ -34,6 +34,15 @@ fn reports_each_matching_line_once_with_its_number() {
 }
 
 #[test]
+fn finds_and_reports_text_that_is_not_utf8_as_the_index_has_it() {
+    let text = b"one\nGr\xf6\xdfe \x93x\x94\nlast";
+    for (pattern, regex) in [(c"Größe", false), (c"^Gr.*“x”$", true)] {
+        assert_eq!(scan_text(pattern, regex, text), "f|2|Größe “x”\n");
+    }
+    assert_eq!(scan_text(c"last", false, text), "f|3|last\n");
+}
+
+#[test]
 fn stops_at_the_first_nul_after_the_probe() {
     assert_eq!(scan_text(c"foo", false, b"foo\n\0"), "");
     let mut text = b"foo\n".repeat(BINARY_PROBE / 4);

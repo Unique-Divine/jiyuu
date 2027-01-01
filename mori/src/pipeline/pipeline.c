@@ -10,6 +10,7 @@
  *   6. Post-passes: tests, communities, HTTP links, git history
  *   7. Dump graph buffer to SQLite
  */
+#include "foundation/source_text.h"
 #include "foundation/arena.h" // FIRST: internal/cbm/arena.h shares the CBM_ARENA_H guard and lacks cbm_arena_total
 
 #include "foundation/constants.h"
@@ -3067,6 +3068,9 @@ CBMMacroTable *cbm_build_macro_table_from_files(const cbm_file_info_t *files, in
             if (src) {
                 size_t nread = fread(src, 1, (size_t)fsize, f);
                 src[nread] = '\0';
+                src = cbm_source_text(CBM_SOURCE_MALLOC, src, &nread, 1);
+            }
+            if (src) {
                 cbm_parse_inc_file(mt, &mt->arena, src);
                 free(src);
             }
