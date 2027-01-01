@@ -3,6 +3,7 @@
 mod global_usings;
 
 mod links;
+pub(crate) use links::mori_cs_project_may_link;
 
 mod projects;
 

@@ -8691,7 +8691,10 @@ TEST(pipeline_closure_surface_partition_targets_order) {
             .observe = observe_surface_partition_trace,
             .userdata = &trace,
         };
-        ASSERT_TRUE(cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result));
+        cbm_pipeline_test_definitions_in_c(true);
+        bool ran = cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result);
+        cbm_pipeline_test_definitions_in_c(false);
+        ASSERT_TRUE(ran);
         if (cases[i].decline) {
             ASSERT_STR_EQ(trace.decline, cases[i].decline);
         } else {
@@ -8715,6 +8718,24 @@ TEST(pipeline_closure_surface_partition_targets_order) {
         ASSERT_EQ(trace.removed_before_scope_decline, cases[i].removed_scope);
         ASSERT_EQ(trace.removed_count,
                   cases[i].removed_changed + cases[i].removed_deleted + cases[i].removed_scope);
+        if (cases[i].fail_name_check) {
+            continue; /* only the C version can be told to fail there */
+        }
+        partition_test_trace_t rust = {0};
+        input.userdata = &rust;
+        ASSERT_TRUE(cbm_pipeline_test_surface_partition(&input, observe_surface_partition_result));
+        ASSERT_STR_EQ(rust.decline ? rust.decline : "", trace.decline ? trace.decline : "");
+        ASSERT_EQ(rust.targets_allocated, trace.targets_allocated);
+        ASSERT_EQ(rust.dep_count, trace.dep_count);
+        ASSERT_EQ(rust.body_count, trace.body_count);
+        ASSERT_EQ(memcmp(rust.dep, trace.dep, sizeof(rust.dep)), 0);
+        ASSERT_EQ(memcmp(rust.body, trace.body, sizeof(rust.body)), 0);
+        ASSERT_EQ(rust.surface_changed, trace.surface_changed);
+        ASSERT_EQ(rust.deleted_scope_changed, trace.deleted_scope_changed);
+        ASSERT_EQ(rust.removed_count, trace.removed_count);
+        ASSERT_EQ(rust.removed_changed, trace.removed_changed);
+        ASSERT_EQ(rust.removed_deleted, trace.removed_deleted);
+        ASSERT_EQ(rust.removed_before_scope_decline, trace.removed_before_scope_decline);
     }
     PASS();
 }
