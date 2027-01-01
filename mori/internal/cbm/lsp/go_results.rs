@@ -213,7 +213,7 @@ unsafe extern "C" fn mori_go_can_implement(
 /// # Safety
 /// Both pointers must be NULL or NUL-terminated strings.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_same_counts(
+pub(crate) unsafe extern "C" fn mori_go_same_counts(
     stored: *const c_char,
     fresh: *const c_char,
 ) -> bool {
