@@ -6,7 +6,10 @@ use super::{
     mori_manifest_add_digest,
 };
 use crate::delta_rows_ffi::{bytes, list};
-use crate::path_names::ffi::{Aliases, rows as scopes};
+use crate::path_alias::ffi::{
+    cbm_load_path_aliases_excluded, cbm_path_alias_collection_free,
+    rows as scopes,
+};
 use crate::settings_walk::{ffi::walk_settings, join};
 use crate::sha256::Sha256;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -34,12 +37,6 @@ struct Inputs {
 
 unsafe extern "C" {
     fn cbm_pipeline_frozen_manifest_dispatch(pipeline: *mut c_void);
-    fn cbm_load_path_aliases_excluded(
-        root: *const c_char,
-        excluded: *const *const c_char,
-        excluded_count: c_int,
-    ) -> *mut Aliases;
-    fn cbm_path_alias_collection_free(aliases: *mut Aliases);
     fn cbm_log(level: c_int, message: *const c_char, ...);
 }
 
@@ -120,7 +117,7 @@ unsafe fn add_alias_files(
     rows: &mut Manifest,
     inputs: &Inputs,
 ) -> Result<(), c_int> {
-    // SAFETY: C lends the inputs. It makes the list, and we free it after use.
+    // SAFETY: C lends the inputs. We free the list after use.
     unsafe {
         let aliases = cbm_load_path_aliases_excluded(
             inputs.root,
