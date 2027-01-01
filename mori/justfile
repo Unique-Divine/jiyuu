@@ -11,7 +11,28 @@ default_suites := (
     " git_passes" +
     " doc_links_md doc_mentions_msbuild doc_mentions_perl semantic" +
     " doc_mentions_rs doc_mentions_jvm doc_mentions" +
-    " go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp java_lsp kotlin_lsp cs_lsp"
+    " go_lsp php_lsp perl_lsp py_lsp ruby_lsp rust_lsp java_lsp kotlin_lsp cs_lsp" +
+    " ac arena ast_profile call_reference_contract" +
+    " call_reference_language_complex_contract callable_sig cs_lsp_bench" +
+    " diagnostics discover doc_links_adoc doc_links_rst doc_mentions_c" +
+    " doc_mentions_php doc_mentions_ts dump_verify dyn_array" +
+    " extraction_inheritance fqn git_context gitignore gitignore_checked" +
+    " grammar_labels grammar_probe_b grammar_probe_c grammar_regression" +
+    " hash_table index_resilience infrascan java_lsp_coverage java_typed_calls" +
+    " kotlin_typed_calls lock_registry log lsp_resolution_probe lz4 mem mem_events" +
+    " openapi parallel" +
+    " parse_coverage path_alias pipeline_objectscript_timeout" +
+    " pipeline_semantic_manifest_repro platform" +
+    " private_file_lock py_lsp_bench py_lsp_scale py_lsp_stress registry" +
+    " repro_call_argument_matrix_a repro_call_argument_matrix_b" +
+    " repro_call_argument_usages repro_call_node_behaviors" +
+    " repro_call_node_manifest repro_call_scope_usages repro_harness_cleanup" +
+    " repro_language_registry repro_lexical_binding_precision" +
+    " repro_lsp_ordered_local repro_lsp_ordered_signatures repro_runner_filter" +
+    " repro_ts_overload_return_chains route_canon runner_isolation scope" +
+    " security simhash slab_alloc spawns stack_overflow_c str_intern str_util" +
+    " svn_state system_info test_conventions traces type_rep userconfig" +
+    " worker_pool workspace zstd"
 )
 
 # Install the pinned grammars (--from <archive> for a local file, --force).
