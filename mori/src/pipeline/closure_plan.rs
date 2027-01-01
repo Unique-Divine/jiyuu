@@ -340,10 +340,8 @@ type SurfaceCheck = unsafe extern "C" fn(*mut SurfacePlan) -> *const c_char;
 struct SurfaceOps {
     load_stored: SurfaceCheck,
     load_doc_links: SurfaceCheck,
-    index_rows: SurfaceCheck,
     probe: SurfaceCheck,
     partition_targets: SurfaceCheck,
-    release_row_index: unsafe extern "C" fn(*mut SurfacePlan),
     query_dependents: unsafe extern "C" fn(*mut SurfacePlan, bool) -> bool,
     release_targets: unsafe extern "C" fn(*mut SurfacePlan),
     deleted_doc_scope_changed: unsafe extern "C" fn(*const SurfacePlan) -> bool,
@@ -361,7 +359,6 @@ unsafe extern "C" fn mori_closure_probe_surfaces_and_dependents(
             for check in [
                 ops.load_stored,
                 ops.load_doc_links,
-                ops.index_rows,
                 ops.probe,
                 ops.partition_targets,
             ] {
@@ -372,7 +369,6 @@ unsafe extern "C" fn mori_closure_probe_surfaces_and_dependents(
             }
             std::ptr::null()
         })();
-        (ops.release_row_index)(state);
 
         // A failed query takes precedence over a deleted file's scope change.
         let decline = if decline.is_null()
@@ -571,11 +567,6 @@ mod tests {
         std::ptr::null()
     }
 
-    unsafe extern "C" fn release_index(state: *mut SurfacePlan) {
-        // SAFETY: the test lends its live trace through each callback.
-        unsafe { (*state.cast::<Trace>()).operations.push("release_index") }
-    }
-
     unsafe extern "C" fn query(
         state: *mut SurfacePlan,
         body_only: bool,
@@ -608,10 +599,8 @@ mod tests {
         let ops = SurfaceOps {
             load_stored: pass,
             load_doc_links: pass,
-            index_rows: pass,
             probe: pass,
             partition_targets: pass,
-            release_row_index: release_index,
             query_dependents: query,
             release_targets,
             deleted_doc_scope_changed: deleted_scope_changed,
@@ -637,14 +626,11 @@ mod tests {
             assert!(!decline.is_null());
             assert_eq!(unsafe { CStr::from_ptr(decline) }, expected);
             if fail_query == Some(false) {
-                assert_eq!(
-                    trace.operations,
-                    ["release_index", "surface", "release_targets"]
-                );
+                assert_eq!(trace.operations, ["surface", "release_targets"]);
             } else {
                 assert_eq!(
                     trace.operations,
-                    ["release_index", "surface", "body", "release_targets"]
+                    ["surface", "body", "release_targets"]
                 );
             }
         }
