@@ -1,6 +1,6 @@
 ---
 name: herdr
-description: "Control or customize Herdr, a terminal multiplexer for coding agents. Use when the user explicitly mentions Herdr, asks about its local configuration or source, or asks to inspect or control panes, tabs, workspaces, commands, or another agent. Do not use merely because a task could benefit from a background terminal, delegation, or parallel work. Live session access requires HERDR_ENV=1; local config, docs, source, and CLI help inspection do not."
+description: "Control or customize Herdr, a terminal multiplexer for coding agents. Use when the user explicitly mentions Herdr, asks about its local configuration or source, or asks to inspect, rename, describe, or control panes, tabs, workspaces, open chats, commands, or another agent. Do not use merely because a task could benefit from a background terminal, delegation, or parallel work. Live session access requires HERDR_ENV=1; local config, docs, source, and CLI help inspection do not."
 ---
 
 # Herdr
@@ -10,17 +10,17 @@ Herdr organizes terminals into workspaces, tabs, and panes, recognizes coding ag
 ## Use local configuration and source references
 
 On this machine, answer configuration and behavior questions from local
-evidence instead of relying on memory. Read `local-machine.md` for the evidence
-order and paths.
+evidence instead of relying on memory:
 
-For requests to flatten tabs or put one agent per tab, use the tested local
-command described in [local-machine.md](local-machine.md#flatten-agent-tabs).
-For requests to get tabs ready for a phone, read
-[mobile-layout.md](mobile-layout.md) before choosing a chat limit or moving panes.
-
-For requests to prepare existing chats for a phone, follow
-[Prepare Tabs for Mobile](mobile-layout.md) to choose a chat limit and
-preserve the user's focus.
+- For local configuration paths, fork behavior, and evidence order, read
+  [local-machine.md](local-machine.md).
+- To audit open chats whose titles drifted and give panes, tabs, and
+  unreferenced agents clear descriptions in place without moving layout, read
+  [chat-names.md](chat-names.md).
+- To flatten tabs to one agent per tab, use the tested local command in
+  [local-machine.md](local-machine.md#flatten-agent-tabs).
+- To prepare existing chats for a phone with one or two chats per tab while
+  preserving focus, read [mobile-layout.md](mobile-layout.md).
 
 Start configuration questions with the commented managed file
 `$DOTFILES/herdr-cfg/config.toml`. It backs
