@@ -48,8 +48,8 @@ async def _on_new_incoming(account: str, event) -> None:
             sanitize_name(utils.get_display_name(sender)) or str(event.chat_id),
             getattr(sender, "username", None),
         )
-    except Exception:
-        logging.getLogger("telegram_mcp").exception("error in _on_new_incoming")
+    except Exception as error:
+        logger.error(f"An incoming message was not recorded ({type(error).__name__})")
 
 
 def register_incoming_handlers() -> None:

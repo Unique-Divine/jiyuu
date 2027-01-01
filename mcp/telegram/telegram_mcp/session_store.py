@@ -70,6 +70,15 @@ def shell_command(*args: str) -> str:
     return f"{prefix}uvx uniquedivine-telegram-mcp@latest {shlex.join(args)}"
 
 
+def logs_command(*args: str) -> str:
+    """The command that reads the call history. An agent runs it, so it has no terminal."""
+    command = shell_command("logs", *args)
+    if container_command():
+        # `logs --self` needs the ID that the host's shell has.
+        return command.replace(" -it ", " -e CLAUDE_CODE_SESSION_ID -e CODEX_THREAD_ID ", 1)
+    return command
+
+
 def login_required(
     label: str | None, problem: str = "was revoked or has expired"
 ) -> LoginRequired:

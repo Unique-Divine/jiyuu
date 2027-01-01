@@ -41,11 +41,11 @@ async def connect(machine, *args, messages=None, **options):
             yield client
 
 
-async def call(client, tool, **arguments):
+async def call(client, tool, *, fails=False, **arguments):
     result = await client.call_tool(tool, arguments)
     content = result.content[0]
     assert isinstance(content, TextContent)
-    assert not result.isError, content.text
+    assert result.isError == fails, content.text
     return content.text
 
 
@@ -218,7 +218,7 @@ async def test_each_connection_sends_from_its_own_account(machine):
         sends.unlink()
         await send(work, "named", account="default")
         assert sends.read_text() == "123:named\n"
-        error = await send(work, "unknown", account="home")
+        error = await send(work, "unknown", account="home", fails=True)
         assert "Unknown account 'home'. Available accounts: default, work" in error
         assert sends.read_text() == "123:named\n"
 
@@ -230,7 +230,7 @@ async def test_each_connection_sends_from_its_own_account(machine):
         # Without its own account, the connection goes on with the first one.
         await send(work, "fallback")
         assert sends.read_text().endswith("123:fallback\n")
-        assert "Unknown account 'work'" in await send(work, "strict", account="work")
+        assert "Unknown account 'work'" in await send(work, "strict", account="work", fails=True)
         assert "strict" not in sends.read_text()
 
 
@@ -253,7 +253,9 @@ async def test_daemon_starts_offline_and_recovers_for_every_client(machine):
         pid = (await info(first))["servicePid"]
         for _ in range(2):
             await until(lambda: offline.exists())
-            for answer in await asyncio.gather(call(first, "get_me"), call(second, "get_me")):
+            for answer in await asyncio.gather(
+                call(first, "get_me", fails=True), call(second, "get_me", fails=True)
+            ):
                 assert json.loads(answer)["error"]["type"] == "offline"
             offline.unlink()
             for answer in await asyncio.gather(call(first, "get_me"), call(second, "get_me")):
@@ -270,7 +272,7 @@ async def test_a_flood_wait_at_start_is_waited_out(machine):
     (machine.home / "flood").write_text("3600")
     async with connect(machine) as client:
         for _ in range(3):
-            message = json.loads(await call(client, "get_me"))["error"]["message"]
+            message = json.loads(await call(client, "get_me", fails=True))["error"]["message"]
             assert "Telegram is offline (FloodWaitError: A wait of 3600 seconds" in message
         assert len(machine.pids("floods")) == 1
 
@@ -443,7 +445,7 @@ async def test_another_supervisors_daemon_is_not_replaced(machine, supervisor):
     async with connect(machine) as client:
         assert (await info(client))["servicePid"] == process.pid
         assert "Another service manager runs it" in client.greeting.instructions
-        assert "uvx" not in client.greeting.instructions
+        assert "@latest restart" not in client.greeting.instructions
     for command in ("stop", "restart"):
         result = machine.command(command)
         assert result.returncode == 1
@@ -728,8 +730,9 @@ async def test_setup_problem_reaches_the_agent(machine, problem, expected):
 @pytest.mark.asyncio
 async def test_unknown_account_lists_the_valid_ones(machine):
     async with connect(machine) as client:
-        error = await call(client, "get_me", account="work")
-        assert error == "Unknown account 'work'. Available accounts: default"
+        error = json.loads(await call(client, "get_me", account="work", fails=True))["error"]
+        assert error["type"] == "unknown_account"
+        assert error["message"] == "Unknown account 'work'. Available accounts: default"
 
 
 @pytest.mark.asyncio

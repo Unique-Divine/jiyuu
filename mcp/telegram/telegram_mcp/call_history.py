@@ -8,7 +8,8 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Generator, Iterator
+import traceback
+from collections.abc import Coroutine, Generator, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from functools import wraps
@@ -18,7 +19,7 @@ from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Lock, Thread
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 try:
@@ -35,6 +36,7 @@ MAX_BYTES = 100 * 1024 * 1024
 SEGMENT_BYTES = 4 * 1024 * 1024
 MAX_LINE = 4096
 EXIT_FLUSH_SECONDS = 0.3
+OLD_ERROR_FILE = "mcp_errors.log"
 
 SURFACES = frozenset({"mcp", "worker", "broker", "rpc"})
 TRANSPORTS = frozenset({"stdio", "http", "unix"})
@@ -65,6 +67,9 @@ CODES = frozenset(
         "broker_peer_gone",
         "broker_unavailable",
         "budget_unavailable",
+        "chat_not_found",
+        "chat_private",
+        "connection_lost",
         "cooldown",
         "daily_cap",
         "duplicate_pool_reference",
@@ -78,7 +83,11 @@ CODES = frozenset(
         "inventory_pending",
         "inventory_refresh_pending",
         "lease_unavailable",
+        "login_revoked",
+        "offline",
+        "not_found",
         "operation_unavailable",
+        "outcome_unknown",
         "peer_disconnected",
         "photo_upload_unavailable",
         "premium_flood_wait",
@@ -93,6 +102,7 @@ CODES = frozenset(
         "tool_error",
         "telegram_admin_required",
         "telegram_privacy_restricted",
+        "telegram_unavailable",
         "transport_error",
         "trial_attempt_limit",
         "trial_flood_stop",
@@ -101,10 +111,24 @@ CODES = frozenset(
         "unknown_account",
         "unknown_method",
         "unsupported_version",
+        "username_invalid",
+        "username_not_found",
+        "validation_error",
+    }
+)
+DENIED = frozenset(
+    {
+        "login_revoked",
+        "telegram_admin_required",
+        "telegram_privacy_restricted",
+        "unknown_account",
         "validation_error",
     }
 )
 _NAME = re.compile(r"(mcp|worker|broker|rpc)-(\d{4}-\d{2}-\d{2})(?:\.(\d{5}))?\.jsonl")
+_AGENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+AGENT_HEADER = "x-telegram-agent"
+"""Carries the ID of the agent chat that a thin client works for."""
 _METHOD = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,63}")
 _DECIMAL = re.compile(r"[1-9][0-9]{0,18}")
 _history: History | None = None
@@ -294,6 +318,8 @@ class History:
         fill_id: str | int | None = None,
         action_id: str | int | None = None,
         transport: str | None = None,
+        agent: str | None = None,
+        agent_id: str | None = None,
     ) -> Call:
         """Start a call with an already allowlisted method from the caller's registry."""
         fields = {
@@ -301,6 +327,8 @@ class History:
             "requestId": _id(request_id) or str(uuid4()),
             "parentId": _id(parent_id),
             "accountId": _positive_id(account_id),
+            "agent": agent if agent and _AGENT.fullmatch(agent) else None,
+            "agentId": _id(agent_id),
             "fillId": _positive_id(fill_id),
             "actionId": _positive_id(action_id),
             "transport": transport if transport in TRANSPORTS else self.transport,
@@ -309,6 +337,18 @@ class History:
         call = Call(self, label, fields)
         call._event("call.start", outcome="started")
         return call
+
+    def connection(
+        self,
+        account: str,
+        state: Literal["ready", "offline", "revoked", "stopped"],
+        error_class: str | None = None,
+    ) -> None:
+        """Record that an account's connection changed."""
+        row = self._row(
+            "connection.state", "mcp", account=account, outcome=state, errorClass=error_class
+        )
+        self._enqueue(row)
 
     def _row(self, event: str, surface: str, **fields: Any) -> dict[str, Any]:
         return {
@@ -406,10 +446,18 @@ class History:
                 for name, _, day, _, _ in _segments(root):
                     if day < cutoff:
                         os.unlink(name, dir_fd=root)
+                self._prune_old_error_file(root)
             finally:
                 os.close(guard)
         finally:
             os.close(root)
+
+    def _prune_old_error_file(self, root: int) -> None:
+        """Versions before 3.1.1 kept inputs and error text in this file without a limit."""
+        with suppress(FileNotFoundError):
+            last_entry = os.stat(OLD_ERROR_FILE, dir_fd=root, follow_symlinks=False).st_mtime
+            if _date_now().timestamp() - last_entry > self._keep_days * 86400:
+                os.unlink(OLD_ERROR_FILE, dir_fd=root)
 
     def _write_locked(self, root: int, row: dict[str, Any]) -> int:
         data = _encode(row)
@@ -487,6 +535,8 @@ class Call:
         self._start = monotonic()
         self._accounts: set[str] = set()
         self._failure: tuple[str, str | None, int | None] | None = None
+        self._error: BaseException | None = None
+        self._answer: str | None = None
         self._finished = False
 
     def _event(self, event: str, **extra: Any) -> None:
@@ -515,10 +565,32 @@ class Call:
             outcome=outcome if outcome in OUTCOMES else "error",
             protocolOutcome=protocol_outcome if protocol_outcome in OUTCOMES else None,
             code=(code if code in CODES else "other") if code is not None else None,
+            errorClass=type(self._error).__name__ if self._error is not None else None,
+            where=_where(self._error) if self._error is not None else None,
             waitSeconds=wait_s if type(wait_s) is int and 0 <= wait_s < 2**32 else None,
             durationMs=round((monotonic() - self._start) * 1000),
             accountIds=sorted(self._accounts) if len(self._accounts) > 1 else None,
         )
+
+
+def _where(error: BaseException) -> list[str] | None:
+    """Code locations of an error, our own first, without any text from the error."""
+    try:
+        frames = traceback.extract_tb(error.__traceback__)
+        package = str(Path(__file__).parent)
+        ours = [
+            frame
+            for frame in frames
+            if frame.filename.startswith(package) and frame.name != "__call__"
+        ]
+        # The innermost frame is often in a library, and says what really failed.
+        places = [
+            f"{Path(frame.filename).stem}:{frame.lineno} {frame.name}"[:120]
+            for frame in [*ours[:5], *frames[-1:]]
+        ]
+        return list(dict.fromkeys(places)) or None
+    except Exception:  # The caller still needs its answer.
+        return None
 
 
 @contextmanager
@@ -543,14 +615,59 @@ def record_failure(outcome: str, code: str | None = None, wait_s: int | None = N
         call._failure = (outcome, code, wait_s)
 
 
-def read_rows(root: Path) -> Iterator[dict[str, Any]]:
-    """Read complete history records without creating a directory or lock."""
+def record_error(error: BaseException) -> None:
+    """Keep the exception behind this call's failure. Only its class and locations are saved."""
+    call = _active_call.get()
+    if call is not None:
+        call._error = error
+
+
+def failed(
+    text: str,
+    code: str,
+    *,
+    outcome: str | None = None,
+    wait_s: int | None = None,
+    error: BaseException | None = None,
+) -> str:
+    """Return ``text`` as the tool's answer, and record that the call failed.
+
+    The result is marked ``isError`` only if the tool returns this exact text. A
+    tool that puts it in a larger report did part of its work, so an agent should
+    not take that as a reason to repeat the whole call.
+    """
+    call = _active_call.get()
+    if call is not None:
+        call._failure = (outcome or ("denied" if code in DENIED else "error"), code, wait_s)
+        call._answer = text
+        if error is not None:
+            call._error = error
+    return text
+
+
+def error_json(type: str, message: str, **extra: Any) -> str:
+    """The answer for a failed call, with the ID that finds it in the history."""
+    body = {"type": type, "message": message, **extra}
+    if (request_id := current_request_id()) is not None:
+        body["requestId"] = request_id
+    return json.dumps({"error": body}, ensure_ascii=False)
+
+
+def read_rows(
+    root: Path, surfaces: frozenset[str] | set[str] = SURFACES, since: date | None = None
+) -> Iterator[dict[str, Any]]:
+    """Read complete history records without creating a directory or lock.
+
+    ``since`` is the first UTC day to read.
+    """
     try:
         fd = _open_root(root)
     except FileNotFoundError:
         return
     try:
-        for name, _, _, _, _ in sorted(_segments(fd), key=lambda segment: segment[2:4]):
+        for name, surface, day, _, _ in sorted(_segments(fd), key=lambda segment: segment[2:4]):
+            if surface not in surfaces or (since is not None and day < since):
+                continue
             try:
                 entry = _open_file(fd, name, os.O_RDONLY)
             except FileNotFoundError:  # The writer can prune a segment between scan and open.
@@ -569,6 +686,20 @@ def read_rows(root: Path) -> Iterator[dict[str, Any]]:
         os.close(fd)
 
 
+def _agent(server: FastMCP) -> tuple[str | None, str | None]:
+    """The program behind the current request, and the ID of its chat."""
+    try:
+        context = server._mcp_server.request_context
+        params = context.session.client_params
+        # Codex names its thread in each call. Other programs get one ID per client.
+        chat = getattr(context.meta, "threadId", None)
+        if not isinstance(chat, str) or _id(chat) is None:
+            chat = context.request.headers.get(AGENT_HEADER) if context.request else None
+        return params.clientInfo.name if params else None, chat
+    except Exception:  # A call outside a request, as in a test.
+        return None, None
+
+
 def install_mcp_hook(server: FastMCP) -> None:
     """Wrap tools/call at the server so all its transports record the call once."""
     import asyncio
@@ -576,6 +707,13 @@ def install_mcp_hook(server: FastMCP) -> None:
     from mcp.types import CallToolRequest, CallToolResult, ServerResult
 
     original_handler = server._mcp_server.request_handlers[CallToolRequest]
+
+    async def watch(result: Coroutine[Any, Any, Any]) -> Any:
+        try:
+            return await result
+        except Exception as error:  # The MCP library turns it into text.
+            record_error(error)
+            raise
 
     def instrument_tool(tool: Any) -> None:
         original = tool.fn
@@ -586,7 +724,8 @@ def install_mcp_hook(server: FastMCP) -> None:
         def dispatch(*args: Any, **kwargs: Any) -> Any:
             if (call := _active_call.get()) is not None:
                 call.dispatch()
-            return original(*args, **kwargs)
+            result = original(*args, **kwargs)
+            return watch(result) if asyncio.iscoroutine(result) else result
 
         setattr(dispatch, "_telegram_history_dispatch", True)
         tool.fn = dispatch
@@ -598,20 +737,35 @@ def install_mcp_hook(server: FastMCP) -> None:
         tool = server._tool_manager.get_tool(req.params.name)
         if tool is not None:
             instrument_tool(tool)
-        call = history.call("mcp", tool.name if tool is not None else "unknown")
+        agent, agent_id = _agent(server)
+        call = history.call(
+            "mcp",
+            tool.name if tool is not None else "unknown",
+            agent=agent,
+            agent_id=agent_id,
+        )
         with tool_call(call):
             try:
                 response = await original_handler(req)
             except asyncio.CancelledError:
                 call.finish("cancelled", protocol_outcome="cancelled")
                 raise
-            except Exception:
+            except Exception as error:
+                record_error(error)
                 call.finish("error", code="tool_error", protocol_outcome="error")
                 raise
 
         protocol = "ok"
-        if isinstance(response.root, CallToolResult) and response.root.isError:
-            protocol = "error"
+        if isinstance(response.root, CallToolResult):
+            content = response.root.content
+            if (
+                call._answer is not None
+                and len(content) == 1
+                and getattr(content[0], "text", None) == call._answer
+            ):
+                response.root.isError = True
+            if response.root.isError:
+                protocol = "error"
         if tool is None:
             call.finish("denied", code="unknown_method", protocol_outcome=protocol)
         elif protocol == "error":

@@ -330,9 +330,10 @@ async def send_scheduled_message(
                 dt = dt.replace(tzinfo=timezone.utc)
 
         if dt <= datetime.now(timezone.utc):
-            return (
+            return failed(
                 f"schedule_date must be in the future (got {dt.isoformat()}, "
-                f"now {datetime.now(timezone.utc).isoformat()})."
+                f"now {datetime.now(timezone.utc).isoformat()}).",
+                "validation_error",
             )
 
         entity = await resolve_entity(chat_id, cl)
@@ -352,9 +353,6 @@ async def send_scheduled_message(
             "send_scheduled_message", e, chat_id=chat_id, schedule_date=str(schedule_date)
         )
     except Exception as e:
-        logger.exception(
-            f"send_scheduled_message failed (chat_id={chat_id}, schedule_date={schedule_date})"
-        )
         return log_and_format_error(
             "send_scheduled_message", e, chat_id=chat_id, schedule_date=str(schedule_date)
         )
@@ -394,7 +392,6 @@ async def get_scheduled_messages(chat_id: Union[int, str], account: Account = No
     except errors.ChatAdminRequiredError as e:
         return log_and_format_error("get_scheduled_messages", e, chat_id=chat_id)
     except Exception as e:
-        logger.exception(f"get_scheduled_messages failed (chat_id={chat_id})")
         return log_and_format_error("get_scheduled_messages", e, chat_id=chat_id)
 
 
@@ -417,7 +414,7 @@ async def delete_scheduled_message(
         cl = get_client(account)
         await ensure_connected(cl)
         if not message_ids:
-            return "message_ids must be a non-empty list."
+            return failed("message_ids must be a non-empty list.", "validation_error")
         entity = await resolve_entity(chat_id, cl)
         await cl(functions.messages.DeleteScheduledMessagesRequest(peer=entity, id=message_ids))
         return f"Deleted {len(message_ids)} scheduled message(s) from chat {chat_id}."
@@ -426,9 +423,6 @@ async def delete_scheduled_message(
             "delete_scheduled_message", e, chat_id=chat_id, message_ids=message_ids
         )
     except Exception as e:
-        logger.exception(
-            f"delete_scheduled_message failed (chat_id={chat_id}, message_ids={message_ids})"
-        )
         return log_and_format_error(
             "delete_scheduled_message", e, chat_id=chat_id, message_ids=message_ids
         )
@@ -456,7 +450,7 @@ async def list_inline_buttons(
             if message_id.isdigit():
                 message_id = int(message_id)
             else:
-                return "message_id must be an integer."
+                return failed("message_id must be an integer.", "validation_error")
 
         entity = await resolve_entity(chat_id, cl)
 
@@ -549,20 +543,22 @@ async def press_inline_button(
         cl = get_client(account)
         await ensure_connected(cl)
         if button_text is None and button_index is None:
-            return "Provide button_text or button_index to choose a button."
+            return failed(
+                "Provide button_text or button_index to choose a button.", "validation_error"
+            )
 
         # Normalize message_id if provided as a string
         if isinstance(message_id, str):
             if message_id.isdigit():
                 message_id = int(message_id)
             else:
-                return "message_id must be an integer."
+                return failed("message_id must be an integer.", "validation_error")
 
         if isinstance(button_index, str):
             if button_index.isdigit():
                 button_index = int(button_index)
             else:
-                return "button_index must be an integer."
+                return failed("button_index must be an integer.", "validation_error")
 
         entity = await resolve_entity(chat_id, cl)
 
@@ -604,11 +600,16 @@ async def press_inline_button(
             )
 
         if not target_message:
-            return "No message with inline buttons found. Specify message_id to target a specific message."
+            return failed(
+                "No message with inline buttons found. Specify message_id to target a specific message.",
+                "not_found",
+            )
 
         buttons = _extract_buttons(target_message)
         if not buttons:
-            return f"Message {target_message.id} does not contain inline buttons."
+            return failed(
+                f"Message {target_message.id} does not contain inline buttons.", "not_found"
+            )
 
         target_button = None
         if button_text:
@@ -624,7 +625,10 @@ async def press_inline_button(
 
         if target_button is None and button_index is not None:
             if button_index < 0 or button_index >= len(buttons):
-                return f"button_index out of range. Valid indices: 0-{len(buttons) - 1}."
+                return failed(
+                    f"button_index out of range. Valid indices: 0-{len(buttons) - 1}.",
+                    "validation_error",
+                )
             target_button = buttons[button_index]
 
         if not target_button:
@@ -632,14 +636,19 @@ async def press_inline_button(
                 f"[{idx}] {sanitize_user_content(getattr(btn, 'text', '') or '<no text>', max_length=64)}"
                 for idx, btn in enumerate(buttons)
             )
-            return f"Button not found. Available buttons: {available}"
+            return failed(f"Button not found. Available buttons: {available}", "validation_error")
 
         btn_data = getattr(target_button, "data", None)
         if not btn_data:
             url = getattr(target_button, "url", None)
             if url:
-                return f"Selected button opens a URL instead of sending a callback: {url}"
-            return "Selected button does not provide callback data to press."
+                return failed(
+                    f"Selected button opens a URL instead of sending a callback: {url}",
+                    "operation_unavailable",
+                )
+            return failed(
+                "Selected button does not provide callback data to press.", "operation_unavailable"
+            )
 
         callback_result = await cl(
             functions.messages.GetBotCallbackAnswerRequest(
@@ -706,7 +715,7 @@ async def list_messages(
                 from_date_obj = datetime.strptime(from_date, "%Y-%m-%d")
                 from_date_obj = from_date_obj.replace(tzinfo=timezone.utc)
             except ValueError:
-                return f"Invalid from_date format. Use YYYY-MM-DD."
+                return failed(f"Invalid from_date format. Use YYYY-MM-DD.", "validation_error")
 
         if to_date:
             try:
@@ -715,7 +724,7 @@ async def list_messages(
                 to_date_obj = to_date_obj + timedelta(days=1, microseconds=-1)
                 to_date_obj = to_date_obj.replace(tzinfo=timezone.utc)
             except ValueError:
-                return f"Invalid to_date format. Use YYYY-MM-DD."
+                return failed(f"Invalid to_date format. Use YYYY-MM-DD.", "validation_error")
 
         # Prepare filter parameters
         if search_query:
@@ -823,7 +832,9 @@ async def get_message_context(
             cl.get_messages(chat, limit=context_size, min_id=message_id, reverse=True)
         )
         if not central_message:
-            return f"Message with ID {message_id} not found in chat {chat_id}."
+            return failed(
+                f"Message with ID {message_id} not found in chat {chat_id}.", "not_found"
+            )
         # Combine messages in chronological order
         all_messages = list(messages_before) + central_messages + list(messages_after)
         all_messages.sort(key=lambda m: m.id)
@@ -996,7 +1007,7 @@ async def forward_messages(
     """
     try:
         if not message_ids:
-            return "Error: message_ids must contain at least one id."
+            return failed("Error: message_ids must contain at least one id.", "validation_error")
         cl = get_client(account)
         from_entity = await resolve_entity(from_chat_id, cl)
         to_entity = await resolve_entity(to_chat_id, cl)
@@ -1091,7 +1102,9 @@ async def delete_chat_history(
             f"{pts_count} messages deleted (offset={offset})."
         )
     except errors.ChatAdminRequiredError:
-        return "Cannot delete chat history: admin privileges are required."
+        return failed(
+            "Cannot delete chat history: admin privileges are required.", "telegram_admin_required"
+        )
     except Exception as e:
         return log_and_format_error(
             "delete_chat_history",
@@ -1140,10 +1153,13 @@ async def delete_messages_bulk(
         pts_count = getattr(result, "pts_count", 0)
         return f"Deleted {pts_count} of {len(message_ids)} messages from chat {chat_id}."
     except errors.MessageIdInvalidError:
-        return "Cannot delete messages: one or more message IDs are invalid."
+        return failed(
+            "Cannot delete messages: one or more message IDs are invalid.", "validation_error"
+        )
     except errors.ChatAdminRequiredError:
-        call_history.record_failure("denied", "telegram_admin_required")
-        return "Cannot delete messages: admin privileges are required."
+        return failed(
+            "Cannot delete messages: admin privileges are required.", "telegram_admin_required"
+        )
     except Exception as e:
         return log_and_format_error(
             "delete_messages_bulk",
@@ -1215,7 +1231,9 @@ async def unpin_all_messages(chat_id: Union[int, str], account: Account = None) 
         await cl(functions.messages.UnpinAllMessagesRequest(peer=entity))
         return f"All messages unpinned in chat {chat_id}."
     except errors.ChatAdminRequiredError:
-        return "Cannot unpin messages: admin privileges are required."
+        return failed(
+            "Cannot unpin messages: admin privileges are required.", "telegram_admin_required"
+        )
     except Exception as e:
         return log_and_format_error("unpin_all_messages", e, chat_id=chat_id)
 
@@ -1419,7 +1437,6 @@ async def get_pinned_messages(chat_id: Union[int, str], account: Account = None)
 
         return format_tool_result(records)
     except Exception as e:
-        logger.exception(f"get_pinned_messages failed (chat_id={chat_id})")
         return log_and_format_error("get_pinned_messages", e, chat_id=chat_id)
 
 
@@ -1454,9 +1471,9 @@ async def create_poll(
 
         # Validate options
         if len(options) < 2:
-            return "Error: Poll must have at least 2 options."
+            return failed("Error: Poll must have at least 2 options.", "validation_error")
         if len(options) > 10:
-            return "Error: Poll can have at most 10 options."
+            return failed("Error: Poll can have at most 10 options.", "validation_error")
 
         # Parse close date if provided
         close_date_obj = None
@@ -1464,7 +1481,10 @@ async def create_poll(
             try:
                 close_date_obj = datetime.fromisoformat(close_date.replace("Z", "+00:00"))
             except ValueError:
-                return f"Invalid close_date format. Use YYYY-MM-DD HH:MM:SS format."
+                return failed(
+                    f"Invalid close_date format. Use YYYY-MM-DD HH:MM:SS format.",
+                    "validation_error",
+                )
 
         # Create the poll using InputMediaPoll with SendMediaRequest
         from telethon.tl.types import InputMediaPoll, InputPollAnswer, Poll, TextWithEntities
@@ -1495,7 +1515,6 @@ async def create_poll(
 
         return f"Poll created successfully in chat {chat_id}."
     except Exception as e:
-        logger.exception(f"create_poll failed (chat_id={chat_id}, question='{question}')")
         return log_and_format_error(
             "create_poll", e, chat_id=chat_id, question=question, options=options
         )
@@ -1538,9 +1557,6 @@ async def send_reaction(
         )
         return f"Reaction '{emoji}' sent to message {message_id} in chat {chat_id}."
     except Exception as e:
-        logger.exception(
-            f"send_reaction failed (chat_id={chat_id}, message_id={message_id}, emoji={emoji})"
-        )
         return log_and_format_error(
             "send_reaction", e, chat_id=chat_id, message_id=message_id, emoji=emoji
         )
@@ -1576,7 +1592,6 @@ async def remove_reaction(
         )
         return f"Reaction removed from message {message_id} in chat {chat_id}."
     except Exception as e:
-        logger.exception(f"remove_reaction failed (chat_id={chat_id}, message_id={message_id})")
         return log_and_format_error("remove_reaction", e, chat_id=chat_id, message_id=message_id)
 
 
@@ -1645,9 +1660,6 @@ async def get_message_reactions(
             default=json_serializer,
         )
     except Exception as e:
-        logger.exception(
-            f"get_message_reactions failed (chat_id={chat_id}, message_id={message_id})"
-        )
         return log_and_format_error(
             "get_message_reactions", e, chat_id=chat_id, message_id=message_id
         )
@@ -1698,7 +1710,6 @@ async def save_draft(
 
         return f"Draft saved to chat {chat_id}. Open the chat in Telegram to see and send it."
     except Exception as e:
-        logger.exception(f"save_draft failed (chat_id={chat_id})")
         return log_and_format_error("save_draft", e, chat_id=chat_id)
 
 
@@ -1759,7 +1770,6 @@ async def get_drafts(account: Account = None) -> str:
             {"drafts": drafts_info, "count": len(drafts_info)}, indent=2, default=json_serializer
         )
     except Exception as e:
-        logger.exception("get_drafts failed")
         return log_and_format_error("get_drafts", e)
 
 
@@ -1790,7 +1800,6 @@ async def clear_draft(chat_id: Union[int, str], account: Account = None) -> str:
 
         return f"Draft cleared from chat {chat_id}."
     except Exception as e:
-        logger.exception(f"clear_draft failed (chat_id={chat_id})")
         return log_and_format_error("clear_draft", e, chat_id=chat_id)
 
 

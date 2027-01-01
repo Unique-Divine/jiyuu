@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import math
 import time
@@ -35,6 +34,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import (
+    Any,
     Awaitable,
     Callable,
     Dict,
@@ -50,7 +50,6 @@ from typing import (
 from telethon import TelegramClient, errors, functions
 
 from telegram_mcp import call_history
-from telegram_mcp.call_history import record_failure
 from telegram_mcp.connection import ConnectionOwner, TelegramOffline
 
 CLIENT_FLOOD_SLEEP_THRESHOLD = 10
@@ -329,16 +328,21 @@ class RequestTimedOut(Exception):
 
 def format_request_error(error: Union[RequestLimited, RequestTimedOut]) -> str:
     """Return the JSON tool result for a typed request failure."""
-    if isinstance(error, RequestLimited):
-        detail = error.limit
-        if detail.source == "cooldown":
-            record_failure("retry", "cooldown", detail.wait_seconds)
-        else:
-            record_failure("flood", detail.kind, detail.wait_seconds)
-    else:
-        detail = error.timeout
-        record_failure("timeout", "timeout")
-    return json.dumps(detail.to_payload(), ensure_ascii=False)
+    payload: dict[str, Any] = dict(
+        (error.limit if isinstance(error, RequestLimited) else error.timeout).to_payload()["error"]
+    )
+    text = call_history.error_json(**payload)
+    if isinstance(error, RequestTimedOut):
+        return call_history.failed(text, "timeout", outcome="timeout", error=error)
+    limit = error.limit
+    cooldown = limit.source == "cooldown"
+    return call_history.failed(
+        text,
+        "cooldown" if cooldown else limit.kind,
+        outcome="retry" if cooldown else "flood",
+        wait_s=limit.wait_seconds,
+        error=error,
+    )
 
 
 def _wait_seconds(error: Exception) -> int:

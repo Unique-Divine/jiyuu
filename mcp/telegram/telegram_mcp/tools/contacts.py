@@ -180,7 +180,7 @@ async def get_contact_chats(contact_id: Union[int, str], account: Account = None
         # Get contact info
         contact = await resolve_entity(contact_id, cl)
         if not isinstance(contact, User):
-            return f"ID {contact_id} is not a user/contact."
+            return failed(f"ID {contact_id} is not a user/contact.", "validation_error")
 
         contact_name = sanitize_name(
             f"{getattr(contact, 'first_name', '')} {getattr(contact, 'last_name', '')}".strip()
@@ -254,7 +254,7 @@ async def get_last_interaction(contact_id: Union[int, str], account: Account = N
         # Get contact info
         contact = await resolve_entity(contact_id, cl)
         if not isinstance(contact, User):
-            return f"ID {contact_id} is not a user/contact."
+            return failed(f"ID {contact_id} is not a user/contact.", "validation_error")
 
         contact_name = sanitize_name(
             f"{getattr(contact, 'first_name', '')} {getattr(contact, 'last_name', '')}".strip()
@@ -319,14 +319,14 @@ async def add_contact(
 
         # Validate that at least one identifier is provided
         if not phone and not username:
-            return "Error: Either phone or username must be provided."
+            return failed("Error: Either phone or username must be provided.", "validation_error")
 
         # If username is provided, use it for username-based contact addition
         if username:
             # Remove @ if present
             username_clean = username.lstrip("@")
             if not username_clean:
-                return "Error: Username cannot be empty."
+                return failed("Error: Username cannot be empty.", "validation_error")
 
             # Resolve username to get user information
             try:
@@ -336,11 +336,14 @@ async def add_contact(
 
                 # Extract user from the result
                 if not resolve_result.users:
-                    return f"Error: User with username @{username_clean} not found."
+                    return failed(
+                        f"Error: User with username @{username_clean} not found.",
+                        "username_not_found",
+                    )
 
                 user = resolve_result.users[0]
                 if not isinstance(user, User):
-                    return f"Error: Resolved entity is not a user."
+                    return failed(f"Error: Resolved entity is not a user.", "validation_error")
 
                 user_id = user.id
                 access_hash = user.access_hash
@@ -365,9 +368,6 @@ async def add_contact(
                     return f"Contact {first_name} {last_name} (@{username_clean}) added successfully (no updates returned)."
 
             except Exception as resolve_e:
-                logger.exception(
-                    f"add_contact (username resolve) failed (username={username_clean})"
-                )
                 return log_and_format_error("add_contact", resolve_e, username=username_clean)
 
         elif phone:
@@ -389,11 +389,15 @@ async def add_contact(
             if result.imported:
                 return f"Contact {first_name} {last_name} added successfully."
             else:
-                return f"Contact not added. Response: {str(result)}"
+                return failed(
+                    "Contact not added. Telegram did not accept the phone number.", "tool_error"
+                )
         else:
-            return "Error: Phone number is required when username is not provided."
+            return failed(
+                "Error: Phone number is required when username is not provided.",
+                "validation_error",
+            )
     except Exception as e:
-        logger.exception(f"add_contact failed (phone={phone}, username={username})")
         return log_and_format_error("add_contact", e, phone=phone, username=username)
 
 

@@ -12,7 +12,6 @@ still exist, and ``pyproject.toml`` pins the Telethon minor version.
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 import time
 from contextvars import ContextVar
@@ -24,7 +23,7 @@ from telethon import TelegramClient, errors, functions
 from telethon.errors import AuthKeyNotFound, InvalidBufferError
 from telethon.network import MTProtoSender
 
-from telegram_mcp.call_history import record_failure
+from telegram_mcp import call_history
 from telegram_mcp.session_store import StoreError, login_required, shell_command
 
 if TYPE_CHECKING:
@@ -100,11 +99,8 @@ class WrongAccount(StoreError):
 
 def format_connection_error(error: TelegramConnectionError) -> str:
     """Return the JSON tool result for a connection failure."""
-    record_failure("error", error.kind)
-    return json.dumps(
-        {"error": {"type": error.kind, "sent": error.sent, "message": str(error)}},
-        ensure_ascii=False,
-    )
+    text = call_history.error_json(error.kind, str(error), sent=error.sent)
+    return call_history.failed(text, error.kind, error=error)
 
 
 _SAFE_PREFIXES = ("Get", "Search", "Resolve", "Check", "SaveFilePart", "SaveBigFilePart")
@@ -204,6 +200,7 @@ class ConnectionOwner:
         self.state: ConnectionState = "connecting"
         self.since = time.time()
         self.last_error: Optional[str] = None
+        self._error_class: Optional[str] = None
         # Why the login can't be used, once retrying can't help.
         self.refusal: Optional[StoreError] = None
         self.connections = 0
@@ -340,6 +337,7 @@ class ConnectionOwner:
             return
         error = None if task.cancelled() else task.exception()
         self.last_error = "cancelled" if error is None else _describe(error)
+        self._error_class = None if error is None else type(error).__name__
         self._set_state("stopped")
 
     # The owner task
@@ -354,6 +352,7 @@ class ConnectionOwner:
                 await self._connect_and_watch()
             except Exception as error:
                 self.last_error = _describe(error)
+                self._error_class = type(error).__name__
                 if self._is_final(error):
                     wrong = isinstance(error, WrongAccount)
                     self.refusal = error if wrong else login_required(self.label)
@@ -565,6 +564,9 @@ class ConnectionOwner:
             self.since = time.time()
             detail = f" ({self.last_error})" if state in ("offline", "revoked") else ""
             _log(f"Telegram account '{self.label}': {state}{detail}")
+            history = call_history.current()
+            if history is not None and state != "connecting":
+                history.connection(self.label, state, self._error_class if detail else None)
         self._notify()
 
     def _notify(self) -> None:

@@ -9,7 +9,6 @@ import asyncio
 import logging
 import mimetypes
 from datetime import datetime, timedelta, timezone
-from enum import Enum
 from typing import (
     Annotated,
     Callable,
@@ -28,7 +27,6 @@ import nest_asyncio
 from mcp.server.fastmcp import FastMCP, Context
 from mcp.types import Annotations, TextContent, ToolAnnotations
 from mcp.shared.exceptions import McpError
-from pythonjsonlogger import jsonlogger
 from telethon import TelegramClient, functions, types, utils
 from telethon.tl.types import (
     User,
@@ -61,6 +59,7 @@ from sanitize import (
     sanitize_user_content,
 )
 from telegram_mcp import call_history
+from telegram_mcp.call_history import failed
 from telegram_mcp.inbox import session_inbox
 from telegram_mcp.session_store import (
     LoginRequired,
@@ -68,6 +67,7 @@ from telegram_mcp.session_store import (
     State,
     StoreError,
     login_required,
+    logs_command,
     read_profile,
 )
 from telegram_mcp.client_identity import ACCOUNT_HEADER, client_identity_kwargs
@@ -148,7 +148,9 @@ mcp = FastMCP(
     instructions=(
         "Telegram user-account tools. To learn this server's version, where it "
         "runs from, whether an update exists, or which accounts it serves, call "
-        "mcp_info. Never read MCP client config files for this; they hold secrets."
+        "mcp_info. Never read MCP client config files for this; they hold secrets. "
+        "To see what happened to this chat's recent calls, run in a terminal: "
+        f"{logs_command('--self')}"
     ),
     lifespan=session_inbox,
 )
@@ -417,25 +419,6 @@ logger = logging.getLogger("telegram_mcp")
 logger.setLevel(logging.ERROR)  # Set to ERROR for production, INFO for debugging
 
 
-def log_to_file(state: State) -> None:
-    """Also append errors as JSON to ``mcp_errors.log`` in the state directory."""
-    path = state.tool / "logs" / "mcp_errors.log"
-    try:
-        os.close(os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
-        handler = logging.FileHandler(path, mode="a")
-    except OSError as error:
-        logger.error(f"Failed to set up log file handler: {error}")
-        return
-    handler.setLevel(logging.ERROR)
-    handler.setFormatter(
-        jsonlogger.JsonFormatter(
-            "%(asctime)s %(name)s %(levelname)s %(message)s",
-            datefmt="%Y-%m-%dT%H:%M:%S%z",
-        )
-    )
-    logger.addHandler(handler)
-
-
 # File-path tool security configuration
 SERVER_ALLOWED_ROOTS: list[Path] = []
 DEFAULT_DOWNLOAD_SUBDIR = "downloads"
@@ -463,19 +446,6 @@ ROOTS_STATUS_SERVER_FALLBACK = "server_fallback"
 ROOTS_STATUS_ERROR = "error"
 
 
-# Error code prefix mapping for better error tracing
-class ErrorCategory(str, Enum):
-    CHAT = "CHAT"
-    MSG = "MSG"
-    CONTACT = "CONTACT"
-    GROUP = "GROUP"
-    MEDIA = "MEDIA"
-    PROFILE = "PROFILE"
-    AUTH = "AUTH"
-    ADMIN = "ADMIN"
-    FOLDER = "FOLDER"
-
-
 # Telegram answers every request this way once a login is revoked.
 LOGIN_ERRORS = (
     LoginRequired,
@@ -484,35 +454,99 @@ LOGIN_ERRORS = (
 )
 
 
+class EntityNotFound(ValueError):
+    """Neither the cache nor Telegram knows this chat or user."""
+
+
+NOT_FOUND = (
+    "Telegram doesn't recognize this chat or user ID. "
+    "Find the right one with list_chats or resolve_username."
+)
+# Telethon 1.42 ``TelegramClient._call`` resends a request after ServerError,
+# TimedOutError, and similar errors, then raises a ValueError with this prefix
+# unless the client sets ``raise_last_call_error``.
+RETRIES_EXHAUSTED_PREFIX = "Request was unsuccessful "
+KNOWN_ERRORS: tuple[tuple[tuple[type[BaseException], ...], str, str], ...] = (
+    (
+        (
+            EntityNotFound,
+            telethon.errors.ChatIdInvalidError,
+            telethon.errors.ChannelInvalidError,
+            telethon.errors.PeerIdInvalidError,
+            telethon.errors.UserIdInvalidError,
+        ),
+        "chat_not_found",
+        NOT_FOUND,
+    ),
+    (
+        (telethon.errors.ChannelPrivateError,),
+        "chat_private",
+        "This account can't open that chat. The chat is private, or the account was removed from it.",
+    ),
+    (
+        (telethon.errors.UsernameNotOccupiedError,),
+        "username_not_found",
+        "Nobody uses this username.",
+    ),
+    (
+        (telethon.errors.UsernameInvalidError,),
+        "username_invalid",
+        "This isn't a valid Telegram username.",
+    ),
+    (
+        (telethon.errors.ChatAdminRequiredError,),
+        "telegram_admin_required",
+        "This account needs admin rights in that chat.",
+    ),
+    (
+        (telethon.errors.PeerFloodError,),
+        "peer_flood",
+        "Telegram is limiting what this account can send, often after spam reports. "
+        "Stop sending for now.",
+    ),
+    (
+        (asyncio.TimeoutError, TimeoutError),
+        "timeout",
+        "Telegram didn't answer in time. If this call changes something, "
+        "check whether it happened before you repeat it.",
+    ),
+    (
+        (telethon.errors.ServerError,),
+        "telegram_unavailable",
+        "Telegram had a problem on its side. Try again later. If this call changes "
+        "something, check whether it happened before you repeat it.",
+    ),
+)
+"""Why Telegram refused, as names and advice that we write. Library names can change."""
+
+
+def _explain(error: BaseException) -> tuple[str, str]:
+    if isinstance(error, ValueError) and str(error).startswith(RETRIES_EXHAUSTED_PREFIX):
+        error = telethon.errors.ServerError(None, str(error))
+    for classes, code, message in KNOWN_ERRORS:
+        if isinstance(error, classes):
+            return code, message
+    return "tool_error", "Telegram MCP could not finish this call."
+
+
 def log_and_format_error(
     function_name: str,
     error: Exception,
-    prefix: Optional[Union[ErrorCategory, str]] = None,
     user_message: str | None = None,
     **kwargs,
 ) -> str:
-    """
-    Centralized error handling function.
+    """Record why a tool failed, and return the answer that explains it to the agent.
 
-    Logs an error and returns a formatted, user-friendly message.
+    The answer never holds the error's own text, because that can include what the
+    agent sent or what someone wrote in a chat.
 
     Args:
-        function_name: Name of the function where the error occurred.
+        function_name: The tool that failed.
         error: The exception that was raised.
-        prefix: Error code prefix (e.g., ErrorCategory.CHAT, "VALIDATION-001").
-            If None, it will be derived from the function_name.
-        user_message: A custom user-facing message to return. If None, a generic one is created.
-        **kwargs: Additional context parameters to include in the log.
-
-    Returns:
-        A user-friendly error message with an error code.
+        user_message: Our own text for an invalid input.
+        **kwargs: What the tool was called with. Only ``chat_id`` is used, as the
+            scope of a slow-mode wait. Nothing here is logged.
     """
-    if isinstance(error, (RequestLimited, RequestTimedOut)):
-        logger.warning(f"{function_name}: {error}")
-        return format_request_error(error)
-    if isinstance(error, TelegramConnectionError):
-        logger.warning(f"{function_name}: {error}")
-        return format_connection_error(error)
     if is_wait_error(error):
         try:
             limit = limit_from_error(
@@ -525,50 +559,36 @@ def log_and_format_error(
         except ValueError:
             pass
         else:
-            logger.warning(f"{function_name}: {limit.message()}")
-            return format_request_error(RequestLimited(limit))
+            error = RequestLimited(limit)
+    if isinstance(error, (RequestLimited, RequestTimedOut)):
+        return format_request_error(error)
+    if isinstance(error, TelegramConnectionError):
+        return format_connection_error(error)
 
+    extra = {}
     if isinstance(error, AccountError):
-        return str(error)
-
-    if isinstance(error, LOGIN_ERRORS):
-        call_history.record_failure("denied", "unauthorized")
-        logger.error(f"{function_name}: Telegram rejected the login ({type(error).__name__})")
-        if not isinstance(error, LoginRequired):
-            error = login_required(next(iter(clients)) if len(clients) == 1 else None)
-        return str(error)
-
-    call_history.record_failure(
-        "denied" if isinstance(error, ValidationError) else "error",
-        "validation_error" if isinstance(error, ValidationError) else "tool_error",
-    )
-
-    # Generate a consistent error code
-    if isinstance(prefix, str) and prefix == "VALIDATION-001":
-        # Special case for validation errors
-        error_code = prefix
+        code, message = "unknown_account", str(error)
+    elif isinstance(error, LOGIN_ERRORS):
+        code = "login_revoked"
+        required = (
+            error
+            if isinstance(error, LoginRequired)
+            else login_required(next(iter(clients)) if len(clients) == 1 else None)
+        )
+        message = str(required)
+    elif isinstance(error, ValidationError):
+        code, message = "validation_error", user_message or str(error)
     else:
-        if prefix is None:
-            # Try to derive prefix from function name
-            for category in ErrorCategory:
-                if category.name.lower() in function_name.lower():
-                    prefix = category
-                    break
-
-        prefix_str = prefix.value if isinstance(prefix, ErrorCategory) else (prefix or "GEN")
-        error_code = f"{prefix_str}-ERR-{abs(hash(function_name)) % 1000:03d}"
-
-    # Format the additional context parameters
-    context = ", ".join(f"{k}={v}" for k, v in kwargs.items())
-
-    # Log the full technical error
-    logger.error(f"Error in {function_name} ({context}) - Code: {error_code}", exc_info=True)
-
-    # Return a user-friendly message
-    if user_message:
-        return user_message
-
-    return f"An error occurred (code: {error_code}). Check mcp_errors.log for details."
+        code, message = _explain(error)
+        if code == "tool_error":
+            extra["detail"] = type(error).__name__
+            if request_id := call_history.current_request_id():
+                message += f" To see where it failed, run: {logs_command('--id', request_id)}"
+    logger.error(
+        f"{function_name}: {code} ({type(error).__name__}), "
+        f"request {call_history.current_request_id() or 'unknown'}"
+    )
+    return call_history.failed(call_history.error_json(code, message, **extra), code, error=error)
 
 
 def validate_id(*param_names_to_validate):
@@ -630,7 +650,6 @@ def validate_id(*param_names_to_validate):
                             return log_and_format_error(
                                 func.__name__,
                                 ValidationError(error_msg),
-                                prefix="VALIDATION-001",
                                 user_message=error_msg,
                                 **{param_name: param_value},
                             )
@@ -642,7 +661,6 @@ def validate_id(*param_names_to_validate):
                         return log_and_format_error(
                             func.__name__,
                             ValidationError(error_msg),
-                            prefix="VALIDATION-001",
                             user_message=error_msg,
                             **{param_name: param_value},
                         )
@@ -747,7 +765,7 @@ async def resolve_entity(identifier: Union[int, str], client) -> Any:
         # The cache stayed cold because of the wait, not a bad identifier.
         raise limited
 
-    raise ValueError(
+    raise EntityNotFound(
         f"Could not resolve entity for {identifier!r}, "
         f"including marked variants {_marked_id_candidates(identifier)}"
     ) from last_error
@@ -781,8 +799,8 @@ async def resolve_input_entity(identifier: Union[int, str], client) -> Any:
         # The cache stayed cold because of the wait, not a bad identifier.
         raise limited
 
-    raise ValueError(
-        f"Could not resolve input entity for {identifier!r}, "
+    raise EntityNotFound(
+        f"Could not resolve entity for {identifier!r}, "
         f"including marked variants {_marked_id_candidates(identifier)}"
     ) from last_error
 

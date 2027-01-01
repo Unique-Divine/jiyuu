@@ -67,7 +67,7 @@ async def set_profile_photo(
             tool_name="set_profile_photo",
         )
         if path_error:
-            return path_error
+            return failed(path_error, "validation_error")
         await cl(
             functions.photos.UploadProfilePhotoRequest(file=await cl.upload_file(str(safe_path)))
         )
@@ -123,11 +123,13 @@ async def get_privacy_settings(account: Account = None) -> str:
             return str(settings)
         except TypeError as e:
             if "TLObject was expected" in str(e):
-                return "Error: Privacy settings API call failed due to type mismatch. This is likely a version compatibility issue with Telethon."
+                return failed(
+                    "Error: Privacy settings API call failed due to type mismatch. This is likely a version compatibility issue with Telethon.",
+                    "tool_error",
+                )
             else:
                 raise
     except Exception as e:
-        logger.exception("get_privacy_settings failed")
         return log_and_format_error("get_privacy_settings", e)
 
 
@@ -173,7 +175,10 @@ async def set_privacy_settings(
 
         # Get the appropriate key class
         if key not in key_mapping:
-            return f"Error: Unsupported privacy key '{key}'. Supported keys: {', '.join(key_mapping.keys())}"
+            return failed(
+                f"Error: Unsupported privacy key '{key}'. Supported keys: {', '.join(key_mapping.keys())}",
+                "validation_error",
+            )
 
         privacy_key = key_mapping[key]()
 
@@ -195,12 +200,13 @@ async def set_privacy_settings(
                     except TelegramConnectionError:
                         raise
                     except Exception as user_err:
-                        logger.warning(f"Could not get entity for user ID {user_id}: {user_err}")
+                        logger.warning(
+                            f"Skipped a user that could not be found ({type(user_err).__name__})"
+                        )
 
                 if allow_entities:
                     rules.append(InputPrivacyValueAllowUsers(users=allow_entities))
             except Exception as allow_err:
-                logger.error(f"Error processing allowed users: {allow_err}")
                 return log_and_format_error("set_privacy_settings", allow_err, key=key)
 
         # Process disallow rules
@@ -214,12 +220,13 @@ async def set_privacy_settings(
                     except TelegramConnectionError:
                         raise
                     except Exception as user_err:
-                        logger.warning(f"Could not get entity for user ID {user_id}: {user_err}")
+                        logger.warning(
+                            f"Skipped a user that could not be found ({type(user_err).__name__})"
+                        )
 
                 if disallow_entities:
                     rules.append(InputPrivacyValueDisallowUsers(users=disallow_entities))
             except Exception as disallow_err:
-                logger.error(f"Error processing disallowed users: {disallow_err}")
                 return log_and_format_error("set_privacy_settings", disallow_err, key=key)
 
         # Apply the privacy settings
@@ -228,11 +235,13 @@ async def set_privacy_settings(
             return f"Privacy settings for {key} updated successfully."
         except TypeError as type_err:
             if "TLObject was expected" in str(type_err):
-                return "Error: Privacy settings API call failed due to type mismatch. This is likely a version compatibility issue with Telethon."
+                return failed(
+                    "Error: Privacy settings API call failed due to type mismatch. This is likely a version compatibility issue with Telethon.",
+                    "tool_error",
+                )
             else:
                 raise
     except Exception as e:
-        logger.exception(f"set_privacy_settings failed (key={key})")
         return log_and_format_error("set_privacy_settings", e, key=key)
 
 
@@ -321,7 +330,7 @@ async def get_bot_info(bot_username: str, account: Account = None) -> str:
         cl = get_client(account)
         entity = await resolve_entity(bot_username, cl)
         if not entity:
-            return f"Bot with username {bot_username} not found."
+            return failed(f"Bot with username {bot_username} not found.", "not_found")
 
         result = await cl(functions.users.GetFullUserRequest(id=entity))
 
@@ -344,7 +353,6 @@ async def get_bot_info(bot_username: str, account: Account = None) -> str:
             )
         return json.dumps(info, indent=2)
     except Exception as e:
-        logger.exception(f"get_bot_info failed (bot_username={bot_username})")
         return log_and_format_error("get_bot_info", e, bot_username=bot_username)
 
 
@@ -368,7 +376,10 @@ async def set_bot_commands(bot_username: str, commands: list, account: Account =
         # First check if the current client is a bot
         me = await cl.get_me()
         if not getattr(me, "bot", False):
-            return "Error: This function can only be used by bot accounts. Your current Telegram account is a regular user account, not a bot."
+            return failed(
+                "Error: This function can only be used by bot accounts. Your current Telegram account is a regular user account, not a bot.",
+                "operation_unavailable",
+            )
 
         # Import required types
         from telethon.tl.types import BotCommand, BotCommandScopeDefault
@@ -393,10 +404,8 @@ async def set_bot_commands(bot_username: str, commands: list, account: Account =
 
         return f"Bot commands set for {bot_username}."
     except ImportError as ie:
-        logger.exception(f"set_bot_commands failed - ImportError: {ie}")
         return log_and_format_error("set_bot_commands", ie)
     except Exception as e:
-        logger.exception(f"set_bot_commands failed (bot_username={bot_username})")
         return log_and_format_error("set_bot_commands", e, bot_username=bot_username)
 
 

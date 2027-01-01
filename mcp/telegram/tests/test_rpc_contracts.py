@@ -293,7 +293,7 @@ async def test_join_failure_logs_once_without_the_invite(monkeypatch, handler):
     finally:
         groups.logger.removeHandler(capture)
 
-    assert result.startswith("An error occurred")
+    assert json.loads(result)["error"]["type"] == "tool_error"
     errors_logged = [r for r in records if r.levelno >= logging.ERROR]
     assert len(errors_logged) == 1
     assert all("secretHash" not in r.getMessage() for r in records)
@@ -588,7 +588,7 @@ async def test_basic_group_invite_reports_partial_success_when_stopped(monkeypat
 
     assert len(client.requests) == 2
     report = json.loads(result)
-    assert report["stopped_early"].startswith("An error occurred")
+    assert json.loads(report["stopped_early"])["error"]["type"] == "telegram_admin_required"
     assert report == basic_invite(
         1,
         3,
@@ -606,7 +606,7 @@ async def test_basic_group_invite_first_chat_error_is_an_error(monkeypatch):
     result = await groups.invite_to_group(group_id="group", user_ids=[7, 8])
 
     assert len(client.requests) == 1
-    assert result.startswith("An error occurred")
+    assert json.loads(result)["error"]["type"] == "telegram_admin_required"
 
 
 # Telethon 1.42 resends after ServerError and TimedOutError, then raises this.
