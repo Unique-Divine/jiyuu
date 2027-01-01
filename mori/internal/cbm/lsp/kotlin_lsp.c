@@ -1532,13 +1532,14 @@ typedef struct {
 
 extern void cbm_kotlin_run_cross(const KotlinCrossRun *run);
 TSTree *cbm_kotlin_parse_cross_tree(TSParser *parser, const char *source, uint32_t len);
+TSTree *cbm_parse_kotlin_source(TSParser *parser, const char *source, uint32_t len);
 void cbm_kotlin_init_cross_context(const KotlinCrossRun *run, const char *module,
                                    const char *project, const CBMHashTable *fields);
 void cbm_kotlin_walk_cross_context(KotlinLSPContext *ctx, const TSNode *root,
                                     const CBMHashTable *short_names);
 
 TSTree *cbm_kotlin_parse_cross_tree(TSParser *parser, const char *source, uint32_t len) {
-    return cbm_parse_source(parser, source, len, (TSParseOptions){0});
+    return cbm_parse_kotlin_source(parser, source, len);
 }
 
 void cbm_kotlin_init_cross_context(const KotlinCrossRun *run, const char *module,
