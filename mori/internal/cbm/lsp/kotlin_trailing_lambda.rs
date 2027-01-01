@@ -19,7 +19,7 @@ use crate::kotlin_expression_nodes::{
 };
 use crate::kotlin_lambda::cbm_kotlin_process_lambda;
 use crate::kotlin_member_lookup::ancestors;
-use crate::kotlin_names::{is_class, own_extension};
+use crate::kotlin_names::{cbm_kotlin_function_takes, is_class, own_extension};
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_type_node_text,
 };
@@ -405,8 +405,8 @@ unsafe fn method_types(
     }
 }
 
-/// The types for an extension of the project that has the name of a library function, such as
-/// `fun Cat.run(b: (Car) -> Int)`. Kotlin takes it before the one of the library.
+/// The types for a method or an extension of the project that has the name of a library
+/// function, such as `fun Cat.run(b: (Car) -> Int)`. Kotlin takes it before that one.
 unsafe fn own_scope_function(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
@@ -432,12 +432,22 @@ unsafe fn own_scope_function(
         ) {
             return None;
         }
-        let own = own_extension(
-            ctx,
-            CStr::from_ptr(class),
-            name,
-            argument_count(call)?,
-        );
+        let arguments = argument_count(call)?;
+        // The pass over one file has an extension as a method of the class.
+        let method = kotlin_lookup_method(ctx, class, name.as_ptr());
+        let qn = if method.is_null() {
+            ptr::null()
+        } else {
+            cbm_kotlin_registered_func_qn(method)
+        };
+        let own = if !qn.is_null()
+            && !CStr::from_ptr(qn).to_bytes().starts_with(b"kotlin.")
+            && cbm_kotlin_function_takes(method, arguments)
+        {
+            method
+        } else {
+            own_extension(ctx, CStr::from_ptr(class), name, arguments)
+        };
         if own.is_null() {
             return None;
         }
@@ -528,22 +538,23 @@ unsafe fn lambda_types(
                     return LambdaTypes::OUTER;
                 }
                 let class = kt_type_qn_of(outer);
-                if let Some(mut types) = method_types(
-                    ctx,
-                    arena,
-                    class,
-                    member,
-                    LambdaTypes::unknown(),
-                ) {
+                let own = if in_callee {
+                    own_scope_function(ctx, arena, class, member, call)
+                } else {
+                    None
+                };
+                if let Some(mut types) = own.or_else(|| {
+                    method_types(
+                        ctx,
+                        arena,
+                        class,
+                        member,
+                        LambdaTypes::unknown(),
+                    )
+                }) {
                     if !types.this.is_null() && cbm_type_is_unknown(types.this) {
                         types.this = undecided_type(arena, class);
                     }
-                    return types;
-                }
-                if in_callee
-                    && let Some(types) =
-                        own_scope_function(ctx, arena, class, member, call)
-                {
                     return types;
                 }
                 match CStr::from_ptr(member).to_bytes() {

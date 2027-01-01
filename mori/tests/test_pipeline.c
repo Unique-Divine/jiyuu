@@ -39301,6 +39301,34 @@ TEST(pipeline_kotlin_element_of_a_list_in_a_chain) {
     PASS();
 }
 
+/* An extension of the project with the name of a library function decides what `it` is. The pass
+ * over one file and the one over all files must agree. */
+TEST(pipeline_kotlin_own_scope_function_in_a_chain) {
+    const char *files[] = {"own/Use.kt"};
+    const char *contents[] = {
+        "package own\nclass Pet { fun speak(): Int = 1 }\n"
+        "class Kennel { fun speak(): Int = 9 }\nclass Bird { fun speak(): Int = 3 }\n"
+        "fun Kennel.apply(b: (Bird) -> Int): Int = 0\n"
+        "fun Kennel.takeIf(b: () -> Int): Int = 0\n"
+        "fun named(p: Pet, k: Kennel) = p.let { k.apply { it.speak() }.done() }\n"
+        "fun nothing(p: Pet, k: Kennel) = p.let { k.takeIf { it.speak() }.done() }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 1), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_EQ(1, count_lsp_calls(s, project, ".named", "Bird.speak"));
+    ASSERT_EQ(1, count_lsp_calls(s, project, ".nothing", "Pet.speak"));
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
 /* Mori does not know the constructors of `kotlin.String`. A function of this name is the target
  * only if the arguments surely fit. */
 TEST(pipeline_kotlin_function_named_like_built_in_class) {
@@ -51498,6 +51526,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_same_class_in_packages);
     RUN_TEST(pipeline_kotlin_chain_keeps_right_targets);
     RUN_TEST(pipeline_kotlin_element_of_a_list_in_a_chain);
+    RUN_TEST(pipeline_kotlin_own_scope_function_in_a_chain);
     RUN_TEST(pipeline_kotlin_function_named_like_built_in_class);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
