@@ -4997,6 +4997,73 @@ TEST(incremental_shell_deploy_edit_keeps_its_edges) {
     PASS();
 }
 
+/* A configuration that loses its aliases is no input of the index any more. One run
+ * repairs, and the next one has nothing to do. So does an index that already has the
+ * row that such a repair once left. */
+TEST(incremental_config_without_aliases_repairs_once) {
+    static const char aliases[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"src/*\"]}}}";
+    static const char stays[] = "{\"compilerOptions\":{\"paths\":{\"#/*\":[\"lib/*\"]}}}";
+    static const char *const configs[] = {"tsconfig.json", "jsconfig.json", "web/tsconfig.json"};
+    static const char *const without[] = {"{}", "{\"compilerOptions\":{\"strict\":true}}", "{"};
+    enum { CONFIGS = 3, WITHOUT = 3 };
+    int wrong = 0;
+    for (int i = 0; i < CONFIGS * WITHOUT; i++) {
+        const char *config = configs[i / WITHOUT];
+        char tmp[256], db[512], rows[160];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_no_aliases_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        snprintf(db, sizeof(db), "%s/aliases.db", tmp);
+        snprintf(rows, sizeof(rows), "SELECT COUNT(*) FROM file_hashes WHERE rel_path = '%s'",
+                 config);
+        write_temp_file(tmp, "src/a.ts", "export const a = 1;\n");
+        write_temp_file(tmp, "web/b.ts", "import { a } from '@/a';\nexport const b = a;\n");
+        write_temp_file(tmp, "stays/lib/c.ts", "export function c() { return 1; }\n");
+        write_temp_file(tmp, "stays/d.ts",
+                        "import { c } from '#/c';\nexport function d() { return c(); }\n");
+        write_temp_file(tmp, "stays/tsconfig.json", stays);
+        write_temp_file(tmp, config, aliases);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        ASSERT_EQ(k8s_inc_count(db, rows), 1);
+        write_temp_file(tmp, config, without[i % WITHOUT]);
+        /* The change, nothing, an old index with the row, nothing, aliases again, nothing. */
+        static const cbm_incremental_route_t expected[] = {
+            CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR, CBM_INCREMENTAL_ROUTE_NOOP,
+            CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR, CBM_INCREMENTAL_ROUTE_NOOP,
+            CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR, CBM_INCREMENTAL_ROUTE_NOOP};
+        enum { RUNS = sizeof(expected) / sizeof(expected[0]) };
+        for (int run = 0; run < RUNS; run++) {
+            if (run == 2) {
+                char sql[256];
+                snprintf(sql, sizeof(sql),
+                         "INSERT OR REPLACE INTO file_hashes (project, rel_path, sha256, mtime_ns, "
+                         "size) VALUES ('k8sinc', '%s', '" CBM_FILE_HASH_KEPT "', 1, 2)",
+                         config);
+                sqlite3 *raw = NULL;
+                ASSERT_EQ(sqlite3_open(db, &raw), SQLITE_OK);
+                int rc = sqlite3_exec(raw, sql, NULL, NULL, NULL);
+                sqlite3_close(raw);
+                ASSERT_EQ(rc, SQLITE_OK);
+            }
+            if (run == 4) {
+                write_temp_file(tmp, config, aliases);
+            }
+            ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+            cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+            int kept = k8s_inc_count(db, rows);
+            int other = k8s_inc_count(db, "SELECT COUNT(*) FROM file_hashes WHERE rel_path = "
+                                          "'stays/tsconfig.json' AND sha256 NOT LIKE 'ffff%'");
+            bool good = route == expected[run] && kept == (run >= 4) && other == 1;
+            printf("    %s %s run %d: route %d of %d, rows %d, other alias %d%s\n", config,
+                   without[i % WITHOUT], run, (int)route, (int)expected[run], kept, other,
+                   good ? "" : " WRONG");
+            wrong += !good;
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 #ifndef _WIN32
 /* A file that cannot be checked keeps its nodes. They must go once the file is
  * surely gone, so the update has to remember the file. */
@@ -50203,6 +50270,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incremental_k8s_edits_reach_other_files);
     RUN_TEST(incremental_infra_routes_follow_links_in_other_files);
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
+    RUN_TEST(incremental_config_without_aliases_repairs_once);
 #ifndef _WIN32
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
     RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);

@@ -5708,6 +5708,11 @@ static int closure_install_stage(const closure_publish_t *run, char *stage,
                                      compare_manifest_paths)) {
                 continue; /* the manifest has the file, with its digest */
             }
+            /* Such a file never has nodes. Without aliases it is no input either, and a
+             * row for it would start a repair in every run. */
+            if (closure_is_alias_config(NULL, run->kept[i].rel_path)) {
+                continue;
+            }
             cbm_file_hash_t *row = &rows[generation.manifest_count++];
             *row = run->kept[i];
             row->project = generation.project;
