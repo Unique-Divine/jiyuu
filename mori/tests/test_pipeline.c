@@ -37974,7 +37974,7 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                                           "class Pet"};
     enum {
         HEADERS = sizeof(headers) / sizeof(headers[0]),
-        FILES = HEADERS + 5,
+        FILES = HEADERS + 10,
         LINKS = 16000,
         PADDING = 60
     };
@@ -38026,9 +38026,6 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                             "private open class Lines {\n"
                             "    fun speak() {}\n"
                             "} ;\n"
-                            "private open class Short { fun speak() {} }\n"
-                            "val between = 1\n"
-                            "private open class Last { fun speak() {} }\n"
                             "class After {\n"
                             "    fun speak() {}\n"
                             "}\n";
@@ -38042,6 +38039,42 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
     snprintf(chain + used, sizeof(chain) - used, "\nclass After\n");
     snprintf(names[HEADERS + 4], sizeof(names[HEADERS + 4]), "Chain.kts");
     contents[HEADERS + 4] = chain;
+    /* A body on one line, with what can stand around it. */
+    snprintf(names[HEADERS + 5], sizeof(names[HEADERS + 5]), "Row.kt");
+    contents[HEADERS + 5] = "private open class One { fun speak() {} }\n"
+                            "val between = 1\n"
+                            "private open class Two { fun speak() {} }\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
+    snprintf(names[HEADERS + 6], sizeof(names[HEADERS + 6]), "RowSemicolon.kt");
+    contents[HEADERS + 6] = "private open class One { fun speak() {} }\n"
+                            "private open class Two { fun speak() {} };\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
+    snprintf(names[HEADERS + 7], sizeof(names[HEADERS + 7]), "Comment.kt");
+    contents[HEADERS + 7] = "private open class One { fun speak() {} } // note\n"
+                            "private open class Two { fun speak() {} }\n"
+                            "// note\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
+    snprintf(names[HEADERS + 8], sizeof(names[HEADERS + 8]), "End.kt");
+    contents[HEADERS + 8] = "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n"
+                            "private open class One { fun speak() {} }";
+    snprintf(names[HEADERS + 9], sizeof(names[HEADERS + 9]), "Nested.kt");
+    contents[HEADERS + 9] = "private open class Outer {\n"
+                            "    private open class One { fun speak() {} }\n"
+                            "    private open class Two { fun speak() {} }\n"
+                            "\n"
+                            "    fun own() {}\n"
+                            "}\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
     snprintf(names[HEADERS + 1], sizeof(names[HEADERS + 1]), "Infix.kts");
     contents[HEADERS + 1] = "infix fun Any.shouldBe(check: () -> Unit) {}\n"
                             "fun both() {}\n"
@@ -38081,14 +38114,39 @@ TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
                 {"Semicolon.Line.speak", 2, 2},
                 {"Semicolon.Lines", 3, 5},
                 {"Semicolon.Lines.speak", 4, 4},
-                {"Semicolon.Short", 6, 6},
-                {"Semicolon.Short.speak", 6, 6},
-                {"Semicolon.between", 7, 7},
-                {"Semicolon.Last", 8, 8},
-                {"Semicolon.Last.speak", 8, 8},
-                {"Semicolon.After", 9, 11},
-                {"Semicolon.After.speak", 10, 10},
-                {"Chain.After", 2, 2}};
+                {"Semicolon.After", 6, 8},
+                {"Semicolon.After.speak", 7, 7},
+                {"Chain.After", 2, 2},
+                {"Row.One", 1, 1},
+                {"Row.One.speak", 1, 1},
+                {"Row.Two", 3, 3},
+                {"Row.Two.speak", 3, 3},
+                {"Row.After", 4, 6},
+                {"Row.After.speak", 5, 5},
+                {"RowSemicolon.One", 1, 1},
+                {"RowSemicolon.One.speak", 1, 1},
+                {"RowSemicolon.Two", 2, 2},
+                {"RowSemicolon.Two.speak", 2, 2},
+                {"RowSemicolon.After", 3, 5},
+                {"RowSemicolon.After.speak", 4, 4},
+                {"Comment.One", 1, 1},
+                {"Comment.One.speak", 1, 1},
+                {"Comment.Two", 2, 2},
+                {"Comment.Two.speak", 2, 2},
+                {"Comment.After", 4, 6},
+                {"Comment.After.speak", 5, 5},
+                {"End.After", 1, 3},
+                {"End.After.speak", 2, 2},
+                {"End.One", 4, 4},
+                {"End.One.speak", 4, 4},
+                {"Nested.Outer", 1, 6},
+                {"Nested.Outer.own", 5, 5},
+                {"Nested.Outer.One", 2, 2},
+                {"Nested.Outer.One.speak", 2, 2},
+                {"Nested.Outer.Two", 3, 3},
+                {"Nested.Outer.Two.speak", 3, 3},
+                {"Nested.After", 7, 9},
+                {"Nested.After.speak", 8, 8}};
     static const int counts[] = {FILES, FILES + PADDING};
     int wrong = 0;
     for (int c = 0; c < 2; c++) {
