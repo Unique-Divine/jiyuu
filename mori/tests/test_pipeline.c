@@ -20757,6 +20757,140 @@ TEST(pipeline_new_source_moves_the_imports_of_its_package) {
     PASS();
 }
 
+/* `Toc.insert()` reaches the function that `insert` is in the object `Toc`, also if the object is
+ * built in one file, the function is in a second, and a third passes the object on. */
+TEST(pipeline_call_on_an_object_of_functions_from_another_file) {
+#define USE(name, import, call) \
+    "import " import ";\nexport function " name "() {\n  return " call ";\n}\n"
+    static const char *const files[][2] = {
+        {"toc/insert.ts", "export function insert(s) {\n  return s;\n}\n"
+                          "export function remove(s) {\n  return s;\n}\n"},
+        {"toc/index.ts", "import { insert, remove } from './insert';\n"
+                         "export const Toc = { insert, drop: remove };\n"},
+        /* Methods with the names that are called, in the same folder. */
+        {"toc/wrong.ts", "export class Wrong {\n  insert() {}\n  remove() {}\n  drop() {}\n"
+                         "  send() {}\n  getState() {}\n}\n"},
+        {"use_folder.ts", USE("in_folder", "{ Toc } from './toc'", "Toc.insert('a')")},
+        {"use_key.ts", USE("by_key", "{ Toc } from './toc'", "Toc.drop('a')")},
+        {"use_as.ts", USE("by_alias", "{ Toc as T } from './toc'", "T.insert('a')")},
+        {"hub.ts", "export { Toc, Toc as Index } from './toc';\n"},
+        {"use_hub.ts", USE("by_hub", "{ Toc } from './hub'", "Toc.insert('a')")},
+        {"use_renamed.ts", USE("renamed", "{ Index } from './hub'", "Index.insert('a')")},
+        {"star.ts", "export * from './hub';\n"},
+        {"use_star.ts", USE("by_star", "{ Toc } from './star'", "Toc.insert('a')")},
+        {"single.ts", "import { insert } from './toc/insert';\nexport const One = { insert };\n"},
+        {"use_single.ts", USE("one_file", "{ One } from './single'", "One.insert('a')")},
+        {"space.ts", "export * as All from './toc/insert';\n"},
+        {"use_space.ts", USE("by_space", "{ All } from './space'", "All.insert('a')")},
+        {"own.ts", "function insert(s) {\n  return s;\n}\nexport const Own = { insert };\n"},
+        {"use_own.ts", USE("same_file", "{ Own } from './own'", "Own.insert('a')")},
+        {"fixed.ts", "export class Fixed {\n  static insert(s) {\n    return s;\n  }\n}\n"},
+        {"use_fixed.ts", USE("by_static", "{ Fixed } from './fixed'", "Fixed.insert('a')")},
+        {"more.ts", "import { Toc } from './toc';\n"
+                    "export const More = { ...Toc, put: Toc.insert };\n"},
+        {"use_spread.ts", USE("by_spread", "{ More } from './more'", "More.insert('a')")},
+        {"use_member.ts", USE("by_member", "{ More } from './more'", "More.put('a')")},
+        /* A value made by a class of another file. */
+        {"lib/mailer.ts", "export class Mailer {\n  send() {}\n}\n"},
+        {"lib/post.ts", "import { Mailer } from './mailer';\nexport const mail = new Mailer();\n"},
+        {"lib/index.ts", "export { mail, mail as area } from './post';\n"},
+        {"use_mail.ts", USE("by_class", "{ mail } from './lib'", "mail.send()")},
+        {"use_area.ts", USE("by_area", "{ area } from './lib'", "area.send()")},
+        /* Nothing says what these values are. */
+        {"store/index.ts", "import { create } from 'zustand';\nexport const useStore = create();\n"
+                           "export const sent = create();\n"},
+        {"store/state.test.ts", "export function getState() {}\nexport function send() {}\n"},
+        {"use_store.ts", USE("by_store", "{ useStore } from './store'", "useStore.getState()")},
+        {"use_sent.ts", USE("by_result", "{ sent } from './store'", "sent.send()")},
+    };
+#undef USE
+    static const char after[] = "import { insert, remove } from './insert';\n"
+                                "export const Toc = { insert: remove, drop: insert };\n";
+    /* How many calls there are before and after toc/index.ts changes. */
+    static const struct {
+        const char *from;
+        const char *to;
+        int count[2];
+    } want[] = {
+        {".in_folder", ".toc.insert.insert", {1, 0}},
+        {".in_folder", ".toc.insert.remove", {0, 1}},
+        {".by_key", ".toc.insert.remove", {1, 0}},
+        {".by_key", ".toc.insert.insert", {0, 1}},
+        {".by_alias", ".toc.insert.insert", {1, 0}},
+        {".by_hub", ".toc.insert.insert", {1, 0}},
+        {".by_hub", ".toc.insert.remove", {0, 1}},
+        {".renamed", ".toc.insert.insert", {1, 0}},
+        {".renamed", ".toc.insert.remove", {0, 1}},
+        {".by_star", ".toc.insert.insert", {1, 0}},
+        {".by_star", ".toc.insert.remove", {0, 1}},
+        {".one_file", ".toc.insert.insert", {1, 1}},
+        {".by_space", ".toc.insert.insert", {1, 1}},
+        {".same_file", ".own.insert", {1, 1}},
+        {".by_static", ".Fixed.insert", {1, 1}},
+        {".by_spread", ".toc.insert.insert", {1, 0}},
+        {".by_spread", ".toc.insert.remove", {0, 1}},
+        {".by_member", ".toc.insert.insert", {1, 0}},
+        {".by_member", ".toc.insert.remove", {0, 1}},
+        {".by_class", ".Mailer.send", {1, 1}},
+        {".by_area", ".Mailer.send", {1, 1}},
+        {".by_store", ".getState", {0, 0}},
+        {".by_result", ".send", {0, 0}},
+        {"", ".Wrong.insert", {0, 0}},
+        {"", ".Wrong.remove", {0, 0}},
+        {"", ".Wrong.drop", {0, 0}},
+        {"", ".Wrong.send", {0, 0}},
+    };
+    int wrong = 0;
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_object_functions_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        /* A full index, an update of a caller alone, one of the object, and a fresh index. */
+        for (int run = 0; run < 4; run++) {
+            if (run == 1) {
+                write_temp_file(tmp, "use_hub.ts",
+                                "import { Toc } from './hub';\n// again\nexport function by_hub() "
+                                "{\n  return Toc.insert('b');\n}\n");
+            } else if (run == 2) {
+                write_temp_file(tmp, "toc/index.ts", after);
+            }
+            char db_path[512];
+            snprintf(db_path, sizeof(db_path), "%s/%s.db", tmp, run == 3 ? "fresh" : "updated");
+            cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+            ASSERT_NOT_NULL(p);
+            ASSERT_EQ(cbm_pipeline_run(p), 0);
+            cbm_store_t *s = cbm_store_open_path(db_path);
+            ASSERT_NOT_NULL(s);
+            const char *project = cbm_pipeline_project_name(p);
+            for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                int count =
+                    count_edges_with(s, project, "CALLS", want[i].from, want[i].to, "import");
+                if (count != want[i].count[run > 1]) {
+                    printf("  %d fillers, run %d: %s -> %s: %d\n", fillers, run, want[i].from,
+                           want[i].to, count);
+                    wrong++;
+                }
+            }
+            cbm_store_close(s);
+            cbm_pipeline_free(p);
+        }
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A package that package.json asks for is none of the project's files, though one has its name.
  * Packages of the project and aliases can be asked for too, and keep their files. */
 TEST(pipeline_import_of_a_dependency) {
@@ -49892,6 +50026,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_import_of_a_file_below_a_package);
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
     RUN_TEST(pipeline_import_of_a_dependency);
+    RUN_TEST(pipeline_call_on_an_object_of_functions_from_another_file);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
