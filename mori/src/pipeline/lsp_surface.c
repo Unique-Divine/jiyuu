@@ -55,13 +55,20 @@
  * 9, Kotlin files only: a companion object and its members have the class in "co".
  * 10, Kotlin files only: a property that holds a function has what it takes after the `?` of
  * its type, as in "?(Int,?)".
- * An index without files of these two languages stays valid. */
+ * 5, JavaScript and TypeScript files only: what the file passes on from other files is in
+ * "pv".
+ * An index without files of these languages stays valid. */
 static uint32_t surface_codec_version(uint32_t language) {
     switch (language) {
     case CBM_LANG_CSHARP:
         return 6;
     case CBM_LANG_KOTLIN:
         return 10;
+    case CBM_LANG_JAVASCRIPT:
+    case CBM_LANG_TYPESCRIPT:
+    case CBM_LANG_TSX:
+    case CBM_LANG_ARKTS:
+        return 5;
     default:
         return 4;
     }
@@ -455,19 +462,34 @@ int cbm_lsp_surface_python_change(const char *old_json, const char *new_json) {
     return result;
 }
 
-const char *cbm_lsp_surface_package(CBMArena *arena, const char *json) {
-    static const char KEY[] = "\"pkg\":";
-    const char *at = json ? strstr(json, KEY) : NULL;
+/* The value of `key`, which stands before the definitions, or NULL. */
+static yyjson_doc *surface_head_value(const char *json, const char *key) {
+    const char *at = json ? strstr(json, key) : NULL;
     const char *defs = at ? strstr(json, "\"lsp\":") : NULL;
     if (!at || (defs && defs < at)) {
         return NULL;
     }
-    at += sizeof(KEY) - SKIP_ONE;
-    yyjson_doc *doc = yyjson_read(at, strlen(at), YYJSON_READ_STOP_WHEN_DONE);
+    at += strlen(key);
+    return yyjson_read(at, strlen(at), YYJSON_READ_STOP_WHEN_DONE);
+}
+
+const char *cbm_lsp_surface_package(CBMArena *arena, const char *json) {
+    yyjson_doc *doc = surface_head_value(json, "\"pkg\":");
     const char *name = yyjson_get_str(yyjson_doc_get_root(doc));
     name = name ? cbm_arena_strdup(arena, name) : NULL;
     yyjson_doc_free(doc);
     return name;
+}
+
+bool cbm_lsp_surface_passed_changed(const char *stored_json, const char *fresh_json) {
+    yyjson_doc *stored = surface_head_value(stored_json, "\"pv\":");
+    yyjson_doc *fresh = surface_head_value(fresh_json, "\"pv\":");
+    bool same = stored && fresh
+                    ? yyjson_equals(yyjson_doc_get_root(stored), yyjson_doc_get_root(fresh))
+                    : stored == fresh;
+    yyjson_doc_free(stored);
+    yyjson_doc_free(fresh);
+    return !same;
 }
 
 void cbm_lsp_surface_add_rust_modules(cbm_rust_modules_t *modules,
@@ -512,6 +534,24 @@ static char *surface_file_to_json(const CBMFileResult *result, CBMLanguage langu
          !yyjson_mut_obj_add_str(doc, root, "pkg", result->namespace_name))) {
         yyjson_mut_doc_free(doc);
         return NULL;
+    }
+
+    /* A call can go through this file to a third one, which has no edge to the caller's file.
+     * See cbm_lsp_surface_passed. */
+    yyjson_mut_val *passed = NULL;
+    for (int i = 0; result && i < result->defs.count; i++) {
+        const CBMDefinition *def = &result->defs.items[i];
+        const char **props = def->extra_props;
+        if (!props || !props[0] ||
+            (strcmp(props[0], CBM_PROP_PASSES_ON) != 0 &&
+             strcmp(props[0], CBM_PROP_MADE_OF) != 0)) {
+            continue;
+        }
+        if (!passed) {
+            passed = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_val(doc, root, "pv", passed);
+        }
+        add_str_or_null(doc, passed, def->name ? def->name : "", props[SKIP_ONE]);
     }
 
     yyjson_mut_val *lsp = yyjson_mut_arr(doc);

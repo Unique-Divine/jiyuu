@@ -362,6 +362,7 @@ static int create_import_edges_for_file(cbm_pipeline_ctx_t *ctx, const CBMFileRe
         count = cbm_pipeline_php_create_import_edges(ctx, result, rel, file_qn, source_node,
                                                      namespace_map);
     } else {
+        bool passes = cbm_registry_passed_file(ctx->registry, ctx->project_name, rel, result);
         for (int j = 0; j < result->imports.count; j++) {
             const CBMImport *imp = &result->imports.items[j];
             if (!imp->module_path) {
@@ -376,6 +377,11 @@ static int create_import_edges_for_file(cbm_pipeline_ctx_t *ctx, const CBMFileRe
                 snprintf(imp_props, sizeof(imp_props), "{\"local_name\":\"%s\"}", esc_ln);
                 cbm_gbuf_insert_edge(ctx->gbuf, source_node->id, target->id, "IMPORTS", imp_props);
                 count++;
+                if (passes && imp->local_name) {
+                    cbm_registry_passed_import(ctx->registry, ctx->project_name, rel, file_qn,
+                                               imp->local_name, target->qualified_name,
+                                               target->label, target->file_path);
+                }
             }
         }
     }

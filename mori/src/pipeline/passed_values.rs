@@ -54,8 +54,11 @@ fn single(mut found: impl Iterator<Item = Vec<u8>>) -> Option<Vec<u8>> {
 }
 
 impl PassedValues {
-    pub(crate) fn pass_on(&mut self, scope: &[u8], text: &[u8]) {
-        self.scopes.entry(scope.to_vec()).or_default().passes_on = text.to_vec();
+    /// Starts a file again: without imports, and with what it passes on.
+    pub(crate) fn file(&mut self, scope: &[u8], passes_on: &[u8]) {
+        let scope = self.scopes.entry(scope.to_vec()).or_default();
+        scope.passes_on = passes_on.to_vec();
+        scope.imports.clear();
     }
 
     pub(crate) fn import(&mut self, scope: &[u8], local: &[u8], target: &[u8]) {
@@ -79,7 +82,10 @@ impl PassedValues {
         member: &[u8],
         kind: &impl Fn(&[u8]) -> Option<Kind>,
     ) -> Option<Vec<u8>> {
-        let (scope, _) = self.scopes.get_key_value(scope)?;
+        // An import of `./toc/index` names the file, one of `./toc` the folder.
+        let (scope, _) = self.scopes.get_key_value(scope).or_else(|| {
+            self.scopes.get_key_value(scope.strip_suffix(b".index")?)
+        })?;
         let search = Search { table: self, kind };
         search.through(search.exported(scope, name, DEPTH), member, DEPTH)
     }
@@ -319,7 +325,7 @@ mod tests {
     ) -> PassedValues {
         let mut table = PassedValues::default();
         for (scope, text) in passes_on {
-            table.pass_on(scope.as_bytes(), text.as_bytes());
+            table.file(scope.as_bytes(), text.as_bytes());
         }
         for (scope, local, target) in imports {
             table.import(scope.as_bytes(), local.as_bytes(), target.as_bytes());

@@ -1466,6 +1466,9 @@ mod passed_value_texts;
 #[path = "pipeline/passed_values.rs"]
 mod passed_values;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/passed_values_ffi.rs"]
+mod passed_values_ffi;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/php_imports.rs"]
 mod php_imports;
 #[cfg(feature = "native-engine-abi")]

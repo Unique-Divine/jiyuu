@@ -376,6 +376,11 @@ typedef struct {
  * value is the trait as written. */
 #define CBM_PROP_SEVERAL_IMPLS "several_impls"
 
+/* JS/TS: what a Module passes on from other files, and what a Variable is made of.
+ * The form of both texts is in passed_values.rs. */
+#define CBM_PROP_PASSES_ON "passes_on"
+#define CBM_PROP_MADE_OF "made_of"
+
 /* Argument captured from a call expression */
 typedef struct {
     const char *expr;      // raw expression text ("payload.info", "MY_URL", "'hello'")

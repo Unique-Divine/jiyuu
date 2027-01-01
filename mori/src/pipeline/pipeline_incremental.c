@@ -1310,7 +1310,8 @@ static bool registry_seed_from_gbuf(cbm_registry_t *registry, const cbm_gbuf_t *
     }
     cbm_gbuf_foreach_node(gbuf, registry_visitor, &seed);
     cbm_registry_mark_script_locals(registry, gbuf);
-    bool ok = cbm_delta_shared_definitions(store, project, registry_shared_visitor, &seed);
+    bool ok = cbm_delta_shared_definitions(store, project, registry_shared_visitor, &seed) &&
+              cbm_registry_seed_passed(registry, store, project);
     if (seed.lang_by_path) {
         cbm_ht_free(seed.lang_by_path);
     }
@@ -4500,8 +4501,12 @@ static const char *closure_partition_namespace(closure_surface_plan_t *state,
     if (state->run->stored_paths && rows->stored && !rows->fresh) {
         return NULL; /* a deleted file: its names are looked up in the text */
     }
-    return closure_python_namespace_decline(rows->stored ? rows->stored->defs_json : NULL,
-                                            rows->fresh ? rows->fresh->defs_json : NULL);
+    const char *stored = rows->stored ? rows->stored->defs_json : NULL;
+    const char *fresh = rows->fresh ? rows->fresh->defs_json : NULL;
+    if (cbm_lsp_surface_passed_changed(stored, fresh)) {
+        return "passed_values_changed";
+    }
+    return closure_python_namespace_decline(stored, fresh);
 }
 
 static bool closure_partition_equal_hash(closure_surface_plan_t *state,

@@ -70,6 +70,9 @@ int cbm_lsp_surface_python_change(const char *old_json, const char *new_json);
 
 /* The namespace or package that the file declares, in `arena`, or NULL. */
 const char *cbm_lsp_surface_package(CBMArena *arena, const char *json);
+/* Did what a script file passes on from other files change? Files that only reach it through
+ * another one have no edge to it, so an update cannot find them. Each can be NULL. */
+bool cbm_lsp_surface_passed_changed(const char *stored_json, const char *fresh_json);
 
 /* Which file holds which Rust module (rust_module_tree.rs). Add the row of every file,
  * then link once. After that, threads can share it. */
