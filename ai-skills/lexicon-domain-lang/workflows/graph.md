@@ -1,6 +1,6 @@
 # Link Lexicon Terms to Code
 
-Use [Mori Graph](../../mori-graph/SKILL.md) when the task calls for navigation
+Use agent skill `mori-graph` when the task calls for navigation
 between terminology and implementation. During a migration, use the
 Codebase Memory MCP tools if those are the tools the session exposes.
 

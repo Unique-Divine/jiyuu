@@ -21,6 +21,13 @@ For a published release with a `mori-<version>-<target>.tar.gz` archive,
 pin that version and use its `mori` executable. With `lockfile = true`,
 lock the platforms you use before installing.
 
+### Upgrades
+
+Install and upgrade through mise and the `mori/v*` releases. Follow the
+client and hook migration instructions in
+[Migrate an Existing Install](#migrate-an-existing-install) when the executable
+name changes.
+
 To upgrade, stop the daemon with its current executable and its runtime
 environment, then bump `version`, relock, and install. The next client
 session starts the daemon for the selected version:
@@ -38,6 +45,8 @@ On macOS, stop a daemon with its own runtime directory before upgrading.
 To return to 0.15.1 after migration, stop all sessions and daemons and
 rename `~/.cache/mori` back to `~/.cache/codebase-memory-mcp` if that
 path is free.
+
+### Migrate an Existing Install
 
 When upgrading from C 0.13.1, stop its daemon with `codebase-memory-mcp`.
 Keep its mise pin and paths for rollback. After installing the new release,
@@ -88,7 +97,7 @@ search reminder. Keep the original matcher for rollback.
 
 Fetch the pinned grammars and build the linked `mori` in a Jiyuu checkout.
 Use `target/release/mori --home DIR` for a separate cache and daemon. See
-[tool-source.md](tool-source.md) for the commands.
+the [Mori source workflow](../work-on-mori.md) for the commands.
 
 ## Index a Repo
 
