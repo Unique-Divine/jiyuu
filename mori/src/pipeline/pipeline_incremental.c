@@ -5095,9 +5095,6 @@ static void closure_names_add_kotlin(void *names, const char *name) {
     closure_names_add(names, name, CLOSURE_NAME_DEFINITION);
 }
 
-/* Add the files whose text can refer to a name that this change gives or takes
- * away (closure_names.rs), or to a Kotlin name with another type
- * (closure_kotlin_types.rs), to the dependents. */
 /* Read a file again, unless it is on a list already. */
 static void closure_add_go_file(void *ctx, const char *path) {
     closure_plan_run_t *run = ctx;
@@ -5119,6 +5116,9 @@ static void closure_add_go_file(void *ctx, const char *path) {
     run->dependents[run->dependent_count++] = copy;
 }
 
+/* Add the files whose text can refer to a name that this change gives or takes
+ * away (closure_names.rs), or to a Kotlin name with another type
+ * (closure_kotlin_types.rs), to the dependents. */
 static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     int delta = run->n_changed + run->n_deleted;
     for (size_t i = 0; i < run->go_methods.count; i++) {
