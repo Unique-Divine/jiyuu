@@ -35294,6 +35294,7 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun build(block: Builder.() -> Unit) {}\n",
         "package app.build\nclass Sub : Builder()\nfun sub(block: Sub.() -> Unit) {}\n"
         "class Far {\n    val own: (Int) -> Unit = {}\n}\nfun far(block: Far.() -> Unit) {}\n"
+        "class Given(val own: (Int) -> Unit)\nfun given(block: Given.() -> Unit) {}\n"
         "fun near(block: app.use.Near.() -> Unit) {}\n",
         "package app.use\nimport app.net.*\nimport app.build.*\n"
         "fun known() { engine { config(1) } }\n"
@@ -35308,6 +35309,7 @@ TEST(pipeline_kotlin_known_block_objects) {
         "class Near {\n    val own: (Int) -> Unit = {}\n    val install: Int = 1\n}\n"
         "fun property() { build { near { own(1) } } }\n"
         "fun farProperty() { build { far { own(1) } } }\n"
+        "fun givenProperty() { build { given { own(1) } } }\n"
         "fun number() { build { near { install(1) } } }\n"
         "fun hidden() { build { engine { hide(1) } } }\n"
         "class Owner {\n    private fun keep(a: Int) {}\n"
@@ -35322,8 +35324,9 @@ TEST(pipeline_kotlin_known_block_objects) {
                  {".inherited", ".Client.install", 0}, {".receiver", ".Builder.install", 1},
                  {".receiver", ".Client.install", 0},  {".open", ".Client.config", 0},
                  {".mine", ".Client.tune", 1},         {".property", ".Builder.own", 0},
-                 {".farProperty", ".Builder.own", 0},  {".number", ".Builder.install", 1},
-                 {".hidden", ".Builder.hide", 0},      {".inside", ".Owner.keep", 1}};
+                 {".farProperty", ".Builder.own", 0},  {".givenProperty", ".Builder.own", 0},
+                 {".number", ".Builder.install", 1},   {".hidden", ".Builder.hide", 0},
+                 {".inside", ".Owner.keep", 1}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

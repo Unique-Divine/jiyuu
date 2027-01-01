@@ -151,8 +151,8 @@ unsafe fn has_callable_property(
         };
         let value = known_qn(ty);
         value.is_null()
-            // From another file, a function type has its text as its name.
-            || CStr::from_ptr(value).to_bytes().contains(&b'(')
+            // From another file, a type that is no plain name comes as `Any`.
+            || CStr::from_ptr(value) == c"kotlin.Any"
             || cbm_kotlin_type_is_alias(registry, value)
             || !kotlin_lookup_method(ctx, value, ffi_output::c_str(c"invoke"))
                 .is_null()
