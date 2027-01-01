@@ -2224,12 +2224,19 @@ bool cbm_rust_is_setting(const char *rel_path);
 bool cbm_rust_file_denied(const char *path);
 bool cbm_rust_folder_denied(const char *path);
 bool cbm_rust_is_ignore_file(const char *name);
+/* settings_walk.rs: calls `add` for each settings file below `root`. Returns 0,
+ * or the status that stopped the walk. `frozen` is NULL in an ordinary run. */
+int cbm_rust_walk_settings(const char *root, const char *const *excluded, int excluded_count,
+                           cbm_pipeline_t *frozen, void *context,
+                           int (*add)(void *context, const char *rel_path, const char *abs_path));
 /* The number of inputs that moved, with their rows in `fresh`, or -1. */
 int cbm_rust_settle_manifest(const char *root, const cbm_file_hash_t *baseline, int baseline_count,
                              cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
                              int fixed_count);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 bool cbm_pipeline_test_control_name(bool rust, const char *rel_dir, const char *name);
+int cbm_pipeline_test_walk_settings(bool rust, const char *root, char **excluded,
+                                    int excluded_count, cbm_file_hash_t **out, int *out_count);
 int cbm_pipeline_test_settle(bool rust, const cbm_file_hash_t *baseline, int baseline_count,
                              cbm_file_hash_t **fresh, int *fresh_count, char *const *fixed,
                              int fixed_count);
