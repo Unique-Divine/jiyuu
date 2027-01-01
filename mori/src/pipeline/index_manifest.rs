@@ -11,6 +11,11 @@ use std::ptr;
 mod abi;
 pub(crate) use abi::{FileHash, cbm_pipeline_free_semantic_manifest};
 
+#[path = "index_manifest_collect.rs"]
+mod collect;
+#[path = "index_manifest_files.rs"]
+mod files;
+
 const ERROR: c_int = -1;
 const SHA256_HEX_LEN: usize = 64;
 
@@ -106,75 +111,6 @@ struct Manifest {
 
 type Collect = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
 
-#[repr(C)]
-struct ManifestSources {
-    _opaque: [u8; 0],
-}
-
-#[repr(C)]
-struct ManifestSourcesOps {
-    begin: unsafe extern "C" fn(*mut ManifestSources) -> c_int,
-    allocate: unsafe extern "C" fn(*mut ManifestSources, c_int) -> bool,
-    hash_parallel: unsafe extern "C" fn(*mut ManifestSources, c_int),
-    hash_status: unsafe extern "C" fn(*mut ManifestSources, c_int) -> c_int,
-    report_hash_error: unsafe extern "C" fn(*mut ManifestSources, c_int),
-    contains: unsafe extern "C" fn(*mut ManifestSources, c_int) -> bool,
-    append: unsafe extern "C" fn(*mut ManifestSources, c_int) -> c_int,
-    add_serial: unsafe extern "C" fn(*mut ManifestSources, c_int) -> c_int,
-    release: unsafe extern "C" fn(*mut ManifestSources),
-    finish: unsafe extern "C" fn(*mut ManifestSources, c_int),
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_manifest_collect_sources(
-    run: *mut ManifestSources,
-    ops: &ManifestSourcesOps,
-    file_count: c_int,
-    mut status: c_int,
-) -> c_int {
-    const PARALLEL_MIN_FILES: c_int = 64;
-
-    // SAFETY: C retains the source list and scratch for these synchronous
-    // callbacks. The parallel hash callback joins workers before returning.
-    unsafe {
-        let workers = (ops.begin)(run);
-        let try_parallel =
-            status == 0 && file_count >= PARALLEL_MIN_FILES && workers > 1;
-        if try_parallel && (ops.allocate)(run, workers) {
-            (ops.hash_parallel)(run, workers);
-            for index in 0..file_count {
-                match (ops.hash_status)(run, index) {
-                    1 => continue,
-                    0 => {}
-                    _ => {
-                        (ops.report_hash_error)(run, index);
-                        status = ERROR;
-                        break;
-                    }
-                }
-                if !(ops.contains)(run, index) {
-                    status = (ops.append)(run, index);
-                    if status != 0 {
-                        break;
-                    }
-                }
-            }
-        } else if status == 0 {
-            for index in 0..file_count {
-                status = (ops.add_serial)(run, index);
-                if status != 0 {
-                    break;
-                }
-            }
-        }
-        if try_parallel {
-            (ops.release)(run);
-        }
-        (ops.finish)(run, workers);
-        status
-    }
-}
-
 unsafe extern "C" {
     fn cbm_pipeline_mark_semantic_manifest_written(
         rows: *const FileHash,
@@ -183,6 +119,7 @@ unsafe extern "C" {
     fn cbm_pipeline_frozen_checkpoint(pipeline: *mut c_void) -> c_int;
 }
 
+/// Builds the rows that C collects, for the comparison with C.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_manifest_build(
     context: *mut c_void,
@@ -191,14 +128,33 @@ unsafe extern "C" fn mori_manifest_build(
     out: *mut *mut FileHash,
     count: *mut c_int,
 ) -> c_int {
+    // SAFETY: C retains the pipeline, the context and the outputs. The callback
+    // borrows our collector and cannot retain it.
+    unsafe {
+        build(
+            |rows| collect(context, ptr::from_mut(rows).cast()),
+            frozen,
+            out,
+            count,
+        )
+    }
+}
+
+/// Sorts the collected rows and hands them to C. An error leaves the outputs.
+///
+/// # Safety
+/// `frozen` is null or a live run, and both outputs are null or writable.
+unsafe fn build(
+    collect: impl FnOnce(&mut Manifest) -> c_int,
+    frozen: *mut c_void,
+    out: *mut *mut FileHash,
+    count: *mut c_int,
+) -> c_int {
     let mut manifest = Manifest {
         seen: HashSet::new(),
         rows: Rows::new(cbm_pipeline_free_semantic_manifest),
     };
-    // SAFETY: C retains the pipeline and context through the synchronous
-    // collection. The callback borrows our collector and cannot retain it.
-    let status =
-        unsafe { collect(context, ptr::from_mut(&mut manifest).cast()) };
+    let status = collect(&mut manifest);
     if status != 0 {
         return status;
     }
