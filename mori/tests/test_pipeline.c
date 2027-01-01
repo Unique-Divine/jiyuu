@@ -38315,13 +38315,14 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
         "package track\nprivate fun Entry(route: String, n: Int) {}\n"
         "fun show() { Entry(\"a\", 1) }\n",
         "package net\nclass Request { override fun toString(): String = \"r\" }\n"
-        "class Reply { override fun toString(): String = \"o\" }\nclass Plain\n",
+        "class Reply { override fun toString(): String = \"o\" }\nclass Plain\n"
+        "class Address { override fun toString(): String = \"a\" }\n",
         "package net\nfun untyped() {\n    val request = lib.make()\n"
         "    assertThat(request.toString()).isEqualTo(\"a\")\n}\n"
         "fun untypedLambda(l: List<String>) {\n    val request = lib.make()\n"
         "    l.map { request.toString() }.size.hashCode()\n}\n"
-        "fun untypedAlone() {\n    val request = lib.make()\n"
-        "    val text = request.toString()\n}\n"
+        "fun untypedAlone() {\n    val address = remoteSocketAddress\n"
+        "    val text = address.toString()\n}\n"
         "fun typed(request: String) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
         "fun plain(request: Plain) { assertThat(request.toString()).isEqualTo(\"a\") }\n"
         "fun own(reply: Reply) { assertThat(reply.toString()).isEqualTo(\"a\") }\n"};
@@ -38355,6 +38356,7 @@ TEST(pipeline_kotlin_chain_keeps_right_targets) {
         ASSERT_EQ(0, count_calls_with(s, project, ".untyped", "kotlin.Any.toString", ""));
         const char *any = "\"strategy\":\"lsp_kt_any\"";
         ASSERT_EQ(1, count_calls_with(s, project, ".untypedAlone", "Any.toString", any));
+        ASSERT_EQ(0, count_calls_with(s, project, ".untypedAlone", "Address.toString", ""));
         ASSERT_EQ(1, count_calls_with(s, project, ".plain", "Any.toString", any));
         ASSERT_EQ(0, count_calls_with(s, project, ".typed", "Request.toString", ""));
         ASSERT_EQ(0, count_calls_with(s, project, ".plain", "Request.toString", ""));
