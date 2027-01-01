@@ -1,9 +1,12 @@
 //! What a Kotlin condition says about the type of a name.
 
 use std::ffi::{CStr, c_char, c_void};
+use std::ptr;
 
+use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named};
 use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_class_registration::{ClassRow, cbm_kotlin_add_ast_type};
 use crate::kotlin_expression_nodes::kt_type_qn_of;
 use crate::kotlin_inheritance::first_descendant;
 use crate::kotlin_member_lookup::{ancestors, common_parent};
@@ -13,7 +16,10 @@ use crate::kotlin_type_node::{
 };
 use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::BorrowedNode;
-use crate::native_type_registry::{Arena, cbm_arena_strdup};
+use crate::native_type_registry::{
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
+    cbm_registry_lookup_type,
+};
 
 unsafe extern "C" {
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
@@ -132,6 +138,54 @@ impl TypeTests {
         }
     }
 
+    /// The type of a name that is a `class` by its test and a `known` by its declaration,
+    /// if neither extends the other. It has the members of both.
+    unsafe fn both(
+        self,
+        registry: *const TypeRegistry,
+        class: &CStr,
+        known: &CStr,
+    ) -> Option<Type> {
+        // SAFETY: The arena and the registry live as long as the context.
+        unsafe {
+            if ancestors(registry, class).contains(&known)
+                || cbm_registry_lookup_type(registry, known.as_ptr()).is_null()
+            {
+                return None;
+            }
+            let name =
+                [class.to_bytes(), b"&", known.to_bytes(), b"\0"].concat();
+            let name = cbm_arena_strdup(self.arena, name.as_ptr().cast());
+            let bases =
+                cbm_arena_alloc(self.arena, 3 * size_of::<*const c_char>())
+                    .cast::<*const c_char>();
+            if name.is_null() || bases.is_null() {
+                return None;
+            }
+            if cbm_registry_lookup_type(registry, name).is_null() {
+                for (i, base) in [class.as_ptr(), known.as_ptr(), ptr::null()]
+                    .into_iter()
+                    .enumerate()
+                {
+                    ffi_output::write(bases.add(i), base);
+                }
+                cbm_kotlin_add_ast_type(
+                    self.ctx,
+                    &ClassRow {
+                        qualified: name,
+                        short: name,
+                        bases,
+                        fields: ptr::null_mut(),
+                        field_types: ptr::null_mut(),
+                        interface: false,
+                        object: false,
+                    },
+                );
+            }
+            Some(cbm_type_named(self.arena.cast(), name))
+        }
+    }
+
     /// Give the names their types in this scope. A type that says less than
     /// the known one does not replace it.
     ///
@@ -162,7 +216,9 @@ impl TypeTests {
                     }
                 }
                 let ty = match types[..] {
-                    [ty] => ty,
+                    [ty] => known
+                        .and_then(|known| self.both(registry, class, known))
+                        .unwrap_or(ty),
                     _ => cbm_type_named(self.arena.cast(), class.as_ptr()),
                 };
                 cbm_scope_bind(scope, cbm_arena_strdup(self.arena, *name), ty);

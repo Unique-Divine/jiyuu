@@ -708,6 +708,10 @@ TEST(ktlsp_open_type_tests) {
         {"when { p !is Dog -> 1\n else -> p.speak() }", "test.Main.Dog.speak"},
         {"when (p) { !is Dog -> 1\n else -> p.speak() }", "test.Main.Dog.speak"},
         {"when (p) { is Dog -> 1\n else -> p.speak() }", "test.Main.Pet.speak"},
+        {"if (p is Tag) { p.speak() }", "test.Main.Pet.speak"},
+        {"if (p is Tag) { p.label() }", "test.Main.Tag.label"},
+        {"if (a && p is Tag && p is Dog) { p.speak() }", "test.Main.Dog.speak"},
+        {"when (p) { is Tag -> p.speak() }", "test.Main.Pet.speak"},
         {"when (o) { is Dog, is Cat -> o.speak() }", "test.Main.Pet.speak"},
         {"when (o) { is Dog, !is Cat -> o.speak() }", NULL},
         {"when (o) { is Dog, is Rock -> o.speak() }", NULL},
@@ -720,10 +724,16 @@ TEST(ktlsp_open_type_tests) {
                  "class Dog : Pet() { override fun speak(): Int = 2 }\n"
                  "class Cat : Pet() { override fun speak(): Int = 3 }\n"
                  "class Rock { fun speak(): Int = 4 }\n"
+                 "interface Tag { fun label(): Int }\n"
                  "fun go(p: Pet, o: Any, d: Dog, a: Boolean) { %s }\n",
                  tests[k][0]);
+        const char *label = strstr(tests[k][0], "p.label()");
         char call[] = "p.speak()";
-        call[0] = strstr(tests[k][0], ".speak()")[-1];
+        if (label) {
+            memcpy(call, label, strlen(call));
+        } else {
+            call[0] = strstr(tests[k][0], ".speak()")[-1];
+        }
         if (tests[k][1]) {
             ASSERT_TRUE(ktlsp_call_reaches(source, "fun go", call, tests[k][1]));
             continue;
