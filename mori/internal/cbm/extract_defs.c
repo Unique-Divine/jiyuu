@@ -10556,8 +10556,9 @@ static void extract_js_vars(CBMExtractCtx *ctx, TSNode node, CBMArena *a) {
                  * definition — extract_imports records local_name="foo". A
                  * Variable node here shadows call resolution onto the alias
                  * and orphans the imported callee (#871); ESM `import`
-                 * bindings emit no Variable either. Destructured requires
-                 * keep theirs: the import row only records the module. */
+                 * bindings emit no Variable either. Names taken out of
+                 * require() keep theirs: `module.exports = { a }` passes them on,
+                 * and calls go to the import row of the name first. */
                 if (is_require) {
                     continue;
                 }
