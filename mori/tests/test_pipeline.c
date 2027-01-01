@@ -4957,6 +4957,12 @@ TEST(incremental_unchecked_file_goes_once_it_is_deleted) {
             ASSERT_EQ(k8s_inc_count(db, rows), 1);
             ASSERT_EQ(cbm_pipeline_incremental_test_last_route(),
                       CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+            /* Else a watcher would start one run after the other. */
+            cbm_store_t *store = cbm_store_open_path(db);
+            ASSERT_NOT_NULL(store);
+            bool moved = cbm_store_inputs_moved(store, "k8sinc");
+            cbm_store_close(store);
+            ASSERT_FALSE(moved);
         }
         ASSERT_EQ(remove(path), 0);
         if (back) {
