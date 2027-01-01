@@ -1,13 +1,32 @@
-//! The names that a CommonJS declaration takes out of `require(…)`.
+//! The names that a declaration takes out of `require(…)` or
+//! `await import(…)`.
 
 use crate::native_tree::{BorrowedNode as Node, TreeCursor};
 
-/// Whether `node` is a call of `require`. The path is not read here.
+/// Whether `node` is `await` or a pair of brackets around an expression.
+pub(crate) fn is_wrapper(node: Node<'_>) -> bool {
+    matches!(
+        node.kind().to_bytes(),
+        b"await_expression" | b"parenthesized_expression"
+    )
+}
+
+/// Whether `node` is a call of `require`, or an `import(…)` that is awaited.
+/// The path is not read here.
 fn is_require(node: Node<'_>, source: &[u8]) -> bool {
+    let (mut node, mut awaited) = (node, false);
+    while is_wrapper(node) {
+        awaited |= node.kind() == c"await_expression";
+        let Some(inner) = node.named_children().next() else {
+            return false;
+        };
+        node = inner;
+    }
     node.kind() == c"call_expression"
         && node.field(c"function").is_some_and(|function| {
-            function.kind() == c"identifier"
-                && function.text(source) == Some(b"require")
+            awaited && function.kind() == c"import"
+                || function.kind() == c"identifier"
+                    && function.text(source) == Some(b"require")
         })
 }
 

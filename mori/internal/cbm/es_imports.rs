@@ -42,8 +42,11 @@ impl<'source> Extractor<'source> {
         let function = call
             .field(c"function")
             .or_else(|| call.indexed_children().next())?;
-        if function.kind() != c"identifier"
-            || function.text(self.source).map(c_string_bytes) != Some(b"require")
+        let is_import = function.kind() == c"import";
+        if !is_import
+            && (function.kind() != c"identifier"
+                || function.text(self.source).map(c_string_bytes)
+                    != Some(b"require"))
         {
             return None;
         }
@@ -55,7 +58,20 @@ impl<'source> Extractor<'source> {
                 )
             })?;
         let path = self.path(argument)?;
-        let parent = call.parent();
+        // The names of a template are known only when it runs.
+        if is_import && path.windows(2).any(|pair| pair == b"${") {
+            return None;
+        }
+        let mut parent = call.parent();
+        let mut awaited = false;
+        while let Some(node) =
+            parent.filter(|&node| require_names::is_wrapper(node))
+        {
+            awaited |= node.kind() == c"await_expression";
+            parent = node.parent();
+        }
+        // Without `await`, the value is a promise and not the module.
+        let parent = parent.filter(|_| awaited || !is_import);
         // `const { a } = require(…)` or, one level up, `const a = require(…).a`.
         let declarator = parent.and_then(|node| match node.kind().to_bytes() {
             b"variable_declarator" => Some(node),
