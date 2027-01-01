@@ -3681,6 +3681,7 @@ static const char *closure_ansible_dependent_decline(cbm_store_t *store, const c
 }
 #endif
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The env join (envjoin.rs) reads each image's files from its
  * Dockerfile's Module, stored with the ignore patterns of its context: an
  * ignore file changing, or a deletion of a file an image copies (which
@@ -3702,7 +3703,38 @@ static const char *closure_envjoin_decline(cbm_store_t *store, const char *proje
                                          n_deleted);
     return held > 0 ? "image_file_deleted" : held < 0 ? "image_lookup_failed" : NULL;
 }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+
+/* An image copies whole folders, so a new file beside a file that an image
+ * holds may enter it, and only a full build reads the COPY lines again. */
+static const char *closure_image_gains_file(cbm_store_t *store, const char *project, char **paths,
+                                            int n_changed, const cbm_file_hash_t *stored,
+                                            int stored_count, const CBMHashTable *known) {
+    for (int i = 0; i < n_changed; i++) {
+        const char *rel = paths[i];
+        if (cbm_ht_get(known, rel)) {
+            continue;
+        }
+        size_t top = strcspn(rel, "/");
+        const char **near = calloc((size_t)stored_count + SKIP_ONE, sizeof(*near));
+        if (!near) {
+            return "alloc";
+        }
+        int count = 0;
+        for (int j = 0; j < stored_count; j++) {
+            const char *other = stored[j].rel_path;
+            if (!strchr(other, '/') || (rel[top] == '/' && strncmp(other, rel, top + 1) == 0)) {
+                near[count++] = other;
+            }
+        }
+        int held = cbm_delta_image_holds_any(store, project, near, count);
+        free(near);
+        if (held != 0) {
+            return held < 0 ? "image_lookup_failed" : "image_file_added";
+        }
+    }
+    return NULL;
+}
+
 /* rel's directory prefix of len bytes as the plain Folder QN, in the arena. */
 static char *closure_prefix_folder_qn(CBMArena *a, const char *project, const char *rel,
                                       size_t len) {
@@ -4166,6 +4198,20 @@ const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_sto
         cbm_ht_free(known);
         return reason;
     }
+    case CBM_TEST_REFUSE_IMAGE: {
+        if (rust) {
+            return cbm_rust_refuse_image(store, project, list, changed, count, stored,
+                                         stored_count);
+        }
+        CBMHashTable *known = cbm_ht_create((size_t)stored_count + SKIP_ONE);
+        for (int i = 0; known && i < stored_count; i++) {
+            cbm_ht_set(known, stored[i].rel_path, (void *)stored[i].rel_path);
+        }
+        const char *reason =
+            closure_image_gains_file(store, project, paths, changed, stored, stored_count, known);
+        cbm_ht_free(known);
+        return reason ? reason : closure_envjoin_decline(store, project, paths, changed, deleted);
+    }
     case CBM_TEST_REFUSE_TERRAFORM:
         return rust ? cbm_rust_refuse_terraform(list, count)
                     : closure_terraform_decline(paths, count);
@@ -4229,35 +4275,6 @@ static const char *closure_plan_check_stem_marks(closure_plan_run_t *run) {
     return refuse_stem_marks(run->project, run->files, run->file_count,
                              run->changed_paths + run->n_changed, run->n_deleted,
                              run->changed_paths, run->n_changed, run->stored_paths);
-}
-
-/* An image copies whole folders, so a new file beside a file that an image
- * holds may enter it, and only a full build reads the COPY lines again. */
-static const char *closure_image_gains_file(closure_plan_run_t *run) {
-    for (int i = 0; i < run->n_changed; i++) {
-        const char *rel = run->changed_paths[i];
-        if (cbm_ht_get(run->stored_paths, rel)) {
-            continue;
-        }
-        size_t top = strcspn(rel, "/");
-        const char **near = calloc((size_t)run->stored_count + SKIP_ONE, sizeof(*near));
-        if (!near) {
-            return "alloc";
-        }
-        int count = 0;
-        for (int j = 0; j < run->stored_count; j++) {
-            const char *other = run->stored[j].rel_path;
-            if (!strchr(other, '/') || (rel[top] == '/' && strncmp(other, rel, top + 1) == 0)) {
-                near[count++] = other;
-            }
-        }
-        int held = cbm_delta_image_holds_any(run->store, run->project, near, count);
-        free(near);
-        if (held != 0) {
-            return held < 0 ? "image_lookup_failed" : "image_file_added";
-        }
-    }
-    return NULL;
 }
 
 /* A full build makes these Routes from the URLs of all configuration files. */
@@ -4443,12 +4460,9 @@ static const char *closure_plan_check_env_join(closure_plan_run_t *run) {
         closure_infra_routes_stale(run)) {
         return "infra_route_changed";
     }
-    const char *gains = closure_image_gains_file(run);
-    if (gains) {
-        return gains;
-    }
-    return closure_envjoin_decline(run->store, run->project, run->changed_paths, run->n_changed,
-                                   run->n_deleted);
+    return cbm_rust_refuse_image(run->store, run->project, (const char *const *)run->changed_paths,
+                                 run->n_changed, run->n_changed + run->n_deleted, run->stored,
+                                 run->stored_count);
 }
 
 typedef struct {

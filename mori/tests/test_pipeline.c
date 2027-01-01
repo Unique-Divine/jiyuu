@@ -17622,7 +17622,8 @@ TEST(pipeline_edge_writers_match_c) {
 }
 
 /* Every path, once changed and once deleted, with a readable index, without
- * its edges, without its nodes and without GraphQL files. */
+ * its edges, without its nodes, without GraphQL files and with an image that
+ * has a file at the root. */
 TEST(pipeline_repair_refusals_match_c) {
     static const char rows[] =
         "INSERT INTO projects VALUES ('shop','now','/s'),('far','now','/f');"
@@ -17641,14 +17642,18 @@ TEST(pipeline_repair_refusals_match_c) {
         " (11,'shop','Module','o','shop.o','web/ops.graphql','{}'),"
         " (12,'shop','Method','User','shop.api.queryResolver.User','api/user.go','{}'),"
         " (13,'shop','Method','Get','shop.api.cache.Get','api/cache.go','{}'),"
-        " (14,'shop','Method','Any','shop.api.x.Any','api/a.resolvers.go','{}');"
+        " (14,'shop','Method','Any','shop.api.x.Any','api/a.resolvers.go','{}'),"
+        " (15,'shop','Module','i','shop.i','web/Dockerfile',"
+        "'{\"image_files\":[\"web/ops.graphql\"]}');"
         "INSERT INTO edges(project,source_id,target_id,type,properties) VALUES"
         " ('shop',1,4,'IMPORTS','{\"local_name\":\"valuesFile\"}'),"
         " ('shop',1,5,'IMPORTS','{\"local_name\":\"values\"}'),"
         " ('shop',1,6,'IMPORTS','{\"local_name\":\"valuesOther\"}'),"
         " ('shop',2,6,'CALLS','{\"local_name\":\"values\"}');";
-    static const char *const broken[] = {"", "DROP TABLE edges;", "DROP TABLE nodes;",
-                                         "DELETE FROM nodes WHERE file_path LIKE '%.graphql';"};
+    static const char *const broken[] = {
+        "", "DROP TABLE edges;", "DROP TABLE nodes;",
+        "DELETE FROM nodes WHERE file_path LIKE '%.graphql';",
+        "UPDATE nodes SET properties = '{\"image_files\":[\"held.yaml\"]}' WHERE id = 15;"};
     static const char *const files[][2] = {
         {"chart/Chart.yaml", "name: c\n"},
         {"chart/values.yaml", "a: 1\n"},
@@ -17697,6 +17702,7 @@ TEST(pipeline_repair_refusals_match_c) {
         {"api/plain.go", "package api\n\nfunc Get() {}\n"},
         {"api/a.resolvers.go", "package api\n"},
         {"off/gqlgen.yml", "resolver: [\n"},
+        {"web/Dockerfile.dockerignore", "x\n"},
         /* Gone between the scan and the repair. */
         {"gone.yaml", NULL},
         {"api/gone.go", NULL},
@@ -17725,7 +17731,8 @@ TEST(pipeline_repair_refusals_match_c) {
         "graphql_schema_changed",   "graphql_config_changed",    "graphql_resolver_changed",
         "terraform_input_changed",  "ansible_role_vars_changed", "ansible_lookup_failed",
         "ansible_tasks_changed",    "ansible_content_changed",   "ansible_dependent",
-        "stem_mark_changed"};
+        "stem_mark_changed",        "image_file_added",          "image_file_deleted",
+        "image_lookup_failed",      "dockerignore_changed"};
     enum { REASONS = sizeof(reasons) / sizeof(reasons[0]) };
     char repo[CBM_SZ_256];
     snprintf(repo, sizeof(repo), "%s/mori-refusals-XXXXXX", cbm_tmpdir());

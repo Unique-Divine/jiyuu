@@ -7,9 +7,9 @@ use std::slice;
 
 /// Layout of `cbm_file_hash_t` in `store.h`.
 #[repr(C)]
-struct FileHash {
+pub(crate) struct FileHash {
     project: *const c_char,
-    path: *const c_char,
+    pub(crate) path: *const c_char,
     sha256: *const c_char,
     mtime_ns: i64,
     size: i64,

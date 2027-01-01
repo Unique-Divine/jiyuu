@@ -2588,6 +2588,9 @@ const char *cbm_rust_refuse_graphql(cbm_store_t *store, const char *project, con
 const char *cbm_rust_refuse_kubernetes(cbm_store_t *store, const char *project,
                                        const char *repo_path, const char *const *paths, int changed,
                                        int count);
+const char *cbm_rust_refuse_image(cbm_store_t *store, const char *project, const char *const *paths,
+                                  int changed, int count, const cbm_file_hash_t *stored,
+                                  int stored_count);
 const char *cbm_rust_refuse_terraform(const char *const *paths, int count);
 const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, const char *repo_path,
                                     const char *const *paths, int changed, int count);
@@ -2722,6 +2725,7 @@ typedef enum {
     CBM_TEST_REFUSE_KUBERNETES,
     CBM_TEST_REFUSE_GRAPHQL,
     CBM_TEST_REFUSE_STEM_MARKS,
+    CBM_TEST_REFUSE_IMAGE,
     CBM_TEST_REFUSE_TERRAFORM,
     CBM_TEST_REFUSE_ANSIBLE,
     CBM_TEST_REFUSE_ANSIBLE_DEPENDENT,

@@ -139,6 +139,52 @@ pub(crate) fn ansible_dependent(
         })
 }
 
+/// An image lists its files with the ignore rules of its folder, and only a
+/// full build reads its `COPY` lines again. An image copies whole folders, so
+/// a new file beside one of its files may enter it. `in_image` tells whether an
+/// image has one of the files.
+pub(crate) fn image(
+    in_image: &dyn Fn(&[&[u8]]) -> Option<bool>,
+    paths: &[&[u8]],
+    changed: usize,
+    stored: &[&[u8]],
+) -> Reason {
+    let refuse = |files: &[&[u8]], reason| match files {
+        [] => None,
+        _ => match in_image(files) {
+            None => Some(c"image_lookup_failed"),
+            Some(true) => Some(reason),
+            Some(false) => None,
+        },
+    };
+    let (changed, deleted) = paths.split_at(changed);
+    let known: HashSet<_> = stored.iter().collect();
+    let new = changed.iter().filter(|path| !known.contains(path));
+    let tops: HashSet<_> = new.map(|path| top(path)).collect();
+    tops.into_iter()
+        .find_map(|near| {
+            let files: Vec<_> = stored
+                .iter()
+                .copied()
+                .filter(|path| top(path).is_none_or(|top| near == Some(top)))
+                .collect();
+            refuse(&files, c"image_file_added")
+        })
+        .or_else(|| {
+            let is_ignore = |path: &&[u8]| path.ends_with(b".dockerignore");
+            paths
+                .iter()
+                .any(is_ignore)
+                .then_some(c"dockerignore_changed")
+        })
+        .or_else(|| refuse(deleted, c"image_file_deleted"))
+}
+
+/// The first folder of a path, or `None` for a file at the root.
+fn top(path: &[u8]) -> Option<&[u8]> {
+    path.iter().position(|&b| b == b'/').map(|end| &path[..end])
+}
+
 /// GraphQL routes and their handlers come from the whole schema, its gqlgen
 /// config and the resolver packages, in a pass that a repair does not run.
 /// `package` reads the resolver folder, with its last `/`, from a config.
@@ -373,8 +419,12 @@ pub(crate) use ffi::module_name;
 
 #[cfg(feature = "native-engine-abi")]
 mod ffi {
+    use crate::closure_plan::FileHash;
+    use crate::delta_reads::any_image_files;
     use crate::delta_rows_ffi::{Store, bytes, connection, list};
+    use crate::envjoin::props_hold;
     use crate::gqlgen_config::load;
+    use crate::name_users::list as rows;
     use crate::project_disk::ProjectDisk;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::ptr::null;
@@ -402,6 +452,38 @@ mod ffi {
                 &|what, text| disk.ask(what, text),
                 &list(paths, count.max(0) as usize),
                 changed.max(0) as usize,
+            ))
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn cbm_rust_refuse_image(
+        store: Store,
+        project: *const c_char,
+        paths: *const *const c_char,
+        changed: c_int,
+        count: c_int,
+        stored: *const FileHash,
+        stored_count: c_int,
+    ) -> *const c_char {
+        // SAFETY: As for Kubernetes.
+        unsafe {
+            let db = connection(store);
+            let in_image = |files: &[&[u8]]| {
+                any_image_files(db.as_ref()?, bytes(project), |image| {
+                    files.iter().any(|path| props_hold(image, path))
+                })
+                .ok()
+            };
+            let stored: Vec<_> = rows(stored, stored_count)
+                .iter()
+                .map(|row| bytes(row.path))
+                .collect();
+            reason(super::image(
+                &in_image,
+                &list(paths, count.max(0) as usize),
+                changed.max(0) as usize,
+                &stored,
             ))
         }
     }
@@ -596,6 +678,37 @@ mod tests {
                 .any(|&(what, of)| what == ask && of.as_bytes() == text)
         };
         kubernetes(Some(&index()), b"p", &disk, &[path.as_bytes()], changed)
+    }
+
+    #[test]
+    fn a_file_that_may_enter_or_leave_an_image_is_refused() {
+        let stored: &[&[u8]] = &[b"app/main.py", b"web/x.js", b"run.sh"];
+        let reason = |files: &'static [&[u8]], paths: &[&[u8]], changed| {
+            let held = |near: &[&[u8]]| near.iter().any(|f| files.contains(f));
+            image(&|near| Some(held(near)), paths, changed, stored)
+        };
+        let app: &[&[u8]] = &[b"app/main.py"];
+        assert_eq!(reason(app, &[b"app/new.py"], 1), Some(c"image_file_added"));
+        assert_eq!(reason(app, &[b"app/main.py"], 1), None);
+        assert_eq!(reason(app, &[b"web/new.js"], 1), None);
+        assert_eq!(reason(app, &[b"new.py"], 1), None);
+        // A file at the root may belong to an image with any folder.
+        assert_eq!(
+            reason(&[b"run.sh"], &[b"web/new.js"], 1),
+            Some(c"image_file_added")
+        );
+        assert_eq!(
+            reason(app, &[b"app/main.py"], 0),
+            Some(c"image_file_deleted")
+        );
+        assert_eq!(reason(app, &[b"web/x.js"], 0), None);
+        assert_eq!(
+            reason(&[], &[b"app/x.dockerignore"], 0),
+            Some(c"dockerignore_changed")
+        );
+        let broken = image(&|_| None, &[b"run.sh"], 0, stored);
+        assert_eq!(broken, Some(c"image_lookup_failed"));
+        assert_eq!(image(&|_| None, &[b"run.sh"], 1, stored), None);
     }
 
     #[test]
