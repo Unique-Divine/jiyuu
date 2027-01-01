@@ -114,6 +114,7 @@ fn part(span: &[u8]) -> Part<'_> {
     }
     if end == 0
         || !is_space(span[end])
+        || std::str::from_utf8(&span[..end]).is_err()
         || matches!(
             &span[..end],
             b"chan" | b"func" | b"map" | b"struct" | b"interface"
