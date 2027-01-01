@@ -124,35 +124,43 @@ unsafe extern "C" fn cbm_rust_ts_symbol_overload(
     }
     // SAFETY: C keeps the registry, names, and tree live for selection and evaluation.
     unsafe {
-        let module_bytes = CStr::from_ptr(module).to_bytes();
-        let name = CStr::from_ptr(name);
-        let module = module_bytes
-            .strip_suffix(name.to_bytes())
-            .and_then(|prefix| prefix.strip_suffix(b"."))
-            .filter(|prefix| !prefix.is_empty())
-            .map_or(module, |prefix| {
-                cbm_arena_strndup(arena.cast(), module, prefix.len())
-                    .cast_const()
-            });
         let args = Arguments::evaluate(ctx, args);
         if Arguments::uses_types(args.count) {
             mark_written(&args.types);
-            let selected = cbm_registry_lookup_symbol_by_types(
-                registry,
-                module,
-                name.as_ptr(),
-                args.types.as_ptr(),
-                args.count,
-            );
-            if !selected.is_null() {
-                return selected;
-            }
         }
-        cbm_registry_lookup_symbol_by_args(
-            registry,
-            module,
-            name.as_ptr(),
-            args.count,
-        )
+        let lookup = |module: *const c_char| {
+            if Arguments::uses_types(args.count) {
+                let selected = cbm_registry_lookup_symbol_by_types(
+                    registry,
+                    module,
+                    name,
+                    args.types.as_ptr(),
+                    args.count,
+                );
+                if !selected.is_null() {
+                    return selected;
+                }
+            }
+            cbm_registry_lookup_symbol_by_args(
+                registry, module, name, args.count,
+            )
+        };
+        // `within.ts` can have a function `within`. Only without one is the
+        // last part of `module` the symbol itself.
+        let target = lookup(module);
+        if !target.is_null() {
+            return target;
+        }
+        CStr::from_ptr(module)
+            .to_bytes()
+            .strip_suffix(CStr::from_ptr(name).to_bytes())
+            .and_then(|prefix| prefix.strip_suffix(b"."))
+            .filter(|prefix| !prefix.is_empty())
+            .map_or(target, |prefix| {
+                lookup(
+                    cbm_arena_strndup(arena.cast(), module, prefix.len())
+                        .cast_const(),
+                )
+            })
     }
 }
