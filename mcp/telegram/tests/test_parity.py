@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from mcp.types import TextContent, ListRootsResult, Root
 from pydantic import FileUrl
@@ -142,7 +143,7 @@ def examples(tmp_path):
         return str(p)
 
     return dict(
-        account="test",
+        account="second",
         user_id=USER_ID,
         contact_id=USER_ID,
         chat_id=USER_ID,
@@ -159,8 +160,8 @@ def examples(tmp_path):
         query="example",
         contact_query="example",
         search_query="example",
-        page=1,
-        page_size=3,
+        page=2,
+        page_size=1,
         limit=3,
         before_id=10,
         offset_topic=2,
@@ -169,7 +170,7 @@ def examples(tmp_path):
         title="Example",
         about="Example",
         message="**sample**",
-        new_text="sample",
+        new_text="**sample**",
         text="sample",
         parse_mode="html",
         chat_type="group",
@@ -202,7 +203,7 @@ def examples(tmp_path):
         until_date=1893456000,
         timeout=2,
         settle_ms=200,
-        max_wait_ms=2000,
+        max_wait_ms=1250,
         key="status",
         allow_users=[USER_ID],
         disallow_users=[USER_ID],
@@ -229,7 +230,7 @@ def legacy_args(name, schema, values, full):
             else {"button_text", "chat_id"}
         )
     if name == "update_profile":
-        keys.add("about")
+        keys.add("first_name")
     if name == "add_contact":
         if full:
             keys.discard("phone")
@@ -274,6 +275,12 @@ def legacy_args(name, schema, values, full):
         "export_chat_invite",
     }:
         args["chat_id"] = CHANNEL
+    if full and name == "set_default_chat_permissions":
+        args.update(invite_users=False, send_media=False)
+    if full and name == "edit_admin_rights":
+        args.update(anonymous=False, edit_messages=False)
+    if name == "list_chats" and full:
+        args.update(archived=False, limit=4)
     return args
 
 
@@ -342,7 +349,7 @@ def replacement(old, args, selector, schema):
         a["with_chats"] = True
     if old == "reply_to_message":
         a["reply_to"] = a.pop("message_id")
-    if old in ("send_scheduled_message", "send_album", "send_file"):
+    if old in ("send_scheduled_message", "send_album", "send_file", "edit_message"):
         a["format"] = "markdown"
     if old in ("forward_message", "delete_message"):
         a["message_ids"] = [a.pop("message_id")]
@@ -360,7 +367,7 @@ def replacement(old, args, selector, schema):
     if old == "press_inline_button":
         a.setdefault("message_id", 7)
     if old == "wait_for_settled_message" and "max_wait_ms" in a:
-        a["timeout"] = a.pop("max_wait_ms") // 1000
+        a["timeout"] = a.pop("max_wait_ms") / 1000
     if old == "toggle_slow_mode":
         a.setdefault("slow_mode_seconds", 0)
     if old == "set_privacy_settings" and "allow_users" not in a:
@@ -423,7 +430,8 @@ def compare_requests(old, x, y):
     assert stable(x) == stable(y), old
 
 
-def compare_answers(old, left, right, server):
+def compare_answers(old, left, right, server, full):
+    stamp = server.now.isoformat()
     if old == "download_media":
         for text in (left, right):
             assert text.startswith("Media downloaded to ")
@@ -441,88 +449,236 @@ def compare_answers(old, left, right, server):
         "get_history",
         "list_messages",
         "search_messages",
-        "get_contact_chats",
-        "get_admins",
+        "get_messages",
+        "get_last_interaction",
     ):
+        page_two = old == "get_messages" and full
+        row = dict(
+            id=6 if page_two else 7,
+            sender="Example",
+            sender_id=USER_ID,
+            date=stamp,
+            out=True,
+            text="second page" if page_two else "sample",
+        )
+        if not page_two:
+            row.update(media="document: sample.pdf", buttons=["Yes"])
+        assert json.loads(right) == dict(
+            results=[row],
+            chat_id=USER_ID,
+            contact_id=USER_ID,
+            contact_name="Example",
+            next_cursor=6 if page_two else None,
+        )
+        if old == "get_messages":
+            assert left.startswith(f"ID: {row['id']} | Example |") and left.endswith(
+                f"Message: {row['text']}"
+            )
+        elif old == "get_last_interaction":
+            assert json.loads(left)["results"] == [
+                {"from": "You", "text": row["text"], "date": stamp}
+            ]
+        else:
+            (before,) = json.loads(left)["results"]
+            assert before.items() <= row.items()
+    elif old == "get_admins":
+        (before,) = json.loads(left)["results"]
+        assert json.loads(right) == {
+            "results": [
+                dict(
+                    before,
+                    rank="Editor",
+                    rights=["pin_messages"],
+                    unsupported_rights=["post_stories"],
+                )
+            ]
+        }
+    elif old in ("get_contact_chats", "get_common_chats"):
+        rows = [dict(chat_id=CHANNEL, title="Example", type="Supergroup", username=None)]
+        if old == "get_contact_chats" or not full:
+            rows.insert(0, dict(chat_id=USER_ID, type="Private", unread=2))
+        assert json.loads(right) == dict(
+            results=rows, contact_id=USER_ID, contact_name="Example", next_cursor=None
+        )
+        if old == "get_contact_chats":
+            assert all(
+                a.items() <= b.items()
+                for a, b in zip(json.loads(left)["results"], rows, strict=True)
+            )
+        else:
+            assert left == "Chat ID: -1000000000042, Title: Example, Type: Supergroup"
+    elif old in ("list_chats", "get_chats"):
         before = json.loads(left)["results"]
         after = json.loads(right)["results"]
-        assert len(before) == len(after) == 1
-        assert before[0].items() <= after[0].items()
-    elif old in ("list_chats", "get_chats", "list_topics"):
-        assert (
-            left
-            in (
-                "No chats found matching the criteria.",
-                "No topics found for this chat.",
-                "Page out of range.",
-            )
-            or json.loads(left)["results"] == []
+        assert [r["chat_id"] for r in after] == (
+            [CHANNEL] if full else [-43, CHANNEL, USER_ID, -44]
         )
-        assert json.loads(right)["results"] == []
+        for a, b in zip(before, after, strict=True):
+            assert a.items() <= b.items()
+            assert b["title"] == a.get("title", a.get("name"))
+        if full and old == "list_chats":
+            assert left == right and after[0]["unread"] == 4 and after[0]["about"] == "Example"
+    elif old == "list_topics":
+        assert json.loads(right) == dict(json.loads(left), next_cursor="37:7:1767225600")
+        assert json.loads(right)["results"] == [
+            dict(
+                id=37,
+                title="Example topic",
+                unread=2,
+                closed=False,
+                hidden=False,
+                last_activity=stamp,
+            )
+        ]
     elif old in ("get_message_reactions", "get_message_read_by", "get_drafts"):
-        assert left.startswith("No ") and json.loads(right)["count"] == 0
+        assert left == right
+        key, expected = {
+            "get_message_read_by": ("read_by", dict(user_id=server.other.id, read_at=stamp)),
+            "get_message_reactions": ("reactions", dict(user_id=USER_ID, emoji="👍", date=stamp)),
+            "get_drafts": (
+                "drafts",
+                dict(
+                    peer_id=USER_ID,
+                    message="Draft",
+                    date=stamp,
+                    no_webpage=True,
+                    reply_to_msg_id=None,
+                ),
+            ),
+        }[old]
+        assert json.loads(right)[key] == [expected] and json.loads(right)["count"] == 1
+    elif old == "get_scheduled_messages":
+        assert "ID: 7" in left and stamp in left and "Text: sample" in left
+        assert json.loads(right) == dict(
+            results=[dict(id=7, date=stamp, text="sample")], chat_id=USER_ID, count=1
+        )
+    elif old == "get_message_link":
+        link = "https://t.me/example/7"
+        html = "<b>Message seven</b>"
+        assert left == f"Link: {link}\nHTML: {html}"
+        assert json.loads(right) == dict(link=link, html=html)
     elif old == "get_media_info":
-        assert json.loads(right)["media"] == left
+        assert json.loads(right) == {"media": left}
     elif old == "get_contact_ids":
         assert left == "Contact IDs: 4242, 0" and json.loads(right) == [USER_ID, 0]
     elif old == "export_contacts":
-        assert json.loads(left) == json.loads(right)["results"]
+        assert json.loads(right) == dict(results=json.loads(left))
     elif old in ("get_full_user", "get_invite_link"):
-        assert json.loads(left).items() <= json.loads(right).items()
+        added = {"status": "None"} if old == "get_full_user" else {"created": True}
+        assert json.loads(right) == dict(json.loads(left), **added)
     elif old == "get_user_status":
         assert json.loads(right)["status"] == left
     elif old == "get_bot_info":
         bot = json.loads(left)["bot_info"]
         user = json.loads(right)
-        assert bot["is_bot"] == user["bot"]
-        for field in ("id", "first_name", "username"):
-            assert bot[field] == user[field]
+        assert bot == dict(
+            id=user["id"],
+            username=user["username"],
+            first_name=user["first_name"],
+            last_name=user["last_name"],
+            is_bot=user["bot"],
+            verified=user["verified"],
+            about=user["bio"],
+        )
     elif old in ("promote_admin", "edit_admin_rights"):
-        before, after = json.loads(left), json.loads(right)
-        assert before["chat_id"] == after["chat_id"] == CHANNEL
-        assert before["user_id"] == after["user_id"] == USER_ID
-        assert after["title"] == "Example"
-        assert after.get("updated") or after.get("demoted")
-    elif old in CHANGED_READS:
-        json.loads(right)
-        for fact in CHANGED_READS[old]:
-            assert fact in left and fact in right, (old, fact)
+        before = json.loads(left)
+        flag = "demoted" if old == "edit_admin_rights" and not full else "updated"
+        assert json.loads(right) == {
+            flag: True,
+            "chat_id": before["chat_id"],
+            "user_id": before["user_id"],
+            "title": "Example",
+        }
+    elif old == "list_accounts":
+        assert left.splitlines() == [
+            "test (current): Example (+N/A) — unknown",
+            "second: Example (+N/A) — unknown",
+        ]
+        assert json.loads(right)["results"] == [
+            dict(account=k, current=k == "test", name="Example", phone="N/A", status="unknown")
+            for k in ("test", "second")
+        ]
+    elif old == "resolve_username":
+        resolved = json.loads(right)
+        assert (
+            resolved["peer"] == {"_": "PeerUser", "user_id": USER_ID}
+            and f"user_id={USER_ID}" in left
+        )
+        assert resolved["users"][0]["username"] == "example" and "username='example'" in left
+    elif old == "get_privacy_settings":
+        assert "PrivacyValueAllowAll" in left
+        assert json.loads(right) == {
+            "_": "PrivacyRules",
+            "rules": [{"_": "PrivacyValueAllowAll"}],
+            "chats": [],
+            "users": [],
+        }
+    elif old in ("list_contacts", "search_contacts", "get_direct_chat_by_contact"):
+        expected = [dict(id=USER_ID, name="Example", type="user", username="example")]
+        if old == "list_contacts":
+            expected.append(
+                dict(id=server.contact.id, name="Contact", type="user", phone=str(server.other.id))
+            )
+        if old == "get_direct_chat_by_contact":
+            expected[0].update(chat_id=USER_ID, unread=2)
+        assert json.loads(right) == (
+            expected if old == "search_contacts" else dict(results=expected)
+        )
+        for a, b in zip(json.loads(left)["results"], expected, strict=True):
+            name = a.pop("contact", None) or a.pop("name")
+            assert name.removesuffix(" None") == b["name"] and a.items() <= b.items()
     else:
         assert left == right, old
+        if full and old in ("get_participants", "search_global"):
+            assert json.loads(right)["results"][0]["id"] == (
+                server.other.id if old == "get_participants" else 600
+            )
 
 
-# Prose converted to JSON or fields renamed by a combined view.
-CHANGED_READS = {
-    "resolve_username": ["4242", "Example", "example"],
-    "get_scheduled_messages": ["7", "sample", "2026-01-01"],
-    "get_message_link": ["https://t.me/example/7", "example"],
-    "get_common_chats": ["-1000000000042", "Example", "Supergroup"],
-    "list_accounts": ["test", "Example", "unknown", "current"],
-    "get_privacy_settings": ["PrivacyValueAllowAll"],
-    "get_messages": ["7", "Example", "sample", "2026-01-01"],
-    "get_last_interaction": ["sample", "2026-01-01", "Example", "4242"],
-    "list_contacts": ["4242", "Example", "example"],
-    "search_contacts": ["4242", "Example", "example"],
-    "get_direct_chat_by_contact": ["Example"],
-}
+@asynccontextmanager
+async def account(monkeypatch, label):
+    server = CatalogTelegram()
+    await server.start()
+    client = server.client()
+    monkeypatch.setitem(runtime.clients, label, client)
+    try:
+        await client.connect()
+        assert client.session
+        client.session.process_entities([server.user, server.channel, server.other, server.basic])
+        yield server
+    finally:
+        await client.disconnect()
+        await server.stop()
 
 
 @pytest.mark.asyncio
 async def test_parity(tmp_path, monkeypatch):
-    server = CatalogTelegram()
-    await server.start()
-    client = server.client()
-    monkeypatch.setitem(runtime.clients, "test", client)
-    monkeypatch.setattr(runtime, "SERVER_ALLOWED_ROOTS", [tmp_path])
+    # Only the MCP client grants access. A server fallback would hide lost context.
+    monkeypatch.setattr(runtime, "SERVER_ALLOWED_ROOTS", [])
     monkeypatch.setattr(server_info, "_notifier", UpdateNotifier(lambda: None))
     monkeypatch.setattr(server_info, "live_update_check", lambda identity, env: None)
     values = examples(tmp_path)
     schemas = {t.name: t.parameters for t in runtime.mcp._tool_manager.list_tools()}
     assert set(schemas) == {line.split()[0] for line in PAIRS.strip().splitlines()}
-    try:
-        await client.connect()
-        assert client.session
-        client.session.process_entities([server.user, server.channel, server.other])
+    async with AsyncExitStack() as stack:
+        servers = {
+            label: await stack.enter_async_context(account(monkeypatch, label))
+            for label in ("test", "second")
+        }
+        server = servers["test"]
+        # Start with an empty inbox. Record the actual deadline before
+        # delivering a burst, so a dropped timeout can't stall the suite.
+        waits = []
+
+        async def deliver(box, timeout):
+            waits.append(timeout)
+            for label in servers:
+                inbox.record(label, USER_ID, 7, "Example", None)
+                burst = box.chats[label, USER_ID]
+                burst.first_ts -= 10
+                burst.last_ts -= 10
+
+        monkeypatch.setattr(inbox.Inbox, "wait", deliver)
 
         async def roots(context):
             return ListRootsResult(roots=[Root(uri=FileUrl(tmp_path.as_uri()))])
@@ -532,21 +688,25 @@ async def test_parity(tmp_path, monkeypatch):
         ) as session:
 
             async def call(name, args):
-                if name.startswith("wait_") or name == "message_wait":
-                    for box in inbox._open:
-                        box.chats.clear()
-                    inbox.record("test", USER_ID, 7, "Example", None)
-                    for box in inbox._open:
-                        burst = box.chats["test", USER_ID]
-                        burst.first_ts -= 10
-                        burst.last_ts -= 10
-                server.requests.clear()
+                label = args.get("account", "test")
+                for endpoint in servers.values():
+                    endpoint.requests.clear()
+                for box in inbox._open:
+                    box.chats.clear()
+                waits.clear()
                 r = await session.call_tool(name, args)
                 assert isinstance(r.content[0], TextContent)
                 assert not r.isError and not r.content[0].text.startswith(
                     ('{"error":', "Error")
                 ), (name, r.content[0].text)
-                return r.content[0].text, server.requests.copy()
+                if name.startswith("wait_") or name == "message_wait":
+                    expected = args.get("timeout", args.get("max_wait_ms", 50000) / 1000)
+                    assert len(waits) == 1 and waits[0] == pytest.approx(expected, abs=0.1)
+                if name not in ("mcp_info", "list_accounts") and args.get("view") != "accounts":
+                    assert not any(
+                        endpoint.requests for key, endpoint in servers.items() if key != label
+                    ), name
+                return r.content[0].text, servers[label].requests.copy()
 
             for full in (False, True):
                 for line in PAIRS.strip().splitlines():
@@ -561,8 +721,58 @@ async def test_parity(tmp_path, monkeypatch):
                         "wait_for_new_message",
                         "wait_for_settled_message",
                     ), old
+                    if old == "edit_message":
+                        assert y[-1]["message"] == "sample" and y[-1]["entities"] == [
+                            {"_": "MessageEntityBold", "offset": 0, "length": 6}
+                        ]
                     compare_requests(old, x, y)
-                    compare_answers(old, left, right, server)
+                    compare_answers(old, left, right, server, full)
+            # A signed string and its integer must target the same peer, even
+            # when another contact has the digits of that ID as a phone number.
+            for destination in (server.other.id, str(server.other.id)):
+                poll = dict(chat_id=destination, options=["One", "Two"])
+                left, x = await call("create_poll", dict(poll, question="Example?"))
+                right, y = await call("message_send", dict(poll, action="poll", text="Example?"))
+                compare_requests("create_poll", x, y)
+                assert left == right and [item["_"] for item in y] == [
+                    "GetUsersRequest",
+                    "SendMediaRequest",
+                ]
+                assert y[-1]["peer"] == dict(
+                    _="InputPeerUser", user_id=server.other.id, access_hash=2
+                )
+            for view in ("topics", "full"):
+                first, x = await call("chat_read", dict(view=view, chat_id=CHANNEL))
+                second, y = await call("chat_read", dict(view=view, chat_id=str(CHANNEL)))
+                assert x == y and first == second and x[0]["_"] == "GetChannelsRequest"
+            for extra in ({}, {"history_messages": 3}):
+                left, x = await call(
+                    "invite_to_group", dict(group_id=-43, user_ids=[USER_ID], **extra)
+                )
+                right, y = await call(
+                    "member_add", dict(action="add", chat_id=-43, user_ids=[USER_ID], **extra)
+                )
+                assert left == right and x == y
+                assert y[-1]["_"] == "AddChatUserRequest" and y[-1]["fwd_limit"] == extra.get(
+                    "history_messages", 0
+                )
+            server.dated = True
+            for extra, expected in [
+                ({}, [7, 8]),
+                (dict(search_query="sample", to_date="2026-01-02"), [7]),
+            ]:
+                args = dict(chat_id=USER_ID, from_date="2025-01-01", **extra)
+                target = replacement(
+                    "list_messages", args, ["view=messages"], schemas["list_messages"]
+                )
+                if not extra:
+                    target["order"] = "oldest"
+                left, x = await call("list_messages", args)
+                right, y = await call("message_read", target)
+                assert x == y
+                for text in (left, right):
+                    assert [item["id"] for item in json.loads(text)["results"]] == expected
+            server.dated = False
             members = [USER_ID, server.other.id]
             left, x = await call("invite_to_group", dict(group_id=CHANNEL, user_ids=members))
             right, y = await call(
@@ -574,6 +784,32 @@ async def test_parity(tmp_path, monkeypatch):
             left, x = await call("get_history", dict(chat_id=USER_ID))
             right, y = await call("message_read", dict(chat_id=USER_ID))
             assert x == y and json.loads(left)["results"] == json.loads(right)["results"] == []
+            for old, new, args, key in [
+                ("get_chats", "chat_list", {}, "results"),
+                ("list_topics", "chat_read", dict(chat_id=CHANNEL), "results"),
+                (
+                    "get_message_read_by",
+                    "message_read",
+                    dict(chat_id=USER_ID, message_id=7),
+                    "read_by",
+                ),
+                (
+                    "get_message_reactions",
+                    "message_read",
+                    dict(chat_id=USER_ID, message_id=7),
+                    "reactions",
+                ),
+                ("get_drafts", "account_read", {}, "drafts"),
+            ]:
+                line = next(line for line in PAIRS.splitlines() if line.startswith(old + " "))
+                target = replacement(old, args, line.split()[2:], schemas[old])
+                left, x = await call(old, args)
+                right, y = await call(new, target)
+                assert (
+                    x == y
+                    and left.startswith(("No ", "Page out of range"))
+                    and json.loads(right)[key] == []
+                )
             server.empty = False
             server.errors["GetFullUserRequest"] = (400, "USER_ID_INVALID")
             status, x = await call("get_user_status", dict(user_id=USER_ID))
@@ -592,6 +828,3 @@ async def test_parity(tmp_path, monkeypatch):
                 )
                 assert trace[-1]["offset_date"].timestamp() == 0
                 assert json.loads(result)["results"][0]["id"] == 7
-    finally:
-        await client.disconnect()
-        await server.stop()

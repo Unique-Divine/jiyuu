@@ -579,7 +579,7 @@ TOOLS = {
                 tools.media._send_file,
                 "chat_id paths",
                 "text format",
-                rename={"paths": "file_path", "text": "caption"},
+                rename={"paths": "file_path", "text": "caption", "format": "parse_mode"},
             ),
             "voice": Route(
                 tools.send_voice,
@@ -641,7 +641,7 @@ TOOLS = {
                 tools.messages._edit_message,
                 "chat_id message_id text",
                 "format",
-                rename={"text": "new_text"},
+                rename={"text": "new_text", "format": "parse_mode"},
             ),
             "react": Route(tools.send_reaction, "chat_id message_id emoji", "big"),
             "unreact": Route(tools.remove_reaction, "chat_id message_id"),
@@ -1078,12 +1078,44 @@ TOOLS = {
 }
 
 
+# Telethon can interpret a string of digits as a phone number. Translate
+# public peer fields before renaming them (user_id can become username).
+_PEER_FIELDS = {
+    "chat_id",
+    "from_chat_id",
+    "user_id",
+    "chat_ids",
+    "user_ids",
+    "allow_users",
+    "disallow_users",
+}
+
+
+class InvalidPeerId(ValueError):
+    pass
+
+
+def _peer_id(value: int | str) -> int | str:
+    if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value):
+        try:
+            value = int(value)
+        except ValueError:
+            raise InvalidPeerId from None
+    if isinstance(value, int) and not -(2**63) <= value < 2**63:
+        raise InvalidPeerId
+    return value
+
+
 def arguments(group: Group, route: Route, args: Args, ctx: Context | None) -> Args:
-    values = {route.rename.get(k, k): v for k, v in args.items() if k != group.selector}
+    values: Args = {}
+    for key, value in args.items():
+        if key == group.selector:
+            continue
+        if key in _PEER_FIELDS:
+            value = [_peer_id(v) for v in value] if isinstance(value, list) else _peer_id(value)
+        values[route.rename.get(key, key)] = value
     if "ctx" in inspect.signature(route.handler).parameters:
         values["ctx"] = ctx
-    if "format" in values:
-        values["parse_mode"] = values.pop("format")
     if values.get("parse_mode") == "plain":
         values["parse_mode"] = None
     if "paths" in args and len(args["paths"]) == 1:
@@ -1133,6 +1165,11 @@ async def dispatch(
     call_history.record_dispatch()
     try:
         return await route.handler(**arguments(group, route, parsed, ctx))
+    except InvalidPeerId:
+        return call_history.failed(
+            "Chat and user IDs must fit a signed 64-bit integer. Nothing was changed.",
+            "validation_error",
+        )
     except Exception as error:
         call_history.record_error(error)
         raise

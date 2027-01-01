@@ -452,3 +452,40 @@ async def test_basic_group_admins_and_title(monkeypatch):
         )
     )
     assert result["title"] == "Example" and result["updated"]
+
+
+def test_peer_fields_normalized_before_legacy_renames():
+    for group in TOOLS.values():
+        for action, route in group.routes.items():
+            for key in route.fields:
+                many = key in {"user_ids", "chat_ids", "allow_users", "disallow_users"}
+                if not many and key not in {
+                    "user_id",
+                    "chat_id",
+                    "from_chat_id",
+                    "username",
+                    "phone",
+                }:
+                    continue
+                destination = route.rename.get(key, key)
+                for raw, expected in [
+                    ("123", 123),
+                    ("+123", 123),
+                    ("-1000000000042", -1000000000042),
+                    ("example", "example"),
+                    ("@example", "@example"),
+                ]:
+                    if key in ("username", "phone"):
+                        expected = raw
+                    value = [raw, "example", 7] if many else raw
+                    translated = arguments(group, route, {key: value}, None)
+                    assert translated[destination] == (
+                        [expected, "example", 7] if many else expected
+                    ), (action, key, raw)
+
+
+@pytest.mark.asyncio
+async def test_out_of_range_peer_refused_before_lookup():
+    for value in (str(2**63), "-" + "9" * 5000):
+        result = await dispatch("member_add", dict(action="add", chat_id=7, user_ids=[1, value]))
+        assert "64-bit" in result

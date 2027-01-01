@@ -274,7 +274,12 @@ class CatalogTelegram(FakeTelegram):
             [types.DocumentAttributeFilename("sample.pdf")],
         )
         self.empty = False
-        self.other = types.User(1234567, access_hash=2, first_name="Second")
+        self.other = types.User(1234567890, access_hash=2, first_name="Second")
+        self.contact = types.User(
+            2222, access_hash=9, first_name="Contact", phone=str(self.other.id)
+        )
+        self.basic = types.Chat(43, "Basic", types.ChatPhotoEmpty(), 3, self.now, 1)
+        self.dated = False
 
     def _parse(self, message_id, raw):
         from telegram_mcp.tools.chats import GetForumTopicsRequest
@@ -325,6 +330,8 @@ class CatalogTelegram(FakeTelegram):
                     for item in request.id
                 )
             )
+        if name == "GetChatsRequest":
+            return t.messages.Chats([self.basic])
         if name == "GetChannelsRequest":
             return t.messages.Chats([channel])
         if name == "ResolveUsernameRequest":
@@ -351,15 +358,48 @@ class CatalogTelegram(FakeTelegram):
                 t.ChatAdminRights(pin_messages=True, post_stories=True),
                 rank="Editor",
             )
-            return t.channels.ChannelParticipants(1, [admin], [], [user])
+            if isinstance(request.filter, t.ChannelParticipantsAdmins):
+                return t.channels.ChannelParticipants(1, [admin], [], [user])
+            members: list[types.TypeChannelParticipant] = [
+                admin,
+                t.ChannelParticipant(self.other.id, now),
+            ]
+            return t.channels.ChannelParticipants(
+                2, members[request.offset : request.offset + request.limit], [], [user, self.other]
+            )
         if name == "GetAdminLogRequest":
             return t.channels.AdminLogResults([], [], [])
         if name == "GetCommonChatsRequest":
             return t.messages.Chats([channel])
-        if name == "GetPeerDialogsRequest":
-            return t.messages.PeerDialogs([], [], [], [], t.updates.State(1, 1, now, 1, 0))
-        if name == "GetDialogsRequest":
-            return t.messages.Dialogs([], [], [], [])
+        if name in ("GetDialogsRequest", "GetPeerDialogsRequest"):
+
+            def dialog(destination, mid, unread):
+                return t.Dialog(destination, mid, 0, 0, unread, 0, 0, 0, t.PeerNotifySettings())
+
+            direct = dialog(peer, 7, 2)
+            if name == "GetPeerDialogsRequest":
+                return t.messages.PeerDialogs(
+                    [direct], [message], [], [user], t.updates.State(1, 1, now, 1, 0)
+                )
+            if self.empty:
+                return t.messages.Dialogs([], [], [], [])
+            basic = t.PeerChat(43)
+            group = t.PeerChannel(42)
+            muted = dialog(t.PeerChat(44), 6, 1)
+            muted.notify_settings.mute_until = datetime.datetime.now(
+                datetime.timezone.utc
+            ) + datetime.timedelta(days=1)
+            return t.messages.Dialogs(
+                [dialog(basic, 9, 0), dialog(group, 8, 4), direct, muted],
+                [
+                    t.Message(9, basic, now, "read"),
+                    t.Message(8, group, now, "unread"),
+                    message,
+                    t.Message(6, muted.peer, now, "muted"),
+                ],
+                [self.basic, channel, t.Chat(44, "Muted", t.ChatPhotoEmpty(), 3, now, 1)],
+                [user],
+            )
         if name == "GetDialogFiltersRequest":
             return t.messages.DialogFilters(
                 [
@@ -369,9 +409,27 @@ class CatalogTelegram(FakeTelegram):
                 ]
             )
         if name == "GetForumTopicsRequest":
-            return t.messages.ForumTopics(0, [], [], [], [], 1)
+            if self.empty:
+                return t.messages.ForumTopics(0, [], [], [], [], 1)
+            topic = t.ForumTopic(
+                37,
+                now,
+                t.PeerChannel(42),
+                "Example topic",
+                123,
+                7,
+                0,
+                0,
+                2,
+                0,
+                0,
+                0,
+                peer,
+                t.PeerNotifySettings(),
+            )
+            return t.messages.ForumTopics(1, [topic], [message], [channel], [user], 1)
         if name == "GetContactsRequest":
-            return t.contacts.Contacts([], 1, [user])
+            return t.contacts.Contacts([], 2, [user, self.contact])
         if name == "GetContactIDsRequest":
             return struct.pack("<Iiqq", VECTOR, 2, USER_ID, 0)
         if name == "GetBlockedRequest":
@@ -394,11 +452,19 @@ class CatalogTelegram(FakeTelegram):
         if name == "GetBotCallbackAnswerRequest":
             return t.messages.BotCallbackAnswer(0, message="ok")
         if name == "GetMessageReadParticipantsRequest":
-            return _vector()
+            return _vector() if self.empty else _vector(t.ReadParticipantDate(self.other.id, now))
+        if name == "GetAllDraftsRequest" and not self.empty:
+            updates.updates.append(
+                t.UpdateDraftMessage(peer, t.DraftMessage("Draft", now, no_webpage=True))
+            )
         if name == "GetMessageReactionsListRequest":
-            return t.messages.MessageReactionsList(0, [], [], [])
+            if self.empty:
+                return t.messages.MessageReactionsList(0, [], [], [])
+            return t.messages.MessageReactionsList(
+                1, [t.MessagePeerReaction(peer, now, t.ReactionEmoji("👍"))], [], [user]
+            )
         if name == "ExportMessageLinkRequest":
-            return t.ExportedMessageLink("https://t.me/example/7", "example")
+            return t.ExportedMessageLink("https://t.me/example/7", "<b>Message seven</b>")
         if name == "ExportChatInviteRequest":
             return t.ChatInviteExported("https://t.me/+Example", USER_ID, now)
         if name == "CheckChatInviteRequest":
@@ -411,6 +477,14 @@ class CatalogTelegram(FakeTelegram):
             "GetScheduledHistoryRequest",
             "SearchRequest",
         ):
+            if self.dated and name in ("SearchRequest", "GetHistoryRequest"):
+                rows = [
+                    t.Message(8, peer, now.replace(year=2027), "after", from_id=peer),
+                    message,
+                    t.Message(6, peer, now.replace(year=2024), "before", from_id=peer),
+                ]
+            elif name == "GetHistoryRequest" and request.add_offset == 1:
+                rows = [t.Message(6, peer, now, "second page", from_id=peer)]
             if name == "GetMessagesRequest":
                 rows = [
                     message if item.id == 7 else t.MessageEmpty(item.id) for item in request.id

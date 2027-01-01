@@ -249,10 +249,6 @@ async def _get_full_user(
 ) -> str:
     if username is None:
         return await get_me(account)
-    if not legacy and isinstance(username, str) and username.isdecimal():
-        if len(username) > 19 or int(username) > 2**63 - 1:
-            return failed("Invalid user ID.", "validation_error")
-        username = int(username)
     entity = None
     try:
         cl = get_client(account)
