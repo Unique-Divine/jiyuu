@@ -27,7 +27,7 @@ from telethon.sessions.abstract import Session
 MAX_PROFILE_BYTES = 4096
 CUSTODY_ID = 8274304175
 LOGIN_REQUIRED_EXIT = 77
-"""The exit status when the user has to log in. A restart can't help before that."""
+"""The exit status when the user has to log in. docker/serve.py waits on it."""
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 
 
@@ -47,8 +47,24 @@ class LoginRequired(StoreError):
     """The user has to sign in to Telegram again."""
 
 
+def container_command() -> str | None:
+    """How the user runs telegram-mcp in this container. None outside a container.
+
+    The image sets this. In a container, only docker/serve.py starts daemons.
+    """
+    return os.environ.get("TELEGRAM_MCP_COMMAND")
+
+
+def drop_old_logins() -> list[str]:
+    """Remove the login settings of the old image, and name the ones that had a value."""
+    names = sorted(name for name in os.environ if name.startswith("TELEGRAM_SESSION_"))
+    return [name for name in names if os.environ.pop(name)]
+
+
 def shell_command(*args: str) -> str:
     """The terminal command for a subcommand, which works without an install."""
+    if command := container_command():
+        return f"{command} {shlex.join(args)}"
     home = os.environ.get("BOKU_HOME")
     prefix = f"BOKU_HOME={shlex.quote(home)} " if home else ""
     return f"{prefix}uvx uniquedivine-telegram-mcp@latest {shlex.join(args)}"

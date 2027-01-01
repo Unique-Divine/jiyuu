@@ -16,7 +16,8 @@ and [LICENSE](LICENSE).
 Requirements: Linux, macOS, or WSL, and [uv](https://docs.astral.sh/uv/).
 Native Windows is not supported, because the daemon uses a Unix socket.
 Command `uvx` downloads the package, so there is no separate install step.
-[Log in](#log-in), then [connect your MCP clients](#connect).
+[Log in](#log-in), then [connect your MCP clients](#connect). To use a container
+instead, see [Run in Docker](#run-in-docker).
 
 The PyPI project is `uniquedivine-telegram-mcp`. Do not install the unrelated
 PyPI project `telegram-mcp`. CI in
@@ -119,6 +120,85 @@ version, such as `uniquedivine-telegram-mcp@2.0.3`, and keeps running that
 version. Replace the version with `@latest` once, then restart. In Claude Code,
 run `claude mcp remove telegram`, then rerun the `claude mcp add` command
 above.
+
+## Run in Docker
+
+The image runs the daemon, and each MCP client attaches with `docker exec`.
+From a checkout of [Jiyuu](https://github.com/Unique-Divine/jiyuu):
+
+```sh
+cd mcp/telegram
+docker compose run --rm telegram telegram-mcp login
+docker compose up -d
+claude mcp add telegram -- docker exec -i telegram-mcp telegram-mcp
+```
+
+Other MCP clients use command `docker` with arguments
+`exec -i telegram-mcp telegram-mcp`. Do not attach a client with
+`docker compose run`. That starts another container, which has no daemon.
+
+If you start the container before you log in, it waits. Its log and any client
+that attaches show the login command, and the daemon starts once the login is
+saved. A revoked login does the same, so the container does not keep retrying
+it against Telegram. To try the same login once more, run
+`docker compose restart`. If the daemon ends for any other reason, Docker
+restarts the container.
+
+| Task | Command |
+| --- | --- |
+| Check the daemon | `docker exec telegram-mcp telegram-mcp status` |
+| Read its log | `docker compose logs telegram` |
+| Read the call history | `docker exec telegram-mcp sh -c 'cat .boku/telegram-mcp/logs/mcp-*.jsonl'` |
+| Log in again, or add an account | `docker exec -it telegram-mcp telegram-mcp login` |
+| Restart | `docker compose restart` |
+| Stop | `docker compose stop` |
+| Update | `git pull`, then `docker compose up -d --build` |
+
+- A login for an account that the running daemon serves restarts the container,
+  which ends the login command with exit code 137. The login is already saved.
+- Inside the container, `telegram-mcp restart` also restarts the container and
+  ends with exit code 137. It kills a daemon that no longer answers.
+  `telegram-mcp stop` refuses, because Docker would start the daemon again.
+- The container does not check for new releases. `mcp_info` shows its version.
+- A restart ends the attached clients. Reconnect them in your MCP client, such
+  as with `/mcp` in Claude Code.
+- `docker compose stop` can take up to 50 seconds, because the daemon lets
+  running calls finish.
+
+**The login.** Volume `telegram-mcp_login` holds the encrypted login together
+with its key. Anyone who can read the volume can use the Telegram account. That
+includes every user who can run Docker commands on the host. Command
+`docker compose down` keeps the volume, and `docker compose down --volumes`
+deletes it. The call history and the logs stay in the container and go away with
+it.
+
+**Accounts.** After you log in with `--profile work`, set
+`TELEGRAM_STORED_ACCOUNTS=default,work` in `.env` and run `docker compose up -d`.
+To give a client another current account, attach it with
+`docker exec -i -e TELEGRAM_STORED_ACCOUNTS=work telegram-mcp telegram-mcp`.
+
+**Settings.** Copy file `.env.example` to `.env` for accounts, a proxy, or a
+device name. The container ignores `TELEGRAM_SESSION_*` settings from an older
+version, so log in again and remove them. Put a value that contains `$` in single quotes, such as
+`TELEGRAM_PROXY_PASSWORD='ab$cd'`, or Compose replaces part of it. Then run
+`docker compose up -d`.
+
+**Files.** The file tools see only the container's files. To share a folder,
+mount it at the same path as on the host, because MCP clients send host paths.
+Put this in file `docker-compose.override.yml`:
+
+```yaml
+services:
+  telegram:
+    command: ["serve-container", "/home/me/telegram-files"]
+    volumes:
+      - /home/me/telegram-files:/home/me/telegram-files
+```
+
+A client that sends MCP roots, such as Claude Code, can use the folder only when
+it is open in that folder. The path in `command` applies to clients without
+roots. The container runs as user ID 1000, which needs write access for
+downloads.
 
 ## Install From Source
 
@@ -347,6 +427,7 @@ front during a scan, so refresh from the beginning on the next pass.
 ```sh
 just install
 just test
+just test-docker
 just check
 just typecheck
 just typecheck-test
@@ -355,7 +436,7 @@ just run
 ```
 
 Run these commands from `mcp/telegram`. Tests use a fake Telegram account and do
-not contact Telegram. `check` validates Python syntax and formatting.
+not contact Telegram. `test-docker` needs Docker. `check` validates Python syntax and formatting.
 
 Both Python projects pin Astral ty 0.0.100 in their uv development groups.
 The checker targets the declared Python 3.10 minimum; CI executes under

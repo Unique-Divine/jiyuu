@@ -137,6 +137,12 @@ def get_entity_filter_type(entity: Any) -> Optional[str]:
     return None
 
 
+# FastMCP would otherwise log every request, wrapped at 80 columns. The call
+# history already has the requests.
+logging.basicConfig(
+    level=logging.WARNING, format="%(asctime)s [%(levelname)s] %(name)s - %(message)s"
+)
+
 mcp = FastMCP(
     "telegram",
     instructions=(
@@ -407,18 +413,8 @@ async def read_account_profile(cl: TelegramClient) -> User:
     return me
 
 
-# Setup robust logging with both file and console output
 logger = logging.getLogger("telegram_mcp")
 logger.setLevel(logging.ERROR)  # Set to ERROR for production, INFO for debugging
-
-# Create console handler
-console_handler = logging.StreamHandler()
-console_handler.setLevel(logging.ERROR)  # Set to ERROR for production, INFO for debugging
-
-console_handler.setFormatter(
-    logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
-)
-logger.addHandler(console_handler)
 
 
 def log_to_file(state: State) -> None:

@@ -15,6 +15,8 @@ from .session_store import (
     ProfileMissing,
     State,
     StoreError,
+    container_command,
+    drop_old_logins,
     lock_authorization,
     lock_file,
     login_required,
@@ -101,10 +103,20 @@ async def login(argv: list[str]) -> None:
     if running is not None and (running.accounts is None or label in running.accounts):
         print("Restarting the Telegram MCP daemon with this login...")
         await daemon.restart(state)
+    elif running is not None and container_command():
+        print(
+            "The running daemon does not use this account yet. Add it to "
+            f"{STORED} in .env, and then run: docker compose up -d"
+        )
     elif running is not None:
         print(
             "The running Telegram MCP daemon does not use this account yet. To add it, see "
             "https://github.com/Unique-Divine/jiyuu/tree/main/mcp/telegram#choose-accounts"
+        )
+    elif container_command():
+        print(
+            "The container's daemon uses this login when it starts. "
+            "If it is already running, run: docker compose restart"
         )
     else:
         print("The Telegram MCP daemon starts when an MCP client connects.")
@@ -118,6 +130,9 @@ def main() -> None:
         if command != "login":
             print(USAGE)
             return
+    if container_command():
+        # `docker exec` passes on what .env sets. docker/serve.py reports it.
+        drop_old_logins()
     try:
         assert_safe_distribution()
         if os.name != "posix":
