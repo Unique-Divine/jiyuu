@@ -16,7 +16,7 @@ use crate::kotlin_names::{
     Around, call_return, called_function, callee, cannot_take,
     function_confidence, imports_other, is_class, is_extension_of,
     is_function_like_class, is_plain_function_as_likely,
-    needs_no_other_receiver,
+    needs_no_other_receiver, reject,
 };
 use crate::kotlin_trailing_lambda::{
     KnownBlock, UNDECIDED, argument_count, around_library_builders,
@@ -417,19 +417,28 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             let function =
                 called_function(ctx, CStr::from_ptr(name), arguments, &around);
             if !is_extension_of(ctx, CStr::from_ptr(name), function, this_qn) {
-                if has_callable_property(ctx, view.registry, this_qn, name) {
-                    return cbm_type_unknown();
-                }
+                // The lookup by name must not bring back a method that is ruled out here.
+                let mut ends =
+                    has_callable_property(ctx, view.registry, this_qn, name);
                 for &object in &outer {
                     let row = method_on(ctx, site, object, name);
-                    if !is_hidden(row, view.enclosing_class)
-                        && let Some(result) = call_method(ctx, site, row)
+                    if !row.is_null()
+                        && (ends || is_hidden(row, view.enclosing_class))
                     {
+                        reject(ctx, site, row);
+                    } else if let Some(result) = call_method(ctx, site, row) {
                         return result;
                     }
-                    if has_callable_property(ctx, view.registry, object, name) {
-                        return cbm_type_unknown();
-                    }
+                    ends = ends
+                        || has_callable_property(
+                            ctx,
+                            view.registry,
+                            object,
+                            name,
+                        );
+                }
+                if ends {
+                    return cbm_type_unknown();
                 }
             }
         }
