@@ -6,6 +6,8 @@ use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_cast_end::mark_block;
 use crate::kotlin_declarations::name_child;
+use crate::kotlin_expression_nodes::kt_type_qn_of;
+use crate::kotlin_trailing_lambda::is_library_type;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
 };
@@ -52,6 +54,12 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
             *this_type = lambda_this;
         }
         if let Some(parameters) = child_kind(lambda, c"lambda_parameters") {
+            // `{ p -> }` names what would be `it`. For a block of a library class, such as
+            // the one of `forEach`, that type is the collection and not its element.
+            let named_it = (parameters.named_child_count() == 1
+                && !lambda_it.is_null()
+                && !is_library_type(kt_type_qn_of(lambda_it)))
+            .then_some(lambda_it);
             for parameter in parameters.named_children() {
                 let Some(node) = name_child(parameter) else {
                     continue;
@@ -61,13 +69,14 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
                     continue;
                 }
                 let ty = child_kind(parameter, c"type").map_or_else(
-                    || cbm_type_unknown(),
+                    || named_it.unwrap_or_else(|| cbm_type_unknown()),
                     |node| cbm_kotlin_parse_type_node(ctx, arena, node.as_raw()),
                 );
                 cbm_scope_bind(*scope, cbm_arena_strdup(arena, name), ty);
             }
         } else if !lambda_it.is_null() {
             *it_type = lambda_it;
+            cbm_scope_bind(*scope, c"it".as_ptr(), lambda_it);
         }
         for statement in lambda.indexed_children().filter(|child| {
             child.is_named() && child.kind() != c"lambda_parameters"

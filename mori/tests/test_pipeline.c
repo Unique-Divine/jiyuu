@@ -35855,11 +35855,20 @@ TEST(pipeline_kotlin_type_tests_across_files) {
         "fun returned(p: Pet) {\n    if (p !is Dog) return\n    p.speak()\n}\n"
         "fun both(p: Pet): Boolean = p is Dog && p.speak() > 1\n"
         "fun value(p: Pet): Int = if (p !is Dog) 0 else p.speak()\n"
-        "fun entry(p: Pet) {\n    val n = when (p) { !is Dog -> 0\n else -> p.speak() }\n}\n"};
-    static const char *const calls[][2] = {{".any", ".Pet.speak"},      {".nullable", ".Pet.speak"},
-                                           {".tag", ".Pet.speak"},      {".assigned", ".Pet.speak"},
-                                           {".returned", ".Dog.speak"}, {".both", ".Dog.speak"},
-                                           {".value", ".Dog.speak"},    {".entry", ".Dog.speak"}};
+        "fun entry(p: Pet) {\n    val n = when (p) { !is Dog -> 0\n else -> p.speak() }\n}\n"
+        "fun elvis(p: Pet): Int {\n    val d = p as? Dog ?: return 0\n    return d.speak()\n}\n"
+        "fun same(d: Dog?): Int {\n    val e = d ?: Dog()\n    return e.speak()\n}\n"
+        "fun named(p: Pet, q: Pet) {\n"
+        "    if (p is Dog) {\n        q.let { p -> p.speak() }\n    }\n}\n"
+        "fun block(p: Pet): Int = p.let { if (it !is Dog) 0 else it.speak() }\n"
+        "fun inner(p: Pet, q: Pet) {\n    p.let {\n        if (it is Dog) {\n"
+        "            q.let { it.speak() }\n        }\n    }\n}\n"};
+    static const char *const calls[][2] = {
+        {".any", ".Pet.speak"},      {".nullable", ".Pet.speak"}, {".tag", ".Pet.speak"},
+        {".assigned", ".Pet.speak"}, {".returned", ".Dog.speak"}, {".both", ".Dog.speak"},
+        {".value", ".Dog.speak"},    {".entry", ".Dog.speak"},    {".elvis", ".Dog.speak"},
+        {".same", ".Dog.speak"},     {".named", ".Pet.speak"},    {".block", ".Dog.speak"},
+        {".inner", ".Pet.speak"}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

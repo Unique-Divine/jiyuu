@@ -545,7 +545,7 @@ unsafe fn is_whole_class(
 }
 
 /// Whether the class is one of the Kotlin library, such as `kotlin.collections.Set`.
-unsafe fn is_library_type(class: *const c_char) -> bool {
+pub(crate) unsafe fn is_library_type(class: *const c_char) -> bool {
     // SAFETY: The class name is null or a live string.
     !class.is_null()
         && unsafe { CStr::from_ptr(class) }

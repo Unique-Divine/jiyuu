@@ -347,6 +347,20 @@ impl ExpressionContext {
                         cbm_kotlin_parse_type_node(ctx, self.arena, ty.as_raw())
                     },
                 ),
+                // `a ?: return` is `a`, and so is `a ?: b` if both have one type.
+                b"elvis_expression" => {
+                    let left = self.infer(ctx, node.named_child(0));
+                    let Some(right) = last_child(node) else {
+                        return left;
+                    };
+                    let leaves = right.kind() == c"jump_expression";
+                    let right = self.infer(ctx, Some(right));
+                    if leaves || type_name(left) == type_name(right) {
+                        left
+                    } else {
+                        cbm_type_unknown()
+                    }
+                }
                 b"is_expression" => named(c"kotlin.Boolean"),
                 b"binary_expression"
                 | b"additive_expression"
@@ -519,7 +533,15 @@ impl ExpressionContext {
                         c"kotlin.Nothing".as_ptr(),
                     );
                 }
-                b"it" if !self.it_type.is_null() => return self.it_type,
+                b"it" if !self.it_type.is_null() => {
+                    // A type test can know more than the signature of the block.
+                    let cast = cbm_scope_lookup(self.scope, name);
+                    return if cbm_type_is_unknown(cast) {
+                        self.it_type
+                    } else {
+                        cast
+                    };
+                }
                 _ => {}
             }
             let ty = cbm_scope_lookup(self.scope, name);
