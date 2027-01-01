@@ -372,9 +372,28 @@ bool cbm_pipeline_is_frozen(const cbm_pipeline_t *p) {
     return p && p->frozen;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* How often a frozen run looked for a cancel, and at which look to cancel it. */
+static int frozen_checks;
+static int frozen_cancel_at;
+
+void cbm_pipeline_test_frozen_cancel_at(int check) {
+    frozen_checks = 0;
+    frozen_cancel_at = check;
+}
+
+int cbm_pipeline_test_frozen_checks(void) {
+    return frozen_checks;
+}
+#endif
+
 int cbm_pipeline_frozen_checkpoint(cbm_pipeline_t *p) {
     if (!p || !p->frozen)
         return 0;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (++frozen_checks == frozen_cancel_at)
+        atomic_store(p->cancelled, 1);
+#endif
     atomic_int *external = p->frozen->external_cancelled;
     if (external && atomic_load(external))
         atomic_store(p->cancelled, 1);
