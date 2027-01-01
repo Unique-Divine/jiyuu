@@ -1225,6 +1225,18 @@ pub(crate) unsafe fn member_for(
     }
 }
 
+/// Whether the row is a top-level extension of another file, not one in a class.
+///
+/// # Safety
+/// The registry of the live context owns the row.
+pub(crate) unsafe fn is_extension_of_other_file(
+    row: *const RegisteredFunc,
+) -> bool {
+    // SAFETY: The caller keeps the contract.
+    let name = unsafe { cbm_kotlin_function_name(row) };
+    !name.extension_of.is_null() && name.receiver.is_null()
+}
+
 /// Whether a call without a receiver can as well mean a function of the package that is
 /// no extension. The number of arguments cannot tell the two apart, so the extension
 /// needs argument types that fit it better.

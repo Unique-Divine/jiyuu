@@ -17,8 +17,9 @@ use crate::kotlin_member_lookup::{
 use crate::kotlin_names::{
     Around, call_return, called_function, callee, cannot_take,
     function_confidence, imports_other, is_class, is_extension_of,
-    is_function_like_class, is_plain_function_as_likely,
-    needs_no_other_receiver, reject, reject_methods,
+    is_extension_of_other_file, is_function_like_class,
+    is_plain_function_as_likely, needs_no_other_receiver, own_extension, reject,
+    reject_methods,
 };
 use crate::kotlin_trailing_lambda::{
     KnownBlock, UNDECIDED, argument_count, around_library_builders,
@@ -199,6 +200,18 @@ unsafe fn method_on(
         let row = callee(ctx, owner, name, arguments, site);
         if row.is_null() || is_plain_function_as_likely(ctx, row, site) {
             return ptr::null();
+        }
+        // The registry finds any extension of the class, also one that the file does not
+        // import.
+        if let Some(count) = arguments
+            && is_extension_of_other_file(row)
+        {
+            return own_extension(
+                ctx,
+                CStr::from_ptr(owner),
+                CStr::from_ptr(name),
+                count,
+            );
         }
         row
     }

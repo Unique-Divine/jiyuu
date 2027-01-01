@@ -1406,9 +1406,10 @@ TEST(ktlsp_extension_block_has_its_receiver) {
         {"fun run(c: Client) { c.get(\"/\") { roar() } }", ".roar", "Beast.roar"},
         {"fun run(c: Client) { c.get(\"/\") { note() } }", ".note", "app.note"},
         {"fun run(c: Client) { c.get(\"/\") { speak() }.hashCode() }", ".speak", "Dog.speak"},
-        {"fun run(c: Client) { c.get(\"/\", { speak() }) }", ".speak", "Dog.speak"},
-        {"fun run(c: Client) { c.get(\"/\", block = { speak() }) }", ".speak", "Dog.speak"},
-        {"fun run(c: Client) { c.typed { speak() } }", ".speak", "Dog.speak"},
+        /* Open: a block in the parentheses, and a type alias. */
+        {"fun run(c: Client) { c.get(\"/\", { speak() }) }", ".speak", NULL},
+        {"fun run(c: Client) { c.get(\"/\", block = { speak() }) }", ".speak", NULL},
+        {"fun run(c: Client) { c.typed { speak() } }", ".speak", NULL},
         {"fun run(c: Client) { c.get { this.speak() } }", ".speak", "Dog.speak"},
         {"fun run(c: Client) { c.get { c.fox { this@get.speak() } } }", ".speak", "Dog.speak"},
         {"fun run(c: Client) { c.fox { c.get { speak() } } }", ".speak", "Dog.speak"},

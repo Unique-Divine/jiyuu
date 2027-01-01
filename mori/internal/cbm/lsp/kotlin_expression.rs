@@ -19,7 +19,9 @@ use crate::kotlin_expression_nodes::{
     kotlin_resolve_function_name, kt_materialized_constructor_qn, kt_type_qn_of,
 };
 use crate::kotlin_if_smart_cast::in_branches;
-use crate::kotlin_member_lookup::common_parent;
+use crate::kotlin_member_lookup::{
+    cbm_kotlin_lookup_property_type, common_parent,
+};
 use crate::kotlin_names::is_class;
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
@@ -559,6 +561,15 @@ impl ExpressionContext {
                     node.as_raw(),
                 );
                 return ty;
+            }
+            // A property of the object of the block, as in `app { client.get("/") }`.
+            let property = cbm_kotlin_lookup_property_type(
+                self.registry,
+                kt_type_qn_of(self.this_type),
+                name,
+            );
+            if !cbm_type_is_unknown(property) {
+                return property;
             }
             let owner = kotlin_resolve_class_name(ctx, name);
             if !owner.is_null() && is_class(ctx, owner) {
